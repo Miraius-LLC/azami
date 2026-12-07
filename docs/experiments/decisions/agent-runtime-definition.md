@@ -3,7 +3,7 @@ date = "2026-12-07"
 area = "Agent runtime"
 title = "Bundle two versioned agent runtime definitions"
 status = "Adopted"
-experiment = "Compare public agent and extension declarations with azami baseline b3e674d, then parse two versioned TOML fixtures in a standalone Rust crate."
+experiment = "Compare public agent and extension declarations with pre-release azami design snapshot b3e674d, then parse two versioned TOML fixtures in a standalone Rust crate."
 result = "Nine tests passed for the initial scalar-route prototype. The accepted ordered route and host alias contract extends that prototype. Performance: not measured."
 reason = "Bundle ordered native route candidates and optional host aliases so the Worker resolves typed routes and runtime identity from definitions. Adapters verify the session and perform delivery."
 +++
@@ -60,7 +60,7 @@ route candidates for the Worker to consider at handoff time.
 | `id` | Required string, typed as `AgentRuntimeId` | Stable lowercase kebab-case ID with ASCII letters and digits, such as `claude-code` or `codex`. Check uniqueness across the bundled set and keep IDs stable across product renames and upgrades. |
 | `display_name` | Required nonblank string | Canonical product name, such as Claude Code or Codex. Localize surrounding labels and explanations in the presentation layer. IDs, product names, version text, and state codes stay locale-independent. |
 | `native_routes` | Optional ordered array of enum values | Native route candidates, highest priority first. `session-socket` and `session-queue` are v1 values. Omission and an empty list both advertise no native route. Reject duplicate and unknown entries. |
-| `host_aliases` | Optional table of host names to alias lists | Host-reported names that identify a runtime family. Version 1 recognizes the `herdr` namespace. Match exact nonblank aliases and reject duplicate aliases within a host namespace across the catalog. |
+| `host_aliases` | Optional table of host names to alias lists | Host-reported names that identify a runtime family. Version 1 accepts only the `herdr` key. Match exact nonblank aliases. Reject duplicates within each definition and across the catalog for the same host. |
 
 ```toml
 # claude-code.toml
@@ -93,9 +93,10 @@ The host adapter owns observations and verification, and the runtime crate
 treats host names and aliases as data.
 
 An **agent runtime** is the program that hosts sessions, including sessions
-outside a Formation. A Member is a session seated in a Run, a Worker is
-azami's process, and a Node is its computer. Keep those identifiers out of
-the definition. Use `AgentDefinition` and `AgentRuntimeId` for Rust types
+outside a Formation. A Member is a participant seated in a Role within a
+Run. A Worker observes and acts on agent sessions, and a Node runs a
+Worker. A runtime definition describes the program family independently
+of those identities. Use `AgentDefinition` and `AgentRuntimeId` for Rust types
 and snake_case for keys. [Context](../../../CONTEXT.md) · [Naming conventions](../../conventions/naming.md)
 
 Keep packaging at `packages/agent-runtime` with crate name
@@ -103,9 +104,10 @@ Keep packaging at `packages/agent-runtime` with crate name
 both and their ID uniqueness in crate tests. The runtime crate owns
 data types and parsing and can be used without Formation, Herdr, message
 transport, or i18n. The Worker and its adapters own actions and observations.
-The v0.0.2 design assumes the preceding rename of the public plugin contract
-to `azami-plugin` (`packages/plugin`). That contract can surface Herdr's
-observations while keeping the integration independent of the runtime crate. [Application boundaries](../../adr/0002-layout-and-boundaries.md) · [Plugin contracts](../../adr/0006-plugins.md)
+The public plugin contract in `azami-plugin` (`packages/plugin`) can
+surface Herdr's observations. The Herdr plugin and the shared server
+client remain independent of the runtime crate. The Worker resolves agent
+identity and adapters at the host boundary. [Application boundaries](../../adr/0002-layout-and-boundaries.md) · [Plugin contracts](../../adr/0006-plugins.md)
 
 Users install and update their agent CLI. azami records an observed version
 and its source solely for diagnostics. The adapter can obtain the version
@@ -122,8 +124,10 @@ declared order. The Worker resolves each typed route through its adapter
 registry and probes availability for the live session. It can try the next
 candidate only after proving that no input was submitted. After exhausting
 the native routes without submitting, use Herdr only when the host enforces
-the expected session at submission and policy permits it. A possible write
-requires reconciliation of the original attempt.
+the expected session at submission and the resolved repository setting
+permits it. If no route meets these conditions, defer delivery visibly
+and notify the coordinator. A possible write requires reconciliation of
+the original attempt.
 Keep endpoint discovery, invocation, receipts, and fallback policy in the
 adapters and Worker. Add hook and Monitor capabilities when a released
 feature consumes them. [Delivery and receipt boundaries](../../adr/0004-delivery-and-state.md#worker-and-delivery)
@@ -189,6 +193,6 @@ production diagnostics and JSON Schema generation were outside the spike.
 For the ordered format, the implementation tests should verify that parsing
 preserves route order, rejects duplicate routes and unknown variants, and
 treats an omitted route array as empty. Catalog validation should reject
-duplicate IDs, blank aliases, and aliases claimed by multiple runtimes in
-the same host namespace. Delivery tests should verify that a possible
+duplicate IDs, unsupported host keys, blank aliases, and duplicate aliases
+both within one definition and across definitions in the same host namespace. Delivery tests should verify that a possible
 submission prevents the next candidate from receiving input.
