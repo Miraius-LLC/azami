@@ -20,38 +20,12 @@ application configuration and server access.
 - **WHEN** a caller supplies its own correlation key and destination through a supported adapter
 - **THEN** it can hand off text and inspect the outcome without constructing a Run, Member, or Herdr pane type
 
-### Requirement: Load strict versioned runtime definitions
-
-`azami-agent-runtime` SHALL embed v1 TOML for Claude Code and Codex.
-Each `AgentDefinition` SHALL require an integer format `version`,
-stable `id`, and canonical `display_name`, with an optional typed
-`native_delivery` candidate. The loader SHALL check the definition
-format version before validating version-specific fields. Version 1
-SHALL reject unknown keys and unsupported native routes.
-
-#### Scenario: Load the bundled v1 definitions
-
-- **WHEN** the runtime library reads its bundled definitions
-- **THEN** the stable IDs `claude-code` and `codex` resolve to their canonical product names and the typed candidates `session-socket` and `session-queue`, respectively
-- **AND** the definitions expose no live session version or availability
-
-#### Scenario: Reject an unknown field in the current format
-
-- **WHEN** a version 1 definition contains an unknown key
-- **THEN** the parser rejects the definition and identifies the invalid field
-
-#### Scenario: Check the version before the current format fields
-
-- **WHEN** a valid TOML document declares an unsupported integer format version and includes a key unknown in version 1
-- **THEN** the parser reports the unsupported version before checking the version 1 fields
-
 ### Requirement: Observe live runtime facts at the adapter
 
 Adapters SHALL verify native route availability for the bound session
 at handoff. They SHALL retain an observed CLI version only as a
-diagnostic fact. `azami-agent-runtime` SHALL remain independent of
-Formation, Herdr, localization, application configuration, and server
-access.
+diagnostic fact. Adapters use the AgentDefinition change's runtime
+IDs and route candidates.
 
 #### Scenario: Report a runtime with incomplete information
 
@@ -255,11 +229,6 @@ the Delivery outcome recorded for that command. The Message body,
 stage identifiers, and structured error facts SHALL remain independent
 of the caller's presentation locale.
 
-#### Scenario: Issue credentials for an agent Member
-
-- **WHEN** an agent Member obtains a credential for authorized server operations
-- **THEN** the local Worker issues a short-lived Member token only after verifying the live pane and session binding
-
 #### Scenario: Initiate a send through MCP
 
 - **WHEN** an authorized caller invokes `azami_send` for a Run recipient
@@ -279,12 +248,18 @@ independently through personal settings.
 - **THEN** each surface renders its own interface language
 - **AND** both users see the same submitted Message, Assignment, and report bodies
 
-### Requirement: Render Member guidance in the Worker
+### Requirement: Record Member guidance with the Delivery
 
-The ledger SHALL record the resolved communication tag at Run start.
-For seating notices and shared Assignment instructions, the server
-SHALL store a message key and named arguments. The Worker SHALL render
-that guidance through `azami-i18n` using the recorded Run tag.
+The Delivery record SHALL store the message key and named arguments
+for Azami-authored seating notices and shared Assignment instructions.
+Any new Delivery event type SHALL start at `schema_version: 1`.
+Consume the Run-start communication tag from `extend-run-lifecycle`
+and use the catalog and rendering owned by `add-localized-messages`.
+
+#### Scenario: Read guidance from a recorded Delivery
+
+- **WHEN** a Delivery with Azami-authored guidance is read again after a Worker reconnect
+- **THEN** it supplies the original key and named arguments to the renderer without changing the submitted body
 
 #### Scenario: Generate guidance for a repository with its own language policy
 

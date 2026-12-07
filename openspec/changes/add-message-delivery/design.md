@@ -56,36 +56,14 @@ maps the Formation Delivery and verified target into these inputs and
 maps the outcome back into the existing Receipt RPC. Endpoints and
 runtime-specific I/O stay in the adapters.
 
-`packages/agent-runtime` (`azami-agent-runtime`) exposes
-`AgentDefinition` and `AgentRuntimeId`. An agent runtime is the program
-hosting a session. Member, Worker, and Node retain their Formation
-meanings. Embed two versioned TOML definitions in the crate.
-
-| Field | Type and meaning |
-| --- | --- |
-| `version` | Required integer. Version `1` identifies the definition format. |
-| `id` | Required stable lowercase kebab-case identifier. |
-| `display_name` | Required nonblank canonical product name. |
-| `native_delivery` | Optional typed route candidate. Omission advertises no native route. |
-
-The Claude Code definition uses `claude-code`, `Claude Code`, and
-`session-socket`. The Codex definition uses `codex`, `Codex`, and
-`session-queue`. Read and validate the format version before decoding
-the v1 fields. Reject unknown keys and unknown route values in v1 and
-test that the bundled IDs are unique. Keep file discovery and user
-overrides outside this release.
-
-Model and effort choices belong to the Role or Member, and a future
-Formation format can let a Role specify a model optionally. The only
-model-related capability a future `AgentDefinition` format needs is
-whether the runtime accepts an explicit model choice.
+Use the public `AgentDefinition` and runtime IDs supplied by the
+AgentDefinition change in `azami-agent-runtime`. That change owns the
+catalog of runtime definitions, its format, and validation.
 
 Users install and update their agent CLIs. Record an installed version,
 when observed from the bound session or its associated executable, as a
 diagnostic fact. Keep support lists of tested CLI versions, version
 requalification, and version mismatch notices outside this change.
-Keep the v1 definition to its four fields. Consider a minimum version
-in a future definition only after confirming a concrete incompatibility.
 
 Check native capability at handoff time for the verified session. A
 version string alone cannot establish availability or authorize input.
@@ -133,12 +111,14 @@ The repository's `[language]` table contains `communication` and
 `artifact` as language tags such as `ja` and `en`. Its format and
 resolution belong to `add-shared-config`. Users of the same repository
 can use different presentation languages through their personal
-settings. At Run start, the server records the resolved communication
-tag. For Azami-authored Member guidance, the ledger stores a message key
-and named arguments. The Worker renders that guidance through
-`azami-i18n` using the recorded Run tag. Later configuration changes
-leave existing Runs on their recorded communication tag. The server
-keeps API error facts, Receipts, and operational logs locale-independent.
+settings. `extend-run-lifecycle` defines the Run events, the stored
+Run-start communication tag, and lifecycle actor provenance. The
+Delivery record stores the message key and named arguments for
+Azami-authored Member guidance. Any new Delivery event type starts
+at `schema_version: 1`. Read the communication tag from the existing
+Run. `add-localized-messages` owns the `azami-i18n` catalog and Worker
+rendering. API error facts, Receipts, and operational logs remain
+locale-independent.
 
 Compose the outbound text in order: rendered shared guidance if
 applicable, the submitted body verbatim, then a separately framed
@@ -243,13 +223,10 @@ to resubmit. Account handling stays with the user and agent runtime.
 central client intents as the CLI. The send result includes Message
 identity and the recorded Delivery outcome for that command. The
 server authorizes Run recipients and persists Message content through
-the existing ledger boundary. Agent Members use short-lived Member
-tokens issued by the local Worker after verifying the pane and session
-binding. An operator uses their own client credentials via CLI or
-picker. Seating, Run start, and Run end accept either the operator
-who owns the Run or the current coordinator Member and record the
-acting identity in the event. The Formation model defines those roles
-and owns those operations. MCP enables an agent to send or read
+the existing ledger boundary. Use the Member credentials provided
+by `connect-workers-to-server`. Operator and Member terminology
+follows the `CONTEXT.md` update in the ADR 0008 change. MCP enables
+an agent to send or read
 without taking over the Worker or opening a native session directly.
 
 ## Verification plan

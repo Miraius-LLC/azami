@@ -211,15 +211,9 @@ hosting a session, such as Claude Code, Codex, or Gemini CLI. A Formation Member
 Messages on a Node, and the Node is the computer. A runtime can host
 sessions outside a Formation.
 
-Embed the Claude Code and Codex v1 TOML definitions in
-`azami-agent-runtime`. An `AgentDefinition` has four fields: integer
-format `version`, stable `id`, canonical `display_name`, and optional
-typed `native_delivery` candidate. The bundled IDs and candidate
-routes are `claude-code` with `session-socket` and `codex` with
-`session-queue`. Check the format version before decoding the v1
-shape, reject unknown keys and route values, and test ID uniqueness
-across the built-ins. Product names remain in their canonical form.
-Presentation clients localize the surrounding labels.
+Use the bundled runtime IDs and typed candidates from the
+AgentDefinition change. Presentation clients preserve canonical
+product names and localize surrounding labels.
 
 Adapters observe the installed runtime version and native-route
 availability for the verified session. The definition's version
@@ -255,9 +249,10 @@ workspace checker during implementation.
   the verbatim body and use the CLI to report the token, Delivery ID
   and observed session ID. Verify the original binding and authorization.
   Keep `turn_started` unknown until matching hook evidence exists.
-- Store the Run-start communication tag and guidance keys with named
-  arguments in the ledger. Render guidance in the Worker and prepend
-  applicable guidance before the submitted text.
+- Store guidance keys and named arguments in the Delivery record.
+  Use the Run-start communication tag from `extend-run-lifecycle`
+  and the catalog and Worker renderer from `add-localized-messages`
+  to prepend applicable guidance before the submitted text.
 - Verify each native path, unsupported capability routing to Herdr,
   a stale or busy target, known pre-write rejection, reconnect after
   handoff, and a timeout after possible input. Verify that receipt

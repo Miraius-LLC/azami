@@ -7,9 +7,8 @@
   integrated localization and picker changes.
 - [ ] 1.1 Add the public `azami-message` text handoff and evidence
   interface, with tests that use caller-provided identifiers and targets.
-- [ ] 1.2 Add the public `AgentDefinition` parser and embed v1 TOML
-  for Claude Code and Codex. Test unique IDs, malformed versions,
-  unknown keys and route values, and version-first diagnostics.
+- [ ] 1.2 Consume the runtime IDs and route candidates from the
+  AgentDefinition change and test adapter selection for both built-ins.
 - [ ] 1.3 Add the narrow Worker edges to `azami-message` and
   `azami-agent-runtime` in the existing workspace check. Verify the
   Worker edges to `azami-config` and `azami-client` and record the
@@ -56,15 +55,16 @@
 
 - [ ] 3.1 Verify that CLI and MCP send intents preserve command identity,
   the original Message body, and the recorded Delivery outcome.
-  Check that agent Member credentials are short-lived and issued only
-  after the local Worker verifies the pane and session binding.
+  Use Member credentials from `connect-workers-to-server`.
 - [ ] 3.2 Check picker and localization boundaries. Preserve canonical
   runtime names, locale-independent API facts, and caller-owned rendering.
   Cover two users with different display languages in the same
   repository, verbatim agent text, and Azami-authored guidance using
   the Run-start communication tag even after repository settings
-  change. Verify that the Worker renders guidance from ledger keys
-  and named arguments and preserves the text envelope order.
+  change. Verify that replay exposes the original guidance key and
+  named arguments from the Delivery record. Start any new Delivery
+  event type at `schema_version: 1`. Verify the text envelope order
+  with the renderer from `add-localized-messages`.
 - [ ] 3.3 Run the workspace check and document the evidence each route
   can produce, including how to diagnose an unknown capability.
 

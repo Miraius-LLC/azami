@@ -10,8 +10,7 @@ happened and avoid duplicate input.
 ## What Changes
 
 - Add a reusable Rust handoff and evidence interface in `azami-message`.
-- Add a small `azami-agent-runtime` package for the runtime identification
-  and built-in versioned TOML definitions used to select candidate routes.
+- Use `azami-agent-runtime` definitions to select candidate routes.
 - Deliver text to verified Claude Code and Codex sessions through their
   native paths, with Herdr text handoff requiring a host-enforced
   expected-session precondition proposed for the upstream Herdr API.
@@ -20,8 +19,8 @@ happened and avoid duplicate input.
 - Add `azami install hooks` and correlate agent acceptance with the
   original Delivery and session.
 - Expose deferred delivery through ledger-backed status or inbox.
-  Render stored Member guidance in the Worker using the Run's
-  communication language.
+  Store Member guidance keys and named arguments in the Delivery
+  record for the Worker renderer supplied by `add-localized-messages`.
 - Connect those outcomes to the existing Delivery and Receipt protocol
   and make reconnect reconciliation read-only with respect to agent input.
 - Keep CLI and MCP sends on the central API with shared command identity.
