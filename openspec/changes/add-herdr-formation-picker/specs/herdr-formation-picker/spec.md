@@ -28,8 +28,11 @@ use the host popup for focus, input, and lifecycle.
 
 The picker SHALL use a selected Formation definition when starting a Run
 and the active Run's Formation definition when editing seating. The picker
-SHALL submit a confirmed draft through the separate Run lifecycle contract.
-The server SHALL validate permissions and seating before applying the draft.
+SHALL submit each confirmed draft as one command through
+`extend-run-lifecycle`. The command SHALL include all initial seating
+when starting a Run or all confirmed seating changes for an active Run.
+The server SHALL validate the draft and either commit its Events and
+outcome together or leave the Run and seating unchanged.
 
 #### Scenario: Start a Run from a selected definition
 
@@ -44,6 +47,21 @@ The server SHALL validate permissions and seating before applying the draft.
 - **THEN** the picker shows its current seating as the starting draft
 - **AND** the operator can confirm changes that add, remove, or move panes
   within the Run's Roles
+
+#### Scenario: A multi-pane change fails validation
+
+- **WHEN** a confirmed draft adds, removes, or moves several panes and
+  the server rejects any part of the draft
+- **THEN** the picker shows why the draft could not be applied
+- **AND** all seating remains as it was before the command
+
+#### Scenario: The response to a confirmed draft is lost
+
+- **WHEN** the picker retries after it cannot determine the outcome of a
+  start or seating change
+- **THEN** it sends the same command ID and unchanged intent
+- **AND** a committed command returns its saved result without creating
+  another Run or applying another seating change
 
 #### Scenario: Open the picker without a definition
 

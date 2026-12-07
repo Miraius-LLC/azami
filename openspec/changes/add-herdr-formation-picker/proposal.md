@@ -21,10 +21,13 @@ Run actions their own confirmation.
 
 ## Dependencies
 
-Implement this picker after the separate Formation Run lifecycle change
-defines the server contract for starting with initial seating, applying
-seating changes, and ending a Run. The picker also requires the public
-localization and message APIs proposed in `add-localized-messages`.
+Implement this picker after `extend-run-lifecycle` provides a command
+that starts a Run with its initial seating, a command that applies a
+confirmed seating draft, and a command that ends a Run. Each of the two
+draft commands commits its Events and saved outcome in one transaction
+and supports retries with the same command ID and intent. The picker
+also requires the public localization and message APIs proposed in
+`add-localized-messages`.
 
 ## Capabilities
 

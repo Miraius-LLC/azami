@@ -91,10 +91,18 @@ must be resolved through the Run's handover rules before they can be applied.
 A draft based on changed seating or unavailable panes remains editable for
 the operator to review before a new confirmation.
 
-The separate Run lifecycle change defines the server operations and their
-failure, retry, and coordinator rules. Submit the initial seating with the
-start request. The picker reports the server's result for the whole draft
-and does not assemble a start from successive seating commands.
+The `extend-run-lifecycle` change defines the server operations and their
+failure, retry, and coordinator rules. For a new Run, send one command
+with the Formation and all initial seating. For an active Run, send one
+command with the confirmed additions, removals, and moves and the
+expected seating they were based on.
+
+The server commits the command's Events and saved outcome together in
+one transaction. The picker reports one outcome for the whole draft.
+If the result is unknown, retain the command ID and intent so an exact
+retry returns the saved outcome without applying the draft twice.
+Review refreshed seating before confirming changed intent with a new
+command ID.
 
 Each Role has one seat. If several panes select it, mark the affected rows
 and keep Enter from submitting while the conflict remains. Keep the current

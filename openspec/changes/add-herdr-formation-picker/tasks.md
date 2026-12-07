@@ -1,7 +1,8 @@
 # Tasks
 
-Implement after the separate Formation Run lifecycle contract and the
-public APIs from `add-localized-messages` are available.
+Implement after the atomic start and seating commands and the Run end
+command from `extend-run-lifecycle`, and the public APIs from
+`add-localized-messages`, are available.
 
 ## 1. Connect the picker to Formation Runs
 
@@ -14,9 +15,11 @@ public APIs from `add-localized-messages` are available.
   responses and use Herdr's session reference for the live binding.
   Read Role order and seating from the Run interface. Exercise
   disconnection and event-gap refresh.
-- [ ] 1.3 Apply the confirmed draft through the Run interface. Verify
-  authorization, seating validation, preservation of open Assignments,
-  and refresh on stale seating or an unavailable pane.
+- [ ] 1.3 Send one Run command per confirmed draft, including all initial
+  seating or all seating changes. Verify permission checks, preservation
+  of open Assignments, and refresh on stale seating. Exercise a failed
+  multi-pane change with no partial effect and a lost response followed
+  by an exact retry with the same command ID.
 - [ ] 1.4 Revalidate the intended pane and session immediately before
   Delivery. Exercise a replacement session, a missing binding, and a
   held outcome when the picker is closed.
