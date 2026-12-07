@@ -45,7 +45,7 @@ the command result in one transaction.
 
 - **WHEN** an authorized client starts a Run with eligible sessions in distinct Roles, including the coordinator
 - **THEN** the server commits one `run_started_with_communication` and the associated `member_seated` Events and returns the Run and Member identifiers together
-- **AND** it stores the resolved `communication_tag` owning Operator, and authenticated actor in the start Event's version-1 payload
+- **AND** the start Event's version-1 payload stores `start` (the existing start facts), `operator_id` (the owning Operator), `communication_tag` (the resolved language tag), and `actor` (the authenticated caller)
 - **AND** an authorized matching retry returns the same identifiers and sequences
 
 #### Scenario: Recover the original Run communication tag
@@ -146,8 +146,10 @@ leave the coordinator Role vacant. Success SHALL record
 An authorized Operator or coordinator Member SHALL be able to replace the expected Member with a
 distinct eligible agent session in the same Role. The request SHALL name all
 of the outgoing Member's open Assignments. Success SHALL atomically record
-`member_transferred` followed by explicit `assignment_handed_over` Events
-and SHALL make the successor the only active occupant. Ordinary seating SHALL require a vacant Role.
+`member_transferred` followed by one explicit handover Event per named
+Assignment, using the Event kind specified by the handover requirement.
+The successor SHALL become the only active occupant. Ordinary seating
+SHALL require a vacant Role.
 
 #### Scenario: Transfer all open work to the successor
 
@@ -161,6 +163,7 @@ and SHALL make the successor the only active occupant. Ordinary seating SHALL re
 
 - **WHEN** the active coordinator moves the coordinator Role to an eligible session
 - **THEN** the Event batch records the outgoing coordinator as the actor for that request
+- **AND** the server records any handovers as `assignment_handed_over` with the outgoing coordinator
 - **AND** the successor obtains coordinator authority when the batch commits
 
 #### Scenario: Record an Operator's explicit handovers
@@ -301,6 +304,22 @@ command batches.
 - **THEN** it restores the committed seating, assignments, decisions, integration history, and terminal Run state
 - **AND** old Events retain their original bytes and historical meanings
 
+### Requirement: Preserve Event actor provenance
+
+New Events that record an actor SHALL use tagged provenance for the
+Operator, coordinator Member, server policy evaluator, or server
+integration verifier, according to the operation.
+
+#### Scenario: Preserve the acting identity when seating changes
+
+- **WHEN** an authorized Operator or coordinator Member applies a seating plan
+- **THEN** the batch and its new seating Events record the same actor determined before any seat changes
+
+#### Scenario: Attribute automated decisions and verified outcomes
+
+- **WHEN** the server writes an automatic candidate decision or verifies an integration outcome
+- **THEN** the Event records the policy evaluator or integration verifier respectively
+
 ### Requirement: Preserve command outcomes across retries
 
 The server SHALL save each command's Events and sequence-range outcome in
@@ -366,6 +385,43 @@ notify the coordinator.
 - **AND** it notifies the coordinator without injecting text into the pane
 
 ## MODIFIED Requirements
+
+### Requirement: Hand over an open Assignment after a Role changes occupant
+
+Only the seated assignee SHALL acknowledge or report on an Assignment,
+in either order. The current coordinator MAY explicitly hand over an
+open Assignment to the new occupant of the assignee's Role. An Operator
+MAY perform the same handover as part of an authorized atomic Role
+transfer. Each handover SHALL record the successor, the acting identity,
+and the Event time. Coordinator handovers SHALL use the existing
+`assignment_handed_over` Event. Operator handovers SHALL use
+`assignment_handed_over_by_operator`. The Assignment SHALL keep its
+identifier and history. The successor SHALL acknowledge separately from
+the previous Member.
+
+#### Scenario: Hand over work to the new occupant
+
+- **WHEN** the coordinator records a handover for an open Assignment after a new Member occupies the assignee's Role
+- **THEN** the Assignment keeps its identifier and earlier acknowledgments and reports
+- **AND** the successor can acknowledge or report in either order
+- **AND** each report retains the identity of its author
+
+#### Scenario: Hand over work in an Operator's transfer
+
+- **WHEN** the owning Operator transfers a Role and names its open Assignments
+- **THEN** each `assignment_handed_over_by_operator` Event records the Operator, successor, and Assignment in the transfer transaction
+- **AND** replay grants the successor the same authority as a coordinator handover
+
+#### Scenario: Reject work from a displaced Member
+
+- **WHEN** the previous Member attempts to acknowledge or report after losing the Role
+- **THEN** the server rejects the request and records no acknowledgment or report
+- **AND** the new occupant cannot acknowledge or report until the handover is recorded
+
+#### Scenario: Reject an invalid handover
+
+- **WHEN** the caller lacks handover authority, the Operator requests a standalone handover, the target is not the new occupant, or the Assignment is closed
+- **THEN** the server rejects the request and leaves the Assignment and its history unchanged
 
 ### Requirement: Report on an Assignment and close it
 

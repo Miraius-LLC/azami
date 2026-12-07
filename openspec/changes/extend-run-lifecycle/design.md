@@ -230,30 +230,38 @@ prerequisite check with Assignment changes and integration admission.
 | --- | --- | --- |
 | `run_started_with_communication` | Start facts, owning Operator, resolved `communication_tag`, lifecycle actor and coordinator source Run when applicable | Create the Run with a recorded communication tag. |
 | `seating_plan_applied` | Lifecycle actor | Attribute the committed batch, including any v1 seating Events. |
-| `member_unseated` | Acting coordinator, Role, outgoing Member | Vacate the Role. |
-| `member_transferred` | Acting coordinator, Role, outgoing Member, successor Member and session identity | Replace the occupant and transfer Role authority. |
-| `member_reseated` | Acting coordinator, Member, source Role, destination Role | Move the same Member and session within the Run. |
+| `member_unseated` | Lifecycle actor, Role, outgoing Member | Vacate the Role. |
+| `member_transferred` | Lifecycle actor, Role, outgoing Member, successor Member and session identity | Replace the occupant and transfer Role authority. |
+| `member_reseated` | Lifecycle actor, Member, source Role, destination Role | Move the same Member and session within the Run. |
 | `assignment_handed_over` | Existing handover fields | Assign the named open Assignment to the successor. |
 | `shipper_role_declared` | Declared Role | Recover the optional integration Role for the Run. |
-| `candidate_accepted` | Evaluator or coordinator actor, candidate, target ref, policy or exception evidence | Authorize the candidate for the target ref. |
-| `candidate_declined` | Evaluator or coordinator actor, candidate, reason and evidence | Return the candidate for rework. |
-| `integration_landed` | Server verifier, candidate, target ref, observed tip, Git ancestry evidence | Record verified landing. |
-| `integration_stopped` | Server verifier, candidate, target ref, verified stop evidence | Record a terminal integration stop. |
+| `candidate_accepted` | Policy evaluator or coordinator actor, candidate, target ref, policy or exception evidence | Authorize the candidate for the target ref. |
+| `candidate_declined` | Policy evaluator or coordinator actor, candidate, reason and evidence | Return the candidate for rework. |
+| `integration_landed` | Integration verifier actor, candidate, target ref, observed tip, Git ancestry evidence | Record verified landing. |
+| `integration_stopped` | Integration verifier actor, candidate, target ref, verified stop evidence | Record a terminal integration stop. |
 | `integration_withdrawn` | Coordinator actor, authorization reference | End the authorization and record withdrawal. |
 | `assignment_closed` | Existing closure payload; envelope causation reference for code work | Close on verified landing or coordinator acceptance for non-code work. |
 | `assignment_handed_over_by_operator` | Operator actor, Assignment, successor Member | Record explicit handover during an Operator's transfer. |
 | `run_ended` | Lifecycle actor | Mark the Run ended and expire its active seating authority. |
 
 The envelope carries the Run ID, sequence, time, command ID, and
-causation. For new lifecycle Events representing an Operator or
-coordinator Member, the payload's tagged `actor` object records either
-`{"kind":"operator","operator_id":"…"}` or
-`{"kind":"coordinator_member","member_id":"…"}`. For the coordinator
-variant on Run start, the payload also records `source_run_id`. The server derives the
-identity from the authenticated caller before any seat changes. This
-record contains durable identity references and excludes tokens and
-credentials. Historical Member provenance keeps its original
-representation. An Operator's identity never fills a v1 Member field.
+causation. A new Event that records an actor uses a tagged `actor`
+object.
+
+| Actor object | Use |
+| --- | --- |
+| `{"kind":"operator","operator_id":"…"}` | An authenticated Operator performs a lifecycle operation. |
+| `{"kind":"coordinator_member","member_id":"…"}` | An authenticated coordinator Member performs a lifecycle operation or makes a candidate decision. |
+| `{"kind":"policy_evaluator"}` | The server records an automatic candidate decision under repository policy. |
+| `{"kind":"integration_verifier"}` | The server records an integration outcome it verified. |
+
+The server derives the actor from the authenticated caller or its own
+operation. It records the same actor on `seating_plan_applied` and its
+new seating Events, using the identity resolved before any seat changes.
+A coordinator start also records `source_run_id` in the payload. Actor
+objects carry durable provenance. Credentials stay outside the ledger.
+Historical Member provenance keeps its original representation. An
+Operator's identity never fills a v1 Member field.
 
 Keep payload contracts independent of Rust names. The
 `run_started_with_communication` Event's version-1 payload contains
