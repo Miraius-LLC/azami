@@ -143,6 +143,49 @@ boundary. Consistent with the localization design, the server returns
 canonical error codes and structured arguments. Clients translate their
 own presentation text. Receipts, IDs, and state codes are locale-independent.
 
+## Agent runtime identity
+
+Keep the runtime descriptor separate from the handoff API. In v0.0.2,
+use the existing provider observation to identify the live runtime and
+its session. Use the existing model or version field where the provider
+can report it. Preserve unknowns when the runtime or version cannot be
+established. Herdr pane handoff needs verified destination identity and
+readiness. It needs no catalog of native capabilities for every vendor.
+
+A package becomes useful when more than one consumer needs the same
+runtime naming or capability rules. At that point use
+`packages/agent-runtime` (`azami-agent-runtime`). An **agent runtime**
+is the program hosting a session, such as Claude Code, Codex, or
+Gemini CLI. A Formation Member occupies a seat, a Worker delivers
+Messages on a Node, and the Node is the computer. A runtime can host
+sessions outside a Formation.
+
+The smallest shared descriptor would contain:
+
+- A stable runtime ID and its canonical display name. Example IDs are
+  `claude-code`, `codex`, and `gemini-cli`. Keep the corresponding
+  product names unchanged across languages. Localize labels such as
+  "Runtime", "Unknown", and descriptions in the presentation layer.
+- A recognized version, when the owning adapter can obtain it from
+  a supported command or session handshake. Keep version detection
+  at the integration boundary and retain an unknown value if it
+  fails. Keep session identity separate from runtime identity.
+- Typed capability facts for supported facilities, such as
+  cross-session input, queue or direct turn submission, lifecycle
+  hooks, and Monitor. Distinguish support in a version from actual
+  availability in the bound session. Keep endpoint discovery and
+  invocation in the adapter. A runtime ID or version alone cannot
+  authorize native delivery.
+
+If extracted, `azami-agent-runtime`, `azami-message`, and
+`azami-i18n` can remain independent. The Worker consumes runtime
+facts and chooses a handoff adapter. The Herdr provider exposes its
+observations through the public plugin contract. The Worker maps them
+to the shared descriptor, preserving the bundled provider's existing
+workspace dependency rule. A UI can display the canonical name and
+localize surrounding text independently. A shared runtime package
+would own neither provider process execution nor a registry service.
+
 ## v0.0.2 scope
 
 - Implement text handoff to an existing, verified Herdr agent. Return
@@ -155,7 +198,8 @@ own presentation text. Receipts, IDs, and state codes are locale-independent.
   after possible input. Verify that receipt retries preserve identity
   and that reconcile never submits input. Keep the Message body out of
   delivery diagnostics.
-- Defer Claude Code and Codex native adapters, new hook installers,
+- Defer a shared runtime package, Claude Code and Codex native adapters,
+  new hook installers,
   forced wakeups, app-server bridge ownership, automatic failover
   after ambiguous input, remote store sync, and history export or
   import. Add a native adapter when its supported session binding,
