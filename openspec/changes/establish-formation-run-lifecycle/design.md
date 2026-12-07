@@ -79,9 +79,12 @@ Herdr connections, agent hooks, and independent clients on the specified
 tailnet. Use the Passing evidence table in
 [ADR 0007](../../../docs/adr/0007-phase-1-scope-and-central-server.md#phase-1-acceptance).
 The three-Node test uses the normal install, setup, and enrollment flow.
-In each restart trial, track the in-flight Delivery through completion,
-verify that the target agent receives the input exactly once, and verify
-that the coordinator can still retrieve the result.
+In each restart trial, verify that the coordinator can still retrieve
+the original Delivery identity and recorded evidence. Complete handoff
+once when prior evidence proves no input occurred. Reconcile a confirmed
+handoff without resubmitting. If input may have occurred and evidence
+is inconclusive, keep the outcome visibly unconfirmed without
+submitting more input.
 
 ## Risks / Trade-offs
 

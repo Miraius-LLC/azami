@@ -70,5 +70,7 @@
   session on each Node. Capture the Run, seating, cross-Node Delivery, report,
   closure, and repository evidence as seen from two clients. In separate
   server and Worker restart trials, verify that each in-flight Delivery
-  finishes with exactly one input at the agent, and that its result,
-  identities, and previously recorded evidence are retained.
+  retains its identity and recorded evidence. Verify completion with one
+  handoff when prior evidence proves no input occurred, reconciliation
+  without resubmission for a confirmed handoff, and visible uncertainty
+  without additional input when the evidence is inconclusive.

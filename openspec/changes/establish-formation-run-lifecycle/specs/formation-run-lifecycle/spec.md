@@ -201,4 +201,12 @@ three Nodes on the same Tailscale tailnet.
 - **AND** at least one Member is seated in an existing Herdr session on each Node, with a Member in the coordinator Role and Members using both Claude Code and Codex
 - **AND** a coordinator delivers an Assignment across Nodes, receives a report, and closes the Assignment
 - **AND** a second client sees the same lifecycle history and recorded candidate and review evidence
-- **AND** in separate server and Worker restart trials, each in-flight Delivery finishes, the agent receives the input exactly once, and the result and previously recorded identities and evidence are retained
+- **AND** separate server and Worker restart trials preserve Delivery identity and recorded evidence and demonstrate the recovery cases below
+
+#### Scenario: Recover an in-flight Delivery from recorded evidence
+
+- **WHEN** the server or Worker reconnects after a restart while a Delivery is in flight
+- **THEN** it preserves the original Delivery identity and recorded evidence
+- **AND** it completes handoff once if prior evidence proves no input occurred
+- **AND** it reconciles a confirmed handoff without resubmitting
+- **AND** it exposes an unconfirmed outcome without additional input if input may have occurred and the evidence is inconclusive
