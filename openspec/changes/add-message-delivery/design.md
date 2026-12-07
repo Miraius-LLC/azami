@@ -63,12 +63,17 @@ Formation format can let a Role specify a model optionally. The only
 model-related capability a future `AgentDefinition` format needs is
 whether the runtime accepts an explicit model choice.
 
-An adapter observes the installed runtime version through a verified
-session handshake or a version query of the executable associated with
-that session. An unbound executable probe cannot identify the live
-session. Availability comes from adapter evidence associated with the
-verified binding. Keep unknown versions and availability explicit and
-choose native input only with positive route evidence.
+Users install and update their agent CLIs. Record an installed version,
+when observed from the bound session or its associated executable, as a
+diagnostic fact. Keep support lists of tested CLI versions, version
+requalification, and version mismatch notices outside this change.
+Keep the v1 definition to its four fields. Consider a minimum version
+in a future definition only after confirming a concrete incompatibility.
+
+Check native capability at handoff time for the verified session. A
+version string alone cannot establish availability or authorize input.
+Use the verified Herdr route under the fallback rules when the native
+capability is absent or cannot be verified before submission.
 
 Keep both packages independent of each other and free of workspace
 dependencies. The Worker composes their APIs and owns route selection.

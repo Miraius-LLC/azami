@@ -47,16 +47,22 @@ SHALL reject unknown keys and unsupported native routes.
 
 ### Requirement: Observe live runtime facts at the adapter
 
-Adapters SHALL observe the live runtime version and verify native
-route availability separately from the runtime definition.
-`azami-agent-runtime` SHALL remain independent of Formation, Herdr,
-localization, application configuration, and server access.
+Adapters SHALL verify native route availability for the bound session
+at handoff. They SHALL retain an observed CLI version only as a
+diagnostic fact. `azami-agent-runtime` SHALL remain independent of
+Formation, Herdr, localization, application configuration, and server
+access.
 
 #### Scenario: Report a runtime with incomplete information
 
 - **WHEN** the adapter recognizes Codex and cannot establish its version or native queue availability for this session
 - **THEN** it retains the canonical runtime identity and represents the unverified facts as unknown
 - **AND** the Worker uses only independently verified routes to that session
+
+#### Scenario: Select native delivery with an unknown CLI version
+
+- **WHEN** the adapter verifies the live session's native capability and cannot observe its installed CLI version
+- **THEN** version uncertainty alone does not prevent use of that verified route
 
 ### Requirement: Select a verified handoff route
 

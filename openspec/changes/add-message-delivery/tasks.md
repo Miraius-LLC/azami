@@ -35,5 +35,5 @@
   the original Message body, and the recorded Delivery outcome.
 - [ ] 3.2 Check picker and localization boundaries. Preserve canonical
   runtime names, locale-independent API facts, and caller-owned rendering.
-- [ ] 3.3 Run the workspace check and document supported runtime versions
-  and the evidence each route can produce.
+- [ ] 3.3 Run the workspace check and document the evidence each route
+  can produce, including how to diagnose an unknown capability.

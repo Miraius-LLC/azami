@@ -87,7 +87,7 @@ and [design spec](https://github.com/tanguc/agent-bus/blob/cb3c040c5bc82670d0b07
 - **Codex.** The native queue can accept input for a bound thread.
   Successful insertion does not show when it becomes a turn or that an
   idle thread woke up. An app-server bridge uses a different submission
-  path and would require its own correlation and version validation.
+  path and would require its own correlation and capability verification.
   A native response can help correlate transport progress. A matching
   agent hook receipt establishes input acceptance.
 - **Herdr.** Agent-targeted prompt submission can establish that the
@@ -202,7 +202,12 @@ Adapters observe the installed runtime version and native-route
 availability for the verified session. The definition's version
 identifies its data format. Its route identifies a possibility.
 The Worker selects a native adapter only after checking the session
-binding and positive availability. Missing evidence stays unknown.
+binding and live capability. Users manage installation and updates.
+Record observed CLI versions for diagnosis and use current session
+capability to choose a route. Keep tested-version inventories,
+requalification, mismatch notices and minimum versions outside
+v0.0.2. Consider a minimum version only after confirming a concrete
+incompatibility.
 
 Keep `azami-agent-runtime`, `azami-message`, and `azami-i18n`
 independent of each other and of Formation and Herdr. The Worker
