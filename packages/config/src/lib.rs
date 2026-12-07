@@ -1,5 +1,6 @@
 //! Shared configuration file discovery and decoding.
 
+mod resolve;
 mod schema;
 
 use std::{
@@ -8,11 +9,15 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub use resolve::{
+    Environment, Execution, FileLayer, Invocation, Origin, ResolveError, ResolveInputs, Resolved,
+    ResolvedSettings, ServerDefaults, WorkflowOptions, WorkflowValues, resolve,
+};
 use schema::LegacyServerFile;
 pub use schema::{
     CheckMode, CheckRule, CheckSelection, ClientConfig, DeliveryConfig, FormationSelection,
     Guidance, LanguagePolicy, LocalPolicy, RepositoryConfig, RepositoryShipping, ReviewPolicy,
-    ServerConfig, ShippingDefaults, UserConfig,
+    ServerConfig, ShippingDefaults, SystemConfig, UserConfig,
 };
 use serde::{Deserialize, de::DeserializeOwned};
 use toml::Spanned;
@@ -100,6 +105,23 @@ pub fn user_config_path(xdg_config_home: Option<&Path>, home: Option<&Path>) -> 
                 .map(|path| path.join(".config"))
         })?;
     Some(config_home.join("azami/config.toml"))
+}
+
+/// The versioned system file used by hosts that load shared settings.
+pub const SYSTEM_CONFIG_PATH: &str = "/etc/azami/config.toml";
+
+/// Load the system file from a host-selected path, normally `SYSTEM_CONFIG_PATH`.
+pub fn load_system_config(path: &Path) -> Result<Option<ConfigFile<SystemConfig>>, ConfigError> {
+    let Some(source) = read_optional(path)? else {
+        return Ok(None);
+    };
+    let version = decode::<VersionHeader>(path, &source)?.version;
+    check_version(path, &source, version)?;
+    let settings = decode(path, &source)?;
+    Ok(Some(ConfigFile {
+        path: path.to_owned(),
+        settings,
+    }))
 }
 
 /// Load the user file. Missing files and legacy server-only files provide no settings.

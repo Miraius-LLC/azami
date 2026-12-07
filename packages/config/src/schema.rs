@@ -8,6 +8,27 @@ use std::{
 use serde::{Deserialize, Deserializer, de};
 use url::Url;
 
+/// Global settings from the versioned system file.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SystemConfig {
+    #[serde(rename = "version")]
+    _version: i64,
+    #[serde(default, deserialize_with = "deserialize_origin")]
+    pub server_url: Option<Url>,
+    pub server: Option<ServerConfig>,
+    pub client: Option<ClientConfig>,
+    pub delivery: Option<DeliveryConfig>,
+    #[serde(default)]
+    pub language: LanguagePolicy,
+    #[serde(default)]
+    pub formation: FormationSelection,
+    #[serde(default)]
+    pub guidance: Guidance,
+    #[serde(default)]
+    pub shipping: ShippingDefaults,
+}
+
 /// Configurable settings from a versioned user file.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -121,20 +142,20 @@ pub struct LocalPolicy {
     pub locked_keys: Vec<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(try_from = "RawChecks")]
 pub struct CheckSelection {
     pub mode: Option<CheckMode>,
     pub full_suite: Option<String>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum CheckMode {
     Selector(String),
     Rules(Vec<CheckRule>),
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CheckRule {
     pub paths: Vec<String>,
@@ -168,8 +189,13 @@ impl TryFrom<RawChecks> for CheckSelection {
 
 fn deserialize_origin<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Url>, D::Error> {
     let value = String::deserialize(deserializer)?;
-    let invalid = || de::Error::custom("expected a credential-free HTTP or HTTPS origin");
-    let origin = Url::parse(&value).map_err(|_| invalid())?;
+    parse_origin(&value)
+        .map(Some)
+        .map_err(|()| de::Error::custom("expected a credential-free HTTP or HTTPS origin"))
+}
+
+pub(crate) fn parse_origin(value: &str) -> Result<Url, ()> {
+    let origin = Url::parse(value).map_err(|_| ())?;
     if !matches!(origin.scheme(), "http" | "https")
         || origin.host().is_none()
         || !origin.username().is_empty()
@@ -178,9 +204,9 @@ fn deserialize_origin<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Opti
         || origin.query().is_some()
         || origin.fragment().is_some()
     {
-        return Err(invalid());
+        return Err(());
     }
-    Ok(Some(origin))
+    Ok(origin)
 }
 
 // Match the original server reader's field names and types. The user

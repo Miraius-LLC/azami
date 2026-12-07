@@ -4,11 +4,11 @@
 
 - [x] 1.1.1 Add `azami-config`, user-file discovery, the versioned client
   and server envelope, and safe file diagnostics.
-- [ ] 1.1.2 Add typed declarations for executable configuration sources and
+- [x] 1.1.2 Add typed declarations for executable configuration sources and
   resolve values across the registered layers.
 - [x] 1.2.1 Test file locations, absent files, type and version errors,
   unknown fields, and credential rejection during file loading.
-- [ ] 1.2.2 Test precedence across executable configuration sources.
+- [x] 1.2.2 Test precedence across executable configuration sources.
 
 ## 2. Consumers and compatibility
 

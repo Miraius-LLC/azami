@@ -6,7 +6,7 @@ Does connecting the shared config loader add measurable overhead to
 native CLI startup or prevent help and version output when a file is
 invalid? This record applies to the CLI integration. The standalone
 loader has no CLI call sites yet. Startup and resolver performance are
-not measured in the file-loading change.
+not measured in the file-loading or shared-resolver changes.
 
 ## Protocol
 
@@ -35,3 +35,19 @@ p95. Treat a consistent increase beyond A/A variation as a measurable
 cost. Investigate a startup p95 increase above both A/A variation and
 1 ms before accepting the integration. Stop the comparison if the
 outputs differ unexpectedly or the measurement host is unstable.
+
+## Isolate source resolution
+
+Measure an in-process batch separately from process startup. Load the
+fixtures outside the timed batch. Use two cases for 10,000 resolutions
+per sample. The first uses built-in operational defaults. The second
+uses a versioned system file, a user file with a presentation preference,
+and repository and Formation workflow settings. Include overlapping
+Role guidance and a check selection replaced by an invocation. Consume
+both the resolved values and their origins in the harness.
+
+Pin the harness and fixture digests. Record retired instructions per
+resolution and elapsed time per batch under the same A/A and alternating
+A/B protocol. Use the first integrated resolver as the baseline for
+future resolver changes. Keep this result separate from CLI startup
+because it excludes process startup, file reads, and TOML parsing.
