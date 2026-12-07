@@ -81,7 +81,7 @@ used and no native input was submitted.
 
 #### Scenario: Use Herdr after a known native non-submission
 
-- **WHEN** native input was unavailable or was rejected before any input and the same live agent is verified in Herdr
+- **WHEN** native input was unavailable or was rejected before any input and the Herdr host can guarantee submission to the same live session
 - **THEN** the Worker may use the Herdr route under server policy
 - **AND** the handoff stays associated with the same Delivery
 
@@ -95,6 +95,30 @@ used and no native input was submitted.
 
 - **WHEN** the offered pane is now occupied by a different session
 - **THEN** the Worker defers the Delivery without submitting its text to that pane
+
+### Requirement: Bind Herdr submission to the intended session
+
+The Herdr adapter SHALL send input only when the host guarantees the
+intended session at submission. It SHALL use an expected-session
+precondition when available. With an equivalent host guarantee, it
+SHALL also match the session immediately before and after submission.
+If the guarantee is unavailable, the Worker SHALL defer the Delivery,
+expose the reason, and notify the coordinator.
+
+#### Scenario: Reject replacement at submission
+
+- **WHEN** the session changes after the initial check but before the host evaluates the submission precondition
+- **THEN** the host rejects submission without sending text or submit keys to the replacement
+
+#### Scenario: Defer when the host offers only before and after observations
+
+- **WHEN** the host cannot guarantee the binding through submission
+- **THEN** the Worker leaves the Delivery pending with a visible reason and notifies the coordinator without sending any input
+
+#### Scenario: Retain uncertainty when post-submission verification fails
+
+- **WHEN** the guarded route uses before and after checks and the session differs or cannot be observed after possible submission
+- **THEN** the Worker retains uncertainty without recording `received` or automatically sending again
 
 ### Requirement: Record Receipt stages from matching evidence
 

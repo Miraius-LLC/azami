@@ -153,12 +153,23 @@ The outcomes below map each observable fact into the Formation protocol.
 | Result | What the Worker can record or do |
 | --- | --- |
 | Server accepted for dispatch | The server records `sent`. An accepted send command can return before the Worker hands off the Message. |
-| Verified Herdr pane handoff | Report `received` with Worker provenance. Lifecycle and screen observations remain supporting evidence. |
+| Acknowledged Herdr submission guarded by the intended session | Report `received` with Worker provenance. Lifecycle and screen observations remain supporting evidence. |
 | Claude Code native socket write | A completed write or EOF shows transport progress. Keep the outcome unconfirmed without evidence tied to the intended session and Delivery. A matching agent-side hook receipt can establish `turn_started`. |
 | Codex native queue insertion | Successful insertion shows that the thread's queue accepted the input. Keep pane handoff and turn start unconfirmed on that fact alone. Only a matching agent-side hook receipt can establish `turn_started`. Treat unrelated turns and an idle thread as insufficient evidence. |
 | Matching agent-side hook receipt | Report `turn_started` with agent-hook provenance. `received` requires independent Worker evidence of handoff to the target pane. |
 | No handoff attempted | Preserve the reason, such as unsupported capability, a stale target, or a known rejection before input. Use Herdr only when the same target is verified, the selected policy allows it, and there is positive evidence that the first path produced no input. Otherwise defer under server policy. |
 | Possible handoff or weak evidence | Retain uncertainty. An ambiguous timeout, native queue insertion alone, or a write to an unverified destination does not authorize another submission or a stronger Receipt. Reconcile without submitting again. |
+
+Herdr 0.9.5's bundled schema (version 1, read with
+`herdr api schema --json`) declares no expected-session precondition on
+`agent.prompt` or the `pane.send_*` input calls. Use a host-enforced
+session precondition or an equivalent verified binding guarantee. In
+the latter case, check the binding immediately before and after
+submission. After possible input, a mismatch or missing observation
+means the result is uncertain and cannot justify automatic resubmission.
+Before-and-after snapshots alone do not guarantee the binding. Defer
+visibly and notify the coordinator when the host cannot guarantee it.
+This finding comes from schema inspection.
 
 The existing protocol separates `HAND_OFF` and `RECONCILE`. After a
 disconnect, use the stable Delivery ID to correlate evidence and re-send

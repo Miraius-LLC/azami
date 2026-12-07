@@ -162,6 +162,24 @@ policy. Keep an ambiguous submission on its original path for evidence
 lookup. Recheck the destination binding before acting on an earlier
 offer or before falling back.
 
+Herdr 0.9.5's bundled API schema (version 1, inspected with
+`herdr api schema --json`) gives `agent.prompt` a `target`, `text`,
+and optional `wait`. The `pane.send_input`, `pane.send_text`, and
+`pane.send_keys` requests take a `pane_id`. None declares an
+expected-session precondition. This is a schema observation. Live
+submission was outside the research scope.
+
+A Herdr adapter uses a host-enforced expected-session precondition when
+available. Otherwise, it may send only if the host offers a verified
+mechanism that keeps the intended session bound throughout submission,
+including any separate submit action. For that route, match the session
+immediately before and after input. A mismatch before input defers the
+Delivery. A mismatch or missing observation after possible input leaves
+the handoff uncertain, with no `received` Receipt or automatic resend.
+Matching snapshots alone cannot rule out a session swap between reads.
+When the host cannot guarantee the binding, leave the Delivery pending
+with a visible reason and notify the coordinator without sending text.
+
 The server records `sent`. The Worker reports `received` when it
 verifies handoff to the target pane, as with an acknowledged Herdr
 submission to a verified pane. Only a matching agent-side hook

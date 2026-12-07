@@ -28,7 +28,10 @@
 - [ ] 2.2 Exercise live handoff on all three routes. Cover native
   unavailability, pre-write rejection, stale or busy sessions, and
   ambiguous timeouts, including a repeated `HAND_OFF` after a crash
-  that leaves no proof of non-submission.
+  that leaves no proof of non-submission. Verify that Herdr rejects
+  replacement at submission, defers visibly and alerts the coordinator
+  on unguarded hosts, and retains uncertainty without a Receipt or
+  resend when the post-submission check fails.
 - [ ] 2.3 Submit evidenced Receipts and reconcile earlier offers without
   sending input. Test lost responses, repeated Receipt command IDs, and
   unrelated or missing evidence. Verify that only a bound agent hook
