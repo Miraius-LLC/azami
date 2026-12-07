@@ -88,9 +88,9 @@ Keep packaging at `packages/agent-runtime` with crate name
 both and their ID uniqueness in crate tests. The runtime crate owns
 data types and parsing and can be used without Formation, Herdr, message
 transport, or i18n. The Worker and its adapters own actions and observations.
-The public plugin contract in `azami-plugin` (`packages/plugin`) can surface
-Herdr's observations while keeping the integration independent of the runtime
-crate. [Application boundaries](../../adr/0002-layout-and-boundaries.md) · [Plugin contracts](../../adr/0006-plugins.md)
+The v0.0.2 design assumes the preceding rename of the public plugin contract
+to `azami-plugin` (`packages/plugin`). That contract can surface Herdr's
+observations while keeping the integration independent of the runtime crate. [Application boundaries](../../adr/0002-layout-and-boundaries.md) · [Plugin contracts](../../adr/0006-plugins.md)
 
 Users install and update their agent CLI. azami records an observed version
 and its source solely for diagnostics. The adapter can obtain the version
