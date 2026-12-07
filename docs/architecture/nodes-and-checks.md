@@ -51,8 +51,11 @@ record under its redaction and retention rules.
 
 ## Merge queue
 
-Phase 1 records candidate and review evidence. Automated merges and pushes
-are outside its scope. The merge queue comes in Phase 4 and adds batching,
+Phase 1 records candidate and review evidence.
+[ADR 0008](../adr/0008-separate-formation-from-integration.md) defines the
+Formation and integration boundary. In v0.0.2, a Member in the integration
+Role handles merges and pushes, and azami records the evidence. The Phase 4
+merge queue starts with one Candidate per attempt and can later add batching,
 speculative checks on idle Nodes, and reuse of earlier check results when
 the integration base advances through changes disjoint from the checked work.
 
@@ -65,15 +68,12 @@ selection is unconfigured or any changed path is unclassified.
 
 ### Review requirements
 
-The repository defines which change types require independent review. A
-coordinator can declare that an Assignment is eligible to proceed without
-review when issuing it. The declaration applies only when the repository
-allows every change in the candidate's fixed `base..head` range to proceed
-without review. If any change requires review or is unclassified, the
-candidate requires independent review.
-
-When the selected checks and CI pass, a candidate covered by the declaration
-can be reported, acknowledged, and integrated without a review record.
+The repository defines which change types require independent review.
+A Candidate can proceed without a review record when repository policy
+allows every change in its fixed `base..head` range to do so and the required
+checks and CI pass. If any change requires review or is unclassified, the
+Candidate requires independent review. Formation accepts Candidates that
+satisfy the policy automatically and asks the coordinator to decide exceptions.
 
 ### Close an already integrated Assignment
 
@@ -101,7 +101,7 @@ capacity is available. The review begins once its workspace is ready.
 
 ### Integration queue states
 
-Track each candidate from acknowledgment through integration.
+Track each Candidate from authorization through integration.
 
 | State | What the queue reports |
 | --- | --- |

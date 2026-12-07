@@ -17,8 +17,9 @@ The terms under **Avoid** can have other meanings in their own contexts.
   that assigns work and receives reports.
 
   **Avoid** commander for the coordinator Role, and lane or slot for a Role.
-- **Member** is an agent session seated in a Role within a Run. A different
-  agent session can take over the Role during the same Run.
+- **Member** is a participant seated in a Role within a Run. An agent
+  session or an automated service can occupy a Role. A different
+  participant can take over the Role during the same Run.
 
   **Avoid** member lane, pane, or worker as names for a Member.
 - **Assignment** is a bounded unit of work given to a Member in a Run. Its
@@ -66,6 +67,14 @@ The terms under **Avoid** can have other meanings in their own contexts.
   an Assignment. azami can rebuild a Projection from the Ledger.
 
   **Avoid** source of truth, event log, or cache as names for a Projection.
+
+## Integration
+
+- **Candidate** is a reported change identified by a repository and a fixed
+  Git revision range.
+- **Integration** is the process of verifying an authorized Candidate and
+  landing its changes on the configured repository ref, or confirming that
+  the changes are already there.
 
 ## Extensions and storage
 
