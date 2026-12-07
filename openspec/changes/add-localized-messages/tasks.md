@@ -39,7 +39,8 @@ repository-policy scenarios.
 - [ ] 2.1 Add a leading `--lang` prefix and `AZAMI_LANG` support. Apply
   localized metadata to the derived clap tree before full parsing. Test
   top-level and nested help, missing and repeated values, misplaced
-  options, and the argument terminator. Document the precedence and syntax.
+  options, and the argument terminator. Document precedence, syntax, and
+  English fallback when the user configuration cannot be read.
 - [ ] 2.2 Render the Herdr Formation picker's labels, prompts, and feedback
   in the CLI invoked by the Herdr UI manifest. Test both languages and verify
   that the selected Formation identity and user-authored text stay intact.

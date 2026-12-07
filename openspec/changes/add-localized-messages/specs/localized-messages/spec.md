@@ -19,11 +19,10 @@ text and identifiers SHALL retain their original values.
 
 ### Requirement: Keep display language independent of repository policies
 
-Display language SHALL be a per-user or per-request preference.
-The repository configuration defined by `add-shared-config` SHALL carry
-language tags for `language.communication` and `language.artifact`.
-These are repository policies. Client renderers SHALL choose display language independently
-of those policies and preserve Message, Assignment, and report text.
+Display language SHALL be a per-user or per-request preference with
+no repository configuration key. Client renderers SHALL resolve it
+independently of repository communication and artifact policies and
+preserve Message, Assignment, and report text.
 
 #### Scenario: View one repository in different languages
 
@@ -47,9 +46,9 @@ option names and generated invocation syntax.
 ### Requirement: Resolve the presentation language with client precedence
 
 A command SHALL select the first nonempty value from `--lang`, `AZAMI_LANG`,
-and `lang` in the user config file, in that order. Without an explicit
-value, it SHALL choose the first supported locale in the OS preference
-list. The default user config path is `~/.config/azami/config.toml`.
+and `lang` in the user config file, in that order. If lookup completes
+without an explicit value, it SHALL choose the first supported locale in
+the OS preference list. The default user config path is `~/.config/azami/config.toml`.
 The fallback language SHALL be English.
 
 #### Scenario: Override the environment and user configuration

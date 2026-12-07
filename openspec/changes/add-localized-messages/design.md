@@ -26,14 +26,17 @@ identifiers pass through as data.
 | Communication language | Repository policy in `azami.toml`, `language.communication`. | Message bodies, Assignment text, and reports in that repository's Formation. |
 | Artifact language | Repository policy in `azami.toml`, `language.artifact`. | Code, comments, documentation, and commit messages. |
 
-The shared configuration change, `add-shared-config`, owns the repository
-schema. The `[language]` table in `azami.toml` has `communication` and
-`artifact` keys with language tags such as `ja` and `en`. The display
-setting uses `lang` in the user configuration and has no repository key. Repository
-`azami.toml` carries these collaboration policies. The existing
-`.azami/config.toml` continues to carry project-level server settings,
-with `--config` and `AZAMI_CONFIG` retaining their operational roles. Member guidance and Message handling
-consume those policies through their own adapters.
+The shared configuration change, `add-shared-config`, owns repository
+language policy storage. The table names the policy fields its consumers
+use. Shared configuration also owns the file location and its relation
+to project operational settings, including precedence, unknown-key
+validation, and `config explain`. Its implementation updates the
+Configuration section of the CLI conventions. Member guidance and
+Message handling obtain the policies through their own adapters.
+
+The display setting uses `lang` in the user configuration. The
+localization package uses the resolved display preference from
+`azami-config` and leaves repository policy access to its consumers.
 
 Localization handles display language. It passes through Message bodies,
 Assignment text, reports, names, and other user content verbatim.
