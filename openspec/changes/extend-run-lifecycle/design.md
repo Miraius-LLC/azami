@@ -65,6 +65,47 @@ its former authority. Preserve historical receipts and reconcile in-flight
 delivery evidence using its original identity. Handover itself sends no
 Message and does not acknowledge the Assignment.
 
+### Atomic start and seating changes
+
+Start validates the Formation and a complete initial seating request before
+publishing the Run. The request includes the coordinator and can seat
+other Roles. Write the existing v1 `run_started` and `member_seated` Events
+as one command. The server assigns the Run and Member identifiers once.
+
+A confirmed plan for an active Run gives one operation per affected Role.
+An addition targets a vacant Role, a removal names the expected Member,
+and a transfer names the expected Member, the destination session, and the
+complete set of open Assignments to hand over. Validate the whole plan
+against one state and the resulting seating against the unique session and
+coordinator rules. An outgoing session already seated at the plan's base
+is ineligible as another Role's destination. Check session bindings again
+when applying the plan and guard delivery against stale session bindings.
+
+Use the last committed lifecycle Event sequence for that Run as its
+opaque revision. Sequence gaps and Events for other Runs leave this
+revision unchanged. The server compares the confirmed revision inside the
+same transaction that validates and writes the plan. Reject stale plans
+even when a later edit touches a different Role. This conservative check
+preserves what the coordinator confirmed. Return the current revision so
+the client can refresh the plan and ask for confirmation again.
+
+Authorize and validate all entries before committing any of them. Emit
+Role changes in Formation Role order. Record each transfer's handovers
+immediately after its transfer Event in Assignment ID order. Preserve the
+coordinator's authority at the start of the batch for every entry, even
+when the batch transfers that Role. Report the first rejected entry in
+request order with its index and Role, adding an Assignment identifier
+when relevant. Plan-wide failures report their code without an entry
+index. The error report excludes session credentials and submitted text.
+
+Return a remembered outcome before applying freshness checks for a new
+plan, subject to authentication and permission to read the original
+outcome. Include the expected revision and normalized Role operations in
+intent comparison and exclude server-allocated identifiers. Derive the
+committed plan's base revision from the preceding lifecycle Event for
+that Run. Use the same command-result transaction for start and apply,
+and launch downstream work only after it commits.
+
 ### Run completion
 
 Completion records a terminal Run even if Roles are still occupied. It ends
@@ -128,6 +169,8 @@ which supplies concrete next commands in each report.
 | `coordinator_required` | 6 | No | Use a session authorized as the current coordinator. |
 | `role_occupant_changed`, `handover_set_changed` | 5 | No | Inspect seating and open Assignments before submitting a new intent. |
 | `member_has_open_assignments`, `coordinator_role_required` | 5 | No | Close or explicitly hand over open work, or transfer the coordinator Role. |
+| `seating_plan_stale` | 5 | No | Refresh Run state and confirm a new plan. |
+| `invalid_arguments` | 2 | No | Correct the indicated entry or plan shape and inspect command help. |
 | `target_session_ineligible` | 5 | No | Inspect session availability and select an eligible destination. |
 | `run_has_open_assignments`, `run_has_unresolved_integrations` | 5 | No | Inspect pending work and wait for or resolve the terminal disposition. |
 | `run_ended` | 5 | No | Inspect Run history or start a new Run. |
@@ -140,7 +183,8 @@ which supplies concrete next commands in each report.
 Exercise the domain transitions and command handlers separately, then run
 SQLite integration scenarios with real transactions. Cover stale occupants
 and handover sets, lost responses, interrupted writes, mixed v1/v2 replay,
-and a Run end racing with integration admission. Run the same transfer
+a Run end racing with integration admission, duplicate Roles or sessions,
+an invalid later plan entry, and concurrent plans for the same revision. Run the same transfer
 contract against normalized sessions from different adapters and compare
 the resulting Events and failures.
 
@@ -148,7 +192,8 @@ Capture elapsed time at the server command entry point from request
 acceptance to durable outcome. Also record SQLite write-lock hold time
 and replay duration through the saved sequence. Use public synthetic Runs
 with small and large histories, transfers with zero, one, and many open
-Assignments, and replays with later Events. Report p50, p95, and p99,
+Assignments, atomic starts and plans of different sizes, and replays with
+later Events. Report p50, p95, and p99,
 sample counts, and errors for each fixture. Report disjoint and competing
 Run workloads separately.
 

@@ -1,5 +1,49 @@
 ## ADDED Requirements
 
+### Requirement: Start a Run with initial seating
+
+The server SHALL accept initial seating with one Run start command.
+It SHALL validate the Formation, the coordinator seat, and every requested
+Role and session before committing the Run start, all seating Events, and
+the command result in one transaction.
+
+#### Scenario: Start with multiple Members
+
+- **WHEN** an authorized client starts a Run with eligible sessions in distinct Roles, including the coordinator
+- **THEN** the server commits one `run_started` and the associated `member_seated` Events and returns the Run and Member identifiers together
+- **AND** an authorized matching retry returns the same identifiers and sequences
+
+#### Scenario: Reject an invalid initial seat
+
+- **WHEN** any requested seat is invalid or the coordinator seat is missing
+- **THEN** the server creates no Run, seating Events, or command result
+- **AND** the CLI reports `invalid_arguments` for a malformed request or `target_session_ineligible` for an unavailable session, identifying the affected entry or missing Role
+
+### Requirement: Apply a confirmed seating plan atomically
+
+The server SHALL accept additions, removals, and transfers for an active
+Run in one command with its expected revision. It SHALL reject a stale
+revision with `seating_plan_stale`. A valid plan SHALL commit all Events
+and the command result together, with no partial seating or handover.
+
+#### Scenario: Apply multiple Role changes together
+
+- **WHEN** the coordinator applies a current plan with valid additions, removals, and transfers
+- **THEN** the Ledger commits the corresponding seating, vacancy, transfer, and handover Events together
+- **AND** an authorized matching retry returns the same outcome without another write, even after the Run revision advances
+
+#### Scenario: Reject a plan when one entry fails
+
+- **WHEN** one entry is rejected even though other entries are valid
+- **THEN** the server applies no entries and saves no command result
+- **AND** the CLI reports the applicable stable code, the request entry index and Role, and the affected Assignment when relevant
+
+#### Scenario: Reject a previously confirmed revision
+
+- **WHEN** a new plan targets a Run revision older than the latest committed lifecycle Event for that Run
+- **THEN** the server returns `seating_plan_stale` and the current revision without writing any Event
+- **AND** the CLI reports exit status 5 and directs the caller to refresh and confirm the plan again
+
 ### Requirement: Vacate a Role
 
 The current coordinator SHALL be able to vacate an occupied Role while the
@@ -138,7 +182,7 @@ changing the input or resolving a prerequisite.
 
 #### Scenario: Report a lifecycle state conflict
 
-- **WHEN** removal, transfer, or Run end fails a state prerequisite
+- **WHEN** removal, transfer, seating plan, or Run end fails a state prerequisite
 - **THEN** the CLI reports the corresponding stable code from the operation, exits with status 5, and marks the invocation as unsafe to retry unchanged
 
 #### Scenario: Report a command ID conflict or migration prerequisite
