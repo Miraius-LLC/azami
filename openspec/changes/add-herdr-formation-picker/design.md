@@ -60,11 +60,10 @@ The Herdr adapter reads a structured snapshot of pane identities, agent
 sessions, and activity, then applies supported Herdr events. Refresh the
 snapshot after a disconnect or an event gap. Follow the
 [Herdr integration boundary](../../../docs/architecture/agent-and-shell-integration.md)
-for structured agent status. Keep observation scoped to the picker and
-the adapter's existing session lifecycle. Parse structured responses in
-the adapter. Use the session binding from Herdr as evidence instead of
-inferring it from a process ID, matching JSON text in shell, or running
-one persistent watcher per pane.
+for structured agent status. Use a shared event subscription scoped to
+the picker and the adapter's existing session lifecycle. Parse responses
+as typed data in the adapter and derive session identity solely from
+Herdr's structured pane-to-session binding.
 
 Immediately before a Delivery to a Herdr pane, the adapter reads the current
 pane-to-session binding and compares it with the intended recipient.
