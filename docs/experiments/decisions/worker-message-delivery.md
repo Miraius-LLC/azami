@@ -152,9 +152,9 @@ The outcomes below map each observable fact into the Formation protocol.
 | --- | --- |
 | Server accepted for dispatch | The server records `sent`. An accepted send command can return before the Worker hands off the Message. |
 | Verified Herdr pane handoff | Report `received` with Worker provenance. Lifecycle and screen observations remain supporting evidence. |
-| Claude Code native socket write | A completed write or EOF shows transport progress. Keep the outcome unconfirmed without evidence tied to the intended session and Delivery. A matching agent-side submission receipt establishes `turn_started` and can also evidence handoff when it confirms receipt of that input. |
-| Codex native queue insertion | Successful insertion shows that the thread's queue accepted the input. Keep pane handoff and turn start unconfirmed on that fact alone. A request-bound agent-side input receipt or equivalent documented acceptance signal can establish `turn_started`. Treat unrelated turns and an idle thread as insufficient evidence. |
-| Matching agent-side evidence | Report `turn_started` with agent-side provenance. Record each stage only when its evidence supports the matching Delivery and target session. Use existing agent-side observation surfaces where they provide that evidence. |
+| Claude Code native socket write | A completed write or EOF shows transport progress. Keep the outcome unconfirmed without evidence tied to the intended session and Delivery. A matching agent-side hook receipt can establish `turn_started`. |
+| Codex native queue insertion | Successful insertion shows that the thread's queue accepted the input. Keep pane handoff and turn start unconfirmed on that fact alone. Only a matching agent-side hook receipt can establish `turn_started`. Treat unrelated turns and an idle thread as insufficient evidence. |
+| Matching agent-side hook receipt | Report `turn_started` with agent-hook provenance. `received` requires independent Worker evidence of handoff to the target pane. |
 | No handoff attempted | Preserve the reason, such as unsupported capability, a stale target, or a known rejection before input. Use Herdr only when the same target is verified, the selected policy allows it, and there is positive evidence that the first path produced no input. Otherwise defer under server policy. |
 | Possible handoff or weak evidence | Retain uncertainty. An ambiguous timeout, native queue insertion alone, or a write to an unverified destination does not authorize another submission or a stronger Receipt. Reconcile without submitting again. |
 
@@ -162,7 +162,8 @@ The existing protocol separates `HAND_OFF` and `RECONCILE`. After a
 disconnect, use the stable Delivery ID to correlate evidence and re-send
 an already observed Receipt with the same command ID. If the Worker
 crashes between input and receipt and there is no recoverable evidence,
-leave that outcome unresolved. Server command idempotency deduplicates
+leave that outcome unresolved. A repeated `HAND_OFF` does not justify
+another input unless evidence confirms there was no earlier submission. Server command idempotency deduplicates
 ledger effects. It provides no guarantee of exactly-once agent input.
 This first release should recover evidence already available through
 the Worker and provider boundary while preserving uncertainty when it
@@ -219,7 +220,7 @@ workspace checker during implementation.
   Worker-side adapters, plus text handoff to an existing, verified Herdr
   agent. Ship two built-in runtime definitions and observe live versions
   and availability through the adapters. Use the Herdr route under the pre-submission
-  conditions above. An installation lacking correlated agent-side
+  conditions above. An installation lacking correlated agent-side hook
   evidence leaves `turn_started` unknown.
 - Verify each native path, unsupported capability routing to Herdr,
   a stale or busy target, known pre-write rejection, reconnect after

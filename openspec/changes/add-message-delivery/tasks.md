@@ -21,10 +21,13 @@
   through `azami-config` and server calls through `azami-client`.
 - [ ] 2.2 Exercise live handoff on all three routes. Cover native
   unavailability, pre-write rejection, stale or busy sessions, and
-  ambiguous timeouts with no repeat input.
+  ambiguous timeouts, including a repeated `HAND_OFF` after a crash
+  that leaves no proof of non-submission.
 - [ ] 2.3 Submit evidenced Receipts and reconcile earlier offers without
   sending input. Test lost responses, repeated Receipt command IDs, and
-  unrelated or missing evidence.
+  unrelated or missing evidence. Verify that only a bound agent hook
+  can establish `turn_started`, and that `received` requires independent
+  Worker evidence of pane handoff.
 
 ## 3. Client consistency
 

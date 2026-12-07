@@ -93,10 +93,10 @@ used and no native input was submitted.
 ### Requirement: Record Receipt stages from matching evidence
 
 The server SHALL record `sent` when it accepts the Message for
-dispatch. The Worker SHALL report `received` only for verified
-handoff and `turn_started` only from agent-side evidence bound to
-that input and session. It SHALL preserve Receipt provenance and
-leave stages without adequate evidence unconfirmed.
+dispatch. The Worker SHALL report `received` only for a Worker-verified
+handoff to the target pane. It SHALL report `turn_started` only from
+an agent-side hook bound to that Delivery, input, and session. Each
+Receipt SHALL retain its source. Unsupported stages remain unconfirmed.
 
 #### Scenario: Observe Claude Code socket progress
 
@@ -108,29 +108,48 @@ leave stages without adequate evidence unconfirmed.
 - **WHEN** the Codex queue reports successful insertion without a matching acceptance signal
 - **THEN** the Worker retains queue insertion evidence without recording pane handoff or turn start on that fact alone
 
-#### Scenario: Receive a matching input acceptance signal
+#### Scenario: Receive a matching agent hook receipt
 
-- **WHEN** agent-side evidence proves acceptance of the submitted input for the original Delivery and bound session
-- **THEN** the Worker reports `turn_started` with its provenance
-- **AND** it reports any weaker stage only when that stage is supported by the same or other matching evidence
+- **WHEN** an agent-side hook proves acceptance of the input for the original Delivery and bound session
+- **THEN** the Worker reports `turn_started` with agent-hook provenance
+- **AND** it leaves `received` unconfirmed unless the Worker independently verified pane handoff
+
+#### Scenario: Observe an acceptance signal without a hook receipt
+
+- **WHEN** a runtime or transport reports acceptance but no matching agent hook receipt is available
+- **THEN** the Worker keeps the signal as supporting evidence without recording `turn_started`
 
 #### Scenario: Observe Herdr handoff
 
 - **WHEN** Herdr confirms input submission to the verified pane
 - **THEN** the Worker reports `received` with Worker provenance
-- **AND** a visible change or transition to working leaves `turn_started` unconfirmed without matching agent evidence
+- **AND** a visible change or transition to working leaves `turn_started` unconfirmed without a matching agent hook receipt
 
 ### Requirement: Reconcile without repeating agent input
 
 For a `RECONCILE` offer, the Worker SHALL look up matching evidence
-for the original Delivery without submitting input. It SHALL preserve
-the command identity when retrying an already observed Receipt.
+without submitting input. It SHALL preserve command identity when
+retrying a Receipt. On a repeated `HAND_OFF` for the same Delivery,
+the Worker SHALL submit only if available evidence confirms no prior
+submission occurred. A missing Receipt SHALL NOT count as that
+evidence.
 
 #### Scenario: Reconnect after a lost Receipt response
 
 - **WHEN** the Worker reconnects with evidence for the earlier handoff and its original Receipt command ID
 - **THEN** it may retry the receipt RPC with that same command ID and Delivery identity
 - **AND** the agent receives no new input during reconciliation
+
+#### Scenario: Retry an offer after an uncertain handoff
+
+- **WHEN** a reconnect or retry returns `HAND_OFF` for a Delivery that may already have submitted input
+- **THEN** the Worker performs read-only evidence lookup without attempting native input or Herdr handoff
+- **AND** missing evidence leaves the outcome unconfirmed
+
+#### Scenario: Reoffer a Delivery that never submitted input
+
+- **WHEN** a repeated `HAND_OFF` arrives with positive evidence of non-submission and an eligible verified destination
+- **THEN** the Worker may submit input under the route selection rules
 
 #### Scenario: Reconnect without evidence
 

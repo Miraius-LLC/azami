@@ -114,19 +114,23 @@ policy. Keep an ambiguous submission on its original path for evidence
 lookup. Recheck the destination binding before acting on an earlier
 offer or before falling back.
 
-The server records `sent`. Herdr input acknowledged for the verified
-pane can support `received`. A socket write, EOF, or Codex queue
-insertion alone cannot establish `turn_started`. In native paths,
-record only the stages supported by request-bound evidence. Agent
-hook evidence must match the Delivery and session, and stale or
-unrelated observations leave the missing stage unresolved. A screen
-read or a move to working can help diagnose an attempt.
+The server records `sent`. The Worker reports `received` when it
+verifies handoff to the target pane, as with an acknowledged Herdr
+submission to a verified pane. Only a matching agent-side hook
+establishes `turn_started`. A socket write, EOF, queue insertion,
+screen read, or activity transition provides supporting evidence. A
+native hook receipt establishes agent input acceptance independently
+of any pane handoff.
 
-Use the existing `HAND_OFF` and `RECONCILE` offer actions. Reconcile
-using the stable Delivery ID, referring to the original target binding
-and any verifiable local evidence. Retrying the receipt RPC uses the
-original command ID. When evidence has been lost, retain uncertainty
-and leave recovery to the server's Delivery policy.
+Use the existing `HAND_OFF` and `RECONCILE` offer actions and the
+stable Delivery ID. Reconciliation is read-only with respect to agent
+input. On any repeated `HAND_OFF`, treat earlier input without a
+confirmed outcome as possibly submitted. An absent `received` Receipt
+or a repeated server offer does not establish non-submission. Use
+the existing server Delivery state and available provider evidence to
+confirm non-submission before another handoff. After a crash with no
+such evidence, reconcile and retain uncertainty. Retry the receipt
+RPC with the original command ID for an already observed Receipt.
 
 ### Retain the central API for agent-facing tools
 
