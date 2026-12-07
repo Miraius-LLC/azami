@@ -21,6 +21,27 @@ durable outcomes when seating changes or a Run ends.
 
 ## Decisions
 
+### Configuration and responsibility
+
+- Resolve deployment settings through `azami-config`. The lifecycle
+  introduces no new knobs. Its authority, one-occupant rule, and closure
+  prerequisites are invariants, and the version and error codes are
+  compatibility contracts.
+- Follow [ADR 0002](../../../docs/adr/0002-layout-and-boundaries.md).
+  Keep seating, Assignment ownership, and Run invariants in
+  `domain/formation`. Put command orchestration and authorization in
+  `packages/application`. Keep versioned encoding, command results, and
+  transaction support in `packages/storage`.
+- Resolve session eligibility from normalized observations supplied by the
+  Worker. Use `AgentDefinition` and the corresponding adapter for
+  provider-specific discovery and delivery. The application consumes common
+  session identities and capabilities without branching on provider names.
+- The shared configuration and agent definition changes own those contracts.
+  The Herdr picker consumes the lifecycle commands and owns session
+  selection. CLI and MCP clients share the server's authorization and
+  lifecycle rules. Integration queues supply recorded dispositions, while
+  the lifecycle owns the decision to end a Run.
+
 ### Seating and authority
 
 The current coordinator authorizes all three commands. Each seating command
@@ -112,3 +133,32 @@ which supplies concrete next commands in each report.
 | `run_ended` | 5 | No | Inspect Run history or start a new Run. |
 | `ledger_command_conflict` | 5 | No | Inspect the recorded result and use a fresh command ID for new intent. |
 | `ledger_migration_required` | 5 | No | Run the explicit migration with the same server configuration. |
+
+
+## Verification and latency
+
+Exercise the domain transitions and command handlers separately, then run
+SQLite integration scenarios with real transactions. Cover stale occupants
+and handover sets, lost responses, interrupted writes, mixed v1/v2 replay,
+and a Run end racing with integration admission. Run the same transfer
+contract against normalized sessions from different adapters and compare
+the resulting Events and failures.
+
+Capture elapsed time at the server command entry point from request
+acceptance to durable outcome. Also record SQLite write-lock hold time
+and replay duration through the saved sequence. Use public synthetic Runs
+with small and large histories, transfers with zero, one, and many open
+Assignments, and replays with later Events. Report p50, p95, and p99,
+sample counts, and errors for each fixture. Report disjoint and competing
+Run workloads separately.
+
+Apply the [experiment contract](../../../docs/experiments/README.md).
+For existing seating and replay paths, verify equivalent outcomes and
+measure A/A variation before alternating paired A/B runs. For new commands,
+record a baseline with pinned inputs and compare later candidates against
+it. Predeclare latency budgets and stop conditions in the measurement
+record before collecting results.
+
+Keep the record, safe fixtures, and publishable raw outputs in
+`docs/experiments/storage/`. Record each resulting adoption decision in
+its own file under `docs/experiments/decisions/`.

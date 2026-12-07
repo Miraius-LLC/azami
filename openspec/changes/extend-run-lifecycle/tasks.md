@@ -10,3 +10,6 @@
 - [ ] 2.1 Implement the server operations, fence old deliveries, and serialize closure with integration admission.
 - [ ] 2.2 Expose stable typed failures in CLI terminal and JSON output with concrete next commands.
 - [ ] 2.3 Verify end-to-end transfer and closure, including open work, external integration disposition, and revoked Member authority.
+
+- [ ] 2.4 Verify configuration and adapter boundaries with provider-neutral session fixtures.
+- [ ] 2.5 Measure command, write-lock, and replay latency under the experiment contract and publish the record.
