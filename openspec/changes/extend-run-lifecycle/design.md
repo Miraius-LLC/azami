@@ -167,12 +167,14 @@ prerequisite check with Assignment changes and integration admission.
 | `member_reseated` | Acting coordinator, Member, source Role, destination Role | Move the same Member and session within the Run. |
 | `assignment_handed_over` | Existing handover fields | Assign the named open Assignment to the successor. |
 | `candidate_decided` | Server policy evaluator or coordinator actor, fixed candidate, decision and evidence | Retain the policy or exception decision. |
-| `candidate_integration_verified` | Verifier actor, candidate, configured ref, observed tip, ancestry evidence | Record verified integration for closure. |
-| `assignment_closed` | Existing closure fields | Close the Assignment with the preceding evidence or coordinator acceptance. |
+| `candidate_integration_verified` | Verifier actor, candidate, configured ref, observed tip, ancestry evidence | Record verified integration and close the Assignment. |
+| `assignment_closed` | Existing closure fields | Close work without a code candidate on coordinator acceptance. |
 | `run_ended` | Acting coordinator | Mark the Run ended and expire its active seating authority. |
 
 The shared envelope carries Run, sequence, time, command ID, and actor
-provenance. Session identity is an opaque reference. Each transfer stores
+provenance. Session identity is an opaque reference. For policy and verification facts,
+v2 identifies the server evaluator or verifier as a typed actor in the
+payload. Coordinator decisions preserve the coordinator Member identity. Each transfer stores
 the replacement Event first, then explicit handovers in the same command
 transaction. Replay applies that ordered batch and exposes its committed
 result. In a coordinator transfer, the handovers belong to the original
@@ -219,8 +221,8 @@ which supplies concrete next commands in each report.
 | `target_session_ineligible` | 5 | No | Inspect session availability and select an eligible destination. |
 | `run_has_open_assignments`, `run_has_unresolved_integrations` | 5 | No | Inspect pending work and wait for or resolve the terminal disposition. |
 | `candidate_decided` | Server policy evaluator or coordinator actor, fixed candidate, decision and evidence | Retain the policy or exception decision. |
-| `candidate_integration_verified` | Verifier actor, candidate, configured ref, observed tip, ancestry evidence | Record verified integration for closure. |
-| `assignment_closed` | Existing closure fields | Close the Assignment with the preceding evidence or coordinator acceptance. |
+| `candidate_integration_verified` | Verifier actor, candidate, configured ref, observed tip, ancestry evidence | Record verified integration and close the Assignment. |
+| `assignment_closed` | Existing closure fields | Close work without a code candidate on coordinator acceptance. |
 | `run_ended` | 5 | No | Inspect Run history or start a new Run. |
 | `ledger_command_conflict` | 5 | No | Inspect the recorded result and use a fresh command ID for new intent. |
 | `ledger_migration_required` | 5 | No | Run the explicit migration with the same server configuration. |
@@ -263,7 +265,8 @@ its own file under `docs/experiments/decisions/`.
 Run a SQLite-backed server and Worker on one host with actual coordinator
 and Member terminal panes. Deliver a single Assignment and restart the
 server after the Worker hands off the message, before the server has
-recorded the final delivery receipt. Reconnect and reconcile using the
+recorded the final delivery receipt. Keep the Worker available so it can
+return evidence of the original handoff after reconnect. Reconnect and reconcile using the
 same Run, Assignment, and Delivery identities. Compare the durable
 receipt history and the target pane's observed inputs. Pass when the
 Member receives the Assignment once, the original receipt is recovered,

@@ -163,7 +163,7 @@ acceptance.
 #### Scenario: Confirm integration before closing code work
 
 - **WHEN** Git confirms the fixed candidate head is an ancestor of the configured integration ref's tip
-- **THEN** the ledger commits `candidate_integration_verified` and `assignment_closed` together
+- **THEN** the ledger commits `candidate_integration_verified`, which closes the Assignment in the same transaction
 - **AND** it preserves the candidate, ref, checked tip, verifier, and evidence
 
 #### Scenario: Leave unverified code work open
