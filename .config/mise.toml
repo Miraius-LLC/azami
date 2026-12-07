@@ -1,0 +1,45 @@
+[tools]
+bun = "1.4.5"
+"github:nextest-rs/nextest" = { version = "0.9", version_prefix = "cargo-nextest-" }
+cargo-deny = "0.22"
+actionlint = "1"
+lefthook = "2.2"
+gitleaks = "8.30.1"
+
+[tool_alias.sccache.versions]
+azami = "0.20.1"
+
+[tool_alias.cargo-semver-checks]
+backend = "github:obi1kenobi/cargo-semver-checks"
+
+[tool_alias.cargo-semver-checks.versions]
+release = "0.52.0"
+
+[tasks.check]
+description = "Run the workspace checks unless only records changed"
+run = '''
+if sh .config/lefthook/check-record-only.sh --local; then
+  printf '%s\n' 'Workspace check skipped for record-only changes.'
+else
+  exec cargo xtask check
+fi
+'''
+
+[tasks."check:shared"]
+description = "Run the workspace checks through the shared queue when available"
+run = """
+if command -v run-heavy-check >/dev/null 2>&1; then
+  exec run-heavy-check -- cargo xtask check
+fi
+exec cargo xtask check
+"""
+
+[tasks."check:cached"]
+description = "Run the workspace checks with sccache"
+run = '''
+sccache_tool=sccache@azami
+mise install --quiet "$sccache_tool" || exit $?
+RUSTC_WRAPPER="$(mise which --tool "$sccache_tool" sccache)" || exit $?
+export RUSTC_WRAPPER
+exec mise run check:shared
+'''

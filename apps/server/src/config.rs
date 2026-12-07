@@ -1,0 +1,306 @@
+use std::env;
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::num::NonZeroU16;
+use std::path::{Path, PathBuf};
+
+use secrecy::SecretString;
+use serde::Deserialize;
+
+const DEFAULT_LISTEN: &str = "127.0.0.1:7420";
+const DEFAULT_HEALTH_PORT: u16 = 7421;
+pub(crate) const DEFAULT_DATABASE_URL: &str = "sqlite://azami.db?mode=rwc";
+pub(crate) type TokenHash = [u8; 32];
+
+pub struct Config {
+    listen: String,
+    bind_address: Option<IpAddr>,
+    port: Option<NonZeroU16>,
+    health_port: u16,
+    pub(crate) require_postgres: bool,
+    pub(crate) database_url: Option<SecretString>,
+    pub(crate) tls: Option<(PathBuf, PathBuf)>,
+    pub(crate) token_hashes: Vec<TokenHash>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ListenerConfigError {
+    InvalidPort,
+    PortConflict,
+}
+
+impl ListenerConfigError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::InvalidPort => "invalid_port",
+            Self::PortConflict => "port_conflict",
+        }
+    }
+}
+
+impl std::fmt::Display for ListenerConfigError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::InvalidPort => "Configure a port from 1 to 65535",
+            Self::PortConflict => "The API and health ports must differ",
+        })
+    }
+}
+
+impl std::error::Error for ListenerConfigError {}
+
+impl From<ListenerConfigError> for io::Error {
+    fn from(error: ListenerConfigError) -> Self {
+        Self::new(io::ErrorKind::InvalidInput, error)
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileConfig {
+    listen: Option<String>,
+    health_port: Option<u16>,
+    database_url: Option<String>,
+    tls_cert: Option<PathBuf>,
+    tls_key: Option<PathBuf>,
+    client_token_sha256: Option<String>,
+    worker_token_sha256: Option<String>,
+}
+
+impl FileConfig {
+    fn read(path: &Path, required: bool) -> io::Result<Self> {
+        match std::fs::read_to_string(path) {
+            Ok(text) => toml::from_str(&text).map_err(|error: toml::de::Error| {
+                let message = error.span().map_or_else(
+                    || "Invalid server TOML settings".to_owned(),
+                    |span| format!("Invalid server TOML settings at byte {}", span.start),
+                );
+                io::Error::new(io::ErrorKind::InvalidInput, message)
+            }),
+            Err(error) if error.kind() == io::ErrorKind::NotFound && !required => {
+                Ok(Self::default())
+            }
+            Err(error) => Err(io::Error::new(
+                error.kind(),
+                "Could not read server settings",
+            )),
+        }
+    }
+
+    fn overlay(&mut self, newer: Self) {
+        self.listen = newer.listen.or(self.listen.take());
+        self.health_port = newer.health_port.or(self.health_port);
+        self.database_url = newer.database_url.or(self.database_url.take());
+        self.tls_cert = newer.tls_cert.or(self.tls_cert.take());
+        self.tls_key = newer.tls_key.or(self.tls_key.take());
+        self.client_token_sha256 = newer
+            .client_token_sha256
+            .or(self.client_token_sha256.take());
+        self.worker_token_sha256 = newer
+            .worker_token_sha256
+            .or(self.worker_token_sha256.take());
+    }
+}
+
+fn invalid(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, message)
+}
+
+fn env_value(name: &'static str) -> io::Result<Option<String>> {
+    match env::var(name) {
+        Ok(value) => Ok(Some(value)),
+        Err(env::VarError::NotPresent) => Ok(None),
+        Err(env::VarError::NotUnicode(_)) => Err(invalid(name)),
+    }
+}
+
+fn parse_port(value: &str) -> io::Result<NonZeroU16> {
+    value
+        .parse()
+        .map_err(|_| ListenerConfigError::InvalidPort.into())
+}
+
+impl Config {
+    /// Read layered TOML, then apply environment and explicit listener overrides.
+    pub fn load(
+        path: Option<&Path>,
+        listen: Option<String>,
+        bind_address: Option<IpAddr>,
+    ) -> io::Result<Self> {
+        let env_path = env_value("AZAMI_CONFIG")?.map(PathBuf::from);
+        let explicit_path = path.or(env_path.as_deref());
+        let mut file = FileConfig::read(Path::new("/etc/azami/config.toml"), false)?;
+        let user_dir = env::var_os("XDG_CONFIG_HOME")
+            .filter(|path| Path::new(path).is_absolute())
+            .map(PathBuf::from)
+            .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")));
+        if let Some(user_dir) = user_dir {
+            file.overlay(FileConfig::read(
+                &user_dir.join("azami/config.toml"),
+                false,
+            )?);
+        }
+        let project = explicit_path.unwrap_or_else(|| Path::new(".azami/config.toml"));
+        file.overlay(FileConfig::read(project, explicit_path.is_some())?);
+        Self::resolve(file, listen, bind_address, env_value)
+    }
+
+    fn resolve(
+        file: FileConfig,
+        listen: Option<String>,
+        bind_address: Option<IpAddr>,
+        env: impl Fn(&'static str) -> io::Result<Option<String>>,
+    ) -> io::Result<Self> {
+        let port = env("PORT")?.as_deref().map(parse_port).transpose()?;
+        let listen = listen
+            .or(env("AZAMI_LISTEN")?)
+            .or(file.listen)
+            .unwrap_or_else(|| DEFAULT_LISTEN.to_owned());
+        let health_port = env("AZAMI_HEALTH_PORT")?
+            .as_deref()
+            .map(parse_port)
+            .transpose()?
+            .map(NonZeroU16::get)
+            .or(file.health_port)
+            .unwrap_or(DEFAULT_HEALTH_PORT);
+        if health_port == 0 {
+            return Err(ListenerConfigError::InvalidPort.into());
+        }
+        let cert = env("AZAMI_TLS_CERT")?.map(PathBuf::from).or(file.tls_cert);
+        let key = env("AZAMI_TLS_KEY")?.map(PathBuf::from).or(file.tls_key);
+        let tls = match (cert, key) {
+            (Some(cert), Some(key)) => Some((cert, key)),
+            (None, None) => None,
+            _ => return Err(invalid("Configure both the TLS certificate and key")),
+        };
+        let token_hashes = [
+            env("AZAMI_CLIENT_TOKEN_SHA256")?.or(file.client_token_sha256),
+            env("AZAMI_WORKER_TOKEN_SHA256")?.or(file.worker_token_sha256),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|value| {
+            let mut hash = [0; 32];
+            hex::decode_to_slice(value, &mut hash)
+                .map_err(|_| invalid("A bearer token hash must be 64 hexadecimal digits"))?;
+            Ok(hash)
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+        if let [client, worker] = token_hashes.as_slice()
+            && client == worker
+        {
+            return Err(invalid(
+                "Configure separate client and worker bearer tokens",
+            ));
+        }
+        let database_url = env("AZAMI_DATABASE_URL")?
+            .or(file.database_url)
+            .map(SecretString::from);
+        let require_postgres = match env("AZAMI_REQUIRE_POSTGRES")?.as_deref() {
+            None | Some("0") => false,
+            Some("1") => true,
+            Some(_) => return Err(invalid("AZAMI_REQUIRE_POSTGRES must be 0 or 1")),
+        };
+        Ok(Self {
+            listen,
+            bind_address,
+            port,
+            health_port,
+            require_postgres,
+            database_url,
+            tls,
+            token_hashes,
+        })
+    }
+
+    pub(crate) fn health_address(&self) -> SocketAddr {
+        (Ipv4Addr::LOCALHOST, self.health_port).into()
+    }
+
+    pub(crate) async fn api_addresses(&self) -> io::Result<Vec<SocketAddr>> {
+        let (host, configured_port) = self
+            .listen
+            .rsplit_once(':')
+            .ok_or_else(|| invalid("Configure the API listener with an address and port"))?;
+        let port = match self.port {
+            Some(port) => port.get(),
+            None => parse_port(configured_port)?.get(),
+        };
+        if let Some(ip) = self.bind_address {
+            return Ok(vec![SocketAddr::new(ip, port)]);
+        }
+        let host = host
+            .strip_prefix('[')
+            .and_then(|host| host.strip_suffix(']'))
+            .unwrap_or(host);
+        Ok(tokio::net::lookup_host((host, port))
+            .await
+            .map_err(|_| invalid("Could not resolve the API listener address"))?
+            .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn container_policy_refuses_sqlite_but_direct_install_accepts_it() {
+        for (container, expected_error) in [(true, true), (false, false)] {
+            let mut config = Config::resolve(FileConfig::default(), None, None, |name| {
+                Ok(match name {
+                    "AZAMI_DATABASE_URL" => Some("sqlite://ledger.db?mode=rwc".into()),
+                    "AZAMI_REQUIRE_POSTGRES" if container => Some("1".into()),
+                    _ => None,
+                })
+            })
+            .unwrap();
+            let result = super::super::database_url(&mut config, false);
+            assert_eq!(result.is_err(), expected_error, "container={container}");
+        }
+    }
+
+    #[tokio::test]
+    async fn runtime_port_overrides_listen_flag_without_changing_health_port() {
+        let file = toml::from_str("listen = '127.0.0.1:8120'\nhealth_port = 8121").unwrap();
+        let config = Config::resolve(file, Some("[::1]:8220".into()), None, |name| {
+            Ok(match name {
+                "PORT" => Some("8320".into()),
+                "AZAMI_LISTEN" => Some("0.0.0.0:8420".into()),
+                _ => None,
+            })
+        })
+        .unwrap();
+        assert_eq!(
+            config.api_addresses().await.unwrap(),
+            ["[::1]:8320".parse::<SocketAddr>().unwrap()]
+        );
+        assert_eq!(config.health_address().port(), 8121);
+    }
+
+    #[tokio::test]
+    async fn address_only_override_preserves_port_from_merged_toml() {
+        let mut file: FileConfig = toml::from_str("listen = '127.0.0.1:8120'").unwrap();
+        file.overlay(toml::from_str("health_port = 8121").unwrap());
+        let config =
+            Config::resolve(file, None, Some(Ipv4Addr::UNSPECIFIED.into()), |_| Ok(None)).unwrap();
+        assert_eq!(
+            config.api_addresses().await.unwrap(),
+            ["0.0.0.0:8120".parse::<SocketAddr>().unwrap()]
+        );
+        assert_eq!(config.health_address().port(), 8121);
+    }
+
+    #[test]
+    fn invalid_runtime_ports_are_rejected() {
+        for value in ["0", "65536", "invalid"] {
+            assert_eq!(
+                parse_port(value)
+                    .unwrap_err()
+                    .get_ref()
+                    .and_then(|error| error.downcast_ref::<ListenerConfigError>()),
+                Some(&ListenerConfigError::InvalidPort)
+            );
+        }
+    }
+}

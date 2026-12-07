@@ -1,0 +1,32 @@
+[advisories]
+unmaintained = "all"
+
+[licenses]
+allow = ["MIT", "Apache-2.0", "BSD-3-Clause", "Unicode-3.0", "Zlib"]
+
+# TLS primitives and the bundled public trust roots used by SQLx.
+[[licenses.exceptions]]
+name = "ring"
+allow = ["ISC"]
+
+[[licenses.exceptions]]
+name = "rustls-webpki"
+allow = ["ISC"]
+
+[[licenses.exceptions]]
+name = "untrusted"
+allow = ["ISC"]
+
+[[licenses.exceptions]]
+name = "webpki-roots"
+allow = ["CDLA-Permissive-2.0"]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

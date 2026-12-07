@@ -1,0 +1,62 @@
+[workspace]
+resolver = "3"
+members = [
+    "domain/formation",
+    "packages/core",
+    "packages/plugin",
+    "packages/protocol",
+    "packages/storage",
+    "apps/azami",
+    "apps/cli",
+    "apps/mcp",
+    "apps/server",
+    "apps/web",
+    "apps/worker",
+    "plugins/herdr",
+    "xtask",
+]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/Miraius-LLC/azami"
+publish = false
+
+[workspace.dependencies]
+azami-formation = { path = "domain/formation" }
+azami-core = { path = "packages/core" }
+azami-plugin = { path = "packages/plugin" }
+azami-storage = { path = "packages/storage" }
+azami-server = { path = "apps/server" }
+azami-plugin-herdr = { path = "plugins/herdr" }
+clap = { version = "4.6", features = ["derive", "env"] }
+sqlx = { version = "=0.9.1", default-features = false, features = ["macros", "migrate", "postgres", "runtime-tokio", "sqlite-bundled", "tls-rustls-ring-webpki"] }
+tokio = { version = "1.54", features = ["macros", "rt-multi-thread", "signal", "net", "time"] }
+axum = { version = "0.8", features = ["http2"] }
+axum-server = { version = "0.8", features = ["tls-rustls-no-provider"] }
+hex = "0.4"
+prometheus-client = "0.26"
+reqwest = { version = "0.13", default-features = false }
+secrecy = "0.10"
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.11"
+subtle = "2.6"
+toml = "1.1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["json"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+disallowed_methods = "deny"
+
+[profile.dev]
+debug = 1
+
+[profile.dist]
+inherits = "release"
+lto = "thin"
+codegen-units = 1

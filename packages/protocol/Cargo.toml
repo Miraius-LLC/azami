@@ -1,0 +1,19 @@
+[package]
+name = "azami-protocol"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+buffa = "0.9.2"
+buffa-types = "0.9"
+connectrpc = { version = "0.9.1", default-features = false, features = ["axum", "client", "server"] }
+
+[dev-dependencies]
+connectrpc-build = "0.9"
+protoc-bin-vendored = "=3.2.0"
+tempfile = "3"
+
+[lints]
+workspace = true

@@ -1,0 +1,19 @@
+# The builder supplies rustup. rust-toolchain.toml selects the compiler.
+FROM rust:bookworm AS build
+WORKDIR /src
+COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+COPY apps/ apps/
+COPY domain/ domain/
+COPY packages/ packages/
+COPY plugins/ plugins/
+COPY xtask/ xtask/
+RUN cargo build --locked --release --package azami --bin azami
+
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && apt-get clean
+COPY --from=build /src/target/release/azami /usr/local/bin/azami
+ENV AZAMI_REQUIRE_POSTGRES=1
+USER 10001:10001
+EXPOSE 7420
+ENTRYPOINT ["azami", "server"]
+CMD ["--bind-address", "0.0.0.0"]

@@ -1,0 +1,13 @@
+[package]
+name = "azami-web"
+description = "Web dashboard, server-rendered with Topcoat."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+topcoat = "0.12"
+
+[lints]
+workspace = true

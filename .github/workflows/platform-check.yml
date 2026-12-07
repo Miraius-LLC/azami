@@ -1,0 +1,27 @@
+name: platform check
+
+# Verify the platforms declared in .config/develop-tools.json before release.
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    uses: fujimogn/develop-tools-action/.github/workflows/platform-check.yml@7ce51359bd9e1d0aada850bf83836bf35f2f0608 # v0.3.8
+
+  plugin-compatibility:
+    name: Plugin API compatibility
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+        with:
+          install: false
+      - run: cargo xtask check-plugin-compatibility

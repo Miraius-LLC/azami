@@ -1,0 +1,34 @@
+{
+  "version": "0.6.31",
+  "sha256": {
+    "x86_64-unknown-linux-gnu": "8aa2343dc4a89ccefb65267022b472534cf43315bd9f6b968b376a096f732870",
+    "aarch64-apple-darwin": "da51d9c9aedf661cc694a5e6b1baede7be90327404346b9dab355da52b389887"
+  },
+  "integrationBranch": "develop",
+  "docsProfile": "public-independent",
+  "ci": {
+    "rust": {
+      "testRunner": "nextest",
+      "workspaces": ["."]
+    }
+  },
+  "platforms": ["linux", "macos"],
+  "platformCheck": {
+    "cargoWorkspace": "."
+  },
+  "release": {
+    "tagPrefix": "v",
+    "changelog": "git-log",
+    "versionFiles": [
+      { "path": "Cargo.toml", "kind": "cargo-workspace" },
+      { "path": "Cargo.lock", "kind": "cargo-lock" }
+    ],
+    "preflightWorkflow": "platform-check.yml",
+    "notes": {
+      "mode": "ai",
+      "fallback": "changelog-additions",
+      "language": "en",
+      "audience": "public"
+    }
+  }
+}

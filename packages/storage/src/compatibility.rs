@@ -1,0 +1,262 @@
+use sqlx::migrate::{Migrate, Migration, Migrator};
+use sqlx::{Database, Encode, Executor, IntoArguments, Type};
+use std::time::Duration;
+use tokio::time::Instant;
+
+use crate::{Backend, MigrationFailure};
+
+// Change the generation only when older binaries cannot use the ledger.
+const SERVER_GENERATION: i64 = 1;
+const BASELINE_GENERATION: i64 = 1;
+const BASELINE_VERSION: i64 = 1;
+pub(super) const SQLITE_LEDGER_EVENTS_VERSION: i64 = 2;
+
+const METADATA_TABLE: &str = "azami_ledger_compatibility";
+const CREATE_METADATA: &str = "CREATE TABLE azami_ledger_compatibility (
+    singleton BIGINT PRIMARY KEY NOT NULL CHECK (singleton = 1),
+    minimum_generation BIGINT NOT NULL CHECK (minimum_generation > 0)
+)";
+const INSERT_MINIMUM: &str =
+    "INSERT INTO azami_ledger_compatibility (singleton, minimum_generation) VALUES (1, $1)";
+const UPDATE_MINIMUM: &str =
+    "UPDATE azami_ledger_compatibility SET minimum_generation = $1 WHERE singleton = 1";
+
+#[derive(Clone, Copy)]
+struct Policy {
+    fresh_bound: Duration,
+    upgrade_bound: Option<Duration>,
+    minimum: i64,
+}
+
+fn policy(backend: Backend, version: i64) -> Option<Policy> {
+    match (backend, version) {
+        // The baseline runs SELECT 1 in both adapters. Allow one second for
+        // that round trip and the first migration record on an empty database.
+        (_, BASELINE_VERSION) => Some(Policy {
+            fresh_bound: Duration::from_secs(1),
+            upgrade_bound: Some(Duration::from_secs(1)),
+            minimum: BASELINE_GENERATION,
+        }),
+        // SQLite creates an empty event table and its index without a backfill.
+        (Backend::Sqlite, SQLITE_LEDGER_EVENTS_VERSION) => Some(Policy {
+            fresh_bound: Duration::from_secs(1),
+            upgrade_bound: Some(Duration::from_secs(1)),
+            minimum: BASELINE_GENERATION,
+        }),
+        // Building the command index over existing events can exceed startup time.
+        (Backend::Sqlite, 3) => Some(Policy {
+            fresh_bound: Duration::from_secs(1),
+            upgrade_bound: None,
+            minimum: BASELINE_GENERATION,
+        }),
+        #[cfg(test)]
+        // Synthetic upgrade shared by the rollback and old-image tests.
+        (_, 999) => Some(Policy {
+            fresh_bound: Duration::from_secs(1),
+            upgrade_bound: None,
+            minimum: BASELINE_GENERATION,
+        }),
+        #[cfg(test)]
+        (_, 1000) => Some(Policy {
+            fresh_bound: Duration::from_secs(1),
+            upgrade_bound: None,
+            minimum: BASELINE_GENERATION + 1,
+        }),
+        _ => None,
+    }
+}
+
+pub(super) struct Relations {
+    pub metadata_exists: bool,
+    pub history_exists: bool,
+    occupied: bool,
+}
+
+impl Relations {
+    pub(super) fn classify(names: &[String], migrations: &Migrator) -> Self {
+        let mut relations = Self {
+            metadata_exists: false,
+            history_exists: false,
+            occupied: false,
+        };
+        for name in names {
+            if name == METADATA_TABLE {
+                relations.metadata_exists = true;
+            } else if name == migrations.table_name.as_ref() {
+                relations.history_exists = true;
+            } else {
+                relations.occupied = true;
+            }
+        }
+        relations
+    }
+}
+
+enum MetadataWrite {
+    Initialize(i64),
+    RaiseMinimum(i64),
+}
+
+pub(super) struct Plan<'a> {
+    metadata_write: Option<MetadataWrite>,
+    pending: Vec<&'a Migration>,
+}
+
+pub(super) async fn plan<'a>(
+    connection: &mut impl Migrate,
+    backend: Backend,
+    migrations: &'a Migrator,
+    relations: &Relations,
+    // None denotes no metadata relation; Some requires exactly one valid row.
+    metadata: Option<Vec<(i64, i64)>>,
+    deadline: Option<Instant>,
+) -> Result<Plan<'a>, MigrationFailure> {
+    use MigrationFailure::{IncompatibleGeneration, InvalidHistory, InvalidMetadata};
+
+    let minimum = match metadata.as_deref() {
+        None => None,
+        Some([(1, generation)]) if *generation > 0 => Some(*generation),
+        Some(_) => return Err(InvalidMetadata),
+    };
+    if minimum.is_some_and(|generation| generation > SERVER_GENERATION) {
+        return Err(IncompatibleGeneration);
+    }
+
+    let fresh = !relations.history_exists && minimum.is_none() && !relations.occupied;
+    let known = migrations
+        .iter()
+        .filter(|migration| !migration.migration_type.is_down_migration())
+        .map(|migration| {
+            policy(backend, migration.version)
+                .map(|rule| (migration, rule))
+                .ok_or(MigrationFailure::MissingMigrationPolicy)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let applied = if relations.history_exists {
+        connection
+            .list_applied_migrations(&migrations.table_name)
+            .await
+            .map_err(|_| InvalidHistory)?
+    } else {
+        Vec::new()
+    };
+
+    // An accepted history has an exact prefix of known migrations, followed
+    // only by newer versions. An unfamiliar version cannot fill a known gap.
+    for (entry, (expected, _)) in applied.iter().zip(&known) {
+        if entry.version != expected.version || entry.checksum != expected.checksum {
+            return Err(InvalidHistory);
+        }
+    }
+    let mut last_version = known.last().map_or(0, |(migration, _)| migration.version);
+    for entry in applied.iter().skip(known.len()) {
+        if minimum.is_none() || entry.version <= last_version || entry.checksum.len() != 48 {
+            return Err(InvalidHistory);
+        }
+        last_version = entry.version;
+    }
+    let initialize = if fresh {
+        Some(SERVER_GENERATION)
+    } else if minimum.is_none() {
+        if !matches!(applied.as_slice(), [entry] if entry.version == BASELINE_VERSION) {
+            return Err(InvalidHistory);
+        }
+        if deadline.is_some() {
+            return Err(MigrationFailure::RequiresMigration);
+        }
+        Some(BASELINE_GENERATION)
+    } else {
+        if applied.is_empty() {
+            return Err(InvalidHistory);
+        }
+        None
+    };
+
+    let pending: Vec<_> = known.into_iter().skip(applied.len()).collect();
+    let previous_minimum = minimum.or(initialize).expect("validated minimum");
+    let mut next_minimum = previous_minimum;
+    let mut bound = Duration::ZERO;
+    for (migration, rule) in &pending {
+        // These adapters keep the compatibility record, schema, and history
+        // transactional. A non-transactional migration needs its own design.
+        if migration.no_tx {
+            return Err(MigrationFailure::Apply);
+        }
+        next_minimum = next_minimum.max(rule.minimum);
+        if deadline.is_some() {
+            let limit = if fresh {
+                Some(rule.fresh_bound)
+            } else if rule.minimum <= previous_minimum {
+                rule.upgrade_bound
+            } else {
+                None
+            };
+            bound = bound.saturating_add(limit.ok_or(MigrationFailure::RequiresMigration)?);
+        }
+    }
+    if let Some(deadline) = deadline
+        && !pending.is_empty()
+        && bound > deadline.saturating_duration_since(Instant::now())
+    {
+        return Err(MigrationFailure::RequiresMigration);
+    }
+
+    let metadata_write = if initialize.is_some() {
+        Some(MetadataWrite::Initialize(next_minimum))
+    } else if next_minimum > previous_minimum {
+        Some(MetadataWrite::RaiseMinimum(next_minimum))
+    } else {
+        None
+    };
+    Ok(Plan {
+        metadata_write,
+        pending: pending
+            .into_iter()
+            .map(|(migration, _)| migration)
+            .collect(),
+    })
+}
+
+pub(super) async fn apply<DB: Database>(
+    connection: &mut DB::Connection,
+    migrations: &Migrator,
+    plan: Plan<'_>,
+) -> Result<(), MigrationFailure>
+where
+    DB::Connection: Migrate,
+    for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
+    DB::Arguments: IntoArguments<DB>,
+    i64: for<'q> Encode<'q, DB> + Type<DB>,
+{
+    if let Some(write) = plan.metadata_write {
+        let (statement, minimum) = match write {
+            MetadataWrite::Initialize(minimum) => {
+                sqlx::query(CREATE_METADATA)
+                    .execute(&mut *connection)
+                    .await
+                    .map_err(|_| MigrationFailure::Apply)?;
+                (INSERT_MINIMUM, minimum)
+            }
+            MetadataWrite::RaiseMinimum(minimum) => (UPDATE_MINIMUM, minimum),
+        };
+        sqlx::query(statement)
+            .bind(minimum)
+            .execute(&mut *connection)
+            .await
+            .map_err(|_| MigrationFailure::Apply)?;
+    }
+
+    if !plan.pending.is_empty() {
+        connection
+            .ensure_migrations_table(&migrations.table_name)
+            .await
+            .map_err(|_| MigrationFailure::Apply)?;
+    }
+    for migration in plan.pending {
+        connection
+            .apply(&migrations.table_name, migration)
+            .await
+            .map_err(|_| MigrationFailure::Apply)?;
+    }
+    Ok(())
+}

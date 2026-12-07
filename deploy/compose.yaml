@@ -1,0 +1,23 @@
+services:
+  server:
+    build:
+      context: ..
+      dockerfile: apps/azami/Dockerfile
+    env_file: ../.env
+    environment:
+      PORT: "${PORT:-7420}"
+    volumes:
+      - type: bind
+        source: ../../azami-tls
+        target: /run/azami/tls
+        read_only: true
+        bind:
+          create_host_path: false
+    ports:
+      - "${PORT:-7420}:${PORT:-7420}"
+    healthcheck:
+      test: ["CMD", "azami", "server", "--check-ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+    stop_grace_period: 12s

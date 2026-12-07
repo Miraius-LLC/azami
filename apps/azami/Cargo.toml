@@ -1,0 +1,22 @@
+[package]
+name = "azami"
+description = "Coordinate coding agents in formations."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+azami-cli = { path = "../cli" }
+azami-core.workspace = true
+azami-mcp = { path = "../mcp" }
+azami-plugin-herdr.workspace = true
+azami-server.workspace = true
+azami-worker = { path = "../worker" }
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,170 @@
+use serde::Deserialize;
+use std::process::Command;
+
+#[derive(Deserialize)]
+struct Manifest {
+    workspace: Workspace,
+}
+
+#[derive(Deserialize)]
+struct Workspace {
+    package: WorkspacePackage,
+    members: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct WorkspacePackage {
+    version: String,
+}
+
+#[derive(Deserialize)]
+struct MemberManifest {
+    package: MemberPackage,
+}
+
+#[derive(Deserialize)]
+struct MemberPackage {
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct Lockfile {
+    package: Vec<LockedPackage>,
+}
+
+#[derive(Deserialize)]
+struct LockedPackage {
+    name: String,
+    version: String,
+    source: Option<String>,
+}
+
+pub fn check(tag: &str, object: &str, strict: bool) -> Result<(), String> {
+    let Some((expected, _)) = release_version(tag) else {
+        return if strict {
+            Err(invalid_tag(tag))
+        } else {
+            Ok(())
+        };
+    };
+    let commit = git(&[
+        "rev-parse",
+        "--verify",
+        "--end-of-options",
+        &format!("{object}^{{commit}}"),
+    ])
+    .map_err(|error| format!("Could not resolve the commit for release tag {tag} ({error})."))?;
+    let commit = commit.trim();
+
+    let manifest: Manifest = read_toml(commit, "Cargo.toml")?;
+    let actual = manifest.workspace.package.version;
+    if actual != expected {
+        return Err(format!(
+            "Release tag {tag} does not match workspace.package.version in Cargo.toml ({actual})."
+        ));
+    }
+
+    let lock: Lockfile = read_toml(commit, "Cargo.lock")?;
+    for member in manifest.workspace.members {
+        let manifest: MemberManifest = read_toml(commit, &format!("{member}/Cargo.toml"))?;
+        let name = manifest.package.name;
+        let entry = lock
+            .package
+            .iter()
+            .find(|entry| entry.name == name && entry.source.is_none())
+            .ok_or_else(|| format!("Cargo.lock is missing workspace package {name} for {tag}."))?;
+        if entry.version != expected {
+            return Err(format!(
+                "Release tag {tag} does not match Cargo.lock for {name} ({}).",
+                entry.version
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub fn check_plugin_compatibility() -> Result<(), String> {
+    if git(&["rev-parse", "--is-shallow-repository"])?.trim() == "true" {
+        return Err("The plugin API release check requires the full Git history and tags.".into());
+    }
+    let tags = git(&["tag", "--merged", "HEAD"])
+        .map_err(|error| format!("Could not list release tags ({error})."))?;
+    let Some(tag) = tags
+        .lines()
+        .filter_map(|tag| release_version(tag).map(|(_, version)| (version, tag)))
+        .max()
+        .map(|(_, tag)| tag)
+    else {
+        println!("Skipping the azami-plugin compatibility check: no previous release tag.");
+        return Ok(());
+    };
+
+    println!("Checking the azami plugin API against {tag}.");
+    let baseline = format!("refs/tags/{tag}");
+    let status = Command::new("mise")
+        .args([
+            "exec",
+            "cargo-semver-checks@release",
+            "--",
+            "cargo",
+            "semver-checks",
+            "check-release",
+            "--package",
+            "azami-plugin",
+            "--baseline-rev",
+            &baseline,
+            "--release-type",
+            "minor",
+        ])
+        .status()
+        .map_err(|error| format!("Could not start cargo-semver-checks ({error})."))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "The plugin API compatibility check against {tag} failed ({status})."
+        ))
+    }
+}
+
+pub fn is_newer(candidate: &str, current: &str) -> Result<bool, String> {
+    let (_, candidate) = release_version(candidate).ok_or_else(|| invalid_tag(candidate))?;
+    let (_, current) = release_version(current).ok_or_else(|| invalid_tag(current))?;
+    Ok(candidate > current)
+}
+
+fn invalid_tag(tag: &str) -> String {
+    format!("Expected a stable release tag such as v0.0.1, got {tag:?}.")
+}
+
+fn release_version(tag: &str) -> Option<(&str, [u64; 3])> {
+    let version = tag.strip_prefix('v')?;
+    let mut parts = version.split('.');
+    let mut numbers = [0; 3];
+    for number in &mut numbers {
+        let part = parts.next()?;
+        *number = part.parse().ok()?;
+        if number.to_string() != part {
+            return None;
+        }
+    }
+    parts.next().is_none().then_some((version, numbers))
+}
+
+fn read_toml<T: serde::de::DeserializeOwned>(commit: &str, path: &str) -> Result<T, String> {
+    let text = git(&["show", &format!("{commit}:{path}")])
+        .map_err(|error| format!("Could not read {path} from {commit} ({error})."))?;
+    toml::from_str(&text)
+        .map_err(|error| format!("Could not parse {path} from {commit} ({error})."))
+}
+
+fn git(args: &[&str]) -> Result<String, String> {
+    let output = Command::new("git")
+        .args(args)
+        .output()
+        .map_err(|error| error.to_string())?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().into());
+    }
+    String::from_utf8(output.stdout).map_err(|error| error.to_string())
+}

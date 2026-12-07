@@ -1,0 +1,41 @@
+name: Bug report
+description: Report behavior that differs from what you expected in azami.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. For a suspected vulnerability, use [private vulnerability reporting](https://github.com/Miraius-LLC/azami/security/advisories).
+
+  - type: textarea
+    id: behavior
+    attributes:
+      label: What happened?
+      description: Describe what you saw and what you expected instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: List the commands or actions that led to the problem.
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: azami version
+      description: Enter the release version or commit if known.
+
+  - type: input
+    id: platform
+    attributes:
+      label: Operating system and architecture
+      placeholder: Ubuntu 24.04 on x86-64
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs or screenshots
+      description: Remove secrets and personal data before sharing.

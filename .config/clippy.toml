@@ -1,0 +1,11 @@
+# Some workspace crates intentionally do not depend on SQLx.
+disallowed-methods = [
+    { path = "sqlx::Pool::connect", reason = "Create pools in azami-storage.", allow-invalid = true },
+    { path = "sqlx::Pool::connect_with", reason = "Create pools in azami-storage.", allow-invalid = true },
+    { path = "sqlx::Pool::connect_lazy", reason = "Create pools in azami-storage.", allow-invalid = true },
+    { path = "sqlx::Pool::connect_lazy_with", reason = "Create pools in azami-storage.", allow-invalid = true },
+    { path = "sqlx::pool::PoolOptions::connect", reason = "Create pools in azami-storage.", allow-invalid = true },
+    { path = "sqlx::pool::PoolOptions::connect_with", reason = "Create pools in azami-storage.", allow-invalid = true },
+    { path = "sqlx::pool::PoolOptions::connect_lazy", reason = "Create pools in azami-storage.", allow-invalid = true },
+    { path = "sqlx::pool::PoolOptions::connect_lazy_with", reason = "Create pools in azami-storage.", allow-invalid = true },
+]

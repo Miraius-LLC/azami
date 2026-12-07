@@ -1,0 +1,49 @@
+name: CI (develop)
+
+on:
+  push:
+    branches: [develop]
+  pull_request:
+    branches: [develop, main]
+
+permissions:
+  contents: read
+
+# Only pull request updates replace each other. Every push keeps its own checks.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  common:
+    name: Documentation and secret scanning
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+        with:
+          install_args: gitleaks
+          cache: false
+      - name: Scan Git history for secrets
+        run: mise exec -- gitleaks git . --redact --no-banner --log-opts=--all
+      - name: Install documentation checker
+        uses: fujimogn/develop-tools-action@7ce51359bd9e1d0aada850bf83836bf35f2f0608 # v0.3.8
+      - name: Check tracked documentation
+        if: github.event_name == 'push'
+        run: develop-docs-check --tracked
+      - name: Check changed documentation
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -eu
+          base="$(git merge-base "$BASE_SHA" "$HEAD_SHA")"
+          develop-docs-check --range "$base" "$HEAD_SHA"
+
+  rust:
+    uses: ./.github/workflows/ci.yml

@@ -1,0 +1,35 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
+  "baseBranchPatterns": ["develop"],
+  "enabledManagers": ["cargo", "github-actions", "mise", "rust-toolchain"],
+  "automerge": false,
+  "platformAutomerge": false,
+  "packageRules": [
+    {
+      "description": "Automerge patch and minor PRs after CI passes.",
+      "matchUpdateTypes": ["minor", "patch"],
+      "automerge": true,
+      "automergeType": "pr",
+      "platformAutomerge": false,
+      "ignoreTests": false
+    },
+    {
+      "description": "Update Cargo dependencies within the declared ranges.",
+      "matchManagers": ["cargo"],
+      "rangeStrategy": "update-lockfile"
+    },
+    {
+      "description": "Require dashboard approval and manual merge for major updates.",
+      "matchUpdateTypes": ["major"],
+      "dependencyDashboardApproval": true,
+      "automerge": false
+    },
+    {
+      "matchManagers": ["rust-toolchain"],
+      "dependencyDashboardApproval": true,
+      "description": "Require dashboard approval and manual merge for Rust toolchain updates.",
+      "automerge": false
+    }
+  ]
+}

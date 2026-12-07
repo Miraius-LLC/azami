@@ -1,0 +1,128 @@
+# AGENTS.md — azami
+
+Use this file for repository-wide working rules and the
+[documentation index](docs/README.md) to find detailed references.
+[Contributing](CONTRIBUTING.md) owns the contribution workflow.
+[Architecture decision records](docs/README.md#folders) explain lasting
+design decisions. The [development guide](docs/development.md) owns setup
+and verification procedures.
+
+## Project overview
+
+azami is an MIT-licensed project for developers who coordinate coding
+agents. Formation is the first feature. A coordinator gives Members
+bounded Assignments in a Run and receives their reports. Keep the
+workflow understandable to people and predictable to automation.
+
+Prefer changes that make the documented defaults work for first-time
+users and contributors. Keep contributions self-contained and usable from
+a standalone checkout. Solve setup problems in the documented flow so
+users can follow it without environment overrides or manual workarounds.
+
+## Non-negotiable rules
+
+- Write code, comments, documentation, and commit messages in English.
+  Keep contributions safe to publish. Never commit secrets, personal
+  data, or internal hostnames.
+- Use typed errors for new failure paths. Define error enums with
+  `thiserror` and derive the public error code, retry safety, next
+  commands, and exit code from the same classification. Keep `anyhow`
+  out of project code. Follow the
+  [CLI failure conventions](docs/conventions/cli.md#agent-first-interface)
+  when exposing a failure to callers.
+- Preserve readable ledger data across supported upgrades. Treat stored
+  event payloads as versioned contracts. Give every migration an explicit
+  compatibility policy in
+  [the storage adapter](packages/storage/src/compatibility.rs).
+  Keep migration history and event versions independently meaningful.
+- Create database pools only in [storage](packages/storage/). Route
+  database access through the storage adapter for the deployment's
+  single database.
+- Commit generated protocol bindings with their source changes.
+  Regenerate them and verify that generated output matches the tracked
+  files.
+- Keep verification effective. Preserve the coverage of existing checks
+  when changing them. Add checks only when they protect people using or
+  upgrading azami. Report what actually ran, including failures and
+  skips. Label any check you could only inspect as unexecuted.
+
+## Read before starting
+
+Start with the [context glossary](CONTEXT.md) for project vocabulary,
+the [ADR list](docs/README.md#folders) for the decisions that apply,
+and the [development guide](docs/development.md) for the check entry points.
+Then read the references for the work you are doing.
+
+| Work | Read before changing it |
+| --- | --- |
+| Formation definitions or lifecycle | [Formation file guide](docs/formation-file.md), [delivery and state](docs/adr/0004-delivery-and-state.md), and the related [OpenSpec changes](openspec/changes/). |
+| CLI or agent integration | [CLI conventions](docs/conventions/cli.md) before designing a command, then [agent and shell integration](docs/architecture/agent-and-shell-integration.md) for setup, skills, completion, and MCP. |
+| Server, protocol, or authentication | [Repository boundaries](docs/adr/0002-layout-and-boundaries.md), [protocol and authentication](docs/adr/0003-protocol-transport-and-auth.md), and the [Phase 1 scope](docs/adr/0007-phase-1-scope-and-central-server.md). |
+| Storage or migrations | [Storage and version compatibility](docs/adr/0005-storage-and-speed.md#migrations-and-version-compatibility) and [Phase 1 ledger data](docs/adr/0004-delivery-and-state.md#phase-1-ledger-data). |
+| Plugins | [Plugin lifecycle and hooks](docs/adr/0006-plugins.md) and the [workspace dependency rules](docs/adr/0002-layout-and-boundaries.md#workspace-dependency-rules). |
+| Naming | [Naming conventions](docs/conventions/naming.md) before naming files, directories, crates, or identifiers. |
+| Refactoring, dependencies, performance, or check changes | Search [decision records](docs/experiments/decisions/) by path and approach. Follow the [experiment guide](docs/experiments/README.md) and update one file per proposal. |
+| Release or distribution | [Release guide](docs/release.md) before touching tags, installation channels, or release assets. |
+
+## Development workflow
+
+1. Work on a branch based on `develop`. Identify the entry point and the
+   behavior the change must preserve before editing.
+2. Create an [OpenSpec change](CONTRIBUTING.md#propose-a-change) before
+   implementing a user-visible behavior change. Contributor-only changes
+   to CI, Git hooks, and development tasks are outside OpenSpec. Record
+   lasting architectural decisions in an ADR.
+3. Verify the relevant entry points. Exercise rejected inputs and
+   previously stored data when those are part of the contract. Review the
+   final diff for unrelated changes and current public documentation.
+4. Run the workspace check before pushing. For a pull request, follow the
+   [check and review instructions](CONTRIBUTING.md#check-your-work-and-open-a-pull-request)
+   and include the relevant specification or decision.
+
+## Design principles
+
+- Use Rust edition 2024, Tokio for asynchronous work, and Topcoat for the
+  web UI. Follow [the library baseline](docs/adr/0005-storage-and-speed.md#library-baseline)
+  when choosing dependencies.
+- Keep Formation vocabulary and pure rules in
+  [the Formation domain](domain/formation/). Keep transport, storage,
+  and terminal integration at their owning boundaries. Follow the
+  dependency rules before adding a workspace edge.
+- Define public plugin contracts in [`azami-plugin`](packages/plugin/) and keep hook
+  execution in [core](packages/core/). Plugins use the declared hooks
+  to extend behavior. Keep the core independent of plugin implementations.
+- Derive CLI help and completion from clap. Keep one intent per invocation
+  and resolve observable identifiers from the system. Read the CLI
+  conventions for how flags, TOML, and output fit together.
+
+## Commands and environment
+
+Run commands from the checkout root. Use
+[`mise install` and the setup procedure](docs/development.md#set-up-and-check-a-checkout)
+for a fresh checkout.
+
+- `mise run check` is the standalone workspace check. It runs
+  `cargo xtask check`, which can also run directly with the required tools
+  on the command path. Use the [shared-machine procedure](docs/development.md#set-up-and-check-a-checkout)
+  when a check must use a shared queue.
+- Run `mise exec -- .config/openspec-ci validate --all --strict` when
+  editing OpenSpec artifacts.
+- Regenerate protocol bindings with
+  `cargo run --locked -p azami-protocol --example regenerate`. The
+  [generated binding test](packages/protocol/tests/generated.rs) checks
+  the committed output against regeneration.
+
+## Points to watch
+
+- Keep property tests bounded and reproducible. Use focused histories and
+  modest case counts, as in the
+  [Formation replay tests](domain/formation/tests/run_lifecycle.rs).
+  Mark tests that require PostgreSQL as ignored by default and run them
+  through the [disposable CI service](docs/development.md#continuous-integration).
+- For speed claims, compare the same inputs and entry point under
+  controlled conditions. Preserve outputs and document variation and
+  sample counts in the experiment record before recording a decision.
+- Check actual availability before documenting a command or an example.
+  The [README](README.md#try-it) describes the current entry points.
+  Treat planned operations in architecture documents as designs until
+  the executable supports them.

@@ -1,0 +1,99 @@
+# Development
+
+## Set up and check a checkout
+
+Install Git, mise, rustup, and a native linker. From the root of a fresh azami
+checkout, run these commands in order:
+
+```sh
+mise install
+mise exec -- lefthook install
+mise run check
+```
+
+mise installs the tools declared by the project, including Bun for OpenSpec.
+rustup selects the Rust toolchain specified in `rust-toolchain.toml`. The
+second command installs the Git hooks in this checkout. Lefthook reads
+`.config/lefthook.yml` and loads hook scripts from `.config/lefthook/`.
+The pre-commit hook checks formatting, scans staged changes with Gitleaks,
+and rejects lines starting with `<<<<<<<` or `>>>>>>>` in staged files.
+After resolving a merge or cherry-pick conflict, stage the resolved files
+before continuing.
+For pushes that update a branch, the pre-push hook runs
+`mise run check:shared` once unless the push qualifies for the record-only skip.
+
+If Gitleaks flags a confirmed false positive, add a `gitleaks:allow` comment
+on the flagged line and stage the updated file before retrying the commit.
+
+For a release tag such as `v0.0.1`, the hook checks the destination tag
+against the workspace version in `Cargo.toml` and the workspace entries in
+`Cargo.lock` at the commit being pushed. A mismatch stops the push and names
+the file to correct. A tag-only push runs the version check without queuing
+the full workspace check.
+
+`mise run check` runs `cargo xtask check` for standalone and isolated builds.
+It skips the full check when the checkout is clean and the range from the
+locally fetched integration branch changes only regular, non-executable
+Markdown records in `docs/reviews/`, `TODO.md`, or `CHANGELOG.md`. The
+pre-push hook applies the same rule to a single fast-forward update to the
+integration branch. Other paths, including `docs/experiments/`, and an
+unavailable or inconclusive classification trigger the full check.
+
+On a shared development machine, use `mise run check:shared` to queue the
+full check through
+`run-heavy-check`. If the helper is absent, the shared task runs Cargo
+directly. A queue failure is reported as a check failure. Formatting and
+standalone version checks run outside the queue.
+
+The workspace check validates dependency boundaries, runs OpenSpec at the
+version pinned in `.config/openspec-ci.json`, and runs formatting, Clippy,
+nextest, and documentation tests.
+`cargo xtask check` also works directly when the check tools are on the
+command path.
+
+To opt in to compiler caching, run `mise run check:cached`. mise makes sccache
+available for this task, and the task calls `mise run check:shared` with the cache
+enabled. The standard setup and pre-push hook work without sccache.
+See [Releasing](release.md) for the maintainer release workflow.
+
+## Check changed dependencies
+
+When adding a dependency, check both its license and advisories against
+the repository policy using the tools installed by mise.
+
+```sh
+mise exec -- cargo deny --locked --config .config/deny.toml check licenses advisories
+```
+
+## Continuous integration
+
+[Develop CI](../.github/workflows/ci-develop.yml) runs on pushes to `develop`
+and on pull requests targeting `develop` or `main`. One job checks
+documentation and scans Git history for secrets. In parallel, the
+[workspace job](../.github/workflows/ci.yml) checks dependency boundaries,
+OpenSpec, formatting, Clippy, workflow syntax, unit and integration tests, and
+documentation tests. It runs ignored `azami-storage` library tests against a
+disposable PostgreSQL service. Keep these tests in the storage library and mark
+them ignored so that the local workspace check can run without PostgreSQL.
+Pull requests from forks need no repository secrets.
+
+Pushes to `main` run the workspace job directly. At 16:40 UTC each day, the
+default branch schedules the same job against `develop`, using that branch's
+pinned Rust toolchain and dependency lockfile. This scheduled run also checks
+for dependency advisories with cargo-deny.
+
+The [platform check](../.github/workflows/platform-check.yml) is a separate
+pre-release check.
+
+Renovate starts merging patch and minor updates into `develop` after CI passes
+once the v0.0.1 release brings this configuration to the default branch, `main`.
+
+## Record an improvement
+
+1. Search the [decision files](experiments/decisions/) for related work.
+2. Follow the [experiment guide](experiments/README.md) to record the question,
+   conditions, acceptance criteria, and evidence. Use the same inputs and entry
+   point for before-and-after performance measurements.
+3. Record the outcome in the [proposal's decision file](experiments/README.md#record-decisions),
+   including declined and on-hold proposals. Use its `details` field to link
+   the experiment record.

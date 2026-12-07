@@ -1,0 +1,465 @@
+//! Repository tasks: `cargo xtask check` runs the same checks as CI.
+
+mod decisions;
+mod release_version;
+
+use serde::Deserialize;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+
+fn run(args: &[&str]) -> bool {
+    Command::new("cargo")
+        .args(args)
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+fn workspace_root() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("xtask must be inside the workspace")
+}
+
+fn validate_openspec() -> bool {
+    let root = workspace_root();
+    match Command::new(root.join(".config/openspec-ci"))
+        .current_dir(root)
+        .args(["validate", "--all", "--strict"])
+        .status()
+    {
+        Ok(status) => status.success(),
+        Err(error) => {
+            eprintln!("Could not start the OpenSpec validator ({error}).");
+            false
+        }
+    }
+}
+
+fn main() -> ExitCode {
+    let mut args = std::env::args().skip(1);
+    let command = args.next();
+    match (
+        command.as_deref(),
+        args.next().as_deref(),
+        args.next().as_deref(),
+        args.next(),
+    ) {
+        (Some("check"), postgres @ (None | Some("--postgres")), None, None) => {
+            let ok = check_workspace_dependencies()
+                && validate_openspec()
+                && run(&["fmt", "--all", "--check"])
+                && run(&[
+                    "clippy",
+                    "--workspace",
+                    "--all-targets",
+                    "--locked",
+                    "--",
+                    "-D",
+                    "warnings",
+                ])
+                && run_workspace_tests(postgres.is_some())
+                && run(&["test", "--doc", "--workspace", "--locked"]);
+            if ok {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
+        }
+        (
+            Some("check-release-version" | "require-release-version"),
+            Some(tag),
+            Some(object),
+            None,
+        ) => {
+            let strict = command.as_deref() == Some("require-release-version");
+            match release_version::check(tag, object, strict) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("{error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        (Some("decisions"), write @ (None | Some("--write")), None, None) => {
+            match decisions::run(workspace_root(), write.is_some()) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("Could not generate the decisions index: {error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        (Some("check-plugin-compatibility"), None, None, None) => {
+            match release_version::check_plugin_compatibility() {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("{error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        (Some("compare-release-tags"), Some(candidate), Some(current), None) => {
+            match release_version::is_newer(candidate, current) {
+                Ok(newer) => {
+                    println!("{}", if newer { "update" } else { "skip" });
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("{error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        _ => {
+            eprintln!("usage: cargo xtask check [--postgres]");
+            eprintln!("       cargo xtask decisions [--write]");
+            eprintln!("       cargo xtask check-release-version <tag> <object>");
+            eprintln!("       cargo xtask require-release-version <tag> <object>");
+            eprintln!("       cargo xtask check-plugin-compatibility");
+            eprintln!("       cargo xtask compare-release-tags <candidate> <current>");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn run_workspace_tests(postgres: bool) -> bool {
+    if !postgres {
+        println!(
+            "Skipping the PostgreSQL integration tests: it requires the disposable PostgreSQL service supplied by CI."
+        );
+    }
+    let passed = run(&[
+        "nextest",
+        "run",
+        "--workspace",
+        "--locked",
+        "--profile",
+        "ci",
+    ]);
+    passed && (!postgres || run_postgres_test())
+}
+
+fn run_postgres_test() -> bool {
+    let start = std::time::Instant::now();
+    let passed = run(&[
+        "nextest",
+        "run",
+        "--workspace",
+        "--locked",
+        "--profile",
+        "ci",
+        "--run-ignored",
+        "only",
+        "--no-tests=fail",
+        "-E",
+        "package(=azami-storage) & kind(lib)",
+    ]);
+    println!(
+        "PostgreSQL adapter check: {:.3} seconds.",
+        start.elapsed().as_secs_f64()
+    );
+    passed
+}
+
+struct DependencyRule {
+    crates: &'static [&'static str],
+    row: &'static str,
+    // None permits all workspace crates and is reserved for the assembly binary.
+    allowed: Option<&'static [&'static str]>,
+}
+
+const CLIENT_SURFACE_DEPENDENCIES: &[&str] = &["packages/client", "packages/protocol", "domain/"];
+
+// Canonical workspace dependency policy described in ADR 0002.
+const DEPENDENCY_RULES: &[DependencyRule] = &[
+    DependencyRule {
+        crates: &["azami"],
+        row: "apps/azami",
+        allowed: None,
+    },
+    DependencyRule {
+        crates: &["azami-server"],
+        row: "apps/server",
+        allowed: Some(&[
+            "packages/application",
+            "packages/storage",
+            "packages/protocol",
+            "packages/core",
+            "domain/",
+        ]),
+    },
+    DependencyRule {
+        crates: &["azami-cli"],
+        row: "apps/cli",
+        allowed: Some(CLIENT_SURFACE_DEPENDENCIES),
+    },
+    DependencyRule {
+        crates: &["azami-mcp"],
+        row: "apps/mcp",
+        allowed: Some(CLIENT_SURFACE_DEPENDENCIES),
+    },
+    DependencyRule {
+        crates: &["azami-web"],
+        row: "apps/web",
+        allowed: Some(CLIENT_SURFACE_DEPENDENCIES),
+    },
+    DependencyRule {
+        crates: &["azami-worker"],
+        row: "apps/worker",
+        allowed: Some(&[
+            "packages/client",
+            "packages/protocol",
+            "domain/",
+            "packages/plugin",
+        ]),
+    },
+    DependencyRule {
+        crates: &["azami-application"],
+        row: "packages/application",
+        allowed: Some(&["packages/storage", "packages/core", "domain/"]),
+    },
+    DependencyRule {
+        crates: &["azami-storage"],
+        row: "packages/storage",
+        allowed: Some(&["domain/"]),
+    },
+    DependencyRule {
+        crates: &["azami-protocol"],
+        row: "packages/protocol",
+        allowed: Some(&["domain/"]),
+    },
+    DependencyRule {
+        crates: &["azami-client"],
+        row: "packages/client",
+        allowed: Some(&["packages/protocol"]),
+    },
+    DependencyRule {
+        crates: &["azami-core"],
+        row: "packages/core",
+        allowed: Some(&["domain/", "packages/plugin"]),
+    },
+    DependencyRule {
+        crates: &["azami-plugin"],
+        row: "packages/plugin",
+        allowed: Some(&[]),
+    },
+    DependencyRule {
+        crates: &["azami-formation"],
+        row: "domain/",
+        allowed: Some(&["domain/"]),
+    },
+    DependencyRule {
+        crates: &["azami-plugin-herdr"],
+        row: "plugins/",
+        allowed: Some(&["packages/plugin"]),
+    },
+    // Workspace tooling is outside the product dependency table.
+    DependencyRule {
+        crates: &["xtask"],
+        row: "xtask/",
+        allowed: Some(&[]),
+    },
+];
+
+fn dependency_rule(crate_name: &str) -> Option<&'static DependencyRule> {
+    DEPENDENCY_RULES
+        .iter()
+        .find(|rule| rule.crates.contains(&crate_name))
+}
+
+fn dependency_violations(edges: &BTreeSet<(&str, &str)>) -> Vec<String> {
+    let mut violations = Vec::new();
+    for &(consumer, dependency) in edges {
+        let (Some(rule), Some(target)) = (dependency_rule(consumer), dependency_rule(dependency))
+        else {
+            // Unlisted workspace crates are reported when checking the package list.
+            continue;
+        };
+        if rule
+            .allowed
+            .is_some_and(|allowed| !allowed.contains(&target.row))
+        {
+            violations.push(format!(
+                "Workspace rule {} forbids {consumer} -> {dependency}.",
+                rule.row
+            ));
+        }
+    }
+    violations
+}
+
+#[derive(Deserialize)]
+struct WorkspaceMetadata {
+    packages: Vec<WorkspacePackage>,
+}
+
+#[derive(Deserialize)]
+struct WorkspacePackage {
+    name: String,
+    manifest_path: PathBuf,
+    dependencies: Vec<DeclaredDependency>,
+}
+
+#[derive(Deserialize)]
+struct DeclaredDependency {
+    name: String,
+    path: Option<PathBuf>,
+}
+
+impl WorkspaceMetadata {
+    fn dependency_edges(&self) -> BTreeSet<(&str, &str)> {
+        let members: BTreeSet<_> = self
+            .packages
+            .iter()
+            .map(|package| (package.name.as_str(), package.manifest_path.as_path()))
+            .collect();
+        let mut edges = BTreeSet::new();
+        for package in &self.packages {
+            for dependency in &package.dependencies {
+                let Some(path) = &dependency.path else {
+                    continue;
+                };
+                let manifest = path.join("Cargo.toml");
+                if members.contains(&(dependency.name.as_str(), manifest.as_path())) {
+                    edges.insert((package.name.as_str(), dependency.name.as_str()));
+                }
+            }
+        }
+        edges
+    }
+}
+
+fn check_workspace_dependencies() -> bool {
+    // Read declared edges, including dev, build, optional, and target-specific dependencies.
+    let output = Command::new("cargo")
+        .current_dir(workspace_root())
+        .args(["metadata", "--format-version=1", "--no-deps", "--locked"])
+        .stderr(std::process::Stdio::inherit())
+        .output();
+    let metadata = match output {
+        Ok(output) if output.status.success() => {
+            match serde_json::from_slice::<WorkspaceMetadata>(&output.stdout) {
+                Ok(metadata) => metadata,
+                Err(error) => {
+                    eprintln!("Could not read Cargo workspace metadata ({error}).");
+                    return false;
+                }
+            }
+        }
+        Ok(output) => {
+            eprintln!(
+                "Could not read Cargo workspace metadata ({}).",
+                output.status
+            );
+            return false;
+        }
+        Err(error) => {
+            eprintln!("Could not run cargo metadata ({error}).");
+            return false;
+        }
+    };
+
+    let mut violations = dependency_violations(&metadata.dependency_edges());
+    for package in &metadata.packages {
+        if dependency_rule(&package.name).is_none() {
+            violations.push(format!(
+                "Workspace crate {} has no dependency rule. Add its crate name to DEPENDENCY_RULES in xtask/src/main.rs.",
+                package.name
+            ));
+        }
+    }
+    for violation in &violations {
+        eprintln!("{violation}");
+    }
+    violations.is_empty()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_new_dependency_violations() {
+        let edges = BTreeSet::from([
+            ("azami-cli", "azami-core"),
+            ("azami-cli", "azami-plugin-herdr"),
+            ("azami-cli", "azami-server"),
+            ("azami-cli", "azami-storage"),
+            ("azami-core", "azami-plugin-herdr"),
+            ("azami-plugin-herdr", "azami-core"),
+            ("azami-plugin", "azami-formation"),
+        ]);
+
+        assert_eq!(
+            dependency_violations(&edges),
+            [
+                "Workspace rule apps/cli forbids azami-cli -> azami-core.",
+                "Workspace rule apps/cli forbids azami-cli -> azami-plugin-herdr.",
+                "Workspace rule apps/cli forbids azami-cli -> azami-server.",
+                "Workspace rule apps/cli forbids azami-cli -> azami-storage.",
+                "Workspace rule packages/core forbids azami-core -> azami-plugin-herdr.",
+                "Workspace rule packages/plugin forbids azami-plugin -> azami-formation.",
+                "Workspace rule plugins/ forbids azami-plugin-herdr -> azami-core.",
+            ]
+        );
+    }
+
+    #[test]
+    fn metadata_tracks_renamed_and_target_specific_workspace_dependencies() {
+        let metadata: WorkspaceMetadata = serde_json::from_value(serde_json::json!({
+            "packages": [
+                {
+                    "name": "azami-cli",
+                    "manifest_path": "/workspace/apps/cli/Cargo.toml",
+                    "dependencies": [
+                        {"name": "azami-server", "path": "/workspace/apps/server", "rename": "launcher"},
+                        {"name": "azami-storage", "path": "/workspace/packages/storage", "kind": "dev", "target": "cfg(unix)", "optional": true},
+                        {"name": "azami-core", "path": "/outside/core"},
+                        {"name": "azami-core", "path": null, "source": "registry+https://example.invalid/index"}
+                    ]
+                },
+                {"name": "azami-server", "manifest_path": "/workspace/apps/server/Cargo.toml", "dependencies": []},
+                {"name": "azami-storage", "manifest_path": "/workspace/packages/storage/Cargo.toml", "dependencies": []},
+                {"name": "azami-core", "manifest_path": "/workspace/packages/core/Cargo.toml", "dependencies": []}
+            ]
+        }))
+        .unwrap();
+
+        let edges = metadata.dependency_edges();
+        assert_eq!(
+            edges,
+            BTreeSet::from([
+                ("azami-cli", "azami-server"),
+                ("azami-cli", "azami-storage")
+            ])
+        );
+        assert_eq!(
+            dependency_violations(&edges),
+            [
+                "Workspace rule apps/cli forbids azami-cli -> azami-server.",
+                "Workspace rule apps/cli forbids azami-cli -> azami-storage.",
+            ]
+        );
+    }
+
+    #[test]
+    fn assembly_binary_and_documented_dependencies_are_allowed() {
+        let edges = BTreeSet::from([
+            ("azami", "azami-cli"),
+            ("azami", "azami-server"),
+            ("azami", "azami-worker"),
+            ("azami", "azami-plugin-herdr"),
+            ("azami-worker", "azami-client"),
+            ("azami-worker", "azami-plugin"),
+            ("azami-client", "azami-protocol"),
+            ("azami-protocol", "azami-formation"),
+            ("azami-core", "azami-plugin"),
+            ("azami-plugin-herdr", "azami-plugin"),
+            ("azami-server", "azami-application"),
+            ("azami-application", "azami-storage"),
+        ]);
+
+        assert!(dependency_violations(&edges).is_empty());
+    }
+}

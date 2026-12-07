@@ -1,0 +1,21 @@
+## Why
+
+Users need ready-to-run azami binaries for the first release and a way to
+verify a download before using it.
+
+## What Changes
+
+- Publish azami archives and SHA-256 checksums for x86-64 Linux and Apple
+  Silicon macOS. Document how to verify and install the binaries.
+- Keep the existing source-built Homebrew formula during private releases.
+
+## Capabilities
+
+### New Capabilities
+
+- `release-distribution`: Defines the binary assets attached to GitHub Releases.
+
+## Impact
+
+The release workflow and release guide change. Builds and source installs
+keep using the existing Rust workspace.

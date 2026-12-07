@@ -1,0 +1,15 @@
+# 0001 — Architecture
+
+## Decision
+
+- Rust everywhere: tokio for async, Topcoat for the server-rendered web UI.
+- One central server per deployment, shared by every terminal (CLI, MCP, web, plugins). Trial servers run in Docker.
+- One database per deployment. PostgreSQL is the reference backend. The original
+  decision included separate SQLite and Supabase adapters.
+  [ADR 0005](0005-storage-and-speed.md#storage-boundary) supersedes the Supabase
+  adapter with a direct connection through the PostgreSQL adapter.
+- azami defines its own database schema and stored data format. It provides no database schema or data compatibility with other orchestration systems.
+- Plugins hook into the core through named actions and filters, in the style of WordPress. Plugins live in `plugins/`.
+- [ADR 0002](0002-layout-and-boundaries.md) defines the repository layout and dependency boundaries.
+- First applications: `apps/cli`, `apps/mcp`, `apps/web`. First plugin: `plugins/herdr`. Formation is built first.
+- Open source under MIT, in English, from the first commit.

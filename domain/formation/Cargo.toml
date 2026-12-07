@@ -1,0 +1,19 @@
+[package]
+name = "azami-formation"
+description = "Formation domain model for Runs, Members, and Assignments."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_spanned = { version = "1.1", features = ["serde"] }
+thiserror = "2"
+toml = "1.2"
+
+[dev-dependencies]
+proptest = { version = "1.12", default-features = false, features = ["std"] }
+
+[lints]
+workspace = true

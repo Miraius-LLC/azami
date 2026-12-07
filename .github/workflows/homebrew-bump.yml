@@ -1,0 +1,85 @@
+name: Update Homebrew formula
+
+# Switch to cargo-dist bottles when the repository is public.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  bump:
+    if: ${{ !github.event.deleted }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out release
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: source
+          persist-credentials: false
+      - name: Resolve release tag
+        id: release
+        working-directory: source
+        shell: bash
+        run: |
+          tag="$GITHUB_REF_NAME"
+          revision="$(git rev-parse --verify --end-of-options "refs/tags/$tag^{commit}")"
+          cargo run --quiet --locked --package xtask -- require-release-version "$tag" "$revision"
+          printf 'tag=%s\nversion=%s\nrevision=%s\n' "$tag" "${tag#v}" "$revision" >> "$GITHUB_OUTPUT"
+      - name: Check out Homebrew tap
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Miraius-LLC/homebrew-tap
+          ref: main
+          path: tap
+          ssh-key: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+      - name: Update azami formula
+        working-directory: tap
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+          RELEASE_VERSION: ${{ steps.release.outputs.version }}
+          RELEASE_REVISION: ${{ steps.release.outputs.revision }}
+        run: |
+          if [[ -f Formula/azami.rb ]]; then
+            current_tag="$(sed -nE 's/^[[:space:]]+tag:[[:space:]]+"([^"]+)",[[:space:]]*$/\1/p' Formula/azami.rb)"
+            decision="$(cd ../source && cargo run --quiet --locked --package xtask -- compare-release-tags "$RELEASE_TAG" "$current_tag")"
+            if [[ "$decision" == skip ]]; then
+              echo "The azami formula already points to $current_tag or a newer release."
+              exit 0
+            fi
+          fi
+
+          mkdir -p Formula
+          cat > Formula/azami.rb <<FORMULA
+          class Azami < Formula
+            desc "Coordinate coding agents in formations"
+            homepage "https://github.com/Miraius-LLC/azami"
+            url "ssh://git@github.com/Miraius-LLC/azami.git",
+                tag:      "$RELEASE_TAG",
+                revision: "$RELEASE_REVISION"
+            license "MIT"
+
+            depends_on "rust" => :build
+
+            def install
+              system "cargo", "install", *std_cargo_args(path: "apps/azami")
+            end
+
+            test do
+              assert_match "$RELEASE_VERSION", shell_output("#{bin}/azami --version")
+            end
+          end
+          FORMULA
+
+          git add -- Formula/azami.rb
+          if git diff --cached --quiet -- Formula/azami.rb; then
+            echo "The azami formula is already up to date."
+            exit 0
+          fi
+          git -c user.name='github-actions[bot]' \
+              -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              commit -m "azami $RELEASE_VERSION"
+          git push origin HEAD:refs/heads/main

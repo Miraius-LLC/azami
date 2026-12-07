@@ -1,0 +1,8 @@
+{"start":{"definition":{"id":"team","coordinator":"lead","roles":[{"id":"lead"},{"id":"worker"}],"assignment_defaults":{"touching":["docs/"],"acceptance":["Docs render"]}},"definition_digest":"fixture-digest","azami_version":"0.1.0","policy_version":"1"}}
+{"seat_member":{"member":"lead-member","role":"lead"}}
+{"issue_assignment":{"by":"lead-member","assignment":{"id":"assignment-1","member":"worker-member","summary":"Check the example","touching":["docs/guide.md"],"acceptance":["The example runs"]}}}
+{"handover_assignment":{"by":"lead-member","assignment":"assignment-1","successor":"successor"}}
+{"acknowledge_assignment":{"by":"successor","assignment":"assignment-1"}}
+{"record_report":{"assignment":"assignment-1","report":{"id":"report-1","kind":"progress","by":"successor"}}}
+{"record_report":{"assignment":"assignment-1","report":{"id":"report-2","kind":"result","by":"successor"}}}
+{"close_assignment":{"by":"lead-member","assignment":"assignment-1"}}

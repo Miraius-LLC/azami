@@ -1,0 +1,18 @@
+# Enable hooks with `mise exec -- lefthook install`.
+source_dir: .config/lefthook
+
+pre-commit:
+  scripts:
+    check-conflict-markers.sh:
+      runner: bash
+  commands:
+    gitleaks:
+      run: mise exec -- gitleaks git . --staged --redact --no-banner
+    rustfmt:
+      run: mise exec -- cargo fmt --all -- --check
+
+pre-push:
+  scripts:
+    check-release-version.sh:
+      runner: sh
+      use_stdin: true

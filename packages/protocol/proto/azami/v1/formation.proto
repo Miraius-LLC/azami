@@ -1,0 +1,348 @@
+// Phase 1 Formation RPCs served over Connect on HTTP. Authentication uses
+// scoped bearer credentials on the transport. TLS is required beyond loopback.
+//
+// Evolve this package additively. Preserve published RPC and field names,
+// field types and cardinality, and field and enum numbers. Never reuse a
+// number. Reserve names and numbers of retired fields and enum values.
+// Add enum values with new numbers and tolerate unknown values from newer
+// peers without treating them as recognized actions or evidence.
+//
+// Open question: choose and pin schema lint and compatibility checks before
+// wiring them into the workspace check. The encoding for observations that
+// resolve a missing handoff, including evidence of no handoff, is also open.
+
+syntax = "proto3";
+
+package azami.v1;
+
+import "google/protobuf/timestamp.proto";
+
+// Negotiates compatibility before a client or Worker uses other RPCs.
+service HandshakeService {
+  // Exchange version ranges and advertised capabilities on connection.
+  rpc Handshake(HandshakeRequest) returns (HandshakeResponse);
+}
+
+// Streams Deliveries to Workers and accepts their Receipts.
+service WorkerService {
+  // Open an outbound subscription from a Worker to the server.
+  rpc SubscribeDeliveries(SubscribeDeliveriesRequest) returns (stream Delivery);
+
+  // Record Worker handoff evidence or an agent-side Receipt.
+  rpc RecordDeliveryReceipt(RecordDeliveryReceiptRequest) returns (RecordDeliveryReceiptResponse);
+}
+
+// Starts Runs, creates Assignments, and exchanges Member reports.
+service FormationService {
+  // Validate a TOML Formation and start a Run when it is valid.
+  rpc StartRun(StartRunRequest) returns (StartRunResponse);
+
+  // Create a bounded Assignment and schedule its Message for Delivery.
+  rpc CreateAssignment(CreateAssignmentRequest) returns (CreateAssignmentResponse);
+
+  // Record a progress or result report from the assigned Member.
+  rpc SubmitReport(SubmitReportRequest) returns (SubmitReportResponse);
+
+  // Read reports for an Assignment from the server's ledger.
+  rpc ListAssignmentReports(ListAssignmentReportsRequest) returns (ListAssignmentReportsResponse);
+}
+
+// Version range and advertised capabilities of one peer.
+message PeerCompatibility {
+  // Highest supported protocol version, expressed as a positive integer.
+  uint32 version = 1;
+
+  // Lowest supported version, inclusive. It must be positive and at most version.
+  uint32 minimum_supported_version = 2;
+
+  // Stable capability identifiers the peer supports. Use an optional feature
+  // only when the other peer advertises it. Unknown identifiers are ignored.
+  repeated string capabilities = 3;
+}
+
+// Compatibility information sent by a client or Worker before any other RPC.
+message HandshakeRequest {
+  // The caller's supported version range and advertised capabilities.
+  PeerCompatibility peer = 1;
+}
+
+// The server's compatibility information and decision on the handshake.
+message HandshakeResponse {
+  // The server's supported version range and advertised capabilities.
+  PeerCompatibility peer = 1;
+
+  oneof outcome {
+    // The highest version within both peers' supported ranges.
+    uint32 negotiated_version = 2;
+
+    // The reason the handshake was rejected and how to proceed.
+    HandshakeRejection rejection = 3;
+  }
+}
+
+// A handshake rejection that prevents further Formation or Worker RPCs.
+message HandshakeRejection {
+  // Machine-readable reasons for rejecting a handshake.
+  enum Code {
+    // No reason was specified.
+    CODE_UNSPECIFIED = 0;
+
+    // The reported version range is missing or invalid.
+    CODE_INVALID_VERSION_RANGE = 1;
+
+    // No protocol version is supported by both peers.
+    CODE_INCOMPATIBLE_VERSION = 2;
+  }
+
+  // Why version negotiation failed.
+  Code code = 1;
+
+  // The next command to run to correct the reported rejection.
+  string next_command = 2;
+}
+
+// Opens or reopens the stream for the authenticated Worker's Node.
+// The server uses its ledger to select that Node's outstanding Deliveries.
+// After reconnect, the Worker can return outstanding Receipts via the unary RPC.
+message SubscribeDeliveriesRequest {}
+
+// Tells the Worker whether to hand off a Message or reconcile its prior outcome.
+enum DeliveryAction {
+  // No action is specified. Leave the Message untouched.
+  DELIVERY_ACTION_UNSPECIFIED = 0;
+
+  // Hand off a Message whose pane handoff has not occurred.
+  DELIVERY_ACTION_HAND_OFF = 1;
+
+  // Look for evidence about the prior handoff without injecting the Message.
+  DELIVERY_ACTION_RECONCILE = 2;
+}
+
+// A server-managed handoff of an Assignment Message to an existing pane.
+message Delivery {
+  // Stable identifier for this Delivery, retained across reconnects.
+  string delivery_id = 1;
+
+  // The Run containing the Assignment.
+  string run_id = 2;
+
+  // The Assignment associated with the Message.
+  string assignment_id = 3;
+
+  // The Member targeted by the Delivery.
+  string member_id = 4;
+
+  // Existing pane selected by the server for handoff on the Worker's Node.
+  string pane_id = 5;
+
+  // The Message associated with this Delivery.
+  Message message = 6;
+
+  // The server's instruction for this offer.
+  DeliveryAction action = 7;
+}
+
+// A unit of communication sent to a recipient in a Run.
+message Message {
+  // Stable identifier of the Message.
+  string message_id = 1;
+
+  // Text to hand off to the target pane.
+  string body = 2;
+}
+
+// The evidenced stages of one Delivery. These are separate from Assignment
+// acknowledgment, reporting, and closure.
+enum ReceiptStage {
+  // No stage is specified.
+  RECEIPT_STAGE_UNSPECIFIED = 0;
+
+  // The server accepted the Delivery for dispatch.
+  RECEIPT_STAGE_SENT = 1;
+
+  // The Worker handed the Message to the target pane.
+  RECEIPT_STAGE_RECEIVED = 2;
+
+  // An agent-side hook confirmed acceptance of the input to start a turn.
+  RECEIPT_STAGE_TURN_STARTED = 3;
+}
+
+// The origin of a Receipt. Screen observations are supporting evidence
+// and cannot establish that a turn started.
+enum ReceiptSource {
+  // No source is specified.
+  RECEIPT_SOURCE_UNSPECIFIED = 0;
+
+  // The server recorded dispatch acceptance.
+  RECEIPT_SOURCE_SERVER = 1;
+
+  // The Worker observed successful handoff to the pane.
+  RECEIPT_SOURCE_WORKER = 2;
+
+  // An agent-side hook confirmed acceptance of the input.
+  RECEIPT_SOURCE_AGENT_HOOK = 3;
+}
+
+// Evidence for one stage of a Delivery, including its source.
+message DeliveryReceipt {
+  // The original Delivery to which this evidence belongs.
+  string delivery_id = 1;
+
+  // The stage established by this evidence.
+  ReceiptStage stage = 2;
+
+  // The component that produced the evidence.
+  ReceiptSource source = 3;
+
+  // When the source observed the fact, if known. The server records its
+  // own Event timestamp separately.
+  google.protobuf.Timestamp source_at = 4;
+}
+
+// Submits evidence from a Worker. The server records SENT itself. A Worker
+// submits RECEIVED from the Worker or TURN_STARTED from the agent-side hook.
+message RecordDeliveryReceiptRequest {
+  // Caller-chosen command ID. Reuse it when retrying the same operation.
+  string command_id = 1;
+
+  // Evidence observed for the original Delivery.
+  DeliveryReceipt receipt = 2;
+}
+
+// Identifies the server's durable record of the Receipt.
+message RecordDeliveryReceiptResponse {
+  // Identifier of the Event recording the Receipt. A replay returns the same ID.
+  string event_id = 1;
+}
+
+// Requests a Run start from a TOML Formation. The server rejects invalid
+// TOML or unknown keys with a source location and creates no Run.
+message StartRunRequest {
+  // Caller-chosen command ID. Reuse it when retrying the same operation.
+  string command_id = 1;
+
+  // TOML text of the Formation to validate and run.
+  string formation_toml = 2;
+}
+
+// Identifies the new Run and its recorded start facts.
+message StartRunResponse {
+  // Stable identifier of the Run, including when the command is retried.
+  string run_id = 1;
+
+  // Digest identifying the validated Formation definition.
+  string formation_definition_digest = 2;
+
+  // azami version recorded when the Run started.
+  string azami_version = 3;
+
+  // Policy version recorded when the Run started.
+  string policy_version = 4;
+}
+
+// Creates a bounded Assignment from the coordinator to a Member in the Run.
+message CreateAssignmentRequest {
+  // Caller-chosen command ID. Reuse it when retrying the same operation.
+  string command_id = 1;
+
+  // The Run whose coordinator gives the Assignment.
+  string run_id = 2;
+
+  // The Member seated in the Run who will receive the Assignment.
+  string member_id = 3;
+
+  // Non-empty summary of the work to perform.
+  string summary = 4;
+
+  // Repository-relative paths the Member may edit. An empty list means read-only.
+  repeated string editable_paths = 5;
+
+  // Non-empty list of conditions for the coordinator to check before closure.
+  repeated string acceptance_criteria = 6;
+}
+
+// Identifies an Assignment recorded by the server.
+message CreateAssignmentResponse {
+  // Stable Assignment identifier, including when the command is retried.
+  string assignment_id = 1;
+}
+
+// The purpose of a report on an open Assignment.
+enum ReportKind {
+  // No report kind was specified.
+  REPORT_KIND_UNSPECIFIED = 0;
+
+  // The Member is reporting progress.
+  REPORT_KIND_PROGRESS = 1;
+
+  // The Member is reporting a result for the coordinator to evaluate.
+  REPORT_KIND_RESULT = 2;
+}
+
+// Submits a report from the assigned Member. A report leaves the Assignment
+// open for the coordinator's closure decision.
+message SubmitReportRequest {
+  // Caller-chosen command ID. Reuse it when retrying the same operation.
+  string command_id = 1;
+
+  // The Assignment to which the caller is reporting.
+  string assignment_id = 2;
+
+  // Whether this reports progress or a result.
+  ReportKind kind = 3;
+
+  // Report text to store under the content retention policy after redaction.
+  string body = 4;
+}
+
+// Confirms the durable recording of a Member report.
+message SubmitReportResponse {
+  // Stable report identifier, including when the command is retried.
+  string report_id = 1;
+}
+
+// Requests a page of reports visible to this caller for one Assignment.
+message ListAssignmentReportsRequest {
+  // The Assignment whose reports to read.
+  string assignment_id = 1;
+
+  // Opaque token from a preceding page in this Assignment's history.
+  string page_token = 2;
+
+  // Requested maximum entries. Zero uses the server default.
+  uint32 page_size = 3;
+}
+
+// A page of report records ordered by the ledger.
+message ListAssignmentReportsResponse {
+  // Visible reports in ascending ledger sequence order.
+  repeated AssignmentReport reports = 1;
+
+  // Token for the next page. Empty when this is the last page.
+  string next_page_token = 2;
+}
+
+// A recorded Member report as visible to the coordinator or another
+// authorized client. Metadata remains available after content expires.
+message AssignmentReport {
+  // Stable identifier of the report.
+  string report_id = 1;
+
+  // The Assignment this report concerns.
+  string assignment_id = 2;
+
+  // The assigned Member who made the report.
+  string member_id = 3;
+
+  // Whether the Member reported progress or a result.
+  ReportKind kind = 4;
+
+  // Redacted text when available to the caller. Absent when the body has expired.
+  optional string body = 5;
+
+  // Position of the report Event in the ledger's global order.
+  uint64 sequence = 6;
+
+  // When the server recorded the report Event.
+  google.protobuf.Timestamp occurred_at = 7;
+}

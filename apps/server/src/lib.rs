@@ -1,0 +1,463 @@
+//! Central server for the Formation ledger and its client API.
+
+pub use azami_formation as formation;
+pub use azami_storage::{MigrationFailure, MigrationRemediation, StorageError};
+
+mod config;
+mod metrics;
+
+pub use config::{Config, ListenerConfigError};
+
+use std::io;
+use std::net::SocketAddr;
+use std::sync::{
+    Arc, OnceLock,
+    atomic::{AtomicBool, Ordering},
+};
+use std::time::Duration;
+
+use axum::{
+    Router,
+    extract::{Request, State},
+    http::{StatusCode, header},
+    middleware::{self, Next},
+    response::Response,
+    routing::get,
+};
+use axum_server::{Handle, tls_rustls::RustlsConfig};
+use azami_core::{Hooks, ServerStarted};
+use azami_storage::{Backend, MigrationMode, Storage};
+use secrecy::{ExposeSecret as _, SecretString};
+use sha2::{Digest as _, Sha256};
+use subtle::{Choice, ConstantTimeEq as _};
+use tokio::net::TcpListener;
+use tokio::time::{Instant, timeout, timeout_at};
+
+use config::{DEFAULT_DATABASE_URL, TokenHash};
+
+const STARTUP_BUDGET: Duration = Duration::from_secs(10);
+const LEDGER_PROBE_BUDGET: Duration = Duration::from_secs(1);
+const REQUEST_DRAIN: Duration = Duration::from_secs(9);
+const SHUTDOWN_BUDGET: Duration = Duration::from_secs(10);
+async fn authorize(
+    State(hashes): State<Arc<[TokenHash]>>,
+    request: Request,
+    next: Next,
+) -> Result<Response, StatusCode> {
+    let value = request
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+    let (scheme, token) = value.split_once(' ').ok_or(StatusCode::UNAUTHORIZED)?;
+    if !scheme.eq_ignore_ascii_case("bearer") || token.is_empty() {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    let digest: TokenHash = Sha256::digest(token.as_bytes()).into();
+    let matched = hashes.iter().fold(Choice::from(0), |matched, hash| {
+        matched | hash.ct_eq(&digest)
+    });
+    if bool::from(matched) {
+        Ok(next.run(request).await)
+    } else {
+        Err(StatusCode::UNAUTHORIZED)
+    }
+}
+
+fn api(hashes: Vec<TokenHash>) -> Router {
+    Router::new()
+        .fallback(|| async { StatusCode::SERVICE_UNAVAILABLE })
+        .layer(middleware::from_fn_with_state(Arc::from(hashes), authorize))
+}
+
+fn probes<F, Fut>(ready: Arc<AtomicBool>, ledger_reachable: F) -> Router
+where
+    F: Fn() -> Fut + Clone + Send + Sync + 'static,
+    Fut: Future<Output = bool> + Send + 'static,
+{
+    let metrics = Arc::new(metrics::Metrics::new());
+    let ledger_metrics = Arc::clone(&metrics);
+    let probes = Router::new()
+        .route("/livez", get(|| async { StatusCode::OK }))
+        .route(
+            "/readyz",
+            get(move |State(ready): State<Arc<AtomicBool>>| async move {
+                if !ready.load(Ordering::Acquire) {
+                    return StatusCode::SERVICE_UNAVAILABLE;
+                }
+                let reachable = timeout(LEDGER_PROBE_BUDGET, ledger_reachable())
+                    .await
+                    .unwrap_or(false);
+                ledger_metrics.record_ledger_check(reachable);
+                if reachable && ready.load(Ordering::Acquire) {
+                    StatusCode::OK
+                } else {
+                    StatusCode::SERVICE_UNAVAILABLE
+                }
+            }),
+        )
+        .with_state(ready);
+    metrics::with_metrics(probes, metrics)
+}
+
+fn invalid(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, message)
+}
+
+/// Check readiness through the same effective loopback endpoint as the service.
+pub async fn check_ready(config: &Config) -> io::Result<()> {
+    let response = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(2))
+        .build()
+        .map_err(|_| io::Error::other("Could not prepare the health client"))?
+        .get(format!("http://{}/readyz", config.health_address()))
+        .send()
+        .await
+        .map_err(|_| io::Error::other("The readiness listener is unavailable"))?;
+    if response.status() == StatusCode::OK {
+        Ok(())
+    } else {
+        Err(io::Error::other("The server is not ready"))
+    }
+}
+
+fn database_url(config: &mut Config, remote: bool) -> io::Result<SecretString> {
+    let configured = config.database_url.take();
+    if config.require_postgres {
+        return configured
+            .filter(|url| Backend::from_url(url.expose_secret()) == Ok(Backend::Postgres))
+            .ok_or_else(|| {
+                invalid("Configure a PostgreSQL database URL for the reference container")
+            });
+    }
+
+    configured
+        .or_else(|| (!remote).then(|| SecretString::from(DEFAULT_DATABASE_URL)))
+        .ok_or_else(|| invalid("Configure the database URL for this deployment"))
+}
+
+async fn migrate_at_startup(database_url: SecretString) -> io::Result<Storage> {
+    let deadline = Instant::now() + STARTUP_BUDGET;
+    let storage = timeout_at(deadline, Storage::connect(database_url.expose_secret()))
+        .await
+        .map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::TimedOut,
+                "Timed out connecting to the ledger",
+            )
+        })?
+        .map_err(io::Error::other)?;
+    storage
+        .migrate(MigrationMode::Startup {
+            budget: deadline.saturating_duration_since(Instant::now()),
+        })
+        .await
+        .map_err(io::Error::other)?;
+    Ok(storage)
+}
+
+/// Apply pending ledger migrations without starting either listener.
+pub async fn migrate(mut config: Config) -> io::Result<()> {
+    let remote = !config.require_postgres
+        && config.database_url.is_none()
+        && config
+            .api_addresses()
+            .await?
+            .iter()
+            .any(|address| !address.ip().is_loopback());
+    let database_url = database_url(&mut config, remote)?;
+    Storage::connect(database_url.expose_secret())
+        .await
+        .map_err(io::Error::other)?
+        .migrate(MigrationMode::Explicit)
+        .await
+        .map_err(io::Error::other)
+}
+
+/// Serve the API and loopback health probes until SIGTERM or Ctrl-C.
+pub async fn serve(mut config: Config, hooks: &Hooks) -> io::Result<()> {
+    let addresses = config.api_addresses().await?;
+    let health_address = config.health_address();
+    if addresses
+        .iter()
+        .any(|address| address.port() == health_address.port())
+    {
+        return Err(ListenerConfigError::PortConflict.into());
+    }
+    let remote = addresses.iter().any(|address| !address.ip().is_loopback());
+    if remote && (config.tls.is_none() || config.token_hashes.is_empty()) {
+        return Err(invalid(
+            "Non-loopback API listeners require TLS and bearer authentication",
+        ));
+    }
+    let tls = match &config.tls {
+        Some((cert, key)) => Some(
+            RustlsConfig::from_pem_file(cert, key)
+                .await
+                .map_err(|_| invalid("Could not load the TLS certificate and key"))?,
+        ),
+        None => None,
+    };
+    let database_url = database_url(&mut config, remote)?;
+
+    #[cfg(unix)]
+    let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let signal = async {
+        #[cfg(unix)]
+        tokio::select! {
+            _ = sigterm.recv() => Ok(()),
+            result = tokio::signal::ctrl_c() => result,
+        }
+        #[cfg(not(unix))]
+        tokio::signal::ctrl_c().await
+    };
+
+    let probe_listener = TcpListener::bind(health_address).await?;
+    let probe_handle: Handle<SocketAddr> = Handle::new();
+    let ready = Arc::new(AtomicBool::new(false));
+    let ledger = Arc::new(OnceLock::<Storage>::new());
+    let probe_ledger = Arc::clone(&ledger);
+    let probe_router = probes(Arc::clone(&ready), move || {
+        let ledger = Arc::clone(&probe_ledger);
+        async move {
+            match ledger.get() {
+                Some(storage) => storage.is_reachable().await,
+                None => false,
+            }
+        }
+    });
+    let probe_server = axum_server::from_tcp(probe_listener.into_std()?)?
+        .handle(probe_handle.clone())
+        .serve(probe_router.into_make_service());
+
+    tracing::info!(%health_address, "Waiting for ledger migrations");
+    tokio::pin!(probe_server, signal);
+    let storage = tokio::select! {
+        result = &mut probe_server => return result,
+        result = &mut signal => return result,
+        result = migrate_at_startup(database_url) => result?,
+    };
+    ledger.get_or_init(|| storage);
+
+    let listener = TcpListener::bind(&addresses[..]).await?;
+    let listen = listener.local_addr()?;
+    let api_handle: Handle<SocketAddr> = Handle::new();
+    let api_handle_for_server = api_handle.clone();
+    let listener = listener.into_std()?;
+    let api_service = api(config.token_hashes).into_make_service();
+    let api_server = async move {
+        match tls {
+            Some(tls) => {
+                axum_server::from_tcp_rustls(listener, tls)?
+                    .handle(api_handle_for_server)
+                    .serve(api_service)
+                    .await
+            }
+            None => {
+                axum_server::from_tcp(listener)?
+                    .handle(api_handle_for_server)
+                    .serve(api_service)
+                    .await
+            }
+        }
+    };
+    ready.store(true, Ordering::Release);
+    tracing::info!(%listen, %health_address, "Server listening");
+    hooks.server_started.run(&ServerStarted {
+        listen: listen.to_string(),
+    });
+
+    tokio::pin!(api_server);
+    let signal_result = tokio::select! {
+        result = &mut api_server => return result,
+        result = &mut probe_server => return result,
+        result = &mut signal => result,
+    };
+
+    ready.store(false, Ordering::Release);
+    tracing::info!("Server draining");
+    api_handle.graceful_shutdown(Some(REQUEST_DRAIN));
+    probe_handle.graceful_shutdown(Some(REQUEST_DRAIN));
+    match timeout(SHUTDOWN_BUDGET, async {
+        tokio::try_join!(api_server, probe_server)
+    })
+    .await
+    {
+        Ok(result) => {
+            result?;
+        }
+        Err(_) => tracing::warn!("Shutdown deadline reached"),
+    }
+    signal_result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn start_router(router: Router) -> (String, tokio::task::JoinHandle<io::Result<()>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move { axum::serve(listener, router).await });
+        (base_url, task)
+    }
+
+    #[tokio::test]
+    async fn liveness_succeeds_while_ledger_readiness_is_deferred() {
+        let (base, task) = start_router(probes(Arc::new(AtomicBool::new(false)), || async {
+            panic!("a starting server must not attempt a ledger probe")
+        }))
+        .await;
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let response = client.get(format!("{base}/metrics")).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "application/openmetrics-text; version=1.0.0; charset=utf-8"
+        );
+        let body = response.text().await.unwrap();
+        assert!(body.contains("# TYPE azami_server_readiness_checks counter"));
+        assert!(body.contains("# TYPE azami_server_ledger_checks counter"));
+        assert!(body.ends_with("# EOF\n"));
+        for family in ["readiness", "ledger"] {
+            for outcome in ["ready", "unavailable"] {
+                assert!(body.contains(&format!(
+                    "azami_server_{family}_checks_total{{outcome=\"{outcome}\"}} 0\n"
+                )));
+            }
+        }
+        for (path, expected) in [
+            ("livez", StatusCode::OK),
+            ("readyz", StatusCode::SERVICE_UNAVAILABLE),
+        ] {
+            let response = client.get(format!("{base}/{path}")).send().await.unwrap();
+            assert_eq!(response.status(), expected);
+            assert!(response.bytes().await.unwrap().is_empty());
+        }
+        let body = client
+            .get(format!("{base}/metrics"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(body.contains("azami_server_readiness_checks_total{outcome=\"unavailable\"} 1\n"));
+        assert!(body.contains("azami_server_ledger_checks_total{outcome=\"unavailable\"} 0\n"));
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn readiness_tracks_ledger_loss_and_recovery_after_startup() {
+        let ready = Arc::new(AtomicBool::new(true));
+        let reachable = Arc::new(AtomicBool::new(true));
+        let ledger_reachable = reachable.clone();
+        let probe_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls = Arc::clone(&probe_calls);
+        let (base, task) = start_router(probes(ready, move || {
+            calls.fetch_add(1, Ordering::Relaxed);
+            std::future::ready(ledger_reachable.load(Ordering::Acquire))
+        }))
+        .await;
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        for (is_reachable, expected) in [
+            (true, StatusCode::OK),
+            (false, StatusCode::SERVICE_UNAVAILABLE),
+            (true, StatusCode::OK),
+        ] {
+            reachable.store(is_reachable, Ordering::Release);
+            let live = client.get(format!("{base}/livez")).send().await.unwrap();
+            let ready = client.get(format!("{base}/readyz")).send().await.unwrap();
+            assert_eq!(live.status(), StatusCode::OK);
+            assert_eq!(ready.status(), expected);
+        }
+        let scrape = || client.get(format!("{base}/metrics"));
+        for _ in 0..2 {
+            let response = scrape().send().await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = response.text().await.unwrap();
+            for family in ["readiness", "ledger"] {
+                assert!(body.contains(&format!(
+                    "azami_server_{family}_checks_total{{outcome=\"ready\"}} 2\n"
+                )));
+                assert!(body.contains(&format!(
+                    "azami_server_{family}_checks_total{{outcome=\"unavailable\"}} 1\n"
+                )));
+            }
+            assert_eq!(
+                body.lines().filter(|line| !line.starts_with('#')).count(),
+                4
+            );
+            assert_eq!(probe_calls.load(Ordering::Relaxed), 3);
+        }
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn migrated_sqlite_pool_passes_the_ledger_probe() {
+        let storage = migrate_at_startup(SecretString::from("sqlite://:memory:"))
+            .await
+            .unwrap();
+        assert!(storage.is_reachable().await);
+    }
+
+    #[tokio::test]
+    async fn readiness_fails_when_ledger_query_exceeds_budget() {
+        let (base, task) = start_router(probes(
+            Arc::new(AtomicBool::new(true)),
+            std::future::pending,
+        ))
+        .await;
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(2))
+            .build()
+            .unwrap();
+        let response = client.get(format!("{base}/readyz")).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let metrics = client
+            .get(format!("{base}/metrics"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(metrics.contains("azami_server_ledger_checks_total{outcome=\"unavailable\"} 1\n"));
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn api_requires_bearer_authentication_and_has_no_probe_routes() {
+        let token = "test-only-client-token";
+        let (base, task) = start_router(api(vec![Sha256::digest(token.as_bytes()).into()])).await;
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let request = || client.get(format!("{base}/livez"));
+        assert_eq!(
+            request().send().await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            request()
+                .bearer_auth("wrong-token")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        for path in ["livez", "readyz", "metrics"] {
+            let response = client
+                .get(format!("{base}/{path}"))
+                .bearer_auth(token)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert!(response.bytes().await.unwrap().is_empty());
+        }
+        task.abort();
+    }
+}
