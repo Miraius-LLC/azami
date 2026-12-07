@@ -11,7 +11,7 @@ happened and avoid duplicate input.
 
 - Add a reusable Rust handoff and evidence interface in `azami-message`.
 - Add a small `azami-agent-runtime` package for the runtime identification
-  and capability facts used to choose a delivery path.
+  and built-in versioned TOML definitions used to select candidate routes.
 - Deliver text to verified Claude Code and Codex sessions through their
   native paths, with Herdr available for eligible existing agents.
 - Connect those outcomes to the existing Delivery and Receipt protocol
@@ -33,6 +33,7 @@ None.
 
 The change affects the Worker, bundled Herdr provider, reusable Rust
 packages, and their workspace dependency rules. It uses the existing
-server ledger, client intents, and receipt RPC. It coordinates with
+server ledger and receipt RPC, with configuration and server access
+composed through `azami-config` and `azami-client`. It coordinates with
 `add-localized-messages`, `add-herdr-formation-picker`, and
 `define-mcp-tools`.

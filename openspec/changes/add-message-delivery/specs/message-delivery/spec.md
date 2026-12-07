@@ -7,21 +7,50 @@ available for each stage of a server-managed Delivery.
 
 ## ADDED Requirements
 
-### Requirement: Expose reusable handoff and runtime interfaces
+### Requirement: Expose a reusable handoff interface
 
-`azami-message` SHALL expose a generic public Rust interface for a
-bounded text handoff and a read-only lookup of evidence associated
-with a prior handoff. It SHALL distinguish confirmed handoff, proven
-non-submission, and uncertain submission. `azami-agent-runtime`
-SHALL define stable runtime identifiers, canonical display names,
-optional recognized versions, and typed capability facts for Claude
-Code and Codex. Both packages SHALL be usable independently of
-Formation, Herdr, and localization.
+`azami-message` SHALL expose a public Rust interface for a bounded
+text handoff and read-only evidence lookup. It SHALL distinguish
+confirmed handoff, proven non-submission, and uncertain submission.
+It SHALL be usable independently of Formation, Herdr, localization,
+application configuration and server access.
 
 #### Scenario: Use the interface outside a Formation
 
 - **WHEN** a caller supplies its own correlation key and destination through a supported adapter
 - **THEN** it can hand off text and inspect the outcome without constructing a Run, Member, or Herdr pane type
+
+### Requirement: Load strict versioned runtime definitions
+
+`azami-agent-runtime` SHALL embed v1 TOML for Claude Code and Codex.
+Each `AgentDefinition` SHALL require an integer format `version`,
+stable `id`, and canonical `display_name`, with an optional typed
+`native_delivery` candidate. The loader SHALL check the definition
+format version before validating version-specific fields. Version 1
+SHALL reject unknown keys and unsupported native routes.
+
+#### Scenario: Load the bundled v1 definitions
+
+- **WHEN** the runtime library reads its bundled definitions
+- **THEN** the stable IDs `claude-code` and `codex` resolve to their canonical product names and the typed candidates `session-socket` and `session-queue`, respectively
+- **AND** the definitions expose no live session version or availability
+
+#### Scenario: Reject an unknown field in the current format
+
+- **WHEN** a version 1 definition contains an unknown key
+- **THEN** the parser rejects the definition and identifies the invalid field
+
+#### Scenario: Check the version before the current format fields
+
+- **WHEN** a valid TOML document declares an unsupported integer format version and includes a key unknown in version 1
+- **THEN** the parser reports the unsupported version before checking the version 1 fields
+
+### Requirement: Observe live runtime facts at the adapter
+
+Adapters SHALL observe the live runtime version and verify native
+route availability separately from the runtime definition.
+`azami-agent-runtime` SHALL remain independent of Formation, Herdr,
+localization, application configuration, and server access.
 
 #### Scenario: Report a runtime with incomplete information
 

@@ -187,40 +187,38 @@ hosting a session, such as Claude Code, Codex, or Gemini CLI. A Formation Member
 Messages on a Node, and the Node is the computer. A runtime can host
 sessions outside a Formation.
 
-The first descriptor contains:
+Embed the Claude Code and Codex v1 TOML definitions in
+`azami-agent-runtime`. An `AgentDefinition` has four fields: integer
+format `version`, stable `id`, canonical `display_name`, and optional
+typed `native_delivery` candidate. The bundled IDs and candidate
+routes are `claude-code` with `session-socket` and `codex` with
+`session-queue`. Check the format version before decoding the v1
+shape, reject unknown keys and route values, and test ID uniqueness
+across the built-ins. Product names remain in their canonical form.
+Presentation clients localize the surrounding labels.
 
-- A stable runtime ID and its canonical display name. Example IDs are
-  `claude-code` and `codex`. Gemini CLI illustrates a future
-  `gemini-cli` entry. Keep product names in their canonical form
-  across languages. Localize labels such as
-  "Runtime", "Unknown", and descriptions in the presentation layer.
-- A recognized version, when the owning adapter can obtain it from
-  a supported command or session handshake. Keep version detection
-  at the integration boundary and retain an unknown value if it
-  fails. Keep session identity separate from runtime identity.
-- Typed capability facts for supported facilities, such as
-  cross-session input, queue or direct turn submission, lifecycle
-  hooks, and Monitor. Distinguish support in a version from actual
-  availability in the bound session. Keep endpoint discovery and
-  invocation in the adapter. A runtime ID or version alone cannot
-  authorize native delivery.
+Adapters observe the installed runtime version and native-route
+availability for the verified session. The definition's version
+identifies its data format. Its route identifies a possibility.
+The Worker selects a native adapter only after checking the session
+binding and positive availability. Missing evidence stays unknown.
 
 Keep `azami-agent-runtime`, `azami-message`, and `azami-i18n`
-independent of each other and of Formation and Herdr. ADR 0002 and the
-workspace checker should express the narrow Worker-to-package edges. The Worker consumes runtime
-facts and chooses a handoff adapter. The Herdr provider exposes its
-observations through the public plugin contract. The Worker maps them
-to the shared descriptor, preserving the bundled provider's existing
-workspace dependency rule. A UI can display the canonical name and
-localize surrounding text independently. Provider process execution stays in adapters. The descriptor needs
-no registry service.
+independent of each other and of Formation and Herdr. The Worker
+composes the runtime definition and delivery APIs with settings from
+`azami-config` and server access through `azami-client`. Neither
+`azami-message` nor `azami-agent-runtime` depends on the configuration
+or server client package. The Herdr provider exposes observations
+through the public plugin contract, and the Worker maps them locally.
+Record these dependencies in ADR 0002 and enforce them with the
+workspace checker during implementation.
 
 ## v0.0.2 scope
 
 - Implement the Claude Code socket and Codex native queue in the
   Worker-side adapters, plus text handoff to an existing, verified Herdr
-  agent. Ship the two runtime IDs, canonical names, and relevant version
-  and capability facts. Use the Herdr route under the pre-submission
+  agent. Ship two built-in runtime definitions and observe live versions
+  and availability through the adapters. Use the Herdr route under the pre-submission
   conditions above. An installation lacking correlated agent-side
   evidence leaves `turn_started` unknown.
 - Verify each native path, unsupported capability routing to Herdr,

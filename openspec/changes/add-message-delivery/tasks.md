@@ -4,17 +4,21 @@
 
 - [ ] 1.1 Add the public `azami-message` text handoff and evidence
   interface, with tests that use caller-provided identifiers and targets.
-- [ ] 1.2 Add the public `azami-agent-runtime` descriptors for Claude
-  Code and Codex, including unknown versions and session capability facts.
+- [ ] 1.2 Add the public `AgentDefinition` parser and embed v1 TOML
+  for Claude Code and Codex. Test unique IDs, malformed versions,
+  unknown keys and route values, and version-first diagnostics.
 - [ ] 1.3 Add the narrow dependency edges to the existing workspace check
   and record the reusable boundaries in ADR 0002. Test that the
-  delivery and runtime packages cannot reach Formation, Herdr, or
-  localization and that the bundled plugin boundary stays intact.
+  delivery and runtime packages cannot reach Formation, Herdr,
+  localization, `azami-config`, or `azami-client`, and that the
+  bundled plugin boundary stays intact.
 
 ## 2. Worker handoff and reconciliation
 
 - [ ] 2.1 Bind the offered Delivery to a verified destination at the
-  Worker and connect the approved native and Herdr adapters.
+  Worker and connect the approved native and Herdr adapters. Observe
+  live versions and availability in the adapters. Compose configuration
+  through `azami-config` and server calls through `azami-client`.
 - [ ] 2.2 Exercise live handoff on all three routes. Cover native
   unavailability, pre-write rejection, stale or busy sessions, and
   ambiguous timeouts with no repeat input.

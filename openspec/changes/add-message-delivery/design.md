@@ -39,17 +39,40 @@ maps the Formation Delivery and verified target into these inputs and
 maps the outcome back into the existing Receipt RPC. Endpoints and
 runtime-specific I/O stay in the adapters.
 
-`packages/agent-runtime` (`azami-agent-runtime`) exposes stable IDs
-`claude-code` and `codex`, canonical product names, optional recognized
-versions, and typed capability facts for those runtimes. The integration
-can discover a version from a supported command or handshake. Session
-availability is separate and requires verification. Unrecognized
-versions or capabilities stay unknown. The runtime describes a
-program hosting an agent session. Member, Worker, and Node retain
-their existing Formation meanings.
+`packages/agent-runtime` (`azami-agent-runtime`) exposes
+`AgentDefinition` and `AgentRuntimeId`. An agent runtime is the program
+hosting a session. Member, Worker, and Node retain their Formation
+meanings. Embed two versioned TOML definitions in the crate.
+
+| Field | Type and meaning |
+| --- | --- |
+| `version` | Required integer. Version `1` identifies the definition format. |
+| `id` | Required stable lowercase kebab-case identifier. |
+| `display_name` | Required nonblank canonical product name. |
+| `native_delivery` | Optional typed route candidate. Omission advertises no native route. |
+
+The Claude Code definition uses `claude-code`, `Claude Code`, and
+`session-socket`. The Codex definition uses `codex`, `Codex`, and
+`session-queue`. Read and validate the format version before decoding
+the v1 fields. Reject unknown keys and unknown route values in v1 and
+test that the bundled IDs are unique. Keep file discovery and user
+overrides outside this release.
+
+An adapter observes the installed runtime version through a verified
+session handshake or a version query of the executable associated with
+that session. An unbound executable probe cannot identify the live
+session. Availability comes from adapter evidence associated with the
+verified binding. Keep unknown versions and availability explicit and
+choose native input only with positive route evidence.
 
 Keep both packages independent of each other and free of workspace
-dependencies. The Worker consumes them and owns route selection. Wrap
+dependencies. The Worker composes their APIs and owns route selection.
+It takes application settings from `azami-config` and calls the
+central API through `azami-client`. Neither reusable package depends on
+either application-facing package. Runtime TOML describes built-ins
+within the runtime crate. Application configuration loading belongs in
+`azami-config`, and the server connection stays in `azami-client`.
+Wrap
 Herdr through the public plugin contract, with Herdr I/O staying in the
 bundled provider. Keep the provider's workspace edges limited to
 `packages/plugin` (`azami-plugin`). External callers can implement the handoff
