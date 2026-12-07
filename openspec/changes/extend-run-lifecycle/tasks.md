@@ -1,0 +1,12 @@
+## 1. Domain and Ledger
+
+- [ ] 1.1 Model authorized vacancy, atomic succession with explicit Assignment handovers, and terminal Runs.
+- [ ] 1.2 Add frozen v2 Event payloads and an explicit compatibility-floor migration, preserving v1 fixtures.
+- [ ] 1.3 Extend command validation, transactional persistence, and replay through the original outcome range.
+- [ ] 1.4 Test mixed histories, failure rollback, stale intent, and retries after restart and Run completion.
+
+## 2. Command surfaces
+
+- [ ] 2.1 Implement the server operations, fence old deliveries, and serialize closure with integration admission.
+- [ ] 2.2 Expose stable typed failures in CLI terminal and JSON output with concrete next commands.
+- [ ] 2.3 Verify end-to-end transfer and closure, including open work, external integration disposition, and revoked Member authority.

@@ -1,0 +1,147 @@
+## ADDED Requirements
+
+### Requirement: Vacate a Role
+
+The current coordinator SHALL be able to vacate an occupied Role while the
+Run is active. The command SHALL match the expected Member and SHALL reject
+a request that would leave open Assignments with the outgoing Member or
+leave the coordinator Role vacant. Success SHALL record
+`member_unseated` and end the outgoing Member's authority for that Role.
+
+#### Scenario: Remove a Member with resolved work
+
+- **WHEN** the coordinator vacates a non-coordinator Role whose expected Member has no open Assignments
+- **THEN** the ledger records one `member_unseated` Event
+- **AND** the Role is vacant, new Delivery attempts to the former Member for that Role stop, and closed Assignments retain their original history
+
+#### Scenario: Refuse to leave work without an assignee
+
+- **WHEN** the expected Member has an open Assignment
+- **THEN** removal returns `member_has_open_assignments` and leaves seating and work unchanged
+
+#### Scenario: Preserve coordinator authority
+
+- **WHEN** a command attempts to vacate the coordinator Role
+- **THEN** it returns `coordinator_role_required` without writing an Event
+
+### Requirement: Transfer a Role and its open Assignments
+
+The current coordinator SHALL be able to replace the expected Member with a
+distinct eligible agent session in the same Role. The request SHALL name all
+of the outgoing Member's open Assignments. Success SHALL atomically record
+`member_transferred` followed by explicit `assignment_handed_over` Events
+and SHALL make the successor the only active occupant. Ordinary seating SHALL require a vacant Role.
+
+#### Scenario: Transfer all open work to the successor
+
+- **WHEN** the coordinator transfers a Role with the exact set of open Assignments to an eligible session
+- **THEN** the successor receives a new Member identity in the same Role
+- **AND** the handover Events keep each Assignment's identity, earlier acknowledgments, reports, and integration evidence
+- **AND** the successor's acknowledgment is separate from the outgoing Member's acknowledgment
+- **AND** the outgoing Member loses authority and receives no new Delivery attempts for that Role
+
+#### Scenario: Transfer the coordinator Role
+
+- **WHEN** the active coordinator moves the coordinator Role to an eligible session
+- **THEN** the Event batch records the outgoing coordinator as the actor
+- **AND** the successor obtains coordinator authority when the batch commits
+
+#### Scenario: Seat into an occupied Role
+
+- **WHEN** an ordinary seating command targets an occupied Role
+- **THEN** the server returns `role_occupant_changed` and directs the coordinator to use an explicit transfer
+
+#### Scenario: Reject a stale transfer
+
+- **WHEN** the expected occupant or approved set of Assignments differs from current state
+- **THEN** the server returns `role_occupant_changed` or `handover_set_changed`, respectively
+- **AND** the previous seating and Assignment state remain intact
+
+#### Scenario: Reject an ineligible session
+
+- **WHEN** the destination session is unavailable, is the outgoing Member's session, or is already seated in the Run
+- **THEN** the server returns `target_session_ineligible` and leaves the Role and Assignments unchanged
+
+### Requirement: End a Run without abandoning work
+
+The current coordinator SHALL be able to end an active Run after all
+Assignments are closed and all integrations have a recorded terminal
+disposition. Success SHALL record `run_ended` and close lifecycle writes
+for that Run. The prerequisite check SHALL serialize with changes to
+Assignments and integration admission.
+
+#### Scenario: Defer ending while work is outstanding
+
+- **WHEN** any Assignment is open or any integration is queued, active, blocked, or lacks a confirmed terminal disposition
+- **THEN** the server returns `run_has_open_assignments` or `run_has_unresolved_integrations`, as applicable
+- **AND** no Event ends the Run and no integration is canceled
+
+#### Scenario: Preserve history after ending
+
+- **WHEN** the coordinator ends a Run with no outstanding work
+- **THEN** the ledger records one `run_ended` Event and retains history for authorized reads
+- **AND** new seating, handover, Assignment, report, or integration commands for the ended Run return `run_ended`
+- **AND** no new Deliveries are dispatched and earlier evidence remains attributable to its original identities
+
+### Requirement: Replay versioned lifecycle Events
+
+The Ledger SHALL retain the v1 format for existing Event kinds and use
+frozen schema v2 payloads for the three new Event kinds. The server SHALL
+require a persisted compatibility floor that understands v2 before
+appending v2 Events. Replay SHALL apply stored Events in order and SHALL
+fail on an unsupported version or an incomplete transfer batch.
+
+#### Scenario: Rebuild mixed history after restart
+
+- **WHEN** a compatible server replays v1 and v2 Events from a Run
+- **THEN** it restores the occupied or vacant Roles, handed-over Assignments, and terminal Run state
+- **AND** existing v1 Events retain their original bytes and historical meanings
+
+#### Scenario: Keep v2 changes out of a v1-only deployment
+
+- **WHEN** the persisted compatibility floor still permits a v1-only server
+- **THEN** the server returns `ledger_migration_required` for a new operation that needs v2 Events
+- **AND** it appends no v2 Events and guides the operator to the explicit migration
+
+### Requirement: Preserve command outcomes across retries
+
+The server SHALL save each command's Events and sequence-range outcome in
+one transaction. An authorized matching retry SHALL return its original
+outcome without new Events or deliveries. The server SHALL return
+`ledger_command_conflict` if the same command ID is used for different
+intent.
+
+#### Scenario: Retry a successful command after restart
+
+- **WHEN** a client loses the response to a committed removal, transfer, or Run end and retries with the same command ID and intent
+- **THEN** an authorized client receives the original Event sequences and result as of that command
+- **AND** a later seating, handover, or Run end does not change the original result
+
+#### Scenario: Prevent a rejected command from leaving partial work
+
+- **WHEN** any Event or the outcome fails to persist during transfer
+- **THEN** the server commits neither the seating replacement nor any handover from that attempt
+- **AND** the failed attempt claims no command outcome
+
+### Requirement: Report lifecycle failures with stable codes
+
+The CLI SHALL report these failure classifications with their exit status,
+retry safety, and a concrete next command in terminal and JSON output.
+Retry safety here refers to repeating the failed invocation without first
+changing the input or resolving a prerequisite.
+
+#### Scenario: Classify a disallowed lifecycle command
+
+- **WHEN** a non-coordinator attempts a new removal, transfer, or Run end
+- **THEN** the CLI writes `coordinator_required` to standard error, exits with status 6, and supplies an actionable next command
+- **AND** the server leaves the recorded state unchanged
+
+#### Scenario: Report a lifecycle state conflict
+
+- **WHEN** removal, transfer, or Run end fails a state prerequisite
+- **THEN** the CLI reports the corresponding stable code from the operation, exits with status 5, and marks the invocation as unsafe to retry unchanged
+
+#### Scenario: Report a command ID conflict or migration prerequisite
+
+- **WHEN** the server rejects a conflicting command ID or requires a migration before a v2 write
+- **THEN** the CLI reports `ledger_command_conflict` or `ledger_migration_required`, respectively, exits with status 5, and marks retry without intervention as unsafe
