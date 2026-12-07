@@ -13,13 +13,18 @@ executable and communicate with it over standard input and output.
 
 ## Provider usage limits
 
-When an agent pane stops at a provider usage limit, the Worker sends the
-observation and any available resume time to the server. The server records
-the Member as blocked and gives the provider usage limit as the reason.
-The Worker uses only Herdr's structured agent status API for this
-observation, as described in [ADR 0005](../adr/0005-storage-and-speed.md).
-When the provider supplies a resume time, the server retains the original
-display text and an absolute timestamp when the time can be resolved.
+The Worker reports a provider usage limit only when the runtime
+explicitly rejects a request in the current agent session. A structured
+Herdr observation qualifies when it carries that rejection and
+identifies the affected session. Silence, timeouts, and account-level
+usage alone leave the reason unknown. Account usage may supplement
+evidence of a rejection.
+
+The server records the Member as blocked for a provider usage limit
+and exposes the notice through ledger-backed status or inbox. A pushed
+notice can supplement that record. When the provider supplies a
+resume time, the server retains the original display text and an
+absolute timestamp when the time can be resolved.
 
 ## CLI, skills, and MCP
 

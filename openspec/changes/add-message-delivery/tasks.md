@@ -30,15 +30,22 @@
   ambiguous timeouts, including a repeated `HAND_OFF` after a crash
   that leaves no proof of non-submission. Verify that Herdr rejects
   replacement at submission, defers visibly and alerts the coordinator
-  on unguarded hosts, and retains uncertainty without a Receipt or
-  resend when the post-submission check fails.
+  on hosts without the upstream expected-session precondition, and
+  retains uncertainty without a Receipt or resend after an ambiguous
+  response. Verify status or inbox visibility without a pushed notice.
 - [ ] 2.3 Submit evidenced Receipts and reconcile earlier offers without
   sending input. Test lost responses, repeated Receipt command IDs, and
   unrelated or missing evidence. Verify that only a bound agent hook
   can establish `turn_started`, and that `received` requires independent
   Worker evidence of pane handoff.
 
-- [ ] 2.4 Report quota notices from explicit runtime rejections scoped to
+- [ ] 2.4 Install Claude Code and Codex hooks via `azami install hooks`.
+  Test authorized and mismatched hook reports, duplicate installation
+  without overwriting unrelated hooks, and trailing token framing when
+  the submitted body contains a token lookalike. Resolve the hook and
+  reconnect question in ADR 0004 after the contract is implemented.
+
+- [ ] 2.5 Report quota notices from explicit runtime rejections scoped to
   the current session. Test silence, high account usage, and stale
   session binding. Verify that notices carry no credentials and do not
   change Delivery state or switch accounts.
@@ -51,7 +58,9 @@
   runtime names, locale-independent API facts, and caller-owned rendering.
   Cover two users with different display languages in the same
   repository, verbatim agent text, and Azami-authored guidance using
-  the repository's `[language].communication` setting.
+  the Run-start communication tag even after repository settings
+  change. Verify that the Worker renders guidance from ledger keys
+  and named arguments and preserves the text envelope order.
 - [ ] 3.3 Run the workspace check and document the evidence each route
   can produce, including how to diagnose an unknown capability.
 
@@ -60,6 +69,9 @@
 - [ ] 4.1 Measure offer-to-result on the Worker and dispatch-to-Receipt
   intervals on the server, separating route, session state, and Receipt
   stage. Include counts for timeouts and unconfirmed results.
+  Compare controlled measurements to the provisional route budgets
+  in the design. Run deterministic behavioral tests in CI and keep
+  real-session timing advisory.
 - [ ] 4.2 Record conditions, fixtures, sample counts, percentiles, and
   limitations under `docs/experiments/messaging/`. Link the evidence
   from the decision record.

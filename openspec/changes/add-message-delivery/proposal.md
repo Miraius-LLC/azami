@@ -13,7 +13,13 @@ happened and avoid duplicate input.
 - Add a small `azami-agent-runtime` package for the runtime identification
   and built-in versioned TOML definitions used to select candidate routes.
 - Deliver text to verified Claude Code and Codex sessions through their
-  native paths, with Herdr available for eligible existing agents.
+  native paths, with Herdr text handoff requiring a host-enforced
+  expected-session precondition supplied by the upstream Herdr API.
+- Add `azami install hooks` and correlate agent acceptance with the
+  original Delivery and session.
+- Expose deferred delivery through ledger-backed status or inbox.
+  Render stored Member guidance in the Worker using the Run's
+  communication language.
 - Connect those outcomes to the existing Delivery and Receipt protocol
   and make reconnect reconciliation read-only with respect to agent input.
 - Keep CLI and MCP sends on the central API with shared command identity.

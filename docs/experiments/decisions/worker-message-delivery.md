@@ -162,14 +162,12 @@ The outcomes below map each observable fact into the Formation protocol.
 
 Herdr 0.9.5's bundled schema (version 1, read with
 `herdr api schema --json`) declares no expected-session precondition on
-`agent.prompt` or the `pane.send_*` input calls. Use a host-enforced
-session precondition or an equivalent verified binding guarantee. In
-the latter case, check the binding immediately before and after
-submission. After possible input, a mismatch or missing observation
-means the result is uncertain and cannot justify automatic resubmission.
-Before-and-after snapshots alone do not guarantee the binding. Defer
-visibly and notify the coordinator when the host cannot guarantee it.
-This finding comes from schema inspection.
+`agent.prompt` or the `pane.send_*` input calls. Herdr text handoff
+requires an upstream host-enforced expected-session precondition that
+covers text and submission. Until the host provides that capability,
+defer the Delivery. Record the outcome and reason in ledger-backed
+status or inbox so the coordinator can see it even when a pushed
+notice cannot be delivered. This finding comes from schema inspection.
 
 The existing protocol separates `HAND_OFF` and `RECONCILE`. After a
 disconnect, use the stable Delivery ID to correlate evidence and re-send
@@ -249,15 +247,21 @@ workspace checker during implementation.
   Worker-side adapters, plus text handoff to an existing, verified Herdr
   agent. Ship two built-in runtime definitions and observe live versions
   and availability through the adapters. Use the Herdr route under the pre-submission
-  conditions above. An installation lacking correlated agent-side hook
-  evidence leaves `turn_started` unknown.
+  conditions above. Install Claude Code and Codex acceptance hooks
+  with `azami install hooks`. Append a framed correlation token after
+  the verbatim body and use the CLI to report the token, Delivery ID
+  and observed session ID. Verify the original binding and authorization.
+  Keep `turn_started` unknown until matching hook evidence exists.
+- Store the Run-start communication tag and guidance keys with named
+  arguments in the ledger. Render guidance in the Worker and prepend
+  applicable guidance before the submitted text.
 - Verify each native path, unsupported capability routing to Herdr,
   a stale or busy target, known pre-write rejection, reconnect after
   handoff, and a timeout after possible input. Verify that receipt
   retries preserve identity, that reconciliation never submits input,
   and that mismatched evidence cannot upgrade the Delivery. Keep the
   Message body out of delivery diagnostics.
-- Defer additional native connectors, hook installers, forced wakeups,
+- Defer additional native connectors, forced wakeups,
   app-server bridge ownership, autonomous transport switching,
   remote store sync, and history export or import.
 

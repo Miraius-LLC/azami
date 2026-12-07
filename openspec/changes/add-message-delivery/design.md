@@ -22,7 +22,7 @@ compares the evidence available from native and terminal transports.
 **Non-Goals**
 
 A second message store, a file watcher, an A2A task model, remote store
-sync, history export or import, new hook installation, forced wakeups,
+sync, history export or import, forced wakeups,
 credential storage, account switching, and additional native runtimes.
 
 ## Decisions
@@ -133,13 +133,18 @@ The repository's `[language]` table contains `communication` and
 `artifact` as language tags such as `ja` and `en`. Its format and
 resolution belong to `add-shared-config`. Users of the same repository
 can use different presentation languages through their personal
-settings. The producer of an Azami-authored seating notice or shared
-Assignment instructions selects a template using
-`[language].communication` before dispatch. Agents author
-their own text in that language and the delivery path carries the
-submitted body verbatim. Apply deliverable language when producing
-the artifacts. API error facts, Receipt data, and operational logs
-remain locale-independent.
+settings. At Run start, the server records the resolved communication
+tag. For Azami-authored Member guidance, the ledger stores a message key
+and named arguments. The Worker renders that guidance through
+`azami-i18n` using the recorded Run tag. Later configuration changes
+leave existing Runs on their recorded communication tag. The server
+keeps API error facts, Receipts, and operational logs locale-independent.
+
+Compose the outbound text in order: rendered shared guidance if
+applicable, the submitted body verbatim, then a separately framed
+correlation token. Preserve the body and its line endings as supplied.
+Treat the token as transport metadata and leave it out of the stored
+Message body. Use the same envelope on all three routes.
 
 ### Resolve settings and select adapters by capability
 
@@ -169,16 +174,17 @@ and optional `wait`. The `pane.send_input`, `pane.send_text`, and
 expected-session precondition. This is a schema observation. Live
 submission was outside the research scope.
 
-A Herdr adapter uses a host-enforced expected-session precondition when
-available. Otherwise, it may send only if the host offers a verified
-mechanism that keeps the intended session bound throughout submission,
-including any separate submit action. For that route, match the session
-immediately before and after input. A mismatch before input defers the
-Delivery. A mismatch or missing observation after possible input leaves
-the handoff uncertain, with no `received` Receipt or automatic resend.
-Matching snapshots alone cannot rule out a session swap between reads.
-When the host cannot guarantee the binding, leave the Delivery pending
-with a visible reason and notify the coordinator without sending text.
+Herdr text handoff depends on an upstream Herdr API addition. The host
+must enforce the expected-session precondition through the entire
+submission, including any submit action. A host that lacks this
+capability leaves the Delivery pending. A mismatch at submission
+rejects the input. An ambiguous response after possible input leaves
+the outcome uncertain and triggers reconciliation without resending.
+
+Record deferred and uncertain Delivery outcomes in the existing
+ledger so the coordinator can read them in status or inbox even when
+transport is unavailable. Any pushed notification supplements that
+record.
 
 The server records `sent`. The Worker reports `received` when it
 verifies handoff to the target pane, as with an acknowledged Herdr
@@ -198,14 +204,35 @@ confirm non-submission before another handoff. After a crash with no
 such evidence, reconcile and retain uncertainty. Retry the receipt
 RPC with the original command ID for an already observed Receipt.
 
+### Install hooks that can report input acceptance
+
+Provide `azami install hooks` to install the Claude Code and Codex
+input-acceptance hooks while preserving unrelated hook configuration.
+When accepting the delivered input, the hook extracts the token from
+the envelope and invokes the Azami CLI with the Delivery ID and the
+session ID from the hook event. The CLI sends these values and the token
+using the existing Receipt path. Bind the token to one Delivery and its
+intended session. Verify authorization and the original binding before
+accepting the Receipt. A token alone grants no authorization. Ignore
+tokens embedded in the submitted body by parsing only the envelope's
+dedicated trailing frame. Keep tokens out of logs and reuse the Receipt
+command identity on retry.
+
+Proposed ADR 0004 resolution for implementation: Claude Code and Codex
+acceptance hooks provide `turn_started` through the CLI. After
+reconnect, use the original Delivery, session binding, and correlation
+token to match later hook evidence and the original command identity
+to retry an already observed Receipt.
+
 ### Report quota rejections from the affected session
 
 An adapter can report a quota rejection when the runtime explicitly
 rejects a request and the evidence matches the current session binding.
 A timeout, silence, or account-level usage reading leaves the reason
-unknown by itself. Use account usage as advisory context when already
-available. The Worker forwards a typed reason and its provenance to the
-existing server Message path for an authorized recipient. Keep credentials
+unknown by itself. Account usage may accompany an established rejection as advisory
+context. The Worker forwards a typed reason and its provenance to the
+existing ledger-backed status or inbox for an authorized recipient.
+Any Delivery carrying the notice is supplemental. Keep credentials
 and provider response bodies out of the notice. A quota notice records
 a runtime rejection independently of any Delivery Receipt or authorization
 to resubmit. Account handling stays with the user and agent runtime.
@@ -245,8 +272,20 @@ the route supports both. Record the exact binaries, fixture digest,
 environment, warm-up and sample count. Report milliseconds, p50, p95
 and p99 with their sample counts and variability. Run an A/A baseline
 before attributing latency changes and compare only the same evidenced
-stage under equivalent conditions. Establish the test budget and
-acceptance threshold before collecting comparative samples.
+stage under equivalent conditions. Use these provisional p95 engineering targets for an idle, warm local
+session. They are initial budgets pending a measured baseline.
+
+| Route | Worker offer to adapter result | Server dispatch to evidenced Receipt |
+| --- | ---: | ---: |
+| Claude Code native | 250 ms | 2 s to `turn_started` |
+| Codex native queue | 250 ms | 2 s to `turn_started` |
+| Herdr guarded input | 750 ms | 2 s to `received` and 3 s to `turn_started` where the hook is available |
+
+Run deterministic evidence and submission-count tests in CI. Measure
+the wall-clock budgets on a controlled host with real sessions and
+record misses. Busy sessions, unsupported routes and missing Receipts
+are reported separately. The timing numbers are advisory and do not
+gate shared CI.
 
 At implementation, save the method, omissions, results, and evidence
 under `docs/experiments/messaging/` following the

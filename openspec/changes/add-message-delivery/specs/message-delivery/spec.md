@@ -98,27 +98,32 @@ used and no native input was submitted.
 
 ### Requirement: Bind Herdr submission to the intended session
 
-The Herdr adapter SHALL send input only when the host guarantees the
-intended session at submission. It SHALL use an expected-session
-precondition when available. With an equivalent host guarantee, it
-SHALL also match the session immediately before and after submission.
-If the guarantee is unavailable, the Worker SHALL defer the Delivery,
-expose the reason, and notify the coordinator.
+The Herdr adapter SHALL send input only through a host-enforced
+expected-session precondition covering text and submission. When the
+host lacks that precondition, the Worker SHALL defer delivery without
+sending input.
 
 #### Scenario: Reject replacement at submission
 
-- **WHEN** the session changes after the initial check but before the host evaluates the submission precondition
+- **WHEN** the session changes before the host evaluates the submission precondition
 - **THEN** the host rejects submission without sending text or submit keys to the replacement
 
-#### Scenario: Defer when the host offers only before and after observations
+#### Scenario: Defer when the host lacks the precondition
 
-- **WHEN** the host cannot guarantee the binding through submission
-- **THEN** the Worker leaves the Delivery pending with a visible reason and notifies the coordinator without sending any input
+- **WHEN** the host offers no expected-session precondition
+- **THEN** the Worker leaves the Delivery pending without sending input
 
-#### Scenario: Retain uncertainty when post-submission verification fails
+### Requirement: Expose handoff problems independently of transport
 
-- **WHEN** the guarded route uses before and after checks and the session differs or cannot be observed after possible submission
-- **THEN** the Worker retains uncertainty without recording `received` or automatically sending again
+The Worker SHALL record a deferred or uncertain Delivery outcome and
+its reason in the existing ledger. The coordinator SHALL be able to
+see that outcome through status or inbox. A pushed notice MAY
+supplement the ledger record.
+
+#### Scenario: Report deferral when no notification transport is available
+
+- **WHEN** the Herdr host cannot guard submission and a notice cannot be delivered
+- **THEN** the coordinator can still read the pending outcome and reason through status or inbox
 
 ### Requirement: Record Receipt stages from matching evidence
 
@@ -186,6 +191,37 @@ evidence.
 - **WHEN** the Worker cannot establish what happened to the original handoff
 - **THEN** reconciliation leaves the outcome unconfirmed and submits no input
 
+### Requirement: Correlate agent hook Receipts
+
+Azami SHALL provide `azami install hooks` for the Claude Code and Codex
+input-acceptance hooks. Each hook SHALL report the Delivery ID,
+correlation token, and observed session ID through the Azami CLI.
+A `turn_started` Receipt SHALL require an authorized match to the
+original Delivery and session binding.
+
+#### Scenario: Recover an agent hook Receipt after reconnect
+
+- **WHEN** an authorized hook reports acceptance with the original Delivery ID, token, and bound session ID
+- **THEN** the system records `turn_started` for that Delivery
+- **AND** a retry of the same Receipt command does not create a duplicate
+
+#### Scenario: Reject evidence from another session
+
+- **WHEN** a hook reports an otherwise valid token from a different session
+- **THEN** the system keeps the Delivery's Receipt unchanged
+
+### Requirement: Preserve the outbound text envelope
+
+The Worker SHALL compose the delivered text in this order: rendered
+shared guidance if applicable, the verbatim submitted body, and a
+separately framed correlation token bound to the Delivery and session.
+The token SHALL remain outside the ledger Message body.
+
+#### Scenario: Carry body text that resembles a token
+
+- **WHEN** the submitted body contains text that resembles a correlation token
+- **THEN** the Worker preserves the body and the hook reads correlation metadata only from the trailing envelope frame
+
 ### Requirement: Report quota exhaustion from session-bound rejections
 
 Azami SHALL emit a quota-exhaustion notice only for an explicit runtime
@@ -198,7 +234,7 @@ Receipt stages or trigger an account switch.
 #### Scenario: Observe an explicit quota rejection in the current session
 
 - **WHEN** the adapter observes a quota rejection from the runtime and verifies that it belongs to the current session
-- **THEN** the system can send an authorized quota notice carrying the reason and evidence source
+- **THEN** the system records an authorized quota notice with its reason and evidence source in ledger-backed status or inbox
 - **AND** the notice does not authorize retrying the original input
 
 #### Scenario: Observe high account usage or a silent session
@@ -228,12 +264,9 @@ of the caller's presentation locale.
 ### Requirement: Keep repository communication separate from presentation
 
 The Message delivery path SHALL preserve the text submitted by agents.
-Azami-authored seating notices and shared Assignment instructions SHALL
-use the repository's `[language].communication` resolved through
-shared configuration. The repository's `[language].artifact` SHALL
-describe deliverable language. Both values are language tags in
-`azami.toml`. Presentation language SHALL resolve through personal
-settings independently of repository policy.
+Both `[language].communication` and `[language].artifact` SHALL be
+language tags in `azami.toml`. Presentation language SHALL resolve
+independently through personal settings.
 
 #### Scenario: View one Formation in different display languages
 
@@ -241,8 +274,21 @@ settings independently of repository policy.
 - **THEN** each surface renders its own interface language
 - **AND** both users see the same submitted Message, Assignment, and report bodies
 
+### Requirement: Render Member guidance in the Worker
+
+The ledger SHALL record the resolved communication tag at Run start.
+For seating notices and shared Assignment instructions, the server
+SHALL store a message key and named arguments. The Worker SHALL render
+that guidance through `azami-i18n` using the recorded Run tag.
+
 #### Scenario: Generate guidance for a repository with its own language policy
 
 - **WHEN** Azami prepares a seating notice or shared Assignment instructions for a repository with `communication = "ja"` and `artifact = "en"` in its `[language]` table
-- **THEN** it selects the notice or instructions in Japanese
+- **THEN** the Worker renders the notice or instructions in Japanese using the Run tag
 - **AND** English remains the repository policy for code, comments, documentation, and commit messages
+
+
+#### Scenario: Preserve the communication language of an active Run
+
+- **WHEN** the repository communication setting changes after Run start
+- **THEN** the Worker continues to render that Run's guidance using its recorded communication tag
