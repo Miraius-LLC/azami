@@ -52,11 +52,12 @@ Merging and pushing remain manual in Phase 1. The merge queue belongs to
 
 ### Check selection and plugin workloads
 
-Each repository defines which checks apply to a candidate. It can provide a
-tool that takes a fixed `base..head` range or map changed paths to commands
-in `.azami/verify.toml`. If configuration is absent or a change falls outside
-the classification, run the repository's full check suite and continue
-verification. The ledger records which checks ran and why.
+Each repository defines check selection in its `azami.toml` policy, as
+described in [ADR 0008](0008-separate-formation-from-integration.md). The
+policy can select a repository tool that takes a fixed `base..head` range
+or map changed paths to commands. If check selection is unconfigured or
+a change falls outside the classification, run the repository's full check
+suite and continue verification. The ledger records which checks ran and why.
 [Nodes and checks](../architecture/nodes-and-checks.md#how-checks-are-selected-and-run)
 describes selection, execution, and retry behavior.
 

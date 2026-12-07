@@ -22,9 +22,9 @@ what the process does and how to interpret its results.
 
 ## How checks are selected and run
 
-The repository owns check selection. It can provide a tool that receives
-the candidate's fixed `base..head` range, or a `.azami/verify.toml` file
-that maps changed paths to check commands. The full repository check suite
+The repository defines check selection in `azami.toml`. The policy can
+select a repository tool that receives the Candidate's fixed `base..head`
+range or map changed paths to check commands. The full repository check suite
 is the fallback when selection is unconfigured or any changed file falls
 outside the classification. An unclassified change continues through
 verification with the full suite.
@@ -77,11 +77,13 @@ satisfy the policy automatically and asks the coordinator to decide exceptions.
 
 ### Close an already integrated Assignment
 
-A Member can report a candidate after its changes have landed through another
+A Member can report a Candidate after its changes have landed through another
 integration path. The coordinator can close the Assignment as already
-integrated without a review record once azami verifies the candidate's fixed
+integrated without a review record once azami verifies the Candidate's fixed
 `base..head` range against the current tip of the configured integration branch.
-azami uses Git to confirm that the candidate's head is an ancestor of that tip
+This closure records an observed integration outcome. Candidate admission
+governs changes awaiting integration.
+azami uses Git to confirm that the Candidate's head is an ancestor of that tip
 or that every patch in the range is already present on the branch.
 
 Record the checked integration tip and the Git evidence with the closure. If

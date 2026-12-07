@@ -32,8 +32,9 @@ the Candidate, its fixed revisions, and the authorization so that attempts
 can be correlated with the same decision.
 
 Integration publishes an Event when the authorized Candidate lands or
-stops. A landed outcome carries the verified target revision. A stopped
-outcome carries a reason code. Formation consumes these outcomes without
+reaches a stop that needs intervention. A landed outcome carries the
+verified target revision. A stopped outcome carries a reason code.
+Formation consumes these outcomes without
 tracking the mechanics of individual attempts. Integration needs the
 authorization and outcome correlation, while the identity of the Member
 who produced the work and the rationale for the Assignment stay in Formation.
@@ -41,8 +42,10 @@ who produced the work and the rationale for the Assignment stay in Formation.
 ### Candidate admission and roles
 
 azami evaluates the repository policy in `azami.toml` for required checks,
-CI, and independent review. If the available evidence satisfies that policy,
-Formation accepts the Candidate automatically. A clear policy failure
+CI, and independent review. This policy also defines check selection and
+supersedes the separate verification file in the original ADR 0007 design.
+Formation accepts the Candidate automatically when the available evidence
+satisfies that policy. A clear policy failure
 keeps the Candidate from integration. Send the coordinator only exceptions
 that the policy cannot resolve. An unknown result leaves the Candidate
 pending, with a request for a decision only when intervention is needed.

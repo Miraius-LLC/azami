@@ -78,10 +78,11 @@ Web UI, and Worker-side plugin integration belong as they are implemented.
   versioned wire contracts,
   with compatibility governed by semantic versioning. Plugins depend only
   on this package among workspace crates. Core has no dependency on plugins.
-- `domain/formation` is the single domain crate. It holds the pure
+- `domain/formation` is the Phase 1 domain crate. It holds the pure
   Formation vocabulary, models, and invariants. Application surfaces can
   use it directly. Transport, storage, and terminal integration belong
-  outside the domain.
+  outside the domain. [ADR 0008](0008-separate-formation-from-integration.md)
+  defines a separate integration domain for a future phase.
 - `plugins/herdr` contains both the provider crate loaded by the Worker
   and the Herdr UI manifest. The UI actions call the azami CLI. Ledger
   access stays behind the server API. [ADR 0006](0006-plugins.md) defines

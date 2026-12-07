@@ -9,7 +9,7 @@
 | Make a contribution | [Contributing](../CONTRIBUTING.md) |
 | Write a Formation file | [Formation file guide](formation-file.md) |
 | Look up an azami term | [Context glossary](../CONTEXT.md) |
-| Understand a design decision and its trade-offs | [Architecture decision records](adr/) |
+| Understand a design decision and its trade-offs | [Architecture decision records](adr/README.md) |
 | Set up development tools and run checks | [Development](development.md) |
 | Publish a release as a maintainer | [Releasing](release.md) |
 | Find prior research and its sources | [Research](research/) |
@@ -18,14 +18,7 @@
 
 ## Folders
 
-- [adr/](adr/) records architecture decisions and the reasons behind them.
-  - [0001 — Architecture](adr/0001-architecture.md)
-  - [0002 — Repository layout and dependency boundaries](adr/0002-layout-and-boundaries.md)
-  - [0003 — Protocol, transport, and authentication](adr/0003-protocol-transport-and-auth.md)
-  - [0004 — Delivery and state](adr/0004-delivery-and-state.md)
-  - [0005 — Storage and speed](adr/0005-storage-and-speed.md)
-  - [0006 — Plugins](adr/0006-plugins.md)
-  - [0007 — Phase 1 scope and central server](adr/0007-phase-1-scope-and-central-server.md)
+- [adr/](adr/README.md) records architecture decisions and the reasons behind them.
 - [architecture/](architecture/) records system designs, including planned features.
   - [Web UI and monitoring](architecture/web-ui-and-monitoring.md)
   - [Metrics](architecture/metrics.md)
