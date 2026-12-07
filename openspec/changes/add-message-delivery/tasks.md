@@ -46,6 +46,9 @@
   the original Message body, and the recorded Delivery outcome.
 - [ ] 3.2 Check picker and localization boundaries. Preserve canonical
   runtime names, locale-independent API facts, and caller-owned rendering.
+  Cover two users with different display languages in the same
+  repository, verbatim agent text, and Azami-authored guidance in
+  the repository communication language.
 - [ ] 3.3 Run the workspace check and document the evidence each route
   can produce, including how to diagnose an unknown capability.
 

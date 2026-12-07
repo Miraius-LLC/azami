@@ -119,12 +119,26 @@ Herdr types, Role wording, and display rendering in their callers.
 The reusable APIs do not depend on either `domain/formation` or
 `plugins/herdr`.
 
-Preserve the CLI-based renderer in `add-herdr-formation-picker`.
-It uses shared locale selection, preserves Role names, and translates
-surrounding Azami-authored UI text. The picker uses canonical runtime
-product names whenever it displays a runtime. Message bodies pass
-through unchanged, and API error facts, Receipt data, and operational
-logs remain locale-independent.
+Preserve the CLI-based renderer in `add-herdr-formation-picker`. Keep
+Role names and canonical runtime product names unchanged. Use three
+independent language choices:
+
+| Language | Owner | Applies to |
+| --- | --- | --- |
+| Presentation | Each user | Azami-authored text in CLI, picker, and Web UI. Use the shared presentation precedence of `--lang`, `AZAMI_LANG`, personal configuration, OS or browser preference, then English, using the inputs available to that surface. |
+| Communication | The repository for the Formation | Agent Messages, Assignment bodies, and reports. |
+| Deliverables | The repository | Code, comments, documentation, and commit messages. |
+
+Repository `azami.toml` supplies only communication and deliverable
+language as repository policy. Its format and resolution belong to
+`add-shared-config`. Users of the same repository can use different
+presentation languages. The producer of an Azami-authored seating
+notice or shared Assignment instructions selects a template in the
+repository's communication language before dispatch. Agents author
+their own text in that language and the delivery path carries the
+submitted body verbatim. Apply deliverable language when producing
+the artifacts. API error facts, Receipt data, and operational logs
+remain locale-independent.
 
 ### Resolve settings and select adapters by capability
 

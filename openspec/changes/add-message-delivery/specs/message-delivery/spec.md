@@ -200,3 +200,23 @@ of the caller's presentation locale.
 - **WHEN** an authorized caller invokes `azami_send` for a Run recipient
 - **THEN** the central API accepts or rejects the same typed send intent as the CLI
 - **AND** a successful response may report dispatch acceptance before a Worker or agent Receipt exists
+
+### Requirement: Keep repository communication separate from presentation
+
+The Message delivery path SHALL preserve the text submitted by agents.
+Azami-authored seating notices and shared Assignment instructions SHALL
+use the repository communication language resolved through shared
+configuration. Repository language policy SHALL cover communication
+and deliverables independently of each user's presentation language.
+
+#### Scenario: View one Formation in different display languages
+
+- **WHEN** two users choose different presentation languages for the same repository
+- **THEN** each surface renders its own interface language
+- **AND** both users see the same submitted Message, Assignment, and report bodies
+
+#### Scenario: Generate guidance for a repository with its own language policy
+
+- **WHEN** Azami prepares a seating notice or shared Assignment instructions for a repository with different communication and deliverable languages
+- **THEN** it selects the notice or instructions in the communication language
+- **AND** the deliverable language remains the policy for code, comments, documentation, and commit messages

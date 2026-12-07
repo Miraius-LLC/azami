@@ -35,6 +35,6 @@ The change affects the Worker, bundled Herdr provider, reusable Rust
 packages, and their workspace dependency rules. It uses the existing
 server ledger and receipt RPC. Implementation follows the public plugin
 crate rename and the v0.0.2 configuration and client changes. The
-presentation and MCP interfaces are coordinated with
-`add-localized-messages`, `add-herdr-formation-picker`, and
+repository language, presentation and MCP interfaces are coordinated with
+`add-shared-config`, `add-localized-messages`, `add-herdr-formation-picker`, and
 `define-mcp-tools`.
