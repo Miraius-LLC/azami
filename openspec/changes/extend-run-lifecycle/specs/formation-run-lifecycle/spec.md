@@ -4,10 +4,9 @@
 
 The server SHALL allow the Run's authorized Operator or current
 coordinator Member to start a Run, change seating, or end the Run.
-It SHALL record the actual actor and its kind in the resulting Events.
-An Operator SHALL use client credentials. A coordinator Member SHALL
-use a short-lived Member token issued after the local Worker verifies
-the agent session's binding to its pane.
+It SHALL record the authenticated actor as `operator` with `operator_id`
+or `coordinator_member` with `member_id`. It SHALL obtain Member identity
+through the contract defined by `connect-workers-to-server`.
 
 #### Scenario: Apply the same lifecycle rules to both actors
 
@@ -29,8 +28,15 @@ the command result in one transaction.
 #### Scenario: Start with multiple Members
 
 - **WHEN** an authorized client starts a Run with eligible sessions in distinct Roles, including the coordinator
-- **THEN** the server commits one `run_started` and the associated `member_seated` Events and returns the Run and Member identifiers together
+- **THEN** the server commits one `run_started_with_communication` and the associated `member_seated` Events and returns the Run and Member identifiers together
+- **AND** it stores the resolved `communication_tag` and authenticated actor in the start Event's version-1 payload
 - **AND** an authorized matching retry returns the same identifiers and sequences
+
+#### Scenario: Recover the original Run communication tag
+
+- **WHEN** a Run is replayed after the repository communication setting changes
+- **THEN** the server restores the tag recorded at Run start
+- **AND** replay of a legacy `run_started` Event leaves the recorded tag absent
 
 #### Scenario: Reject an invalid initial seat
 
@@ -49,7 +55,7 @@ and the command result together, with no partial seating or handover.
 #### Scenario: Apply multiple Role changes together
 
 - **WHEN** an authorized Operator or coordinator Member applies a current plan with valid additions, removals, and transfers
-- **THEN** the Ledger commits the corresponding seating, vacancy, transfer, and handover Events together
+- **THEN** the Ledger commits `seating_plan_applied` with the actor and the corresponding seating, vacancy, transfer, and handover Events together
 - **AND** an authorized matching retry returns the same outcome without another write, even after the Run revision advances
 
 #### Scenario: Reject a plan when one entry fails
@@ -138,8 +144,14 @@ and SHALL make the successor the only active occupant. Ordinary seating SHALL re
 #### Scenario: Transfer the coordinator Role
 
 - **WHEN** the active coordinator moves the coordinator Role to an eligible session
-- **THEN** the Event batch records the outgoing coordinator as the actor
+- **THEN** the Event batch records the outgoing coordinator as the actor for that request
 - **AND** the successor obtains coordinator authority when the batch commits
+
+#### Scenario: Record an Operator's explicit handovers
+
+- **WHEN** an Operator transfers a Role with open Assignments
+- **THEN** the server records `assignment_handed_over_by_operator` with that Operator, the Assignment, and the successor
+- **AND** replay preserves the same handover semantics and earlier Member attribution
 
 #### Scenario: Seat into an occupied Role
 
@@ -243,7 +255,7 @@ Assignments and integration admission.
 #### Scenario: Preserve history after ending
 
 - **WHEN** an authorized Operator or coordinator Member ends a Run with no outstanding work
-- **THEN** the ledger records one `run_ended` Event and retains history for authorized reads
+- **THEN** the ledger records one `run_ended` Event with the authenticated actor and retains history for authorized reads
 - **AND** new seating, handover, Assignment, report, or integration commands for the ended Run return `run_ended`
 - **AND** no new Deliveries are dispatched and earlier evidence remains attributable to its original identities
 

@@ -42,15 +42,25 @@ durable outcomes when seating changes or a Run ends.
   lifecycle rules. Integration queues supply recorded dispositions, while
   the lifecycle owns the decision to end a Run.
 
+### Contract ownership
+
+This change owns Run start and end Events and lifecycle actor provenance.
+ADR 0008's change owns the `CONTEXT.md` definitions for Operator, Candidate
+acceptance, Integration outcome, and shipper Role. `connect-workers-to-server`
+owns Member token issuance. `add-message-delivery` owns the recorded
+guidance key and named arguments. `add-localized-messages` owns the
+`azami-i18n` catalog and Worker rendering. The lifecycle passes its recorded
+communication tag to those consumers.
+
 ### Seating and authority
 
 The Run's Operator and an authenticated current coordinator Member can
 start a Run, change seating, or end the Run when authorized for that
 operation. The Operator uses their own client credentials through the CLI
-or picker. A Member uses a short-lived Member token issued by the local
-Worker after it verifies the pane-to-session binding. Validate that the
-binding and the Member's authority still apply when accepting a command.
-Initial seating does not authenticate a future coordinator.
+or picker. Member token issuance and pane-to-session verification are
+defined by `connect-workers-to-server`. Lifecycle authorization consumes
+that verified identity. Initial seating does not authenticate a future
+coordinator.
 
 Record whether an Event's actual actor was an Operator or a coordinator
 Member. Preserve the batch actor if the command changes the coordinator
@@ -79,9 +89,10 @@ Message and does not acknowledge the Assignment.
 
 Start validates the Formation and a complete initial seating request before
 publishing the Run. The request includes the coordinator and can seat
-other Roles. Write `run_started` and `member_seated` as one command.
+other Roles. Write `run_started_with_communication` and the associated
+`member_seated` Events as one command.
 When a shipper Role is configured, include `shipper_role_declared` in
-the same command and keep the existing start payload intact. The server assigns the Run and Member identifiers once.
+the same command. Replay reads legacy `run_started` without a stored tag. The server assigns the Run and Member identifiers once.
 
 A confirmed plan can add, remove, transfer, and explicitly reseat Members.
 An addition targets a Role that is vacant at the end of withdrawals. A
@@ -209,6 +220,8 @@ prerequisite check with Assignment changes and integration admission.
 
 | Event | Payload facts | Replay effect |
 | --- | --- | --- |
+| `run_started_with_communication` | Start facts, resolved `communication_tag`, lifecycle actor | Create the Run with a recorded communication tag. |
+| `seating_plan_applied` | Lifecycle actor | Attribute the committed batch, including any v1 seating Events. |
 | `member_unseated` | Acting coordinator, Role, outgoing Member | Vacate the Role. |
 | `member_transferred` | Acting coordinator, Role, outgoing Member, successor Member and session identity | Replace the occupant and transfer Role authority. |
 | `member_reseated` | Acting coordinator, Member, source Role, destination Role | Move the same Member and session within the Run. |
@@ -220,14 +233,34 @@ prerequisite check with Assignment changes and integration admission.
 | `integration_stopped` | Server verifier, candidate, target ref, verified stop evidence | Record a terminal integration stop. |
 | `integration_withdrawn` | Coordinator actor, authorization reference | End the authorization and record withdrawal. |
 | `assignment_closed` | Existing closure payload; envelope causation reference for code work | Close on verified landing or coordinator acceptance for non-code work. |
-| `run_ended` | Acting coordinator | Mark the Run ended and expire its active seating authority. |
+| `assignment_handed_over_by_operator` | Operator actor, Assignment, successor Member | Record explicit handover during an Operator's transfer. |
+| `run_ended` | Lifecycle actor | Mark the Run ended and expire its active seating authority. |
 
-The shared envelope carries Run, sequence, time, command ID, actor
-provenance, and causation. Session identity is an opaque reference. A
-transfer stores the replacement Event followed by explicit handovers
-under the original actor's authority. Replay applies a complete command
-batch and exposes only its committed projection. Incomplete seating or
-transfer batches are invalid history.
+The envelope carries the Run ID, sequence, time, command ID, and
+causation. For new lifecycle Events representing an Operator or
+coordinator Member, the payload's tagged `actor` object records either
+`{"kind":"operator","operator_id":"…"}` or
+`{"kind":"coordinator_member","member_id":"…"}`. The server derives the
+identity from the authenticated caller before any seat changes. This
+record contains durable identity references and excludes tokens and
+credentials. Historical Member provenance keeps its original
+representation. An Operator's identity never fills a v1 Member field.
+
+Keep payload contracts independent of Rust names. The
+`run_started_with_communication` Event's version-1 payload contains
+`start` with the frozen existing start facts, `communication_tag` with the
+resolved repository communication language tag, and `actor`. A Run has
+one start Event. Replay restores that tag without consulting current
+configuration or synthesizing a tag for older records. The `run_ended`
+version-1 payload contains `actor`; its envelope identifies the Run and
+the recorded time.
+
+A seating-plan batch starts with `seating_plan_applied`. A transfer
+records its replacement followed by explicit handovers. A coordinator's
+handover retains the existing Event shape. An Operator's handover records
+`assignment_handed_over_by_operator` so the audit trail identifies the
+actual caller. Replay exposes only the complete committed projection and
+rejects incomplete seating or transfer batches.
 
 Schema version is per Event kind. Each new kind starts at
 `schema_version = 1`. Existing kinds keep their codecs and bytes, and
