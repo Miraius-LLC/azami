@@ -1,0 +1,37 @@
+# Shared configuration startup latency
+
+## Question
+
+Does connecting the shared config loader add measurable overhead to
+native CLI startup or prevent help and version output when a file is
+invalid? This record applies to the CLI integration. The standalone
+loader has no CLI call sites yet. Startup and resolver performance are
+not measured in the file-loading change.
+
+## Protocol
+
+Compare CLI binaries built from the revisions immediately before and
+after connecting the loader. Use the same release profile, toolchain,
+Linux host, and resource limits. Run one process at a time with an
+isolated HOME and an absolute XDG_CONFIG_HOME. Keep the toolchain,
+environment, file contents, working directory, and output capture the
+same between revisions. Measure with warmed filesystem caches and
+report that condition.
+
+Run `azami --help` and `azami --version` with an absent user file, a file
+containing `version = 1` and `lang = "en"`, and a malformed versioned
+file. Fix presentation to English and compare stdout, stderr, and exit
+status. Record fixture digests and exact binary commands. Report
+`azami config explain --json` separately once available, using the same
+three fixtures. That command has no baseline before implementation.
+Record its JSON and exit code for each fixture. The malformed input
+must return exit 78 without echoing file contents.
+
+Collect 30 A/A pairs for each startup command and fixture. Record the
+95th percentile of absolute paired variation before running 30 A/B
+pairs in alternating order. Use retired user-space instructions
+(`instructions:u`) as the primary metric and report wall-clock p50 and
+p95. Treat a consistent increase beyond A/A variation as a measurable
+cost. Investigate a startup p95 increase above both A/A variation and
+1 ms before accepting the integration. Stop the comparison if the
+outputs differ unexpectedly or the measurement host is unstable.

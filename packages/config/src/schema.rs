@@ -1,0 +1,210 @@
+use std::{
+    collections::BTreeMap,
+    net::SocketAddr,
+    num::{NonZeroU16, NonZeroU64},
+    path::PathBuf,
+};
+
+use serde::{Deserialize, Deserializer, de};
+use url::Url;
+
+/// Configurable settings from a versioned user file.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UserConfig {
+    #[serde(rename = "version")]
+    _version: i64,
+    pub lang: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_origin")]
+    pub server_url: Option<Url>,
+    pub server: Option<ServerConfig>,
+    pub client: Option<ClientConfig>,
+    pub delivery: Option<DeliveryConfig>,
+    #[serde(default)]
+    pub language: LanguagePolicy,
+    #[serde(default)]
+    pub formation: FormationSelection,
+    #[serde(default)]
+    pub guidance: Guidance,
+    #[serde(default)]
+    pub shipping: ShippingDefaults,
+    #[serde(default)]
+    pub policy: LocalPolicy,
+}
+
+/// Workflow settings from the selected repository's policy file.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RepositoryConfig {
+    #[serde(rename = "version")]
+    _version: i64,
+    #[serde(default)]
+    pub language: LanguagePolicy,
+    #[serde(default)]
+    pub formation: FormationSelection,
+    #[serde(default)]
+    pub guidance: Guidance,
+    #[serde(default)]
+    pub shipping: RepositoryShipping,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServerConfig {
+    pub listen: Option<SocketAddr>,
+    pub health_port: Option<NonZeroU16>,
+    pub tls_cert: Option<PathBuf>,
+    pub tls_key: Option<PathBuf>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClientConfig {
+    pub unary_deadline_ms: Option<NonZeroU64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeliveryConfig {
+    pub deadline_ms: Option<NonZeroU64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LanguagePolicy {
+    pub communication: Option<String>,
+    pub artifact: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FormationSelection {
+    pub definition: Option<PathBuf>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Guidance {
+    pub on_seat: Option<PathBuf>,
+    pub assignment_rules: Option<PathBuf>,
+    #[serde(default)]
+    pub roles: BTreeMap<String, PathBuf>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShippingDefaults {
+    pub automatic: Option<bool>,
+    pub checks: Option<CheckSelection>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RepositoryShipping {
+    pub automatic: Option<bool>,
+    pub checks: Option<CheckSelection>,
+    #[serde(default)]
+    pub review: ReviewPolicy,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewPolicy {
+    #[serde(default)]
+    pub required_by_change_type: BTreeMap<String, bool>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LocalPolicy {
+    #[serde(default)]
+    pub locked_keys: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(try_from = "RawChecks")]
+pub struct CheckSelection {
+    pub mode: Option<CheckMode>,
+    pub full_suite: Option<String>,
+}
+
+#[derive(Debug)]
+pub enum CheckMode {
+    Selector(String),
+    Rules(Vec<CheckRule>),
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckRule {
+    pub paths: Vec<String>,
+    pub checks: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawChecks {
+    selector: Option<String>,
+    rules: Option<Vec<CheckRule>>,
+    full_suite: Option<String>,
+}
+
+impl TryFrom<RawChecks> for CheckSelection {
+    type Error = &'static str;
+
+    fn try_from(raw: RawChecks) -> Result<Self, Self::Error> {
+        let mode = match (raw.selector, raw.rules) {
+            (Some(_), Some(_)) => return Err("choose either selector or rules"),
+            (Some(selector), None) => Some(CheckMode::Selector(selector)),
+            (None, Some(rules)) => Some(CheckMode::Rules(rules)),
+            (None, None) => None,
+        };
+        Ok(Self {
+            mode,
+            full_suite: raw.full_suite,
+        })
+    }
+}
+
+fn deserialize_origin<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Url>, D::Error> {
+    let value = String::deserialize(deserializer)?;
+    let invalid = || de::Error::custom("expected a credential-free HTTP or HTTPS origin");
+    let origin = Url::parse(&value).map_err(|_| invalid())?;
+    if !matches!(origin.scheme(), "http" | "https")
+        || origin.host().is_none()
+        || !origin.username().is_empty()
+        || origin.password().is_some()
+        || origin.path() != "/"
+        || origin.query().is_some()
+        || origin.fragment().is_some()
+    {
+        return Err(invalid());
+    }
+    Ok(Some(origin))
+}
+
+// Match the original server reader's field names and types. The user
+// loader discards this format as a whole, including all credential fields.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LegacyServerFile {
+    listen: Option<String>,
+    health_port: Option<u16>,
+    tls_cert: Option<PathBuf>,
+    tls_key: Option<PathBuf>,
+    database_url: Option<String>,
+    client_token_sha256: Option<String>,
+    worker_token_sha256: Option<String>,
+}
+
+impl LegacyServerFile {
+    pub(crate) fn has_settings(&self) -> bool {
+        self.listen.is_some()
+            || self.health_port.is_some()
+            || self.tls_cert.is_some()
+            || self.tls_key.is_some()
+            || self.database_url.is_some()
+            || self.client_token_sha256.is_some()
+            || self.worker_token_sha256.is_some()
+    }
+}

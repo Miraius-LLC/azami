@@ -282,6 +282,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "azami-config"
+version = "0.0.1"
+dependencies = [
+ "serde",
+ "tempfile",
+ "toml",
+ "url",
+]
+
+[[package]]
 name = "azami-core"
 version = "0.0.1"
 dependencies = [

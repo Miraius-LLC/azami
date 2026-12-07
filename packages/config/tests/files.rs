@@ -1,0 +1,245 @@
+use std::{fs, path::Path};
+
+use azami_config::{
+    ConfigError, InvalidConfig, load_repository_config, load_user_config, user_config_path,
+};
+use tempfile::tempdir;
+
+#[test]
+fn discovers_user_settings_with_absolute_xdg_and_home_fallback() {
+    let home = Path::new("/home/alex");
+    let xdg = Path::new("/settings");
+    let relative = Path::new("relative");
+
+    assert_eq!(
+        user_config_path(Some(xdg), None).unwrap(),
+        xdg.join("azami/config.toml"),
+    );
+    for xdg in [None, Some(Path::new("")), Some(relative)] {
+        assert_eq!(
+            user_config_path(xdg, Some(home)).unwrap(),
+            home.join(".config/azami/config.toml"),
+        );
+    }
+    assert_eq!(user_config_path(Some(relative), None), None);
+}
+
+#[test]
+fn reads_user_envelope_and_preserves_missing_and_legacy_as_absent() {
+    let home = tempdir().unwrap();
+    let path = user_config_path(None, Some(home.path())).unwrap();
+    assert!(load_user_config(None, Some(home.path())).unwrap().is_none());
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+
+    fs::write(
+        &path,
+        "listen = '127.0.0.1:7420'\nclient_token_sha256 = 'example'\n",
+    )
+    .unwrap();
+    assert!(load_user_config(None, Some(home.path())).unwrap().is_none());
+
+    fs::write(
+        &path,
+        "version = 1\nlang = 'ja'\nserver_url = 'https://example.org'\n[server]\nhealth_port = 7421\n",
+    )
+    .unwrap();
+    let loaded = load_user_config(None, Some(home.path())).unwrap().unwrap();
+    assert_eq!(loaded.path, path);
+    assert_eq!(loaded.settings.lang.as_deref(), Some("ja"));
+    assert_eq!(
+        loaded.settings.server.unwrap().health_port.unwrap().get(),
+        7421
+    );
+}
+
+#[test]
+fn discovers_either_repository_policy_and_refuses_duplicates_before_parsing() {
+    let repo = tempdir().unwrap();
+    let dotfile = repo.path().join(".azami.toml");
+    let config_file = repo.path().join(".config/azami.toml");
+    assert!(load_repository_config(repo.path()).unwrap().is_none());
+
+    fs::create_dir(repo.path().join(".config")).unwrap();
+    let policy = "version = 1\n[language]\ncommunication = 'ja'\n[shipping.review.required_by_change_type]\ndocs = false\n";
+    for path in [&dotfile, &config_file] {
+        fs::write(path, policy).unwrap();
+        let loaded = load_repository_config(repo.path()).unwrap().unwrap();
+        assert_eq!(&loaded.path, path);
+        assert_eq!(
+            loaded.settings.language.communication.as_deref(),
+            Some("ja")
+        );
+        assert_eq!(
+            loaded
+                .settings
+                .shipping
+                .review
+                .required_by_change_type
+                .get("docs"),
+            Some(&false)
+        );
+        fs::remove_file(path).unwrap();
+    }
+
+    fs::write(&dotfile, "malformed").unwrap();
+    fs::write(&config_file, policy).unwrap();
+    assert!(matches!(
+        load_repository_config(repo.path()),
+        Err(ConfigError::DuplicateRepositoryFiles { primary, alternate })
+            if primary == config_file && alternate == dotfile
+    ));
+}
+
+#[test]
+fn reports_located_schema_errors_without_echoing_input() {
+    let repo = tempdir().unwrap();
+    let path = repo.path().join(".azami.toml");
+    let cases = [
+        (
+            "# header\n[language]\nartifact = 'en'\n",
+            InvalidConfig::MissingVersion,
+            1,
+            1,
+        ),
+        (
+            "# header\nversion = 2\nunknown = true\n",
+            InvalidConfig::UnsupportedVersion,
+            2,
+            11,
+        ),
+        (
+            "version = 1\n[language]\nartifcat = 'private-example'\n",
+            InvalidConfig::Schema,
+            3,
+            1,
+        ),
+        (
+            "version = 1\n[language]\nartifact = true\n",
+            InvalidConfig::Schema,
+            3,
+            12,
+        ),
+        (
+            "version = 1\nlang = 'private-example'\n",
+            InvalidConfig::Schema,
+            2,
+            1,
+        ),
+    ];
+    for (source, expected_kind, expected_line, expected_column) in cases {
+        fs::write(&path, source).unwrap();
+        let error = load_repository_config(repo.path()).unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                ConfigError::Invalid { path: found, kind, line, column }
+                    if found == &path && *kind == expected_kind && *line == expected_line && *column == expected_column
+            ),
+            "{error} for {expected_kind:?}"
+        );
+        assert!(!error.to_string().contains("private-example"));
+        assert!(!error.to_string().contains("artifcat"));
+    }
+}
+
+#[test]
+fn rejects_credentials_and_wrong_sources_without_exposing_the_value() {
+    let home = tempdir().unwrap();
+    let path = user_config_path(Some(home.path()), None).unwrap();
+    fs::create_dir(path.parent().unwrap()).unwrap();
+    for source in [
+        "version = 1\ntoken = 'private-example'\n",
+        "version = 1\nserver_url = 'https://alex:private-example@example.org'\n",
+        "version = 1\n[shipping.review.required_by_change_type]\ndocs = false\n",
+    ] {
+        fs::write(&path, source).unwrap();
+        let error = load_user_config(Some(home.path()), None).unwrap_err();
+        assert!(matches!(error, ConfigError::Invalid { .. }));
+        assert!(!error.to_string().contains("private-example"));
+        assert!(!format!("{error:?}").contains("private-example"));
+    }
+}
+
+#[test]
+fn an_existing_unreadable_config_is_an_error() {
+    let home = tempdir().unwrap();
+    let path = user_config_path(Some(home.path()), None).unwrap();
+    fs::create_dir_all(&path).unwrap();
+
+    assert!(matches!(
+        load_user_config(Some(home.path()), None),
+        Err(ConfigError::Read { path: failed, .. }) if failed == path
+    ));
+}
+
+#[test]
+fn empty_user_files_require_a_version() {
+    let xdg = tempdir().unwrap();
+    let path = user_config_path(Some(xdg.path()), None).unwrap();
+    fs::create_dir(path.parent().unwrap()).unwrap();
+    fs::write(&path, "# Empty user configuration\n").unwrap();
+
+    assert!(matches!(
+        load_user_config(Some(xdg.path()), None),
+        Err(ConfigError::Invalid {
+            kind: InvalidConfig::MissingVersion,
+            line: 1,
+            column: 1,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn check_rules_are_typed_and_exclusive_with_a_selector() {
+    let repo = tempdir().unwrap();
+    let path = repo.path().join(".azami.toml");
+    let rules = "[[shipping.checks.rules]]\npaths = ['docs/**']\nchecks = ['docs']\n";
+    fs::write(&path, format!("version = 1\n{rules}")).unwrap();
+    let checks = load_repository_config(repo.path())
+        .unwrap()
+        .unwrap()
+        .settings
+        .shipping
+        .checks
+        .unwrap();
+
+    assert!(matches!(
+        checks.mode,
+        Some(azami_config::CheckMode::Rules(rules))
+            if rules[0].paths == ["docs/**"] && rules[0].checks == ["docs"]
+    ));
+
+    fs::write(
+        &path,
+        format!("version = 1\n[shipping.checks]\nselector = 'pick-checks'\n{rules}"),
+    )
+    .unwrap();
+    assert!(matches!(
+        load_repository_config(repo.path()),
+        Err(ConfigError::Invalid {
+            kind: InvalidConfig::Schema,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn rejects_duplicate_and_malformed_toml() {
+    let repo = tempdir().unwrap();
+    let path = repo.path().join(".azami.toml");
+    for source in [
+        "version = 1\nversion = 1\n",
+        "version = 1\n[language\n",
+        "version = '1'\n",
+    ] {
+        fs::write(&path, source).unwrap();
+        assert!(matches!(
+            load_repository_config(repo.path()),
+            Err(ConfigError::Invalid {
+                kind: InvalidConfig::Schema,
+                ..
+            })
+        ));
+    }
+}

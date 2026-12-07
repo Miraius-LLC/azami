@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "domain/formation",
+    "packages/config",
     "packages/core",
     "packages/plugin",
     "packages/protocol",

@@ -240,6 +240,11 @@ const DEPENDENCY_RULES: &[DependencyRule] = &[
         allowed: Some(&["domain/", "packages/plugin"]),
     },
     DependencyRule {
+        crates: &["azami-config"],
+        row: "packages/config",
+        allowed: Some(&[]),
+    },
+    DependencyRule {
         crates: &["azami-plugin"],
         row: "packages/plugin",
         allowed: Some(&[]),
@@ -401,6 +406,22 @@ mod tests {
                 "Workspace rule packages/core forbids azami-core -> azami-plugin-herdr.",
                 "Workspace rule packages/plugin forbids azami-plugin -> azami-formation.",
                 "Workspace rule plugins/ forbids azami-plugin-herdr -> azami-core.",
+            ]
+        );
+    }
+
+    #[test]
+    fn config_has_no_workspace_dependencies() {
+        let edges = BTreeSet::from([
+            ("azami-config", "azami-formation"),
+            ("azami-config", "azami-plugin-herdr"),
+        ]);
+
+        assert_eq!(
+            dependency_violations(&edges),
+            [
+                "Workspace rule packages/config forbids azami-config -> azami-formation.",
+                "Workspace rule packages/config forbids azami-config -> azami-plugin-herdr.",
             ]
         );
     }

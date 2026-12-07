@@ -2,10 +2,13 @@
 
 ## 1. Shared resolver
 
-- [ ] 1.1 Add `azami-config`, typed source declarations, user-file discovery,
-  the versioned client and server envelope, and safe file diagnostics.
-- [ ] 1.2 Test precedence, type and version errors, unknown fields, file
-  locations, absent files, and credential rejection.
+- [x] 1.1.1 Add `azami-config`, user-file discovery, the versioned client
+  and server envelope, and safe file diagnostics.
+- [ ] 1.1.2 Add typed declarations for executable configuration sources and
+  resolve values across the registered layers.
+- [x] 1.2.1 Test file locations, absent files, type and version errors,
+  unknown fields, and credential rejection during file loading.
+- [ ] 1.2.2 Test precedence across executable configuration sources.
 
 ## 2. Consumers and compatibility
 
@@ -17,8 +20,10 @@
   unversioned user format, other server layers, and container port behavior.
   Test explicit deployment selection without working-directory discovery,
   repository policy isolation, and the v0.0.1 migration.
-- [ ] 2.4 Update ADR 0002 and xtask dependency rules alongside the new
-  edges and test that config introduces no dependency on Formation or Herdr.
+- [x] 2.4.1 Register the config crate in the xtask dependency rules and test
+  that config introduces no dependency on Formation or Herdr.
+- [ ] 2.4.2 Update ADR 0002 and extend the xtask rules when adding
+  host-to-config edges.
 
 ## 3. Explain and verify
 
@@ -38,7 +43,7 @@
 
 ## 4. Repository policy
 
-- [ ] 4.1 Discover the two repository paths at the Git root, reject duplicates,
+- [x] 4.1 Discover the two repository paths at the Git root, reject duplicates,
   validate the versioned policy sections, and report repository origins.
 - [ ] 4.2 Accept the same policy sections in global user and server defaults, apply
   repository overrides and keep
