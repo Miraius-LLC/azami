@@ -1,0 +1,38 @@
+# Proposal
+
+## Why
+
+Agents in a Formation need to receive Messages through the Worker on
+their Node. Native queues, session input, and terminal handoff expose
+different evidence, so the Worker needs a common way to report what
+happened and avoid duplicate input.
+
+## What Changes
+
+- Add a reusable Rust handoff and evidence interface in `azami-message`.
+- Add a small `azami-agent-runtime` package for the runtime identification
+  and capability facts used to choose a delivery path.
+- Deliver text to verified Claude Code and Codex sessions through their
+  native paths, with Herdr available for eligible existing agents.
+- Connect those outcomes to the existing Delivery and Receipt protocol
+  and make reconnect reconciliation read-only with respect to agent input.
+- Keep CLI and MCP sends on the central API with shared command identity.
+
+## Capabilities
+
+### New Capabilities
+
+- `message-delivery`: Worker-side text handoff and receipt evidence across
+  supported agent runtimes.
+
+### Modified Capabilities
+
+None.
+
+## Impact
+
+The change affects the Worker, bundled Herdr provider, reusable Rust
+packages, and their workspace dependency rules. It uses the existing
+server ledger, client intents, and receipt RPC. It coordinates with
+`add-localized-messages`, `add-herdr-formation-picker`, and
+`define-mcp-tools`.

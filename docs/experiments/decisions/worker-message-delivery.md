@@ -2,7 +2,7 @@
 date = "2026-12-07"
 area = "Architecture"
 title = "Deliver Messages through a Worker-side adapter"
-status = "In progress"
+status = "Adopted"
 experiment = "Inspect the Worker, Delivery protocol, local agent messaging approaches, and Herdr's documented prompt behavior at azami snapshot b3e674d."
 result = "Herdr can establish pane handoff. Socket writes and queue insertion provide different evidence from agent input acceptance. Performance: not measured."
 reason = "A small Worker-side boundary can reuse the server's Delivery and Receipt contracts while keeping agent-specific transport details local to the Node."
@@ -23,6 +23,9 @@ This recommendation is based on source and documentation inspection.
 The repository baseline is `b3e674d061a68d920cd7d59db656b1ceaa7b6ee0`.
 The Worker entry point is still a scaffold at this baseline. No live
 agent session was launched, and no delivery or replay was executed.
+
+The [OpenSpec change](../../../openspec/changes/add-message-delivery/proposal.md)
+records the proposed implementation contract.
 
 ## Evidence from local messaging
 

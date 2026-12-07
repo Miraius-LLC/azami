@@ -1,0 +1,32 @@
+# Tasks
+
+## 1. Reusable packages
+
+- [ ] 1.1 Add the public `azami-message` text handoff and evidence
+  interface, with tests that use caller-provided identifiers and targets.
+- [ ] 1.2 Add the public `azami-agent-runtime` descriptors for Claude
+  Code and Codex, including unknown versions and session capability facts.
+- [ ] 1.3 Add the narrow dependency edges to the existing workspace check
+  and record the reusable boundaries in ADR 0002. Test that the
+  delivery and runtime packages cannot reach Formation, Herdr, or
+  localization and that the bundled plugin boundary stays intact.
+
+## 2. Worker handoff and reconciliation
+
+- [ ] 2.1 Bind the offered Delivery to a verified destination at the
+  Worker and connect the approved native and Herdr adapters.
+- [ ] 2.2 Exercise live handoff on all three routes. Cover native
+  unavailability, pre-write rejection, stale or busy sessions, and
+  ambiguous timeouts with no repeat input.
+- [ ] 2.3 Submit evidenced Receipts and reconcile earlier offers without
+  sending input. Test lost responses, repeated Receipt command IDs, and
+  unrelated or missing evidence.
+
+## 3. Client consistency
+
+- [ ] 3.1 Verify that CLI and MCP send intents preserve command identity,
+  the original Message body, and the recorded Delivery outcome.
+- [ ] 3.2 Check picker and localization boundaries. Preserve canonical
+  runtime names, locale-independent API facts, and caller-owned rendering.
+- [ ] 3.3 Run the workspace check and document supported runtime versions
+  and the evidence each route can produce.
