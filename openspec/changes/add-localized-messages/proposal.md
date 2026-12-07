@@ -1,0 +1,35 @@
+# Proposal
+
+## Why
+
+Azami users need to read command output and choose Formation actions in
+English or Japanese. A shared server must support users of both languages
+while keeping the data consumed by scripts and tools stable.
+
+## What Changes
+
+- Add English and Japanese messages for the CLI and the Herdr Formation
+  picker in v0.0.2, including command help, option descriptions, and
+  usage examples. Use the same catalog for the future Web UI.
+- Resolve the presentation language on the client from command, environment,
+  user configuration, and locale preferences.
+- Share the resolver and formatter through a client-side Rust package
+  with a public API for plugin-owned messages.
+- Send server error codes and interpolation values to clients for rendering.
+  Preserve the English machine-readable contract for error identifiers,
+  JSON output, and logs.
+
+## Capabilities
+
+### New Capabilities
+
+- `localized-messages` provides client-side language selection and rendering
+  for human-readable Azami messages.
+
+## Impact
+
+The implementation affects CLI parsing and rendering, user configuration,
+the Herdr Formation picker, and the server error payload. The shared catalog
+also defines the integration point for a future Web UI renderer. CLI
+classification, retry safety, next commands, and exit statuses retain their
+existing meanings.

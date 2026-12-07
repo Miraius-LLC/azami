@@ -1,0 +1,49 @@
+# Tasks
+
+## 1. Shared messages and preference resolution
+
+- [ ] 1.1 Add `packages/i18n` and embed the UTF-8 TOML catalog. Reject missing message
+  keys, missing or empty English and Japanese templates, malformed
+  placeholders, and differing parameter names. Test reordered placeholders
+  and literal insertion of values.
+- [ ] 1.2 Implement client-side preference selection. Use table-driven tests
+  for every precedence step, empty values, locale and language tag
+  normalization, and English fallback for unsupported values and C/POSIX.
+- [ ] 1.3 Read the user `lang` key from the existing user config location.
+  Verify the home directory default, the XDG override, and server startup
+  with the shared key present.
+- [ ] 1.4 Publish the locale and catalog rendering API. Exercise an external
+  plugin-style catalog in both languages and verify independent keys.
+- [ ] 1.5 Update ADR 0002 and the xtask dependency rules to allow client
+  rendering edges and reject direct or transitive server dependencies on
+  `azami-i18n`. Exercise an allowed client edge and rejected server paths.
+
+## 2. CLI and Herdr presentation
+
+- [ ] 2.1 Add global `--lang` and `AZAMI_LANG` support to the CLI. Use
+  bootstrap parsing and localized clap builder metadata before full
+  parsing. Test top-level and nested help headings, descriptions, examples,
+  early parse errors, and normal output. Document precedence and literal
+  command syntax.
+- [ ] 2.2 Route the Herdr Formation picker's labels, prompts, and feedback
+  through the same resolver and catalog. Test both languages and verify
+  that the selected Formation identity and user-authored text stay intact.
+- [ ] 2.3 Document the terminal and JSON renderings of the shared failure
+  record in the CLI conventions and failure contract. Compare code, retry
+  safety, next commands, stream routing, and exit status across languages.
+  Verify that `--json` and logs use canonical English output.
+
+## 3. Server errors
+
+- [ ] 3.1 Send the stable error code and approved named values in server
+  error details. Exercise a failure to verify that the payload is
+  locale-independent and contains no localized prose or sensitive data.
+- [ ] 3.2 Render the same server error facts in English and Japanese on
+  clients using one server. Test a code unknown to an older client and
+  confirm the generic localized diagnostic retains the original code.
+
+## Future Web UI
+
+- Build the Web UI catalog asset from the shared TOML when localized Web
+  presentation is added. Verify browser language selection against a
+  server with a different host locale and preserve English machine output.
