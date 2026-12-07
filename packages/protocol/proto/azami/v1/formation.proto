@@ -23,10 +23,22 @@ service HandshakeService {
   rpc Handshake(HandshakeRequest) returns (HandshakeResponse);
 }
 
+// Exchanges a scoped pairing input for a protected credential.
+// Advertised as auth.enrollment.
+service EnrollmentService {
+  // A negotiated caller presents the pairing input as an Authorization bearer.
+  // A successful response carries the new credential in the sensitive
+  // Azami-Enrollment-Credential response header. Redact both headers.
+  rpc Enroll(EnrollRequest) returns (EnrollResponse);
+}
+
 // Streams Deliveries to Workers and accepts their Receipts.
 service WorkerService {
   // Open an outbound subscription from a Worker to the server.
   rpc SubscribeDeliveries(SubscribeDeliveriesRequest) returns (stream Delivery);
+
+  // Renew the lease for the current authenticated Worker connection.
+  rpc WorkerHeartbeat(WorkerHeartbeatRequest) returns (WorkerHeartbeatResponse);
 
   // Record Worker handoff evidence or an agent-side Receipt.
   rpc RecordDeliveryReceipt(RecordDeliveryReceiptRequest) returns (RecordDeliveryReceiptResponse);
@@ -60,10 +72,52 @@ message PeerCompatibility {
   repeated string capabilities = 3;
 }
 
+enum EnrollmentScope {
+  ENROLLMENT_SCOPE_UNSPECIFIED = 0;
+  ENROLLMENT_SCOPE_CLIENT = 1;
+  ENROLLMENT_SCOPE_WORKER = 2;
+}
+
+message EnrollRequest {
+  // The server validates this requested scope against the pairing input.
+  EnrollmentScope scope = 1;
+}
+
+message EnrollResponse {
+  oneof outcome {
+    Enrollment enrolled = 1;
+    EnrollmentRejection rejection = 2;
+  }
+}
+
+message Enrollment {
+  // The scope granted by the server.
+  EnrollmentScope scope = 1;
+
+  // Stable server-assigned Node ID. Present only for Worker enrollment.
+  optional string node_id = 2;
+}
+
+message EnrollmentRejection {
+  enum Code {
+    CODE_UNSPECIFIED = 0;
+    CODE_PAIRING_INVALID = 1;
+    CODE_PAIRING_EXPIRED = 2;
+    CODE_PAIRING_REVOKED = 3;
+    CODE_SCOPE_MISMATCH = 4;
+  }
+
+  Code code = 1;
+}
+
 // Compatibility information sent by a client or Worker before any other RPC.
 message HandshakeRequest {
   // The caller's supported version range and advertised capabilities.
   PeerCompatibility peer = 1;
+
+  // Present for an enrolled Worker using worker.connection-generation.
+  // This report does not authenticate a Node.
+  WorkerHandshake worker = 2;
 }
 
 // The server's compatibility information and decision on the handshake.
@@ -78,6 +132,35 @@ message HandshakeResponse {
     // The reason the handshake was rejected and how to proceed.
     HandshakeRejection rejection = 3;
   }
+
+  // Set only when negotiation succeeds for an authenticated Worker.
+  WorkerConnection worker = 4;
+}
+
+message WorkerHandshake {
+  // Resolved Worker interval in milliseconds. The server validates it against
+  // its configured lease timeout.
+  uint64 heartbeat_interval_ms = 1;
+
+  WorkerResources resources = 2;
+}
+
+// A descriptive report. An absent measurement is unknown.
+message WorkerResources {
+  optional string operating_system = 1;
+  optional string architecture = 2;
+  optional uint32 logical_cpus = 3;
+  optional uint64 available_memory_bytes = 4;
+  optional uint64 available_storage_bytes = 5;
+}
+
+message WorkerConnection {
+  // The Node associated with the authenticated Worker credential.
+  string node_id = 1;
+
+  // Server-issued connection generation. A successful replacement handshake
+  // returns a distinct value, including across server restarts.
+  string generation = 2;
 }
 
 // A handshake rejection that prevents further Formation or Worker RPCs.
@@ -92,6 +175,9 @@ message HandshakeRejection {
 
     // No protocol version is supported by both peers.
     CODE_INCOMPATIBLE_VERSION = 2;
+
+    // The heartbeat interval is zero or at least the server lease timeout.
+    CODE_INVALID_WORKER_HEARTBEAT_INTERVAL = 3;
   }
 
   // Why version negotiation failed.
@@ -104,7 +190,18 @@ message HandshakeRejection {
 // Opens or reopens the stream for the authenticated Worker's Node.
 // The server uses its ledger to select that Node's outstanding Deliveries.
 // After reconnect, the Worker can return outstanding Receipts via the unary RPC.
-message SubscribeDeliveriesRequest {}
+message SubscribeDeliveriesRequest {
+  // Generation returned by the latest successful Worker handshake. Older
+  // peers can omit it. A negotiated generation-aware stream requires it.
+  optional string connection_generation = 1;
+}
+
+message WorkerHeartbeatRequest {
+  // The server renews a lease only for this authenticated, current generation.
+  string connection_generation = 1;
+}
+
+message WorkerHeartbeatResponse {}
 
 // Tells the Worker whether to hand off a Message or reconcile its prior outcome.
 enum DeliveryAction {
@@ -207,6 +304,11 @@ message RecordDeliveryReceiptRequest {
 
   // Evidence observed for the original Delivery.
   DeliveryReceipt receipt = 2;
+
+  // An enrolled Worker uses its current connection generation. A retry
+  // updates this transport field while preserving command_id and receipt.
+  // Agent-side callers without a Worker connection omit the field.
+  optional string connection_generation = 3;
 }
 
 // Identifies the server's durable record of the Receipt.

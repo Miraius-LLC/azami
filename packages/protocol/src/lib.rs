@@ -14,3 +14,12 @@
 mod generated;
 
 pub use generated::azami;
+
+/// Capability for exchanging a scoped pairing input for an enrolled credential.
+pub const ENROLLMENT_CAPABILITY: &str = "auth.enrollment";
+
+/// Capability for generation-aware Worker handshakes, subscriptions and receipts.
+pub const WORKER_CONNECTION_CAPABILITY: &str = "worker.connection-generation";
+
+/// Sensitive response header carrying the credential issued by enrollment.
+pub const ENROLLMENT_CREDENTIAL_HEADER: &str = "azami-enrollment-credential";
