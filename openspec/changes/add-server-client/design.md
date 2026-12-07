@@ -112,7 +112,8 @@ return `client_outcome_unknown` and direct the caller to inspect its
 outcome. These codes are separate from the existing work-item `timeout`.
 Propagate known server codes unchanged. The CLI and MCP use the same
 failure classification. The CLI uses the exit statuses specified in
-this change.
+this change for client failures. The Run lifecycle contract owns the
+CLI mapping for preserved server errors such as `ledger_command_conflict`.
 
 Map endpoint or credential failures to `azami setup`, and an incompatible
 version to `azami update`. For retry-safe calls, offer the caller's retry

@@ -182,7 +182,6 @@ The CLI SHALL preserve existing failure classifications and add these rows.
 | `client_deadline_exceeded` | 75 | Yes | Retry with the original ID for a mutation. |
 | `client_unavailable` | 75 | Yes | Retry with the original ID for a mutation. |
 | `client_outcome_unknown` | 1 | No | Inspect the outcome before taking another action. |
-| `ledger_command_conflict` | 1 | No | Inspect the conflicting command. |
 
 #### Scenario: Lose the response to a mutation without a resend guarantee
 
@@ -194,8 +193,8 @@ The CLI SHALL preserve existing failure classifications and add these rows.
 
 - **WHEN** the server rejects a different intent submitted with an existing command ID
 - **THEN** the client preserves `ledger_command_conflict` with retry safety false
-- **AND** the CLI renders the shared failure report with a corrective command
-  and the status assigned by the CLI failure contract
+- **AND** the CLI uses the Run lifecycle failure mapping and directs the
+  caller to inspect the recorded outcome before trying a corrected submission
 
 ### Requirement: Enroll Clients and Workers through the shared client
 
