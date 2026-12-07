@@ -11,11 +11,10 @@ reason = "A small Worker-side boundary can reuse the server's Delivery and Recei
 # Deliver Messages through a Worker-side adapter
 
 For v0.0.2, add a small `packages/message` crate (`azami-message`,
-imported as `azami_message`) for the Worker side of a text Delivery.
-Ship the existing-pane Herdr path first. Give the Worker one adapter
-boundary for handoff and evidence so a verified agent-native connector
-can use the same path later. Keep Message identity, dispatch, history,
-and retry authority in the central server. The name follows the
+imported as `azami_message`) with a public, reusable text handoff
+interface. The Worker is its first caller, with an adapter for an
+existing Herdr agent. Keep Formation Message identity, dispatch,
+history, and retry authority in the central server. The name follows the
 [repository naming convention](../../conventions/naming.md).
 
 This recommendation is based on source and documentation inspection.
@@ -85,34 +84,37 @@ and [Codex legacy bridge](https://github.com/fujibee/agmsg/blob/c3ba0e2e73a4d2ee
    [ADR 0004](../../adr/0004-delivery-and-state.md#worker-and-delivery)
    defines the evidence for each stage.
 2. The Worker binds the offered pane to the intended live Member
-   session on its Node, uses `azami-message` for one bounded handoff or
-   read-only reconciliation, and translates observed facts into the
-   existing receipt RPC. The Worker owns the server connection. The
-   crate handles adapter selection and the typed local outcome. It
-   receives the Delivery ID, a verified target, and the text. It owns
-   neither the protocol stream nor a second history store.
-3. Reuse the public plugin boundary for any Herdr provider contract
-   shared across crates. Keep Herdr I/O in the bundled provider and
-   keep delivery policy in the Worker-side package. The Worker may
-   depend on `azami-message`, and `azami-message` can use
-   `packages/plugin-api` when needed for the provider contract. The
-   Herdr provider continues to depend only on `packages/plugin-api`
-   among workspace crates. Add the narrow new edge to the existing
-   workspace checker when implementing. Keep the CLI, MCP, server,
-   and Formation domain independent of the new crate.
+   session on its Node. A Worker-side adapter maps the Formation
+   Delivery ID and bound destination to the generic handoff interface,
+   and maps facts back to the existing receipt RPC. The Worker owns
+   the server connection and receipt policy.
+   [Protocol Delivery and Receipt types](../../../packages/protocol/proto/azami/v1/formation.proto).
+3. Publish a small reusable Rust API that accepts caller-assigned
+   opaque correlation and destination values, text, and a deadline.
+   Provide one bounded handoff operation and one read-only evidence
+   operation for an earlier handoff. Return generic evidence and typed
+   outcomes that distinguish a confirmed handoff, a proven
+   non-submission, and uncertainty. Evidence can carry its source and
+   observation time. The caller selects the adapter and interprets the
+   evidence. External plugins and future features can use the same API
+   with their own target bindings.
+4. Keep `azami-message` and `azami-i18n` independent of
+   `domain/formation` and `plugins/herdr`, including indirect
+   dependencies. Keep Formation and Herdr types and vocabulary in the
+   callers. A Worker-side adapter can wrap a Herdr provider through
+   the public plugin contract. Keep Herdr I/O in the provider, with
+   its workspace dependencies limited to `packages/plugin-api`.
+   Keep Formation-specific labels and provider presentation at the
+   respective callers of `azami-i18n`. When implementing, document
+   both independent package boundaries in ADR 0002 and enforce them
+   with the existing `xtask` dependency rules.
    [ADR 0002](../../adr/0002-layout-and-boundaries.md#workspace-dependency-rules).
 
-A single provider interface is enough. Its handoff operation takes
-the verified target, Delivery ID, text and a deadline. Its observation
-operation can inspect available evidence for an earlier Delivery
-without submitting input. Return facts with a source and, where known,
-an observation time. Keep native endpoints in the Worker and derive
-availability from the validated agent session and supported adapter.
-Keep transport selection out of user-supplied Message bodies.
-Use the existing
-[protocol Delivery and Receipt types](../../../packages/protocol/proto/azami/v1/formation.proto)
-at the Worker boundary.
-
+The Worker derives available delivery paths from the verified agent
+session and supported adapter. It keeps transport endpoints local and
+transport selection separate from the submitted text. The following
+outcomes describe the Formation adapter's translation from generic
+handoff evidence into its own protocol.
 | Result | What the Worker can record or do |
 | --- | --- |
 | Server accepted for dispatch | The server records `sent`. An accepted send command can return before the Worker hands off the Message. |
@@ -160,9 +162,8 @@ own presentation text. Receipts, IDs, and state codes are locale-independent.
   evidence stage, and failure semantics can be verified against
   the same Worker contract.
 
-A direct Herdr call in the Worker would ship the first path with less
-code but would place target checks and receipt mapping next to
-transport-specific calls. A network messaging service and a second
-local store add durability and routing responsibilities that the
-server already owns. The proposal limits the new package to the typed
-boundary used by the first Herdr provider.
+A direct Herdr call in the Worker would require less code for the
+first path. A small generic contract gives external plugins and other
+features a way to reuse handoff and observation. A network messaging
+service and a second local store add durability and routing
+responsibilities that the server already owns.
