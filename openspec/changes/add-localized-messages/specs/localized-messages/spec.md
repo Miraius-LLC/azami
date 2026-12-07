@@ -76,8 +76,8 @@ unsupported, `C`, or `POSIX`.
 
 ### Requirement: Render server errors on the client
 
-The server SHALL return a stable error code and the named interpolation
-values for that error. The CLI, Herdr Formation picker, and future Web UI
+Server application error details SHALL consist of the stable error code
+and named interpolation values. The CLI, Herdr Formation picker, and future Web UI
 SHALL render server errors using their own resolved language and the shared
 catalog. The server SHALL leave error translation to clients.
 

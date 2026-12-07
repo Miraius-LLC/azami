@@ -2,8 +2,8 @@
 
 ## 1. Shared messages and preference resolution
 
-- [ ] 1.1 Add `packages/i18n` and embed the UTF-8 TOML catalog. Reject missing message
-  keys, missing or empty English and Japanese templates, malformed
+- [ ] 1.1 Add `packages/i18n` and embed the UTF-8 TOML catalog. Reject
+  missing message keys, missing or empty translations, malformed
   placeholders, and differing parameter names. Test reordered placeholders
   and literal insertion of values.
 - [ ] 1.2 Implement client-side preference selection. Use table-driven tests
