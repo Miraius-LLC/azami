@@ -15,7 +15,7 @@ repository inputs while the server keeps the Run durable across reconnection.
   revisioned view to client pickers and to server seating validation.
 - Route authorized, immutable repository reads to a Worker and record the
   resulting provenance, including the resolved commit and blob digest.
-- Define the public Worker host contract as a separately reviewed dependency
+- Use the public Worker host contract from `extend-plugin-host-services`
   for observation subscriptions, conditional sends, and resolved settings.
 - Set provisional latency budgets and specify restart and rolling replacement
   tests. Issue short-lived Member tokens only for verified session bindings.

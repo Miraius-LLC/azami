@@ -131,18 +131,12 @@ ancestry result.
 
 ### Public plugin host services
 
-Use a separate `extend-plugin-host-services` change in the same foundation
-stage. It is a prerequisite for implementing this Worker change. A single
-public contract supports configuration, the picker observation path and
-message delivery. Keeping its compatibility review separate gives each
-consumer one interface to target. This draft specifies the dependency and
-the behavior consumed by the Worker.
-
-| Service | Contract |
-| --- | --- |
-| Observation subscription | Typed initial snapshot, ordered updates, and an explicit continuity-loss outcome. The provider owns host-specific capabilities and parsing. |
-| Conditional send | Accept an expected session binding and the delivery deadline. Prevent input on a mismatch at submission. Return typed evidence that distinguishes rejection before submission, confirmed handoff and uncertain outcome. If the provider cannot enforce that condition, report the route unavailable before sending. |
-| Settings | Supply a typed view of the resolved non-secret settings the provider needs. The Worker resolves inputs through `azami-config`. Credentials and raw configuration layers stay outside the plugin interface. |
+`extend-plugin-host-services` owns the public `azami-plugin` contract for
+observation subscriptions, conditional sends, non-secret settings, and
+SemVer. It follows AgentDefinition and precedes this change. The Worker
+uses those services, resolves settings through `azami-config`, and keeps
+credentials outside the plugin interface.
+[Public plugin boundary](../../../docs/adr/0006-plugins.md)
 
 Propose an expected-session submission precondition for the terminal host.
 For v0.0.2, acceptance exercises the Claude Code and Codex native routes.
@@ -151,15 +145,6 @@ precondition, preserve a visible pending Delivery with the route reason and
 surface a durable notice to the coordinator. Additional delivery of that
 notice is a convenience. The coordinator can see it through the server even
 when the original route is unavailable.
-
-Keep public hooks compatible with existing implementations. Use opt-in
-extension surfaces or compatible defaults for previous implementations.
-A required trait method or incompatible public type change needs the
-appropriate breaking version increment under the crate's SemVer policy,
-including its pre-1.0 version rules. Compare with the prior release using
-the release compatibility check when a baseline exists. The Rust public
-contract and Connect protocol have separate version histories.
-[Public plugin boundary](../../../docs/adr/0006-plugins.md)
 
 ### Recovery across restart and replacement
 

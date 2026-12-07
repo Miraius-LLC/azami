@@ -3,7 +3,7 @@
 ## 1. Align the foundation contracts
 
 - [ ] 1.1 Resolve enrollment and repository authorization. Implement short-lived Member credential issuance with a verified local binding and test expiry and session replacement. Use actor and Event contracts from `extend-run-lifecycle`.
-- [ ] 1.2 Specify and land `extend-plugin-host-services`. Exercise observation snapshots and continuity, conditional send outcomes, resolved non-secret settings, and compatibility with the prior public crate.
+- [ ] 1.2 Use the public contract from `extend-plugin-host-services`. Exercise observation snapshots and continuity, conditional send outcomes, and resolved non-secret settings at the Worker boundary.
 - [ ] 1.3 Register the proposed Worker liveness, reconnect and repository-read keys through `add-shared-config`. Reuse shared client and delivery settings.
 - [ ] 1.4 Align the picker and Run lifecycle deltas with server-projected observations and per-binding seating preconditions. Use the operator term from the ADR 0008 change.
 
@@ -19,4 +19,4 @@
 - [ ] 3.1 Exercise disconnect, server restart, Worker restart and compatible replacement in deterministic tests. Assert durable identity and deduplicated receipt handling.
 - [ ] 3.2 Run the single-host acceptance flow with real sessions. Verify one submission on each native route, a visible pending Delivery and coordinator notice when the host cannot enforce the expected session, a refused stale target, and an ambiguous handoff reconciled without input.
 - [ ] 3.3 Measure the design budgets with pinned fixtures. Report route and stage timings, retries, failures, missing receipts and repeatability in `docs/experiments/`.
-- [ ] 3.4 Run workspace checks, strict OpenSpec validation and the release-time plugin compatibility check when a prior release baseline exists.
+- [ ] 3.4 Run workspace checks and strict OpenSpec validation.
