@@ -1,0 +1,38 @@
+# Proposal
+
+## Why
+
+Starting a Formation in Herdr and changing its active Run both require a
+clear view of the available panes and the people or agents already using them.
+A keyboard-first picker makes those decisions visible and gives destructive
+Run actions their own confirmation.
+
+## What Changes
+
+- Add a Formation picker to the bundled Herdr plugin for starting a Run
+  and for adding, removing, or changing the seating of panes in a running Run.
+- Use arrow keys to select panes and roles and Enter to apply the draft.
+- Show pane activity and differences between panes, along with concise
+  results and recovery actions.
+- Present destructive Run actions separately and confirm them explicitly.
+- Use the shared localization from `add-localized-messages` for English
+  and Japanese picker text.
+
+## Capabilities
+
+### New Capabilities
+
+- `herdr-formation-picker` provides the keyboard-driven Herdr interface for
+  starting a Run and managing the seating of an active Run.
+
+### Modified Capabilities
+
+None.
+
+## Impact
+
+The bundled Herdr plugin presents the picker and submits changes through
+the server's Formation Run interface. The server remains responsible for
+validating permissions, seating, and Run transitions. See
+[Agent and shell integration](../../../docs/architecture/agent-and-shell-integration.md)
+and the [Run lifecycle specification](../establish-formation-run-lifecycle/specs/formation-run-lifecycle/spec.md).

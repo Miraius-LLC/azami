@@ -72,6 +72,14 @@ for setup and remote access.
    completion is available. Your agent can use the CLI for azami operations
    and use MCP through the provider you registered.
 
+## Herdr Formation picker
+
+The bundled Herdr plugin's planned picker starts a Formation Run from a
+definition and manages seating in a running Run. It presents pane activity
+and Role choices in Herdr and applies the confirmed choices through the
+server's Run interface. See the
+[Herdr Formation picker design](../../openspec/changes/add-herdr-formation-picker/design.md).
+
 ## Open questions
 
 - Which uninstall invocation removes the shell startup block?
