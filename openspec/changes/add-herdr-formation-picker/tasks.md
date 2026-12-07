@@ -10,9 +10,10 @@ public APIs from `add-localized-messages` are available.
   Exercise popup input, close and focus restoration, and the busy outcome
   against the documented host version.
 - [ ] 1.2 Read panes, agent sessions, and display metadata from Herdr's
-  snapshot and one picker-scoped event subscription. Read Role order and
-  seating from the Run interface. Exercise disconnection and event-gap
-  refresh.
+  snapshot and one picker-scoped event subscription. Parse typed
+  responses and use Herdr's session reference for the live binding.
+  Read Role order and seating from the Run interface. Exercise
+  disconnection and event-gap refresh.
 - [ ] 1.3 Apply the confirmed draft through the Run interface. Verify
   authorization, seating validation, preservation of open Assignments,
   and refresh on stale seating or an unavailable pane.
@@ -48,3 +49,17 @@ public APIs from `add-localized-messages` are available.
 - [ ] 3.3 Check the screen in both locales and at a narrow terminal width.
   Verify focus visibility, role selection, confirmation, and readable
   recovery text when seating changes while the picker is open.
+
+## 4. Verify integration and latency
+
+- [ ] 4.1 Verify azami-owned settings through `azami-config` and
+  agent-specific capabilities through `AgentDefinition` and adapters.
+  Check the workspace dependency rules and exercise a session with
+  missing optional metadata.
+- [ ] 4.2 Run fixture-based behavior checks and a native Herdr smoke
+  check. Cover Esc cancelling without a server mutation, conflicts,
+  stale observations, reconnect, and changed delivery bindings.
+- [ ] 4.3 Measure launch to first usable frame, key input to selection,
+  and Herdr event to rendered activity. Record the fixture, conditions,
+  criteria, sample count, and p50, p95, and p99 in `docs/experiments`.
+  Link any adoption decision to the recorded evidence.

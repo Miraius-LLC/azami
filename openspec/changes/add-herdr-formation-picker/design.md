@@ -29,6 +29,24 @@ defines seating and authorization.
 
 ## Decisions
 
+### Read settings and agent capabilities at the integration boundary
+
+Resolve any azami-owned picker settings through `azami-config` at the
+application boundary. Use the shared locale configuration and let Herdr
+own launch bindings and popup sizing. The Formation definition supplies
+Role order. Represent any agent-specific observation or delivery behavior
+through `AgentDefinition` and its adapter and pass normalized values to
+the picker. Optional capabilities may be unavailable for a given session.
+
+Follow [ADR 0002](../../../docs/adr/0002-layout-and-boundaries.md#workspace-dependency-rules)
+for dependency placement. The Herdr plugin owns its manifest and terminal
+integration. The application wires configuration, the Run client, and
+the shared localization APIs into the picker. Keep the Formation rules
+in the domain and the durable Run state behind the server API. Use the
+terms in [Context](../../../CONTEXT.md) to distinguish a Herdr pane, an
+agent session, and a Member. A Herdr event updates observations, while a
+Formation Event records a server-side fact.
+
 ### Keep the Formation definition authoritative
 
 For a new Run, open the picker with a selected Formation definition and an
@@ -209,6 +227,28 @@ This ends the Run and releases its seated panes.
 
 > Cancel           Disband Run
 ```
+
+## Verification and measurement
+
+Use a deterministic Herdr adapter fixture and a Run service fixture for
+seating, cancellation, conflict, reconnect, and delivery-binding cases.
+Run a separate smoke check against the documented Herdr version for
+manifest invocation, popup focus, snapshot, and event handling.
+
+Measure the native action invocation to the first usable picker frame,
+arrow-key input to the next rendered selection, and a Herdr activity event
+to the rendered update. Use a monotonic clock and mark each boundary at
+the action or input source and at the terminal frame that shows the
+result. Measure the initial snapshot and server request separately to
+identify where launch or confirmation spends time. Exercise a small and
+a larger synthetic workspace with fixed pane data; record cold and warm
+launches separately. Report sample counts and p50, p95, and p99 in
+milliseconds with the versions and test conditions.
+
+Record the fixture, entry point, conditions, and decision criteria under
+[Experiments](../../../docs/experiments/README.md) before collecting
+results. Keep the measured results and any relevant decision record
+linked from that experiment. This draft defines the measurement plan.
 
 ## Risks / Trade-offs
 

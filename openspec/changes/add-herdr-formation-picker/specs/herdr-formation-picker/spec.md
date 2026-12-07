@@ -63,8 +63,8 @@ The server SHALL validate permissions and seating before applying the draft.
 Up and Down SHALL move focus between panes. Right SHALL cycle the focused
 pane through Unassigned and the Formation's Roles in declaration order.
 Left SHALL cycle in reverse. The picker SHALL display each Role's name.
-Enter SHALL confirm the seating draft. Role selection SHALL use the arrow
-keys as its sole keyboard controls.
+Enter SHALL confirm the seating draft and Esc SHALL discard it. Role
+selection SHALL use the arrow keys as its sole keyboard controls.
 
 #### Scenario: Move through declared Roles in both directions
 
@@ -80,6 +80,12 @@ keys as its sole keyboard controls.
 - **THEN** focus moves to another pane and the first pane's draft choice
   remains in the picker
 - **AND** the Run changes only after the operator confirms the draft
+
+#### Scenario: Cancel a seating draft
+
+- **WHEN** the operator changes a Role selection and presses Esc
+- **THEN** the popup closes and discards the unapplied draft
+- **AND** the server's Run and seating stay unchanged
 
 #### Scenario: Two panes select the same Role
 
@@ -125,8 +131,11 @@ Internal ledger versions and storage locations SHALL remain hidden.
 ### Requirement: Observe Herdr panes through structured data
 
 The Herdr adapter SHALL load pane, agent session, and activity observations
-from a structured Herdr API snapshot and update them from supported events.
-It SHALL refresh the snapshot when the event view cannot be reconciled.
+from a structured Herdr API snapshot and update them through one shared
+event subscription for the open picker. It SHALL parse structured
+responses as typed data and derive the pane-to-session binding from
+Herdr's session reference. It SHALL refresh the snapshot when the event
+view cannot be reconciled.
 An optional account name SHALL appear only when it is bound to the pane's
 current verified session.
 
