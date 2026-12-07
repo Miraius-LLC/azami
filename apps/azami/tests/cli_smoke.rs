@@ -189,6 +189,116 @@ fn migration_and_readiness_cannot_be_requested_together() {
     );
 }
 
+#[test]
+fn server_migration_loads_only_explicit_deployment_files() {
+    let fixture = ServerConfigFixture::new("explicit");
+    for relative in [".azami/config.toml", ".azami.toml"] {
+        fixture.write(relative, "private-value = [");
+    }
+    fixture.write("deployment.toml", "listen = '127.0.0.1:8120'\n");
+
+    let output = fixture
+        .azami()
+        .args(["server", "migrate"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+
+    let output = fixture
+        .azami()
+        .args(["server", "migrate"])
+        .env("AZAMI_CONFIG", ".azami/config.toml")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("private-value"));
+    assert_failure(
+        &output.stderr,
+        "server_failed",
+        false,
+        "azami server --help",
+    );
+
+    let output = fixture
+        .azami()
+        .args(["server", "migrate", "--config", "deployment.toml"])
+        .env("AZAMI_CONFIG", ".azami/config.toml")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+
+    let output = fixture
+        .azami()
+        .args(["server", "migrate", "--config", "missing.toml"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_failure(
+        &output.stderr,
+        "server_failed",
+        false,
+        "azami server --help",
+    );
+}
+
+#[test]
+fn versioned_and_legacy_user_files_preserve_the_health_port() {
+    let fixture = ServerConfigFixture::new("health-port");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    for file in [
+        format!("version = 1\nlang = 'ja'\n[server]\nhealth_port = {port}\n"),
+        format!("health_port = {port}\n"),
+    ] {
+        fixture.write("xdg/azami/config.toml", &file);
+        let output = fixture
+            .azami()
+            .args(["server", "--listen", "127.0.0.1:7420"])
+            .env("PORT", port.to_string())
+            // If port validation regresses, missing TLS files still prevent a bind.
+            .env("AZAMI_TLS_CERT", fixture.0.join("missing-cert.pem"))
+            .env("AZAMI_TLS_KEY", fixture.0.join("missing-key.pem"))
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(stdout.contains(r#""code":"port_conflict""#), "{stdout}");
+        assert_failure(
+            &output.stderr,
+            "server_failed",
+            false,
+            "azami server --help",
+        );
+    }
+}
+
+struct ServerConfigFixture(std::path::PathBuf);
+
+impl ServerConfigFixture {
+    fn new(name: &str) -> Self {
+        let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("server-config-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        Self(root)
+    }
+
+    fn write(&self, relative: &str, source: &str) {
+        let path = self.0.join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, source).unwrap();
+    }
+
+    fn azami(&self) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_azami"));
+        command
+            .env_clear()
+            .current_dir(&self.0)
+            .env("XDG_CONFIG_HOME", self.0.join("xdg"))
+            .env("AZAMI_DATABASE_URL", "sqlite://:memory:");
+        command
+    }
+}
+
 fn assert_failure(stderr: &[u8], code: &str, retry_safe: bool, next: &str) {
     let stderr = std::str::from_utf8(stderr).unwrap();
     assert!(stderr.starts_with(&format!("{code}: ")), "{stderr}");

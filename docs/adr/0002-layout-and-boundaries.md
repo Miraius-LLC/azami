@@ -55,7 +55,8 @@ client and application boundaries describe where the live API, Worker, MCP,
 Web UI, and Worker-side plugin integration belong as they are implemented.
 
 - `apps/server` is the central API. It owns the Formation ledger,
-  assignments, and decisions about when to wake agents.
+  assignments, and decisions about when to wake agents. It uses
+  `packages/config` to read versioned global settings.
 - `apps/cli`, `apps/mcp`, `apps/web`, and `apps/worker` are clients of the
   central API. The planned picker is an interactive client interface
   for choosing and starting a Formation and managing its seating.
@@ -78,6 +79,9 @@ Web UI, and Worker-side plugin integration belong as they are implemented.
   Calling surfaces supply the resolved API origin, call budget, and
   credential. The client is independent of configuration sources and
   layers.
+- `packages/config` owns the shared settings schema and resolver. It has
+  no workspace dependencies. The server applies its own deployment inputs
+  and keeps legacy server credentials at its boundary.
 - `packages/i18n` selects the presentation language and renders
   caller-supplied Fluent catalogs. Clients supply resolved configuration
   inputs and own product wording. The package has no workspace dependencies.

@@ -374,6 +374,7 @@ version = "0.0.1"
 dependencies = [
  "axum",
  "axum-server",
+ "azami-config",
  "azami-core",
  "azami-formation",
  "azami-storage",

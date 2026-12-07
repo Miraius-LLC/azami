@@ -124,6 +124,41 @@ pub fn load_system_config(path: &Path) -> Result<Option<ConfigFile<SystemConfig>
     }))
 }
 
+/// Schema to use for a global server configuration file.
+#[derive(Clone, Copy, Debug)]
+pub enum GlobalFileLayer {
+    System,
+    User,
+}
+
+/// The server-facing projection of a global configuration file.
+#[derive(Debug)]
+pub enum GlobalServerConfig {
+    /// The server owns the original unversioned format, including credential fields.
+    Legacy,
+    /// Only the server table is returned from the shared versioned envelope.
+    Versioned(Option<ServerConfig>),
+}
+
+/// Validate a global file and return the settings visible to the server.
+/// Legacy values stay in the server's original parser.
+pub fn parse_global_server_config(
+    path: &Path,
+    source: &str,
+    layer: GlobalFileLayer,
+) -> Result<GlobalServerConfig, ConfigError> {
+    let version = decode::<VersionHeader>(path, source)?.version;
+    if version.is_none() && toml::from_str::<LegacyServerFile>(source).is_ok() {
+        return Ok(GlobalServerConfig::Legacy);
+    }
+    check_version(path, source, version)?;
+    let server = match layer {
+        GlobalFileLayer::System => decode::<SystemConfig>(path, source)?.server,
+        GlobalFileLayer::User => decode::<UserConfig>(path, source)?.server,
+    };
+    Ok(GlobalServerConfig::Versioned(server))
+}
+
 /// Load the user file. Missing files and legacy server-only files provide no settings.
 pub fn load_user_config(
     xdg_config_home: Option<&Path>,

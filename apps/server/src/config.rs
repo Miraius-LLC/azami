@@ -4,6 +4,10 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 
+use azami_config::{
+    GlobalFileLayer, GlobalServerConfig, SYSTEM_CONFIG_PATH, parse_global_server_config,
+    user_config_path,
+};
 use secrecy::SecretString;
 use serde::Deserialize;
 
@@ -68,23 +72,51 @@ struct FileConfig {
 }
 
 impl FileConfig {
-    fn read(path: &Path, required: bool) -> io::Result<Self> {
-        match std::fs::read_to_string(path) {
-            Ok(text) => toml::from_str(&text).map_err(|error: toml::de::Error| {
-                let message = error.span().map_or_else(
-                    || "Invalid server TOML settings".to_owned(),
-                    |span| format!("Invalid server TOML settings at byte {}", span.start),
-                );
-                io::Error::new(io::ErrorKind::InvalidInput, message)
+    fn decode_legacy(source: &str) -> io::Result<Self> {
+        toml::from_str(source).map_err(|error: toml::de::Error| {
+            let message = error.span().map_or_else(
+                || "Invalid server TOML settings".to_owned(),
+                |span| format!("Invalid server TOML settings at byte {}", span.start),
+            );
+            io::Error::new(io::ErrorKind::InvalidInput, message)
+        })
+    }
+
+    fn read_global(path: &Path, layer: GlobalFileLayer) -> io::Result<Self> {
+        let source = match std::fs::read_to_string(path) {
+            Ok(source) => source,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(error) => return Err(read_error(error)),
+        };
+        match parse_global_server_config(path, &source, layer)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?
+        {
+            GlobalServerConfig::Legacy => Self::decode_legacy(&source),
+            GlobalServerConfig::Versioned(None) => Ok(Self::default()),
+            GlobalServerConfig::Versioned(Some(server)) => Ok(Self {
+                listen: server.listen.map(|listen| listen.to_string()),
+                health_port: server.health_port.map(NonZeroU16::get),
+                tls_cert: server.tls_cert,
+                tls_key: server.tls_key,
+                ..Self::default()
             }),
-            Err(error) if error.kind() == io::ErrorKind::NotFound && !required => {
-                Ok(Self::default())
-            }
-            Err(error) => Err(io::Error::new(
-                error.kind(),
-                "Could not read server settings",
-            )),
         }
+    }
+
+    fn load_layers(
+        system: &Path,
+        user: Option<&Path>,
+        deployment: Option<&Path>,
+    ) -> io::Result<Self> {
+        let mut file = Self::read_global(system, GlobalFileLayer::System)?;
+        if let Some(path) = user {
+            file.overlay(Self::read_global(path, GlobalFileLayer::User)?);
+        }
+        if let Some(path) = deployment {
+            let source = std::fs::read_to_string(path).map_err(read_error)?;
+            file.overlay(Self::decode_legacy(&source)?);
+        }
+        Ok(file)
     }
 
     fn overlay(&mut self, newer: Self) {
@@ -100,6 +132,10 @@ impl FileConfig {
             .worker_token_sha256
             .or(self.worker_token_sha256.take());
     }
+}
+
+fn read_error(error: io::Error) -> io::Error {
+    io::Error::new(error.kind(), "Could not read server settings")
 }
 
 fn invalid(message: &'static str) -> io::Error {
@@ -127,21 +163,21 @@ impl Config {
         listen: Option<String>,
         bind_address: Option<IpAddr>,
     ) -> io::Result<Self> {
-        let env_path = env_value("AZAMI_CONFIG")?.map(PathBuf::from);
-        let explicit_path = path.or(env_path.as_deref());
-        let mut file = FileConfig::read(Path::new("/etc/azami/config.toml"), false)?;
-        let user_dir = env::var_os("XDG_CONFIG_HOME")
-            .filter(|path| Path::new(path).is_absolute())
-            .map(PathBuf::from)
-            .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")));
-        if let Some(user_dir) = user_dir {
-            file.overlay(FileConfig::read(
-                &user_dir.join("azami/config.toml"),
-                false,
-            )?);
-        }
-        let project = explicit_path.unwrap_or_else(|| Path::new(".azami/config.toml"));
-        file.overlay(FileConfig::read(project, explicit_path.is_some())?);
+        let explicit_path = match path {
+            Some(path) => Some(path.to_owned()),
+            None => env_value("AZAMI_CONFIG")?.map(PathBuf::from),
+        };
+        let xdg = env::var_os("XDG_CONFIG_HOME");
+        let home = env::var_os("HOME");
+        let user = user_config_path(
+            xdg.as_deref().map(Path::new),
+            home.as_deref().map(Path::new),
+        );
+        let file = FileConfig::load_layers(
+            Path::new(SYSTEM_CONFIG_PATH),
+            user.as_deref(),
+            explicit_path.as_deref(),
+        )?;
         Self::resolve(file, listen, bind_address, env_value)
     }
 

@@ -51,3 +51,14 @@ resolution and elapsed time per batch under the same A/A and alternating
 A/B protocol. Use the first integrated resolver as the baseline for
 future resolver changes. Keep this result separate from CLI startup
 because it excludes process startup, file reads, and TOML parsing.
+
+## Server configuration compatibility
+
+Test absent, legacy server-only, and versioned shared files separately.
+The legacy and versioned fixtures set the same effective listener
+values. For a file-loading comparison, measure the server loader with
+each fixture on warmed filesystem caches and consume the resulting
+listener settings. Record retired instructions and elapsed time under
+the A/A and alternating A/B protocol. Keep socket binding, database
+migration, and readiness requests out of the timed loader comparison.
+Server configuration load time has not been measured.

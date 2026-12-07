@@ -189,6 +189,7 @@ const DEPENDENCY_RULES: &[DependencyRule] = &[
         row: "apps/server",
         allowed: Some(&[
             "packages/application",
+            "packages/config",
             "packages/storage",
             "packages/protocol",
             "packages/core",
@@ -586,6 +587,7 @@ mod tests {
             ("azami-core", "azami-plugin"),
             ("azami-plugin-herdr", "azami-plugin"),
             ("azami-server", "azami-application"),
+            ("azami-server", "azami-config"),
             ("azami-application", "azami-storage"),
         ]);
 

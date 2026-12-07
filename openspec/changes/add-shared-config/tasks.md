@@ -16,13 +16,14 @@
   Herdr settings through the public plugin contract.
 - [ ] 2.2 Integrate language selection with the localized messages change,
   including help, invalid-file fallback, and OS locale selection.
-- [ ] 2.3 Read the versioned server user layer and preserve the existing
+- [x] 2.3 Read the versioned server user layer and preserve the existing
   unversioned user format, other server layers, and container port behavior.
   Test explicit deployment selection without working-directory discovery,
   repository policy isolation, and the v0.0.1 migration.
 - [x] 2.4.1 Register the config crate in the xtask dependency rules and test
   that config introduces no dependency on Formation or Herdr.
-- [ ] 2.4.2 Update ADR 0002 and extend the xtask rules when adding
+- [x] 2.4.2 Allow the server's config dependency in ADR 0002 and xtask.
+- [ ] 2.4.3 Extend ADR 0002 and xtask when adding the remaining
   host-to-config edges.
 
 ## 3. Explain and verify

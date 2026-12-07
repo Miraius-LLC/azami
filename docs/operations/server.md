@@ -34,6 +34,35 @@ deadline. A ledger outage makes readiness fail, and a later probe can
 succeed when the ledger becomes reachable again. The `/livez` endpoint
 reports process responsiveness independently of the ledger.
 
+## Configuration files
+
+Server startup and migration read `/etc/azami/config.toml`, then
+`azami/config.toml` under an absolute `XDG_CONFIG_HOME` or
+`$HOME/.config`. These files contribute listener settings from the
+version 1 `[server]` table. Existing unversioned server-only files
+remain readable.
+
+```toml
+version = 1
+
+[server]
+listen = "127.0.0.1:7420"
+health_port = 7421
+```
+
+An explicit deployment file is applied after the global files. Select
+it with `--config` or `AZAMI_CONFIG`. The command option takes
+precedence and the selected file must exist. The deployment file
+retains the standalone server format, with listener keys at the root.
+The server applies its environment and listener flags afterward. The
+container's `PORT` still changes only the API listener port.
+
+Deployments using the v0.0.1 working-directory lookup should move
+`.azami/config.toml` to a protected location outside the repository and
+pass its path to both startup and migration. Verify readiness with the
+same file. Repository policy in `.config/azami.toml` or `.azami.toml`
+belongs to [repository workflow policy](../adr/0008-separate-formation-from-integration.md#candidate-acceptance-and-roles).
+
 ## Metrics
 
 Scrape `http://127.0.0.1:7421/metrics` from the server host, using the

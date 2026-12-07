@@ -243,3 +243,56 @@ fn rejects_duplicate_and_malformed_toml() {
         ));
     }
 }
+
+#[test]
+fn server_sees_only_the_server_table_in_versioned_global_files() {
+    use azami_config::{GlobalFileLayer, GlobalServerConfig, parse_global_server_config};
+
+    let path = Path::new("config.toml");
+    let decode = |source| parse_global_server_config(path, source, GlobalFileLayer::User);
+    let GlobalServerConfig::Versioned(Some(server)) =
+        decode("version = 1\nlang = 'ja'\n[server]\nlisten = '[::1]:8120'\nhealth_port = 8121\n")
+            .unwrap()
+    else {
+        panic!("missing versioned server settings");
+    };
+    assert_eq!(server.listen.unwrap().to_string(), "[::1]:8120");
+    assert_eq!(server.health_port.unwrap().get(), 8121);
+    assert!(matches!(
+        decode("version = 1\nlang = 'ja'\n").unwrap(),
+        GlobalServerConfig::Versioned(None)
+    ));
+    assert!(
+        parse_global_server_config(path, "version = 1\nlang = 'ja'\n", GlobalFileLayer::System,)
+            .is_err()
+    );
+}
+
+#[test]
+fn legacy_server_files_stay_opaque_to_shared_configuration() {
+    use azami_config::{GlobalFileLayer, GlobalServerConfig, parse_global_server_config};
+
+    let path = Path::new("config.toml");
+    let decode = |source| parse_global_server_config(path, source, GlobalFileLayer::User);
+    for source in [
+        "# Empty legacy server configuration\n",
+        "listen = 'localhost:7420'\ndatabase_url = 'sqlite://ledger.db'\nclient_token_sha256 = 'private-example'\n",
+    ] {
+        assert!(matches!(
+            decode(source).unwrap(),
+            GlobalServerConfig::Legacy
+        ));
+    }
+    assert!(matches!(
+        decode("lang = 'ja'\n"),
+        Err(ConfigError::Invalid {
+            kind: InvalidConfig::MissingVersion,
+            line: 1,
+            column: 1,
+            ..
+        })
+    ));
+    let error =
+        decode("version = 1\n[server]\nclient_token_sha256 = 'private-example'\n").unwrap_err();
+    assert!(!format!("{error:?}").contains("private-example"));
+}
