@@ -179,6 +179,15 @@ boundary. Consistent with the localization design, the server returns
 canonical error codes and structured arguments. Clients translate their
 own presentation text. Receipts, IDs, and state codes are locale-independent.
 
+## Quota notices
+
+Emit a quota-exhaustion notice only when an explicit runtime rejection
+matches the current session. Silence, a timeout, and account usage
+alone provide no session rejection evidence. Account usage can supply
+advisory context. Keep the notice separate from Delivery Receipts and
+any resend decision. Credential storage and account switching remain
+with the user and agent runtime.
+
 ## Agent runtime identity
 
 Add `packages/agent-runtime` (`azami-agent-runtime`) in v0.0.2.

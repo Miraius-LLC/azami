@@ -23,7 +23,7 @@ compares the evidence available from native and terminal transports.
 
 A second message store, a file watcher, an A2A task model, remote store
 sync, history export or import, new hook installation, forced wakeups,
-and additional native runtimes.
+credential storage, account switching, and additional native runtimes.
 
 ## Decisions
 
@@ -136,6 +136,18 @@ the existing server Delivery state and available provider evidence to
 confirm non-submission before another handoff. After a crash with no
 such evidence, reconcile and retain uncertainty. Retry the receipt
 RPC with the original command ID for an already observed Receipt.
+
+### Report quota rejections from the affected session
+
+An adapter can report a quota rejection when the runtime explicitly
+rejects a request and the evidence matches the current session binding.
+A timeout, silence, or account-level usage reading leaves the reason
+unknown by itself. Use account usage as advisory context when already
+available. The Worker forwards a typed reason and its provenance to the
+existing server Message path for an authorized recipient. Keep credentials
+and provider response bodies out of the notice. A quota notice records
+a runtime rejection independently of any Delivery Receipt or authorization
+to resubmit. Account handling stays with the user and agent runtime.
 
 ### Retain the central API for agent-facing tools
 

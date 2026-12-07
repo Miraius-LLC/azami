@@ -29,6 +29,11 @@
   can establish `turn_started`, and that `received` requires independent
   Worker evidence of pane handoff.
 
+- [ ] 2.4 Report quota notices from explicit runtime rejections scoped to
+  the current session. Test silence, high account usage, and stale
+  session binding. Verify that notices carry no credentials and do not
+  change Delivery state or switch accounts.
+
 ## 3. Client consistency
 
 - [ ] 3.1 Verify that CLI and MCP send intents preserve command identity,

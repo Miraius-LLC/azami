@@ -162,6 +162,31 @@ evidence.
 - **WHEN** the Worker cannot establish what happened to the original handoff
 - **THEN** reconciliation leaves the outcome unconfirmed and submits no input
 
+### Requirement: Report quota exhaustion from session-bound rejections
+
+Azami SHALL emit a quota-exhaustion notice only for an explicit runtime
+rejection tied to the current target session. Silence, timeouts, and
+account-level usage SHALL NOT establish that rejection. Account usage
+MAY accompany the notice as advisory context. The notice SHALL exclude
+credentials and raw provider responses and SHALL NOT change Delivery
+Receipt stages or trigger an account switch.
+
+#### Scenario: Observe an explicit quota rejection in the current session
+
+- **WHEN** the adapter observes a quota rejection from the runtime and verifies that it belongs to the current session
+- **THEN** the system can send an authorized quota notice carrying the reason and evidence source
+- **AND** the notice does not authorize retrying the original input
+
+#### Scenario: Observe high account usage or a silent session
+
+- **WHEN** a session is silent or account usage is high and the adapter has no matching runtime rejection
+- **THEN** the system emits no exhaustion notice for that session
+
+#### Scenario: Observe a rejection from an earlier binding
+
+- **WHEN** a pane hosts a new session and the available rejection identifies the previous session
+- **THEN** the system emits no exhaustion notice for the new session
+
 ### Requirement: Keep the central Message intent consistent across clients
 
 CLI and MCP send requests SHALL use the central API's authorized Run
