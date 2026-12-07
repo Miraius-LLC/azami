@@ -33,8 +33,9 @@ their scoped requirements.
 TOML keys SHALL use lower snake case per segment, registered environment
 names SHALL use upper snake case prefixed with `AZAMI_`, and setting
 flags SHALL use kebab case. File version metadata SHALL be file-only
-and invocation-only operands SHALL be command-only. Unknown environment
-names SHALL be ignored.
+and invocation-only operands SHALL be command-only. Hosts SHALL use
+registered names for typed overrides, flags, and environment variables.
+Unknown environment names SHALL be ignored.
 
 #### Scenario: Read an unregistered environment variable
 
@@ -44,10 +45,9 @@ names SHALL be ignored.
 ### Requirement: Validate against the version 1 key registry
 
 The resolver SHALL use the [key registry](../../keys.md) for types,
-defaults, permitted sources, and lock applicability. System and user
-TOML SHALL accept the keys registered for their layer. Hosts SHALL
-supply resolved client and delivery settings to their consumers.
-User-facing picker configuration SHALL use the registered shared keys.
+defaults, sources, source identifiers, and lock applicability. Hosts
+SHALL supply resolved client and delivery settings to their consumers.
+The picker SHALL use registered shared keys.
 
 #### Scenario: Validate operational defaults without a repository
 
@@ -77,9 +77,9 @@ file that fails to read SHALL produce an operational configuration error.
 The resolver SHALL read only `.config/azami.toml` or `.azami.toml`
 under the selected repository root. If both exist it SHALL stop and
 identify both paths. If neither exists it SHALL use global defaults.
-The file SHALL declare integer `version = 1` and use the same located,
-strict TOML validation as the user file. The resolver SHALL reject
-credentials, personal settings, and unknown keys in repository policy.
+The file SHALL declare integer `version = 1` and use the user file's
+located TOML validation. The resolver SHALL reject credentials,
+personal settings, and unknown keys in repository policy.
 
 #### Scenario: Resolve from a repository subdirectory
 
@@ -195,15 +195,15 @@ referred to the coordinator as policy exceptions.
 
 ### Requirement: Apply the candidate acceptance mode
 
-When enabled, `shipping.automatic` SHALL record `candidate_accepted`
-for an eligible candidate and hand it to the shipper Role. When
-disabled, the coordinator SHALL accept candidates individually. Neither
-mode SHALL automate merging or pushing in v0.0.2.
+When `shipping.automatic` is enabled, Formation SHALL record
+`candidate_accepted` for an eligible candidate and hand it to the
+shipper Role. When disabled, the coordinator SHALL decide whether to
+accept each eligible candidate. Merge and push remain manual in v0.0.2.
 
 #### Scenario: Accept and hand off an eligible candidate
 
 - **WHEN** automatic acceptance is enabled and a candidate satisfies the applicable repository requirements
-- **THEN** the server records acceptance and routes the handoff to the shipper Role
+- **THEN** Formation records `candidate_accepted` and hands the candidate to the shipper Role
 - **AND** merge and push are left to the manual integration workflow
 
 ### Requirement: Require a guaranteed Message Delivery route
@@ -475,19 +475,22 @@ The store SHALL bind the credential to its server origin and scope.
 
 ### Requirement: Explain shared values and their origins
 
-`azami config explain` SHALL show each effective public setting in the
-current invocation, including its source kind and a source identifier where
-available. Source identifiers SHALL name the option, registered variable,
-or file and key as appropriate. JSON SHALL expose stable keys and source
-kinds `option`, `environment`, `file`, `repository`, `formation`,
-`default`, `global`, `server`, and `lock`.
-Explain SHALL include resolved repository policy when a repository
-context is present.
+`azami config explain` SHALL show each effective public setting with
+its source kind and available identifier. Identifiers SHALL name the
+registered input or the file and key. JSON SHALL expose stable keys
+and source kinds `option`, `environment`, `file`, `repository`,
+`formation`, `default`, `global`, `server`, and `lock`.
+Explain SHALL include policy in a repository context.
 #### Scenario: Explain an environment override
 
 - **WHEN** `AZAMI_LANG=ja` overrides `lang = "en"` and the user runs `azami config explain --json`
 - **THEN** the result reports `lang` as `ja`, with source kind `environment` and identifier `AZAMI_LANG`
 - **AND** it emits no credentials
+
+#### Scenario: Explain a typed invocation override
+
+- **WHEN** a host supplies the registered `shipping.automatic` invocation input and the unlocked override takes effect
+- **THEN** explain reports source kind `option` and identifier `shipping.automatic`
 
 #### Scenario: Explain the default language
 

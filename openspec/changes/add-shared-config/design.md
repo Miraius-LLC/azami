@@ -59,6 +59,13 @@ introducing a second configuration schema.
 
 ### Resolve repository policy separately from personal settings
 
+[ADR 0007](../../../docs/adr/0007-phase-1-scope-and-central-server.md),
+[ADR 0008](../../../docs/adr/0008-separate-formation-from-integration.md),
+and [Nodes and checks](../../../docs/architecture/nodes-and-checks.md)
+use `azami.toml` to refer to the repository policy file. The paths
+below define its lookup. The checks section in those documents is
+`[shipping.checks]`.
+
 Use the selected repository's Git root. A repository may define its
 policy in `.config/azami.toml` or `.azami.toml`. Resolve exactly one
 path. Report both paths if both exist and stop the policy operation.
@@ -126,9 +133,10 @@ is available when required.
 
 ### Interpret automatic shipping as acceptance and handoff
 
-With `shipping.automatic = true`, the server records `candidate_accepted`
-for a candidate meeting its repository requirements and delivers the
-handoff to the shipper Role. With it false, the coordinator accepts each
+With `shipping.automatic = true`, Formation records `candidate_accepted`
+for a candidate meeting its repository requirements and hands it to the
+shipper Role. The server runs this Formation workflow. With the setting
+false, the coordinator makes the acceptance decision for each eligible
 candidate. Both paths preserve the existing review, verification, and
 integration gates. Merge and push are manual in v0.0.2. Their automation
 belongs to separate future settings.
@@ -255,7 +263,10 @@ for flags. Declare mappings explicitly, including `--lang`,
 URL leaves the client unconfigured until enrollment or explicit
 configuration. Language defaults to the supported OS preference or
 English. Nested names can use distinct environment
-names without inferring them from TOML paths. The version is file
+names without inferring them from TOML paths. Hosts supply typed overrides
+using the invocation identifiers declared in the key registry. Each
+registered identifier is also the explain identifier for that input.
+The version is file
 metadata. Invocation-only arguments and positional operands stay in the
 CLI interface rather than becoming persistent settings.
 

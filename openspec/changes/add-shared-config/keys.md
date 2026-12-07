@@ -6,26 +6,31 @@ Repository and Formation are workflow layers. Invocation options and
 environment variables apply only to keys registered for those sources.
 Unknown keys are rejected in each TOML schema. The owner column names
 the feature that defines the value's meaning and validation.
+A typed invocation name below identifies an explicit input supplied by
+the host and is reported by explain with source kind `option`. Public
+flags and environment variables are separately listed by name wherever
+the setting accepts them. Map entries use the selected Role ID in place
+of `<role_id>`.
 
 | Key | Type | Default | Allowed sources | Lockable | Owner |
 | --- | --- | --- | --- | --- | --- |
 | `version` | Integer schema version | Required in versioned files, value `1` | Versioned system, user, and repository TOML | No | Configuration schema |
 | `lang` | Presentation language preference | OS or browser preference, then English | User TOML, `AZAMI_LANG`, `--lang` on native clients; explicit viewer preference in the Web UI | No | Presentation |
 | `server_url` | Credential-free origin URL | Unconfigured | System, user, `AZAMI_SERVER_URL`, `--server-url` | No | Server client |
-| `client.unary_deadline_ms` | Positive finite duration in milliseconds | 10000 | System, user, typed invocation option | No | Server client |
-| `delivery.deadline_ms` | Positive finite duration in milliseconds | 30000 | System, user, typed invocation option | No | Message Delivery |
+| `client.unary_deadline_ms` | Positive finite duration in milliseconds | 10000 | System, user, typed invocation `client.unary_deadline_ms` | No | Server client |
+| `delivery.deadline_ms` | Positive finite duration in milliseconds | 30000 | System, user, typed invocation `delivery.deadline_ms` | No | Message Delivery |
 | `delivery.allow_herdr` | Boolean route eligibility | False | Server deployment policy | No | Message Delivery |
-| `language.communication` | Language tag | Unset | System, user, repository, Formation, typed invocation option | No | Formation communication |
-| `language.artifact` | Language tag | Unset | System, user, repository, Formation, typed invocation option | No | Formation artifact policy |
-| `formation.definition` | Repository-relative Formation TOML path | No implicit definition | System, user, repository, explicit Formation selection | No | Formation setup |
-| `guidance.on_seat` | Repository-relative Markdown path | Unset | System, user, repository, Formation, typed invocation option | No | Member guidance |
-| `guidance.assignment_rules` | Repository-relative Markdown path | Unset | System, user, repository, Formation, typed invocation option | No | Assignment guidance |
-| `guidance.roles.<role_id>` | Map entry with repository-relative Markdown path | Unset for each Role | System, user, repository, Formation, typed invocation option | No | Member guidance |
-| `shipping.automatic` | Boolean | False | System, local user, server deployment, repository, Formation, typed invocation option | Yes | Shipping |
+| `language.communication` | Language tag | Unset | System, user, repository, Formation, typed invocation `language.communication` | No | Formation communication |
+| `language.artifact` | Language tag | Unset | System, user, repository, Formation, typed invocation `language.artifact` | No | Formation artifact policy |
+| `formation.definition` | Repository-relative Formation TOML path | No implicit definition | System, user, repository, typed invocation `formation.definition` | No | Formation setup |
+| `guidance.on_seat` | Repository-relative Markdown path | Unset | System, user, repository, Formation, typed invocation `guidance.on_seat` | No | Member guidance |
+| `guidance.assignment_rules` | Repository-relative Markdown path | Unset | System, user, repository, Formation, typed invocation `guidance.assignment_rules` | No | Assignment guidance |
+| `guidance.roles.<role_id>` | Map entry with repository-relative Markdown path | Unset for each Role | System, user, repository, Formation, typed invocation `guidance.roles.<role_id>` | No | Member guidance |
+| `shipping.automatic` | Boolean | False | System, local user, server deployment, repository, Formation, typed invocation `shipping.automatic` | Yes | Shipping |
 | `shipping.review.required_by_change_type.<type>` | Boolean per registered change type | Unclassified changes require review and go to the coordinator | Repository policy at the candidate integration base | Yes, the review map or an individual change type | Review |
-| `shipping.checks.selector` | Registered selector identifier | Unset | System, local user, server deployment, repository, Formation, typed invocation option | Through `shipping.checks` | Verification |
-| `shipping.checks.rules` | List of path-to-check rules | Unset | System, local user, server deployment, repository, Formation, typed invocation option | Through `shipping.checks` | Verification |
-| `shipping.checks.full_suite` | Registered full-suite check entry point | Repository's registered full suite | System, local user, server deployment, repository, Formation, typed invocation option | Through `shipping.checks` | Verification |
+| `shipping.checks.selector` | Registered selector identifier | Unset | System, local user, server deployment, repository, Formation, typed invocation `shipping.checks.selector` | Through `shipping.checks` | Verification |
+| `shipping.checks.rules` | List of path-to-check rules | Unset | System, local user, server deployment, repository, Formation, typed invocation `shipping.checks.rules` | Through `shipping.checks` | Verification |
+| `shipping.checks.full_suite` | Registered full-suite check entry point | Repository's registered full suite | System, local user, server deployment, repository, Formation, typed invocation `shipping.checks.full_suite` | Through `shipping.checks` | Verification |
 | `policy.locked_keys` | List of registered dotted key names | Empty | Server deployment or local user settings | Context-specific | Configuration policy |
 
 The picker consumes `lang`, resolved server client settings, and

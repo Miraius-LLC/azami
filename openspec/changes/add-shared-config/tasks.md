@@ -26,8 +26,9 @@
   identifiers, secret omission, and actionable failure reporting. Extend the shared
   CLI failure table with `invalid_configuration` and verify the code, exit
   status, output streams, and next command.
-- [ ] 3.2 Document the versioned file,
-  including how to migrate an existing server-only user file.
+- [ ] 3.2 Document the versioned file and server-only user-file migration.
+  Link the repository config documentation to ADR 0008 and document both
+  lookup paths and the `[shipping.checks]` section it refers to.
 - [ ] 3.3 Verify default startup, cross-platform file discovery, server
   compatibility, and the human and JSON output contracts.
 - [ ] 3.4 Implement the protected credential store and verify priority,
@@ -62,7 +63,9 @@
   automatic shipping cannot grant push authorization.
 - [ ] 4.10 Implement the version 1 key registry and verify schema acceptance,
   registered consumer defaults, and provenance for global, server, and lock
-  sources. Check that locked review and test requirements cannot be weakened.
+  sources. Verify that each typed invocation input reports its registered
+  identifier and that unregistered flags and variables do not set values.
+  Check that locked review and test requirements cannot be weakened.
 - [ ] 4.11 Verify repository-only review classification, both acceptance
   modes, and execution-context lock isolation.
 - [ ] 4.12 Verify operator and coordinator Member attribution and the
