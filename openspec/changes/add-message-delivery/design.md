@@ -125,16 +125,17 @@ independent language choices:
 
 | Language | Owner | Applies to |
 | --- | --- | --- |
-| Presentation | Each user | Azami-authored text in CLI, picker, and Web UI. Use the shared presentation precedence of `--lang`, `AZAMI_LANG`, personal configuration, OS or browser preference, then English, using the inputs available to that surface. |
-| Communication | The repository for the Formation | Agent Messages, Assignment bodies, and reports. |
-| Deliverables | The repository | Code, comments, documentation, and commit messages. |
+| Presentation | Each user | Azami-authored text in CLI, picker, and Web UI. Use the shared precedence of `--lang`, `AZAMI_LANG`, `lang` in the user's `~/.config/azami/config.toml`, OS or browser preference, then English, using the inputs available to that surface. |
+| Communication | `[language].communication` in the repository's `azami.toml` | Agent Messages, Assignment bodies, and reports. |
+| Deliverables | `[language].artifact` in the repository's `azami.toml` | Code, comments, documentation, and commit messages. |
 
-Repository `azami.toml` supplies only communication and deliverable
-language as repository policy. Its format and resolution belong to
-`add-shared-config`. Users of the same repository can use different
-presentation languages. The producer of an Azami-authored seating
-notice or shared Assignment instructions selects a template in the
-repository's communication language before dispatch. Agents author
+The repository's `[language]` table contains `communication` and
+`artifact` as language tags such as `ja` and `en`. Its format and
+resolution belong to `add-shared-config`. Users of the same repository
+can use different presentation languages through their personal
+settings. The producer of an Azami-authored seating notice or shared
+Assignment instructions selects a template using
+`[language].communication` before dispatch. Agents author
 their own text in that language and the delivery path carries the
 submitted body verbatim. Apply deliverable language when producing
 the artifacts. API error facts, Receipt data, and operational logs

@@ -205,9 +205,11 @@ of the caller's presentation locale.
 
 The Message delivery path SHALL preserve the text submitted by agents.
 Azami-authored seating notices and shared Assignment instructions SHALL
-use the repository communication language resolved through shared
-configuration. Repository language policy SHALL cover communication
-and deliverables independently of each user's presentation language.
+use the repository's `[language].communication` resolved through
+shared configuration. The repository's `[language].artifact` SHALL
+describe deliverable language. Both values are language tags in
+`azami.toml`. Presentation language SHALL resolve through personal
+settings independently of repository policy.
 
 #### Scenario: View one Formation in different display languages
 
@@ -217,6 +219,6 @@ and deliverables independently of each user's presentation language.
 
 #### Scenario: Generate guidance for a repository with its own language policy
 
-- **WHEN** Azami prepares a seating notice or shared Assignment instructions for a repository with different communication and deliverable languages
-- **THEN** it selects the notice or instructions in the communication language
-- **AND** the deliverable language remains the policy for code, comments, documentation, and commit messages
+- **WHEN** Azami prepares a seating notice or shared Assignment instructions for a repository with `communication = "ja"` and `artifact = "en"` in its `[language]` table
+- **THEN** it selects the notice or instructions in Japanese
+- **AND** English remains the repository policy for code, comments, documentation, and commit messages
