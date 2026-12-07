@@ -32,11 +32,26 @@ secrets and credential-bearing inputs from logs and errors.
 - **THEN** the client sends the scoped token as bearer authorization
 - **AND** the token is absent from logs and failure output
 
+### Requirement: Resolve client settings and secrets separately
+
+`azami-config` SHALL resolve ordinary client settings in descending
+precedence from explicit options, registered environment variables,
+user TOML, and declared defaults. Non-interactive callers SHALL be
+able to supply a token through `AZAMI_TOKEN` or standard input as
+specified in ADR 0003. Tokens SHALL stay out of ordinary configuration
+files, command arguments, and configuration explanations.
+
+#### Scenario: Use higher-precedence settings without exposing credentials
+
+- **WHEN** a caller supplies a token through standard input and overrides a
+  user TOML setting with an explicit option
+- **THEN** resolution uses the option and protects the token separately
+
 ### Requirement: Negotiate a compatible protocol
 
 The client SHALL perform a handshake before other operational RPCs on
 each new connection. The initial client SHALL advertise the inclusive
-wire range `[1, 1]) and verify that the selected version is the highest
+wire range `[1, 1]` and verify that the selected version is the highest
 version in the overlap. The client SHALL call optional operations only
 when advertised and SHALL ignore unknown capabilities.
 
@@ -51,19 +66,32 @@ when advertised and SHALL ignore unknown capabilities.
 - **THEN** the client returns a typed compatibility failure with an update or configuration action
 - **AND** it does not attempt an operational call
 
-### Requirement: Bound calls and preserve command identity on retry
+### Requirement: Bound call time and automatic retries
 
-The client SHALL bound each unary call by one finite deadline spanning
-connection setup and retries. It SHALL retry a transient failure at most
-once automatically when sufficient time remains. A mutation SHALL be
-retried only when idempotency for that operation is guaranteed by the
-negotiated server contract. The retry SHALL use the original command ID,
-intent, and authenticated actor against the same deployment.
+`azami-config` SHALL provide a shared default unary timeout of ten seconds
+and validate a caller-supplied finite override. The client SHALL bound
+each unary call by one deadline spanning connection setup and retries.
+The client SHALL retry a transient failure at most once automatically
+when sufficient time remains.
+
+#### Scenario: Exhaust the deadline for a retry-safe call
+
+- **WHEN** the deadline expires before an otherwise safe retry can complete
+- **THEN** the client returns a typed deadline failure
+- **AND** its retry guidance preserves the original command ID for a mutation
+
+### Requirement: Preserve command identity on retry
+
+A caller SHALL choose the command ID before submitting a mutation.
+The client SHALL forward that ID unchanged. It SHALL retry a mutation only
+when the negotiated server contract guarantees idempotency for that
+operation. A retry SHALL use the original intent and authenticated actor
+against the same deployment.
 
 #### Scenario: Recover an eligible mutation after a lost response
 
 - **WHEN** an idempotent mutation commits and its response is lost
-- **THEN** the retry sends the original command unchanged
+- **THEN** the retry sends the original command ID and intent unchanged
 - **AND** the server returns its recorded result without applying the command again
 
 #### Scenario: Stop after a deadline without a retry guarantee
@@ -72,12 +100,6 @@ intent, and authenticated actor against the same deployment.
   and the server does not guarantee idempotency
 - **THEN** the client reports `client_deadline_exceeded` with an uncertain outcome
 - **AND** retry safety is false and the next action is to inspect the outcome
-
-#### Scenario: Exhaust the deadline for a retry-safe call
-
-- **WHEN** the deadline expires before an otherwise safe retry can complete
-- **THEN** the client returns a typed deadline failure
-- **AND** its retry guidance preserves the original command ID for a mutation
 
 ### Requirement: Keep failure codes stable and presentation local
 
@@ -88,6 +110,20 @@ failure classifications language-neutral. Callers SHALL localize readable
 output and use the shared failure convention for command guidance and,
 where applicable, process status.
 
+#### Scenario: Receive an unrecognized failure code
+
+- **WHEN** a newer server returns a failure code unknown to the client
+- **THEN** the client returns a typed unknown-code failure with retry safety false
+- **AND** the caller renders a safe fallback without raw server text
+
+### Requirement: Define shared CLI failure mappings
+
+The shared CLI failure table SHALL
+define a code, exit status, retry safety rule, and next action for
+client failures, including `client_deadline_exceeded`,
+`client_unavailable`, and `ledger_command_conflict`. Existing codes
+and exit statuses SHALL retain their meanings.
+
 #### Scenario: Report a command identity conflict
 
 - **WHEN** the server rejects a different intent submitted with an existing command ID
@@ -95,19 +131,13 @@ where applicable, process status.
 - **AND** the CLI renders the shared failure report with a corrective command
   and the status assigned by the CLI failure contract
 
-#### Scenario: Receive an unrecognized failure code
-
-- **WHEN** a newer server returns a failure code unknown to the client
-- **THEN** the client returns a typed unknown-code failure with retry safety false
-- **AND** the caller renders a safe fallback without raw server text
-
 ### Requirement: Enroll Clients and Workers through the shared client
 
 The client SHALL provide an enrollment operation for Clients and Workers
 using a revocable pairing input with a server origin and scope. It SHALL
 treat pairing inputs as secrets and return the server-confirmed
-credential to the calling surface for protected storage. The server SHALL validate expiry, revocation,
-and scope before enrollment succeeds.
+credential to the calling surface for protected storage. The server
+SHALL validate expiry, revocation, and scope before enrollment succeeds.
 
 #### Scenario: Enroll a Worker with a Worker pairing input
 
@@ -116,6 +146,6 @@ and scope before enrollment succeeds.
 
 #### Scenario: Reject an invalid pairing input
 
-- **WHEN** the pairing input is malformed, expired, revoked, or scoped for another role
+- **WHEN** the pairing input is malformed, expired, or revoked, or has the wrong Client or Worker scope
 - **THEN** enrollment returns a typed non-retryable failure and indicates how to obtain a new pairing input
 - **AND** it neither replaces the existing credential nor exposes the pairing input

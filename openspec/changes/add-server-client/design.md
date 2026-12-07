@@ -5,9 +5,10 @@
 endpoint and redacting credential from `azami-config`. Its public API
 uses protocol types or client-owned transport types. The library has no
 Formation domain logic, Herdr integration, storage access, or UI
-dependencies. The transport implementation stays private. Agent-specific behavior
-belongs to AgentDefinition and its adapter at the calling boundary. The
-client neither selects adapters nor branches on agent identity.
+dependencies. The transport implementation stays private. The Worker and
+Herdr integration own agent-specific behavior. As AgentDefinition and
+agent adapters are introduced, keep them at that boundary. The shared
+client has no agent-specific branching or adapter selection.
 
 Use the terms in [CONTEXT.md](../../../CONTEXT.md). A Worker runs on a
 Node and may reconnect independently of the Members seated in a Run.
@@ -18,8 +19,8 @@ CLI, Worker, and MCP use the library directly. The Worker hosts the
 client for Herdr through operations supplied by the public
 `azami-plugin` contract. Herdr retains its sole workspace dependency
 on that contract. Any host operation added to that public contract
-follows its compatibility policy. Configuration does not depend on the client. The client-to-config edge
-and required host wiring belong in the implementation update to
+follows its compatibility policy. Configuration does not depend on the
+client. The proposed client-to-config edge and host wiring belong in the implementation update to
 [ADR 0002](../../../docs/adr/0002-layout-and-boundaries.md) and the
 [workspace rules](../../../xtask/src/main.rs).
 
@@ -30,8 +31,11 @@ allow plain HTTP only for an explicitly configured loopback IP address.
 Reject credentials embedded in the URL and redirects. Construct
 authorization metadata at the request boundary from the redacting token.
 `azami-config` owns the typed settings, defaults, and precedence for the
-client profile, including the endpoint and unary deadline. It resolves
-protected credential inputs separately from ordinary settings. Settings
+client profile, including the endpoint and unary deadline. Ordinary
+settings resolve from explicit option, registered environment variable,
+user TOML, then default. Non-interactive token inputs use `AZAMI_TOKEN`
+or standard input where supported. Resolve these protected inputs
+separately from ordinary settings. Settings
 files and configuration explanations contain no token values. The
 calling surface keeps credential storage behind the existing keyring or
 protected-file boundary in
@@ -40,7 +44,7 @@ Changing the credential requires new resolved inputs and a new
 authenticated session.
 
 Send the generated handshake first on each new logical connection,
-including after reconnect. The initial v0.0.2 client supports wire range
+including after reconnect. The initial client supports wire range
 `[1, 1]`. Check the server's selected version against the highest common
 version and gate optional RPC behavior on advertised capabilities.
 The binary release version and ledger payload version do not determine
@@ -58,7 +62,8 @@ Stream connection setup uses a finite deadline. The lifetime of an
 established Worker stream is managed by the Worker, which also owns
 reconciliation and its reconnect schedule.
 
-Create a mutation's command ID before its first attempt and preserve its
+The calling surface chooses a mutation's command ID before its first
+attempt. The shared client forwards the supplied ID and preserves the
 intent and authenticated actor across retries. The client can resend it
 only when the authenticated server advertises or the negotiated contract
 guarantees idempotency for the operation on that deployment. The presence
@@ -99,10 +104,9 @@ and uses the typed enrollment flow on the server. The server owns
 issuance, expiry, revocation, and scope validation. The caller chooses
 the input surface and persists the server-confirmed credential through
 the existing protected credential store after successful enrollment.
-Later calls receive it through the resolved credential input. Keep the wire format and cryptographic
-details with the enrollment contract. Extract the client module later
+Later calls receive it through the resolved credential input. Keep the
+wire format and cryptographic details with the enrollment contract. Extract the client module later
 if enrollment grows into a separate capability.
-
 
 ## Verification and latency
 
@@ -118,9 +122,11 @@ behavior. Measure cold connect plus handshake, warm unary round trips,
 and lost-response recovery separately with a monotonic clock. Hold the
 build profile, fixture, connection state, concurrency, and response
 behavior fixed. Run A/A first to establish noise, then alternate baseline
-and candidate. Report sample count and p50/p95 latency, with equal
-results and call counts as correctness gates. Investigate any repeatable
-p95 regression larger than the A/A variation before accepting the path.
+and candidate. Report sample counts and p50, p95, and p99 latency in milliseconds.
+Keep equivalent results and call counts as correctness gates. If an
+observed difference is within the A/A variation, record it as
+inconclusive. Investigate a repeatable regression outside that variation
+before adopting the path.
 
 At implementation, record the plan, revisions, conditions, and results
 under [`docs/experiments/`](../../../docs/experiments/README.md). Retain
