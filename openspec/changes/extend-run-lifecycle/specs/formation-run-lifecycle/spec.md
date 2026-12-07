@@ -2,15 +2,31 @@
 
 ### Requirement: Authorize Run lifecycle actors
 
-The server SHALL allow the Run's authorized Operator or current
-coordinator Member to start a Run, change seating, or end the Run.
-It SHALL record the authenticated actor as `operator` with `operator_id`
-or `coordinator_member` with `member_id`. It SHALL obtain Member identity
-through the contract defined by `connect-workers-to-server`.
+Only the authenticated Operator SHALL be authorized to create a Formation's
+first Run. A current coordinator Member MAY start another Run of the same
+Formation owned by the same Operator. Either actor MAY change seating or
+end an existing Run they control. Events SHALL record the authenticated
+actor separately from Run ownership.
 
-#### Scenario: Apply the same lifecycle rules to both actors
+#### Scenario: Start the first Run as an Operator
 
-- **WHEN** an authenticated Operator or current coordinator Member submits a valid lifecycle command
+- **WHEN** an authenticated Operator creates the first Run of a Formation they are authorized to use
+- **THEN** the server records that Operator as the new Run's owner and start actor
+
+#### Scenario: Start a follow-on Run as the current coordinator
+
+- **WHEN** the current coordinator Member of an active Run starts another Run of the same Formation
+- **THEN** the new Run retains the source Run's Operator as its owner
+- **AND** the start Event records the coordinator Member as actor and identifies the source Run
+
+#### Scenario: Refuse a coordinator's start outside their authority
+
+- **WHEN** a coordinator Member attempts to create a first Run, start from a different Formation, or change the owning Operator
+- **THEN** the server returns `run_actor_required` and records no new Run, seating Events, or command result
+
+#### Scenario: Change or end an existing Run
+
+- **WHEN** its authenticated Operator or current coordinator Member submits a valid seating or end command
 - **THEN** the server applies the same state rules and records the actual actor
 
 #### Scenario: Reject expired or displaced Member authority
@@ -29,7 +45,7 @@ the command result in one transaction.
 
 - **WHEN** an authorized client starts a Run with eligible sessions in distinct Roles, including the coordinator
 - **THEN** the server commits one `run_started_with_communication` and the associated `member_seated` Events and returns the Run and Member identifiers together
-- **AND** it stores the resolved `communication_tag` and authenticated actor in the start Event's version-1 payload
+- **AND** it stores the resolved `communication_tag` owning Operator, and authenticated actor in the start Event's version-1 payload
 - **AND** an authorized matching retry returns the same identifiers and sequences
 
 #### Scenario: Recover the original Run communication tag

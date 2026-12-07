@@ -54,11 +54,19 @@ communication tag to those consumers.
 
 ### Seating and authority
 
-The Run's Operator and an authenticated current coordinator Member can
-start a Run, change seating, or end the Run when authorized for that
-operation. The Operator uses their own client credentials through the CLI
-or picker. Member token issuance and pane-to-session verification are
-defined by `connect-workers-to-server`. Lifecycle authorization consumes
+Only an authenticated Operator can create the first Run of a Formation.
+The current coordinator Member of an active Run may start another Run of
+the same Formation for the same Operator. The server derives the owning
+Operator from the source Run, compares the registered Formation identity
+in its repository scope, and checks that the caller still occupies its
+coordinator Role in the transaction that creates the new Run. The
+coordinator's authority does not extend to unrelated Formations or
+Operators.
+
+An existing Run's Operator and current coordinator Member can change its
+seating or end it. The Operator uses their own client credentials through
+the CLI or picker. Member token issuance and pane-to-session verification
+are defined by `connect-workers-to-server`. Lifecycle authorization consumes
 that verified identity. Initial seating does not authenticate a future
 coordinator.
 
@@ -220,7 +228,7 @@ prerequisite check with Assignment changes and integration admission.
 
 | Event | Payload facts | Replay effect |
 | --- | --- | --- |
-| `run_started_with_communication` | Start facts, resolved `communication_tag`, lifecycle actor | Create the Run with a recorded communication tag. |
+| `run_started_with_communication` | Start facts, owning Operator, resolved `communication_tag`, lifecycle actor and coordinator source Run when applicable | Create the Run with a recorded communication tag. |
 | `seating_plan_applied` | Lifecycle actor | Attribute the committed batch, including any v1 seating Events. |
 | `member_unseated` | Acting coordinator, Role, outgoing Member | Vacate the Role. |
 | `member_transferred` | Acting coordinator, Role, outgoing Member, successor Member and session identity | Replace the occupant and transfer Role authority. |
@@ -240,7 +248,8 @@ The envelope carries the Run ID, sequence, time, command ID, and
 causation. For new lifecycle Events representing an Operator or
 coordinator Member, the payload's tagged `actor` object records either
 `{"kind":"operator","operator_id":"…"}` or
-`{"kind":"coordinator_member","member_id":"…"}`. The server derives the
+`{"kind":"coordinator_member","member_id":"…"}`. For the coordinator
+variant on Run start, the payload also records `source_run_id`. The server derives the
 identity from the authenticated caller before any seat changes. This
 record contains durable identity references and excludes tokens and
 credentials. Historical Member provenance keeps its original
@@ -248,8 +257,10 @@ representation. An Operator's identity never fills a v1 Member field.
 
 Keep payload contracts independent of Rust names. The
 `run_started_with_communication` Event's version-1 payload contains
-`start` with the frozen existing start facts, `communication_tag` with the
-resolved repository communication language tag, and `actor`. A Run has
+`start` with the frozen existing start facts, `operator_id` with the
+owning Operator, `communication_tag` with the resolved repository language
+tag, and `actor` with the authenticated caller. Ownership and attribution
+remain distinct when a coordinator launches the Run. A Run has
 one start Event. Replay restores that tag without consulting current
 configuration or synthesizing a tag for older records. The `run_ended`
 version-1 payload contains `actor`; its envelope identifies the Run and
@@ -284,7 +295,7 @@ Validate authorization and command intent before creating a new outcome.
 For an authorized retry, use the persisted result and its original
 sequence range even if the Run has since ended. Returning a historical
 outcome does not restore authority or trigger another delivery. Compare
-the operation, authenticated actor, expected identities, and explicit
+the operation, authenticated actor, source Run when applicable, expected identities, and explicit
 handover set before returning a remembered result.
 
 Map stable typed outcomes to CLI failure reports with the same values in
@@ -295,7 +306,7 @@ which supplies concrete next commands in each report.
 
 | Failure code | Exit | Retry safe | Next action |
 | --- | ---: | --- | --- |
-| `run_actor_required` | 6 | No | Authenticate as the Run's Operator or its current coordinator Member. |
+| `run_actor_required` | 6 | No | Authenticate as the Operator. For an existing Run or an authorized follow-on start, use its Operator or current coordinator Member. |
 | `coordinator_required` | 6 | No | Use a session authorized as the current coordinator. |
 | `role_occupant_changed`, `handover_set_changed` | 5 | No | Inspect seating and open Assignments before submitting a new intent. |
 | `member_has_open_assignments`, `coordinator_role_required` | 5 | No | Close or explicitly hand over open work, or transfer the coordinator Role. |
