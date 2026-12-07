@@ -33,7 +33,7 @@ repository-policy scenarios.
 - [x] 1.5a Update xtask to permit CLI, Worker, and future Web dependency
   edges to `azami-i18n`. Test that `azami-i18n` cannot reach Formation
   or Herdr and that the API server cannot reach `azami-i18n` transitively.
-- [ ] 1.5b Document the localization dependency rules in ADR 0002.
+- [x] 1.5b Document the localization dependency rules in ADR 0002.
 - [ ] 1.6 Verify the integration with `add-shared-config`: use
   the resolved `language.communication` and `language.artifact` policies.
   Test two display languages with the same resolved policy and verify

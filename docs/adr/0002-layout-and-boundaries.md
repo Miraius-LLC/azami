@@ -23,7 +23,7 @@ dependencies lets every surface reuse the same pure models and rules.
 | `docs/` | Documentation and architecture decision records |
 | `domain/` | Pure models and rules shared by all surfaces |
 | `openspec/` | Specifications and change proposals |
-| `packages/` | Application, storage, protocol, client, internal hooks, and the public plugin API |
+| `packages/` | Application, storage, protocol, client, localization, internal hooks, and the public plugin API |
 | `plugins/` | Extensions built against the public plugin API |
 | `xtask/` | Workspace automation, including structural checks |
 
@@ -78,6 +78,9 @@ Web UI, and Worker-side plugin integration belong as they are implemented.
   Calling surfaces supply the resolved API origin, call budget, and
   credential. The client is independent of configuration sources and
   layers.
+- `packages/i18n` selects the presentation language and renders
+  caller-supplied Fluent catalogs. Clients supply resolved configuration
+  inputs and own product wording. The package has no workspace dependencies.
 - `packages/core` owns the internal hook runtime.
 - The `azami-plugin` crate in `packages/plugin` owns the public hook and
   versioned wire contracts,
@@ -101,8 +104,11 @@ The workspace check validates declared direct Cargo edges, including build,
 development, optional, and target-specific dependencies. The
 `azami` assembly binary wires the product libraries together.
 
-CLI, MCP, and web dependency paths stay within the client, protocol,
-and domain layers. The Worker can also reach the public plugin API.
+The CLI, MCP, Web UI, and Worker clients can depend on the client,
+protocol, and domain layers. The CLI, Web UI, and Worker can also depend
+on `packages/i18n`. The Worker can depend on the public plugin API.
+The workspace check rejects every path from the API server to
+`packages/i18n`, including paths through other workspace crates.
 Application and storage are unreachable from all four clients, including
 through intermediate packages. Core executes the hooks registered through
 `packages/plugin`. Plugins depend on that contract alone among
