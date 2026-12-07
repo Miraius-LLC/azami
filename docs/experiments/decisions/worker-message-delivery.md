@@ -88,8 +88,8 @@ and [design spec](https://github.com/tanguc/agent-bus/blob/cb3c040c5bc82670d0b07
   Successful insertion does not show when it becomes a turn or that an
   idle thread woke up. An app-server bridge uses a different submission
   path and would require its own correlation and version validation.
-  A native response counts as agent-side evidence only when its
-  contract and correlation establish the required fact.
+  A native response can help correlate transport progress. A matching
+  agent hook receipt establishes input acceptance.
 - **Herdr.** Agent-targeted prompt submission can establish that the
   Worker handed input to the intended pane. Successful input writes,
   screen text, and transitions to working are different observations.
