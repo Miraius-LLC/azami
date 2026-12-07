@@ -8,7 +8,7 @@
 
 ## 2. Verify and record manual Integration
 
-- [ ] 2.1 Use the Worker repository-read contract for pinned policy blobs, target resolution, and Git ancestry. Validate request correlation, pairing, repository scope, resolved commits, and content digests, and retain provenance.
+- [ ] 2.1 Extend Worker repository reads with authorized target observation. Correlate the observed tip with a two-commit ancestry query. Validate pairing, repository scope, resolved commits, and policy blob digests, and retain provenance.
 - [ ] 2.2 Record verified landing and intervention stops as server-authored outcome Events. Close code Assignments through a distinct Formation Event that references the matching landing.
 - [ ] 2.3 Record coordinator withdrawal and reconcile uncertain Git effects before retry or Run end. Reuse unchanged valid authorizations for transient recovery.
 - [ ] 2.4 Add version 1 codecs for new Event kinds. Use deployment registry activation, preserve existing Ledger fixtures, and replay ordered command outcomes.
@@ -16,6 +16,6 @@
 ## 3. Verify behavior and latency
 
 - [ ] 3.1 Cover automatic and coordinator acceptance, each non-passing evaluation path, deployment locks, policy changes within a Candidate, and unavailable Shipper Members.
-- [ ] 3.2 Test fast-forward, merge commit, already integrated ancestry, equivalent patch without ancestry, missing history, and stale or misattributed Worker evidence using fixed Git fixtures.
-- [ ] 3.3 Test a verified stop, withdrawal with an uncertain prior effect, replayed causation, idempotent retries, and rolling activation with old and new event kinds.
+- [ ] 3.2 Test confirmed policy absence, unavailable policy evidence, and conflicting policy files. Use fixed Git fixtures to test fast-forward, merge commits, equivalent patches without ancestry, missing history, and stale or mismatched ref and ancestry evidence.
+- [ ] 3.3 Test a verified stop, withdrawal with an uncertain prior effect, replay of closure with and without prior acceptance, idempotent retries, and rolling activation with old and new event kinds.
 - [ ] 3.4 Measure Git verification and outcome recording against the shared Integration latency budget with a fixed small repository. Record fixture, load, sample counts, percentiles, and failures in the experiment record. Track checks, CI, review, and intervention waits separately.

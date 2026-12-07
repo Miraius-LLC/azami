@@ -11,8 +11,9 @@ retain the facts needed to explain and replay Assignment closure.
 
 The server SHALL bind a Candidate to its Run, Assignment, repository, base,
 head, and target ref. It SHALL evaluate the policy at the fixed integration
-base and record its revision, path, digest, and decision evidence. The server
-SHALL apply shipping settings from `azami-config` and server deployment locks.
+base and retain the base, policy source, and decision evidence. A file
+source SHALL include the path and verified digest. The server SHALL apply
+shipping settings from `azami-config` and server deployment locks.
 
 #### Scenario: Return an established policy failure
 
@@ -78,10 +79,11 @@ Git operation.
 ### Requirement: Obtain attributed Git evidence through a Worker
 
 The server SHALL route a repository read to an authorized paired Worker.
-The Worker SHALL read pinned Git objects and return policy bytes with
-their path, blob identity, commit ID, and digest. The server SHALL
-correlate the response and record Worker and Node provenance. Independent
-re-verification of the Worker's Git assertion is deferred.
+The Worker SHALL read pinned Git objects. For each policy path it SHALL
+return confirmed absence at the pinned commit or the file's bytes, path,
+blob identity, commit ID, and digest. The server SHALL correlate the
+response and record Worker and Node provenance. Independent re-verification
+of the Worker's Git assertion is deferred.
 
 #### Scenario: Read the fixed policy bytes
 
@@ -89,11 +91,37 @@ re-verification of the Worker's Git assertion is deferred.
 - **THEN** the Worker reads that committed object and returns its exact bytes and identity
 - **AND** the server verifies the digest and correlates the result to the registered repository and request
 
+#### Scenario: Resolve policy from global defaults
+
+- **WHEN** the Worker confirms both supported repository policy paths are absent at the integration base
+- **THEN** the server applies the shared resolver's global defaults and records their source and the observed base
+
+#### Scenario: Hold unverified policy discovery
+
+- **WHEN** the Worker cannot confirm the presence or absence of either policy path at the integration base
+- **THEN** the server keeps policy evaluation pending
+
+### Requirement: Bind ancestry to an observed target tip
+
+The server SHALL request a bounded observation of the bound target ref
+from the authorized Worker. The Worker SHALL return the ref and its
+observed tip commit ID from the registered target source. The server
+SHALL then request ancestry with the fixed Candidate head and observed
+tip as explicit commit IDs. It SHALL validate both returned commit IDs
+and correlate both responses to the same repository and verification
+attempt.
+
+#### Scenario: Verify ancestry at the observed tip
+
+- **WHEN** an attributed observation identifies the bound ref's tip
+- **THEN** the server queries ancestry for the Candidate head and that tip
+- **AND** the Worker returns both commit IDs and the ancestry result
+
 ### Requirement: Verify Integration outcomes
 
-The Worker SHALL resolve the bound target ref to an observed tip and
-report whether the Candidate head is its ancestor in the same repository,
-with both commit IDs. Repositories using this workflow in v0.0.2 SHALL use
+Verified landing SHALL require evidence that the fixed Candidate head
+is an ancestor of the observed target tip in the same repository.
+Repositories using this workflow in v0.0.2 SHALL use
 fast-forward or merge commits. Only the server SHALL record verified
 landing or stop outcomes.
 
@@ -135,11 +163,17 @@ decision SHALL use persisted facts. Historical closures and closure for
 Assignments without code Candidates SHALL follow the Run lifecycle
 contract.
 
-#### Scenario: Preserve the separate facts on closure
+#### Scenario: Close an Assignment after authorized integration
 
-- **WHEN** Formation closes an Assignment after a verified landing
+- **WHEN** Formation closes an Assignment after a verified landing with prior acceptance
 - **THEN** the acceptance, landing, and closure remain distinct Ledger facts
 - **AND** replay restores their causal order and the Assignment's closed status
+
+#### Scenario: Close an Assignment after discovering an earlier landing
+
+- **WHEN** Formation verifies that the Candidate is already integrated and has no recorded acceptance
+- **THEN** Formation records `assignment_closed` with `causation_id` pointing to the verified `integration_landed`
+- **AND** these two Ledger facts suffice to replay the Assignment's closed status
 
 ### Requirement: Withdraw an authorization and reconcile uncertain work
 

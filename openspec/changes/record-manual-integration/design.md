@@ -31,11 +31,14 @@ delivery mechanisms.
 ### Evaluate policy at the fixed base
 
 The Candidate retains a fixed repository, base, head, and target ref for
-authorization. The Worker reads the committed `azami.toml` at the
-integration base. The server's configuration resolver records the
-policy source and digest, relevant deployment lock provenance, and the
-evidence used for the decision. Local locks constrain the local CLI or
-picker. Review requirements come from repository policy alone.
+authorization. The Worker checks the policy paths defined by shared
+configuration, `.config/azami.toml` and `.azami.toml`, at the integration
+base. The resolver uses global
+defaults when the Worker confirms both paths are absent. It records the
+default source or the policy file's path and digest, the fixed base,
+relevant deployment lock provenance, and decision evidence. Local locks
+constrain the local CLI or picker. Review requirements come from
+repository policy alone.
 
 | Evaluation | Result |
 | --- | --- |
@@ -52,13 +55,18 @@ authorization identity while each remains valid.
 ### Request narrowly scoped Git evidence
 
 The server uses the Worker repository-read request and response contract.
-A read binds the request to the registered repository, operation, and
-pinned revision or target ref. The Worker reads committed objects and
-returns the resolved commit ID, path, blob identity, exact bytes, and
-digest for policy. For ancestry it resolves the requested target ref
-using the repository's registered target source, pins that tip, and
-evaluates the fixed Candidate head against it. The ancestry response
-carries both commit IDs and the attributed result.
+A policy read binds the request to a registered repository and a pinned
+commit. For each policy path, the Worker returns either confirmed absence
+at that commit or the resolved commit ID, path, blob identity, bytes, and
+digest. An unavailable commit or unreadable object leaves evidence pending.
+
+Define a bounded, authorized target observation for the bound repository
+and ref. The Worker resolves the ref from the repository's registered
+target source and returns the ref and observed tip commit ID. The server
+then requests ancestry using two explicit commit IDs, the fixed Candidate
+head and the observed tip. The ancestry response carries both commit IDs
+and the attributed result. The server correlates the two responses before
+recording landing.
 
 Verify request correlation, Worker pairing and repository scope, ref and
 commit identity, and the content digest for any returned bytes. Retain
@@ -84,9 +92,10 @@ new disposition, check the current authorization and relevant Candidate
 state. Assignment closure may commit in the same ordered transaction as
 landing while preserving distinct events and causation. The server
 records valid evidence of an already integrated Candidate without
-creating historical authorization. A terminal stop records a known
-outcome and leaves the Assignment open. A timeout after a side effect
-keeps work pending reconciliation.
+creating historical authorization. For this case, replay restores closure
+from `integration_landed` and the `assignment_closed` that references it.
+A terminal stop records a known outcome and leaves the Assignment open.
+A timeout after a side effect keeps work pending reconciliation.
 
 ### Preserve recovery and availability
 
