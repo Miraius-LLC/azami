@@ -17,6 +17,6 @@
 ## 3. Verify recovery and latency
 
 - [ ] 3.1 Exercise disconnect, server restart, Worker restart and compatible replacement in deterministic tests. Assert durable identity and deduplicated receipt handling.
-- [ ] 3.2 Run the single-host acceptance flow with real sessions. Verify one submission on each native route, a visible pending Delivery and coordinator notice when the host cannot enforce the expected session, a refused stale target, and an ambiguous handoff reconciled without input.
+- [ ] 3.2 Run the single-host acceptance flow with real sessions. Verify one submission on each native route, a visibly deferred Delivery and coordinator notice when the host cannot enforce the expected session, a refused stale target, and an ambiguous handoff reconciled without input.
 - [ ] 3.3 Measure the design budgets with pinned fixtures. Report route and stage timings, retries, failures, missing receipts and repeatability in `docs/experiments/`.
 - [ ] 3.4 Run workspace checks and strict OpenSpec validation.

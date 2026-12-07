@@ -114,7 +114,7 @@ SHALL NOT establish a Delivery Receipt.
 #### Scenario: A Message has no safe submission route
 
 - **WHEN** no native route is available for a pending Message and the host cannot enforce the expected session
-- **THEN** the Delivery remains visibly pending with the route reason and no terminal input is submitted
+- **THEN** the Delivery remains visibly deferred with the route reason and no terminal input is submitted
 - **AND** the coordinator can read a durable notice through the server
 
 ### Requirement: Keep Runs recoverable across compatible replacement
