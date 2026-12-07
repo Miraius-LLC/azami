@@ -242,8 +242,8 @@ workspace checker during implementation.
 
 - Implement the Claude Code socket and Codex native queue in the
   Worker-side adapters, plus text handoff to an existing, verified Herdr
-  agent. Ship two built-in runtime definitions and observe live versions
-  and availability through the adapters. Use the Herdr route under the pre-submission
+  agent. Use the built-in runtime definitions from the AgentDefinition
+  change and observe live versions and availability through the adapters. Use the Herdr route under the pre-submission
   conditions above. Install Claude Code and Codex acceptance hooks
   with `azami install hooks`. Append a framed correlation token after
   the verbatim body and use the CLI to report the token, Delivery ID
