@@ -167,9 +167,9 @@ apply the Message delivery envelope and preserve the submitted body.
 
 #### Scenario: Display a deferred Delivery in the viewer's language
 
-- **WHEN** no eligible native route is available and the host lacks the expected-session precondition
-- **THEN** client display renders the recorded pending Delivery outcome in the viewer's language
-- **AND** the delivery path notifies the coordinator and the recorded facts are the same across display languages
+- **WHEN** a client reads a Delivery deferred because no eligible native route or session-guarded host route was available
+- **THEN** it renders the recorded pending outcome in the viewer's language
+- **AND** the recorded facts are the same across display languages
 
 ### Requirement: Localize labels for recorded lifecycle actors
 

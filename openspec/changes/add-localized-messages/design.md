@@ -225,9 +225,9 @@ future external presentation protocol.
 The Worker reads the Run's communication tag from the start Event owned
 by `extend-run-lifecycle`. It reads the message key and named arguments
 for Azami-authored seating notices and shared Assignment instructions
-from the Delivery record owned by `add-message-delivery`. The i18n
-package supplies the catalog and the Worker renders its entries through
-`azami-i18n` with the recorded Run tag.
+from the Delivery record owned by `add-message-delivery`. The Worker
+embeds the shared product catalog and passes it to `azami-i18n` to render
+guidance using the recorded Run tag.
 Changes to repository settings affect later Runs. Display language and
 artifact language do not enter this rendering path. The server supplies
 the recorded facts and keeps API errors, Receipts, and logs independent

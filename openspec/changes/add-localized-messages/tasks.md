@@ -71,8 +71,9 @@ repository-policy scenarios.
   provide their contracts. Test Japanese and
   English guidance, a repository policy change after Run start, and the
   order of guidance, verbatim body with original line endings, and token.
-  Exercise this envelope on both native routes and verify that a host
-  without a safe route records a deferral and notifies the coordinator.
+  Verify that the client localizes a recorded deferral without changing
+  its facts. Native route and notification acceptance belong to
+  `add-message-delivery`.
   Verify English guidance with a historical Run fixture that lacks a
   communication tag and with a valid but unsupported recorded tag.
   Verify deferral before handoff with a guidance representation the Worker
