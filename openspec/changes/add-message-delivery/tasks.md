@@ -25,7 +25,7 @@
   live versions and availability in the adapters. Compose configuration
   through `azami-config` and server calls through `azami-client`.
   Register adapters by typed route and pass validated deadline settings.
-- [ ] 2.2 Exercise live handoff on all three routes. Cover native
+- [ ] 2.2 Exercise live Claude Code and Codex handoff for release acceptance. Cover native
   unavailability, pre-write rejection, stale or busy sessions, and
   ambiguous timeouts, including a repeated `HAND_OFF` after a crash
   that leaves no proof of non-submission. Verify that Herdr rejects
@@ -33,6 +33,8 @@
   on hosts without the upstream expected-session precondition, and
   retains uncertainty without a Receipt or resend after an ambiguous
   response. Verify status or inbox visibility without a pushed notice.
+  Propose the Herdr API precondition upstream and exercise the success
+  path on a supporting host when available.
 - [ ] 2.3 Submit evidenced Receipts and reconcile earlier offers without
   sending input. Test lost responses, repeated Receipt command IDs, and
   unrelated or missing evidence. Verify that only a bound agent hook
@@ -54,6 +56,8 @@
 
 - [ ] 3.1 Verify that CLI and MCP send intents preserve command identity,
   the original Message body, and the recorded Delivery outcome.
+  Check that agent Member credentials are short-lived and issued only
+  after the local Worker verifies the pane and session binding.
 - [ ] 3.2 Check picker and localization boundaries. Preserve canonical
   runtime names, locale-independent API facts, and caller-owned rendering.
   Cover two users with different display languages in the same

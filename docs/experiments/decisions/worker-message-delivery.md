@@ -168,6 +168,9 @@ covers text and submission. Until the host provides that capability,
 defer the Delivery. Record the outcome and reason in ledger-backed
 status or inbox so the coordinator can see it even when a pushed
 notice cannot be delivered. This finding comes from schema inspection.
+Propose the precondition upstream. v0.0.2 acceptance requires live
+delivery through both native routes and visible deferral on Herdr
+hosts without the precondition.
 
 The existing protocol separates `HAND_OFF` and `RECONCILE`. After a
 disconnect, use the stable Delivery ID to correlate evidence and re-send

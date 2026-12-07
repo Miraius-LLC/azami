@@ -14,7 +14,9 @@ happened and avoid duplicate input.
   and built-in versioned TOML definitions used to select candidate routes.
 - Deliver text to verified Claude Code and Codex sessions through their
   native paths, with Herdr text handoff requiring a host-enforced
-  expected-session precondition supplied by the upstream Herdr API.
+  expected-session precondition proposed for the upstream Herdr API.
+  Release acceptance requires both native routes and visible deferral
+  for hosts without that precondition.
 - Add `azami install hooks` and correlate agent acceptance with the
   original Delivery and session.
 - Expose deferred delivery through ledger-backed status or inbox.

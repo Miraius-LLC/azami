@@ -68,11 +68,11 @@ access.
 
 For a `HAND_OFF` offer, the Worker SHALL bind the destination to the
 intended live agent session and verify route availability before input.
-It SHALL support Claude Code native session input, the Codex native
-queue, and Herdr handoff to an existing agent. The Worker SHALL prefer
-the applicable verified native route. It MAY use Herdr for the same
-verified target under server policy when the native route cannot be
-used and no native input was submitted.
+It SHALL support Claude Code native session input and the Codex native
+queue. The Worker SHALL prefer the applicable verified native route.
+It MAY use Herdr under server policy if the native route cannot be
+used, no native input was submitted, and the host can enforce the
+expected-session precondition for the same verified target.
 
 #### Scenario: Use an applicable native route
 
@@ -254,6 +254,11 @@ recipient and command identity. They SHALL expose Message identity and
 the Delivery outcome recorded for that command. The Message body,
 stage identifiers, and structured error facts SHALL remain independent
 of the caller's presentation locale.
+
+#### Scenario: Issue credentials for an agent Member
+
+- **WHEN** an agent Member obtains a credential for authorized server operations
+- **THEN** the local Worker issues a short-lived Member token only after verifying the live pane and session binding
 
 #### Scenario: Initiate a send through MCP
 

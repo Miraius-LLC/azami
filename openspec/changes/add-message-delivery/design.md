@@ -110,11 +110,11 @@ during implementation.
 
 ### Keep delivery and presentation separate
 
-The sibling `add-localized-messages` change uses the plural
-`azami-messages` for locale-free presentation keys and named values.
-The singular `azami-message` handles text handoff and evidence.
-`azami-i18n` may use the presentation keys package and remains
-independent of the delivery and runtime packages. Keep Formation and
+The sibling `add-localized-messages` change puts locale-independent
+message keys and named scalar values in `packages/i18n` (`azami-i18n`).
+It also owns locale selection, catalog validation, and formatting.
+`azami-message` handles text handoff and evidence. The Worker depends
+on `azami-i18n` for guidance rendering. Keep Formation and
 Herdr types, Role wording, and display rendering in their callers.
 The reusable APIs do not depend on either `domain/formation` or
 `plugins/herdr`.
@@ -243,7 +243,13 @@ to resubmit. Account handling stays with the user and agent runtime.
 central client intents as the CLI. The send result includes Message
 identity and the recorded Delivery outcome for that command. The
 server authorizes Run recipients and persists Message content through
-the existing ledger boundary. MCP enables an agent to send or read
+the existing ledger boundary. Agent Members use short-lived Member
+tokens issued by the local Worker after verifying the pane and session
+binding. An operator uses their own client credentials via CLI or
+picker. Seating, Run start, and Run end accept either the operator
+who owns the Run or the current coordinator Member and record the
+acting identity in the event. The Formation model defines those roles
+and owns those operations. MCP enables an agent to send or read
 without taking over the Worker or opening a native session directly.
 
 ## Verification plan
@@ -253,8 +259,12 @@ rejection and Herdr fallback, a stale target, an ambiguous timeout,
 and repeated offers after restart. Assert both the observable Receipt
 stages and the number of submissions to each transport. Check
 session-bound quota evidence separately. Use real sessions for the
-Claude Code, Codex, and Herdr happy paths and retained evidence
-after reconnect.
+Claude Code and Codex happy paths and retained evidence after
+reconnect. Release acceptance requires both native routes and visible
+ledger-backed deferral for hosts without the Herdr precondition.
+Propose the expected-session precondition upstream. Exercise the
+guarded Herdr success path when a host implements it. That external
+capability is optional for v0.0.2 acceptance.
 
 Measure latency from the normal server and Worker entry points.
 Measure Worker-local offer-to-adapter-result with a monotonic clock.
