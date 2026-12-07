@@ -445,6 +445,23 @@ mod tests {
     }
 
     #[test]
+    fn client_depends_only_on_protocol_within_the_workspace() {
+        let edges = BTreeSet::from([
+            ("azami-client", "azami-config"),
+            ("azami-client", "azami-formation"),
+            ("azami-client", "azami-protocol"),
+        ]);
+
+        assert_eq!(
+            dependency_violations(&edges),
+            [
+                "Workspace rule packages/client forbids azami-client -> azami-config.",
+                "Workspace rule packages/client forbids azami-client -> azami-formation.",
+            ]
+        );
+    }
+
+    #[test]
     fn config_has_no_workspace_dependencies() {
         let edges = BTreeSet::from([
             ("azami-config", "azami-formation"),

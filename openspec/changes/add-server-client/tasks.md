@@ -1,6 +1,6 @@
 ## 1. Implement the shared client
 
-- [ ] 1.1 Add `azami-client` with generated Connect bindings, resolved
+- [x] 1.1 Add `azami-client` with generated Connect bindings, resolved
   configuration, transport validation, and handshake. Update ADR 0002 and
   enforce the workspace dependency edges in `xtask`.
 - [ ] 1.2 Add finite call deadlines, safe same-ID retries, and typed failure
@@ -21,6 +21,8 @@
   reconnect, and an incompatible handshake. Assert the failure code,
   retry safety, next command, and CLI status for endpoint, TLS,
   authentication, compatibility, and unknown server failures.
+  Connection tests cover authenticated handshake, reconnect, rejection,
+  and redaction. Caller-facing failure mappings remain part of task 1.2.
 - [ ] 2.2 Exercise lost responses after commit, unsafe retries and conflicts,
   deadline exhaustion, and equivalent CLI and MCP failure classification.
   Verify that an uncertain mutation without resend safety has no retry or

@@ -75,6 +75,9 @@ Web UI, and Worker-side plugin integration belong as they are implemented.
 - `packages/protocol` defines generated API types and services and
   their protocol versions.
 - `packages/client` calls the central API using `packages/protocol`.
+  Calling surfaces supply the resolved API origin, call budget, and
+  credential. The client is independent of configuration sources and
+  layers.
 - `packages/core` owns the internal hook runtime.
 - The `azami-plugin` crate in `packages/plugin` owns the public hook and
   versioned wire contracts,
