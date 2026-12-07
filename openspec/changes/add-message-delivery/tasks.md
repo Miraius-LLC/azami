@@ -24,6 +24,7 @@
   Worker and connect the approved native and Herdr adapters. Observe
   live versions and availability in the adapters. Compose configuration
   through `azami-config` and server calls through `azami-client`.
+  Register adapters by typed route and pass validated deadline settings.
 - [ ] 2.2 Exercise live handoff on all three routes. Cover native
   unavailability, pre-write rejection, stale or busy sessions, and
   ambiguous timeouts, including a repeated `HAND_OFF` after a crash
@@ -47,3 +48,12 @@
   runtime names, locale-independent API facts, and caller-owned rendering.
 - [ ] 3.3 Run the workspace check and document the evidence each route
   can produce, including how to diagnose an unknown capability.
+
+## 4. Delivery latency and evidence
+
+- [ ] 4.1 Measure offer-to-result on the Worker and dispatch-to-Receipt
+  intervals on the server, separating route, session state, and Receipt
+  stage. Include counts for timeouts and unconfirmed results.
+- [ ] 4.2 Record conditions, fixtures, sample counts, percentiles, and
+  limitations under `docs/experiments/messaging/`. Link the evidence
+  from the decision record.

@@ -126,6 +126,17 @@ product names whenever it displays a runtime. Message bodies pass
 through unchanged, and API error facts, Receipt data, and operational
 logs remain locale-independent.
 
+### Resolve settings and select adapters by capability
+
+Resolve configurable delivery settings, including the deadline, once
+through `azami-config` at Worker startup. Pass validated settings to
+the adapters. Keep built-in route candidates in `AgentDefinition`.
+The Worker maps each typed candidate to an adapter through one
+registration table. The adapter reports live availability for the
+bound session. Added runtime support extends the definitions and
+adapter registration without adding runtime-name branches to the
+shared Message handoff or Receipt mapping.
+
 ### Select one eligible path and record its evidence
 
 Use verified native session input for Claude Code and the verified
@@ -174,6 +185,40 @@ identity and the recorded Delivery outcome for that command. The
 server authorizes Run recipients and persists Message content through
 the existing ledger boundary. MCP enables an agent to send or read
 without taking over the Worker or opening a native session directly.
+
+## Verification plan
+
+Use deterministic adapter fixtures to cover first handoff, pre-write
+rejection and Herdr fallback, a stale target, an ambiguous timeout,
+and repeated offers after restart. Assert both the observable Receipt
+stages and the number of submissions to each transport. Check
+session-bound quota evidence separately. Use real sessions for the
+Claude Code, Codex, and Herdr happy paths and retained evidence
+after reconnect.
+
+Measure latency from the normal server and Worker entry points.
+Measure Worker-local offer-to-adapter-result with a monotonic clock.
+From one server clock, measure dispatch acceptance to persisted
+`received` and to persisted `turn_started` separately where each
+Receipt can be established. Keep queue insertion and hook-confirmed
+acceptance distinct. Count timeouts and missing Receipts separately
+from successful latency samples. Never subtract timestamps from
+different machines.
+
+Use a fixed text fixture, one in-flight Delivery, and the same
+server, Node, runtime configuration and initialized session state
+for comparable runs. Measure idle and busy sessions separately where
+the route supports both. Record the exact binaries, fixture digest,
+environment, warm-up and sample count. Report milliseconds, p50, p95
+and p99 with their sample counts and variability. Run an A/A baseline
+before attributing latency changes and compare only the same evidenced
+stage under equivalent conditions. Establish the test budget and
+acceptance threshold before collecting comparative samples.
+
+At implementation, save the method, omissions, results, and evidence
+under `docs/experiments/messaging/` following the
+[experiment guide](../../../docs/experiments/README.md#experiment-record)
+and link the result from the decision record.
 
 ## Risks / Trade-offs
 
