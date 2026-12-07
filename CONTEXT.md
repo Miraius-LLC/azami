@@ -13,13 +13,19 @@ The terms under **Avoid** can have other meanings in their own contexts.
   Assignments involved in that execution.
 
   **Avoid** Formation instance, session, or job as names for a Run.
+- **Operator** is the person responsible for a Run who uses their own
+  client credentials in the CLI or picker. The Operator and the current
+  coordinator Member can start or end the Run and manage its seating.
+  Events for those actions record who acted.
 - **Role** defines a responsibility in a Formation. A coordinator is a Role
   that assigns work and receives reports.
 
   **Avoid** commander for the coordinator Role, and lane or slot for a Role.
 - **Member** is a participant seated in a Role within a Run. An agent
   session or an automated service can occupy a Role. A different
-  participant can take over the Role during the same Run.
+  participant can take over the Role during the same Run. An agent Member
+  acts with a short-lived Member token issued by its Worker after the
+  Worker verifies the pane and session association.
 
   **Avoid** member lane, pane, or worker as names for a Member.
 - **Assignment** is a bounded unit of work given to a Member in a Run. Its

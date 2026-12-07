@@ -45,20 +45,34 @@ CI, and independent review. This policy also defines check selection and
 supersedes the separate verification file in the original ADR 0007 design.
 Formation applies the policy as follows.
 
-- Accept automatically when the available evidence satisfies the policy.
+- When the evidence satisfies the policy and `shipping.automatic` is on,
+  Formation records `candidate_accepted` and hands the Candidate to the
+  shipper automatically. When it is off, the coordinator makes the
+  acceptance decision for each eligible Candidate.
 - Reject automatically and return the result to the Member when the
   evidence establishes a policy failure.
 - Keep the Candidate pending while evidence is unavailable or
   inconclusive.
 
-Only exceptions that the policy cannot resolve go to the coordinator for
-a decision.
+Route policy exceptions to the coordinator when the policy cannot resolve
+them. The repository's rules for change types determine whether independent
+review is required. Those rules apply to both automatic and coordinator
+acceptance.
+
+The server deployment can lock `shipping.automatic` to govern acceptance
+that the server performs automatically. Local configuration locks apply
+only to the user's own actions in the CLI or picker.
 
 The shipper Role is a Formation Role. An agent or an automated service
 can occupy it as a Member. In v0.0.2, a Member in this Role performs the
 integration. azami records the Candidate, check results, and Git
-confirmation that it is integrated in the Ledger. A separate integration
-domain and automated merge and push operations are deferred.
+confirmation that it is integrated in the Ledger. The separate Integration
+domain is deferred. In v0.0.2,
+repositories using azami for Integration must use fast-forward merges or
+merge commits so the Candidate head remains in the target's history.
+Squash and rebase integration are deferred to a later version of the
+integration domain. Automated merge and push operations are also deferred
+and will have a separate configuration key.
 
 ### Integration principles
 
@@ -94,5 +108,6 @@ changes.
 - **Require a coordinator acknowledgment for every Candidate.** A manual
   acknowledgment gives the coordinator a chance to intervene on every
   result, but it duplicates repository policy and queues routine work
-  behind the coordinator. Reserve the coordinator's attention for
-  exceptions the policy cannot resolve.
+  behind the coordinator. Automatic acceptance delegates routine decisions
+  to the policy, with coordinator decisions for exceptions. Deployments
+  can opt into per-Candidate acceptance by disabling `shipping.automatic`.

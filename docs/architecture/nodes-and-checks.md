@@ -69,12 +69,15 @@ selection is unconfigured or any changed path is unclassified.
 
 ### Review requirements
 
-The repository defines which change types require independent review.
+Repository policy is the sole source for which change types require
+independent review.
 A Candidate can proceed without a review record when repository policy
 allows every change in its fixed `base..head` range to do so and the required
 checks and CI pass. If any change requires review or is unclassified, the
-Candidate requires independent review. Formation accepts Candidates that
-satisfy the policy automatically and asks the coordinator to decide exceptions.
+Candidate requires independent review. Formation routes unresolved policy
+exceptions to the coordinator. [Candidate acceptance](../adr/0008-separate-formation-from-integration.md#candidate-acceptance-and-roles)
+defines when an eligible Candidate is accepted automatically and when the
+coordinator accepts it.
 
 ### Close an already integrated Assignment
 
@@ -82,8 +85,10 @@ A Member can report a Candidate after it has landed through another
 integration path. azami uses Git to verify that the Candidate head is an
 ancestor of the current tip of the configured integration branch. This
 evidence permits the coordinator to close the Assignment as already
-integrated without a review record. Candidate acceptance governs changes
-awaiting integration.
+integrated without a review record. In v0.0.2, repositories using azami
+for Integration must use fast-forward merges or merge commits to preserve
+the Candidate head. Candidate acceptance governs changes awaiting
+integration.
 
 Record the checked tip and Git evidence with the Integration outcome.
 Formation links the closure to that outcome as described in
