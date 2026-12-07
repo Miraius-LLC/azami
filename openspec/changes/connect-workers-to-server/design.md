@@ -66,6 +66,12 @@ before passing the authenticated Member identity to lifecycle authorization.
 Worker scope alone carries no Member authority. Keep token values out of
 Events, plugin settings and logs.
 
+After a Member token is rejected, the Worker verifies the intended pane and
+session again before issuing a replacement for the same Member binding.
+The caller establishes a new authenticated client session and can inspect
+Run state. Recovery neither replays the failed command nor switches actors.
+[Server client credential recovery](../add-server-client/design.md)
+
 `extend-run-lifecycle` owns operator and coordinator command authorization,
 the Run start and end Events, and actor provenance. The ADR 0008 change owns
 the term definitions in `CONTEXT.md`. `add-message-delivery` owns the record
@@ -86,17 +92,15 @@ or an expired lease makes retained evidence stale. Session-specific quota
 stops require runtime evidence tied to that session. Account telemetry is
 context. Observations establish neither authorization nor a Delivery Receipt.
 
-The picker is rendered by the CLI and reads the server projection through
-the shared client. The bundled host plugin can open that UI. Its transport
-to the host remains provider-side. The picker has no direct observation
-subscription to the terminal host and no alternate Worker query. A confirmed
-seating proposal carries the observation revision for each affected
-binding, alongside the Run lifecycle preconditions for the affected seats
-and open Assignments. The server checks all of these against its current
-state at commit. Fenced, absent, stale or replaced bindings invalidate the
-plan without a partial write. An update to an unrelated pane does not
-invalidate a proposal. A conditional send still checks the live target at
-submission, since an observation can lag a session replacement.
+The picker reads the server projection through the shared client. The
+server assigns a revision to each affected pane-to-session binding and
+exposes it with the observation. Binding revisions are separate from
+command IDs and Ledger sequences. The picker and Run lifecycle contracts
+own carrying these revisions in the confirmed plan and checking them before
+committing seating changes. An update to an unrelated pane does not change
+the selected binding revision. The provider checks the live binding again
+at the input submission boundary under the host services contract.
+[Server client observation boundary](../add-server-client/design.md)
 
 ### Repository evidence
 
@@ -138,13 +142,13 @@ uses those services, resolves settings through `azami-config`, and keeps
 credentials outside the plugin interface.
 [Public plugin boundary](../../../docs/adr/0006-plugins.md)
 
-Propose an expected-session submission precondition for the terminal host.
-For v0.0.2, acceptance exercises the Claude Code and Codex native routes.
-If no native route can accept the Message and the host lacks the required
-precondition, preserve a visible pending Delivery with the route reason and
-surface a durable notice to the coordinator. Additional delivery of that
-notice is a convenience. The coordinator can see it through the server even
-when the original route is unavailable.
+Use the [host services contract](../extend-plugin-host-services/specs/plugin-host-services/spec.md)
+for ordered live native route evaluation and guarded Herdr submission.
+The Worker applies the server deployment's `delivery.allow_herdr` policy
+before considering Herdr. For v0.0.2, acceptance exercises the Claude Code
+and Codex native routes. If no eligible route can hand off, the Worker
+reports the deferral and its reason to the server so the coordinator can
+see it even when delivery to the original target is unavailable.
 
 ### Recovery across restart and replacement
 
@@ -167,25 +171,18 @@ resume without a global drain. A brief server API interruption is allowed.
 
 ### Configuration and performance
 
-Submit these proposed operational keys to the shared settings registry in
-`add-shared-config` before implementation. That registry owns the spelling,
-defaults, allowed sources, validation and provenance. Deployment settings in
-this table belong to the server or Worker operator. Formation, repository
-and invocation layers cannot relax them. Pairing origin and client unary
-deadline reuse shared client configuration. The delivery deadline remains
-owned by the message delivery change. Credentials use protected storage.
+Resolve the five Worker settings in the
+[shared settings registry](../add-shared-config/keys.md). Use
+`worker.heartbeat_interval_ms`, `server.worker_lease_timeout_ms`,
+`worker.reconnect_initial_delay_ms`, `worker.reconnect_max_delay_ms`, and
+`server.repository_read_max_bytes` with the types, defaults and
+deployment-only sources defined there. Pairing origin and the logical unary
+deadline use shared client settings. Message Delivery owns the delivery
+deadline and route policy. Credentials use protected storage.
 
 `add-shared-config` owns `shipping.automatic` and its server and local
 lock semantics. The ADR 0008 change owns Candidate acceptance and review
 policy. The Worker reads revision-pinned policy and reports evidence.
-
-| Proposed key | Type | Provisional default | Sources and policy | Owner |
-| --- | --- | --- | --- | --- |
-| `worker.heartbeat_interval_ms` | Positive integer, milliseconds | 5,000 | Worker deployment settings. Deployment-only. | Worker transport |
-| `server.worker_lease_timeout_ms` | Positive integer, milliseconds | 20,000 | Server deployment settings. Deployment-only. | Server liveness |
-| `worker.reconnect_initial_delay_ms` | Positive integer, milliseconds | 100 | Worker deployment settings. Deployment-only. | Worker transport |
-| `worker.reconnect_max_delay_ms` | Positive integer, milliseconds | 2,000 | Worker deployment settings. Deployment-only. | Worker transport |
-| `server.repository_read_max_bytes` | Positive integer, bytes | 1,048,576 per response | Server deployment settings. Deployment-only. | Repository read service |
 
 Reject an inverted backoff range and an effective heartbeat interval at or
 above the server's lease window. Negotiate or validate that relationship at

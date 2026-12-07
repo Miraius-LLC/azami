@@ -48,15 +48,21 @@ authorization and actor provenance belong to the Run lifecycle contract.
 - **WHEN** a request presents an expired token or a token for a replaced session
 - **THEN** the server rejects the credential before applying a command
 
+#### Scenario: Recover a rejected Member token
+
+- **WHEN** the caller returns to the Worker after its Member token is rejected
+- **THEN** the Worker issues a replacement only after re-verifying the same Member's pane and session binding
+- **AND** the recovery neither replays the failed command nor changes the actor
+
 ### Requirement: Serve one revisioned view of Worker observations
 
 The Worker SHALL obtain structured observations through the host provider
 and report an initial snapshot followed by ordered updates. The server
 SHALL validate their source, expose a revisioned view to clients, and mark
-discontinuous or expired observations stale. The picker SHALL read this
-view through the server client. The server SHALL check expected observation
-revisions for affected bindings together with Run lifecycle preconditions
-before committing a seating plan.
+discontinuous or expired observations stale. The server SHALL expose
+per-binding revisions with the projection consumed by the picker through
+the shared client. The picker and Run lifecycle contracts own seating
+confirmation and freshness checks.
 
 #### Scenario: Rebuild the view after a gap
 
@@ -64,11 +70,10 @@ before committing a seating plan.
 - **THEN** retained observations are stale, absent observations are unavailable, and a current full snapshot restores continuity
 - **AND** a replay from an older connection cannot replace a current binding
 
-#### Scenario: Refuse seating against stale evidence
+#### Scenario: Preserve the revision of an unaffected binding
 
-- **WHEN** a client confirms a seating plan whose selected session has changed or whose affected observation is stale
-- **THEN** the server returns a stale-plan outcome without writing any seating Event
-- **AND** an observation change on an unrelated pane does not by itself invalidate the plan
+- **WHEN** an observation changes on an unrelated pane
+- **THEN** the projection retains the revision of the original pane-to-session binding
 
 ### Requirement: Record provenance for repository reads
 
