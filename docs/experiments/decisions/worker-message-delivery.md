@@ -12,9 +12,11 @@ reason = "A small Worker-side boundary can reuse the server's Delivery and Recei
 
 For v0.0.2, add a small `packages/message` crate (`azami-message`,
 imported as `azami_message`) with a public, reusable text handoff
-interface. The Worker is its first caller, with an adapter for an
-existing Herdr agent. Keep Formation Message identity, dispatch,
-history, and retry authority in the central server. The name follows the
+interface. The Worker is its first caller, with adapters for Claude
+Code native session input, the Codex native queue, and existing Herdr
+agent input. Add `packages/agent-runtime` for the small set of shared
+runtime facts needed to select those paths. Keep Formation Message
+identity, dispatch, history, and retry authority in the central server. The name follows the
 [repository naming convention](../../conventions/naming.md).
 
 This recommendation is based on source and documentation inspection.
@@ -110,16 +112,26 @@ and [Codex legacy bridge](https://github.com/fujibee/agmsg/blob/c3ba0e2e73a4d2ee
    with the existing `xtask` dependency rules.
    [ADR 0002](../../adr/0002-layout-and-boundaries.md#workspace-dependency-rules).
 
-The Worker derives available delivery paths from the verified agent
-session and supported adapter. It keeps transport endpoints local and
-transport selection separate from the submitted text. The following
-outcomes describe the Formation adapter's translation from generic
-handoff evidence into its own protocol.
+The Worker derives available paths from the verified agent session and
+supported capabilities. It keeps transport endpoints local and transport
+selection separate from the submitted text. Prefer native session input
+for Claude Code and the native queue for Codex. Select Herdr before any
+native submission if the native path is unsupported, unverified, or
+known unavailable and an eligible live Herdr target has the same session
+binding. If an attempted native call proves that it produced no input,
+Herdr is eligible only after revalidating that same binding and server
+policy. Defer if no path is eligible. Once native input might have been
+submitted, retain that path for evidence lookup. Treat a timeout, lost
+response, or missing agent-side receipt as uncertainty.
+
+The outcomes below map each observable fact into the Formation protocol.
 | Result | What the Worker can record or do |
 | --- | --- |
 | Server accepted for dispatch | The server records `sent`. An accepted send command can return before the Worker hands off the Message. |
-| Verified pane handoff | The Worker reports `received` with Worker provenance. |
-| Matching agent-side evidence | The Worker reports `turn_started` with agent-hook provenance. A UI observation can support diagnosis. |
+| Verified Herdr pane handoff | Report `received` with Worker provenance. Lifecycle and screen observations remain supporting evidence. |
+| Claude Code native socket write | A completed write or EOF shows transport progress. Keep the outcome unconfirmed without evidence tied to the intended session and Delivery. A matching agent-side submission receipt establishes `turn_started` and can also evidence handoff when it confirms receipt of that input. |
+| Codex native queue insertion | Successful insertion shows that the thread's queue accepted the input. Keep pane handoff and turn start unconfirmed on that fact alone. A request-bound agent-side input receipt or equivalent documented acceptance signal can establish `turn_started`. Treat unrelated turns and an idle thread as insufficient evidence. |
+| Matching agent-side evidence | Report `turn_started` with agent-side provenance. Record each stage only when its evidence supports the matching Delivery and target session. Use existing agent-side observation surfaces where they provide that evidence. |
 | No handoff attempted | Preserve the reason, such as unsupported capability, a stale target, or a known rejection before input. Use Herdr only when the same target is verified, the selected policy allows it, and there is positive evidence that the first path produced no input. Otherwise defer under server policy. |
 | Possible handoff or weak evidence | Retain uncertainty. An ambiguous timeout, native queue insertion alone, or a write to an unverified destination does not authorize another submission or a stronger Receipt. Reconcile without submitting again. |
 
@@ -145,26 +157,19 @@ own presentation text. Receipts, IDs, and state codes are locale-independent.
 
 ## Agent runtime identity
 
-Keep the runtime descriptor separate from the handoff API. In v0.0.2,
-use the existing provider observation to identify the live runtime and
-its session. Use the existing model or version field where the provider
-can report it. Preserve unknowns when the runtime or version cannot be
-established. Herdr pane handoff needs verified destination identity and
-readiness. It needs no catalog of native capabilities for every vendor.
-
-A package becomes useful when more than one consumer needs the same
-runtime naming or capability rules. At that point use
-`packages/agent-runtime` (`azami-agent-runtime`). An **agent runtime**
-is the program hosting a session, such as Claude Code, Codex, or
-Gemini CLI. A Formation Member occupies a seat, a Worker delivers
+Add `packages/agent-runtime` (`azami-agent-runtime`) in v0.0.2.
+The Worker has two native routes to choose between, and presentation can
+reuse the same runtime identity. An **agent runtime** is the program
+hosting a session, such as Claude Code, Codex, or Gemini CLI. A Formation Member occupies a seat, a Worker delivers
 Messages on a Node, and the Node is the computer. A runtime can host
 sessions outside a Formation.
 
-The smallest shared descriptor would contain:
+The first descriptor contains:
 
 - A stable runtime ID and its canonical display name. Example IDs are
-  `claude-code`, `codex`, and `gemini-cli`. Keep the corresponding
-  product names unchanged across languages. Localize labels such as
+  `claude-code` and `codex`. Gemini CLI illustrates a future
+  `gemini-cli` entry. Keep product names in their canonical form
+  across languages. Localize labels such as
   "Runtime", "Unknown", and descriptions in the presentation layer.
 - A recognized version, when the owning adapter can obtain it from
   a supported command or session handshake. Keep version detection
@@ -177,34 +182,33 @@ The smallest shared descriptor would contain:
   invocation in the adapter. A runtime ID or version alone cannot
   authorize native delivery.
 
-If extracted, `azami-agent-runtime`, `azami-message`, and
-`azami-i18n` can remain independent. The Worker consumes runtime
+Keep `azami-agent-runtime`, `azami-message`, and `azami-i18n`
+independent of each other and of Formation and Herdr. ADR 0002 and the
+workspace checker should express the narrow Worker-to-package edges. The Worker consumes runtime
 facts and chooses a handoff adapter. The Herdr provider exposes its
 observations through the public plugin contract. The Worker maps them
 to the shared descriptor, preserving the bundled provider's existing
 workspace dependency rule. A UI can display the canonical name and
-localize surrounding text independently. A shared runtime package
-would own neither provider process execution nor a registry service.
+localize surrounding text independently. Provider process execution stays in adapters. The descriptor needs
+no registry service.
 
 ## v0.0.2 scope
 
-- Implement text handoff to an existing, verified Herdr agent. Return
-  a Worker Receipt only for observed handoff. Accept a matching
-  agent-side Receipt if one is available through the same boundary.
-  An installation without an agent-side hook can reach `received` and
-  leave `turn_started` unknown.
-- Verify a single send, a stale or busy target, a known pre-write
-  rejection, reconnect after a successful handoff, and a timeout
-  after possible input. Verify that receipt retries preserve identity
-  and that reconcile never submits input. Keep the Message body out of
-  delivery diagnostics.
-- Defer a shared runtime package, Claude Code and Codex native adapters,
-  new hook installers,
-  forced wakeups, app-server bridge ownership, automatic failover
-  after ambiguous input, remote store sync, and history export or
-  import. Add a native adapter when its supported session binding,
-  evidence stage, and failure semantics can be verified against
-  the same Worker contract.
+- Implement the Claude Code socket and Codex native queue in the
+  Worker-side adapters, plus text handoff to an existing, verified Herdr
+  agent. Ship the two runtime IDs, canonical names, and relevant version
+  and capability facts. Use the Herdr route under the pre-submission
+  conditions above. An installation lacking correlated agent-side
+  evidence leaves `turn_started` unknown.
+- Verify each native path, unsupported capability routing to Herdr,
+  a stale or busy target, known pre-write rejection, reconnect after
+  handoff, and a timeout after possible input. Verify that receipt
+  retries preserve identity, that reconciliation never submits input,
+  and that mismatched evidence cannot upgrade the Delivery. Keep the
+  Message body out of delivery diagnostics.
+- Defer additional native connectors, hook installers, forced wakeups,
+  app-server bridge ownership, autonomous transport switching,
+  remote store sync, and history export or import.
 
 A direct Herdr call in the Worker would require less code for the
 first path. A small generic contract gives external plugins and other
