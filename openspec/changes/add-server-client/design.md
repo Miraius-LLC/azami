@@ -20,7 +20,15 @@ client for Herdr through operations supplied by the public
 `azami-plugin` contract. Herdr retains its sole workspace dependency
 on that contract. Any host operation added to that public contract
 follows its compatibility policy. Configuration does not depend on the
-client. The proposed client-to-config edge and host wiring belong in the implementation update to
+client. The Herdr picker is launched as a CLI surface. Its renderer
+reads the server's view of Worker observations through the CLI's shared
+client. The Worker collects Herdr observations and reports them to the
+server. The picker does not open its own Herdr observation stream or read
+observations through a parallel Worker host operation. The picker carries
+the observation revision from that view in each seating proposal, and the
+server checks freshness against the observations it serves.
+
+The proposed client-to-config edge and host wiring belong in the implementation update to
 [ADR 0002](../../../docs/adr/0002-layout-and-boundaries.md) and the
 [workspace rules](../../../xtask/src/main.rs).
 
@@ -54,9 +62,10 @@ protocol compatibility or credential scope.
 ## Deadlines and retries
 
 Use a finite caller-visible deadline for a logical unary call, including
-any handshake, backoff, and retry. Declare the ten-second unary default
-in `azami-config` so every caller gets the same budget. Allow callers to
-select another finite budget through the resolver. Permit one automatic retry
+any handshake, backoff, and retry. The `add-shared-config` key registry
+owns the client settings, including the unary deadline's key, default,
+and allowed sources. The client consumes the resolved finite budget for
+each call. Permit one automatic retry
 after a short delay for a transient failure when enough budget remains.
 Stream connection setup uses a finite deadline. The lifetime of an
 established Worker stream is managed by the Worker, which also owns

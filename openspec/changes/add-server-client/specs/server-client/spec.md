@@ -13,6 +13,21 @@ through its public plugin host contract.
 - **THEN** the host calls the shared client through the public plugin contract
 - **AND** the plugin has no direct dependency on the client, Formation, or storage
 
+### Requirement: Read picker observations through the shared client
+
+The CLI-hosted Herdr picker SHALL read the server's view of Worker
+observations through `azami-client`. It SHALL use that view as its
+observation source and carry its observation revision in seating
+proposals. The server SHALL check the proposal revision against that same
+view before applying the proposal.
+
+#### Scenario: Reject a seating proposal based on stale observations
+
+- **WHEN** the picker submits a seating proposal based on a displayed observation revision
+- **AND** those observations have changed on the server
+- **THEN** the server rejects the stale proposal without applying it
+- **AND** the picker can refresh the server view through the same client
+
 ### Requirement: Connect with protected configuration
 
 The client SHALL take the API origin and a scoped bearer credential from
@@ -78,9 +93,10 @@ when advertised and SHALL ignore unknown capabilities.
 
 ### Requirement: Bound call time and automatic retries
 
-`azami-config` SHALL provide a shared default unary timeout of ten seconds
-and validate a caller-supplied finite override. The client SHALL bound
-each unary call by one deadline spanning connection setup and retries.
+The client SHALL use the finite unary budget resolved by `azami-config`.
+The shared configuration key registry SHALL define its key, default, and
+allowed sources. The client SHALL bound each unary call by one deadline
+spanning connection setup and retries.
 The client SHALL retry a transient failure at most once automatically
 when sufficient time remains.
 
