@@ -2,8 +2,8 @@
 
 Implement after the atomic start and seating commands and the Run end
 command from `extend-run-lifecycle`, the public APIs from
-`add-localized-messages`, and the guarded Message delivery contract are
-available.
+`add-localized-messages`, and the guarded delivery contract from
+`add-message-delivery` are available.
 
 ## 1. Connect the picker to Formation Runs
 

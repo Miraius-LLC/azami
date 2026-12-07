@@ -130,7 +130,7 @@ for structured agent status.
 
 ### Display the Message delivery outcome
 
-Use the Message delivery contract for dispatch and outcomes. The Worker
+Use `add-message-delivery` for the dispatch contract and outcomes. The Worker
 adapter can send text only when the send operation itself guarantees that
 it reaches the intended agent session. `pane.get` and its
 `agent_session` field are observations for the picker and cannot guard

@@ -29,8 +29,9 @@ and a command that ends a Run. Each of the two
 draft commands commits its Events and saved outcome in one transaction
 and supports retries with the same command ID and intent. The picker
 also requires the public localization and message APIs proposed in
-`add-localized-messages` and the Message delivery contract for guarded
-sends and held or unconfirmed outcomes.
+`add-localized-messages` and the
+`add-message-delivery` contract for guarded sends and held or unconfirmed
+outcomes.
 
 ## Capabilities
 
