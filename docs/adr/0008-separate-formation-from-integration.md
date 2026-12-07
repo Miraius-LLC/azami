@@ -26,31 +26,35 @@ Assignment.
 
 ### Handoff
 
-Formation publishes an Event authorizing integration of a fixed
-Candidate in a specified repository and target ref. The Event identifies
-the Candidate, its fixed revisions, and the authorization so that attempts
-can be correlated with the same decision.
+The handoff keeps three kinds of Ledger records distinct.
 
-Integration publishes an Event when the authorized Candidate lands or
-reaches a stop that needs intervention. A landed outcome carries the
-verified target revision. A stopped outcome carries a reason code.
-Formation consumes these outcomes without
-tracking the mechanics of individual attempts. Integration needs the
-authorization and outcome correlation, while the identity of the Member
-who produced the work and the rationale for the Assignment stay in Formation.
+| Record | Event and responsibility |
+| --- | --- |
+| Candidate acceptance | Formation publishes `candidate_accepted` to authorize Integration. It identifies the Candidate, its fixed revisions, the repository, the target ref, and the authorization. |
+| Integration outcome | The integration side records `integration_landed` with the verified target revision or `integration_stopped` with a reason code when intervention is needed. In v0.0.2 the server records the outcome from its verification. |
+| Assignment closure | Formation records `assignment_closed` for a verified landing. Its `causation_id` references the `integration_landed` Event. |
 
-### Candidate admission and roles
+Formation tracks the Assignment from the outcome. Integration uses the
+authorized change and target to track its attempts. Formation retains
+the identity of the Member and the rationale for the Assignment.
+
+### Candidate acceptance and roles
 
 azami evaluates the repository policy in `azami.toml` for required checks,
 CI, and independent review. This policy also defines check selection and
 supersedes the separate verification file in the original ADR 0007 design.
-Formation accepts the Candidate automatically when the available evidence
-satisfies that policy. A clear policy failure
-keeps the Candidate from integration. Send the coordinator only exceptions
-that the policy cannot resolve. An unknown result leaves the Candidate
-pending, with a request for a decision only when intervention is needed.
+Formation applies the policy as follows.
 
-The integration role is a Formation Role. An agent or an automated service
+- Accept automatically when the available evidence satisfies the policy.
+- Reject automatically and return the result to the Member when the
+  evidence establishes a policy failure.
+- Keep the Candidate pending while evidence is unavailable or
+  inconclusive.
+
+Only exceptions that the policy cannot resolve go to the coordinator for
+a decision.
+
+The shipper Role is a Formation Role. An agent or an automated service
 can occupy it as a Member. In v0.0.2, a Member in this Role performs the
 integration. azami records the Candidate, check results, and Git
 confirmation that it is integrated in the Ledger. A separate integration
@@ -67,8 +71,8 @@ domain and automated merge and push operations are deferred.
   intervention. Notify only for stops that need attention. Limit a stop
   to the affected target and candidates whose dependencies require it.
 - Obtain check, already-integrated, and landing evidence through azami.
-  Use Git to verify whether the Candidate is already present and which
-  revision landed. Record observed facts in the Ledger.
+  Use Git ancestry to verify whether the Candidate head is already in the
+  target's history. Record the verified target revision in the Ledger.
 - Keep the reviewed `base..head` range distinct from the revision prepared
   for integration. When the branch advances through unrelated work,
   verify that the reviewed change is preserved and run checks required

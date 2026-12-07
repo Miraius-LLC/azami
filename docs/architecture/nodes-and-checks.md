@@ -22,9 +22,10 @@ what the process does and how to interpret its results.
 
 ## How checks are selected and run
 
-The repository defines check selection in `azami.toml`. The policy can
-select a repository tool that receives the Candidate's fixed `base..head`
-range or map changed paths to check commands. The full repository check suite
+The repository defines check selection in the checks section of
+`azami.toml`. The policy can select a repository tool that receives
+the Candidate's fixed `base..head` range or map changed paths to check
+commands. The full repository check suite
 is the fallback when selection is unconfigured or any changed file falls
 outside the classification. An unclassified change continues through
 verification with the full suite.
@@ -53,7 +54,7 @@ record under its redaction and retention rules.
 
 Phase 1 records candidate and review evidence.
 [ADR 0008](../adr/0008-separate-formation-from-integration.md) defines the
-Formation and integration boundary. In v0.0.2, a Member in the integration
+Formation and integration boundary. In v0.0.2, a Member in the shipper
 Role handles merges and pushes, and azami records the evidence. The Phase 4
 merge queue starts with one Candidate per attempt and can later add batching,
 speculative checks on idle Nodes, and reuse of earlier check results when
@@ -77,18 +78,18 @@ satisfy the policy automatically and asks the coordinator to decide exceptions.
 
 ### Close an already integrated Assignment
 
-A Member can report a Candidate after its changes have landed through another
-integration path. The coordinator can close the Assignment as already
-integrated without a review record once azami verifies the Candidate's fixed
-`base..head` range against the current tip of the configured integration branch.
-This closure records an observed integration outcome. Candidate admission
-governs changes awaiting integration.
-azami uses Git to confirm that the Candidate's head is an ancestor of that tip
-or that every patch in the range is already present on the branch.
+A Member can report a Candidate after it has landed through another
+integration path. azami uses Git to verify that the Candidate head is an
+ancestor of the current tip of the configured integration branch. This
+evidence permits the coordinator to close the Assignment as already
+integrated without a review record. Candidate acceptance governs changes
+awaiting integration.
 
-Record the checked integration tip and the Git evidence with the closure. If
-azami cannot verify integration, keep the Assignment open and apply the normal
-review requirements. A Member's report alone is insufficient to close it.
+Record the checked tip and Git evidence with the Integration outcome.
+Formation links the closure to that outcome as described in
+[ADR 0008](../adr/0008-separate-formation-from-integration.md#handoff).
+If azami cannot verify ancestry, keep the Assignment open and apply the
+normal review requirements.
 
 ### Review workspaces
 
@@ -121,9 +122,11 @@ external queue provides that information.
 
 ### Cleanup after integration
 
-After a candidate lands in the integration branch, azami automatically removes
-the candidate's worktree, branch, and temporary storage. Before removing any
-of these, azami verifies all three conditions:
+Cleanup has its own safety criteria for removing a Candidate's worktree,
+branch, and temporary storage. Patch coverage is evidence for resource
+cleanup only. Recording an Integration outcome or closing an Assignment
+as already integrated requires Git ancestry. Before removing any of these
+resources, azami verifies all three conditions:
 
 1. The candidate's head is an ancestor of the integration branch's tip, or
    every patch in the candidate is already present on that branch, including

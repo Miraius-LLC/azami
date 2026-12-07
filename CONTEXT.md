@@ -72,9 +72,15 @@ The terms under **Avoid** can have other meanings in their own contexts.
 
 - **Candidate** is a reported change identified by a repository and a fixed
   Git revision range.
-- **Integration** is the process of verifying an authorized Candidate and
-  landing its changes on the configured repository ref, or confirming that
-  the changes are already there.
+- **Candidate acceptance** is the Formation decision that authorizes a
+  Candidate for Integration into a specified repository ref.
+- **Integration** is the process of verifying and landing an authorized
+  Candidate on the configured repository ref, or confirming that the
+  Candidate head is already in the ref's history.
+- **Integration outcome** is the recorded result of a verified landing or
+  of a stop that requires intervention.
+- **Shipper Role** is the Formation Role responsible for integrating
+  authorized Candidates.
 
 ## Extensions and storage
 
