@@ -92,24 +92,24 @@ The public plugin contract in `azami-plugin` (`packages/plugin`) can surface
 Herdr's observations while keeping the integration independent of the runtime
 crate. [Application boundaries](../../adr/0002-layout-and-boundaries.md) · [Plugin contracts](../../adr/0006-plugins.md)
 
-The owning adapter should obtain a version from a supported handshake
-when it identifies the bound session, or read `--version` from the verified
-local executable when that association is known. A default executable on
-`PATH` identifies only that executable, and a remote or wrapped session
-can remain unknown. Keep version probe commands, parsers, executable
-aliases, and backend tags in adapter code keyed by runtime ID. Store the
-version as an observation with its source. Apply compatibility checks only
-where verified adapter evidence defines them, with no inferred version
-threshold in the file. [Claude Code CLI flags](https://code.claude.com/docs/en/cli-reference) · [Codex App Server](https://developers.openai.com/codex/app-server/)
+Users install and update their agent CLI. azami records an observed version
+and its source solely for diagnostics. The adapter can obtain the version
+from a supported handshake tied to the session or from `--version` on a
+verified executable. A default executable on `PATH` identifies only that
+executable, and the version of a remote or wrapped session can remain unknown.
+Keep version commands, parsers, executable aliases, and backend tags in
+adapter code keyed by runtime ID. Introduce a minimum version into
+`AgentDefinition` only when a concrete incompatible version is identified.
+[Claude Code CLI flags](https://code.claude.com/docs/en/cli-reference) · [Codex App Server](https://developers.openai.com/codex/app-server/)
 
-The static route is a candidate. At delivery time, confirm the session
-binding and the adapter's actual availability. Distinguish available,
-unavailable, and unknown evidence. An ID, version string, or Herdr
-classification alone cannot authorize native input. Keep endpoint discovery,
-session identity, invocation, receipts, and fallback policy outside the
-TOML. A possible prior write needs reconciliation rather than a second
-handoff. Leave hook and Monitor capabilities out until a released feature
-consumes them. [Delivery and receipt boundaries](../../adr/0004-delivery-and-state.md#worker-and-delivery)
+The static route is a candidate. At handoff, confirm the session binding and
+probe whether the native capability is available in that session. Distinguish
+available, unavailable, and unknown evidence. When the native capability is
+unavailable or unconfirmed before submission, use Herdr after verifying the
+target. A possible native write requires reconciliation of that attempt.
+Keep endpoint discovery, invocation, receipts, and fallback policy in the
+adapters and Worker. Add hook and Monitor capabilities when a released
+feature consumes them. [Delivery and receipt boundaries](../../adr/0004-delivery-and-state.md#worker-and-delivery)
 
 For v0.0.2, support built-ins only. External definitions would also need
 a connector contract, validation and override precedence. Revisit them
