@@ -45,9 +45,9 @@ the command result in one transaction.
 #### Scenario: Start with multiple Members
 
 - **WHEN** an authorized client starts a Run with eligible sessions in distinct Roles, including the coordinator
-- **THEN** the server commits one `run_started_with_communication` and the associated `member_seated` Events and returns the Run and Member identifiers together
+- **THEN** the server commits one `run_started_with_communication` and the associated `member_seated_with_actor` Events and returns the Run and Member identifiers together
 - **AND** the start Event's version-1 payload stores `start` (the existing start facts), `operator_id` (the owning Operator), and `communication_tag` (the resolved language tag)
-- **AND** the envelope records the authenticated caller as `actor`
+- **AND** the start and all initial seating envelopes record the same authenticated caller as `actor`
 - **AND** an authorized matching retry returns the same identifiers and sequences
 
 #### Scenario: Recover the original Run communication tag
@@ -350,7 +350,8 @@ evaluator or integration verifier as applicable.
 
 - **WHEN** an authorized Operator or coordinator Member applies a seating plan
 - **THEN** the batch and its new seating Events record the same actor in their envelopes, determined before any seat changes
-- **AND** legacy seating Events retain their original representation
+- **AND** each new seat uses `member_seated_with_actor`, with the actor in its own envelope
+- **AND** replay preserves historical `member_seated` Events in their original representation
 
 #### Scenario: Attribute automated decisions and verified outcomes
 

@@ -6,7 +6,7 @@
 
 - [ ] 1.1 Create `packages/application` in v0.0.2 for the shared lifecycle operations used by server entry points serving CLI, MCP, and picker clients.
 - [ ] 1.2 Implement atomic initial seating and apply-plan commands with Operator credentials, Member tokens from `connect-workers-to-server`, session observations, explicit transfers and reseats, and scoped seating-plan revisions.
-- [ ] 1.3 Add codecs starting at schema version 1 per new Event kind. Record Run start and end provenance and the resolved communication tag. Implement automatic registry activation and admission checks while retaining existing v1 fixtures.
+- [ ] 1.3 Add codecs starting at schema version 1 per new Event kind. Record Run start and end provenance and the resolved communication tag. Record the tagged actor for each new seat, including initial seating, and replay historical seating without rewriting it. Implement automatic registry activation and admission checks while retaining existing v1 fixtures.
 - [ ] 1.4 Exercise replay, command retries, plan failures, swaps, and final seating invariants. Make start, apply-plan, and session observation available to picker clients independently of Delivery results and candidate Events.
 
 ## 2. Candidate and Run completion

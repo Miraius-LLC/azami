@@ -98,7 +98,8 @@ Message and does not acknowledge the Assignment.
 Start validates the Formation and a complete initial seating request before
 publishing the Run. The request includes the coordinator and can seat
 other Roles. Write `run_started_with_communication` and the associated
-`member_seated` Events as one command.
+`member_seated_with_actor` Events as one command. All new seating
+writes use the tagged actor, including additions to an existing Run.
 When a shipper Role is configured, include `shipper_role_declared` in
 the same command. Replay reads legacy `run_started` without a stored tag. The server assigns the Run and Member identifiers once.
 
@@ -249,7 +250,8 @@ prerequisite check with Assignment changes and integration admission.
 | Event | Recorded facts | Replay effect |
 | --- | --- | --- |
 | `run_started_with_communication` | Start facts, owning Operator, resolved `communication_tag`, lifecycle actor and coordinator source Run when applicable | Create the Run with a recorded communication tag. |
-| `seating_plan_applied` | Lifecycle actor | Attribute the committed batch, including any v1 seating Events. |
+| `seating_plan_applied` | Lifecycle actor | Attribute the committed seating batch. |
+| `member_seated_with_actor` | Lifecycle actor in the envelope and the existing seat facts in the payload | Seat a Member during Run start or an addition to an existing Run. |
 | `member_unseated` | Lifecycle actor, Role, outgoing Member | Vacate the Role. |
 | `member_transferred` | Lifecycle actor, Role, outgoing Member, successor Member and session identity | Replace the occupant and transfer Role authority. |
 | `member_reseated` | Lifecycle actor, Member, source Role, destination Role | Move the same Member and session within the Run. |
@@ -280,9 +282,11 @@ Other new Events that record an actor use the same envelope field.
 The server derives the actor from the authenticated caller or its own
 operation. It records the same actor on `seating_plan_applied` and its
 new seating Events, using the Member, Role, and agent session from the
-binding verified before any seat changes. Legacy seating Events retain
-their original representation and the batch envelope attributes the
-command. A coordinator start also records `source_run_id` in the payload. Actor
+binding verified before any seat changes. The start envelope and every
+`member_seated_with_actor` envelope share the same authenticated actor.
+Replay reads historical `member_seated` Events with their original
+envelope and payload. The new kind starts at schema version 1 and is
+subject to the same compatibility activation as other new kinds. A coordinator start also records `source_run_id` in the payload. Actor
 objects carry durable provenance. Credentials stay outside the ledger.
 Historical Member provenance keeps its original representation. An
 Operator's identity never fills a v1 Member field.
