@@ -136,6 +136,12 @@ apply the Message delivery envelope and preserve the submitted body.
 - **THEN** the Worker renders the common guidance in Japanese, followed by the verbatim body and the separately framed correlation token
 - **AND** the same Run uses Japanese guidance after a repository configuration change
 
+#### Scenario: Display a deferred Delivery in the viewer's language
+
+- **WHEN** no eligible native route is available and the host lacks the expected-session precondition
+- **THEN** client display renders the recorded pending Delivery outcome in the viewer's language
+- **AND** the coordinator can read the deferral and the recorded facts are the same across display languages
+
 ### Requirement: Expose reusable localization and message values
 
 The localization package SHALL expose domain-independent keys, values,

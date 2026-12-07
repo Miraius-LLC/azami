@@ -239,6 +239,20 @@ The body retains its original line endings. The token stays outside the
 stored Message body. Runtime selection and pane handoff stay in the
 Message and adapter paths.
 
+Use the same rendered envelope for the native Claude Code and Codex
+routes in v0.0.2 acceptance. The Herdr route requires a host-enforced
+expected-session precondition, tracked by the delivery change as an
+upstream dependency. If the host lacks that capability and no native
+route can hand off, the delivery path records a visible deferral and
+notifies the coordinator. Display that outcome from its typed facts
+using the viewer's display language.
+
+For seating, Run start, and Run end, render the actor recorded by the
+lifecycle Event. The operator uses their own client credentials, and
+the current coordinator acts as a Member. Labels for those actors can
+be localized. Authorization, Member token issuance, and actor
+provenance stay in the lifecycle and delivery paths.
+
 ### Transport error facts and render them at the edge
 
 For an application error, the server returns a canonical code and named,

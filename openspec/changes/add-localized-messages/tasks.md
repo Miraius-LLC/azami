@@ -68,6 +68,9 @@ repository-policy scenarios.
   arguments as defined by `add-message-delivery`. Test Japanese and
   English guidance, a repository policy change after Run start, and the
   order of guidance, verbatim body with original line endings, and token.
+  Exercise this envelope on both native routes and verify that a host
+  without a safe route leaves an observable deferral for the coordinator.
+  Exercise display of the recorded operator and coordinator Member actors.
 - [ ] 4.2 Record CLI help and Worker guidance latency with the paired
   fixtures in the design. Verify output parity and record A/A variation,
   p50 and p95, sample counts, and the decision under `docs/experiments/`.
