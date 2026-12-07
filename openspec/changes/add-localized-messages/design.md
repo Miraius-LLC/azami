@@ -223,10 +223,12 @@ future external presentation protocol.
 
 ### Render Member guidance before handing off a Message
 
-At Run start, record the resolved repository communication language tag
-in the ledger. For Azami-authored seating notices and shared Assignment
-instructions, record a message key and named arguments. The Worker
-renders the guidance through `azami-i18n` with the recorded Run tag.
+The Worker reads the Run's communication tag from the start Event owned
+by `extend-run-lifecycle`. It reads the message key and named arguments
+for Azami-authored seating notices and shared Assignment instructions
+from the Delivery record owned by `add-message-delivery`. The i18n
+package supplies the catalog and the Worker renders its entries through
+`azami-i18n` with the recorded Run tag.
 Changes to repository settings affect later Runs. Display language and
 artifact language do not enter this rendering path. The server supplies
 the recorded facts and keeps API errors, Receipts, and logs independent
@@ -250,11 +252,13 @@ route can hand off, the delivery path records a visible deferral and
 notifies the coordinator. Display that outcome from its typed facts
 using the viewer's display language.
 
-For seating, Run start, and Run end, render the actor recorded by the
-lifecycle Event. The operator uses their own client credentials, and
-the current coordinator acts as a Member. Labels for those actors can
-be localized. Authorization, Member token issuance, and actor
-provenance stay in the lifecycle and delivery paths.
+For seating, Run start, and Run end, localize the label for the actor
+recorded by the lifecycle Event. Preserve the identity and actor kind
+provided by `extend-run-lifecycle`, which owns the actor provenance and
+lifecycle Events. Use the operator and coordinator Member terminology
+defined in the domain glossary updated by ADR 0008.
+`connect-workers-to-server` owns Member token issuance and binding to
+the Worker-verified pane and session.
 
 ### Transport error facts and render them at the edge
 
@@ -323,11 +327,11 @@ request latency belongs to the future localized Web implementation.
 
 An installation without a language setting follows its locale and defaults
 to English when no supported language resolves. The stored v1 Event
-payloads remain readable with their original shapes. Recording a
-communication tag and typed guidance requires a versioned ledger
-contract. Before enabling new writes, deploy readers that support both
-representations and ensure that Workers understand the guidance contract.
-A rollback after new writes requires readers that can still decode those
-records. The ledger change specifies the event versions and any database
-migration. Rollback to a version that rejects unknown configuration keys
+payloads remain readable with their original shapes. The lifecycle and
+Message delivery changes own the new records and their persisted
+contracts. Each new Event kind starts at `schema_version = 1`. Before
+enabling new writes, deploy readers for the existing and new Event
+kinds and Workers that understand the guidance contract. A rollback
+after new writes requires readers that can still decode those records.
+Rollback to a version that rejects unknown configuration keys
 requires removing the optional `lang` entry before restarting.

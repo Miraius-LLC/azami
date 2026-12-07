@@ -66,8 +66,10 @@ repository-policy scenarios.
 
 ## 4. Worker guidance and measurement
 
-- [ ] 4.1 Use the Run's recorded communication tag and guidance key and
-  arguments as defined by `add-message-delivery`. Test Japanese and
+- [ ] 4.1 Exercise rendering with fixtures for Run language from
+  `extend-run-lifecycle` and Delivery keys and arguments from
+  `add-message-delivery`. Wire these inputs when the respective changes
+  provide their contracts. Test Japanese and
   English guidance, a repository policy change after Run start, and the
   order of guidance, verbatim body with original line endings, and token.
   Exercise this envelope on both native routes and verify that a host

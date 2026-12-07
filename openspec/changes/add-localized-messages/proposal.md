@@ -41,5 +41,11 @@ existing meanings.
 The `add-shared-config` change supplies the `azami-config` display
 preference API and repository policy schema. Implement those interfaces
 before wiring localization into client entry points.
-The `add-message-delivery` change owns Delivery framing and handoff.
-Use its guidance and envelope contract when integrating Worker rendering.
+After the ADR 0008 glossary and `add-shared-config` proposals, land this
+proposal before the Worker connection, lifecycle, picker, and Message
+delivery proposals. The catalog and rendering can be specified and
+tested with fixtures before those consumers integrate them.
+`extend-run-lifecycle` owns the Run start and end Events and actor
+provenance. `connect-workers-to-server` owns Member token issuance.
+`add-message-delivery` owns persisted guidance keys and named arguments
+in Delivery records, envelope framing, and handoff.

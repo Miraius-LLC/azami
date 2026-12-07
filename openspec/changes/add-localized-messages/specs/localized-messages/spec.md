@@ -132,8 +132,9 @@ catalog. The server SHALL leave error translation to clients.
 ### Requirement: Render shared Member guidance using the Run communication tag
 
 The Worker SHALL render Azami-authored Member guidance with the message
-key, named values, and communication tag recorded for the Run. The API
-server SHALL supply the facts independently of locale. The Worker SHALL
+key and named values recorded for the Delivery and the communication tag
+recorded at Run start. The API server SHALL supply the facts independently
+of locale. The Worker SHALL
 apply the Message delivery envelope and preserve the submitted body.
 
 #### Scenario: Render guidance with the recorded Run language
@@ -158,6 +159,18 @@ apply the Message delivery envelope and preserve the submitted body.
 - **WHEN** no eligible native route is available and the host lacks the expected-session precondition
 - **THEN** client display renders the recorded pending Delivery outcome in the viewer's language
 - **AND** the delivery path notifies the coordinator and the recorded facts are the same across display languages
+
+### Requirement: Localize labels for recorded lifecycle actors
+
+A human-facing client SHALL render the label for the recorded lifecycle
+actor in its display language and preserve the recorded actor kind and
+identity.
+
+#### Scenario: Compare labels for an operator and a coordinator Member
+
+- **WHEN** a client displays lifecycle Events attributed to an operator and to a coordinator Member
+- **THEN** each event displays the localized label for its recorded actor kind
+- **AND** changing the display language preserves the recorded actor kind and identity
 
 ### Requirement: Expose reusable localization and message values
 
