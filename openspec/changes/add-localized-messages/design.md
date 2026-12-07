@@ -23,8 +23,8 @@ identifiers pass through as data.
 | Policy | Owner and input | Applies to |
 | --- | --- | --- |
 | Display language | Each client resolves `--lang`, `AZAMI_LANG`, the user's `lang` setting, and its locale preferences. In Web rendering the browser supplies the preference. | Azami-authored CLI, picker, and Web UI text. |
-| Communication language | Repository policy in `azami.toml`, `language.communication`. | Message bodies, Assignment text, and reports in that repository's Formation. |
-| Artifact language | Repository policy in `azami.toml`, `language.artifact`. | Code, comments, documentation, and commit messages. |
+| Communication language | Repository policy `language.communication`. | Message bodies, Assignment text, and reports in that repository's Formation. |
+| Artifact language | Repository policy `language.artifact`. | Code, comments, documentation, and commit messages. |
 
 The shared configuration change, `add-shared-config`, owns repository
 language policy storage. The table names the policy fields its consumers
@@ -208,9 +208,8 @@ during implementation.
 Apply semantic versioning to the public Rust API and supported catalog
 format. External plugins and future features can supply their own keys
 and resources. The bundled Herdr plugin obtains picker rendering
-through the CLI. Keep the product catalog private and the public hook
-and wire contracts in `azami-plugin`. Document the optional renderer
-in [ADR 0006](../../../docs/adr/0006-plugins.md#hooks-and-manifest).
+through the CLI. Keep the product catalog private. Document the optional renderer with
+the [public plugin contracts](../../../docs/adr/0006-plugins.md#hooks-and-manifest).
 
 When external plugin presentation is added, the host supplies its
 resolved `en` or `ja` as an optional `display_locale` field in the
@@ -307,7 +306,9 @@ and permits multiple client languages on one server.
 
 ## Verify latency and record the decision
 
-Measure CLI English help from process launch through output completion.
+Measure CLI help from process launch through output completion, with
+separate English and Japanese samples. Apply the CLI budget to each
+language, using the same baseline invocation for both.
 Measure Worker guidance from decoded ledger facts through assembly of
 outbound bytes, before the adapter call. Compare the CLI baseline and
 candidate with the same invocation and capture output and exit status.

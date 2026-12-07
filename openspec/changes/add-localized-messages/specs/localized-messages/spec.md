@@ -64,6 +64,12 @@ The fallback language SHALL be English.
 - **AND** omitting the flag gives `AZAMI_LANG` precedence over the user config
 - **AND** omitting both the flag and `AZAMI_LANG` gives the user config precedence over the OS locale
 
+#### Scenario: Fall through blank explicit values
+
+- **WHEN** a caller supplies `--lang=` and `AZAMI_LANG` contains only whitespace
+- **THEN** the client treats both values as absent and continues with the configured display preference
+- **AND** a flag without a value is rejected as a usage error
+
 #### Scenario: Use the Linux locale fallback order
 
 - **WHEN** no language override exists and `LC_ALL=en_US.UTF-8`, `LC_MESSAGES=ja_JP.UTF-8`, and `LANG=en_US.UTF-8`
