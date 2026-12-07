@@ -26,13 +26,11 @@ use the host popup for focus, input, and lifecycle.
 
 ### Requirement: Use the picker to start and manage a Run
 
-The picker SHALL use a selected Formation definition when starting a Run
-and the active Run's Formation definition when editing seating. The picker
-SHALL submit each confirmed draft as one command through
-`extend-run-lifecycle`. The command SHALL include all initial seating
-when starting a Run or all confirmed seating changes for an active Run.
-The server SHALL validate the draft and either commit its Events and
-outcome together or leave the Run and seating unchanged.
+The picker SHALL submit each confirmed draft as one
+`extend-run-lifecycle` command with the observation revisions of the
+affected bindings. A seating change SHALL also carry the
+expected Run revision. The server SHALL validate against its current
+observations and apply the complete draft atomically.
 
 #### Scenario: Start a Run from a selected definition
 
@@ -88,6 +86,45 @@ outcome together or leave the Run and seating unchanged.
   operator to review the refreshed choices before applying them
 - **AND** the explanation omits the internal revision
 
+#### Scenario: A pane observation changes before submission
+
+- **WHEN** an affected binding revision in a confirmed start or seating
+  draft is stale
+- **THEN** the server rejects the draft without applying it
+- **AND** the picker refreshes the server view and asks the operator to
+  review and confirm the new choices
+
+#### Scenario: An unrelated pane observation changes
+
+- **WHEN** an observation changes for a pane outside the confirmed draft
+- **THEN** the unrelated update leaves the draft valid
+
+### Requirement: Preserve Run actor authority
+
+The server SHALL authorize Run start, seating, and end for the
+authorized Operator or current coordinator Member under the lifecycle
+contract.
+It SHALL record the authenticated actor on the resulting Events.
+Local configuration locks SHALL constrain the local user's picker
+and CLI actions.
+
+#### Scenario: A Run operator confirms a seating change
+
+- **WHEN** the Operator submits a permitted change using their own client
+  credentials
+- **THEN** the server records the Operator as the actor
+
+#### Scenario: A coordinator Member confirms a seating change
+
+- **WHEN** the coordinator submits a permitted change using a short-lived
+  Member token issued after the local Worker verified its pane and session
+- **THEN** the server records that Member as the actor
+
+#### Scenario: A local lock disallows a picker action
+
+- **WHEN** a local configuration lock disallows an action for the current user
+- **THEN** the picker explains the restriction and submits no command
+
 ### Requirement: Select pane Roles with arrow keys
 
 Up and Down SHALL move focus between panes. Right SHALL cycle the focused
@@ -132,11 +169,12 @@ selection SHALL use the arrow keys as its sole keyboard controls.
 
 ### Requirement: Show choices, pane activity, and results
 
-The picker SHALL show pane identity, current activity when available, Role
-choices, and the result of a confirmed action. It SHALL show shared agent
-and model values once and highlight differences on the affected rows.
-Visible text SHALL explain choices, outcomes, and recovery actions.
-Internal ledger versions and storage locations SHALL remain hidden.
+The picker SHALL show Herdr pane labels, current activity when
+available, Role choices, and the result of a confirmed Run command.
+It SHALL show shared agent and model values once and highlight
+differences on the affected rows. It SHALL identify a Run by its
+Formation name and start time. Internal pane and Run IDs, revisions,
+storage locations, and account names SHALL remain hidden.
 
 #### Scenario: Panes share an agent and differ in model
 
@@ -149,7 +187,7 @@ Internal ledger versions and storage locations SHALL remain hidden.
 - **WHEN** observation continuity is lost or the host cannot supply activity
 - **THEN** the picker marks retained observations with lost continuity as
   stale and shows unavailable where there is no observation to display
-- **AND** the pane identity and Role choice remain visible
+- **AND** the pane label and Role choice remain visible
 
 #### Scenario: A pane becomes unavailable before application
 
@@ -158,56 +196,29 @@ Internal ledger versions and storage locations SHALL remain hidden.
 - **THEN** the picker identifies the affected pane and offers a way to review
   the available panes before trying again
 
-### Requirement: Observe Herdr panes through structured data
+### Requirement: Read pane observations through the server client
 
-The Herdr adapter SHALL load pane, agent session, and activity observations
-from a structured Herdr API snapshot and update them through one shared
-event subscription for the open picker. It SHALL parse structured
-responses as typed data and derive the pane-to-session binding from
-Herdr's session reference. It SHALL refresh the snapshot when the event
-view cannot be reconciled.
-An optional account name SHALL appear only when it is bound to the pane's
-current verified session.
+The Worker provider SHALL obtain Herdr pane and agent observations using
+the structured host APIs and publish them to the server. The server SHALL
+provide a revisioned observation view used for display and seating
+validation. The picker SHALL read that view through the server client.
+All native observation I/O SHALL stay in the Worker provider.
 
 #### Scenario: Pane activity changes while the picker is open
 
-- **WHEN** a supported event updates a pane observed in the snapshot
-- **THEN** the picker updates the pane's displayed activity
-- **AND** it refreshes from a snapshot if it loses continuity with events
-
-#### Scenario: An account name loses its verified binding
-
-- **WHEN** a pane changes sessions or the account association becomes unverifiable
-- **THEN** the picker omits the account name
-
-### Requirement: Show a held or unconfirmed Message delivery
-
-The picker SHALL display the outcome from the Message delivery contract.
-The Worker adapter SHALL send text only through an operation that guarantees
-the intended agent session at send time. A pane observation SHALL NOT serve
-as proof of the session for a later send.
-
-#### Scenario: The target cannot be guaranteed at send time
-
-- **WHEN** the host lacks a guarded text route or the guarded operation
-  cannot send to the intended session because the pane has changed sessions
-- **THEN** the Delivery remains visibly held without sending text to the pane
-- **AND** the Worker reports the outcome even if the picker is closed
-- **AND** refreshing the picker does not send or retarget the Message
-
-#### Scenario: The result of a guarded send is unknown
-
-- **WHEN** the Worker cannot establish the result of a guarded text send
-- **THEN** it reports an unconfirmed Delivery without retrying it
-- **AND** an open picker displays that outcome
+- **WHEN** the Worker publishes an updated pane observation to the server
+- **THEN** the picker updates the pane's displayed activity from the
+  server view
+- **AND** after a read interruption the picker restores observation
+  continuity through the server client
 
 ### Requirement: Confirm destructive Run actions separately
 
-The picker SHALL place destructive Run actions, including disbanding a Run,
-outside the seating confirmation. The plugin SHALL expose disbanding as a
-separate Herdr action. Each destructive action SHALL require explicit
-confirmation that identifies the unique Run and describes the consequence.
-The confirmation SHALL default to cancellation.
+The initial picker SHALL limit seating confirmation to Run start and
+seating changes. If the follow-up disband action is enabled, the plugin
+SHALL expose it as a separate Herdr action with explicit confirmation,
+the Formation name and Run start time, and the consequence of ending the
+Run. The confirmation SHALL default to cancellation.
 
 #### Scenario: Apply seating with Enter
 
@@ -218,7 +229,7 @@ The confirmation SHALL default to cancellation.
 
 - **WHEN** the operator invokes the separate Herdr disband action and
   the target Run is selected
-- **THEN** the popup shows the Formation ID and unique Run ID with
+- **THEN** the popup shows the Formation name and Run start time with
   cancellation focused
 - **AND** the Run ends only if the operator explicitly selects and confirms
   the disband action
@@ -228,7 +239,7 @@ The confirmation SHALL default to cancellation.
 The picker SHALL resolve its interface labels, help, confirmations, and
 results through the shared localization defined by `add-localized-messages`.
 English and Japanese SHALL both cover the picker flow. Formation Role names
-and pane titles SHALL retain their supplied text.
+and Herdr pane labels SHALL retain their supplied text.
 
 #### Scenario: Open and confirm in Japanese
 
@@ -238,14 +249,13 @@ and pane titles SHALL retain their supplied text.
 
 ### Requirement: Keep picker presentation at the integration boundary
 
-The picker renderer SHALL own its interface text and map its display values
-to the shared packages' public message APIs. The Herdr adapter SHALL own
-pane delivery. The shared packages SHALL remain independent of the
-Formation domain and the Herdr plugin.
+The picker renderer SHALL own its interface text and map its display
+values to the shared public localization API. That API SHALL remain
+independent of the Formation domain and the Herdr plugin.
 
-#### Scenario: Render a Role and deliver a message to a Herdr pane
+#### Scenario: Render a Role and a Run command outcome
 
-- **WHEN** the picker displays a Role and a result must reach a Herdr pane
-- **THEN** the renderer supplies the Role name as data to the public message
-  API and the Herdr adapter handles pane delivery
-- **AND** the shared packages require only generic message keys and values
+- **WHEN** the picker displays a Role and the outcome of a Run command
+- **THEN** the renderer supplies the Role name and outcome values to the
+  localization API
+- **AND** the shared API requires only generic keys and values
