@@ -87,10 +87,10 @@ winning source. An empty value allows the next source to apply.
 The picker uses the same resolver with the settings available to its
 invocation.
 Read `lang` from the user configuration layer only, honoring
-`XDG_CONFIG_HOME` when it overrides the default directory. The server
-configuration reader accepts the shared user key without using it for
-server behavior. System and project configuration retain their existing
-roles for server settings.
+`XDG_CONFIG_HOME` when it overrides the default directory. The server configuration reader accepts the key in the user layer and
+ignores it for server behavior. Keep a separate user-layer schema around
+the common settings so `lang` is rejected as an unknown key in system
+and project files, including an explicit `--config` project override.
 
 Use the POSIX message locale order for the desktop fallback. Read the
 specified environment variables directly. The native lookup in
@@ -129,24 +129,34 @@ in [clap issue 380](https://github.com/clap-rs/clap/issues/380).
 
 ### Keep localization dependencies on client surfaces
 
-Allow `apps/cli`, the Herdr picker, and the future `apps/web` renderer
-to depend on `azami-i18n`. The package has no workspace dependencies.
-Keep it out of `apps/server` and its transitive workspace dependencies,
-including `packages/core` and `packages/plugin-api`. Encode the allowed
-edges and a server reachability rejection in the existing xtask dependency
-check. Update the dependency rules in
-[ADR 0002](../../../docs/adr/0002-layout-and-boundaries.md#workspace-dependency-rules)
-with the client-side Herdr exception when the package is implemented.
+Place the Herdr picker renderer in `apps/cli`. The Herdr plugin's UI
+manifest calls the CLI for picker actions, as it does for other UI
+actions. The launcher and hook registration stay in `plugins/herdr`.
+Allow `apps/cli` and the future `apps/web` renderer to depend on
+`azami-i18n`. The package has no workspace dependencies. Keep it out
+of `apps/server` and its transitive workspace dependencies, including
+`packages/core` and `packages/plugin-api`. Encode the allowed edges
+and a server reachability rejection in xtask. Record the client edges
+in [ADR 0002](../../../docs/adr/0002-layout-and-boundaries.md#workspace-dependency-rules).
 
-Expose a small public Rust API from `azami-i18n` for locale selection,
+Expose a versioned public Rust API from `azami-i18n` for locale selection,
 validated catalog construction, and rendering a message key with named
-values. Allow external Rust plugins to embed their own English and
-Japanese catalog using the same format and validation, and to render
-with the locale of their presentation context. Plugin catalogs are
-independent of the bundled catalog and use plugin-owned message keys.
-Keep hook and wire contracts in `azami-plugin-api`. The plugin protocol
-does not expose bundled keys, catalog internals, or a locale negotiation
-requirement.
+values. Apply semantic versioning to the API and the supported catalog
+format. Plugin authors may embed their own resources and use the API in
+their presentation code. Keep the bundled catalog private and keep the
+public hook and wire contracts in `azami-plugin-api`. Explain in
+[ADR 0006](../../../docs/adr/0006-plugins.md#hooks-and-manifest) that this
+optional presentation library is independent of the required plugin
+contracts. External plugins remain language-agnostic processes.
+
+When external plugin presentation is added, the host supplies its
+resolved `en` or `ja` as an optional `display_locale` field in the
+versioned presentation request. A plugin uses that value to render
+host-visible messages. With an older host that omits the field, a plugin
+uses English for responses in that context. An older plugin can continue
+to return structured data. Keep this metadata out of operational hook
+inputs and server error facts. Document and test the handoff with the
+future external presentation protocol.
 
 ### Transport error facts and render them at the edge
 

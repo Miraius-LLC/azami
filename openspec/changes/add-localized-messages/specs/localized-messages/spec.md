@@ -8,9 +8,8 @@ stable data for scripts and shared servers.
 ### Requirement: Localize human-readable client messages
 
 The CLI and the Herdr Formation picker SHALL present Azami-authored messages
-in English or Japanese. Both surfaces and the future Web UI SHALL use one
-shared translation catalog. User-supplied text and identifiers SHALL retain
-their original values.
+in English or Japanese using one shared translation catalog. User-supplied
+text and identifiers SHALL retain their original values.
 
 #### Scenario: Open the picker and CLI in Japanese
 
@@ -35,8 +34,7 @@ option names and generated invocation syntax.
 A command SHALL select the first nonempty value from `--lang`, `AZAMI_LANG`,
 `lang` in the user config file, `LC_ALL`, `LC_MESSAGES`, and `LANG`, in
 that order. The default user config path is `~/.config/azami/config.toml`.
-The Web presentation layer SHALL use the browser's preference from the
-request's `Accept-Language` header in place of OS locale variables. The default language SHALL be English.
+The default language SHALL be English.
 
 #### Scenario: Override the environment and user configuration
 
@@ -51,12 +49,6 @@ request's `Accept-Language` header in place of OS locale variables. The default 
 - **THEN** the client selects English
 - **AND** an empty or unset `LC_ALL` lets `LC_MESSAGES` select Japanese
 - **AND** removing both `LC_ALL` and `LC_MESSAGES` lets `LANG` select English
-
-#### Scenario: Use the Web UI browser language
-
-- **WHEN** a request to the future Web UI has `Accept-Language: ja-JP,en;q=0.5`
-- **THEN** the Web presentation layer renders Japanese HTML even if the API server runs with an English locale
-- **AND** an English request can receive English HTML from the same deployment
 
 ### Requirement: Normalize the winning language preference
 
@@ -78,7 +70,7 @@ unsupported, `C`, or `POSIX`.
 ### Requirement: Render server errors on the client
 
 Server application error details SHALL consist of the stable error code
-and named interpolation values. The CLI, Herdr Formation picker, and future Web UI
+and named interpolation values. The CLI and Herdr Formation picker
 SHALL render server errors using their own resolved language and the shared
 catalog. The server SHALL leave error translation to clients.
 
@@ -117,3 +109,16 @@ next commands, stream routing, and exit codes across language choices.
 - **WHEN** equivalent operations use English and Japanese presentation settings with the same input and server state
 - **THEN** `--json` uses identical keys, codes, and diagnostic text in both cases
 - **AND** English log messages, event names, and structured log fields do not vary with the selected presentation language
+
+### Requirement: Reuse localization when the Web UI adds localized presentation
+
+When the Web UI adds localized presentation, it SHALL use the shared
+catalog, taking the browser preference from `Accept-Language` in place
+of OS locale variables. The Web presentation layer SHALL translate
+server error facts with the request's selected language.
+
+#### Scenario: Use the Web UI browser language
+
+- **WHEN** a request to the localized Web UI has `Accept-Language: ja-JP,en;q=0.5`
+- **THEN** the Web presentation layer renders Japanese HTML even if the API server runs with an English locale
+- **AND** an English request can receive English HTML from the same deployment

@@ -11,9 +11,12 @@
   normalization, and English fallback for unsupported values and C/POSIX.
 - [ ] 1.3 Read the user `lang` key from the existing user config location.
   Verify the home directory default, the XDG override, and server startup
-  with the shared key present.
-- [ ] 1.4 Publish the locale and catalog rendering API. Exercise an external
-  plugin-style catalog in both languages and verify independent keys.
+  with the shared key present. Verify that system and project files
+  reject the user-only key.
+- [ ] 1.4 Expose the locale and catalog rendering API under semantic
+  versioning. Document the optional presentation library in ADR 0006.
+  Exercise an external plugin-style catalog in both languages and verify
+  independent keys.
 - [ ] 1.5 Update ADR 0002 and the xtask dependency rules to allow client
   rendering edges and reject direct or transitive server dependencies on
   `azami-i18n`. Exercise an allowed client edge and rejected server paths.
@@ -25,11 +28,12 @@
   parsing. Test top-level and nested help headings, descriptions, examples,
   early parse errors, and normal output. Document precedence and literal
   command syntax.
-- [ ] 2.2 Route the Herdr Formation picker's labels, prompts, and feedback
-  through the same resolver and catalog. Test both languages and verify
+- [ ] 2.2 Render the Herdr Formation picker's labels, prompts, and feedback
+  in the CLI invoked by the Herdr UI manifest. Test both languages and verify
   that the selected Formation identity and user-authored text stay intact.
 - [ ] 2.3 Document the terminal and JSON renderings of the shared failure
-  record in the CLI conventions and failure contract. Compare code, retry
+  record in the CLI conventions and failure contract, with the same
+  message identity and arguments in both presentations. Compare code, retry
   safety, next commands, stream routing, and exit status across languages.
   Verify that `--json` and logs use canonical English output.
 
@@ -50,3 +54,9 @@
   English against one API server, including missing and unsupported
   preferences. Keep English machine output. Verify cacheable responses
   vary by the browser's language header.
+
+## Future external plugin presentation
+
+- Carry the resolved locale in the host's versioned presentation request.
+  Verify a Japanese host override reaches the plugin, and that older hosts
+  and plugins continue to exchange compatible responses.
