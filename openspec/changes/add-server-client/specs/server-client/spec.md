@@ -17,14 +17,15 @@ through its public plugin host contract.
 
 The CLI-hosted Herdr picker SHALL read the server's view of Worker
 observations through `azami-client`. It SHALL use that view as its
-observation source and carry its observation revision in seating
-proposals. The server SHALL check the proposal revision against that same
-view before applying the proposal.
+observation source and forward the affected pane-to-session binding
+revisions in seating proposals, as defined by the picker and Run lifecycle
+contracts. A binding revision is an observation precondition supplied by
+the server. The client SHALL leave ledger sequencing to the server.
 
 #### Scenario: Reject a seating proposal based on stale observations
 
-- **WHEN** the picker submits a seating proposal based on a displayed observation revision
-- **AND** those observations have changed on the server
+- **WHEN** the picker submits a seating proposal with a binding revision from the displayed observation
+- **AND** the affected binding has changed on the server
 - **THEN** the server rejects the stale proposal without applying it
 - **AND** the picker can refresh the server view through the same client
 
@@ -74,13 +75,12 @@ configuration explanations.
 
 ### Requirement: Preserve the actor for Run control commands
 
-The CLI and picker SHALL submit seating, Run start, and Run end commands
-with the Run operator's own Client credential when the operator acts.
-The current coordinator SHALL use a short-lived Member token issued by
-the local Worker after it verifies the pane-to-session binding. The
-client SHALL carry the supplied credential for the intended actor. The
-server SHALL authorize the authenticated actor for the Run and record the
-actor in the resulting Event.
+For seating, Run start, and Run end commands, the client SHALL forward
+the authorized caller's credential as supplied by the calling surface:
+the Operator's Client credential or the coordinator's short-lived Member
+token. The Worker connection contract owns issuance and verification of
+Member tokens. The Run lifecycle contract owns authorization for each
+operation and attribution in the resulting Event.
 
 #### Scenario: Submit a seating proposal as the Run operator
 
@@ -90,7 +90,7 @@ actor in the resulting Event.
 
 #### Scenario: End a Run as its current coordinator
 
-- **WHEN** the current coordinator submits an end command with a valid token for its Member
+- **WHEN** the current coordinator submits an end command with a valid Member token for its seat
 - **THEN** the client sends the Member token
 - **AND** the server records that Member as the actor when it ends the Run
 
@@ -113,6 +113,11 @@ when advertised and SHALL ignore unknown capabilities.
 - **WHEN** a client reconnects to a server supporting wire version 1
 - **THEN** it negotiates version 1 before sending another operational call
 
+#### Scenario: Receive a command hint during negotiation
+
+- **WHEN** the server supplies a handshake `next_command` hint
+- **THEN** the client treats it as advisory and does not execute it
+
 #### Scenario: Reject incompatible or invalid version information
 
 - **WHEN** the peer offers no common version or sends invalid negotiation data
@@ -121,23 +126,21 @@ when advertised and SHALL ignore unknown capabilities.
 
 ### Requirement: Bound call time and automatic retries
 
-The client SHALL use the finite unary budget resolved by `azami-config`.
-The shared configuration key registry SHALL define its key, default, and
-allowed sources. The client SHALL bound each unary call by one deadline
-spanning connection setup and retries.
-The client SHALL retry a transient failure at most once automatically
-when sufficient time remains.
+The client SHALL use one deadline for setup and retries, with the budget
+resolved by `azami-config`. Within that deadline, it SHALL retry a transient
+failure at most once and only for a provably unsent request, a retry-safe
+read, or a mutation with a negotiated idempotency guarantee.
 
 #### Scenario: Exhaust the deadline for a retry-safe call
 
 - **WHEN** the deadline expires before an otherwise safe retry can complete
-- **THEN** the client returns a typed deadline failure
+- **THEN** the client returns `client_deadline_exceeded` with retry safety true
 - **AND** its retry guidance preserves the original command ID for a mutation
 
 ### Requirement: Preserve command identity on retry
 
 A caller SHALL choose the command ID before submitting a mutation.
-The client SHALL forward that ID unchanged. It SHALL retry a mutation only
+The client SHALL forward that ID unchanged. After possible dispatch, it SHALL retry a mutation only
 when the negotiated server contract guarantees idempotency for that
 operation. A retry SHALL use the original intent and authenticated actor
 against the same deployment.
@@ -152,7 +155,7 @@ against the same deployment.
 
 - **WHEN** a mutation may have reached the server before its deadline
   and the server does not guarantee idempotency
-- **THEN** the client reports `client_deadline_exceeded` with an uncertain outcome
+- **THEN** the client reports `client_outcome_unknown` with an uncertain outcome
 - **AND** retry safety is false and the next action is to inspect the outcome
 
 ### Requirement: Keep failure codes stable and presentation local
@@ -172,11 +175,20 @@ where applicable, process status.
 
 ### Requirement: Define shared CLI failure mappings
 
-The shared CLI failure table SHALL
-define a code, exit status, retry safety rule, and next action for
-client failures, including `client_deadline_exceeded`,
-`client_unavailable`, and `ledger_command_conflict`. Existing codes
-and exit statuses SHALL retain their meanings.
+The CLI SHALL preserve existing failure classifications and add these rows.
+
+| Code | Exit status | Retry safe | Next action |
+| --- | ---: | --- | --- |
+| `client_deadline_exceeded` | 75 | Yes | Retry with the original ID for a mutation. |
+| `client_unavailable` | 75 | Yes | Retry with the original ID for a mutation. |
+| `client_outcome_unknown` | 1 | No | Inspect the outcome before taking another action. |
+| `ledger_command_conflict` | 1 | No | Inspect the conflicting command. |
+
+#### Scenario: Lose the response to a mutation without a resend guarantee
+
+- **WHEN** a transient transport failure leaves a mutation outcome unknown
+- **AND** the negotiated contract does not guarantee idempotency
+- **THEN** the client returns `client_outcome_unknown` and the next action is to inspect
 
 #### Scenario: Report a command identity conflict
 

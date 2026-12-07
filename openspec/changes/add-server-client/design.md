@@ -25,8 +25,10 @@ reads the server's view of Worker observations through the CLI's shared
 client. The Worker collects Herdr observations and reports them to the
 server. The picker does not open its own Herdr observation stream or read
 observations through a parallel Worker host operation. The picker carries
-the observation revision from that view in each seating proposal, and the
-server checks freshness against the observations it serves.
+the affected pane-to-session binding revisions from that view in its
+seating proposal. The picker and Run lifecycle contracts own those
+preconditions and the server's freshness check. The binding revision is
+distinct from the command ID and the server's ledger sequence.
 
 The proposed client-to-config edge and host wiring belong in the implementation update to
 [ADR 0002](../../../docs/adr/0002-layout-and-boundaries.md) and the
@@ -51,16 +53,13 @@ protected-file boundary in
 Changing the credential requires new resolved inputs and a new
 authenticated session.
 
-For seating, Run start, and Run end, the operator who owns the Run uses
-their own Client credential through the CLI or picker. The current
-coordinator acts as a Member using a short-lived Member token. The local
-Worker issues that token after verifying the pane-to-session binding.
-The calling surface supplies the credential for the intended actor. The
-client forwards that credential and preserves actor identity across
-retries. The server derives the actor from authentication, checks
-authorization for the Run, and records which actor performed the action
-in the resulting Event. Authorization and Event semantics belong to the
-Run lifecycle contract.
+For seating, Run start, and Run end, the calling surface supplies either
+the Operator's Client credential or the coordinator's short-lived Member
+token, according to the Run lifecycle contract. The Worker connection
+contract owns how the local Worker verifies the pane-to-session binding
+and how the server accepts the resulting Member token. The client forwards
+the supplied credential and preserves the actor across retries. Run
+lifecycle owns operation authorization and Event attribution.
 
 Send the generated handshake first on each new logical connection,
 including after reconnect. The initial client supports wire range
@@ -76,16 +75,18 @@ Use a finite caller-visible deadline for a logical unary call, including
 any handshake, backoff, and retry. The `add-shared-config` key registry
 owns the client settings, including the unary deadline's key, default,
 and allowed sources. The client consumes the resolved finite budget for
-each call. Permit one automatic retry
-after a short delay for a transient failure when enough budget remains.
+each call. Permit at most one automatic retry for a transient failure
+when enough budget remains and the request was provably unsent, the
+operation is retry-safe and read-only, or the mutation has a negotiated
+idempotency guarantee.
 Stream connection setup uses a finite deadline. The lifetime of an
 established Worker stream is managed by the Worker, which also owns
 reconciliation and its reconnect schedule.
 
 The calling surface chooses a mutation's command ID before its first
 attempt. The shared client forwards the supplied ID and preserves the
-intent and authenticated actor across retries. The client can resend it
-only when the authenticated server advertises or the negotiated contract
+intent and authenticated actor across retries. After possible dispatch,
+the client can resend it only when the authenticated server advertises or the negotiated contract
 guarantees idempotency for the operation on that deployment. The presence
 of a command ID field alone does not establish that guarantee. Retry safety
 can remain true when the automatic retry budget is exhausted, provided the
@@ -104,12 +105,14 @@ outcome. The server and client keep these values language-neutral.
 The CLI maps them to its failure report and exit status. Other callers
 select and localize the presentation of the same classification. Keep
 the existing CLI codes and exit statuses for their established meanings.
-Map a transport deadline to `client_deadline_exceeded` and a transient
-connection failure to `client_unavailable`. A deadline for a call that
-may have committed retains an uncertain outcome and is distinct from the
-existing `timeout` for work items. Propagate known server codes unchanged.
-Use the same mapping for CLI and MCP and extend the shared failure table
-with the exit statuses during implementation.
+For a retry-safe operation, use `client_deadline_exceeded` for an expired
+transport budget and `client_unavailable` for a transient connection
+failure. If a mutation might have committed and resend safety is unknown,
+return `client_outcome_unknown` and direct the caller to inspect its
+outcome. These codes are separate from the existing work-item `timeout`.
+Propagate known server codes unchanged. The CLI and MCP use the same
+failure classification. The CLI uses the exit statuses specified in
+this change.
 
 Map endpoint or credential failures to `azami setup`, and an incompatible
 version to `azami update`. For retry-safe calls, offer the caller's retry

@@ -10,7 +10,7 @@
   input, persistence through the existing credential store, and subsequent
   retrieval through `azami-config`.
 - [ ] 1.4 Wire the CLI-hosted picker to server observations through the shared
-  client. Carry the observation revision in seating proposals and coordinate
+  client. Carry the affected binding revisions in seating proposals and coordinate
   the server freshness check with `add-herdr-formation-picker`.
 - [ ] 1.5 Use the resolved endpoint and unary budget registered by
   `add-shared-config` in all client entry points.
@@ -21,12 +21,14 @@
   reconnect, and an incompatible handshake.
 - [ ] 2.2 Exercise lost responses after commit, unsafe retries and conflicts,
   deadline exhaustion, and equivalent CLI and MCP failure classification.
+  Verify that an uncertain mutation without resend safety has no retry or
+  retry command.
 - [ ] 2.3 Exercise successful enrollment and rejection for invalid,
   revoked, expired, and wrong-scope pairing inputs.
 - [ ] 2.4 Compare cold, warm, and recovery latency with the direct-stub
   baseline. Record results and any adoption decision under `docs/experiments/`.
 - [ ] 2.5 Exercise picker refresh through the shared client and rejection of a
-  seating proposal after its displayed observation revision becomes stale.
+  seating proposal after a displayed pane-to-session binding revision becomes stale.
 - [ ] 2.6 Verify that a resolved unary budget bounds the call and its retry.
 - [ ] 2.7 Exercise operator and coordinator credentials on Run control calls.
   Verify the recorded actor and that a changed pane-to-session binding
