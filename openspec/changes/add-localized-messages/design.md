@@ -23,8 +23,9 @@ identifiers pass through as data.
 Keep one authoritative catalog in `packages/i18n/locales/`, with UTF-8
 Fluent resources named `en.ftl` and `ja.ftl`. Fluent resources describe
 one locale each. The `azami-i18n` package embeds both resources at build
-time and formats them using `fluent-bundle`. Use stable, namespaced Fluent
-IDs such as `cli-server-ready`. Map wire error codes to message IDs in the
+time and formats them using `fluent-bundle` 0.16 directly. Use stable
+surface-prefixed IDs such as `cli-status-help`, `picker-select-formation`,
+and `web-run-summary`. Map wire error codes to message IDs in the
 renderer. Named values use Fluent variables such as `$address`. Values
 are passed to the formatter as data.
 
@@ -32,7 +33,7 @@ are passed to the formatter as data.
 | --- | --- | --- |
 | Shared Fluent resources | Named variables and locale-specific plural selectors. Both the Rust formatter and Topcoat read the same source resources. | Parse each resource and compare message IDs and required variables against the renderer contract. Test selector branches as well as plain interpolation. |
 | Plain TOML with the workspace parser | Named parameters require a template grammar. Count-neutral text can avoid plural rules in the first release. | Compare both templates and placeholder sets in one record. Topcoat would also need a format adapter or converted resources. |
-| rust-i18n | Embeds catalogs and provides variable interpolation. | Requires project-specific parity checks and a separate bridge to Topcoat's Fluent loader. |
+| rust-i18n | Embeds YAML, JSON, or TOML maps and provides variable interpolation. Its standard loader does not read FTL. | Requires project-specific parity checks and a separate Fluent conversion path. |
 
 Use Fluent so the CLI, picker, and future Web UI consume the same files.
 Share Fluent message values and named variables. Use standard Fluent
@@ -59,15 +60,20 @@ containing the invocation, and embeds the matched files. From
 `messages!("../../../packages/i18n/locales/{locale}.ftl")`. The macro
 provides `t!` for the same Fluent IDs, including hyphenated IDs passed
 as string literals. Topcoat's catalog source uses `fluent-bundle` 0.16.
-This path needs neither generated translation files nor a copied catalog.
+Use Topcoat's default `discover` feature to register the macro's catalog.
+A Linux probe rendered one embedded Japanese help message through both
+a clap-derived command and Topcoat after the fixture was removed from the
+runtime path. Verify cross-crate paths and standalone source packaging
+when wiring the Web renderer.
 [Topcoat localization documentation](https://docs.rs/topcoat/0.12.1/topcoat/l10n/index.html),
 [macro path resolution and embedding source](https://docs.rs/crate/topcoat-l10n-grammar/0.12.1/source/src/fluent/messages.rs),
 [Topcoat catalog source](https://docs.rs/crate/topcoat-l10n/0.12.1/source/src/fluent/catalog.rs).
 
 Use Topcoat's `accept_language` in a request layer. It orders valid tags
 by preference, keeping header order for ties and skipping wildcard and
-zero-weight entries. Resolve the first resulting browser tag using the
-shared language normalization and English fallback. Put that locale in
+zero-weight entries. Match its ordered preferences against `en` and
+`ja`, normalizing regional tags to the supported primary language.
+Choose English when none match. Put that locale in
 the request context before rendering and set the page's `lang` attribute.
 Serve localized pages with `Vary: Accept-Language` when they are cacheable.
 The Web presentation layer is an Azami API client even when its HTML is
@@ -77,44 +83,46 @@ server-rendered. It translates API error facts for each request. The
 
 ### Resolve one language per rendering context
 
-Select the first nonempty setting, then normalize that value. Trim
-whitespace, strip POSIX encoding and modifier suffixes, and split at the
-first region or script separator (`_` or `-`). Compare the primary
-language case-insensitively against `en` and `ja`. Values such as
-`C.UTF-8`, `POSIX`, and unsupported languages resolve to English at the
-winning source. An empty value allows the next source to apply.
+Check the leading `--lang` option, `AZAMI_LANG`, and the user config's
+`lang` in that order. The first nonempty explicit setting wins. Normalize
+its primary language by trimming whitespace, stripping encoding and
+modifier suffixes, and accepting `_` or `-` as separators. An unsupported
+explicit setting, including C/POSIX, chooses English.
 
-The picker uses the same resolver with the settings available to its
-invocation.
-Read `lang` from the user configuration layer only, honoring
-`XDG_CONFIG_HOME` when it overrides the default directory. The server configuration reader accepts the key in the user layer and
-ignores it for server behavior. Keep a separate user-layer schema around
-the common settings so `lang` is rejected as an unknown key in system
-and project files, including an explicit `--config` project override.
+Without an explicit setting, use `sys_locale::get_locales()` from
+`sys-locale` 0.3.2. Walk the returned preferences in order, selecting the
+first one that normalizes to `en` or `ja`. Skip unsupported tags and
+C/POSIX in this list. Fall back to English if none match. On Linux the
+crate reads the ordered `LANGUAGE` entries first, followed by `LC_ALL`,
+`LC_MESSAGES`, and `LANG`. On macOS it reads the OS preferred-language
+list. This is ordered message-language matching. The Web presentation
+layer uses the request's browser preferences in the OS input slot.
+[Linux locale source](https://docs.rs/crate/sys-locale/0.3.2/source/src/unix.rs),
+[macOS locale source](https://docs.rs/crate/sys-locale/0.3.2/source/src/apple.rs).
 
-Use the POSIX message locale order for the desktop fallback. Read the
-specified environment variables directly. The native lookup in
-`sys-locale` would introduce an extra preference source when the
-specified variables are absent. The Web presentation layer uses the
-request's browser preference in place of the OS locale variables. Server
-startup settings do not supply a Web display language.
-[Locale environment precedence](https://man7.org/linux/man-pages/man3/setlocale.3.html),
-[sys-locale 0.3.2](https://crates.io/crates/sys-locale/0.3.2).
+Read `lang` only from the user configuration layer. Use
+`$XDG_CONFIG_HOME/azami/config.toml` when `XDG_CONFIG_HOME` is an absolute
+path and `~/.config/azami/config.toml` otherwise. The server accepts the
+key in the user layer and ignores it for server behavior. Use a separate
+user-layer schema around the common settings. System and project files,
+including an explicit `--config` project override, reject `lang` as unknown.
 
 ### Build localized help before the full parse
 
-1. Use a bootstrap read of the global `--lang VALUE` or `--lang=VALUE`
-   option before help or validation. Share the argument definition,
-   respect the argument terminator and option-value boundaries, and defer
-   malformed invocations to the full parser.
-2. Resolve the locale. Walk the clap command tree by stable command and
-   argument IDs. Fill `about`, `long_about`, `help`, `long_help`, and
-   examples with catalog messages. Use a localized `help_template`,
-   argument headings, and the subcommand heading. Keep clap-generated
-   usage syntax and command and option names.
-3. Run the full parser with that command tree. Keep `--help` and
-   `--version` on the success path. Map parser failures to the existing
-   typed CLI reports and render their prose from the catalog.
+1. Read `args_os()` once. Bootstrap the optional `--lang VALUE` or
+   `--lang=VALUE` prefix immediately after the executable name. The flag
+   belongs to the root command and must precede other arguments. Use
+   `AZAMI_LANG` for invocations that need language selection without a
+   root prefix. Keep the original arguments for clap validation.
+2. Resolve the locale, then construct the tree with `Cli::command()`
+   from clap derive. Walk its stable command and argument IDs. Fill
+   `about`, `long_about`, `help`, `long_help`, and examples with catalog
+   messages. Use a localized `help_template`, argument headings, and
+   subcommand heading. Keep clap-generated usage and literal names.
+3. Call `try_get_matches_from` and then `Cli::from_arg_matches`. Keep
+   help and version on the success path. Route parse failures through
+   the typed CLI failure mapping. Check missing values, repeated or
+   misplaced options, and the `--` terminator.
 
 The current [clap builder](https://docs.rs/clap/4.6.10/clap/builder/struct.Command.html)
 supports customizing the template, descriptions, and headings. Supply
@@ -173,7 +181,10 @@ Derive CLI classification, retry safety, next commands, and exit status
 from the existing typed failure mapping. Render terminal prose in the
 chosen language and JSON prose from the English entry. Both use the same
 message identity and arguments. Fields, identifiers, and commands keep
-their canonical shape. Logs use the existing English representation
+their canonical shape. Use `set_use_isolating(false)` for the terminal and
+JSON Fluent bundles so formatting adds no directional marks around
+interpolated literal values. Keep corrective command strings as typed data.
+Logs use the existing English representation
 independently of the selected display language. This preserves the
 [CLI conventions](../../../docs/conventions/cli.md#agent-first-interface)
 and permits multiple client languages on one server.
@@ -186,7 +197,10 @@ and permits multiple client languages on one server.
   message IDs, and compare variable references across both languages
   with the declared argument sets. Include selector arms in the check
   and exercise formatting in both languages. When Web localization lands,
-  also use Topcoat's translation checker for keys called by `t!`.
+  run `topcoat l10n check` for Web `t!` lookups. Missing Web translations,
+  required variables, and unresolved references fail that check.
+  CLI-only keys may appear as unused warnings in Topcoat's report. The
+  shared catalog check still requires their translations in both languages.
 - An early clap exit could bypass language selection. Exercise help,
   parse failures, and successful commands through the real binaries.
 - Clients and the server may be upgraded separately. Keep transport

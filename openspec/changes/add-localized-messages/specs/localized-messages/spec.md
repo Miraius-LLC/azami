@@ -19,22 +19,24 @@ text and identifiers SHALL retain their original values.
 
 ### Requirement: Localize CLI help before parsing the command
 
-The CLI SHALL use the selected language for help headings, command and
-option descriptions, and usage examples. Help SHALL preserve command and
+The CLI SHALL accept `--lang` as a leading root option and use the
+selected language for help headings, command and option descriptions,
+and usage examples. Help SHALL preserve command and
 option names and generated invocation syntax.
 
 #### Scenario: Select a language for subcommand help
 
-- **WHEN** a user runs `azami server --help --lang ja`
+- **WHEN** a user runs `azami --lang ja server --help`
 - **THEN** the help text uses Japanese and exits successfully
 - **AND** the displayed command and option spellings are the same as in English
 
 ### Requirement: Resolve the presentation language with client precedence
 
 A command SHALL select the first nonempty value from `--lang`, `AZAMI_LANG`,
-`lang` in the user config file, `LC_ALL`, `LC_MESSAGES`, and `LANG`, in
-that order. The default user config path is `~/.config/azami/config.toml`.
-The default language SHALL be English.
+and `lang` in the user config file, in that order. Without an explicit
+value, it SHALL choose the first supported locale in the OS preference
+list. The default user config path is `~/.config/azami/config.toml`.
+The fallback language SHALL be English.
 
 #### Scenario: Override the environment and user configuration
 
@@ -43,18 +45,29 @@ The default language SHALL be English.
 - **AND** omitting the flag gives `AZAMI_LANG` precedence over the user config
 - **AND** omitting both the flag and `AZAMI_LANG` gives the user config precedence over the OS locale
 
-#### Scenario: Use the POSIX message locale order
+#### Scenario: Use the Linux locale fallback order
 
 - **WHEN** no language override exists and `LC_ALL=en_US.UTF-8`, `LC_MESSAGES=ja_JP.UTF-8`, and `LANG=en_US.UTF-8`
 - **THEN** the client selects English
 - **AND** an empty or unset `LC_ALL` lets `LC_MESSAGES` select Japanese
 - **AND** removing both `LC_ALL` and `LC_MESSAGES` lets `LANG` select English
 
+#### Scenario: Use ordered Linux language preferences
+
+- **WHEN** no override exists, `LANGUAGE=fr_CA:ja_JP.UTF-8`, `LC_ALL=C.UTF-8`, and `LANG=en_US.UTF-8`
+- **THEN** the presentation language is Japanese because it is the first supported OS preference
+
+#### Scenario: Use the macOS preferred languages
+
+- **WHEN** no override exists and macOS lists `fr-CA` before `ja-JP` in its preferred languages
+- **THEN** the presentation language is Japanese
+
 ### Requirement: Normalize the winning language preference
 
-Clients SHALL normalize the winning preference to its primary language
-subtag. Clients SHALL render English when that preference is absent,
-unsupported, `C`, or `POSIX`.
+Clients SHALL normalize preferences to their primary language subtag.
+An unsupported explicit preference SHALL select English. In an ordered
+OS or browser list, clients SHALL skip unsupported values, `C`, and
+`POSIX`, and use English if no supported preference remains.
 
 #### Scenario: Normalize Japanese locale values
 
@@ -63,7 +76,7 @@ unsupported, `C`, or `POSIX`.
 
 #### Scenario: Fall back to English
 
-- **WHEN** the winning preference is `fr-FR`, `C`, or `POSIX` even though a lower-priority source selects Japanese
+- **WHEN** the highest-priority explicit preference is `fr-FR`, `C`, or `POSIX` even though a lower-priority source selects Japanese
 - **THEN** the client renders English
 - **AND** the client also renders English when every source is empty or unset
 
