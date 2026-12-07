@@ -125,6 +125,14 @@ explicit same-Role handover before preparing a new plan. This keeps open work ti
 Role and preserves closed history and earlier attribution after a move.
 The same-Role transfer keeps its separate rules for Assignment handover.
 
+Both initial seating and subsequent seating commands carry the affected
+pane-to-session binding revisions exposed by `connect-workers-to-server`
+through `azami-client`. Validate them against current Worker observations
+before committing any Events. An expired observation, lost continuity,
+missing binding, or changed binding makes that target ineligible.
+Unrelated panes leave the affected revisions unchanged. These
+preconditions are independent of the seating-plan revision.
+
 Use an opaque seating-plan revision derived from the last seating Event
 and the last open-Assignment set change for each Member affected by the
 plan. The sets contain Assignment IDs, so reports, acknowledgments, and
@@ -171,7 +179,8 @@ who accepts the candidate:
 | On | The server records `candidate_accepted` with the policy evaluator as actor, then dispatches the authorized candidate to the effective shipper Role. |
 | Off | The coordinator explicitly accepts each passing candidate and is recorded as its actor. |
 
-Acceptance binds the candidate to its target ref. Automatic acceptance and
+Acceptance records the authorization identity, Candidate identity and fixed
+revisions, repository, and target ref. Automatic acceptance and
 handoff grant no automatic merge or push. Those operations have their own
 configuration in a later release.
 
@@ -197,7 +206,9 @@ using azami integration in v0.0.2 must use fast-forward or merge commits
 that preserve the candidate head. Squash and rebase integration belong
 to a later shipping release. A queue report or patch-equivalence check
 alone does not establish landing.
-`assignment_closed_after_landing` is a separate Formation Event whose
+ADR 0008 names the verified Assignment closure fact `assignment_closed`.
+The ledger encodes this fact as `assignment_closed_after_landing` to
+preserve the existing Member-attributed v1 codec. The new Event's
 `causation_id` references the verified `integration_landed` for the same
 Assignment and candidate. It records the Assignment and the landing's
 integration verifier actor. Both Events may commit together. Keep the
@@ -244,10 +255,10 @@ prerequisite check with Assignment changes and integration admission.
 | `member_reseated` | Lifecycle actor, Member, source Role, destination Role | Move the same Member and session within the Run. |
 | `assignment_handed_over` | Existing handover fields | Assign the named open Assignment to the successor. |
 | `shipper_role_declared` | Declared Role | Recover the optional integration Role for the Run. |
-| `candidate_accepted` | Policy evaluator or coordinator actor, candidate, target ref, policy or exception evidence | Authorize the candidate for the target ref. |
+| `candidate_accepted` | Policy evaluator or coordinator actor, Candidate identity and fixed revisions, repository, target ref, authorization identity, policy or exception evidence | Authorize the candidate for the target ref. |
 | `candidate_declined` | Policy evaluator or coordinator actor, candidate, reason and evidence | Return the candidate for rework. |
-| `integration_landed` | Integration verifier actor, candidate, target ref, observed tip, Git ancestry evidence | Record verified landing. |
-| `integration_stopped` | Integration verifier actor, candidate, target ref, verified stop evidence | Record a terminal integration stop. |
+| `integration_landed` | Integration verifier actor, candidate, repository, target ref, observed tip, Git ancestry evidence, authorization reference when present | Record verified landing. |
+| `integration_stopped` | Integration verifier actor, candidate, repository, target ref, reason code, verified stop evidence, authorization reference | Record a terminal integration stop. |
 | `integration_withdrawn` | Coordinator actor, authorization reference | End the authorization and record withdrawal. |
 | `assignment_closed` | Existing closure payload with the coordinator Member in `by` | Replay historical closures and close non-code work on coordinator acceptance. |
 | `assignment_closed_after_landing` | Assignment, integration verifier actor, envelope causation reference | Close code work on verified landing for the same Assignment and candidate. |
@@ -320,7 +331,8 @@ handover set before returning a remembered result.
 Map stable typed outcomes to CLI failure reports with the same values in
 human-readable and JSON modes. Distinguish lifecycle conflicts from
 permission failures, invalid arguments, and runtime failures. The
-operation contract leaves CLI command spelling to the implementation,
+shared client retains exit 15 for rejected Member credentials and its
+transport exit mappings. The operation contract leaves CLI command spelling to the implementation,
 which supplies concrete next commands in each report.
 
 | Failure code | Exit | Retry safe | Next action |

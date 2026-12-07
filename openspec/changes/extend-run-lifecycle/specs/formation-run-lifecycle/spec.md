@@ -31,8 +31,9 @@ actor separately from Run ownership.
 
 #### Scenario: Reject expired or displaced Member authority
 
-- **WHEN** the Member token expires or the pane-to-session binding has changed
-- **THEN** the server rejects the command without mutating the Run
+- **WHEN** the supplied Member token is invalid, expired, or bound to a replaced session
+- **THEN** the server rejects the credential without mutating the Run
+- **AND** the shared client reports `client_member_credential_rejected` (exit 15) and directs the caller back to the Worker without replaying the command or switching actors
 
 ### Requirement: Start a Run with initial seating
 
@@ -90,6 +91,25 @@ and the command result together, with no partial seating or handover.
 
 - **WHEN** reports arrive or open Assignments change only for Members outside the plan, with no seating change
 - **THEN** those Events leave the seating-plan revision unchanged
+
+### Requirement: Validate seating against current Worker observations
+
+Run start and seating changes SHALL validate each affected session
+binding against the server's current Worker observations. Commands
+SHALL carry the observed per-binding revisions for their affected
+session bindings. The server SHALL check these preconditions before
+committing any Events, independently of the Run's seating-plan revision.
+
+#### Scenario: Reject an outdated session binding
+
+- **WHEN** an affected binding has changed since observation, is stale, or is unavailable
+- **THEN** the server returns `target_session_ineligible` for that entry and commits no Events or command result
+- **AND** the caller can refresh the Worker observation through the shared client
+
+#### Scenario: Keep an unaffected binding valid
+
+- **WHEN** an unrelated pane observation changes while every affected binding remains current
+- **THEN** that observation alone does not invalidate the command
 
 ### Requirement: Reseat a Member within a Run
 
@@ -199,7 +219,7 @@ candidate. A passing candidate SHALL be accepted automatically with
 #### Scenario: Accept and hand off a passing candidate automatically
 
 - **WHEN** a candidate passes repository policy and the server's effective `shipping.automatic` setting is on
-- **THEN** the server records `candidate_accepted` with the evaluator, candidate, and target ref
+- **THEN** the server records `candidate_accepted` with the evaluator, candidate identity and fixed revisions, repository, target ref, and authorization identity
 - **AND** it dispatches the authorized candidate to the declared shipper Role, using the coordinator Role when the Formation omits `shipper`
 
 #### Scenario: Hold handoff for a vacant shipper Role
@@ -249,12 +269,12 @@ outstanding integration authorization.
 #### Scenario: Verify an authorized landing
 
 - **WHEN** Git verifies the candidate head as an ancestor of the target ref's observed tip
-- **THEN** the server records `integration_landed` with the candidate, target, checked tip, and verifier
+- **THEN** the server records `integration_landed` with the candidate, repository, target, checked tip, and verifier, referencing the authorization when one exists
 
 #### Scenario: Record that integration stopped
 
 - **WHEN** the server verifies a terminal stop after authorization
-- **THEN** it records `integration_stopped` and the verified reason
+- **THEN** it records `integration_stopped` with a reason code, verified evidence, and the authorization reference
 - **AND** it leaves the Assignment open and returns it to the assigned Member for a revised candidate
 
 #### Scenario: Withdraw outstanding integration authorization
@@ -381,9 +401,9 @@ changing the input or resolving a prerequisite.
 
 The v0.0.2 acceptance Run SHALL use one host with a server, Worker, and
 actual coordinator and Member terminal panes. It SHALL demonstrate native
-Claude Code and Codex delivery across a server restart. A path without a
-session guarantee SHALL hold the Delivery, expose its path and reason, and
-notify the coordinator.
+Claude Code and Codex delivery across a server restart. If no native route is available and the host cannot guarantee the expected
+session, the Delivery SHALL be visibly deferred with the route reason and
+the coordinator SHALL be notified.
 
 #### Scenario: Resume each native path after a missing server Receipt
 
@@ -391,10 +411,10 @@ notify the coordinator.
 - **THEN** reconnect recovers the original Delivery identity and evidence for the same Run and Assignment
 - **AND** the target terminal pane receives the Assignment exactly once
 
-#### Scenario: Hold delivery on a host without a session guarantee
+#### Scenario: Defer delivery on a host without a session guarantee
 
-- **WHEN** the selected host path cannot guarantee the expected agent session
-- **THEN** the server records a visible held Delivery with the path and reason
+- **WHEN** no native route is available and the host path cannot guarantee the expected agent session
+- **THEN** the server records a visible deferred Delivery with the path and reason
 - **AND** it notifies the coordinator without injecting text into the pane
 
 ## MODIFIED Requirements
@@ -455,7 +475,7 @@ Closure SHALL preserve reports, Receipts, and transition history.
 #### Scenario: Confirm integration before closing code work
 
 - **WHEN** Git confirms that the fixed candidate head is an ancestor of the configured integration ref's observed tip
-- **THEN** the server closes the Assignment with an `assignment_closed_after_landing` Event whose `causation_id` references `integration_landed` for the same Assignment and candidate
+- **THEN** Formation records the `assignment_closed` fact defined by ADR 0008, encoded as `assignment_closed_after_landing` with `causation_id` referencing `integration_landed` for the same Assignment and candidate
 - **AND** the closure records the Assignment and the same integration verifier actor as the landing
 - **AND** the ledger preserves the candidate, ref, checked tip, verifier, and evidence
 
