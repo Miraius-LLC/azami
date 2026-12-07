@@ -27,14 +27,14 @@ client. The proposed client-to-config edge and host wiring belong in the impleme
 ## Connection and credentials
 
 Treat the configured URL as the API origin. Use verified TLS for HTTPS and
-allow plain HTTP only for an explicitly configured loopback IP address.
+allow plain HTTP only when the configured host is a loopback IP literal.
 Reject credentials embedded in the URL and redirects. Construct
 authorization metadata at the request boundary from the redacting token.
-`azami-config` owns the typed settings, defaults, and precedence for the
-client profile, including the endpoint and unary deadline. Ordinary
-settings resolve from explicit option, registered environment variable,
-user TOML, then default. Non-interactive token inputs use `AZAMI_TOKEN`
-or standard input where supported. Resolve these protected inputs
+`azami-config` owns the typed settings, defaults, configuration layers,
+and precedence for the client profile. The caller passes the resolved
+endpoint, unary deadline, and protected credential to the client.
+Resolution of non-interactive token inputs uses `AZAMI_TOKEN` or standard
+input where supported. The shared resolver handles these protected inputs
 separately from ordinary settings. Settings
 files and configuration explanations contain no token values. The
 calling surface keeps credential storage behind the existing keyring or

@@ -17,13 +17,23 @@ through its public plugin host contract.
 
 The client SHALL take the API origin and a scoped bearer credential from
 `azami-config`. It SHALL verify TLS trust and hostname for HTTPS, allow
-HTTP only to a loopback IP address, and reject URL credentials and
-redirects. The client SHALL hold credentials in a redacting type and omit
+plain HTTP only when the configured host is a loopback IP literal, and
+reject URL credentials and redirects. The client SHALL hold credentials in a redacting type and omit
 secrets and credential-bearing inputs from logs and errors.
 
-#### Scenario: Reject an insecure remote connection
+#### Scenario: Connect over HTTP to a configured loopback IP literal
 
-- **WHEN** the configured remote origin uses HTTP or fails TLS validation
+- **WHEN** the configured HTTP origin has a loopback IP literal as its host
+- **THEN** the client can connect without TLS
+
+#### Scenario: Reject an insecure connection
+
+- **WHEN** the configured HTTP host is not a loopback IP literal or HTTPS TLS validation fails
+- **THEN** the client returns a typed connection failure without sending the token
+
+#### Scenario: Reject a loopback hostname over HTTP
+
+- **WHEN** a configured HTTP hostname resolves to a loopback IP address
 - **THEN** the client returns a typed connection failure without sending the token
 
 #### Scenario: Authenticate with a resolved token
@@ -32,20 +42,20 @@ secrets and credential-bearing inputs from logs and errors.
 - **THEN** the client sends the scoped token as bearer authorization
 - **AND** the token is absent from logs and failure output
 
-### Requirement: Resolve client settings and secrets separately
+### Requirement: Accept resolved client settings and credentials
 
-`azami-config` SHALL resolve ordinary client settings in descending
-precedence from explicit options, registered environment variables,
-user TOML, and declared defaults. Non-interactive callers SHALL be
-able to supply a token through `AZAMI_TOKEN` or standard input as
-specified in ADR 0003. Tokens SHALL stay out of ordinary configuration
-files, command arguments, and configuration explanations.
+The client SHALL use settings resolved by `azami-config` and SHALL
+leave configuration layers, precedence, and file access to that
+resolver. Non-interactive callers SHALL be able to supply a token through
+`AZAMI_TOKEN` or standard input as specified in ADR 0003. Tokens SHALL
+stay out of ordinary configuration files, command arguments, and
+configuration explanations.
 
-#### Scenario: Use higher-precedence settings without exposing credentials
+#### Scenario: Connect using settings resolved by shared configuration
 
-- **WHEN** a caller supplies a token through standard input and overrides a
-  user TOML setting with an explicit option
-- **THEN** resolution uses the option and protects the token separately
+- **WHEN** a caller passes the resolved settings and a token supplied through standard input
+- **THEN** the client uses the resolved endpoint and deadline without reading configuration sources
+- **AND** the token is handled as a protected credential
 
 ### Requirement: Negotiate a compatible protocol
 
