@@ -52,6 +52,26 @@ importer would duplicate state and recovery for this release.
 [Delivery modes](https://github.com/fujibee/agmsg/blob/c3ba0e2e73a4d2ee1688c24d7bfd4b7450cdc647/README.md#delivery-modes)
 and [Codex legacy bridge](https://github.com/fujibee/agmsg/blob/c3ba0e2e73a4d2ee1688c24d7bfd4b7450cdc647/docs/codex-monitor-beta.md).
 
+## What fits from agent-bus
+
+The agent-bus README describes one Rust binary and a shared SQLite WAL
+file. Each session starts its own stdio MCP server process as a client
+of the common store. A sender uses a `team/alias` identity. A send
+updates the recipient's inbox flag and an external watcher, such as a
+Claude Monitor or `fswatch`, can notify an idle session. The public
+message shape carries a `task_id` and task lifecycle states. Its
+design spec discusses an HTTP broker and a future A2A northbound
+interface, beyond the stdio implementation described in the README.
+[agent-bus README](https://github.com/tanguc/agent-bus/blob/cb3c040c5bc82670d0b0784d3f8ba4a907faed4d/README.md)
+and [design spec](https://github.com/tanguc/agent-bus/blob/cb3c040c5bc82670d0b0784d3f8ba4a907faed4d/SPEC.md).
+
+| Idea | v0.0.2 decision |
+| --- | --- |
+| MCP as a common agent-facing entry | Keep `azami_send` and `azami_inbox` on the existing stdio surface. Call the central API through the same client as the CLI. This lets MCP-capable agents initiate sends and read inboxes independently of their inbound transport. MCP tool results provide no evidence that an idle recipient was interrupted or accepted a turn. |
+| Doorbell file and external watcher | Keep the useful distinction between durable content and a notification. Defer flag files and watchers. They require a separate process or hook lifecycle and a changed flag cannot establish a Delivery Receipt. Use the Worker and the verified native or Herdr path for recipient handoff. |
+| A2A-shaped task states | Keep independent identities and lifecycle facts. `submitted` resembles dispatch and `working` can describe activity, but neither establishes pane handoff or a matching agent-side Receipt. `completed` and `failed` describe work outcomes, which belong to Assignment reporting. Retain the existing Message, Delivery, Receipt and Assignment types. Defer any A2A protocol edge until there is a specific interoperability need. |
+| Shared file and alias identity | Keep the central ledger and authorized Run recipient binding. The existing Worker stream can span Nodes. A local SQLite bus and alias namespace would add a second routing authority. |
+
 ## Evidence at the recipient
 
 - **Claude Code.** A bound cross-session socket can transfer input.
