@@ -18,7 +18,8 @@ repository inputs while the server keeps the Run durable across reconnection.
 - Define the public Worker host contract as a separately reviewed dependency
   for observation subscriptions, conditional sends, and resolved settings.
 - Set provisional latency budgets and specify restart and rolling replacement
-  tests. Keep application authorization and Member token design open.
+  tests. Authenticate operator commands separately from short-lived,
+  session-bound Member commands and record who acted.
 
 ## Capabilities
 

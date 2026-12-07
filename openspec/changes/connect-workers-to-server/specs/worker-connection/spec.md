@@ -25,6 +25,26 @@ binding and SHALL fence superseded connections.
 - **THEN** the Worker gets a typed next action and retains any previously saved valid credential
 - **AND** the server admits no Worker stream for the failed connection
 
+### Requirement: Bind privileged Run commands to the authenticated actor
+
+The server SHALL permit the Run's operator and its authorized coordinator
+Member to start the Run, change seating and end the Run under the lifecycle
+preconditions. It SHALL record the authenticated actor kind and identity
+on the resulting Events. An operator uses a Client credential. The local
+Worker SHALL issue a short-lived Member token only after verifying the
+pane and session binding. The server SHALL validate the token and current
+Member authority before accepting the command.
+
+#### Scenario: Distinguish operator and Member commands
+
+- **WHEN** the operator changes seating through the picker and the current coordinator Member makes a subsequent permitted lifecycle command
+- **THEN** the server records the respective operator and Member as the authenticated actors
+
+#### Scenario: Reject a credential after the binding changes
+
+- **WHEN** a former coordinator or replaced session presents a previously valid Member token
+- **THEN** the server denies the command and writes no lifecycle Event
+
 ### Requirement: Serve one revisioned view of Worker observations
 
 The Worker SHALL obtain structured observations through the host provider
@@ -82,6 +102,12 @@ SHALL NOT establish a Delivery Receipt.
 - **WHEN** a pane's session changes before an offered send reaches its submission boundary
 - **THEN** the provider refuses the conditional send without submitting input
 - **AND** no pane handoff or agent acceptance Receipt is fabricated
+
+#### Scenario: A Message has no safe submission route
+
+- **WHEN** no native route is available for a pending Message and the host cannot enforce the expected session
+- **THEN** the Delivery remains visibly pending with the route reason and no terminal input is submitted
+- **AND** the coordinator can read a durable notice through the server
 
 ### Requirement: Keep Runs recoverable across compatible replacement
 
