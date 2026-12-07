@@ -51,6 +51,17 @@ protected-file boundary in
 Changing the credential requires new resolved inputs and a new
 authenticated session.
 
+For seating, Run start, and Run end, the operator who owns the Run uses
+their own Client credential through the CLI or picker. The current
+coordinator acts as a Member using a short-lived Member token. The local
+Worker issues that token after verifying the pane-to-session binding.
+The calling surface supplies the credential for the intended actor. The
+client forwards that credential and preserves actor identity across
+retries. The server derives the actor from authentication, checks
+authorization for the Run, and records which actor performed the action
+in the resulting Event. Authorization and Event semantics belong to the
+Run lifecycle contract.
+
 Send the generated handshake first on each new logical connection,
 including after reconnect. The initial client supports wire range
 `[1, 1]`. Check the server's selected version against the highest common

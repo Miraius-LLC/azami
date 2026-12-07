@@ -72,6 +72,34 @@ configuration explanations.
 - **THEN** the client uses the resolved endpoint and deadline without reading configuration sources
 - **AND** the token is handled as a protected credential
 
+### Requirement: Preserve the actor for Run control commands
+
+The CLI and picker SHALL submit seating, Run start, and Run end commands
+with the Run operator's own Client credential when the operator acts.
+The current coordinator SHALL use a short-lived Member token issued by
+the local Worker after it verifies the pane-to-session binding. The
+client SHALL carry the supplied credential for the intended actor. The
+server SHALL authorize the authenticated actor for the Run and record the
+actor in the resulting Event.
+
+#### Scenario: Submit a seating proposal as the Run operator
+
+- **WHEN** the operator submits a seating proposal in the picker with their own Client credential
+- **THEN** the client sends that credential
+- **AND** the server records the operator as the actor when it applies the proposal
+
+#### Scenario: End a Run as its current coordinator
+
+- **WHEN** the current coordinator submits an end command with a valid token for its Member
+- **THEN** the client sends the Member token
+- **AND** the server records that Member as the actor when it ends the Run
+
+#### Scenario: Refuse a Member action after the session binding changes
+
+- **WHEN** a Worker cannot verify the pane-to-session binding for a Member requesting a token
+- **THEN** the Worker does not issue the token
+- **AND** the calling surface does not submit the command with another actor's credential
+
 ### Requirement: Negotiate a compatible protocol
 
 The client SHALL perform a handshake before other operational RPCs on
