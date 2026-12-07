@@ -23,7 +23,8 @@ the command result in one transaction.
 
 The server SHALL accept additions, removals, transfers, and reseats for an active
 Run in one command with its expected revision. It SHALL reject a stale
-revision with `seating_plan_stale`. A valid plan SHALL commit all Events
+revision with `seating_plan_stale` after a seating Event or a change to an
+affected Member's open Assignment set. A valid plan SHALL commit all Events
 and the command result together, with no partial seating or handover.
 
 #### Scenario: Apply multiple Role changes together
@@ -40,9 +41,14 @@ and the command result together, with no partial seating or handover.
 
 #### Scenario: Reject a previously confirmed revision
 
-- **WHEN** a new plan targets a Run revision older than the latest committed lifecycle Event for that Run
+- **WHEN** a new plan uses an earlier seating-plan revision after seating or an affected Member's set of open Assignments changed
 - **THEN** the server returns `seating_plan_stale` and the current revision without writing any Event
 - **AND** the CLI reports exit status 5 and directs the caller to refresh and confirm the plan again
+
+#### Scenario: Preserve a plan through unrelated work
+
+- **WHEN** reports arrive or open Assignments change only for Members outside the plan, with no seating change
+- **THEN** those Events leave the seating-plan revision unchanged
 
 ### Requirement: Reseat a Member within a Run
 
@@ -132,32 +138,57 @@ and SHALL make the successor the only active occupant. Ordinary seating SHALL re
 - **WHEN** the destination session is unavailable, is the outgoing Member's session, or is already seated in the Run
 - **THEN** the server returns `target_session_ineligible` and leaves the Role and Assignments unchanged
 
-### Requirement: Record candidate decisions against repository policy
+### Requirement: Decide candidates under repository policy
 
-The server SHALL evaluate each fixed code candidate using its repository's
-policy. It SHALL record automatic acceptance when the rules pass. If any
-rule is unmet, only the coordinator SHALL decide whether to accept or
-decline the exception. Both decision paths SHALL record a
-`candidate_decided` Event with its actor and evidence.
+The server SHALL evaluate each fixed candidate against repository rules.
+A clear pass SHALL record `candidate_accepted` with the actor and target ref
+and authorize integration. A clear failure SHALL record `candidate_declined`
+and return the candidate to its Member. Inconclusive evidence SHALL hold
+the candidate. Only a policy exception SHALL require a coordinator decision.
 
-#### Scenario: Automatically accept a passing candidate
+#### Scenario: Separate outcomes under the repository rules
 
-- **WHEN** the fixed candidate satisfies its repository's rules
-- **THEN** the ledger records acceptance with the server policy evaluator as actor
-- **AND** the Event preserves the checked range and policy evidence
+- **WHEN** a repository evaluation passes, fails, or lacks conclusive evidence
+- **THEN** the server accepts, declines for rework, or holds the candidate, respectively
+- **AND** only an acceptance authorizes integration into the specified target ref
+- **AND** automatic decisions record the evaluator as actor with the policy evidence
 
-#### Scenario: Decide an exception
+#### Scenario: Decide an exception to the rules
 
-- **WHEN** a candidate fails a repository rule
-- **THEN** it remains pending until the coordinator accepts or declines the exception
-- **AND** the decision Event identifies the coordinator and retains the rationale and failed rule
+- **WHEN** repository policy delegates the decision of an exception to the coordinator
+- **THEN** acceptance or decline records the coordinator actor and reason
+- **AND** a decline leaves the Assignment open for a revised candidate
 
-#### Scenario: Decline a candidate and request revised work
+### Requirement: Record integration facts independently of authorization
 
-- **WHEN** the coordinator declines an exception
-- **THEN** the candidate becomes terminal and is not admitted to integration
-- **AND** the Assignment stays open and a revised candidate can be evaluated under a new candidate identity
-- **AND** Run completion remains blocked while the Assignment is open
+The server SHALL record verified Git landing as `integration_landed` and
+a verified terminal stop as `integration_stopped`. An optional root
+`shipper` field in the Formation definition SHALL name a declared Role.
+A coordinator SHALL be able to record `integration_withdrawn` for an
+outstanding integration authorization.
+
+#### Scenario: Start with a declared shipper Role
+
+- **WHEN** a Run starts from a Formation that names a declared Role in its root `shipper` field
+- **THEN** the server records `shipper_role_declared` with the start command and replay recovers that Role
+- **AND** an unknown Role fails Formation validation without creating the Run
+
+#### Scenario: Verify an authorized landing
+
+- **WHEN** Git verifies the candidate head as an ancestor of the target ref's observed tip
+- **THEN** the server records `integration_landed` with the candidate, target, checked tip, and verifier
+
+#### Scenario: Record that integration stopped
+
+- **WHEN** the server verifies a terminal stop after authorization
+- **THEN** it records `integration_stopped` and the verified reason
+- **AND** it leaves the Assignment open
+
+#### Scenario: Withdraw outstanding integration authorization
+
+- **WHEN** the coordinator withdraws an authorization before landing
+- **THEN** the server records `integration_withdrawn` and prevents further actions under the withdrawn authorization
+- **AND** the withdrawal satisfies the Run end's integration prerequisite once no action remains in flight
 
 ### Requirement: End a Run without abandoning work
 
@@ -180,25 +211,31 @@ Assignments and integration admission.
 - **AND** new seating, handover, Assignment, report, or integration commands for the ended Run return `run_ended`
 - **AND** no new Deliveries are dispatched and earlier evidence remains attributable to its original identities
 
-### Requirement: Replay versioned lifecycle Events
+### Requirement: Activate and replay versioned Event kinds
 
-The Ledger SHALL retain the v1 format for existing Event kinds and use
-frozen schema v2 payloads for new Event kinds. The server SHALL
-require a persisted compatibility floor that understands v2 before
-appending v2 Events. Replay SHALL apply stored Events in order and SHALL
-fail on an unsupported version or an incomplete seating or transfer batch.
+Each new Event kind SHALL start at `schema_version = 1`. The deployment
+registry SHALL enable writes of a new kind once every active server
+advertises read support. Existing Events SHALL retain their codecs and
+bytes. Replay SHALL reject unsupported kinds or versions and incomplete
+command batches.
 
-#### Scenario: Rebuild mixed history after restart
+#### Scenario: Activate new Event writes during a rolling update
 
-- **WHEN** a compatible server replays v1 and v2 Events from a Run
-- **THEN** it restores the occupied or vacant Roles, handed-over Assignments, and terminal Run state
-- **AND** existing v1 Events retain their original bytes and historical meanings
+- **WHEN** every active server advertises read support for a new Event kind
+- **THEN** the registry automatically enables that kind for writes
+- **AND** admission prevents incompatible readers from serving the deployment
 
-#### Scenario: Keep v2 changes out of a v1-only deployment
+#### Scenario: Leave a new kind inactive until all servers can read it
 
-- **WHEN** the persisted compatibility floor still permits a v1-only server
-- **THEN** the server returns `ledger_migration_required` for a new operation that needs v2 Events
-- **AND** it appends no v2 Events and guides the operator to the explicit migration
+- **WHEN** an active server has not advertised support for the new kind
+- **THEN** an operation that requires that kind returns `ledger_event_kind_unavailable` without adding Events
+- **AND** operations using active Event kinds can still proceed
+
+#### Scenario: Rebuild a Run containing old and new Event kinds
+
+- **WHEN** a compatible server replays the ordered history
+- **THEN** it restores the committed seating, assignments, decisions, integration history, and terminal Run state
+- **AND** old Events retain their original bytes and historical meanings
 
 ### Requirement: Preserve command outcomes across retries
 
@@ -238,10 +275,10 @@ changing the input or resolving a prerequisite.
 - **WHEN** removal, transfer, seating plan, or Run end fails a state prerequisite
 - **THEN** the CLI reports the corresponding stable code from the operation, exits with status 5, and marks the invocation as unsafe to retry unchanged
 
-#### Scenario: Report a command ID conflict or migration prerequisite
+#### Scenario: Report a command ID conflict or unavailable Event kind
 
-- **WHEN** the server rejects a conflicting command ID or requires a migration before a v2 write
-- **THEN** the CLI reports `ledger_command_conflict` or `ledger_migration_required`, respectively, exits with status 5, and marks retry without intervention as unsafe
+- **WHEN** the server rejects a conflicting command ID or cannot write an Event kind that is inactive
+- **THEN** the CLI reports `ledger_command_conflict` or `ledger_event_kind_unavailable`, respectively, exits with status 5, and marks retry without intervention as unsafe
 
 
 ### Requirement: Demonstrate delivery recovery on one host in v0.0.2
@@ -278,7 +315,7 @@ Closure SHALL preserve reports, Receipts, and transition history.
 #### Scenario: Confirm integration before closing code work
 
 - **WHEN** Git confirms that the fixed candidate head is an ancestor of the configured integration ref's observed tip
-- **THEN** `candidate_integration_verified` closes the Assignment in the same transaction
+- **THEN** the server closes the Assignment with an `assignment_closed` Event whose `causation_id` references `integration_landed`
 - **AND** the ledger preserves the candidate, ref, checked tip, verifier, and evidence
 
 #### Scenario: Leave code work open without confirmed ancestry

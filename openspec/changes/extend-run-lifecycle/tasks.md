@@ -1,27 +1,24 @@
 ## Prerequisite
 
-- [ ] Sync or archive `establish-formation-run-lifecycle` into the main
-  Formation lifecycle spec before archiving this change. The modified
-  closure requirement updates that published baseline.
+- [ ] Sync or archive `establish-formation-run-lifecycle` into the main Formation lifecycle spec before archiving this change. The modified closure requirement updates that published baseline.
 
-## 1. Domain and Ledger
+## 1. Shared application and seating
 
-- [ ] 1.1 Model authorized vacancy, atomic succession with explicit Assignment handovers, and terminal Runs, including atomic initial seating, confirmed plans, and same-Run reseats.
-- [ ] 1.2 Add frozen v2 Event payloads and an explicit compatibility-floor migration, preserving v1 fixtures.
-- [ ] 1.3 Extend command validation, transactional persistence, and replay through the original outcome range.
-- [ ] 1.4 Test mixed histories, failure rollback, stale intent, and retries after restart and Run completion. Cover stale revisions and invalid later entries, reseating swaps, and final seating invariants.
+- [ ] 1.1 Create `packages/application` in v0.0.2 for the shared lifecycle operations used by server entry points serving CLI, MCP, and picker clients.
+- [ ] 1.2 Implement atomic initial seating and apply-plan commands with Worker session observations, explicit transfers and reseats, and scoped seating-plan revisions.
+- [ ] 1.3 Add codecs starting at schema version 1 per new Event kind. Implement automatic registry activation and admission checks while retaining existing v1 fixtures.
+- [ ] 1.4 Exercise replay, command retries, plan failures, swaps, and final seating invariants. Make start, apply-plan, and session observation available to picker clients independently of Delivery results and candidate Events.
 
-## 2. Command surfaces
+## 2. Candidate and Run completion
 
-- [ ] 2.1 Implement the server operations, fence old deliveries, and serialize closure with integration admission.
-- [ ] 2.2 Expose stable typed failures in CLI terminal and JSON output with concrete next commands.
-- [ ] 2.3 Verify end-to-end transfer and closure, including open work, external integration disposition, and revoked Member authority.
+- [ ] 2.1 Implement automatic policy acceptance and rejection, inconclusive holds, and coordinator exceptions. Record target refs and attributed decisions.
+- [ ] 2.2 Validate the optional root shipper Role. Verify landing and stop facts, record withdrawal, and require landed causation for code closure.
+- [ ] 2.3 Implement Run end, fence old deliveries, and serialize closure with integration admission. Verify terminal and open-work cases.
+- [ ] 2.4 Publish the revised closure contract in the architecture guide, distinguishing ancestry for closure from evidence used by cleanup.
 
-- [ ] 2.4 Verify configuration and adapter boundaries with provider-neutral session fixtures.
-- [ ] 2.5 Measure command, write-lock, and replay latency across seating plan sizes under the experiment contract and publish the record.
+## 3. Failure handling and verification
 
-- [ ] 2.6 Verify repository-policy decisions and exception actors, ancestry-gated code closure, and coordinator acceptance for work without code.
-- [ ] 2.7 Run the one-host restart acceptance using actual panes and record the exact-once evidence. Track the formal three-Node run separately for a later release.
-
-- [ ] 2.8 Publish the revised Assignment closure contract in the architecture guide, distinguishing Git ancestry for closure from evidence used by cleanup.
-- [ ] 2.9 Update the shared CLI failure classification with lifecycle conflict and authorization exit statuses.
+- [ ] 3.1 Expose stable typed failures with actionable commands in CLI terminal and JSON output. Update the shared CLI failure classification.
+- [ ] 3.2 Verify configuration and adapter boundaries with provider-neutral session fixtures.
+- [ ] 3.3 Measure command, write-lock, Git verification, and replay latency on a controlled host against the provisional budgets. Publish the record and fixtures in `docs/experiments/formation/`.
+- [ ] 3.4 Run one-host restart acceptance with actual panes and record the delivery evidence. Track the formal three-Node Run separately for a later release.

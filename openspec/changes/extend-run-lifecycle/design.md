@@ -29,8 +29,8 @@ durable outcomes when seating changes or a Run ends.
   compatibility contracts.
 - Follow [ADR 0002](../../../docs/adr/0002-layout-and-boundaries.md).
   Keep seating, Assignment ownership, and Run invariants in
-  `domain/formation`. Put command orchestration and authorization in
-  `packages/application`. Keep versioned encoding, command results, and
+  `domain/formation`. Create `packages/application` in v0.0.2 for command orchestration
+  and authorization shared by the server operations. Keep versioned encoding, command results, and
   transaction support in `packages/storage`.
 - Resolve session eligibility from normalized observations supplied by the
   Worker. Use `AgentDefinition` and the corresponding adapter for
@@ -69,8 +69,9 @@ Message and does not acknowledge the Assignment.
 
 Start validates the Formation and a complete initial seating request before
 publishing the Run. The request includes the coordinator and can seat
-other Roles. Write the existing v1 `run_started` and `member_seated` Events
-as one command. The server assigns the Run and Member identifiers once.
+other Roles. Write `run_started` and `member_seated` as one command.
+When a shipper Role is configured, include `shipper_role_declared` in
+the same command and keep the existing start payload intact. The server assigns the Run and Member identifiers once.
 
 A confirmed plan can add, remove, transfer, and explicitly reseat Members.
 An addition targets a Role that is vacant at the end of withdrawals. A
@@ -95,13 +96,13 @@ existing explicit handover. This keeps open work tied to its approved
 Role and preserves closed history and earlier attribution after a move.
 The same-Role transfer keeps its separate rules for Assignment handover.
 
-Use the last committed lifecycle Event sequence for that Run as its
-opaque revision. Sequence gaps and Events for other Runs leave this
-revision unchanged. The server compares the confirmed revision inside the
-same transaction that validates and writes the plan. Reject stale plans
-even when a later edit touches a different Role. This conservative check
-preserves what the coordinator confirmed. Return the current revision so
-the client can refresh the plan and ask for confirmation again.
+Use an opaque seating-plan revision derived from the last seating Event
+and the last open-Assignment set change for each Member affected by the
+plan. The sets contain Assignment IDs, so reports, acknowledgments, and
+work changes for Members outside the plan leave the revision unchanged.
+A set that changes and later returns to its previous contents still
+advances the revision. Compare it inside the write transaction and return
+the updated revision on a mismatch for refresh and confirmation.
 
 Authorize and validate all entries before committing any of them. Emit
 Role changes in Formation Role order, using the source Role for a reseat. Record each transfer's handovers
@@ -119,31 +120,45 @@ Return a remembered outcome before applying freshness checks for a new
 plan, subject to authentication and permission to read the original
 outcome. Include the expected revision and normalized Role operations in
 intent comparison and exclude server-allocated identifiers. Derive the
-committed plan's base revision from the preceding lifecycle Event for
-that Run. Use the same command-result transaction for start and apply,
+committed plan's base revision from the Run prefix before the first
+Event of that plan and the same affected Members. Use the same command-result transaction for start and apply,
 and launch downstream work only after it commits.
 
 ### Candidate decisions and Assignment closure
 
-Evaluate a fixed code candidate against repository-owned policy and bind
-the result to its repository, range, and policy and check evidence.
-A passing candidate records automatic acceptance with the server policy
-evaluator as actor. An unmet rule produces evidence for an exception
-decision. Only the current coordinator can accept or decline that
-exception, with their Member identity and rationale recorded as the
-actor and reason. A decline is terminal for that candidate and prevents its admission to
-integration. The Assignment stays open for a revised candidate with a
-new identity. Acceptance permits integration under the repository's
-workflow. It does not establish that integration happened.
+Evaluate the fixed candidate and target ref against repository-owned
+policy. A clear pass records `candidate_accepted` with the policy evaluator
+as actor and authorizes integration into that ref. A clear failure records
+`candidate_declined` automatically and returns the candidate to its
+Member for rework. Inconclusive evidence holds the candidate for further
+evaluation. Refer an exception to the coordinator only when the policy
+cannot decide it; record the coordinator's acceptance or decline with its
+actor, rationale, and evidence. Neither a hold nor a decline authorizes
+integration.
 
-For an Assignment with a code candidate, verify that the reported candidate
-head is an ancestor of the observed tip of the configured integration ref
-in the same repository. Store the candidate head, ref, observed tip, and
-evidence with the integration Event, and close the Assignment in that
-transaction. A merge-queue state or patch equivalence alone does not
-satisfy closure. This includes retrospectively reported candidates that
-are already ancestors of the integration tip. A separate coordinator
-acceptance closes an Assignment without a code candidate.
+A Formation file may specify `shipper = "<role id>"` at its TOML root.
+When present it references a declared Role. The declaration identifies
+the integration role. Candidate authorization records the fixed target
+ref and remains separate from integration facts.
+
+In v0.0.2 the server verifies integration outcomes and writes
+`integration_landed` for a verified landing or `integration_stopped` for a
+verified terminal stop. It records the authorizing candidate and target
+ref with either fact. Landing requires Git ancestry of the candidate head
+at the configured integration tip in the same repository. A queue report
+or patch-equivalence check alone does not establish landing.
+`assignment_closed` is a separate Formation Event whose `causation_id`
+references the verified `integration_landed` for that candidate. Both Events
+may commit together. An Assignment without a code candidate closes on
+coordinator acceptance. For an already integrated candidate the server
+records its verified Git evidence without inventing past authorization.
+
+The coordinator may withdraw outstanding integration authorization through
+`integration_withdrawn`. Record the relevant authorization and actor.
+A withdrawal blocks further integration under that authorization and
+counts as a terminal integration disposition for ending a Run once no
+action is in flight. A withdrawal cannot erase an existing landing or
+close an Assignment without the required closure evidence.
 
 The lifecycle consumes policy evaluations and Git evidence; the repository
 owns its rules and integration workflow. The modified reporting and closure requirement replaces the Phase 1
@@ -158,7 +173,7 @@ their active authority and leaves prior seating visible in history.
 The coordinator resolves all open Assignments and waits for a confirmed
 terminal disposition of each pending integration, including integrations
 tracked by an external queue. A blocked or unknown integration stays
-unresolved until there is a recorded terminal result. The Run end command
+unresolved until a landing, stop, or effective withdrawal is recorded. The Run end command
 does not modify repository refs or cancel an integration. Serialize its
 prerequisite check with Assignment changes and integration admission.
 
@@ -170,34 +185,37 @@ prerequisite check with Assignment changes and integration admission.
 | `member_transferred` | Acting coordinator, Role, outgoing Member, successor Member and session identity | Replace the occupant and transfer Role authority. |
 | `member_reseated` | Acting coordinator, Member, source Role, destination Role | Move the same Member and session within the Run. |
 | `assignment_handed_over` | Existing handover fields | Assign the named open Assignment to the successor. |
-| `candidate_decided` | Server policy evaluator or coordinator actor, fixed candidate, decision and evidence | Retain the policy or exception decision. |
-| `candidate_integration_verified` | Verifier actor, candidate, configured ref, observed tip, ancestry evidence | Record verified integration and close the Assignment. |
-| `assignment_closed` | Existing closure fields | Close work without a code candidate on coordinator acceptance. |
+| `shipper_role_declared` | Declared Role | Recover the optional integration Role for the Run. |
+| `candidate_accepted` | Evaluator or coordinator actor, candidate, target ref, policy or exception evidence | Authorize the candidate for the target ref. |
+| `candidate_declined` | Evaluator or coordinator actor, candidate, reason and evidence | Return the candidate for rework. |
+| `integration_landed` | Server verifier, candidate, target ref, observed tip, Git ancestry evidence | Record verified landing. |
+| `integration_stopped` | Server verifier, candidate, target ref, verified stop evidence | Record a terminal integration stop. |
+| `integration_withdrawn` | Coordinator actor, authorization reference | End the authorization and record withdrawal. |
+| `assignment_closed` | Existing closure payload; envelope causation reference for code work | Close on verified landing or coordinator acceptance for non-code work. |
 | `run_ended` | Acting coordinator | Mark the Run ended and expire its active seating authority. |
 
-The shared envelope carries Run, sequence, time, command ID, and actor
-provenance. Session identity is an opaque reference. For policy and verification facts,
-v2 identifies the server evaluator or verifier as a typed actor in the
-payload. Coordinator decisions preserve the coordinator Member identity. Each transfer stores
-the replacement Event first, then explicit handovers in the same command
-transaction. Replay applies that ordered batch and exposes its committed
-result. In a coordinator transfer, the handovers belong to the original
-coordinator's authorization at the batch start. Preserve that actor in
-each Event. Verify authority and the resulting projection at command
-boundaries. An incomplete seating or transfer batch is invalid history.
+The shared envelope carries Run, sequence, time, command ID, actor
+provenance, and causation. Session identity is an opaque reference. A
+transfer stores the replacement Event followed by explicit handovers
+under the original actor's authority. Replay applies a complete command
+batch and exposes only its committed projection. Incomplete seating or
+transfer batches are invalid history.
 
-Keep existing payload bytes and decoders for schema v1, including
-`assignment_handed_over`. Give the new Event kinds frozen schema v2 payloads. Continue writing the existing v1 Event kinds with their original
-codec. A compatible reader decodes mixed histories in recorded order and
-fails closed on unsupported versions. Replay honors valid older seating
-history, including replacements already recorded under the v1 rules.
+Schema version is per Event kind. Each new kind starts at
+`schema_version = 1`. Existing kinds keep their codecs and bytes, and
+replay preserves earlier seating and closure semantics. For new code
+closure, validate that the envelope's causation reference identifies the
+landing for the same Assignment and candidate. Readers fail closed on
+an unsupported kind or payload version.
 
-Before enabling v2 writes, require an explicit forward migration to raise
-the minimum compatible server generation to one that understands v2 and
-its replay semantics. Quiesce earlier writers before applying that
-migration. Keep v2 writes disabled until the compatibility floor is
-persisted. Existing rows remain unchanged. The release notes declare the
-point after which rolling back to a v1-only binary is unsupported.
+A server advertises the Event kinds and versions its generation can read
+in the deployment registry. Activate a new write kind automatically as a
+registry data change once every active server advertises support. Server
+admission and activation share the registry's consistency boundary so an
+incompatible server cannot join while the kind is active. Missing or
+unverified capability information keeps the kind inactive. No schema
+migration or manual stop of compatible writers is required for this
+activation. Existing writes can continue while a new kind is inactive.
 
 ### Command and error behavior
 
@@ -226,14 +244,14 @@ which supplies concrete next commands in each report.
 | `run_has_open_assignments`, `run_has_unresolved_integrations` | 5 | No | Inspect pending work and wait for or resolve the terminal disposition. |
 | `run_ended` | 5 | No | Inspect Run history or start a new Run. |
 | `ledger_command_conflict` | 5 | No | Inspect the recorded result and use a fresh command ID for new intent. |
-| `ledger_migration_required` | 5 | No | Run the explicit migration with the same server configuration. |
+| `ledger_event_kind_unavailable` | 5 | No | Inspect server capability readiness and retry after activation. |
 
 
 ## Verification and latency
 
 Exercise the domain transitions and command handlers separately, then run
 SQLite integration scenarios with real transactions. Cover stale occupants
-and handover sets, lost responses, interrupted writes, mixed v1/v2 replay,
+and handover sets, lost responses, interrupted writes, replay of old and new Event kinds,
 a Run end racing with integration admission, duplicate Roles or sessions,
 an invalid later plan entry, concurrent plans for the same revision, and atomic reseats with a swap, an
 open Assignment, or an unfilled coordinator Role. Run the same transfer
@@ -253,11 +271,19 @@ Apply the [experiment contract](../../../docs/experiments/README.md).
 For existing seating and replay paths, verify equivalent outcomes and
 measure A/A variation before alternating paired A/B runs. For new commands,
 record a baseline with pinned inputs and compare later candidates against
-it. Predeclare latency budgets and stop conditions in the measurement
-record before collecting results.
+it. For a single host and a warmed SQLite ledger with up to 1,000
+Events per Run, use provisional p95 targets of 250 ms for start, removal,
+transfer, reseat, or applying a plan of up to 20 Role changes; 250 ms for
+ending a Run; and 100 ms for replaying a committed command result.
+Use 150 ms p95 for SQLite write-lock hold time. Measure the Git verifier
+separately with a local repository, with an initial 500 ms p95 target for
+ancestry verification through recorded closure. Record the p50 and p99
+alongside p95, including slower or contended fixtures. CI checks
+functional invariants and fixture integrity. Run timing measurements on
+a controlled host before release, without noisy shared-CI latency gates.
 
 Keep the record, safe fixtures, and publishable raw outputs in
-`docs/experiments/storage/`. Record each resulting adoption decision in
+`docs/experiments/formation/`. Record each resulting adoption decision in
 its own file under `docs/experiments/decisions/`.
 
 
