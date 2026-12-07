@@ -44,8 +44,9 @@ name. Seating an agent session in any Role makes it a Member of the Run.
 
 ### Apply a draft through the Run interface
 
-The plugin presents the picker through the Herdr integration and calls the
-server for Run operations. Arrow keys only update the local draft. Enter
+The bundled Herdr plugin opens the CLI picker through its UI manifest. The
+picker calls the server for Run operations. Arrow keys only update the local
+draft. Enter
 submits the draft and reports the server's outcome. Esc discards the draft.
 The server owns authority checks, seating rules, preservation of open
 Assignments, and durable Events. Role changes that would strand open work
@@ -76,9 +77,22 @@ the dialog preserves any unapplied seating draft.
 
 Use `add-localized-messages` for picker controls, status text, confirmation
 messages, and results. Use the shared locale selection and fallback rules.
-Render Formation names, Role names, pane titles, and other supplied values
-verbatim. Verify that focus and navigation stay legible in English and
-Japanese terminal layouts.
+The picker renderer supplies its own text and maps Formation and pane
+observations to generic message keys and named values. It displays Role
+names from the Formation definition unchanged. The Herdr adapter owns
+delivery to panes.
+
+The shared localization and message packages provide public, general-purpose
+APIs for this picker, third-party plugins, and future features. Their
+interfaces use generic message types and are independent of
+`domain/formation` and `plugins/herdr`. The dependency rules in
+[ADR 0002](../../../docs/adr/0002-layout-and-boundaries.md#workspace-dependency-rules)
+and the xtask workspace checker capture and enforce that direction as part
+of the shared localization change.
+
+Render Formation names, pane titles, and other supplied values verbatim.
+Verify that focus and navigation stay legible in English and Japanese
+terminal layouts.
 
 ### Screen sketches
 

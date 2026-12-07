@@ -31,8 +31,10 @@ None.
 
 ## Impact
 
-The bundled Herdr plugin presents the picker and submits changes through
-the server's Formation Run interface. The server remains responsible for
-validating permissions, seating, and Run transitions. See
+The bundled Herdr plugin opens the picker through its CLI integration.
+The picker uses the shared localization and message packages through their
+public APIs and submits changes through the server's Formation Run
+interface. The server remains responsible for validating permissions,
+seating, and Run transitions. See
 [Agent and shell integration](../../../docs/architecture/agent-and-shell-integration.md)
 and the [Run lifecycle specification](../establish-formation-run-lifecycle/specs/formation-run-lifecycle/spec.md).

@@ -121,3 +121,17 @@ and pane titles SHALL retain their supplied text.
 - **WHEN** the operator opens the picker in Japanese and applies a draft
 - **THEN** the picker renders controls and the result in Japanese
 - **AND** the Role names defined in the Formation are displayed unchanged
+
+### Requirement: Keep picker presentation at the integration boundary
+
+The picker renderer SHALL own its interface text and map its display values
+to the shared packages' public message APIs. The Herdr adapter SHALL own
+pane delivery. The shared packages SHALL remain independent of the
+Formation domain and the Herdr plugin.
+
+#### Scenario: Render a Role and deliver a message to a Herdr pane
+
+- **WHEN** the picker displays a Role and a result must reach a Herdr pane
+- **THEN** the renderer supplies the Role name as data to the public message
+  API and the Herdr adapter handles pane delivery
+- **AND** the shared packages require only generic message keys and values

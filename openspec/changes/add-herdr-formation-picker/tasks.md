@@ -26,8 +26,11 @@
 - [ ] 3.1 Render pane identity, current activity or an unknown status,
   Role choices, and outcomes. Show shared agent and model values once and
   distinguish the rows that have different values.
-- [ ] 3.2 Integrate the message catalog from `add-localized-messages` for
-  English and Japanese, preserving user-supplied Role names and pane titles.
+- [ ] 3.2 Use the public localization and message APIs for English and
+  Japanese. Keep picker text and mappings in the renderer, and Herdr
+  delivery in the adapter. Preserve user-supplied Role names and pane
+  titles, and check the dependency rules delivered by
+  `add-localized-messages`.
 - [ ] 3.3 Check the screen in both locales and at a narrow terminal width.
   Verify focus visibility, role selection, confirmation, and readable
   recovery text when seating changes while the picker is open.
