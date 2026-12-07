@@ -118,10 +118,14 @@ CLI mapping for preserved server errors such as `ledger_command_conflict`.
 
 Shared resolver failures retain `invalid_configuration`. Client endpoint
 policy and TLS verification failures direct the caller to inspect the
-resolved origin with `azami config explain`. A rejected credential
-directs the caller to restore credentials with `azami setup`, and an
-incompatible protocol directs the caller to `azami update`. For retry-safe
-calls, offer the caller's retry
+resolved origin with `azami config explain`. For a rejected Client or
+Worker credential, direct the caller to restore enrollment with
+`azami setup`. For a rejected Member token, direct the caller to the
+Worker to verify the intended pane and session and issue a fresh token.
+Once the binding is restored, `azami status` from that Member session
+checks the current Run state. This recovery does not replay the failed
+command or switch actors. An incompatible protocol directs the caller
+to `azami update`. For retry-safe calls, offer the caller's retry
 command only when it can reuse the original identity. For uncertain calls,
 offer an inspection command for the affected resource when available.
 Use caller-owned command templates for guidance. A handshake

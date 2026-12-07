@@ -35,3 +35,5 @@
 - [ ] 2.7 Exercise operator and coordinator credentials on Run control calls.
   Verify the recorded actor and that a changed pane-to-session binding
   prevents Member token issuance without falling back to another credential.
+  Check that a rejected Member token directs the caller to the Worker,
+  with no enrollment fallback or automatic command replay.

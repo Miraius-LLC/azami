@@ -212,11 +212,27 @@ rejected authentication as follows.
 | `client_tls_failed` | 11 | No | `azami config explain` |
 | `client_authentication_failed` | 12 | No | `azami setup` |
 
-#### Scenario: Receive a rejected credential
+#### Scenario: Receive a rejected Client or Worker credential
 
-- **WHEN** the server rejects the supplied credential as invalid or expired
+- **WHEN** the server rejects a supplied Client or Worker credential as invalid or expired
 - **THEN** the client reports `client_authentication_failed` without echoing the credential
-- **AND** the CLI exits with status 12 and directs the operator to restore credentials
+- **AND** the CLI exits with status 12 and directs the caller to restore enrollment with `azami setup`
+
+### Requirement: Recover a rejected Member credential through the Worker
+
+The client SHALL classify rejected Member tokens separately from rejected
+enrollment credentials.
+
+| Code | Exit | Retry safe | Next command |
+| --- | ---: | --- | --- |
+| `client_member_credential_rejected` | 15 | No | `azami status` from the intended Member session after restoring its Worker binding |
+
+#### Scenario: Receive a rejected Member token
+
+- **WHEN** the server rejects the supplied Member token as invalid or expired
+- **THEN** the client reports `client_member_credential_rejected` without exposing the token or replaying the command
+- **AND** the CLI exits with status 15 and directs the caller to the Worker for a fresh token after binding verification
+- **AND** the caller uses no other actor's credential to recover the Member operation
 
 ### Requirement: Classify compatibility and unknown server failures
 
