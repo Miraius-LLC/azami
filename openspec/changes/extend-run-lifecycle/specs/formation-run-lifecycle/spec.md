@@ -46,7 +46,8 @@ the command result in one transaction.
 
 - **WHEN** an authorized client starts a Run with eligible sessions in distinct Roles, including the coordinator
 - **THEN** the server commits one `run_started_with_communication` and the associated `member_seated` Events and returns the Run and Member identifiers together
-- **AND** the start Event's version-1 payload stores `start` (the existing start facts), `operator_id` (the owning Operator), `communication_tag` (the resolved language tag), and `actor` (the authenticated caller)
+- **AND** the start Event's version-1 payload stores `start` (the existing start facts), `operator_id` (the owning Operator), and `communication_tag` (the resolved language tag)
+- **AND** the envelope records the authenticated caller as `actor`
 - **AND** an authorized matching retry returns the same identifiers and sequences
 
 #### Scenario: Recover the original Run communication tag
@@ -307,7 +308,7 @@ Assignments and integration admission.
 #### Scenario: Preserve history after ending
 
 - **WHEN** an authorized Operator or coordinator Member ends a Run with no outstanding work
-- **THEN** the ledger records one `run_ended` Event with the authenticated actor and retains history for authorized reads
+- **THEN** the ledger records one `run_ended` Event with the authenticated actor in its envelope and retains history for authorized reads
 - **AND** new seating, handover, Assignment, report, or integration commands for the ended Run return `run_ended`
 - **AND** no new Deliveries are dispatched and earlier evidence remains attributable to its original identities
 
@@ -339,14 +340,17 @@ command batches.
 
 ### Requirement: Preserve Event actor provenance
 
-New Events that record an actor SHALL use tagged provenance for the
-Operator, coordinator Member, server policy evaluator, or server
-integration verifier, according to the operation.
+New Events that record an actor SHALL use tagged provenance in the Event
+envelope. The `operator` variant SHALL carry `operator_id`. The `member`
+variant SHALL carry the authenticated coordinator's Member, Role, and
+agent session identifiers. Automated actions SHALL identify the policy
+evaluator or integration verifier as applicable.
 
 #### Scenario: Preserve the acting identity when seating changes
 
 - **WHEN** an authorized Operator or coordinator Member applies a seating plan
-- **THEN** the batch and its new seating Events record the same actor determined before any seat changes
+- **THEN** the batch and its new seating Events record the same actor in their envelopes, determined before any seat changes
+- **AND** legacy seating Events retain their original representation
 
 #### Scenario: Attribute automated decisions and verified outcomes
 
@@ -372,6 +376,12 @@ intent.
 - **WHEN** any Event or the outcome fails to persist during transfer
 - **THEN** the server commits neither the seating replacement nor any handover from that attempt
 - **AND** the failed attempt claims no command outcome
+
+#### Scenario: Retry as the same Member in the same Role from a verified session
+
+- **WHEN** a retry authenticates the same Member and Role from a different verified session and all command inputs are unchanged
+- **THEN** the server returns the saved result and preserves the original Event actor
+- **AND** a different Member or Role does not match the original command intent
 
 ### Requirement: Report lifecycle failures with stable codes
 

@@ -246,7 +246,7 @@ prerequisite check with Assignment changes and integration admission.
 
 ### Event format and compatibility
 
-| Event | Payload facts | Replay effect |
+| Event | Recorded facts | Replay effect |
 | --- | --- | --- |
 | `run_started_with_communication` | Start facts, owning Operator, resolved `communication_tag`, lifecycle actor and coordinator source Run when applicable | Create the Run with a recorded communication tag. |
 | `seating_plan_applied` | Lifecycle actor | Attribute the committed batch, including any v1 seating Events. |
@@ -265,21 +265,24 @@ prerequisite check with Assignment changes and integration admission.
 | `assignment_handed_over_by_operator` | Operator actor, Assignment, successor Member | Record explicit handover during an Operator's transfer. |
 | `run_ended` | Lifecycle actor | Mark the Run ended and expire its active seating authority. |
 
-The envelope carries the Run ID, sequence, time, command ID, and
-causation. A new Event that records an actor uses a tagged `actor`
-object.
+The common Event envelope defined by ADR 0004 carries the Run ID,
+sequence, time, command ID, causation, and actor. Run start, Run end,
+and new seating Events store the tagged `actor` in this envelope.
+Other new Events that record an actor use the same envelope field.
 
 | Actor object | Use |
 | --- | --- |
 | `{"kind":"operator","operator_id":"…"}` | An authenticated Operator performs a lifecycle operation. |
-| `{"kind":"coordinator_member","member_id":"…"}` | An authenticated coordinator Member performs a lifecycle operation or makes a candidate decision. |
+| `{"kind":"member","member_id":"…","role_id":"…","session_id":"…"}` | An authenticated coordinator Member performs a lifecycle operation or makes a candidate decision. |
 | `{"kind":"policy_evaluator"}` | The server records an automatic candidate decision under repository policy. |
 | `{"kind":"integration_verifier"}` | The server records an integration outcome it verified. |
 
 The server derives the actor from the authenticated caller or its own
 operation. It records the same actor on `seating_plan_applied` and its
-new seating Events, using the identity resolved before any seat changes.
-A coordinator start also records `source_run_id` in the payload. Actor
+new seating Events, using the Member, Role, and agent session from the
+binding verified before any seat changes. Legacy seating Events retain
+their original representation and the batch envelope attributes the
+command. A coordinator start also records `source_run_id` in the payload. Actor
 objects carry durable provenance. Credentials stay outside the ledger.
 Historical Member provenance keeps its original representation. An
 Operator's identity never fills a v1 Member field.
@@ -288,12 +291,11 @@ Keep payload contracts independent of Rust names. The
 `run_started_with_communication` Event's version-1 payload contains
 `start` with the frozen existing start facts, `operator_id` with the
 owning Operator, `communication_tag` with the resolved repository language
-tag, and `actor` with the authenticated caller. Ownership and attribution
-remain distinct when a coordinator launches the Run. A Run has
-one start Event. Replay restores that tag without consulting current
+tag. The envelope records the authenticated caller. Ownership and
+attribution remain distinct when a coordinator launches the Run. A Run
+has one start Event. Replay restores that tag without consulting current
 configuration or synthesizing a tag for older records. The `run_ended`
-version-1 payload contains `actor`; its envelope identifies the Run and
-the recorded time.
+envelope identifies the Run, actor, and recorded time.
 
 A seating-plan batch starts with `seating_plan_applied`. A transfer
 records its replacement followed by explicit handovers. A coordinator's
@@ -325,8 +327,12 @@ Validate authorization and command intent before creating a new outcome.
 For an authorized retry, use the persisted result and its original
 sequence range even if the Run has since ended. Returning a historical
 outcome does not restore authority or trigger another delivery. Compare
-the operation, authenticated actor, source Run when applicable, expected identities, and explicit
-handover set before returning a remembered result.
+the operation, authenticated actor, source Run when applicable, expected
+identities, and explicit handover set before returning a remembered
+result. For a Member, intent includes the Member and Role. A session
+change alone does not change the intent after the caller authenticates
+as the same Member in the same Role. A session explicitly named as a
+command target remains part of the intent.
 
 Map stable typed outcomes to CLI failure reports with the same values in
 human-readable and JSON modes. Distinguish lifecycle conflicts from
@@ -338,7 +344,6 @@ which supplies concrete next commands in each report.
 | Failure code | Exit | Retry safe | Next action |
 | --- | ---: | --- | --- |
 | `run_actor_required` | 6 | No | Authenticate as the Operator. For an existing Run or an authorized follow-on start, use its Operator or current coordinator Member. |
-| `coordinator_required` | 6 | No | Use a session authorized as the current coordinator. |
 | `role_occupant_changed`, `handover_set_changed` | 5 | No | Inspect seating and open Assignments before submitting a new intent. |
 | `member_has_open_assignments`, `coordinator_role_required` | 5 | No | Close or explicitly hand over open work, or transfer the coordinator Role. |
 | `seating_plan_conflict` | 5 | No | Refresh seating and correct the indicated conflict. |
