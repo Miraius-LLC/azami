@@ -73,10 +73,12 @@ continue while it is in effect.
    `schema_version`, `occurred_at` from the server clock, `source_at` from
    the source clock, actor (Member, Role, and agent session identifiers),
    `node_id`, `command_id`, and `causation_id`.
-   For v0.0.2 Run start, Run end, and seating events, the actor identifies
-   either the authenticated Operator or the current coordinator Member.
-   Record the Operator's authenticated identity and keep client credentials
-   out of the Ledger.
+   In Phase 1 the actor fields describe a Member. In v0.0.2, Run start,
+   Run end, and seating Events use a tagged identity in the envelope's
+   actor field. The `operator` variant carries `operator_id`, the stable
+   identity resolved through client authentication. The `member` variant
+   carries the current coordinator's Member, Role, and agent session
+   identifiers. Client credentials stay out of the Ledger.
 2. **Assignment transitions.** Record every transition as an event,
    including creation, delivery, acknowledgment, reporting, review,
    and closure. Calculate wait times from these events.

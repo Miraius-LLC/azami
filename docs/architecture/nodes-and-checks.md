@@ -93,8 +93,9 @@ integration.
 Record the checked tip and Git evidence with the Integration outcome.
 Formation links the closure to that outcome as described in
 [ADR 0008](../adr/0008-separate-formation-from-integration.md#handoff).
-If azami cannot verify ancestry, keep the Assignment open and apply the
-normal review requirements.
+Before recording `integration_landed` for an already integrated report,
+require verified ancestry. If the verification fails, keep the Assignment
+open and apply the normal review requirements.
 
 ### Review workspaces
 
@@ -135,12 +136,9 @@ three conditions:
 2. The Candidate has no uncommitted or otherwise unsaved changes.
 3. The resource is no longer in use.
 
-Preserve the Candidate's resources when ancestry cannot be verified so the
-Assignment can continue through review and integration.
-
-Azami keeps any resource whose conditions are unmet or cannot be verified and
-reports what it kept and why. Azami makes these decisions itself so successful
-integrations leave no eligible resources behind or require manual cleanup.
+If any condition is unmet or cannot be verified, keep the resource and
+report why cleanup was skipped. The recorded Integration outcome and the
+Assignment state remain as recorded.
 
 ## Run work on shared resources
 
