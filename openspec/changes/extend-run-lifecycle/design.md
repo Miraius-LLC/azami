@@ -131,7 +131,9 @@ A passing candidate records automatic acceptance with the server policy
 evaluator as actor. An unmet rule produces evidence for an exception
 decision. Only the current coordinator can accept or decline that
 exception, with their Member identity and rationale recorded as the
-actor and reason. Acceptance permits integration under the repository's
+actor and reason. A decline is terminal for that candidate and prevents its admission to
+integration. The Assignment stays open for a revised candidate with a
+new identity. Acceptance permits integration under the repository's
 workflow. It does not establish that integration happened.
 
 For an Assignment with a code candidate, verify that the reported candidate
@@ -144,8 +146,10 @@ are already ancestors of the integration tip. A separate coordinator
 acceptance closes an Assignment without a code candidate.
 
 The lifecycle consumes policy evaluations and Git evidence; the repository
-owns its rules and integration workflow. These closure rules extend the
-Phase 1 reporting and closure contract for v0.0.2.
+owns its rules and integration workflow. The modified reporting and closure requirement replaces the Phase 1
+closure rules for v0.0.2. It also replaces the patch-equivalence alternative
+for closing already integrated Assignments in the architecture guide.
+The guide's separate cleanup rule remains applicable to cleanup.
 
 ### Run completion
 
@@ -220,9 +224,6 @@ which supplies concrete next commands in each report.
 | `invalid_arguments` | 2 | No | Correct the indicated entry or plan shape and inspect command help. |
 | `target_session_ineligible` | 5 | No | Inspect session availability and select an eligible destination. |
 | `run_has_open_assignments`, `run_has_unresolved_integrations` | 5 | No | Inspect pending work and wait for or resolve the terminal disposition. |
-| `candidate_decided` | Server policy evaluator or coordinator actor, fixed candidate, decision and evidence | Retain the policy or exception decision. |
-| `candidate_integration_verified` | Verifier actor, candidate, configured ref, observed tip, ancestry evidence | Record verified integration and close the Assignment. |
-| `assignment_closed` | Existing closure fields | Close work without a code candidate on coordinator acceptance. |
 | `run_ended` | 5 | No | Inspect Run history or start a new Run. |
 | `ledger_command_conflict` | 5 | No | Inspect the recorded result and use a fresh command ID for new intent. |
 | `ledger_migration_required` | 5 | No | Run the explicit migration with the same server configuration. |

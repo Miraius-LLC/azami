@@ -16,3 +16,6 @@
 
 - [ ] 2.6 Verify repository-policy decisions and exception actors, ancestry-gated code closure, and coordinator acceptance for work without code.
 - [ ] 2.7 Run the one-host restart acceptance using actual panes and record the exact-once evidence. Track the formal three-Node run separately for a later release.
+
+- [ ] 2.8 Publish the revised Assignment closure contract in the architecture guide, distinguishing Git ancestry for closure from evidence used by cleanup.
+- [ ] 2.9 Update the shared CLI failure classification with lifecycle conflict and authorization exit statuses.

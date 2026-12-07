@@ -152,29 +152,12 @@ decline the exception. Both decision paths SHALL record a
 - **THEN** it remains pending until the coordinator accepts or declines the exception
 - **AND** the decision Event identifies the coordinator and retains the rationale and failed rule
 
-### Requirement: Close Assignments with the evidence appropriate to their work
+#### Scenario: Decline a candidate and request revised work
 
-For an Assignment with a code candidate, the server SHALL verify with Git
-that the candidate head is an ancestor of the observed integration tip.
-It SHALL commit the evidence and Assignment closure together. An
-Assignment without a code candidate SHALL close on explicit coordinator
-acceptance.
-
-#### Scenario: Confirm integration before closing code work
-
-- **WHEN** Git confirms the fixed candidate head is an ancestor of the configured integration ref's tip
-- **THEN** the ledger commits `candidate_integration_verified`, which closes the Assignment in the same transaction
-- **AND** it preserves the candidate, ref, checked tip, verifier, and evidence
-
-#### Scenario: Leave unverified code work open
-
-- **WHEN** a candidate is accepted or the queue reports integration but Git cannot confirm ancestry
-- **THEN** the server keeps the Assignment open
-
-#### Scenario: Accept work without a code candidate
-
-- **WHEN** the coordinator accepts the result of an Assignment without a code candidate
-- **THEN** the server records closure with that coordinator as the actor
+- **WHEN** the coordinator declines an exception
+- **THEN** the candidate becomes terminal and is not admitted to integration
+- **AND** the Assignment stays open and a revised candidate can be evaluated under a new candidate identity
+- **AND** Run completion remains blocked while the Assignment is open
 
 ### Requirement: End a Run without abandoning work
 
@@ -273,3 +256,38 @@ same Assignment exactly once across a server restart.
 - **THEN** the reconnected server reconciles the original Delivery and its receipt for the same Run and Assignment
 - **AND** the target terminal pane receives no second input for that Assignment
 - **AND** the Ledger contains one Assignment and one Delivery identity for the original handoff
+
+## MODIFIED Requirements
+
+### Requirement: Report on an Assignment and close it
+
+The assigned Member SHALL be able to record progress and results on an
+open Assignment. The coordinator SHALL be able to read each report.
+An Assignment with a code candidate SHALL close only when Git verifies
+that the candidate head is an ancestor of the configured integration
+ref's observed tip. Work without a code candidate SHALL close only when
+the coordinator accepts the result against its recorded criteria.
+Closure SHALL preserve reports, Receipts, and transition history.
+
+#### Scenario: Report progress and a result
+
+- **WHEN** the Member submits a progress report and later a result
+- **THEN** both reports appear for the coordinator against the same Assignment
+- **AND** the reports alone leave the Assignment open
+
+#### Scenario: Confirm integration before closing code work
+
+- **WHEN** Git confirms that the fixed candidate head is an ancestor of the configured integration ref's observed tip
+- **THEN** `candidate_integration_verified` closes the Assignment in the same transaction
+- **AND** the ledger preserves the candidate, ref, checked tip, verifier, and evidence
+
+#### Scenario: Leave code work open without confirmed ancestry
+
+- **WHEN** Git cannot confirm ancestry, even if the coordinator accepted the result, the queue reports integration, or the target contains equivalent patches
+- **THEN** the server keeps the Assignment open
+
+#### Scenario: Accept work without a code candidate
+
+- **WHEN** the coordinator accepts the result of an Assignment without a code candidate
+- **THEN** the server records closure with that coordinator as the actor
+- **AND** a request to close this work from a caller without coordinator authority leaves its state and history unchanged
