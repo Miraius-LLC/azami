@@ -48,7 +48,7 @@ candidate acceptance.
 Follow [ADR 0002](../../../docs/adr/0002-layout-and-boundaries.md#workspace-dependency-rules)
 for dependency placement. The Herdr plugin owns its manifest and terminal
 integration. The application wires configuration, the Run client, and
-the shared localization APIs into the picker. Keep the Formation rules
+the shared localization API into the picker. Keep the Formation rules
 in the domain and the durable Run state behind the server API. Use the
 terms in [Context](../../../CONTEXT.md) to distinguish a Herdr pane, an
 agent session, and a Member. A Herdr event updates observations, while a
@@ -169,8 +169,8 @@ there is no observation to display. Use current values for the shared
 summary. Keep the focus visible on narrow terminals. Surface concise
 success, conflict, and recovery text for Run commands. Use Formation
 names and Run start times in the UI. Keep pane and Run identifiers,
-observation and ledger revisions, and write locations in the client and
-server contracts.
+observation and ledger revisions, write locations, and account names
+out of the picker display.
 
 ### Keep destructive actions apart
 
@@ -190,13 +190,13 @@ The picker renderer supplies its own text and maps Formation and pane
 observations to generic message keys and named values. It displays Role
 names from the Formation definition unchanged.
 
-The shared localization and message packages provide public, general-purpose
-APIs for this picker, third-party plugins, and future features. Their
-interfaces use generic message types and are independent of
+The shared localization package `packages/i18n` provides a public API
+for message keys, named values, and rendering. The picker, third-party
+plugins, and future features can use this API. It is independent of
 `domain/formation` and `plugins/herdr`. The dependency rules in
 [ADR 0002](../../../docs/adr/0002-layout-and-boundaries.md#workspace-dependency-rules)
-and the xtask workspace checker capture and enforce that direction as part
-of the shared localization change.
+and the xtask workspace checker capture and enforce that direction as
+part of `add-localized-messages`.
 
 Render Formation names and Herdr pane labels verbatim.
 Verify that focus and navigation stay legible in English and Japanese

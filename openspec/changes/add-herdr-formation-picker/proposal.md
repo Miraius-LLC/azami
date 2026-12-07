@@ -25,7 +25,7 @@ Run actions their own confirmation.
 ## Dependencies
 
 Implement this picker after `extend-run-lifecycle` provides a command
-that starts a Run with its initial seating, a command that applies a
+that starts a Run with its initial seating and a command that applies a
 confirmed seating draft including explicit moves within the same Run.
 Each command commits its Events and saved outcome in one transaction
 and supports retries with the same command ID and intent. The initial
