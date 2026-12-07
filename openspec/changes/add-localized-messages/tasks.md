@@ -2,10 +2,10 @@
 
 ## 1. Shared messages and preference resolution
 
-- [ ] 1.1 Add `packages/i18n` and embed the UTF-8 TOML catalog. Reject
-  missing message keys, missing or empty translations, malformed
-  placeholders, and differing parameter names. Test reordered placeholders
-  and literal insertion of values.
+- [ ] 1.1 Add `packages/i18n` and embed the shared Fluent resources. Reject
+  missing or duplicate message IDs, missing translations, invalid Fluent,
+  and inconsistent variable names across locales. Test value insertion,
+  reordered variables, and English and Japanese plural selectors.
 - [ ] 1.2 Implement client-side preference selection. Use table-driven tests
   for every precedence step, empty values, locale and language tag
   normalization, and English fallback for unsupported values and C/POSIX.
@@ -44,6 +44,9 @@
 
 ## Future Web UI
 
-- Build the Web UI catalog asset from the shared TOML when localized Web
-  presentation is added. Verify browser language selection against a
-  server with a different host locale and preserve English machine output.
+- Enable Topcoat's Fluent loading in the Web UI and read the shared
+  resources directly. Run the Topcoat translation checker for Web messages.
+- Verify request-local rendering from `Accept-Language` in Japanese and
+  English against one API server, including missing and unsupported
+  preferences. Keep English machine output. Verify cacheable responses
+  vary by the browser's language header.

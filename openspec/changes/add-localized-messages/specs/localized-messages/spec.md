@@ -35,8 +35,8 @@ option names and generated invocation syntax.
 A command SHALL select the first nonempty value from `--lang`, `AZAMI_LANG`,
 `lang` in the user config file, `LC_ALL`, `LC_MESSAGES`, and `LANG`, in
 that order. The default user config path is `~/.config/azami/config.toml`.
-A browser client SHALL use the browser's preferred language in place of the
-OS locale variables. The default language SHALL be English.
+The Web presentation layer SHALL use the browser's preference from the
+request's `Accept-Language` header in place of OS locale variables. The default language SHALL be English.
 
 #### Scenario: Override the environment and user configuration
 
@@ -54,8 +54,9 @@ OS locale variables. The default language SHALL be English.
 
 #### Scenario: Use the Web UI browser language
 
-- **WHEN** the future Web UI is opened in a browser whose preferred language is `ja-JP`
-- **THEN** the browser renders Japanese even if the server runs with an English locale
+- **WHEN** a request to the future Web UI has `Accept-Language: ja-JP,en;q=0.5`
+- **THEN** the Web presentation layer renders Japanese HTML even if the API server runs with an English locale
+- **AND** an English request can receive English HTML from the same deployment
 
 ### Requirement: Normalize the winning language preference
 

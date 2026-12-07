@@ -10,7 +10,7 @@ while keeping the data consumed by scripts and tools stable.
 
 - Add English and Japanese messages for the CLI and the Herdr Formation
   picker in v0.0.2, including command help, option descriptions, and
-  usage examples. Use the same catalog for the future Web UI.
+  usage examples. Share Fluent resources with the future Topcoat Web UI.
 - Resolve the presentation language on the client from command, environment,
   user configuration, and locale preferences.
 - Share the resolver and formatter through a client-side Rust package

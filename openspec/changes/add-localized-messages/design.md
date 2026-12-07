@@ -18,41 +18,62 @@ identifiers pass through as data.
 
 ## Decisions
 
-### Embed one UTF-8 catalog
+### Embed a shared Fluent catalog
 
-Keep one UTF-8 TOML file at `packages/i18n/messages.toml`. The
-`azami-i18n` package embeds it at build time. Each entry uses a stable, namespaced message
-key and declares its named parameters once. Every entry has nonempty
-`en` and `ja` templates. Templates interpolate `{name}` and may reorder
-the names for the target language. A name refers to a value supplied by
-the caller. Interpolation treats values as text and never parses them as
-templates.
+Keep one authoritative catalog in `packages/i18n/locales/`, with UTF-8
+Fluent resources named `en.ftl` and `ja.ftl`. Fluent resources describe
+one locale each. The `azami-i18n` package embeds both resources at build
+time and formats them using `fluent-bundle`. Use stable, namespaced Fluent
+IDs such as `cli-server-ready`. Map wire error codes to message IDs in the
+renderer. Named values use Fluent variables such as `$address`. Values
+are passed to the formatter as data.
 
-CLI and picker render from the embedded catalog. The Web UI can build its
-browser asset from the same source when it adds a renderer. Embedding
-keeps installed renderers self-contained and lets one check reject
-incomplete translations before release. Use count-neutral messages such
-as "Messages: {count}" for v0.0.2. If a future surface needs grammatical
-plural selection, it can evaluate a richer catalog format.
-
-| Option | Interpolation and plural handling | Coverage checks |
+| Option | Interpolation and plurals | Coverage checks |
 | --- | --- | --- |
-| Plain TOML with the workspace TOML parser | Named parameters with a small template grammar. Use count-neutral messages. | Validate each key, both templates, and both placeholder sets from one record. |
-| Fluent | Named variables, selectors, and locale-specific plural rules. Each locale uses a Fluent resource. | Parse each resource. Compare message IDs and variables across locales and exercise selector branches. |
-| rust-i18n | Compiles embedded translation data and supports variable interpolation. A complete two-language catalog still needs azami-specific checks. | Parse source entries and require both locales and matching variable sets. |
+| Shared Fluent resources | Named variables and locale-specific plural selectors. Both the Rust formatter and Topcoat read the same source resources. | Parse each resource and compare message IDs and required variables against the renderer contract. Test selector branches as well as plain interpolation. |
+| Plain TOML with the workspace parser | Named parameters require a template grammar. Count-neutral text can avoid plural rules in the first release. | Compare both templates and placeholder sets in one record. Topcoat would also need a format adapter or converted resources. |
+| rust-i18n | Embeds catalogs and provides variable interpolation. | Requires project-specific parity checks and a separate bridge to Topcoat's Fluent loader. |
 
-Use plain TOML for the v0.0.2 catalog. Its syntax covers the planned
-messages and keeps translation completeness and parameter parity in one
-check. Fluent would be useful once translations require grammatical
-selectors or inflection. ICU4X plural rules are a component for that use
-case and would still need a message catalog and formatter.
+Use Fluent so the CLI, picker, and future Web UI consume the same files.
+Share Fluent message values and named variables. Use standard Fluent
+selectors for counted text, with an explicit default branch. Keep
+Topcoat-specific number and date formatting in the Web UI until the
+formatters are proven equivalent for shared messages. ICU4X plural rules
+provide building blocks and still require a message catalog.
 
-The options were compared using [fluent-bundle 0.16.0](https://crates.io/crates/fluent-bundle/0.16.0),
+The library comparison uses
+[fluent-bundle 0.16.0](https://crates.io/crates/fluent-bundle/0.16.0),
 [fluent-templates 0.15.1](https://crates.io/crates/fluent-templates/0.15.1),
 [rust-i18n 4.2.4](https://crates.io/crates/rust-i18n/4.2.4), and
 [icu_plurals 2.4.0](https://crates.io/crates/icu_plurals/2.4.0).
-The latter three had 2026 releases. Fluent selectors are specified in the
-[Fluent guide](https://projectfluent.org/fluent/guide/selectors.html).
+The latter three had 2026 releases.
+[Fluent selector syntax](https://projectfluent.org/fluent/guide/selectors.html).
+
+### Reuse the same resources in the Topcoat Web UI
+
+The future Web UI renders HTML in `apps/web` using Topcoat. Enable
+`l10n-fluent` there. Topcoat 0.12.1's `messages!` matches a locale in
+the resource path, resolves a path beginning with `../` from the file
+containing the invocation, and embeds the matched files. From
+`apps/web/src/lib.rs`, use
+`messages!("../../../packages/i18n/locales/{locale}.ftl")`. The macro
+provides `t!` for the same Fluent IDs, including hyphenated IDs passed
+as string literals. Topcoat's catalog source uses `fluent-bundle` 0.16.
+This path needs neither generated translation files nor a copied catalog.
+[Topcoat localization documentation](https://docs.rs/topcoat/0.12.1/topcoat/l10n/index.html),
+[macro path resolution and embedding source](https://docs.rs/crate/topcoat-l10n-grammar/0.12.1/source/src/fluent/messages.rs),
+[Topcoat catalog source](https://docs.rs/crate/topcoat-l10n/0.12.1/source/src/fluent/catalog.rs).
+
+Use Topcoat's `accept_language` in a request layer. It orders valid tags
+by preference, keeping header order for ties and skipping wildcard and
+zero-weight entries. Resolve the first resulting browser tag using the
+shared language normalization and English fallback. Put that locale in
+the request context before rendering and set the page's `lang` attribute.
+Serve localized pages with `Vary: Accept-Language` when they are cacheable.
+The Web presentation layer is an Azami API client even when its HTML is
+server-rendered. It translates API error facts for each request. The
+`apps/server` API and operational logs remain locale-independent.
+[Topcoat header parser source](https://docs.rs/crate/topcoat-l10n/0.12.1/source/src/request.rs).
 
 ### Resolve one language per rendering context
 
@@ -71,15 +92,14 @@ configuration reader accepts the shared user key without using it for
 server behavior. System and project configuration retain their existing
 roles for server settings.
 
-Use the [POSIX message locale order](https://man7.org/linux/man-pages/man3/setlocale.3.html)
-for the desktop fallback. The future Web UI uses the
-[browser's preferred language](https://html.spec.whatwg.org/multipage/system-state.html#language-preferences)
-for that slot. A browser uses only the inputs available in its own rendering
-context. The server host's environment and config cannot set a browser
-user's language. Use the specified POSIX variables directly. The
-[sys-locale 0.3.2](https://crates.io/crates/sys-locale/0.3.2) platform
-lookup, released in 2024, can also use native OS preferences. Adding it
-would introduce an extra source when the specified variables are absent.
+Use the POSIX message locale order for the desktop fallback. Read the
+specified environment variables directly. The native lookup in
+`sys-locale` would introduce an extra preference source when the
+specified variables are absent. The Web presentation layer uses the
+request's browser preference in place of the OS locale variables. Server
+startup settings do not supply a Web display language.
+[Locale environment precedence](https://man7.org/linux/man-pages/man3/setlocale.3.html),
+[sys-locale 0.3.2](https://crates.io/crates/sys-locale/0.3.2).
 
 ### Build localized help before the full parse
 
@@ -152,8 +172,11 @@ and permits multiple client languages on one server.
 
 - A missing key or a placeholder typo could leave a surface incomplete.
   Validate the complete list of required message keys and both templates
-  at build time. Parse placeholders and compare their names with the
-  declared parameter set in both languages, allowing order to differ.
+  at build time. Parse both Fluent resources, reject missing and duplicate
+  message IDs, and compare variable references across both languages
+  with the declared argument sets. Include selector arms in the check
+  and exercise formatting in both languages. When Web localization lands,
+  also use Topcoat's translation checker for keys called by `t!`.
 - An early clap exit could bypass language selection. Exercise help,
   parse failures, and successful commands through the real binaries.
 - Clients and the server may be upgraded separately. Keep transport
