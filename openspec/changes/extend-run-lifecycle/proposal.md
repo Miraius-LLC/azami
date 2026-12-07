@@ -28,6 +28,8 @@ make the final state recoverable after restart.
 
 ### Modified Capabilities
 
+- `formation-definition`: Accept an optional root shipper Role.
+
 - `formation-run-lifecycle`: Add explicit commands for leaving a Role,
   transferring a Role and its open work, and ending a Run.
 

@@ -1,6 +1,6 @@
 ## Prerequisite
 
-- [ ] Sync or archive `establish-formation-run-lifecycle` into the main Formation lifecycle spec before archiving this change. The modified closure requirement updates that published baseline.
+- [ ] Sync or archive `formation-toml` and `establish-formation-run-lifecycle` into the main specs before archiving this change. The modified requirements update those published baselines.
 
 ## 1. Shared application and seating
 
@@ -12,7 +12,7 @@
 ## 2. Candidate and Run completion
 
 - [ ] 2.1 Implement repository-owned review rules, pass and fail outcomes, inconclusive holds, and coordinator exceptions. Apply `shipping.automatic` with deployment and local lock scope. Record target refs and attributed decisions.
-- [ ] 2.2 Validate the optional root shipper Role. Verify landing and stop facts, record withdrawal, and require landed causation for code closure.
+- [ ] 2.2 Validate the optional root shipper Role. Cover coordinator fallback and pending handoff for a vacant declared Role. Verify landing and stop facts, record withdrawal, and test that replay requires matching landed causation and verifier provenance for code closure.
 - [ ] 2.3 Implement Run end, fence old deliveries, and serialize closure with integration admission. Verify terminal and open-work cases.
 - [ ] 2.4 Publish the revised closure contract in the architecture guide, including the fast-forward or merge-commit repository requirement and the separate cleanup rule.
 

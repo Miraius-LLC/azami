@@ -200,7 +200,13 @@ candidate. A passing candidate SHALL be accepted automatically with
 
 - **WHEN** a candidate passes repository policy and the server's effective `shipping.automatic` setting is on
 - **THEN** the server records `candidate_accepted` with the evaluator, candidate, and target ref
-- **AND** it dispatches the authorized candidate to the shipper
+- **AND** it dispatches the authorized candidate to the declared shipper Role, using the coordinator Role when the Formation omits `shipper`
+
+#### Scenario: Hold handoff for a vacant shipper Role
+
+- **WHEN** the declared shipper Role is vacant at automatic acceptance
+- **THEN** the server keeps the authorized handoff pending for that Role and notifies the coordinator
+- **AND** the handoff resumes to the Role when an eligible Member is seated
 
 #### Scenario: Require manual acceptance for a passing candidate
 
@@ -442,7 +448,8 @@ Closure SHALL preserve reports, Receipts, and transition history.
 #### Scenario: Confirm integration before closing code work
 
 - **WHEN** Git confirms that the fixed candidate head is an ancestor of the configured integration ref's observed tip
-- **THEN** the server closes the Assignment with an `assignment_closed` Event whose `causation_id` references `integration_landed`
+- **THEN** the server closes the Assignment with an `assignment_closed_after_landing` Event whose `causation_id` references `integration_landed` for the same Assignment and candidate
+- **AND** the closure records the Assignment and the same integration verifier actor as the landing
 - **AND** the ledger preserves the candidate, ref, checked tip, verifier, and evidence
 
 #### Scenario: Leave code work open without confirmed ancestry
@@ -453,5 +460,5 @@ Closure SHALL preserve reports, Receipts, and transition history.
 #### Scenario: Accept work without a code candidate
 
 - **WHEN** the coordinator accepts the result of an Assignment without a code candidate
-- **THEN** the server records closure with that coordinator as the actor
+- **THEN** the server records the existing `assignment_closed` Event with that coordinator in its `by` field
 - **AND** a request to close this work from a caller without coordinator authority leaves its state and history unchanged

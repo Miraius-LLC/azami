@@ -168,7 +168,7 @@ who accepts the candidate:
 
 | Effective setting | Acceptance and handoff |
 | --- | --- |
-| On | The server records `candidate_accepted` with the policy evaluator as actor, then dispatches the authorized candidate to the shipper. |
+| On | The server records `candidate_accepted` with the policy evaluator as actor, then dispatches the authorized candidate to the effective shipper Role. |
 | Off | The coordinator explicitly accepts each passing candidate and is recorded as its actor. |
 
 Acceptance binds the candidate to its target ref. Automatic acceptance and
@@ -182,8 +182,11 @@ enable or disable automatic acceptance on the server.
 
 A Formation file may specify `shipper = "<role id>"` at its TOML root.
 When present it references a declared Role. The declaration identifies
-the integration role. Candidate authorization records the fixed target
-ref and remains separate from integration facts.
+the integration Role. If omitted, the Run's coordinator Role receives
+the handoff. If a declared shipper Role is vacant, keep the authorized
+handoff pending for that Role and notify the coordinator. It resumes
+when an eligible Member is seated. Candidate authorization records the
+fixed target ref and remains separate from integration facts.
 
 In v0.0.2 the server verifies integration outcomes and writes
 `integration_landed` for a verified landing or `integration_stopped` for a
@@ -194,10 +197,12 @@ using azami integration in v0.0.2 must use fast-forward or merge commits
 that preserve the candidate head. Squash and rebase integration belong
 to a later shipping release. A queue report or patch-equivalence check
 alone does not establish landing.
-`assignment_closed` is a separate Formation Event whose `causation_id`
-references the verified `integration_landed` for that candidate. Both Events
-may commit together. An Assignment without a code candidate closes on
-coordinator acceptance. For an already integrated candidate the server
+`assignment_closed_after_landing` is a separate Formation Event whose
+`causation_id` references the verified `integration_landed` for the same
+Assignment and candidate. It records the Assignment and the landing's
+integration verifier actor. Both Events may commit together. Keep the
+existing `assignment_closed` payload with the coordinator's Member ID in
+`by` for acceptance of an Assignment without a code candidate. For an already integrated candidate the server
 records its verified Git evidence without inventing past authorization.
 
 The coordinator may withdraw outstanding integration authorization through
@@ -240,7 +245,8 @@ prerequisite check with Assignment changes and integration admission.
 | `integration_landed` | Integration verifier actor, candidate, target ref, observed tip, Git ancestry evidence | Record verified landing. |
 | `integration_stopped` | Integration verifier actor, candidate, target ref, verified stop evidence | Record a terminal integration stop. |
 | `integration_withdrawn` | Coordinator actor, authorization reference | End the authorization and record withdrawal. |
-| `assignment_closed` | Existing closure payload; envelope causation reference for code work | Close on verified landing or coordinator acceptance for non-code work. |
+| `assignment_closed` | Existing closure payload with the coordinator Member in `by` | Replay historical closures and close non-code work on coordinator acceptance. |
+| `assignment_closed_after_landing` | Assignment, integration verifier actor, envelope causation reference | Close code work on verified landing for the same Assignment and candidate. |
 | `assignment_handed_over_by_operator` | Operator actor, Assignment, successor Member | Record explicit handover during an Operator's transfer. |
 | `run_ended` | Lifecycle actor | Mark the Run ended and expire its active seating authority. |
 
