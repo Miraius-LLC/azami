@@ -1,4 +1,12 @@
-//! Public registration contracts for azami's plugin hooks.
+//! Public contracts for azami's plugin hooks and Worker host services.
+
+pub mod worker;
+pub use worker::{
+    ContinuityLost, HandoffEvidence, HostFuture, HostUnavailable, NonSubmissionReason,
+    ObservationChange, ObservationSnapshot, ObservationSubscription, ObservationUpdates,
+    PaneObservation, ProviderSettings, SessionId, SessionObservation, Submission,
+    SubmissionOutcome, TargetId, WorkerHost, WorkerProvider,
+};
 
 /// Lower numbers run first. Ties run in registration order.
 pub type Priority = i32;

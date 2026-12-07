@@ -1,0 +1,124 @@
+use azami_plugin::{
+    ContinuityLost, HookRegistry, HostFuture, HostUnavailable, ObservationChange,
+    ObservationSnapshot, ObservationSubscription, ObservationUpdates, PaneObservation, Plugin,
+    ProviderSettings, ServerStarted, ServerStartedCallback, Submission, SubmissionOutcome,
+    TargetId, WorkerHost, WorkerProvider,
+};
+use std::future::Future;
+use std::num::NonZeroU64;
+use std::task::{Context, Poll, Waker};
+
+struct ExistingPlugin;
+
+impl Plugin for ExistingPlugin {
+    fn name(&self) -> &'static str {
+        "existing"
+    }
+
+    fn register(&self, hooks: &mut dyn HookRegistry) {
+        hooks.on_server_started(
+            azami_plugin::DEFAULT_PRIORITY,
+            Box::new(|event| assert_eq!(event.listen, "test")),
+        );
+    }
+}
+
+#[derive(Default)]
+struct Hooks(Option<ServerStartedCallback>);
+
+impl HookRegistry for Hooks {
+    fn on_server_started(&mut self, priority: i32, callback: ServerStartedCallback) {
+        assert_eq!(priority, azami_plugin::DEFAULT_PRIORITY);
+        self.0 = Some(callback);
+    }
+}
+
+#[test]
+fn existing_hook_only_plugin_registers_without_worker_services() {
+    let plugin: &dyn Plugin = &ExistingPlugin;
+    let mut hooks = Hooks::default();
+    plugin.register(&mut hooks);
+    assert_eq!(plugin.name(), "existing");
+    hooks.0.unwrap()(&ServerStarted {
+        listen: String::from("test"),
+    });
+}
+
+struct TestProvider;
+
+impl WorkerProvider for TestProvider {
+    fn activate(&self, settings: ProviderSettings) -> Result<Box<dyn WorkerHost>, HostUnavailable> {
+        assert_eq!(settings.delivery_deadline_ms().get(), 75);
+        Ok(Box::new(TestHost))
+    }
+}
+
+struct TestHost;
+
+impl WorkerHost for TestHost {
+    fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
+        Box::pin(async {
+            Ok(ObservationSubscription {
+                initial: ObservationSnapshot {
+                    panes: vec![PaneObservation {
+                        target: TargetId("pane".into()),
+                        label: Some("Terminal".into()),
+                        session: None,
+                    }],
+                },
+                updates: Box::new(TestUpdates(false)),
+            })
+        })
+    }
+
+    fn submit<'a>(&'a self, _: Submission<'a>) -> HostFuture<'a, SubmissionOutcome> {
+        Box::pin(async { SubmissionOutcome::Unavailable })
+    }
+}
+
+struct TestUpdates(bool);
+
+impl ObservationUpdates for TestUpdates {
+    fn next(&mut self) -> HostFuture<'_, Result<ObservationChange, ContinuityLost>> {
+        Box::pin(async {
+            if std::mem::replace(&mut self.0, true) {
+                Err(ContinuityLost::Disconnected)
+            } else {
+                Ok(ObservationChange::PaneRemoved(TargetId("pane".into())))
+            }
+        })
+    }
+}
+
+fn ready<T>(future: impl Future<Output = T>) -> T {
+    match std::pin::pin!(future).poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(value) => value,
+        Poll::Pending => panic!("test provider should return immediately"),
+    }
+}
+
+#[test]
+fn worker_can_use_a_provider_through_the_public_contract() {
+    let provider: &dyn WorkerProvider = &TestProvider;
+    let host = provider
+        .activate(ProviderSettings::new(NonZeroU64::new(75).unwrap()))
+        .unwrap();
+    let mut observed = ready(host.observe()).unwrap();
+    let target = &observed.initial.panes[0].target;
+    assert_eq!(
+        ready(observed.updates.next()),
+        Ok(ObservationChange::PaneRemoved(target.clone()))
+    );
+    assert_eq!(
+        ready(observed.updates.next()),
+        Err(ContinuityLost::Disconnected)
+    );
+
+    let result = ready(host.submit(Submission {
+        target,
+        expected_session: &azami_plugin::SessionId("session".into()),
+        text: "hello",
+        deadline: std::time::Instant::now(),
+    }));
+    assert_eq!(result, SubmissionOutcome::Unavailable);
+}

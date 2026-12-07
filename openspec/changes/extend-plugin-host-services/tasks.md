@@ -1,6 +1,6 @@
 ## 1. Public contract and activation
 
-- [ ] 1.1 Add typed Worker service contracts in `azami-plugin` alongside the published hook traits.
+- [x] 1.1 Add typed Worker service contracts in `azami-plugin` alongside the published hook traits.
 - [ ] 1.2 Wire enabled provider activation in the Worker. Map resolved `azami-config` values into the declared non-secret settings view and test that credentials and raw layers stay outside the provider.
 - [ ] 1.3 Verify the workspace dependency edges and compile a hook-only implementation against the expanded crate. Run the release compatibility gate against the previous tag.
 

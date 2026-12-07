@@ -1,0 +1,160 @@
+//! Worker-side provider contracts.
+
+use std::{
+    fmt,
+    future::Future,
+    num::NonZeroU64,
+    pin::Pin,
+    time::{Instant, SystemTime},
+};
+
+/// A provider operation that can run on the Worker's async executor.
+pub type HostFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// Resolved non-secret settings passed to an enabled Worker provider.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ProviderSettings {
+    delivery_deadline_ms: NonZeroU64,
+}
+
+impl ProviderSettings {
+    /// Build the provider view from a resolved delivery deadline.
+    pub fn new(delivery_deadline_ms: NonZeroU64) -> Self {
+        Self {
+            delivery_deadline_ms,
+        }
+    }
+
+    /// The resolved delivery deadline in milliseconds.
+    pub fn delivery_deadline_ms(self) -> NonZeroU64 {
+        self.delivery_deadline_ms
+    }
+}
+
+/// The activation contract for a provider offering Worker host services.
+pub trait WorkerProvider: Send + Sync {
+    /// Activate the provider with settings supplied by the Worker.
+    fn activate(&self, settings: ProviderSettings) -> Result<Box<dyn WorkerHost>, HostUnavailable>;
+}
+
+/// An active provider's observation and guarded submission services.
+pub trait WorkerHost: Send + Sync {
+    /// Start a new subscription with its initial snapshot.
+    fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>>;
+
+    /// Attempt one submission with a host-enforced session precondition.
+    ///
+    /// The precondition covers both text input and any submit action. Return
+    /// uncertainty when input may have been sent and the outcome cannot be
+    /// confirmed. Reconciliation belongs to the caller.
+    fn submit<'a>(&'a self, submission: Submission<'a>) -> HostFuture<'a, SubmissionOutcome>;
+}
+
+/// Activation or observation could not start on the host.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HostUnavailable;
+
+impl fmt::Display for HostUnavailable {
+    fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
+        output.write_str("Host service is unavailable.")
+    }
+}
+
+impl std::error::Error for HostUnavailable {}
+
+/// An opaque target identifier scoped to the provider.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct TargetId(pub String);
+
+/// An opaque session identity usable as a submission precondition.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct SessionId(pub String);
+
+/// A point-in-time view and its ordered continuation.
+pub struct ObservationSubscription {
+    pub initial: ObservationSnapshot,
+    pub updates: Box<dyn ObservationUpdates>,
+}
+
+/// Updates ordered within a single subscription.
+pub trait ObservationUpdates: Send {
+    /// Return the next change. Loss of continuity ends this subscription
+    /// and the caller must obtain a fresh snapshot.
+    fn next(&mut self) -> HostFuture<'_, Result<ObservationChange, ContinuityLost>>;
+}
+
+/// An initial view of the host's panes.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ObservationSnapshot {
+    pub panes: Vec<PaneObservation>,
+}
+
+/// Structured host facts for a single pane.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PaneObservation {
+    pub target: TargetId,
+    pub label: Option<String>,
+    pub session: Option<SessionObservation>,
+}
+
+/// Host-reported session facts for Worker normalization.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SessionObservation {
+    pub id: SessionId,
+    pub agent_label: Option<String>,
+    pub activity: Option<String>,
+}
+
+/// A change to the pane view.
+#[non_exhaustive]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ObservationChange {
+    PaneUpdated(PaneObservation),
+    PaneRemoved(TargetId),
+}
+
+/// Why a subscription requires a new snapshot.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ContinuityLost {
+    Gap,
+    Disconnected,
+}
+
+/// A request scoped to one target and one expected session.
+pub struct Submission<'a> {
+    pub target: &'a TargetId,
+    pub expected_session: &'a SessionId,
+    pub text: &'a str,
+    pub deadline: Instant,
+}
+
+/// The result of a single submission attempt.
+#[non_exhaustive]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SubmissionOutcome {
+    /// The route cannot enforce the precondition. No input was sent.
+    Unavailable,
+    /// The host confirmed handoff to the expected session.
+    ConfirmedHandoff(HandoffEvidence),
+    /// The host or provider established that no input or submit action ran.
+    DefinitiveNonSubmission(NonSubmissionReason),
+    /// Input may have been sent. The caller must reconcile the attempt.
+    Uncertain,
+}
+
+/// Host confirmation details available to the provider.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HandoffEvidence {
+    pub receipt_id: Option<String>,
+    pub observed_at: Option<SystemTime>,
+}
+
+/// Evidence that the attempt ended before input.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NonSubmissionReason {
+    SessionMismatch,
+    DeadlineExpired,
+    RejectedBeforeInput,
+}
