@@ -1,3 +1,9 @@
+## Prerequisite
+
+- [ ] Sync or archive `establish-formation-run-lifecycle` into the main
+  Formation lifecycle spec before archiving this change. The modified
+  closure requirement updates that published baseline.
+
 ## 1. Domain and Ledger
 
 - [ ] 1.1 Model authorized vacancy, atomic succession with explicit Assignment handovers, and terminal Runs, including atomic initial seating, confirmed plans, and same-Run reseats.
