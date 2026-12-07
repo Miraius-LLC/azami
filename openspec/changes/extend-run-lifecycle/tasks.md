@@ -12,7 +12,7 @@
 ## 2. Candidate and Run completion
 
 - [ ] 2.1 Implement repository-owned review rules, pass and fail outcomes, inconclusive holds, and coordinator exceptions. Apply `shipping.automatic` with deployment and local lock scope. Record target refs and attributed decisions.
-- [ ] 2.2 Validate the optional root shipper Role. Cover coordinator fallback and pending handoff for a vacant declared Role. Verify landing and stop facts, record withdrawal, and test that replay requires matching landed causation and verifier provenance for code closure.
+- [ ] 2.2 Validate the optional root shipper Role. Cover coordinator fallback and pending handoff for a vacant declared Role. Verify landing and stop facts, record withdrawal, and test that stop and withdrawal permit a revised candidate with fresh acceptance. Test that replay requires matching landed causation and verifier provenance for code closure.
 - [ ] 2.3 Implement Run end, fence old deliveries, and serialize closure with integration admission. Verify terminal and open-work cases.
 - [ ] 2.4 Publish the revised closure contract in the architecture guide, including the fast-forward or merge-commit repository requirement and the separate cleanup rule.
 

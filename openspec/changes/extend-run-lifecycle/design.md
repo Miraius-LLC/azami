@@ -120,8 +120,8 @@ Role. Check session bindings when applying the plan and fence deliveries
 addressed under the old Role.
 
 Reject a reseat when the moving Member has open Assignments at the base.
-The coordinator can close them or previously hand them over using the
-existing explicit handover. This keeps open work tied to its approved
+Resolve the open work under its applicable closure rule or complete an
+explicit same-Role handover before preparing a new plan. This keeps open work tied to its approved
 Role and preserves closed history and earlier attribution after a move.
 The same-Role transfer keeps its separate rules for Assignment handover.
 
@@ -209,8 +209,12 @@ The coordinator may withdraw outstanding integration authorization through
 `integration_withdrawn`. Record the relevant authorization and actor.
 A withdrawal blocks further integration under that authorization and
 counts as a terminal integration disposition for ending a Run once no
-action is in flight. A withdrawal cannot erase an existing landing or
-close an Assignment without the required closure evidence.
+action is in flight. A terminal stop or an effective withdrawal returns
+the open Assignment to its Member for rework once the integration has
+no action in flight. Keep the original candidate and target binding as
+history. Evaluate any revised candidate under repository policy and
+require fresh acceptance before acting under a new authorization. The
+Assignment remains open until verified landing provides closure evidence.
 
 The lifecycle consumes policy evaluations and Git evidence; the repository
 owns its rules and integration workflow. The modified reporting and closure requirement replaces the Phase 1
@@ -291,7 +295,8 @@ Schema version is per Event kind. Each new kind starts at
 `schema_version = 1`. Existing kinds keep their codecs and bytes, and
 replay preserves earlier seating and closure semantics. For new code
 closure, validate that the envelope's causation reference identifies the
-landing for the same Assignment and candidate. Readers fail closed on
+earlier landing for the same Run, Assignment, candidate, and verifier.
+Readers fail closed on
 an unsupported kind or payload version.
 
 A server advertises the Event kinds and versions its generation can read

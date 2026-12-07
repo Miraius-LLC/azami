@@ -255,13 +255,20 @@ outstanding integration authorization.
 
 - **WHEN** the server verifies a terminal stop after authorization
 - **THEN** it records `integration_stopped` and the verified reason
-- **AND** it leaves the Assignment open
+- **AND** it leaves the Assignment open and returns it to the assigned Member for a revised candidate
 
 #### Scenario: Withdraw outstanding integration authorization
 
 - **WHEN** the coordinator withdraws an authorization before landing
 - **THEN** the server records `integration_withdrawn` and prevents further actions under the withdrawn authorization
-- **AND** the withdrawal satisfies the Run end's integration prerequisite once no action remains in flight
+- **AND** once no action remains in flight, the withdrawal satisfies the integration prerequisite for Run end and returns the open Assignment to the assigned Member for a revised candidate
+
+#### Scenario: Integrate a revised candidate after a stop or withdrawal
+
+- **WHEN** the assigned Member submits a revised candidate for the same open Assignment after the prior authorization became terminal and no integration action remains in flight
+- **THEN** the server evaluates the revised candidate under repository policy and requires a fresh acceptance before integration under that authorization
+- **AND** the prior candidate, target, and outcome remain in history without authorizing the revised candidate
+- **AND** verified landing of the revised candidate can close the Assignment and allow Run end once the other prerequisites hold
 
 ### Requirement: End a Run without abandoning work
 
@@ -456,6 +463,11 @@ Closure SHALL preserve reports, Receipts, and transition history.
 
 - **WHEN** Git cannot confirm ancestry, even if the coordinator accepted the result, the queue reports integration, or the target contains equivalent patches
 - **THEN** the server keeps the Assignment open
+
+#### Scenario: Reject invalid landing causation during replay
+
+- **WHEN** replay encounters `assignment_closed_after_landing` without a causation reference to an earlier `integration_landed` for the same Run, Assignment, and candidate, or with a different verifier actor
+- **THEN** replay rejects the history and exposes no resulting closed projection
 
 #### Scenario: Accept work without a code candidate
 
