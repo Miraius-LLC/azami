@@ -13,9 +13,11 @@ while keeping the data consumed by scripts and tools stable.
   usage examples. Share Fluent resources with the future Topcoat Web UI.
 - Resolve each user's display language on the client. Keep the repository's
   communication and artifact language policies in repository configuration.
-- Share generic message data and localization through separate public Rust
-  packages. Keep product wording and delivery behavior in the consuming
-  adapters so other features and plugins can reuse the same packages.
+- Put generic message keys, named values, locale selection, and rendering
+  in the public `azami-i18n` package. Keep product wording and delivery
+  behavior in the consuming adapters.
+- Render Azami-authored Member guidance in the Worker with the communication
+  language recorded at Run start. Keep the submitted Message body intact.
 - Send server error codes and interpolation values to clients for rendering.
   Preserve the English machine-readable contract for error identifiers,
   JSON output, and logs.
@@ -30,7 +32,8 @@ while keeping the data consumed by scripts and tools stable.
 ## Impact
 
 The implementation affects CLI parsing and rendering, user configuration,
-the Herdr Formation picker, and the server error payload. The shared catalog
+the Herdr Formation picker, typed Member guidance, Worker rendering, and
+the server error payload. The shared catalog
 also defines the integration point for a future Web UI renderer. CLI
 classification, retry safety, next commands, and exit statuses retain their
 existing meanings.
@@ -38,3 +41,5 @@ existing meanings.
 The `add-shared-config` change supplies the `azami-config` display
 preference API and repository policy schema. Implement those interfaces
 before wiring localization into client entry points.
+The `add-message-delivery` change owns Delivery framing and handoff.
+Use its guidance and envelope contract when integrating Worker rendering.

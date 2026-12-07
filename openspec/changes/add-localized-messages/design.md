@@ -48,10 +48,10 @@ while operating under the same communication and artifact policies.
 
 Keep one authoritative Azami product catalog in the repository-level
 `locales/` directory, with UTF-8 Fluent resources named `en.ftl` and
-`ja.ftl`. The CLI embeds both resources at build time and passes them
-to `azami-i18n`, which formats them using `fluent-bundle` 0.16 directly.
-Apply stable surface prefixes such as `cli-status-help`,
-`picker-select-formation`, and `web-run-summary`. Each adapter owns its
+`ja.ftl`. The CLI and Worker embed the resources at build time and
+supply them to `azami-i18n`, which formats them using `fluent-bundle` 0.16
+directly. Apply stable surface prefixes such as `cli-status-help`,
+`picker-select-formation`, `worker-member-guidance`, and `web-run-summary`. Each adapter owns its
 message keys and decides how to map its data to those keys. Named values
 use Fluent variables such as `$address` and are passed in as data.
 
@@ -173,41 +173,44 @@ dependency. Builder-based help keeps command metadata and translation
 validation in Azami's existing paths. Upstream tracks native localization
 in [clap issue 380](https://github.com/clap-rs/clap/issues/380).
 
-### Make message data and localization reusable
+### Make message values and localization reusable
 
-Use `packages/messages` (`azami-messages`) for locale-free message keys
-and named scalar values. It has no workspace dependencies.
-Use `packages/i18n` (`azami-i18n`) for language selection, validation
-of caller-supplied catalogs, and formatting. It may depend on
-`azami-messages` as its only workspace dependency. Both APIs use generic
-keys and values. Formation, Run, Role, and Herdr vocabulary, types, and
-delivery behavior belong to the code that uses those APIs.
+Use `packages/i18n` (`azami-i18n`) for locale-independent message keys and
+named scalar values, locale selection, catalog validation, and formatting.
+Its public API uses generic data and takes a locale and catalog from its
+caller. It has no workspace dependencies. Formation, Run, Role, and
+Herdr vocabulary, types, and behavior stay in the consumers. Keep the
+handoff and evidence interface in `azami-message`.
 
-Permit the CLI and future Web renderer to use both packages. The
-protocol adapter may map server error codes and values to the
-locale-free message data package. The API server and its dependencies
-remain independent of `azami-i18n`. The Herdr UI manifest invokes the
-CLI picker. The renderer stays in `apps/cli`. The launcher, pane
-integration, and hook registration stay in `plugins/herdr`.
+The i18n dependency edges are:
 
-Add the allowable edges to xtask and assert that neither reusable
-package can reach `domain/formation` or `plugins/herdr`. Reject direct
-and transitive server paths to `azami-i18n`. Record these edges and
-constraints in
+```mermaid
+flowchart LR
+    CLI["apps/cli (CLI and picker)"] --> I18n["packages/i18n"]
+    Worker["apps/worker"] --> I18n
+    Web["apps/web (future localized UI)"] --> I18n
+```
+
+The protocol carries locale-independent fields. Its consuming adapters
+convert them to generic i18n values. The API server and its transitive
+dependencies remain independent of `azami-i18n`. The Herdr UI manifest
+invokes the CLI picker. The launcher, pane integration, and hook
+registration stay in `plugins/herdr`.
+
+Update xtask's dependency rules for these client edges and verify that
+`azami-i18n` has no workspace dependency path, including to
+`domain/formation` or `plugins/herdr`. Reject direct and transitive API
+server paths to `azami-i18n`. The assembly binary can link client and
+server components. Record the rule and its scope in
 [ADR 0002](../../../docs/adr/0002-layout-and-boundaries.md#workspace-dependency-rules)
 during implementation.
 
-Expose versioned public Rust APIs for generic keys and values in
-`azami-messages`, and locale selection, validated catalog construction,
-and formatting in `azami-i18n`. Apply semantic versioning to both APIs
-and to the supported catalog format. A future feature can use either API
-with its own message keys and resources. External plugin authors may embed their own resources and use
-the API in their presentation code. The bundled Herdr plugin keeps its
-existing dependency boundary and obtains picker rendering through the CLI. Keep the bundled catalog private and keep the
-public hook and wire contracts in `azami-plugin`. Explain in
-[ADR 0006](../../../docs/adr/0006-plugins.md#hooks-and-manifest) that this
-optional presentation library is independent of the required plugin
-contracts. External plugins remain language-agnostic processes.
+Apply semantic versioning to the public Rust API and supported catalog
+format. External plugins and future features can supply their own keys
+and resources. The bundled Herdr plugin obtains picker rendering
+through the CLI. Keep the product catalog private and the public hook
+and wire contracts in `azami-plugin`. Document the optional renderer
+in [ADR 0006](../../../docs/adr/0006-plugins.md#hooks-and-manifest).
 
 When external plugin presentation is added, the host supplies its
 resolved `en` or `ja` as an optional `display_locale` field in the
@@ -217,6 +220,24 @@ uses English for responses in that context. An older plugin can continue
 to return structured data. Keep this metadata out of operational hook
 inputs and server error facts. Document and test the handoff with the
 future external presentation protocol.
+
+### Render Member guidance before handing off a Message
+
+At Run start, record the resolved repository communication language tag
+in the ledger. For Azami-authored seating notices and shared Assignment
+instructions, record a message key and named arguments. The Worker
+renders the guidance through `azami-i18n` with the recorded Run tag.
+Changes to repository settings affect later Runs. Display language and
+artifact language do not enter this rendering path. The server supplies
+the recorded facts and keeps API errors, Receipts, and logs independent
+of language.
+
+The Worker uses the envelope defined by `add-message-delivery`: rendered
+shared guidance when applicable, the submitted body verbatim, then a
+separately framed correlation token bound to the Delivery and session.
+The body retains its original line endings. The token stays outside the
+stored Message body. Runtime selection and pane handoff stay in the
+Message and adapter paths.
 
 ### Transport error facts and render them at the edge
 
@@ -260,6 +281,26 @@ and permits multiple client languages on one server.
 - Clients and the server may be upgraded separately. Keep transport
   status and identifier semantics stable. Test a newer error code against
   the generic display path of an older client.
+
+## Verify latency and record the decision
+
+Measure CLI English help from process launch through output completion.
+Measure Worker guidance from decoded ledger facts through assembly of
+outbound bytes, before the adapter call. Compare the CLI baseline and
+candidate with the same invocation and capture output and exit status.
+Compare Worker rendering with an equivalent pre-rendered baseline using
+the same Delivery fixture, body bytes, and token. Verify byte equality
+for the Worker fixture and CLI contract parity. Record any intended
+differences in help prose.
+
+Pin revisions, fixture digests, machine and toolchain, release profile,
+cache state, and load. Measure one run at a time. Start with 30 A/A
+samples per side, then alternate at least 30 A/B samples per side.
+Report elapsed milliseconds at p50 and p95 with the sample counts and
+A/A spread. Agree on a regression budget before sampling and mark
+effects within baseline variation as inconclusive. Record the results
+under `docs/experiments/` and link the matching decision record. Web
+request latency belongs to the future localized Web implementation.
 
 ## Migration plan
 

@@ -1,0 +1,18 @@
++++
+date = "2026-12-08"
+area = "Localization"
+title = "Keep locale-independent message values in azami-i18n"
+status = "Adopted"
+experiment = "Compare a dedicated key-and-value package with keeping those types in the reusable localization API."
+result = "The design gives keys and named values one public home and preserves the separate handoff interface. Performance: not measured."
+reason = "The types are the renderer's input contract and require no domain or adapter dependencies."
++++
+
+`azami-i18n` owns generic message keys, named values, locale selection,
+and formatting. The Worker and human-facing clients can use the same
+types. `azami-message` owns handoff and evidence. The API server carries
+language-independent facts through the protocol.
+
+The localization design defines an implementation comparison for CLI help
+and Worker guidance. Record the baseline, sample counts, output parity,
+and timing results when that comparison is run.

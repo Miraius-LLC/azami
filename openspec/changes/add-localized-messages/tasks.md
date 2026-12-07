@@ -8,9 +8,9 @@ repository-policy scenarios.
 
 ## 1. Shared messages and preference resolution
 
-- [ ] 1.1 Add the locale-free `packages/messages` and the
-  `packages/i18n` renderer. Keep Azami's shared Fluent files in
-  `locales/` and embed them from the CLI. Reject missing or duplicate
+- [ ] 1.1 Add `packages/i18n` with generic keys, named scalar values,
+  and rendering. Keep the shared Fluent files in `locales/` and embed
+  them from the CLI and Worker. Reject missing or duplicate
   IDs, missing translations, invalid Fluent, and mismatched variable
   names. Test interpolation and English and Japanese plural selectors.
 - [ ] 1.2 Implement client-side preference selection using `sys-locale`.
@@ -23,12 +23,12 @@ repository-policy scenarios.
   unreadable or invalid config selecting English for successful help and
   version. Test server startup with valid `lang` and its existing failure
   report for invalid operational configuration.
-- [ ] 1.4 Expose both APIs under semantic versioning. Document the optional
-  presentation libraries in ADR 0006. Exercise an external plugin catalog
+- [ ] 1.4 Expose the API under semantic versioning. Document the optional
+  presentation library in ADR 0006. Exercise an external plugin catalog
   in both languages and a feature with no Formation types.
-- [ ] 1.5 Update ADR 0002 and xtask to permit the chosen client and protocol
-  edges. Test rejection of direct and transitive paths from either reusable
-  package to Formation or Herdr, and from the API server to `azami-i18n`.
+- [ ] 1.5 Update ADR 0002 and xtask to permit the CLI, Worker, and future
+  Web dependency edges. Test that `azami-i18n` cannot reach Formation or
+  Herdr and that the API server cannot reach `azami-i18n` transitively.
 - [ ] 1.6 Verify the integration with `add-shared-config`: use
   `language.communication` and `language.artifact` as repository policies.
   Test two display languages in one repository and verify the policies
@@ -61,6 +61,16 @@ repository-policy scenarios.
   clients using one server. Test an unknown code and a known code with
   missing or incompatible values. Verify the generic localized diagnostic
   retains the original code.
+
+## 4. Worker guidance and measurement
+
+- [ ] 4.1 Use the Run's recorded communication tag and guidance key and
+  arguments as defined by `add-message-delivery`. Test Japanese and
+  English guidance, a repository policy change after Run start, and the
+  order of guidance, verbatim body with original line endings, and token.
+- [ ] 4.2 Record CLI help and Worker guidance latency with the paired
+  fixtures in the design. Verify output parity and record A/A variation,
+  p50 and p95, sample counts, and the decision under `docs/experiments/`.
 
 ## Future Web UI
 

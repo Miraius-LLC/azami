@@ -123,23 +123,36 @@ catalog. The server SHALL leave error translation to clients.
 - **THEN** they receive the same code and interpolation values
 - **AND** each client renders the error in its own language
 
-### Requirement: Expose reusable message and localization packages
+### Requirement: Render shared Member guidance using the Run communication tag
 
-The message and localization packages SHALL expose domain-independent keys,
-values, and rendering for external plugins and other features. They SHALL
-remain independent of Formation and Herdr. Consuming adapters SHALL own
-their domain-specific wording and delivery behavior. The API server SHALL
+The Worker SHALL render Azami-authored Member guidance with the message
+key, named values, and communication tag recorded for the Run. The API
+server SHALL supply the facts independently of locale. The Worker SHALL
+apply the Message delivery envelope and preserve the submitted body.
+
+#### Scenario: Render guidance with the recorded Run language
+
+- **WHEN** Japanese communication was recorded at Run start and the Worker receives shared instructions with a body
+- **THEN** the Worker renders the common guidance in Japanese, followed by the verbatim body and the separately framed correlation token
+- **AND** the same Run uses Japanese guidance after a repository configuration change
+
+### Requirement: Expose reusable localization and message values
+
+The localization package SHALL expose domain-independent keys, values,
+and rendering for external plugins and other features. It SHALL remain
+independent of Formation and Herdr. Consuming adapters SHALL own
+domain-specific wording and delivery behavior. The API server SHALL
 remain independent of the localization package.
 
 #### Scenario: Translate a plugin-owned message
 
-- **WHEN** an external plugin supplies its own catalog, Japanese locale, and named values to the public APIs
+- **WHEN** an external plugin supplies its own catalog, Japanese locale, and named values
 - **THEN** it receives the Japanese message without using Formation or Herdr types
 
-#### Scenario: Reuse message data in another feature
+#### Scenario: Reuse message values in another feature
 
 - **WHEN** a feature outside Formation builds a message with its own key and scalar values
-- **THEN** it can use the same public types and render that message from its own catalog
+- **THEN** it can render the message from its own catalog using the same public API
 
 ### Requirement: Keep machine-readable output independent of language
 
