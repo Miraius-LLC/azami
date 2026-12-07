@@ -81,6 +81,9 @@ Web UI, and Worker-side plugin integration belong as they are implemented.
 - `packages/i18n` selects the presentation language and renders
   caller-supplied Fluent catalogs. Clients supply resolved configuration
   inputs and own product wording. The package has no workspace dependencies.
+- `packages/agent-runtime` owns runtime definitions and their validation.
+  It has no workspace dependencies. The Worker and its adapters own live
+  session observations and delivery.
 - `packages/core` owns the internal hook runtime.
 - The `azami-plugin` crate in `packages/plugin` owns the public hook and
   versioned wire contracts,

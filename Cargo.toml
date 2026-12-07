@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "domain/formation",
+    "packages/agent-runtime",
     "packages/client",
     "packages/config",
     "packages/core",

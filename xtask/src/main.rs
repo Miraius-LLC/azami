@@ -222,6 +222,11 @@ const DEPENDENCY_RULES: &[DependencyRule] = &[
         ]),
     },
     DependencyRule {
+        crates: &["azami-agent-runtime"],
+        row: "packages/agent-runtime",
+        allowed: Some(&[]),
+    },
+    DependencyRule {
         crates: &["azami-application"],
         row: "packages/application",
         allowed: Some(&["packages/storage", "packages/core", "domain/"]),
@@ -457,6 +462,22 @@ mod tests {
             [
                 "Workspace rule packages/client forbids azami-client -> azami-config.",
                 "Workspace rule packages/client forbids azami-client -> azami-formation.",
+            ]
+        );
+    }
+
+    #[test]
+    fn agent_runtime_has_no_workspace_dependencies() {
+        let edges = BTreeSet::from([
+            ("azami-agent-runtime", "azami-formation"),
+            ("azami-agent-runtime", "azami-plugin-herdr"),
+        ]);
+
+        assert_eq!(
+            dependency_violations(&edges),
+            [
+                "Workspace rule packages/agent-runtime forbids azami-agent-runtime -> azami-formation.",
+                "Workspace rule packages/agent-runtime forbids azami-agent-runtime -> azami-plugin-herdr.",
             ]
         );
     }

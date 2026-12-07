@@ -196,3 +196,9 @@ treats an omitted route array as empty. Catalog validation should reject
 duplicate IDs, unsupported host keys, blank aliases, and duplicate aliases
 both within one definition and across definitions in the same host namespace. Delivery tests should verify that a possible
 submission prevents the next candidate from receiving input.
+
+## Implementation
+
+- [x] Register `azami-agent-runtime` in the workspace and enforce its dependency boundary.
+- [ ] Bundle the Claude Code and Codex TOML definitions and add strict, version-aware loading.
+- [ ] Validate ordered native routes and resolve host aliases with catalog-wide collision checks.
