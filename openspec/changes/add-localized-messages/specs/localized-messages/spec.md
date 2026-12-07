@@ -62,6 +62,23 @@ The fallback language SHALL be English.
 - **WHEN** no override exists and macOS lists `fr-CA` before `ja-JP` in its preferred languages
 - **THEN** the presentation language is Japanese
 
+### Requirement: Keep language lookup independent of command failures
+
+A missing user config file or an absent or empty `lang` SHALL allow OS
+selection. If language lookup cannot read or parse the user config, or
+`lang` has the wrong type, it SHALL select English without failing the
+invocation. Commands SHALL retain their own configuration validation.
+
+#### Scenario: Show help or version with unreadable language configuration
+
+- **WHEN** no explicit language override is present, the user config is unreadable or invalid, and the user requests help or version
+- **THEN** output is English on standard output and the invocation exits with status 0
+
+#### Scenario: Keep server configuration failures actionable
+
+- **WHEN** the server command cannot load needed operational configuration
+- **THEN** it reports the failure through the existing CLI failure contract
+
 ### Requirement: Normalize the winning language preference
 
 Clients SHALL normalize preferences to their primary language subtag.

@@ -78,8 +78,9 @@ the request context before rendering and set the page's `lang` attribute.
 Serve localized pages with `Vary: Accept-Language` when they are cacheable.
 The Web presentation layer is an Azami API client even when its HTML is
 server-rendered. It translates API error facts for each request. The
-`apps/server` API and operational logs remain locale-independent.
-[Topcoat header parser source](https://docs.rs/crate/topcoat-l10n/0.12.1/source/src/request.rs).
+`apps/server` API and operational logs remain locale-independent. Web
+requests get no language overrides from the host process's environment
+or configuration. [Topcoat header parser source](https://docs.rs/crate/topcoat-l10n/0.12.1/source/src/request.rs).
 
 ### Resolve one language per rendering context
 
@@ -95,10 +96,14 @@ first one that normalizes to `en` or `ja`. Skip unsupported tags and
 C/POSIX in this list. Fall back to English if none match. On Linux the
 crate reads the ordered `LANGUAGE` entries first, followed by `LC_ALL`,
 `LC_MESSAGES`, and `LANG`. On macOS it reads the OS preferred-language
-list. This is ordered message-language matching. The Web presentation
+list. Azami uses this candidate order even when a Linux locale variable
+is set to C. GNU gettext ignores `LANGUAGE` under the C locale. Scripts
+can set `AZAMI_LANG=en` to select English presentation explicitly.
+The Web presentation
 layer uses the request's browser preferences in the OS input slot.
 [Linux locale source](https://docs.rs/crate/sys-locale/0.3.2/source/src/unix.rs),
-[macOS locale source](https://docs.rs/crate/sys-locale/0.3.2/source/src/apple.rs).
+[macOS locale source](https://docs.rs/crate/sys-locale/0.3.2/source/src/apple.rs),
+[GNU gettext LANGUAGE handling](https://www.gnu.org/software/gettext/manual/html_node/The-LANGUAGE-variable.html).
 
 Read `lang` only from the user configuration layer. Use
 `$XDG_CONFIG_HOME/azami/config.toml` when `XDG_CONFIG_HOME` is an absolute
@@ -150,8 +155,9 @@ in [ADR 0002](../../../docs/adr/0002-layout-and-boundaries.md#workspace-dependen
 Expose a versioned public Rust API from `azami-i18n` for locale selection,
 validated catalog construction, and rendering a message key with named
 values. Apply semantic versioning to the API and the supported catalog
-format. Plugin authors may embed their own resources and use the API in
-their presentation code. Keep the bundled catalog private and keep the
+format. External plugin authors may embed their own resources and use
+the API in their presentation code. The bundled Herdr plugin keeps its
+existing dependency boundary and obtains picker rendering through the CLI. Keep the bundled catalog private and keep the
 public hook and wire contracts in `azami-plugin-api`. Explain in
 [ADR 0006](../../../docs/adr/0006-plugins.md#hooks-and-manifest) that this
 optional presentation library is independent of the required plugin
@@ -172,8 +178,9 @@ For an application error, the server returns a canonical code and named,
 typed interpolation values approved for display. Transport status continues
 to follow its existing contract. The server keeps operating logs in
 English. Renderers resolve the code to a catalog entry, apply the values,
-and use a generic localized diagnostic with the original code when a new
-server code is unknown to an older client. Never send raw driver errors or
+and use a generic localized diagnostic with the original code when a
+server code is unknown or a required interpolation value is missing or
+has an incompatible type. Never send raw driver errors or
 secrets as interpolation values. Renderers escape values for the target
 surface.
 
@@ -185,7 +192,8 @@ their canonical shape. Use `set_use_isolating(false)` for the terminal and
 JSON Fluent bundles so formatting adds no directional marks around
 interpolated literal values. Keep corrective command strings as typed data.
 Logs use the existing English representation
-independently of the selected display language. This preserves the
+independently of the selected display language. MCP exposes canonical
+English machine output. This preserves the
 [CLI conventions](../../../docs/conventions/cli.md#agent-first-interface)
 and permits multiple client languages on one server.
 

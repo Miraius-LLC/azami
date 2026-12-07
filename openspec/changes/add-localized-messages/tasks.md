@@ -11,9 +11,11 @@
   `LANGUAGE` and POSIX ordering, macOS preference ordering, and English
   fallback when no OS preference matches.
 - [ ] 1.3 Read the user `lang` key from the existing user config location.
-  Verify the home directory default, the absolute XDG override, and server startup
-  with the shared key present. Verify that system and project files
-  reject the user-only key.
+  Verify the default and absolute XDG paths and reject `lang` in system
+  and project files. Test missing config falling through to the OS and
+  unreadable or invalid config selecting English for successful help and
+  version. Test server startup with valid `lang` and its existing failure
+  report for invalid operational configuration.
 - [ ] 1.4 Expose the locale and catalog rendering API under semantic
   versioning. Document the optional presentation library in ADR 0006.
   Exercise an external plugin-style catalog in both languages and verify
@@ -31,9 +33,9 @@
 - [ ] 2.2 Render the Herdr Formation picker's labels, prompts, and feedback
   in the CLI invoked by the Herdr UI manifest. Test both languages and verify
   that the selected Formation identity and user-authored text stay intact.
-- [ ] 2.3 Document the terminal and JSON renderings of the shared failure
-  record in the CLI conventions and failure contract, with the same
-  message identity and arguments in both presentations. Compare code, retry
+- [ ] 2.3 Update the CLI conventions and the `Actionable failure reports`
+  requirement introduced by `define-cli-failures`. Define parity as the
+  same message identity and arguments in both renderings. Compare code, retry
   safety, next commands, stream routing, and exit status across languages.
   Verify that `--json` and logs use canonical English output, and that
   formatting adds no directional marks to literal values.
@@ -45,8 +47,9 @@
   verify compatibility. Exercise a locale-independent error payload
   containing no localized prose or sensitive data.
 - [ ] 3.2 Render the same server error facts in English and Japanese on
-  clients using one server. Test a code unknown to an older client and
-  confirm the generic localized diagnostic retains the original code.
+  clients using one server. Test an unknown code and a known code with
+  missing or incompatible values. Verify the generic localized diagnostic
+  retains the original code.
 
 ## Future Web UI
 
