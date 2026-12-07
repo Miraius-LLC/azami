@@ -23,13 +23,13 @@ identifiers pass through as data.
 | Policy | Owner and input | Applies to |
 | --- | --- | --- |
 | Display language | Each client resolves `--lang`, `AZAMI_LANG`, the user's `lang` setting, and its locale preferences. In Web rendering the browser supplies the preference. | Azami-authored CLI, picker, and Web UI text. |
-| Communication language | Repository policy in `azami.toml`, provisionally named `language.communication`. | Message bodies, Assignment text, and reports in that repository's Formation. |
-| Artifact language | Repository policy in `azami.toml`, provisionally named `language.artifact`. | Code, comments, documentation, and commit messages. |
+| Communication language | Repository policy in `azami.toml`, `language.communication`. | Message bodies, Assignment text, and reports in that repository's Formation. |
+| Artifact language | Repository policy in `azami.toml`, `language.artifact`. | Code, comments, documentation, and commit messages. |
 
 The shared configuration change, `add-shared-config`, owns the repository
-schema and final key names. The display setting keeps the existing
-`lang` spelling in the user configuration. The repository file holds
-communication and artifact policies. Member guidance and Message handling
+schema. The `[language]` table in `azami.toml` has `communication` and
+`artifact` keys with language tags such as `ja` and `en`. The display
+setting uses `lang` in the user configuration and has no repository key. Member guidance and Message handling
 consume those policies through their own adapters.
 
 Localization handles display language. It passes through Message bodies,

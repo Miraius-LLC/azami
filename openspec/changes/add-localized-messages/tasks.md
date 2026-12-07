@@ -23,10 +23,10 @@
 - [ ] 1.5 Update ADR 0002 and xtask to permit the chosen client and protocol
   edges. Test rejection of direct and transitive paths from either reusable
   package to Formation or Herdr, and from the API server to `azami-i18n`.
-- [ ] 1.6 Align the repository policy names with `add-shared-config`.
-  Test two users with different display languages in one repository.
-  Verify the communication and artifact policies and stored text agree.
-
+- [ ] 1.6 Verify the integration with `add-shared-config`: use
+  `language.communication` and `language.artifact` as repository policies.
+  Test two display languages in one repository and verify the policies
+  and stored text agree.
 
 ## 2. CLI and Herdr presentation
 
