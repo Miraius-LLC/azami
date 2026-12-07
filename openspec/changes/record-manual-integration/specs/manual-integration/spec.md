@@ -1,0 +1,179 @@
+# Manual integration
+
+## Purpose
+
+Authorize a Candidate for manual integration, verify its Git outcome, and
+retain the facts needed to explain and replay Assignment closure.
+
+## ADDED Requirements
+
+### Requirement: Evaluate a fixed Candidate under repository policy
+
+The server SHALL bind a Candidate to its Run, Assignment, repository, base,
+head, and target ref. It SHALL evaluate the policy at the fixed integration
+base and record its revision, path, digest, and decision evidence. The server
+SHALL apply shipping settings from `azami-config` and server deployment locks.
+
+#### Scenario: Return an established policy failure
+
+- **WHEN** available evidence establishes that a Candidate fails an applicable rule
+- **THEN** the server records a policy-attributed `candidate_declined` with the reason and evidence and returns the result to the assigned Member for rework
+- **AND** the Assignment stays open without Integration authorization
+
+#### Scenario: Hold inconclusive evidence
+
+- **WHEN** required evidence is missing, stale, unavailable, or inconclusive
+- **THEN** the Candidate remains pending with the unresolved reason
+- **AND** a hold grants no authorization and requires no coordinator exception decision
+
+#### Scenario: Route a policy exception
+
+- **WHEN** repository rules cannot decide an otherwise assessable Candidate, including an unclassified change type
+- **THEN** the server routes the exception to the coordinator and records the actor, rationale, and evidence for the decision
+- **AND** acceptance still requires satisfaction of the applicable review and check rules
+
+#### Scenario: Evaluate a Candidate that edits its own policy
+
+- **WHEN** a Candidate changes review requirements or automatic acceptance
+- **THEN** the server evaluates it using the policy at its fixed integration base
+- **AND** the Candidate's changes do not determine its own eligibility
+
+### Requirement: Enforce repository review rules
+
+Only repository rules SHALL determine independent review requirements.
+Coordinator decisions SHALL preserve those requirements.
+
+#### Scenario: Decline a request to waive review
+
+- **WHEN** the fixed repository policy requires independent review and a coordinator attempts to waive it
+- **THEN** the server retains the review requirement and grants no authorization based on the waiver
+
+### Requirement: Authorize manual integration
+
+Formation SHALL record `candidate_accepted` for a policy-qualified Candidate
+and its fixed target ref. The evaluator SHALL authorize it automatically
+with effective `shipping.automatic` enabled. The coordinator SHALL accept it
+explicitly with that setting disabled. The server SHALL hand off only
+committed authorizations, and the seated Shipper Member SHALL perform the
+Git operation.
+
+#### Scenario: Hand off an automatically accepted Candidate
+
+- **WHEN** the Candidate passes all required gates and automatic acceptance is enabled
+- **THEN** the Ledger records `candidate_accepted` with the evaluator and the fixed revisions and target ref
+- **AND** the handoff refers to the recorded authorization and Git operations remain with the Shipper Member
+
+#### Scenario: Await coordinator authorization
+
+- **WHEN** the Candidate passes all required gates and automatic acceptance is disabled, including by a server deployment lock
+- **THEN** the Candidate awaits the coordinator's decision
+- **AND** the handoff becomes available only after the coordinator's acceptance commits
+
+#### Scenario: Await an occupied Shipper Role
+
+- **WHEN** the Run has no eligible Member seated in the declared Shipper Role
+- **THEN** the handoff remains pending
+- **AND** a later handoff uses the current seated Member
+
+### Requirement: Obtain attributed Git evidence through a Worker
+
+The server SHALL route a repository read to an authorized paired Worker.
+The Worker SHALL read pinned Git objects and return policy bytes with
+their path, blob identity, commit ID, and digest. The server SHALL
+correlate the response and record Worker and Node provenance. Independent
+re-verification of the Worker's Git assertion is deferred.
+
+#### Scenario: Read the fixed policy bytes
+
+- **WHEN** the server requests the policy at the Candidate's integration base
+- **THEN** the Worker reads that committed object and returns its exact bytes and identity
+- **AND** the server verifies the digest and correlates the result to the registered repository and request
+
+### Requirement: Verify Integration outcomes
+
+The Worker SHALL resolve the bound target ref to an observed tip and
+report whether the Candidate head is its ancestor in the same repository,
+with both commit IDs. Repositories using this workflow in v0.0.2 SHALL use
+fast-forward or merge commits. Only the server SHALL record verified
+landing or stop outcomes.
+
+#### Scenario: Record a verified landing
+
+- **WHEN** attributed Git evidence confirms the Candidate head is an ancestor of the observed tip of the bound target ref
+- **THEN** the server records `integration_landed` as the verifier, preserving the Candidate, target ref, observed tip, verification evidence, and any recorded authorization reference
+- **AND** an already integrated Candidate retains its observed Git evidence without a fabricated historical authorization
+
+#### Scenario: Reject substitute evidence of landing
+
+- **WHEN** a queue label, a Member report, or a patch-equivalence check indicates integration without the required ancestry evidence
+- **THEN** the server keeps the Candidate unverified and the Assignment open
+- **AND** squash or rebase history that lacks the Candidate head does not establish landing
+
+#### Scenario: Handle an inconclusive Git result
+
+- **WHEN** history is incomplete, the Worker is unavailable, or the evidence is stale, inconsistent, or attributed to another ref, Candidate, or repository
+- **THEN** the server leaves the outcome pending and records no landing
+
+#### Scenario: Record a verified terminal stop
+
+- **WHEN** the server verifies that an authorized attempt has stopped and needs intervention
+- **THEN** it records `integration_stopped` with the Candidate, target, authorization, stable reason, and supporting evidence
+- **AND** it keeps the Assignment open and routes the intervention to the affected work
+
+#### Scenario: Continue unrelated work during a stop
+
+- **WHEN** verification establishes a stop for one target
+- **THEN** only work on that target or dependent Candidates waits for resolution
+- **AND** the server continues processing unrelated work
+
+### Requirement: Close a code Assignment with verified causation
+
+Formation SHALL record an `assignment_closed` Event for integrated code
+work with `causation_id` pointing to the verified `integration_landed`
+Event for the same Run, Assignment, Candidate, and target. Its closure
+decision SHALL use persisted facts. Historical closures and closure for
+Assignments without code Candidates SHALL follow the Run lifecycle
+contract.
+
+#### Scenario: Preserve the separate facts on closure
+
+- **WHEN** Formation closes an Assignment after a verified landing
+- **THEN** the acceptance, landing, and closure remain distinct Ledger facts
+- **AND** replay restores their causal order and the Assignment's closed status
+
+### Requirement: Withdraw an authorization and reconcile uncertain work
+
+The coordinator SHALL be able to withdraw an outstanding authorization.
+The server SHALL record `integration_withdrawn` with the actor and
+authorization reference. After withdrawal, the server SHALL issue no new
+handoff or attempt under that authorization. If an earlier Git operation
+may still have had an effect, the server SHALL reconcile it against the
+target before treating Integration as resolved. An observed landing
+remains in history.
+
+#### Scenario: Resolve a withdrawn authorization
+
+- **WHEN** the coordinator withdraws authorization and no operation remains in flight or uncertain
+- **THEN** the withdrawal satisfies the Integration prerequisite for ending the Run
+- **AND** the Run lifecycle still checks its open Assignments before ending
+
+#### Scenario: Resume observation after an interrupted attempt
+
+- **WHEN** the server restarts or loses a response after a possibly effective Git operation
+- **THEN** it reconstructs pending work from the Ledger and observes the bound target before admitting a retry
+- **AND** unchanged valid authorization can be reused once the earlier effect is known
+
+### Requirement: Activate and replay new integration events safely
+
+Each new event kind SHALL start at `schema_version = 1`. The server SHALL
+apply the deployment registry's rolling activation and admission rules
+and preserve existing Ledger codecs. An operation requiring an inactive
+kind SHALL leave its facts unwritten. Existing supported operations and
+unaffected work SHALL continue. Matching retries SHALL preserve the
+original command result and event sequence.
+
+#### Scenario: Start a compatible server during a rolling update
+
+- **WHEN** an active server has not advertised support for a new Integration event kind
+- **THEN** the new write stays inactive while supported operations continue
+- **AND** once every active server supports the kind, the registry can enable it without stopping active writers
