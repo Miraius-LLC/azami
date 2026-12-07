@@ -11,8 +11,8 @@ while keeping the data consumed by scripts and tools stable.
 - Add English and Japanese messages for the CLI and the Herdr Formation
   picker in v0.0.2, including command help, option descriptions, and
   usage examples. Share Fluent resources with the future Topcoat Web UI.
-- Resolve the presentation language on the client from command, environment,
-  user configuration, and locale preferences.
+- Resolve each user's display language on the client. Keep the repository's
+  communication and artifact language policies in repository configuration.
 - Share generic message data and localization through separate public Rust
   packages. Keep product wording and delivery behavior in the consuming
   adapters so other features and plugins can reuse the same packages.

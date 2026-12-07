@@ -18,6 +18,25 @@ identifiers pass through as data.
 
 ## Decisions
 
+### Keep display, communication, and artifact language separate
+
+| Policy | Owner and input | Applies to |
+| --- | --- | --- |
+| Display language | Each client resolves `--lang`, `AZAMI_LANG`, the user's `lang` setting, and its locale preferences. In Web rendering the browser supplies the preference. | Azami-authored CLI, picker, and Web UI text. |
+| Communication language | Repository policy in `azami.toml`, provisionally named `language.communication`. | Message bodies, Assignment text, and reports in that repository's Formation. |
+| Artifact language | Repository policy in `azami.toml`, provisionally named `language.artifact`. | Code, comments, documentation, and commit messages. |
+
+The shared configuration change, `add-shared-config`, owns the repository
+schema and final key names. The display setting keeps the existing
+`lang` spelling in the user configuration. The repository file holds
+communication and artifact policies. Member guidance and Message handling
+consume those policies through their own adapters.
+
+Localization handles display language. It passes through Message bodies,
+Assignment text, reports, names, and other user content verbatim.
+People using the same repository can choose different display languages
+while operating under the same communication and artifact policies.
+
 ### Embed a shared Fluent catalog
 
 Keep one authoritative Azami product catalog in the repository-level
@@ -111,7 +130,8 @@ layer uses the request's browser preferences in the OS input slot.
 [macOS locale source](https://docs.rs/crate/sys-locale/0.3.2/source/src/apple.rs),
 [GNU gettext LANGUAGE handling](https://www.gnu.org/software/gettext/manual/html_node/The-LANGUAGE-variable.html).
 
-Read `lang` only from the user configuration layer. Use
+Read the display `lang` through `azami-config` from the user
+configuration layer. Use
 `$XDG_CONFIG_HOME/azami/config.toml` when `XDG_CONFIG_HOME` is an absolute
 path and `~/.config/azami/config.toml` otherwise. The server accepts the
 key in the user layer and ignores it for server behavior. Use a separate

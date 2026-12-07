@@ -17,6 +17,19 @@ text and identifiers SHALL retain their original values.
 - **THEN** CLI help, diagnostics, and status text and the picker's labels, prompts, and feedback use Japanese messages
 - **AND** Formation names and CLI command syntax retain their original values
 
+### Requirement: Keep display language independent of repository policies
+
+Display language SHALL be a per-user or per-request preference.
+Repository `azami.toml` SHALL carry communication and artifact language
+policies. Client renderers SHALL choose display language independently
+of those policies and preserve Message, Assignment, and report text.
+
+#### Scenario: View one repository in different languages
+
+- **WHEN** two users choose English and Japanese display languages for the same repository, which sets communication and artifact languages
+- **THEN** each user sees Azami controls in the selected display language
+- **AND** both see the same Message, Assignment, and report text and share the same repository policies
+
 ### Requirement: Localize CLI help before parsing the command
 
 The CLI SHALL accept `--lang` as a leading root option and use the

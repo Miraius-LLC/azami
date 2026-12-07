@@ -11,7 +11,7 @@
   Test the explicit precedence, empty inputs and normalization, Linux
   `LANGUAGE` and POSIX ordering, macOS preference ordering, and English
   fallback when no OS preference matches.
-- [ ] 1.3 Read the user `lang` key from the existing user config location.
+- [ ] 1.3 Read the user `lang` key through `azami-config`.
   Verify the default and absolute XDG paths and reject `lang` in system
   and project files. Test missing config falling through to the OS and
   unreadable or invalid config selecting English for successful help and
@@ -23,6 +23,10 @@
 - [ ] 1.5 Update ADR 0002 and xtask to permit the chosen client and protocol
   edges. Test rejection of direct and transitive paths from either reusable
   package to Formation or Herdr, and from the API server to `azami-i18n`.
+- [ ] 1.6 Align the repository policy names with `add-shared-config`.
+  Test two users with different display languages in one repository.
+  Verify the communication and artifact policies and stored text agree.
+
 
 ## 2. CLI and Herdr presentation
 
