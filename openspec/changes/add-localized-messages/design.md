@@ -34,9 +34,10 @@ validation, and `config explain`. Its implementation updates the
 Configuration section of the CLI conventions. Member guidance and
 Message handling obtain the policies through their own adapters.
 
-The display setting uses `lang` in the user configuration. The
-localization package uses the resolved display preference from
-`azami-config` and leaves repository policy access to its consumers.
+The display setting uses `lang` in the user configuration. The CLI
+passes the display preference provided by `azami-config` to the
+localization resolver. Only the consumers of repository policies read
+those policies.
 
 Localization handles display language. It passes through Message bodies,
 Assignment text, reports, names, and other user content verbatim.
