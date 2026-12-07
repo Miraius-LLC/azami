@@ -1,6 +1,6 @@
 ## Prerequisite
 
-- [ ] Sync or archive `formation-toml` and `establish-formation-run-lifecycle` into the main specs before archiving this change. The modified requirements update those published baselines.
+- [ ] Apply the main spec updates from `formation-toml`, then `add-shared-config`, and from `establish-formation-run-lifecycle` before archiving this change. Preserve the host validation of `[workflow]` alongside the optional shipper Role.
 
 ## 1. Shared application and seating
 

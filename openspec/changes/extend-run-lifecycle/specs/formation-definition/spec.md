@@ -23,10 +23,12 @@ a declared Role.
 
 ### Requirement: Diagnose invalid definitions
 
-The parser SHALL reject malformed TOML, unknown keys, missing required fields,
-incorrect types, unsupported versions, duplicate Role IDs, and a coordinator or
-shipper that does not name a Role. Each rejection SHALL include a human-readable
-English message and one-based line and column numbers.
+The pure parser SHALL reject malformed TOML, unknown keys outside
+`[workflow]`, missing required fields, incorrect definition field types,
+unsupported versions, duplicate Role IDs, and a coordinator or shipper
+that does not name a Role. The host SHALL validate the contents of
+`[workflow]` before creating a Run. Each rejection SHALL include a
+human-readable English message and one-based line and column numbers.
 
 #### Scenario: Repeat a Role ID
 
@@ -53,3 +55,9 @@ English message and one-based line and column numbers.
 
 - **WHEN** the root `shipper` names a Role absent from the definition
 - **THEN** the parser reports the invalid Role reference at its source location
+
+#### Scenario: Validate workflow policy with a declared shipper
+
+- **WHEN** a definition declares a valid `shipper` and a `[workflow]` table
+- **THEN** the pure parser preserves the table and its source positions and resolves the shipper Role
+- **AND** the host validates policy before creating the Run

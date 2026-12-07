@@ -32,7 +32,7 @@ The handoff keeps three kinds of Ledger records distinct.
 | --- | --- |
 | Candidate acceptance | Formation publishes `candidate_accepted` to authorize Integration. It identifies the Candidate, its fixed revisions, the repository, the target ref, and the authorization. |
 | Integration outcome | The integration side records `integration_landed` with the verified target revision or `integration_stopped` with a reason code when intervention is needed. In v0.0.2 the server records the outcome from its verification. |
-| Assignment closure | Formation records `assignment_closed` for a verified landing. Its `causation_id` references the `integration_landed` Event. |
+| Assignment closure | Formation records the `assignment_closed` fact for a verified landing. The Ledger kind is `assignment_closed_after_landing`, whose `causation_id` references the `integration_landed` Event. The existing `assignment_closed` Ledger kind retains its Member-attributed v1 payload. |
 
 Formation tracks the Assignment from the outcome. Integration uses the
 authorized change and target to track its attempts. Formation retains
