@@ -10,7 +10,8 @@ server keeps one observation view for seating and the picker.
 - Add a Worker-side observation subscription with an initial snapshot,
   ordered updates, and explicit loss of continuity.
 - Add conditional text submission. Hosts without an enforceable
-  expected-session precondition produce a visible deferral.
+  expected-session precondition report the Herdr route unavailable. The
+  Worker defers delivery visibly when no eligible route can hand off.
 - Pass a typed view of resolved, non-secret settings from the Worker to
   enabled providers.
 - Extend the public Rust API additively and check it against the previous

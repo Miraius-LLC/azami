@@ -49,13 +49,20 @@ Pass an opaque expected session binding, a target, the text, and a deadline
 to the Herdr provider. The native host must enforce the binding throughout
 submission, including any submit action. A successful earlier observation
 cannot serve as a submission guard. A missing or unverified host precondition
-yields a typed unavailable result before input, which the Worker maps to a
-visible deferral. A binding mismatch proven before input yields a definitive
-rejection. Evidence distinguishes a confirmed handoff, proven
-non-submission, and uncertainty after a possible submission. The Worker
-maps those facts into delivery outcomes. The delivery contract
-determines retry and reconciliation. This rule governs the Herdr route.
-Independently verified native agent routes retain their own contracts.
+yields a typed unavailable result before input. A binding mismatch or
+expiry before any input yields definitive non-submission. Evidence
+distinguishes confirmed handoff, definitive non-submission, and uncertainty
+after possible submission.
+
+The Worker evaluates the live session's `AgentDefinition.native_routes`
+in declared order. It can advance to another route only after establishing
+that the current route submitted no input. Once native routes are exhausted
+without submitting input, the Worker may consider Herdr only if server
+deployment policy enables `delivery.allow_herdr` (default false). The host
+must still enforce the expected-session precondition. When no eligible
+route can hand off, the Worker records a visible deferral and notifies the
+coordinator through Message Delivery. A possible submission requires
+reconciliation of the original attempt under the delivery contract.
 
 ### Pass resolved settings at activation
 
@@ -65,7 +72,9 @@ the view only as part of enabled Worker-side activation. The settings type
 belongs to the public plugin contract. Configuration sources, precedence,
 validation, defaults, and keys belong to `azami-config`. The provider
 receives neither credentials nor a resolver and does not reopen configuration
-sources. Herdr UI actions that launch the CLI use that process's resolver.
+sources. The Worker applies `delivery.allow_herdr` as server deployment
+policy at route selection. Herdr UI actions that launch the CLI use that
+process's resolver.
 
 ### Check Rust API compatibility against the previous release
 

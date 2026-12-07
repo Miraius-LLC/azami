@@ -7,8 +7,8 @@
 ## 2. Provider behavior
 
 - [ ] 2.1 Implement native Herdr snapshot and ordered update handling in the provider. With a fake host, test a gap, disconnect, and resnapshot before the Worker marks observations current.
-- [ ] 2.2 Implement host-enforced expected-session submission and deadline handling. Test confirmed handoff, a session replacement at submission, missing support, a deadline before input, and uncertain completion after possible input. Assert zero input and submit actions in the missing-support and binding-mismatch cases.
-- [ ] 2.3 Map provider outcomes in the Worker. Verify a visible deferral for a host without the guard and preserve uncertainty for delivery reconciliation.
+- [ ] 2.2 Implement host-enforced expected-session submission and deadline handling. Test confirmed handoff, a session replacement at submission, missing support, a deadline before input, and uncertain completion after possible input. Assert zero input and submit actions for missing support, binding mismatch, and expiry before input. Assert definitive non-submission for binding mismatch and expiry before input.
+- [ ] 2.3 Map provider outcomes in the Worker. Test declared native route order, Herdr eligibility under server deployment policy, visible deferral and coordinator notification when no route can hand off, and reconciliation after a possible submission.
 
 ## 3. Integration and measurement
 

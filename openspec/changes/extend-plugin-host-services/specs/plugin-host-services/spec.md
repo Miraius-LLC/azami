@@ -38,8 +38,7 @@ The Herdr provider SHALL submit text only when the native host can enforce the
 expected session binding at submission, including any submit action. The
 submission contract SHALL carry the expected binding and deadline and expose
 typed outcomes for confirmed handoff, definitive non-submission, and
-uncertainty. The Worker SHALL make an unavailable guarded route visible as
-a deferral.
+uncertainty. Expiry before input SHALL produce definitive non-submission.
 
 #### Scenario: The session changes immediately before submission
 
@@ -51,7 +50,13 @@ a deferral.
 
 - **WHEN** the host lacks a verifiable expected-session precondition for this route
 - **THEN** the provider returns an unavailable route before sending input
-- **AND** the Worker exposes the deferral
+- **AND** if no eligible route can hand off, the Worker exposes the deferral and notifies the coordinator
+
+#### Scenario: The deadline expires before input
+
+- **WHEN** the submission deadline expires before the host sends any input
+- **THEN** the host sends neither text nor a submit action
+- **AND** the provider reports definitive non-submission
 
 #### Scenario: The host confirms handoff
 
@@ -63,6 +68,26 @@ a deferral.
 - **WHEN** a timeout or disconnect occurs after input may have been submitted
 - **THEN** the provider reports uncertainty
 - **AND** it does not repeat the submission
+
+### Requirement: Worker delivery route eligibility
+
+The Worker SHALL evaluate `AgentDefinition.native_routes` in declared order
+for the live session. It SHALL advance to another route only after
+establishing that no input was submitted. The Worker SHALL consider Herdr
+only after exhausting the native routes without submission and when server
+deployment policy enables `delivery.allow_herdr`, which defaults to false.
+When no eligible route can hand off, the Worker SHALL keep the Delivery
+visibly deferred and notify the coordinator.
+
+#### Scenario: Native routes are tried in declared order
+
+- **WHEN** the first declared native route is unavailable and the Worker establishes that it submitted no input
+- **THEN** the Worker evaluates the next declared route for the live session
+
+#### Scenario: Deployment policy disables Herdr fallback
+
+- **WHEN** the native routes are exhausted without submission and server deployment policy disables `delivery.allow_herdr`
+- **THEN** the Worker does not attempt Herdr and exposes the deferral to the coordinator
 
 ### Requirement: Resolved settings at provider activation
 
