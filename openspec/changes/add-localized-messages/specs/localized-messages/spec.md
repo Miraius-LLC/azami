@@ -237,12 +237,18 @@ next commands, stream routing, and exit codes across language choices.
 ### Requirement: Reuse localization when the Web UI adds localized presentation
 
 When the Web UI adds localized presentation, it SHALL use the shared
-catalog, taking the browser preference from `Accept-Language` in place
-of OS locale variables. The Web presentation layer SHALL translate
+catalog and select the viewer's explicit presentation preference before
+the ordered browser preferences from `Accept-Language`. The Web
+presentation layer SHALL translate
 server error facts with the request's selected language.
 
 #### Scenario: Use the Web UI browser language
 
-- **WHEN** a request to the localized Web UI has `Accept-Language: ja-JP,en;q=0.5`
+- **WHEN** a viewer has no explicit preference and requests the localized Web UI with `Accept-Language: ja-JP,en;q=0.5`
 - **THEN** the Web presentation layer renders Japanese HTML even if the API server runs with an English locale
 - **AND** an English request can receive English HTML from the same deployment
+
+#### Scenario: Prefer an explicit Web display language
+
+- **WHEN** a viewer explicitly selects English and the browser prefers Japanese
+- **THEN** the Web presentation layer renders English for that viewer

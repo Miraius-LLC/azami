@@ -2,7 +2,7 @@
 
 The locale resolver and catalog can be developed independently. Before
 integrating client configuration, implement the display preference API
-and repository language schema from `add-shared-config` in `azami-config`.
+and language policy schema from `add-shared-config` in `azami-config`.
 Then wire the shared lookup into the CLI and picker and verify the
 repository-policy scenarios.
 
@@ -32,9 +32,9 @@ repository-policy scenarios.
   Web dependency edges. Test that `azami-i18n` cannot reach Formation or
   Herdr and that the API server cannot reach `azami-i18n` transitively.
 - [ ] 1.6 Verify the integration with `add-shared-config`: use
-  `language.communication` and `language.artifact` as repository policies.
-  Test two display languages in one repository and verify the policies
-  and stored text agree.
+  the resolved `language.communication` and `language.artifact` policies.
+  Test two display languages with the same resolved policy and verify
+  that both renderers preserve stored text.
 
 ## 2. CLI and Herdr presentation
 
@@ -96,7 +96,8 @@ repository-policy scenarios.
   resources directly. Verify standalone source packaging and run the
   Topcoat checker for Web messages. Keep coverage of CLI-only keys in
   the shared catalog tests.
-- Verify request-local rendering from `Accept-Language` in Japanese and
+- Verify explicit viewer preference takes precedence over browser
+  languages. Verify request-local rendering from `Accept-Language` in Japanese and
   English against one API server, including missing and unsupported
   preferences. Keep English machine output. Verify cacheable responses
   vary by the browser's language header.

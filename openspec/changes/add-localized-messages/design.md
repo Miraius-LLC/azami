@@ -22,17 +22,17 @@ identifiers pass through as data.
 
 | Policy | Owner and input | Applies to |
 | --- | --- | --- |
-| Display language | Each client resolves `--lang`, `AZAMI_LANG`, the user's `lang` setting, and its locale preferences. In Web rendering the browser supplies the preference. | Azami-authored CLI, picker, and Web UI text. |
-| Communication language | Repository policy `language.communication`. | Message bodies, Assignment text, and reports in that repository's Formation. |
-| Artifact language | Repository policy `language.artifact`. | Code, comments, documentation, and commit messages. |
+| Display language | Each client resolves `--lang`, `AZAMI_LANG`, the user's `lang` setting, and its locale preferences. Web rendering uses a viewer preference, then the browser preferences. | Azami-authored CLI, picker, and Web UI text. |
+| Communication language | Effective `language.communication` policy. | Message bodies, Assignment text, and reports in that repository's Formation. |
+| Artifact language | Effective `language.artifact` policy. | Code, comments, documentation, and commit messages. |
 
-The shared configuration change, `add-shared-config`, owns repository
-language policy storage. The table names the policy fields its consumers
-use. Shared configuration also owns the file location and its relation
-to project operational settings, including precedence, unknown-key
-validation, and `config explain`. Its implementation updates the
-Configuration section of the CLI conventions. Member guidance and
-Message handling obtain the policies through their own adapters.
+The [shared configuration key registry](../add-shared-config/keys.md)
+defines the sources for `lang`, `language.communication`, and
+`language.artifact`. A repository can supply the last two keys through
+its `[language]` table. Use the resolved policy from shared configuration
+even when another allowed layer supplies the value. Shared configuration
+owns source precedence, validation, and `config explain`. Member guidance
+and Message handling obtain the policies through their own adapters.
 
 The display setting uses `lang` in the user configuration. The CLI
 passes the display preference provided by `azami-config` to the
@@ -101,13 +101,18 @@ when wiring the Web renderer.
 [macro path resolution and embedding source](https://docs.rs/crate/topcoat-l10n-grammar/0.12.1/source/src/fluent/messages.rs),
 [Topcoat catalog source](https://docs.rs/crate/topcoat-l10n/0.12.1/source/src/fluent/catalog.rs).
 
-Use Topcoat's `accept_language` in a request layer. It orders valid tags
+Resolve the Web viewer's explicit presentation preference first. Normalize
+it to a supported primary language, falling back to English for an
+unsupported explicit value. With no explicit preference, use Topcoat's
+`accept_language` in a request layer. It orders valid tags
 by preference, keeping header order for ties and skipping wildcard and
 zero-weight entries. Match its ordered preferences against `en` and
 `ja`, normalizing regional tags to the supported primary language.
 Choose English when none match. Put that locale in
 the request context before rendering and set the page's `lang` attribute.
-Serve localized pages with `Vary: Accept-Language` when they are cacheable.
+For cacheable browser-negotiated pages use `Vary: Accept-Language`.
+Prevent shared caching across viewers when an explicit preference
+affects the response.
 The Web presentation layer is an Azami API client even when its HTML is
 server-rendered. It translates API error facts for each request. The
 `apps/server` API and operational logs remain locale-independent. Web
@@ -209,7 +214,7 @@ Apply semantic versioning to the public Rust API and supported catalog
 format. Document an optional Cargo Git dependency pinned to an Azami
 release tag for standalone Rust plugins outside the Azami workspace.
 The crate stays unpublished on registries. External callers supply their
-own keys and resources. Keep the product catalog private. Record this
+own keys and resources. Keep the product catalog outside the library's public API. Record this
 distribution path in ADR 0002 and the
 [public plugin contracts](../../../docs/adr/0006-plugins.md#hooks-and-manifest).
 Bundled plugins keep their workspace dependency rules and the Herdr
@@ -234,7 +239,7 @@ for Azami-authored seating notices and shared Assignment instructions
 from the Delivery record owned by `add-message-delivery`. The Worker
 embeds the shared product catalog and passes it to `azami-i18n` to render
 guidance using the recorded Run tag.
-Changes to repository settings affect later Runs. Display language and
+Changes to the effective communication policy affect later Runs. Display language and
 artifact language do not enter this rendering path. The server supplies
 the recorded facts and keeps API errors, Receipts, and logs independent
 of language. For a Run recorded before the communication tag was
@@ -271,8 +276,9 @@ and inbox views from its typed facts using the viewer's display language.
 For seating, Run start, and Run end, localize the label for the actor
 recorded by the lifecycle Event. Preserve the identity and actor kind
 provided by `extend-run-lifecycle`, which owns the actor provenance and
-lifecycle Events. Use the operator and coordinator Member terminology
-defined in the domain glossary updated by ADR 0008.
+lifecycle Events. Use the [Operator and coordinator Member terminology](../../../CONTEXT.md#formation)
+from the domain glossary and preserve the separation described by
+[ADR 0008](../../../docs/adr/0008-separate-formation-from-integration.md).
 `connect-workers-to-server` owns Member token issuance and binding to
 the Worker-verified pane and session.
 

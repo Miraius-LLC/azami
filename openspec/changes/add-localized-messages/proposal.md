@@ -12,7 +12,8 @@ while keeping the data consumed by scripts and tools stable.
   picker in v0.0.2, including command help, option descriptions, and
   usage examples. Share Fluent resources with the future Topcoat Web UI.
 - Resolve each user's display language on the client. Keep the repository's
-  communication and artifact language policies in repository configuration.
+  communication and artifact language policies in shared configuration,
+  with repository overrides defined in its key registry.
 - Put generic message keys, named values, locale selection, and rendering
   in the public `azami-i18n` package. Keep product wording and delivery
   behavior in the consuming adapters.
@@ -39,12 +40,13 @@ classification, retry safety, next commands, and exit statuses retain their
 existing meanings.
 
 The `add-shared-config` change supplies the `azami-config` display
-preference API and repository policy schema. Implement those interfaces
+preference API and language policy schema. Implement those interfaces
 before wiring localization into client entry points.
-After the ADR 0008 glossary and `add-shared-config` proposals, land this
-proposal before the Worker connection, lifecycle, picker, and Message
-delivery proposals. The catalog and rendering can be specified and
-tested with fixtures before those consumers integrate them.
+This proposal builds on the ADR 0008 glossary and `add-shared-config`.
+The Worker connection, lifecycle, picker, and Message delivery proposals
+integrate later. Until then, the catalog and Worker rendering can be
+tested with fixtures. Enable the production handoff integration after
+the lifecycle and Delivery contracts are available.
 `extend-run-lifecycle` owns the Run start and end Events and actor
 provenance. `connect-workers-to-server` owns Member token issuance.
 `add-message-delivery` owns persisted guidance keys and named arguments
