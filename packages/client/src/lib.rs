@@ -5,8 +5,9 @@
 use std::{error::Error, fmt, io, net::IpAddr, sync::Arc, time::Duration};
 
 use azami_protocol::azami::v1::{
-    HandshakeRequest, HandshakeResponse, HandshakeServiceClient, PeerCompatibility,
-    handshake_response::Outcome,
+    FormationServiceClient, HandshakeRequest, HandshakeResponse, HandshakeServiceClient,
+    ListAssignmentReportsRequest, ListAssignmentReportsResponse, PeerCompatibility,
+    StartRunRequest, StartRunResponse, handshake_response::Outcome,
 };
 use connectrpc::{
     ConnectError, ErrorCode,
@@ -23,7 +24,7 @@ use tokio::time::{Instant, sleep, timeout_at};
 
 const MINIMUM_WIRE_VERSION: u32 = 1;
 const HIGHEST_WIRE_VERSION: u32 = 1;
-const HANDSHAKE_RETRY_DELAY: Duration = Duration::from_millis(25);
+const UNARY_RETRY_DELAY: Duration = Duration::from_millis(25);
 
 /// The credential for the identity the caller intends to authenticate.
 pub enum Credential {
@@ -73,6 +74,19 @@ pub enum ClientError {
     ServerErrorUnknown,
     DeadlineExceeded,
     Unavailable,
+    OutcomeUnknown,
+}
+
+/// Recovery guidance independent of CLI commands and display language.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RecoveryAction {
+    InspectConfiguration,
+    RestoreEnrollment,
+    RestoreMember,
+    UpdateClient,
+    CheckVersion,
+    RetrySameOperation,
+    InspectOutcome,
 }
 
 impl ClientError {
@@ -87,12 +101,27 @@ impl ClientError {
             Self::ServerErrorUnknown => "client_server_error_unknown",
             Self::DeadlineExceeded => "client_deadline_exceeded",
             Self::Unavailable => "client_unavailable",
+            Self::OutcomeUnknown => "client_outcome_unknown",
         }
     }
 
-    /// Whether the caller can repeat the handshake using the same inputs.
+    /// Whether the caller can repeat the operation with the original inputs.
     pub fn retry_safe(self) -> bool {
         matches!(self, Self::DeadlineExceeded | Self::Unavailable)
+    }
+
+    pub fn next_action(self) -> RecoveryAction {
+        match self {
+            Self::InvalidConfiguration | Self::EndpointRejected | Self::TlsFailed => {
+                RecoveryAction::InspectConfiguration
+            }
+            Self::AuthenticationFailed => RecoveryAction::RestoreEnrollment,
+            Self::MemberCredentialRejected => RecoveryAction::RestoreMember,
+            Self::ProtocolIncompatible => RecoveryAction::UpdateClient,
+            Self::ServerErrorUnknown => RecoveryAction::CheckVersion,
+            Self::DeadlineExceeded | Self::Unavailable => RecoveryAction::RetrySameOperation,
+            Self::OutcomeUnknown => RecoveryAction::InspectOutcome,
+        }
     }
 }
 
@@ -109,6 +138,21 @@ pub struct Client {
     origin: Uri,
     unary_budget: Duration,
     credential: Credential,
+}
+
+#[derive(Clone, Copy)]
+enum ReplayPolicy {
+    ReadOnly,
+    RunStart { has_command_id: bool },
+}
+
+impl ReplayPolicy {
+    fn permits_replay(self, wire_version: u32) -> bool {
+        match self {
+            Self::ReadOnly => true,
+            Self::RunStart { has_command_id } => wire_version == 1 && has_command_id,
+        }
+    }
 }
 
 impl Client {
@@ -131,21 +175,103 @@ impl Client {
     ///
     /// Each invocation, including after a reconnect, negotiates from scratch.
     pub async fn connect(&self) -> Result<u32, ClientError> {
+        self.with_one_retry(async |deadline| {
+            let (transport, config, bearer) = self.prepare()?;
+            let client = HandshakeServiceClient::new(transport, config);
+            self.handshake(&client, &bearer, deadline).await
+        })
+        .await
+    }
+
+    /// Start a Run using the caller's command identity and Formation payload.
+    ///
+    /// Wire v1 guarantees a stable result for the same command. Replays retain
+    /// the original request, authenticated credential, and configured origin.
+    pub async fn start_run(
+        &self,
+        request: StartRunRequest,
+    ) -> Result<StartRunResponse, ClientError> {
+        let has_command_id = !request.command_id.trim().is_empty();
+        self.formation_unary(
+            ReplayPolicy::RunStart { has_command_id },
+            async |client, options| {
+                client
+                    .start_run_with_options(request.clone(), options)
+                    .await
+                    .map(|response| response.into_owned())
+            },
+        )
+        .await
+    }
+
+    /// Read a page of Assignment reports through an authenticated connection.
+    pub async fn list_assignment_reports(
+        &self,
+        request: ListAssignmentReportsRequest,
+    ) -> Result<ListAssignmentReportsResponse, ClientError> {
+        self.formation_unary(ReplayPolicy::ReadOnly, async |client, options| {
+            client
+                .list_assignment_reports_with_options(request.clone(), options)
+                .await
+                .map(|response| response.into_owned())
+        })
+        .await
+    }
+
+    async fn formation_unary<T>(
+        &self,
+        policy: ReplayPolicy,
+        call: impl AsyncFn(
+            &FormationServiceClient<OriginTransport>,
+            CallOptions,
+        ) -> Result<T, ConnectError>,
+    ) -> Result<T, ClientError> {
+        self.with_one_retry(async |deadline| {
+            let (transport, config, bearer) = self.prepare()?;
+            let handshake = HandshakeServiceClient::new(transport.clone(), config.clone());
+            let wire_version = self.handshake(&handshake, &bearer, deadline).await?;
+            let replay_safe = policy.permits_replay(wire_version);
+            let client = FormationServiceClient::new(transport, config);
+            let options = call_options(&bearer, deadline)?;
+            match timeout_at(deadline, call(&client, options)).await {
+                Ok(Ok(response)) => Ok(response),
+                Ok(Err(error)) => {
+                    let unsent = connect_failed_before_dispatch(&error);
+                    let error = self.classify_rpc_error(error);
+                    Err(if error.retry_safe() && !replay_safe && !unsent {
+                        ClientError::OutcomeUnknown
+                    } else {
+                        error
+                    })
+                }
+                Err(_) if !replay_safe => Err(ClientError::OutcomeUnknown),
+                Err(_) => Err(ClientError::DeadlineExceeded),
+            }
+        })
+        .await
+    }
+
+    async fn with_one_retry<T>(
+        &self,
+        attempt: impl AsyncFn(Instant) -> Result<T, ClientError>,
+    ) -> Result<T, ClientError> {
         let deadline = Instant::now()
             .checked_add(self.unary_budget)
             .ok_or(ClientError::InvalidConfiguration)?;
-        let transport = OriginTransport::new()?;
-        let config = ClientConfig::new(self.origin.clone());
-        let client = HandshakeServiceClient::new(transport, config);
-        let bearer = self.credential.bearer_header()?;
-        let result = self.handshake(&client, &bearer, deadline).await;
-        if result == Err(ClientError::Unavailable)
-            && deadline.saturating_duration_since(Instant::now()) > HANDSHAKE_RETRY_DELAY
+        let result = attempt(deadline).await;
+        if matches!(&result, Err(ClientError::Unavailable))
+            && deadline.saturating_duration_since(Instant::now()) > UNARY_RETRY_DELAY
         {
-            sleep(HANDSHAKE_RETRY_DELAY).await;
-            return self.handshake(&client, &bearer, deadline).await;
+            sleep(UNARY_RETRY_DELAY).await;
+            return attempt(deadline).await;
         }
         result
+    }
+
+    fn prepare(&self) -> Result<(OriginTransport, ClientConfig, HeaderValue), ClientError> {
+        let bearer = self.credential.bearer_header()?;
+        let transport = OriginTransport::new()?;
+        Ok((transport, ClientConfig::new(self.origin.clone()), bearer))
     }
 
     async fn handshake(
@@ -154,13 +280,7 @@ impl Client {
         bearer: &HeaderValue,
         deadline: Instant,
     ) -> Result<u32, ClientError> {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(ClientError::DeadlineExceeded);
-        }
-        let options = CallOptions::default()
-            .with_header(AUTHORIZATION, bearer.clone())
-            .with_timeout(remaining);
+        let options = call_options(bearer, deadline)?;
         let request = HandshakeRequest {
             peer: PeerCompatibility {
                 minimum_supported_version: MINIMUM_WIRE_VERSION,
@@ -173,11 +293,11 @@ impl Client {
         let response = timeout_at(deadline, client.handshake_with_options(request, options))
             .await
             .map_err(|_| ClientError::DeadlineExceeded)?
-            .map_err(|error| self.classify_handshake_error(error))?;
+            .map_err(|error| self.classify_rpc_error(error))?;
         negotiated_version(&response.into_owned())
     }
 
-    fn classify_handshake_error(&self, error: ConnectError) -> ClientError {
+    fn classify_rpc_error(&self, error: ConnectError) -> ClientError {
         if let Some(failure) = error.source().and_then(transport_failure) {
             return failure;
         }
@@ -188,6 +308,27 @@ impl Client {
             _ => ClientError::ServerErrorUnknown,
         }
     }
+}
+
+fn call_options(bearer: &HeaderValue, deadline: Instant) -> Result<CallOptions, ClientError> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(ClientError::DeadlineExceeded);
+    }
+    Ok(CallOptions::default()
+        .with_header(AUTHORIZATION, bearer.clone())
+        .with_timeout(remaining))
+}
+
+fn connect_failed_before_dispatch(error: &ConnectError) -> bool {
+    let mut cause = error.source();
+    while let Some(error) = cause {
+        if let Some(error) = error.downcast_ref::<hyper_util::client::legacy::Error>() {
+            return error.is_connect();
+        }
+        cause = error.source();
+    }
+    false
 }
 
 fn validate_origin(origin: &str) -> Result<Uri, ClientError> {

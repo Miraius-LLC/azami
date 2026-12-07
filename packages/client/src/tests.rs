@@ -41,6 +41,7 @@ use axum::{
     Router,
     body::{Body, Bytes},
     extract::State,
+    response::IntoResponse,
     routing::post,
 };
 use azami_protocol::azami::v1::{
@@ -100,10 +101,7 @@ fn handshake_response(
         ..Default::default()
     };
 
-    Response::builder()
-        .header(header::CONTENT_TYPE, "application/proto")
-        .body(Body::from(message.encode_to_vec()))
-        .unwrap()
+    protobuf(&message)
 }
 
 #[tokio::test]
@@ -185,7 +183,7 @@ async fn classifies_rejected_members_and_redacts_unknown_server_errors() {
     assert!(!failure.retry_safe());
 
     let rejection = connectrpc::ConnectError::internal("fixture-credential");
-    let failure = client.classify_handshake_error(rejection);
+    let failure = client.classify_rpc_error(rejection);
     assert_eq!(failure.to_string(), "client_server_error_unknown");
     assert!(!format!("{failure:?}").contains("fixture-credential"));
 }
@@ -200,7 +198,7 @@ fn reports_tls_verification_failure_without_the_transport_message() {
             rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer),
         ),
     );
-    let failure = client.classify_handshake_error(rejection);
+    let failure = client.classify_rpc_error(rejection);
     assert_eq!(failure, ClientError::TlsFailed);
     assert!(!failure.retry_safe());
     assert_eq!(failure.to_string(), "client_tls_failed");
@@ -230,4 +228,126 @@ async fn retries_transient_handshake_once() {
         Err(ClientError::Unavailable)
     );
     assert_eq!(calls.load(Ordering::Relaxed), 2);
+}
+
+#[tokio::test]
+async fn replays_the_same_v1_run_start_after_a_lost_response() {
+    use azami_protocol::azami::v1::{
+        FORMATION_SERVICE_START_RUN_SPEC, StartRunRequest, StartRunResponse,
+    };
+
+    let commits = Arc::new(std::sync::Mutex::new(Option::<StartRunRequest>::None));
+    let router = Router::new()
+        .route(
+            HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure,
+            post(|| async { handshake_response(1, 1, 1) }),
+        )
+        .route(
+            FORMATION_SERVICE_START_RUN_SPEC.procedure,
+            post(
+                |State(commits): State<Arc<std::sync::Mutex<Option<StartRunRequest>>>>,
+                 headers: HeaderMap,
+                 body: Bytes| async move {
+                    assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture-credential");
+                    let request = StartRunRequest::decode(&mut body.as_ref()).unwrap();
+                    let mut committed = commits.lock().unwrap();
+                    match &*committed {
+                        None => {
+                            *committed = Some(request);
+                            StatusCode::SERVICE_UNAVAILABLE.into_response()
+                        }
+                        Some(original) => {
+                            assert_eq!(&request, original);
+                            protobuf(&StartRunResponse {
+                                run_id: "fixture-run".to_owned(),
+                                ..Default::default()
+                            })
+                        }
+                    }
+                },
+            ),
+        )
+        .with_state(commits.clone());
+    let server = TestServer::start(router).await;
+    let request = StartRunRequest {
+        command_id: "fixture-command".to_owned(),
+        formation_toml: "version = 1".to_owned(),
+        ..Default::default()
+    };
+    let reply = client(&server.origin)
+        .start_run(request.clone())
+        .await
+        .unwrap();
+
+    assert_eq!(reply.run_id, "fixture-run");
+    assert_eq!(*commits.lock().unwrap(), Some(request));
+}
+
+#[tokio::test]
+async fn does_not_replay_a_possibly_dispatched_run_start_without_a_command_id() {
+    use azami_protocol::azami::v1::{FORMATION_SERVICE_START_RUN_SPEC, StartRunRequest};
+
+    let calls = Arc::new(AtomicUsize::default());
+    let router = Router::new()
+        .route(
+            HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure,
+            post(|| async { handshake_response(1, 1, 1) }),
+        )
+        .route(
+            FORMATION_SERVICE_START_RUN_SPEC.procedure,
+            post(|State(calls): State<Arc<AtomicUsize>>| async move {
+                calls.fetch_add(1, Ordering::Relaxed);
+                StatusCode::SERVICE_UNAVAILABLE
+            }),
+        )
+        .with_state(calls.clone());
+    let server = TestServer::start(router).await;
+    let failure = client(&server.origin)
+        .start_run(StartRunRequest::default())
+        .await
+        .unwrap_err();
+
+    assert_eq!(failure, ClientError::OutcomeUnknown);
+    assert_eq!(failure.next_action(), super::RecoveryAction::InspectOutcome);
+    assert!(!failure.retry_safe());
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+}
+
+fn protobuf(message: &impl Message) -> Response<Body> {
+    Response::builder()
+        .header(header::CONTENT_TYPE, "application/proto")
+        .body(Body::from(message.encode_to_vec()))
+        .unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn retry_reuses_the_original_deadline() {
+    use std::{cell::Cell, time::Duration};
+    use tokio::time::{Instant, sleep, timeout_at};
+
+    let client = Client::new(
+        "http://127.0.0.1",
+        100,
+        Credential::Client(SecretString::from("fixture-credential")),
+    )
+    .unwrap();
+    let start = Instant::now();
+    let calls = Cell::new(0);
+    let failure = client
+        .with_one_retry(async |deadline| -> Result<(), ClientError> {
+            assert_eq!(deadline, start + Duration::from_millis(100));
+            calls.set(calls.get() + 1);
+            if calls.get() == 1 {
+                sleep(Duration::from_millis(50)).await;
+                return Err(ClientError::Unavailable);
+            }
+            timeout_at(deadline, std::future::pending())
+                .await
+                .map_err(|_| ClientError::DeadlineExceeded)
+        })
+        .await;
+
+    assert_eq!(failure, Err(ClientError::DeadlineExceeded));
+    assert_eq!(Instant::now() - start, Duration::from_millis(100));
+    assert_eq!(calls.get(), 2);
 }
