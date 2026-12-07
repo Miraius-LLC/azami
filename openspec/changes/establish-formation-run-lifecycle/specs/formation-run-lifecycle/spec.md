@@ -168,7 +168,9 @@ recorded evidence.
 
 - **WHEN** the server restarts with a pending Delivery or an in-flight report, and clients and Workers reconnect
 - **THEN** the Run continues with the same identities and evidence
-- **AND** the pending Delivery or report can finish without duplicate pane input or lost work
+- **AND** it completes a pending Delivery once when evidence proves no input was submitted, or reconciles confirmed input without resubmitting
+- **AND** if input may have occurred and evidence is inconclusive, it leaves the Delivery visibly unconfirmed without submitting again
+- **AND** a retried report retains its original command identity and any recorded outcome
 
 #### Scenario: Restart a Worker after pane handoff
 

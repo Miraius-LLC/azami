@@ -57,9 +57,11 @@
   report bodies expire.
 - [ ] 4.2 Add ledger-backed Delivery reconciliation. Test a server restart
   with Delivery or reporting in flight and a Worker restart after pane
-  handoff. Assert stable identities, preserved evidence, no duplicate
-  input, and no lost work. Include a handoff with insufficient evidence that
-  remains unresolved.
+  handoff. Assert stable identities, preserved evidence, and idempotent
+  report retries. Test one handoff when evidence proves no input was
+  submitted, reconciliation of confirmed input without resubmission, and
+  visible uncertainty without additional input when evidence is
+  inconclusive. Include a native submission without a pane Receipt.
 
 ## 5. Phase 1 acceptance
 

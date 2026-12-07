@@ -64,12 +64,13 @@ acceptance. A successful pane handoff and a screen observation have weaker
 meanings and remain independently inspectable.
 
 On reconnect, reconcile outstanding Deliveries and any unreported Receipts
-using their original identities. Resume a Delivery when there is evidence
-that pane handoff never occurred. When the outcome is uncertain, preserve
-the unresolved state and obtain correlated handoff or agent evidence before
-deciding whether to retry. Blind replay at the transport layer could inject
-the same Message again. Test interrupted dispatch, handoff before Receipt
-ingestion, and recording before the report response separately.
+using their original identities. Complete handoff once when correlated
+evidence proves that no input was submitted. A missing pane Receipt does
+not establish non-submission on any route. Reconcile confirmed input
+without submitting again. If input may have occurred and evidence is
+inconclusive, keep the outcome visibly unconfirmed and submit no further
+input. Test interrupted dispatch, handoff before Receipt ingestion, and
+recording before the report response separately.
 
 ### Acceptance at two levels
 
