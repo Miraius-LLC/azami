@@ -31,11 +31,11 @@ the server. The client SHALL leave ledger sequencing to the server.
 
 ### Requirement: Connect with protected configuration
 
-The client SHALL take the API origin and a scoped bearer credential from
-`azami-config`. It SHALL verify TLS trust and hostname for HTTPS, allow
-plain HTTP only when the configured host is a loopback IP literal, and
-reject URL credentials and redirects. The client SHALL hold credentials in a redacting type and omit
-secrets and credential-bearing inputs from logs and errors.
+The caller SHALL pass the resolved API origin and a scoped bearer
+credential to the client. The client SHALL verify TLS trust and hostname
+for HTTPS, allow plain HTTP only for a configured loopback IP literal,
+and reject URL credentials and redirects. It SHALL hold credentials in
+a redacting type and omit credential-bearing inputs from logs and errors.
 
 #### Scenario: Connect over HTTP to a configured loopback IP literal
 
@@ -45,8 +45,8 @@ secrets and credential-bearing inputs from logs and errors.
 #### Scenario: Reject an insecure connection
 
 - **WHEN** the configured HTTP host is not a loopback IP literal or HTTPS TLS validation fails
-- **THEN** the client returns a non-retryable connection failure without sending the token
-- **AND** the CLI does not classify the rejection as `client_unavailable`
+- **THEN** the client sends no token and reports `client_endpoint_rejected` for the HTTP policy failure or `client_tls_failed` for HTTPS verification failure
+- **AND** the CLI exits with status 10 or 11 respectively and marks retry as unsafe
 
 #### Scenario: Reject a loopback hostname over HTTP
 
@@ -61,9 +61,10 @@ secrets and credential-bearing inputs from logs and errors.
 
 ### Requirement: Accept resolved client settings and credentials
 
-The client SHALL accept the resolved `server_url`,
-`client.unary_deadline_ms`, and a scoped redacting credential. The shared
-configuration contract SHALL own settings and credential resolution.
+The client SHALL accept the resolved `server_url` and
+`client.unary_deadline_ms`. Callers SHALL obtain Client and Worker
+credentials through the shared configuration resolver and SHALL supply
+Member tokens separately through the Worker connection contract.
 The client SHALL leave precedence and file access to the resolver.
 
 #### Scenario: Connect using settings resolved by shared configuration
@@ -120,7 +121,7 @@ when advertised and SHALL ignore unknown capabilities.
 #### Scenario: Reject incompatible or invalid version information
 
 - **WHEN** the peer offers no common version or sends invalid negotiation data
-- **THEN** the client returns a typed compatibility failure with an update or configuration action
+- **THEN** the client returns `client_protocol_incompatible` with retry safety false and update guidance
 - **AND** it does not attempt an operational call
 
 ### Requirement: Bound call time and automatic retries
@@ -169,7 +170,7 @@ where applicable, process status.
 #### Scenario: Receive an unrecognized failure code
 
 - **WHEN** a newer server returns a failure code unknown to the client
-- **THEN** the client returns a typed unknown-code failure with retry safety false
+- **THEN** the client returns `client_server_error_unknown` with retry safety false
 - **AND** the caller renders a safe fallback without raw server text
 
 ### Requirement: Define shared CLI failure mappings
@@ -199,6 +200,38 @@ The CLI SHALL preserve existing failure classifications and add these rows.
 - **THEN** the client preserves `ledger_command_conflict` with retry safety false
 - **AND** the CLI uses the Run lifecycle failure mapping and directs the
   caller to inspect the recorded outcome before trying a corrected submission
+
+### Requirement: Classify rejected connections
+
+The CLI SHALL classify rejected endpoints, TLS verification failures, and
+rejected authentication as follows.
+
+| Code | Exit | Retry safe | Next command |
+| --- | ---: | --- | --- |
+| `client_endpoint_rejected` | 10 | No | `azami config explain` |
+| `client_tls_failed` | 11 | No | `azami config explain` |
+| `client_authentication_failed` | 12 | No | `azami setup` |
+
+#### Scenario: Receive a rejected credential
+
+- **WHEN** the server rejects the supplied credential as invalid or expired
+- **THEN** the client reports `client_authentication_failed` without echoing the credential
+- **AND** the CLI exits with status 12 and directs the operator to restore credentials
+
+### Requirement: Classify compatibility and unknown server failures
+
+The CLI SHALL classify incompatible protocol responses and unknown server
+codes as follows.
+
+| Code | Exit | Retry safe | Next command |
+| --- | ---: | --- | --- |
+| `client_protocol_incompatible` | 13 | No | `azami update` |
+| `client_server_error_unknown` | 14 | No | `azami --version` |
+
+#### Scenario: Report an unknown server code
+
+- **WHEN** the CLI receives `client_server_error_unknown`
+- **THEN** it exits with status 14 and guides the caller to check the client version before inspecting the outcome
 
 ### Requirement: Enroll Clients and Workers through the shared client
 

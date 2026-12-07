@@ -2,7 +2,7 @@
 
 `azami-client` wraps the generated types and Connect stubs in
 [`azami-protocol`](../../../packages/protocol) and takes a resolved
-endpoint and redacting credential from `azami-config`. Its public API
+endpoint, call budget, and redacting credential from the caller. Its public API
 uses protocol types or client-owned transport types. The library has no
 Formation domain logic, Herdr integration, storage access, or UI
 dependencies. The transport implementation stays private. The Worker and
@@ -45,9 +45,10 @@ and scoped redacting credential to the client. The
 [shared key registry](../add-shared-config/keys.md) defines the keys,
 defaults, sources, and credential inputs. The
 [shared configuration contract](../add-shared-config/specs/shared-config/spec.md)
-owns resolution and protected storage by server origin and scope. The
-client consumes the supplied values without inspecting configuration
-sources or credential provenance.
+owns resolution and protected storage for Client and Worker credentials
+by server origin and scope. A Member token arrives separately through the
+calling surface from the Worker connection. The client consumes the
+supplied values without inspecting configuration sources.
 Changing the credential requires new resolved inputs and a new
 authenticated session.
 
@@ -115,8 +116,12 @@ failure classification. The CLI uses the exit statuses specified in
 this change for client failures. The Run lifecycle contract owns the
 CLI mapping for preserved server errors such as `ledger_command_conflict`.
 
-Map endpoint or credential failures to `azami setup`, and an incompatible
-version to `azami update`. For retry-safe calls, offer the caller's retry
+Shared resolver failures retain `invalid_configuration`. Client endpoint
+policy and TLS verification failures direct the caller to inspect the
+resolved origin with `azami config explain`. A rejected credential
+directs the caller to restore credentials with `azami setup`, and an
+incompatible protocol directs the caller to `azami update`. For retry-safe
+calls, offer the caller's retry
 command only when it can reuse the original identity. For uncertain calls,
 offer an inspection command for the affected resource when available.
 Use caller-owned command templates for guidance. A handshake

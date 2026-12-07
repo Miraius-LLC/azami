@@ -18,7 +18,9 @@
 ## 2. Verify the contract
 
 - [ ] 2.1 Exercise authenticated connection setup, TLS rejection, redaction,
-  reconnect, and an incompatible handshake.
+  reconnect, and an incompatible handshake. Assert the failure code,
+  retry safety, next command, and CLI status for endpoint, TLS,
+  authentication, compatibility, and unknown server failures.
 - [ ] 2.2 Exercise lost responses after commit, unsafe retries and conflicts,
   deadline exhaustion, and equivalent CLI and MCP failure classification.
   Verify that an uncertain mutation without resend safety has no retry or
