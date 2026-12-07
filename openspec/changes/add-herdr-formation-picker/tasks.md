@@ -4,11 +4,14 @@
 
 - [ ] 1.1 Add the bundled Herdr plugin's picker entry for starting a
   Run from a selected definition and for editing a running Run.
-- [ ] 1.2 Read the candidate panes, their authorized activity summaries,
-  Role order, and current seating through the existing integration boundaries.
+- [ ] 1.2 Read panes, agent sessions, and activity from a structured Herdr
+  API snapshot and supported events, and read Role order and seating from
+  the Run interface. Exercise disconnection and event-gap refresh.
 - [ ] 1.3 Apply the confirmed draft through the Run interface. Verify
   authorization, seating validation, preservation of open Assignments,
   and refresh on stale seating or an unavailable pane.
+- [ ] 1.4 Revalidate the intended pane and session immediately before
+  Delivery. Exercise a replacement session and a missing binding.
 
 ## 2. Implement keyboard selection and confirmation
 
@@ -23,9 +26,10 @@
 
 ## 3. Render and localize the picker
 
-- [ ] 3.1 Render pane identity, current activity or an unknown status,
-  Role choices, and outcomes. Show shared agent and model values once and
-  distinguish the rows that have different values.
+- [ ] 3.1 Render pane identity, activity with stale and unavailable states,
+  Role choices, and outcomes. Summarize shared fresh agent and model values.
+  Verify that an optional account name appears only while its current
+  session binding is confirmed.
 - [ ] 3.2 Use the public localization and message APIs for English and
   Japanese. Keep picker text and mappings in the renderer, and Herdr
   delivery in the adapter. Preserve user-supplied Role names and pane

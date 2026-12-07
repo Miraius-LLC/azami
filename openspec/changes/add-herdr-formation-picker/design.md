@@ -54,14 +54,38 @@ must be resolved through the Run's handover rules before they can be applied.
 A draft based on changed seating or unavailable panes remains editable for
 the operator to review before a new confirmation.
 
+### Observe the pane and verify its session before delivery
+
+The Herdr adapter reads a structured snapshot of pane identities, agent
+sessions, and activity, then applies supported Herdr events. Refresh the
+snapshot after a disconnect or an event gap. Follow the
+[Herdr integration boundary](../../../docs/architecture/agent-and-shell-integration.md)
+for structured agent status. Keep observation scoped to the picker and
+the adapter's existing session lifecycle. Parse structured responses in
+the adapter. Use the session binding from Herdr as evidence instead of
+inferring it from a process ID, matching JSON text in shell, or running
+one persistent watcher per pane.
+
+Immediately before a Delivery to a Herdr pane, the adapter reads the current
+pane-to-session binding and compares it with the intended recipient.
+Hold the Delivery and offer a refresh if the binding changed or cannot be
+verified. A replacement session requires a new confirmed target.
+
 ### Make activity useful in a small terminal
 
 Use a compact pane list with one visible focus marker and a detail area
 for the focused pane. The list shows pane titles and a short activity
 description. Details show the pane's identity and the current work when it
 is available to the operator. Shared agent and model values appear once in
-a summary. Rows highlight values that differ. Present unknown activity as
-unknown and preserve an identifiable focus even in a smaller terminal.
+a summary. Rows highlight values that differ. Label a retained observation
+as stale when its freshness cannot be confirmed, and show unavailable when
+no observation can be displayed. Use fresh values for the shared summary.
+Preserve an identifiable focus even in a smaller terminal.
+
+A user-supplied or opt-in account name can supplement the focused pane's
+details when its association with the current session is verified. Clear
+the name when the binding changes or becomes unverifiable. Keep account
+names out of delivery targeting.
 Display concise success, conflict, or recovery messages. Ledger versions
 and write locations are part of the server contract and stay out of the
 picker.

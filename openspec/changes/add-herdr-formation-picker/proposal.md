@@ -12,8 +12,9 @@ Run actions their own confirmation.
 - Add a Formation picker to the bundled Herdr plugin for starting a Run
   and for adding, removing, or changing the seating of panes in a running Run.
 - Use arrow keys to select panes and roles and Enter to apply the draft.
-- Show pane activity and differences between panes, along with concise
-  results and recovery actions.
+- Observe agents and pane activity through Herdr's structured API, show
+  the freshness of those observations, and check the target session before
+  delivery. Show account names only as optional, verified context.
 - Present destructive Run actions separately and confirm them explicitly.
 - Use the shared localization from `add-localized-messages` for English
   and Japanese picker text.

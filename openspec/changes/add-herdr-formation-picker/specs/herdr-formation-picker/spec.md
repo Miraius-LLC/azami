@@ -77,11 +77,12 @@ Internal ledger versions and storage locations SHALL remain hidden.
 - **THEN** the agent is shown once and the different model is shown on the
   affected row
 
-#### Scenario: An observation is missing
+#### Scenario: An observation is missing or stale
 
-- **WHEN** current activity is unavailable for a pane
-- **THEN** the picker shows that activity is unknown and continues to show
-  its identity and Role choice
+- **WHEN** recent pane activity cannot be obtained
+- **THEN** the picker marks a retained observation as stale or shows
+  unavailable if it has no observation to display
+- **AND** the pane identity and Role choice remain visible
 
 #### Scenario: A pane becomes unavailable before application
 
@@ -89,6 +90,37 @@ Internal ledger versions and storage locations SHALL remain hidden.
   draft
 - **THEN** the picker identifies the affected pane and offers a way to review
   the available panes before trying again
+
+### Requirement: Observe Herdr panes through structured data
+
+The Herdr adapter SHALL load pane, agent session, and activity observations
+from a structured Herdr API snapshot and update them from supported events.
+It SHALL refresh the snapshot when the event view cannot be reconciled.
+An optional account name SHALL appear only when it is bound to the pane's
+current verified session.
+
+#### Scenario: Pane activity changes while the picker is open
+
+- **WHEN** a supported event updates a pane observed in the snapshot
+- **THEN** the picker updates the pane's displayed activity
+- **AND** it refreshes from a snapshot if it loses continuity with events
+
+#### Scenario: An account name loses its verified binding
+
+- **WHEN** a pane changes sessions or the account association becomes unverifiable
+- **THEN** the picker omits the account name
+
+### Requirement: Verify the target session at Delivery
+
+The Herdr adapter SHALL revalidate the pane-to-session binding through
+the structured API immediately before delivering to the pane. Delivery
+SHALL proceed only to the verified session selected for the recipient.
+
+#### Scenario: The pane changes sessions after it was selected
+
+- **WHEN** the pane now hosts a different session or its binding cannot be verified
+- **THEN** the adapter holds the Delivery and the picker offers a refresh
+- **AND** delivering to a replacement session requires confirming the new target
 
 ### Requirement: Confirm destructive Run actions separately
 
