@@ -128,7 +128,9 @@ and [design spec](https://github.com/tanguc/agent-bus/blob/cb3c040c5bc82670d0b07
    dependencies. Keep Formation and Herdr types and vocabulary in the
    callers. A Worker-side adapter can wrap a Herdr provider through
    the public plugin contract. Keep Herdr I/O in the provider, with
-   its workspace dependencies limited to `packages/plugin` (`azami-plugin`).
+   its workspace dependencies limited to the public contract. The
+   v0.0.2 target uses `packages/plugin` (`azami-plugin`) after the
+   v0.0.1 rename from `packages/plugin-api`.
    Keep Formation-specific labels and provider presentation at the
    respective callers of `azami-i18n`. When implementing, document
    both independent package boundaries in ADR 0002 and enforce them
@@ -221,7 +223,9 @@ incompatibility.
 Keep `azami-agent-runtime`, `azami-message`, and `azami-i18n`
 independent of each other and of Formation and Herdr. The Worker
 composes the runtime definition and delivery APIs with settings from
-`azami-config` and server access through `azami-client`. Neither
+the planned `packages/config` (`azami-config`) and server access
+through `packages/client` (`azami-client`). These are direct Worker
+dependencies supplied by the v0.0.2 configuration and client work. Neither
 `azami-message` nor `azami-agent-runtime` depends on the configuration
 or server client package. The Herdr provider exposes observations
 through the public plugin contract, and the Worker maps them locally.

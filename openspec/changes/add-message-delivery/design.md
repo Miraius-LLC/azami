@@ -27,6 +27,23 @@ credential storage, account switching, and additional native runtimes.
 
 ## Decisions
 
+### Apply on the v0.0.2 dependency base
+
+Use the renamed public plugin contract `packages/plugin`
+(`azami-plugin`) after its v0.0.1 migration from `packages/plugin-api`.
+The Herdr provider keeps one workspace dependency on that public
+contract across the rename. The separate v0.0.2 configuration and
+server-client work supplies `packages/config` (`azami-config`) and
+`packages/client` (`azami-client`). Implementation requires those
+packages on the base. The Worker can depend directly on both alongside
+`azami-message` and `azami-agent-runtime`. Record the corresponding
+allowed edges in ADR 0002 and the workspace checker during
+implementation.
+
+The sibling `add-localized-messages` and `add-herdr-formation-picker`
+drafts define the presentation boundary below. Verify their public
+names and interfaces against the integrated base before implementation.
+
 ### Keep generic packages at the Worker boundary
 
 `packages/message` (`azami-message`) exposes a versioned public Rust

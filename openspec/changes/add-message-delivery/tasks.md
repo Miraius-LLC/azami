@@ -2,13 +2,18 @@
 
 ## 1. Reusable packages
 
+- [ ] 1.0 Verify the base includes the `azami-plugin` rename and
+  `azami-config` and `azami-client`. Confirm interfaces against the
+  integrated localization and picker changes.
 - [ ] 1.1 Add the public `azami-message` text handoff and evidence
   interface, with tests that use caller-provided identifiers and targets.
 - [ ] 1.2 Add the public `AgentDefinition` parser and embed v1 TOML
   for Claude Code and Codex. Test unique IDs, malformed versions,
   unknown keys and route values, and version-first diagnostics.
-- [ ] 1.3 Add the narrow dependency edges to the existing workspace check
-  and record the reusable boundaries in ADR 0002. Test that the
+- [ ] 1.3 Add the narrow Worker edges to `azami-message` and
+  `azami-agent-runtime` in the existing workspace check. Verify the
+  Worker edges to `azami-config` and `azami-client` and record the
+  reusable boundaries in ADR 0002. Test that the
   delivery and runtime packages cannot reach Formation, Herdr,
   localization, `azami-config`, or `azami-client`, and that the
   bundled plugin boundary stays intact.
