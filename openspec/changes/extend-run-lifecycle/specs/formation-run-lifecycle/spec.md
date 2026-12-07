@@ -21,7 +21,7 @@ the command result in one transaction.
 
 ### Requirement: Apply a confirmed seating plan atomically
 
-The server SHALL accept additions, removals, and transfers for an active
+The server SHALL accept additions, removals, transfers, and reseats for an active
 Run in one command with its expected revision. It SHALL reject a stale
 revision with `seating_plan_stale`. A valid plan SHALL commit all Events
 and the command result together, with no partial seating or handover.
@@ -43,6 +43,32 @@ and the command result together, with no partial seating or handover.
 - **WHEN** a new plan targets a Run revision older than the latest committed lifecycle Event for that Run
 - **THEN** the server returns `seating_plan_stale` and the current revision without writing any Event
 - **AND** the CLI reports exit status 5 and directs the caller to refresh and confirm the plan again
+
+### Requirement: Reseat a Member within a Run
+
+An explicit reseat SHALL move the expected Member and its agent session
+from its current Role to another Role in the same Run. It SHALL record
+`member_reseated` in the seating plan's transaction. The server SHALL
+validate the final seating for unique sessions and Roles and an occupied
+coordinator Role. It SHALL reject a reseat of a Member with open Assignments.
+
+#### Scenario: Move a seated session within a confirmed plan
+
+- **WHEN** the coordinator submits a plan that reseats a Member without open Assignments into a Role made available by that plan
+- **THEN** the same Member occupies only the destination Role after the plan commits
+- **AND** the former Role keeps its historical attribution and a matching retry returns the original command outcome
+
+#### Scenario: Exchange Roles in one plan
+
+- **WHEN** a current plan explicitly exchanges two eligible Members with no open Assignments, one of whom occupies the coordinator Role
+- **THEN** both moves commit together with one Member per Role and a seated coordinator
+- **AND** replay restores both occupants with no intermediate authority exposed to clients
+
+#### Scenario: Refuse a reseat that would strand work or break seating
+
+- **WHEN** a reseat would move a Member with open Assignments, duplicate a seat or session in the final plan, or leave the coordinator Role vacant
+- **THEN** the server returns `member_has_open_assignments`, `seating_plan_conflict`, or `coordinator_role_required`, respectively
+- **AND** the CLI identifies the affected entry and Role and the server commits none of the plan
 
 ### Requirement: Vacate a Role
 
@@ -130,10 +156,10 @@ Assignments and integration admission.
 ### Requirement: Replay versioned lifecycle Events
 
 The Ledger SHALL retain the v1 format for existing Event kinds and use
-frozen schema v2 payloads for the three new Event kinds. The server SHALL
+frozen schema v2 payloads for new Event kinds. The server SHALL
 require a persisted compatibility floor that understands v2 before
 appending v2 Events. Replay SHALL apply stored Events in order and SHALL
-fail on an unsupported version or an incomplete transfer batch.
+fail on an unsupported version or an incomplete seating or transfer batch.
 
 #### Scenario: Rebuild mixed history after restart
 

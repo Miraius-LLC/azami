@@ -1,9 +1,9 @@
 ## 1. Domain and Ledger
 
-- [ ] 1.1 Model authorized vacancy, atomic succession with explicit Assignment handovers, and terminal Runs, including atomic initial seating and confirmed plans.
+- [ ] 1.1 Model authorized vacancy, atomic succession with explicit Assignment handovers, and terminal Runs, including atomic initial seating, confirmed plans, and same-Run reseats.
 - [ ] 1.2 Add frozen v2 Event payloads and an explicit compatibility-floor migration, preserving v1 fixtures.
 - [ ] 1.3 Extend command validation, transactional persistence, and replay through the original outcome range.
-- [ ] 1.4 Test mixed histories, failure rollback, stale intent, and retries after restart and Run completion. Cover stale revisions and invalid later entries in both batch operations.
+- [ ] 1.4 Test mixed histories, failure rollback, stale intent, and retries after restart and Run completion. Cover stale revisions and invalid later entries, reseating swaps, and final seating invariants.
 
 ## 2. Command surfaces
 

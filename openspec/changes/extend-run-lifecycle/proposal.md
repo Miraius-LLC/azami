@@ -8,7 +8,7 @@ make the final state recoverable after restart.
 ## What Changes
 
 - Start a Run with its initial seating in one command. Apply a confirmed
-  plan of additions, removals, and transfers as one atomic command.
+  plan of additions, removals, transfers, and explicit reseats as one atomic command.
 
 - Vacate a Role after its Member's open Assignments have been resolved.
 - Replace a Member with a different agent session in the same Role and

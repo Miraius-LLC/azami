@@ -72,14 +72,28 @@ publishing the Run. The request includes the coordinator and can seat
 other Roles. Write the existing v1 `run_started` and `member_seated` Events
 as one command. The server assigns the Run and Member identifiers once.
 
-A confirmed plan for an active Run gives one operation per affected Role.
-An addition targets a vacant Role, a removal names the expected Member,
-and a transfer names the expected Member, the destination session, and the
-complete set of open Assignments to hand over. Validate the whole plan
-against one state and the resulting seating against the unique session and
-coordinator rules. An outgoing session already seated at the plan's base
-is ineligible as another Role's destination. Check session bindings again
-when applying the plan and guard delivery against stale session bindings.
+A confirmed plan can add, remove, transfer, and explicitly reseat Members.
+An addition targets a Role that is vacant at the end of withdrawals. A
+removal names the expected Member. A transfer names the expected Member,
+a destination session that was unseated at the base, and the complete open
+Assignment set to hand over. An explicit reseat names the expected Member,
+its source Role, and a different destination Role in the same Run. It
+keeps the Member and session identities together as the Role changes.
+
+Under one write transaction, validate all entries against the same base.
+Compute the final seating by withdrawing the named occupants and then
+placing the intended Members. A Role allows one withdrawal and one
+placement per plan. A destination freed by another entry can receive a
+Member in the same plan, including during a swap. The final seating has
+one Member per Role, one Role per session, and an occupied coordinator
+Role. Check session bindings when applying the plan and fence deliveries
+addressed under the old Role.
+
+Reject a reseat when the moving Member has open Assignments at the base.
+The coordinator can close them or previously hand them over using the
+existing explicit handover. This keeps open work tied to its approved
+Role and preserves closed history and earlier attribution after a move.
+The same-Role transfer keeps its separate rules for Assignment handover.
 
 Use the last committed lifecycle Event sequence for that Run as its
 opaque revision. Sequence gaps and Events for other Runs leave this
@@ -90,13 +104,16 @@ preserves what the coordinator confirmed. Return the current revision so
 the client can refresh the plan and ask for confirmation again.
 
 Authorize and validate all entries before committing any of them. Emit
-Role changes in Formation Role order. Record each transfer's handovers
+Role changes in Formation Role order, using the source Role for a reseat. Record each transfer's handovers
 immediately after its transfer Event in Assignment ID order. Preserve the
 coordinator's authority at the start of the batch for every entry, even
-when the batch transfers that Role. Report the first rejected entry in
+when the batch changes that Role's occupant. Replay stages withdrawals
+and placements across the complete plan before exposing its seating.
+Apply explicit handover facts in recorded order using the batch actor. Report the first rejected entry in
 request order with its index and Role, adding an Assignment identifier
-when relevant. Plan-wide failures report their code without an entry
-index. The error report excludes session credentials and submitted text.
+when relevant. Attribute a repeated destination or session to the later conflicting entry,
+and a vacant coordinator Role to its withdrawal entry. Plan-wide failures
+report their code without an entry index. The error report excludes session credentials and submitted text.
 
 Return a remembered outcome before applying freshness checks for a new
 plan, subject to authentication and permission to read the original
@@ -123,6 +140,7 @@ prerequisite check with Assignment changes and integration admission.
 | --- | --- | --- |
 | `member_unseated` | Acting coordinator, Role, outgoing Member | Vacate the Role. |
 | `member_transferred` | Acting coordinator, Role, outgoing Member, successor Member and session identity | Replace the occupant and transfer Role authority. |
+| `member_reseated` | Acting coordinator, Member, source Role, destination Role | Move the same Member and session within the Run. |
 | `assignment_handed_over` | Existing handover fields | Assign the named open Assignment to the successor. |
 | `run_ended` | Acting coordinator | Mark the Run ended and expire its active seating authority. |
 
@@ -133,10 +151,10 @@ transaction. Replay applies that ordered batch and exposes its committed
 result. In a coordinator transfer, the handovers belong to the original
 coordinator's authorization at the batch start. Preserve that actor in
 each Event. Verify authority and the resulting projection at command
-boundaries. An incomplete transfer batch is invalid history.
+boundaries. An incomplete seating or transfer batch is invalid history.
 
 Keep existing payload bytes and decoders for schema v1, including
-`assignment_handed_over`. Give all three new Event kinds frozen schema v2
+`assignment_handed_over`. Give all four new Event kinds frozen schema v2
 payloads. Continue writing the existing v1 Event kinds with their original
 codec. A compatible reader decodes mixed histories in recorded order and
 fails closed on unsupported versions. Replay honors valid older seating
@@ -169,6 +187,7 @@ which supplies concrete next commands in each report.
 | `coordinator_required` | 6 | No | Use a session authorized as the current coordinator. |
 | `role_occupant_changed`, `handover_set_changed` | 5 | No | Inspect seating and open Assignments before submitting a new intent. |
 | `member_has_open_assignments`, `coordinator_role_required` | 5 | No | Close or explicitly hand over open work, or transfer the coordinator Role. |
+| `seating_plan_conflict` | 5 | No | Refresh seating and correct the indicated conflict. |
 | `seating_plan_stale` | 5 | No | Refresh Run state and confirm a new plan. |
 | `invalid_arguments` | 2 | No | Correct the indicated entry or plan shape and inspect command help. |
 | `target_session_ineligible` | 5 | No | Inspect session availability and select an eligible destination. |
@@ -184,7 +203,8 @@ Exercise the domain transitions and command handlers separately, then run
 SQLite integration scenarios with real transactions. Cover stale occupants
 and handover sets, lost responses, interrupted writes, mixed v1/v2 replay,
 a Run end racing with integration admission, duplicate Roles or sessions,
-an invalid later plan entry, and concurrent plans for the same revision. Run the same transfer
+an invalid later plan entry, concurrent plans for the same revision, and atomic reseats with a swap, an
+open Assignment, or an unfilled coordinator Role. Run the same transfer
 contract against normalized sessions from different adapters and compare
 the resulting Events and failures.
 
