@@ -123,11 +123,11 @@ At handoff, confirm the session binding and consider native routes in
 declared order. The Worker resolves each typed route through its adapter
 registry and probes availability for the live session. It can try the next
 candidate only after proving that no input was submitted. After exhausting
-the native routes without submitting, use Herdr only when the host enforces
-the expected session at submission and the resolved repository setting
-permits it. If no route meets these conditions, defer delivery visibly
-and notify the coordinator. A possible write requires reconciliation of
-the original attempt.
+the native routes without submitting, use Herdr only when server deployment
+policy enables `delivery.allow_herdr` and the host enforces the expected
+session at submission. The setting defaults to false. If no route meets
+these conditions, defer delivery visibly and notify the coordinator. A
+possible write requires reconciliation of the original attempt.
 Keep endpoint discovery, invocation, receipts, and fallback policy in the
 adapters and Worker. Add hook and Monitor capabilities when a released
 feature consumes them. [Delivery and receipt boundaries](../../adr/0004-delivery-and-state.md#worker-and-delivery)
