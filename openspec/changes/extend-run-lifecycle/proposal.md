@@ -13,6 +13,10 @@ make the final state recoverable after restart.
 - Vacate a Role after its Member's open Assignments have been resolved.
 - Replace a Member with a different agent session in the same Role and
   record explicit handovers for the outgoing Member's open Assignments.
+- Evaluate candidates against repository policy and close Assignments on
+  verified integration or coordinator acceptance, according to the work type.
+- Demonstrate one delivery across a server restart on one host in v0.0.2.
+  Keep the formal three-Node acceptance Run for a later release.
 - End a Run once its open Assignments and unresolved integrations are
   settled. Keep its history available for authorized reads.
 - Define immutable Events, replay, command retries, and CLI failure

@@ -123,6 +123,30 @@ committed plan's base revision from the preceding lifecycle Event for
 that Run. Use the same command-result transaction for start and apply,
 and launch downstream work only after it commits.
 
+### Candidate decisions and Assignment closure
+
+Evaluate a fixed code candidate against repository-owned policy and bind
+the result to its repository, range, and policy and check evidence.
+A passing candidate records automatic acceptance with the server policy
+evaluator as actor. An unmet rule produces evidence for an exception
+decision. Only the current coordinator can accept or decline that
+exception, with their Member identity and rationale recorded as the
+actor and reason. Acceptance permits integration under the repository's
+workflow. It does not establish that integration happened.
+
+For an Assignment with a code candidate, verify that the reported candidate
+head is an ancestor of the observed tip of the configured integration ref
+in the same repository. Store the candidate head, ref, observed tip, and
+evidence with the integration Event, and close the Assignment in that
+transaction. A merge-queue state or patch equivalence alone does not
+satisfy closure. This includes retrospectively reported candidates that
+are already ancestors of the integration tip. A separate coordinator
+acceptance closes an Assignment without a code candidate.
+
+The lifecycle consumes policy evaluations and Git evidence; the repository
+owns its rules and integration workflow. These closure rules extend the
+Phase 1 reporting and closure contract for v0.0.2.
+
 ### Run completion
 
 Completion records a terminal Run even if Roles are still occupied. It ends
@@ -142,6 +166,9 @@ prerequisite check with Assignment changes and integration admission.
 | `member_transferred` | Acting coordinator, Role, outgoing Member, successor Member and session identity | Replace the occupant and transfer Role authority. |
 | `member_reseated` | Acting coordinator, Member, source Role, destination Role | Move the same Member and session within the Run. |
 | `assignment_handed_over` | Existing handover fields | Assign the named open Assignment to the successor. |
+| `candidate_decided` | Server policy evaluator or coordinator actor, fixed candidate, decision and evidence | Retain the policy or exception decision. |
+| `candidate_integration_verified` | Verifier actor, candidate, configured ref, observed tip, ancestry evidence | Record verified integration for closure. |
+| `assignment_closed` | Existing closure fields | Close the Assignment with the preceding evidence or coordinator acceptance. |
 | `run_ended` | Acting coordinator | Mark the Run ended and expire its active seating authority. |
 
 The shared envelope carries Run, sequence, time, command ID, and actor
@@ -154,8 +181,7 @@ each Event. Verify authority and the resulting projection at command
 boundaries. An incomplete seating or transfer batch is invalid history.
 
 Keep existing payload bytes and decoders for schema v1, including
-`assignment_handed_over`. Give all four new Event kinds frozen schema v2
-payloads. Continue writing the existing v1 Event kinds with their original
+`assignment_handed_over`. Give the new Event kinds frozen schema v2 payloads. Continue writing the existing v1 Event kinds with their original
 codec. A compatible reader decodes mixed histories in recorded order and
 fails closed on unsupported versions. Replay honors valid older seating
 history, including replacements already recorded under the v1 rules.
@@ -192,6 +218,9 @@ which supplies concrete next commands in each report.
 | `invalid_arguments` | 2 | No | Correct the indicated entry or plan shape and inspect command help. |
 | `target_session_ineligible` | 5 | No | Inspect session availability and select an eligible destination. |
 | `run_has_open_assignments`, `run_has_unresolved_integrations` | 5 | No | Inspect pending work and wait for or resolve the terminal disposition. |
+| `candidate_decided` | Server policy evaluator or coordinator actor, fixed candidate, decision and evidence | Retain the policy or exception decision. |
+| `candidate_integration_verified` | Verifier actor, candidate, configured ref, observed tip, ancestry evidence | Record verified integration for closure. |
+| `assignment_closed` | Existing closure fields | Close the Assignment with the preceding evidence or coordinator acceptance. |
 | `run_ended` | 5 | No | Inspect Run history or start a new Run. |
 | `ledger_command_conflict` | 5 | No | Inspect the recorded result and use a fresh command ID for new intent. |
 | `ledger_migration_required` | 5 | No | Run the explicit migration with the same server configuration. |
@@ -227,3 +256,22 @@ record before collecting results.
 Keep the record, safe fixtures, and publishable raw outputs in
 `docs/experiments/storage/`. Record each resulting adoption decision in
 its own file under `docs/experiments/decisions/`.
+
+
+### v0.0.2 acceptance on one host
+
+Run a SQLite-backed server and Worker on one host with actual coordinator
+and Member terminal panes. Deliver a single Assignment and restart the
+server after the Worker hands off the message, before the server has
+recorded the final delivery receipt. Reconnect and reconcile using the
+same Run, Assignment, and Delivery identities. Compare the durable
+receipt history and the target pane's observed inputs. Pass when the
+Member receives the Assignment once, the original receipt is recovered,
+and no additional delivery or Assignment is created.
+
+### Later acceptance across three Nodes
+
+Keep the formal three-Node acceptance Run described in the
+[Phase 1 lifecycle specification](../establish-formation-run-lifecycle/specs/formation-run-lifecycle/spec.md#requirement-demonstrate-the-phase-1-lifecycle-across-three-nodes)
+for a later release. Its distinct Nodes, connected sessions, and
+end-to-end evidence remain part of that separate acceptance Run.

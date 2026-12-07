@@ -132,6 +132,50 @@ and SHALL make the successor the only active occupant. Ordinary seating SHALL re
 - **WHEN** the destination session is unavailable, is the outgoing Member's session, or is already seated in the Run
 - **THEN** the server returns `target_session_ineligible` and leaves the Role and Assignments unchanged
 
+### Requirement: Record candidate decisions against repository policy
+
+The server SHALL evaluate each fixed code candidate using its repository's
+policy. It SHALL record automatic acceptance when the rules pass. If any
+rule is unmet, only the coordinator SHALL decide whether to accept or
+decline the exception. Both decision paths SHALL record a
+`candidate_decided` Event with its actor and evidence.
+
+#### Scenario: Automatically accept a passing candidate
+
+- **WHEN** the fixed candidate satisfies its repository's rules
+- **THEN** the ledger records acceptance with the server policy evaluator as actor
+- **AND** the Event preserves the checked range and policy evidence
+
+#### Scenario: Decide an exception
+
+- **WHEN** a candidate fails a repository rule
+- **THEN** it remains pending until the coordinator accepts or declines the exception
+- **AND** the decision Event identifies the coordinator and retains the rationale and failed rule
+
+### Requirement: Close Assignments with the evidence appropriate to their work
+
+For an Assignment with a code candidate, the server SHALL verify with Git
+that the candidate head is an ancestor of the observed integration tip.
+It SHALL commit the evidence and Assignment closure together. An
+Assignment without a code candidate SHALL close on explicit coordinator
+acceptance.
+
+#### Scenario: Confirm integration before closing code work
+
+- **WHEN** Git confirms the fixed candidate head is an ancestor of the configured integration ref's tip
+- **THEN** the ledger commits `candidate_integration_verified` and `assignment_closed` together
+- **AND** it preserves the candidate, ref, checked tip, verifier, and evidence
+
+#### Scenario: Leave unverified code work open
+
+- **WHEN** a candidate is accepted or the queue reports integration but Git cannot confirm ancestry
+- **THEN** the server keeps the Assignment open
+
+#### Scenario: Accept work without a code candidate
+
+- **WHEN** the coordinator accepts the result of an Assignment without a code candidate
+- **THEN** the server records closure with that coordinator as the actor
+
 ### Requirement: End a Run without abandoning work
 
 The current coordinator SHALL be able to end an active Run after all
@@ -215,3 +259,17 @@ changing the input or resolving a prerequisite.
 
 - **WHEN** the server rejects a conflicting command ID or requires a migration before a v2 write
 - **THEN** the CLI reports `ledger_command_conflict` or `ledger_migration_required`, respectively, exits with status 5, and marks retry without intervention as unsafe
+
+
+### Requirement: Demonstrate delivery recovery on one host in v0.0.2
+
+The v0.0.2 acceptance Run SHALL use one host with a server, Worker, and
+actual coordinator and Member terminal panes. The Member SHALL receive the
+same Assignment exactly once across a server restart.
+
+#### Scenario: Resume after dispatch with a missing server receipt
+
+- **WHEN** the server restarts after the Worker hands off the Assignment but before the final receipt is recorded at the server
+- **THEN** the reconnected server reconciles the original Delivery and its receipt for the same Run and Assignment
+- **AND** the target terminal pane receives no second input for that Assignment
+- **AND** the Ledger contains one Assignment and one Delivery identity for the original handoff
