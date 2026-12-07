@@ -1,8 +1,9 @@
 # Tasks
 
 Implement after the atomic start and seating commands and the Run end
-command from `extend-run-lifecycle`, and the public APIs from
-`add-localized-messages`, are available.
+command from `extend-run-lifecycle`, the public APIs from
+`add-localized-messages`, and the guarded Message delivery contract are
+available.
 
 ## 1. Connect the picker to Formation Runs
 
@@ -22,9 +23,10 @@ command from `extend-run-lifecycle`, and the public APIs from
   the revision. Exercise a failed multi-pane change with no partial
   effect and a lost response followed by an exact retry with the same
   command ID.
-- [ ] 1.4 Revalidate the intended pane and session immediately before
-  Delivery. Exercise a replacement session, a missing binding, and a
-  held outcome when the picker is closed.
+- [ ] 1.4 Display the held and unconfirmed outcomes from the Message
+  delivery interface. Exercise a replaced session, a host without a
+  guarded route, an unknown send result without retry, and a held
+  outcome while the picker is closed.
 
 ## 2. Implement keyboard selection and confirmation
 

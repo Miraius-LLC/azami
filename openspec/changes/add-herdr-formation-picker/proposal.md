@@ -13,8 +13,9 @@ Run actions their own confirmation.
   and for adding, removing, or changing the seating of panes in a running Run.
 - Use arrow keys to select panes and roles and Enter to apply the draft.
 - Observe agents and pane activity through Herdr's structured API, show
-  the freshness of those observations, and check the target session before
-  delivery. Show account names only as optional, verified context.
+  the freshness of those observations, and show when a Delivery is held
+  because the host cannot guarantee the intended session at send time.
+  Show account names only as optional, verified context.
 - Present destructive Run actions separately and confirm them explicitly.
 - Use the shared localization from `add-localized-messages` for English
   and Japanese picker text.
@@ -28,7 +29,8 @@ and a command that ends a Run. Each of the two
 draft commands commits its Events and saved outcome in one transaction
 and supports retries with the same command ID and intent. The picker
 also requires the public localization and message APIs proposed in
-`add-localized-messages`.
+`add-localized-messages` and the Message delivery contract for guarded
+sends and held or unconfirmed outcomes.
 
 ## Capabilities
 

@@ -50,12 +50,13 @@ outcome together or leave the Run and seating unchanged.
 
 #### Scenario: Move a seated session within the same Run
 
-- **WHEN** the operator moves an already seated session to a vacant Role
-  in the same Run and confirms the valid draft
+- **WHEN** the operator moves an already seated session whose Member has
+  no open Assignments to an available Role in the same Run and confirms
+  the valid draft
 - **THEN** the picker submits the source and destination as a move in the
   confirmed plan
-- **AND** the server commits the new seating with the session seated
-  once, in the destination Role
+- **AND** the server commits the new seating with the same Member
+  seated once, in the destination Role
 
 #### Scenario: A multi-pane change fails validation
 
@@ -179,19 +180,26 @@ current verified session.
 - **WHEN** a pane changes sessions or the account association becomes unverifiable
 - **THEN** the picker omits the account name
 
-### Requirement: Verify the target session at Delivery
+### Requirement: Show a held or unconfirmed Message delivery
 
-The Herdr adapter SHALL revalidate the pane-to-session binding through
-the structured API immediately before delivering to the pane. Delivery
-SHALL proceed only to the verified session selected for the recipient.
+The picker SHALL display the outcome from the Message delivery contract.
+The Worker adapter SHALL send text only through an operation that guarantees
+the intended agent session at send time. A pane observation SHALL NOT serve
+as proof of the session for a later send.
 
-#### Scenario: The pane changes sessions after it was selected
+#### Scenario: The target cannot be guaranteed at send time
 
-- **WHEN** the pane now hosts a different session or its binding cannot be verified
-- **THEN** the adapter holds the Delivery and reports the outcome through
-  the delivery interface, including when the picker is closed
-- **AND** an open picker offers a refresh
-- **AND** delivering to a replacement session requires confirming the new target
+- **WHEN** the host lacks a guarded text route or the guarded operation
+  cannot send to the intended session because the pane has changed sessions
+- **THEN** the Delivery remains visibly held without sending text to the pane
+- **AND** the Worker reports the outcome even if the picker is closed
+- **AND** refreshing the picker does not send or retarget the Message
+
+#### Scenario: The result of a guarded send is unknown
+
+- **WHEN** the Worker cannot establish the result of a guarded text send
+- **THEN** it reports an unconfirmed Delivery without retrying it
+- **AND** an open picker displays that outcome
 
 ### Requirement: Confirm destructive Run actions separately
 

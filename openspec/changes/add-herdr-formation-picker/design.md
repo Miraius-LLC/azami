@@ -99,7 +99,9 @@ removals, and moves and the opaque Run revision from the edited view.
 A move of an already seated session to another Role is an explicit
 reseating operation from the lifecycle contract. Show its source and
 destination before confirmation. The server owns validation of final
-seating, coordinator authority, and open Assignments.
+seating, coordinator authority, and open Assignments. A reseat preserves
+Member identity and requires that the Member's open Assignments are
+resolved before the move.
 
 The server commits the command's Events and saved outcome together in
 one transaction. The picker reports one outcome for the whole draft.
@@ -114,7 +116,7 @@ occupant's choice until the operator explicitly changes it. Show additions,
 removals, and moves before Enter applies the draft. If a concurrent update
 changes an occupant, request a review of the refreshed draft.
 
-### Observe the pane and verify its session before delivery
+### Observe panes through the Herdr API
 
 The Herdr adapter bootstraps pane and agent observations with
 `session.snapshot`. Use one `events.subscribe` connection for the open
@@ -126,14 +128,20 @@ prevents reconciliation. Follow the
 [Herdr integration boundary](../../../docs/architecture/agent-and-shell-integration.md)
 for structured agent status.
 
-Immediately before a Delivery to a Herdr pane, use `pane.get` to read
-the structured `agent_session` binding and compare it with the intended
-recipient. If the binding changed or cannot be verified, the adapter holds
-the Delivery and reports that outcome through the delivery interface, even
-when no picker is open. An open picker can show the reason and offer a
-refresh. A replacement session requires a new confirmed target.
-The lookup and a subsequent pane send are separate calls; see the
-session-guarded send question below.
+### Display the Message delivery outcome
+
+Use the Message delivery contract for dispatch and outcomes. The Worker
+adapter can send text only when the send operation itself guarantees that
+it reaches the intended agent session. `pane.get` and its
+`agent_session` field are observations for the picker and cannot guard
+a subsequent send.
+
+On a host without that guarantee, leave the Delivery visibly held without
+using the text route. If the result of an attempted guarded send cannot be
+established, leave it unconfirmed without retrying it. The Worker reports
+both outcomes through the delivery interface independently of the picker.
+The picker displays the outcome and allows the operator to refresh pane
+information. Refreshing the view has no dispatch effect.
 
 ### Make activity useful in a small terminal
 
@@ -271,10 +279,10 @@ the server with an explicit refresh step keeps those changes visible.
 
 ## Open questions
 
-- Could Herdr support sending to a pane only if its current session matches
-  the intended session? The v0.9.5 pane-send request has no expected-session
-  field, so a replacement can occur between lookup and send. A host guard
-  would close that race.
+- Could Herdr provide a send operation that guarantees the target session
+  at dispatch? The v0.9.5 pane-send request has no expected-session field.
+  Until a host provides the guarantee, the Message delivery contract
+  keeps the text route disabled and shows the held outcome.
 - Could Herdr expose opt-in account labels bound to a native session?
   The v0.9.5 pane response supplies session identity but has no standard
   account label. Omit the label unless a source can verify the association.
