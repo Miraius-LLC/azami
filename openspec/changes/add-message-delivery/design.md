@@ -58,6 +58,11 @@ the v1 fields. Reject unknown keys and unknown route values in v1 and
 test that the bundled IDs are unique. Keep file discovery and user
 overrides outside this release.
 
+Model and effort choices belong to the Role or Member, and a future
+Formation format can let a Role specify a model optionally. The only
+model-related capability a future `AgentDefinition` format needs is
+whether the runtime accepts an explicit model choice.
+
 An adapter observes the installed runtime version through a verified
 session handshake or a version query of the executable associated with
 that session. An unbound executable probe cannot identify the live
