@@ -14,8 +14,11 @@
 
 - [ ] 2.1 Wire the CLI and Worker to the resolver and deliver resolved
   Herdr settings through the public plugin contract.
-- [ ] 2.2 Integrate language selection with the localized messages change,
-  including help, invalid-file fallback, and OS locale selection.
+- [x] 2.2.1 Expose the config-side display preference lookup, with separate
+  outcomes for explicit values, missing preferences, and unavailable inputs.
+  Test precedence and preserve strict operational validation.
+- [ ] 2.2.2 Connect the localized CLI and picker to the display preference
+  lookup. Exercise help, version, English fallback, and OS locale selection.
 - [x] 2.3 Read the versioned server user layer and preserve the existing
   unversioned user format, other server layers, and container port behavior.
   Test explicit deployment selection without working-directory discovery,

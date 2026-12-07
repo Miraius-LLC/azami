@@ -36,6 +36,13 @@ cost. Investigate a startup p95 increase above both A/A variation and
 1 ms before accepting the integration. Stop the comparison if the
 outputs differ unexpectedly or the measurement host is unstable.
 
+Once the CLI uses the display preference lookup, record an explicit
+language override in a separate startup series. Use a file that would
+fail validation without the override. The override must preserve
+successful help and version output. Compare this series separately
+from the user-file lookup series because it skips file reads. Startup
+overhead remains unmeasured until the CLI calls the lookup.
+
 ## Isolate source resolution
 
 Measure an in-process batch separately from process startup. Load the

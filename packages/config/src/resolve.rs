@@ -12,10 +12,11 @@ use url::Url;
 use crate::{
     CheckMode, CheckSelection, ClientConfig, ConfigFile, DeliveryConfig, FormationSelection,
     Guidance, LanguagePolicy, RepositoryConfig, ShippingDefaults, SystemConfig, UserConfig,
-    schema::parse_origin,
+    load_user_config, schema::parse_origin,
 };
 
-const LANG_ENV: &str = "AZAMI_LANG";
+/// The environment input for native presentation language.
+pub const DISPLAY_LANGUAGE_ENV: &str = "AZAMI_LANG";
 const SERVER_URL_ENV: &str = "AZAMI_SERVER_URL";
 const LANG_OPTION: &str = "--lang";
 const SERVER_URL_OPTION: &str = "--server-url";
@@ -35,7 +36,7 @@ impl Environment {
     /// Capture registered inputs from a process or a test fixture.
     pub fn capture(mut read: impl FnMut(&str) -> Option<OsString>) -> Self {
         Self {
-            lang: read(LANG_ENV),
+            lang: read(DISPLAY_LANGUAGE_ENV),
             server_url: read(SERVER_URL_ENV),
         }
     }
@@ -311,7 +312,7 @@ impl<'a> ClientValues<'a> {
         invocation: &Invocation,
     ) -> Result<(), ResolveError<'a>> {
         if let Some((text, origin)) = choose_text(
-            invocation.server_url.as_deref(),
+            invocation.server_url.as_deref().map(OsStr::new),
             environment.server_url.as_deref(),
             SERVER_URL_OPTION,
             SERVER_URL_ENV,
@@ -482,20 +483,49 @@ fn overlay<'a, T: Clone>(
     }
 }
 
+/// Result of selecting a native display preference before operational configuration.
+#[derive(Debug, Eq, PartialEq)]
+pub enum DisplayPreference {
+    /// The winning explicit value, ready for the presentation layer to normalize.
+    Value(String),
+    /// No explicit preference. The presentation layer may consult OS preferences.
+    Unset,
+    /// An invalid explicit input or an unusable file. The presentation layer uses English.
+    Unavailable,
+}
+
+/// Resolve the display inputs for help, version, or other native rendering.
+/// Pass the leading language option and the captured `DISPLAY_LANGUAGE_ENV`.
+/// The user file is read only in the absence of a nonblank override. Its validation
+/// errors yield `Unavailable`; operational commands still validate their inputs separately.
+pub fn resolve_display_preference(
+    flag: Option<&OsStr>,
+    environment: Option<&OsStr>,
+    xdg_config_home: Option<&Path>,
+    home: Option<&Path>,
+) -> DisplayPreference {
+    match choose_language_override(flag, environment) {
+        Ok(Some((value, _))) => return DisplayPreference::Value(value.to_owned()),
+        Err(_) => return DisplayPreference::Unavailable,
+        Ok(None) => {}
+    }
+
+    match load_user_config(xdg_config_home, home) {
+        Ok(file) => file
+            .and_then(|file| file.settings.lang)
+            .filter(|value| !value.trim().is_empty())
+            .map_or(DisplayPreference::Unset, DisplayPreference::Value),
+        Err(_) => DisplayPreference::Unavailable,
+    }
+}
+
 fn presentation_preference<'a>(
     user: Option<&'a ConfigFile<UserConfig>>,
     environment: &Environment,
     invocation: &Invocation,
 ) -> Result<Option<Resolved<'a, String>>, ResolveError<'a>> {
-    let option = invocation
-        .lang
-        .as_deref()
-        .filter(|value| !value.trim().is_empty());
-    let environment = environment
-        .lang
-        .as_deref()
-        .filter(|value| value.to_str().is_none_or(|value| !value.trim().is_empty()));
-    if let Some((text, origin)) = choose_text(option, environment, LANG_OPTION, LANG_ENV)? {
+    let flag = invocation.lang.as_deref().map(OsStr::new);
+    if let Some((text, origin)) = choose_language_override(flag, environment.lang.as_deref())? {
         return Ok(Some(Resolved {
             value: text.to_owned(),
             origin,
@@ -513,19 +543,31 @@ fn presentation_preference<'a>(
     }))
 }
 
+fn choose_language_override<'a>(
+    option: Option<&'a OsStr>,
+    environment: Option<&'a OsStr>,
+) -> Result<Option<(&'a str, Origin<'static>)>, ResolveError<'static>> {
+    let nonblank = |input: &&OsStr| input.to_str().is_none_or(|value| !value.trim().is_empty());
+    choose_text(
+        option.filter(nonblank),
+        environment.filter(nonblank),
+        LANG_OPTION,
+        DISPLAY_LANGUAGE_ENV,
+    )
+}
+
 fn choose_text<'a>(
-    option: Option<&'a str>,
+    option: Option<&'a OsStr>,
     environment: Option<&'a OsStr>,
     option_name: &'static str,
     env_name: &'static str,
 ) -> Result<Option<(&'a str, Origin<'static>)>, ResolveError<'static>> {
-    if let Some(value) = option {
-        return Ok(Some((value, Origin::Option(option_name))));
-    }
-    let Some(value) = environment else {
+    let winner = option
+        .map(|value| (value, Origin::Option(option_name)))
+        .or_else(|| environment.map(|value| (value, Origin::Environment(env_name))));
+    let Some((value, origin)) = winner else {
         return Ok(None);
     };
-    let origin = Origin::Environment(env_name);
     let value = value.to_str().ok_or(ResolveError {
         origin,
         message: "Use valid UTF-8.",
