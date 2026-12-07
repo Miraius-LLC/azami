@@ -216,6 +216,7 @@ const DEPENDENCY_RULES: &[DependencyRule] = &[
         row: "apps/worker",
         allowed: Some(&[
             "packages/client",
+            "packages/config",
             "packages/i18n",
             "packages/protocol",
             "domain/",
@@ -464,6 +465,20 @@ mod tests {
                 "Workspace rule packages/client forbids azami-client -> azami-config.",
                 "Workspace rule packages/client forbids azami-client -> azami-formation.",
             ]
+        );
+    }
+
+    #[test]
+    fn worker_can_use_config_without_linking_the_provider() {
+        let edges = BTreeSet::from([
+            ("azami-worker", "azami-config"),
+            ("azami-worker", "azami-plugin"),
+            ("azami-worker", "azami-plugin-herdr"),
+        ]);
+
+        assert_eq!(
+            dependency_violations(&edges),
+            ["Workspace rule apps/worker forbids azami-worker -> azami-plugin-herdr."]
         );
     }
 

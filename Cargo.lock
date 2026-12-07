@@ -414,6 +414,10 @@ dependencies = [
 [[package]]
 name = "azami-worker"
 version = "0.0.1"
+dependencies = [
+ "azami-config",
+ "azami-plugin",
+]
 
 [[package]]
 name = "base64"
