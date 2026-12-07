@@ -34,10 +34,10 @@ fn linux_environment_locale_order() {
             .env(EXPECTED, expected)
             .output()
             .expect("run native locale test");
+        let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(
-            output.status.success(),
-            "locale values {values:?}: {}",
-            String::from_utf8_lossy(&output.stdout)
+            output.status.success() && stdout.contains("1 passed;"),
+            "locale values {values:?}: {stdout}"
         );
     }
 }

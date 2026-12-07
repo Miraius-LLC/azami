@@ -42,6 +42,8 @@ impl Catalog {
             .parse()
             .expect("supported language tags are valid");
         let mut bundle = FluentBundle::new_concurrent(vec![locale]);
+        // Keep interpolated terminal and machine-readable values byte-for-byte.
+        bundle.set_use_isolating(false);
         bundle
             .add_resource(resource)
             .map_err(CatalogError::Resource)?;
@@ -95,12 +97,12 @@ mod tests {
         assert_eq!(
             en.render("hello", &[("name", MessageValue::Text("Ada"))])
                 .unwrap(),
-            "Hello, \u{2068}Ada\u{2069}!"
+            "Hello, Ada!"
         );
         assert_eq!(
             ja.render("hello", &[("name", MessageValue::Text("Ada"))])
                 .unwrap(),
-            "\u{2068}Ada\u{2069}さん、こんにちは！"
+            "Adaさん、こんにちは！"
         );
 
         for (amount, english, japanese) in
