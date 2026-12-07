@@ -19,9 +19,11 @@ use hyper_util::{
     rt::TokioExecutor,
 };
 use secrecy::{ExposeSecret, SecretString};
+use tokio::time::{Instant, sleep, timeout_at};
 
 const MINIMUM_WIRE_VERSION: u32 = 1;
 const HIGHEST_WIRE_VERSION: u32 = 1;
+const HANDSHAKE_RETRY_DELAY: Duration = Duration::from_millis(25);
 
 /// The credential for the identity the caller intends to authenticate.
 pub enum Credential {
@@ -129,25 +131,48 @@ impl Client {
     ///
     /// Each invocation, including after a reconnect, negotiates from scratch.
     pub async fn connect(&self) -> Result<u32, ClientError> {
+        let deadline = Instant::now()
+            .checked_add(self.unary_budget)
+            .ok_or(ClientError::InvalidConfiguration)?;
         let transport = OriginTransport::new()?;
-        let config = ClientConfig::new(self.origin.clone()).with_default_timeout(self.unary_budget);
+        let config = ClientConfig::new(self.origin.clone());
         let client = HandshakeServiceClient::new(transport, config);
-        let options =
-            CallOptions::default().with_header(AUTHORIZATION, self.credential.bearer_header()?);
-        let response = client
-            .handshake_with_options(
-                HandshakeRequest {
-                    peer: PeerCompatibility {
-                        minimum_supported_version: MINIMUM_WIRE_VERSION,
-                        version: HIGHEST_WIRE_VERSION,
-                        ..Default::default()
-                    }
-                    .into(),
-                    ..Default::default()
-                },
-                options,
-            )
+        let bearer = self.credential.bearer_header()?;
+        let result = self.handshake(&client, &bearer, deadline).await;
+        if result == Err(ClientError::Unavailable)
+            && deadline.saturating_duration_since(Instant::now()) > HANDSHAKE_RETRY_DELAY
+        {
+            sleep(HANDSHAKE_RETRY_DELAY).await;
+            return self.handshake(&client, &bearer, deadline).await;
+        }
+        result
+    }
+
+    async fn handshake(
+        &self,
+        client: &HandshakeServiceClient<OriginTransport>,
+        bearer: &HeaderValue,
+        deadline: Instant,
+    ) -> Result<u32, ClientError> {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(ClientError::DeadlineExceeded);
+        }
+        let options = CallOptions::default()
+            .with_header(AUTHORIZATION, bearer.clone())
+            .with_timeout(remaining);
+        let request = HandshakeRequest {
+            peer: PeerCompatibility {
+                minimum_supported_version: MINIMUM_WIRE_VERSION,
+                version: HIGHEST_WIRE_VERSION,
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        };
+        let response = timeout_at(deadline, client.handshake_with_options(request, options))
             .await
+            .map_err(|_| ClientError::DeadlineExceeded)?
             .map_err(|error| self.classify_handshake_error(error))?;
         negotiated_version(&response.into_owned())
     }

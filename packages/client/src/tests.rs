@@ -205,3 +205,29 @@ fn reports_tls_verification_failure_without_the_transport_message() {
     assert!(!failure.retry_safe());
     assert_eq!(failure.to_string(), "client_tls_failed");
 }
+
+#[tokio::test]
+async fn retries_transient_handshake_once() {
+    let calls = Arc::new(AtomicUsize::default());
+    let server = TestServer::start(
+        Router::new()
+            .route(
+                HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure,
+                post(|State(calls): State<Arc<AtomicUsize>>| async move {
+                    calls.fetch_add(1, Ordering::Relaxed);
+                    Response::builder()
+                        .status(StatusCode::SERVICE_UNAVAILABLE)
+                        .body(Body::empty())
+                        .unwrap()
+                }),
+            )
+            .with_state(calls.clone()),
+    )
+    .await;
+
+    assert_eq!(
+        client(&server.origin).connect().await,
+        Err(ClientError::Unavailable)
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
+}
