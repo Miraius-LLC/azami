@@ -5,7 +5,14 @@
 endpoint and redacting credential from `azami-config`. Its public API
 uses protocol types or client-owned transport types. The library has no
 Formation domain logic, Herdr integration, storage access, or UI
-dependencies. The transport implementation stays private.
+dependencies. The transport implementation stays private. Agent-specific behavior
+belongs to AgentDefinition and its adapter at the calling boundary. The
+client neither selects adapters nor branches on agent identity.
+
+Use the terms in [CONTEXT.md](../../../CONTEXT.md). A Worker runs on a
+Node and may reconnect independently of the Members seated in a Run.
+Enrollment grants transport credentials. The Formation and Ledger
+contracts govern membership, work state, and Events.
 
 CLI, Worker, and MCP use the library directly. The Worker hosts the
 client for Herdr through operations supplied by the public
@@ -22,11 +29,15 @@ Treat the configured URL as the API origin. Use verified TLS for HTTPS and
 allow plain HTTP only for an explicitly configured loopback IP address.
 Reject credentials embedded in the URL and redirects. Construct
 authorization metadata at the request boundary from the redacting token.
-`azami-config` owns resolution, secure persistence, and credential
-precedence. CLI and Worker keep the input sources and storage behavior
-specified in [ADR 0003](../../../docs/adr/0003-protocol-transport-and-auth.md).
-Changes to stored credentials require a new resolved configuration and
-a new authenticated session.
+`azami-config` owns the typed settings, defaults, and precedence for the
+client profile, including the endpoint and unary deadline. It resolves
+protected credential inputs separately from ordinary settings. Settings
+files and configuration explanations contain no token values. The
+calling surface keeps credential storage behind the existing keyring or
+protected-file boundary in
+[ADR 0003](../../../docs/adr/0003-protocol-transport-and-auth.md).
+Changing the credential requires new resolved inputs and a new
+authenticated session.
 
 Send the generated handshake first on each new logical connection,
 including after reconnect. The initial v0.0.2 client supports wire range
@@ -39,8 +50,9 @@ protocol compatibility or credential scope.
 ## Deadlines and retries
 
 Use a finite caller-visible deadline for a logical unary call, including
-any handshake, backoff, and retry. Start with a ten-second default and
-allow callers to choose another finite budget. Permit one automatic retry
+any handshake, backoff, and retry. Declare the ten-second unary default
+in `azami-config` so every caller gets the same budget. Allow callers to
+select another finite budget through the resolver. Permit one automatic retry
 after a short delay for a transient failure when enough budget remains.
 Stream connection setup uses a finite deadline. The lifetime of an
 established Worker stream is managed by the Worker, which also owns
@@ -85,7 +97,33 @@ Keep enrollment as a small client module. It accepts a protected pairing
 input and the requested Client or Worker scope, verifies the endpoint,
 and uses the typed enrollment flow on the server. The server owns
 issuance, expiry, revocation, and scope validation. The caller chooses
-the input surface, and `azami-config` stores the credential confirmed by the server
-after successful enrollment. Keep the wire format and cryptographic
+the input surface and persists the server-confirmed credential through
+the existing protected credential store after successful enrollment.
+Later calls receive it through the resolved credential input. Keep the wire format and cryptographic
 details with the enrollment contract. Extract the client module later
 if enrollment grows into a separate capability.
+
+
+## Verification and latency
+
+Use an isolated Connect server to test a lost response after commit,
+deadline exhaustion, and reconnect. Inspect the returned result and
+server-side call and commit counts. An ordinary unary call on an
+established connection should send one request. A lost response on an
+eligible mutation should return the original result with one commit.
+
+Compare the wrapper with a harness calling the generated Connect stub
+directly with equivalent authentication, handshake, request, and server
+behavior. Measure cold connect plus handshake, warm unary round trips,
+and lost-response recovery separately with a monotonic clock. Hold the
+build profile, fixture, connection state, concurrency, and response
+behavior fixed. Run A/A first to establish noise, then alternate baseline
+and candidate. Report sample count and p50/p95 latency, with equal
+results and call counts as correctness gates. Investigate any repeatable
+p95 regression larger than the A/A variation before accepting the path.
+
+At implementation, record the plan, revisions, conditions, and results
+under [`docs/experiments/`](../../../docs/experiments/README.md). Retain
+shareable fixtures or their generation steps and distinguish unmeasured
+results from observations. Record any resulting adoption decision in its
+own file under `docs/experiments/decisions/`.

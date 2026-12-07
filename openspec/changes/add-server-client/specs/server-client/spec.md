@@ -105,14 +105,14 @@ where applicable, process status.
 
 The client SHALL provide an enrollment operation for Clients and Workers
 using a revocable pairing input with a server origin and scope. It SHALL
-treat pairing inputs as secrets and pass successful credentials to
-`azami-config` for storage. The server SHALL validate expiry, revocation,
+treat pairing inputs as secrets and return the server-confirmed
+credential to the calling surface for protected storage. The server SHALL validate expiry, revocation,
 and scope before enrollment succeeds.
 
 #### Scenario: Enroll a Worker with a Worker pairing input
 
 - **WHEN** a Worker presents an accepted pairing input scoped to Workers
-- **THEN** the client returns the scoped credential through the protected configuration path
+- **THEN** the client returns the scoped credential for protected storage and later configuration resolution
 
 #### Scenario: Reject an invalid pairing input
 

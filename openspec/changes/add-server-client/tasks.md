@@ -6,7 +6,8 @@
 - [ ] 1.2 Add finite call deadlines, safe same-ID retries, and typed failure
   mapping. Wire the CLI, MCP, and Worker. Keep Herdr behind the host contract.
 - [ ] 1.3 Add the client side of scoped enrollment with protected credential
-  input and persistence through `azami-config`.
+  input, persistence through the existing credential store, and subsequent
+  retrieval through `azami-config`.
 
 ## 2. Verify the contract
 
@@ -16,3 +17,5 @@
   deadline exhaustion, and equivalent CLI and MCP failure classification.
 - [ ] 2.3 Exercise successful enrollment and rejection for invalid,
   revoked, expired, and wrong-scope pairing inputs.
+- [ ] 2.4 Compare cold, warm, and recovery latency with the direct-stub
+  baseline. Record results and any adoption decision under `docs/experiments/`.
