@@ -17,12 +17,11 @@ repository-policy scenarios.
   Test the explicit precedence, empty inputs and normalization, Linux
   `LANGUAGE` and POSIX ordering, macOS preference ordering, and English
   fallback when no OS preference matches.
-- [ ] 1.3 Read the user `lang` key through `azami-config`.
-  Verify the default and absolute XDG paths and reject `lang` in system
-  and project files. Test missing config falling through to the OS and
-  unreadable or invalid config selecting English for successful help and
-  version. Test server startup with valid `lang` and its existing failure
-  report for invalid operational configuration.
+- [ ] 1.3 Consume the display preference through `azami-config`.
+  Test an absent preference falling through to the OS and a failed
+  preference lookup selecting English for successful help and version.
+  Verify command-specific operational configuration errors still use
+  the existing failure contract.
 - [ ] 1.4 Expose the API under semantic versioning. Document the optional
   presentation library in ADR 0006. Exercise an external plugin catalog
   in both languages and a feature with no Formation types.
@@ -40,8 +39,8 @@ repository-policy scenarios.
   localized metadata to the derived clap tree before full parsing. Test
   top-level and nested help, missing and repeated values, misplaced
   options, and the argument terminator. Verify a misplaced language flag
-  produces a usage error without selecting its language. Document
-  precedence, syntax, and
+  produces a usage error without selecting its language, including
+  when it follows another root option. Document precedence, syntax, and
   English fallback when the user configuration cannot be read.
 - [ ] 2.2 Render the Herdr Formation picker's labels, prompts, and feedback
   in the CLI invoked by the Herdr UI manifest. Test both languages and verify
@@ -74,13 +73,15 @@ repository-policy scenarios.
   order of guidance, verbatim body with original line endings, and token.
   Exercise this envelope on both native routes and verify that a host
   without a safe route records a deferral and notifies the coordinator.
-  Verify English guidance with historical v1 Run fixtures, and verify
-  deferral before handoff with a guidance representation the Worker
+  Verify English guidance with a historical Run fixture that lacks a
+  communication tag and with a valid but unsupported recorded tag.
+  Verify deferral before handoff with a guidance representation the Worker
   cannot decode. Exercise display of the recorded operator and coordinator
   Member actors once the lifecycle events expose that provenance.
 - [ ] 4.2 Record CLI help and Worker guidance latency with the paired
-  fixtures in the design. Verify output parity and record A/A variation,
-  p50 and p95, sample counts, and the decision under `docs/experiments/`.
+  fixtures and budgets in the design. Verify output parity and record
+  Worker retired instructions per envelope, elapsed p50, p95, and p99,
+  A/A variation, sample counts, and the decision under `docs/experiments/`.
 
 ## Future Web UI
 

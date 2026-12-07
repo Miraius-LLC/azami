@@ -52,9 +52,9 @@ option names and generated invocation syntax.
 ### Requirement: Resolve the presentation language with client precedence
 
 A command SHALL select the first nonempty value from `--lang`, `AZAMI_LANG`,
-and `lang` in the user config file, in that order. If lookup completes
-without an explicit value, it SHALL choose the first supported locale in
-the OS preference list. The default user config path is `~/.config/azami/config.toml`.
+and the user display preference supplied by `azami-config`, in that order.
+If lookup completes without an explicit value, it SHALL choose the first
+supported locale in the OS preference list.
 The fallback language SHALL be English.
 
 #### Scenario: Override the environment and user configuration
@@ -83,10 +83,9 @@ The fallback language SHALL be English.
 
 ### Requirement: Keep language lookup independent of command failures
 
-A missing user config file or an absent or empty `lang` SHALL allow OS
-selection. If language lookup cannot read or parse the user config, or
-`lang` has the wrong type, it SHALL select English without failing the
-invocation. Commands SHALL retain their own configuration validation.
+An absent display preference SHALL allow OS selection. If the configured
+display preference lookup fails, the client SHALL select English without
+failing the invocation. Commands SHALL retain their own configuration validation.
 
 #### Scenario: Show help or version with unreadable language configuration
 
@@ -148,6 +147,12 @@ apply the Message delivery envelope and preserve the submitted body.
 - **WHEN** the Worker renders Azami-authored guidance for a Run recorded before the communication tag was introduced
 - **THEN** it uses English for the guidance and preserves the submitted body verbatim
 - **AND** the original Run record remains unchanged
+
+#### Scenario: Render guidance for a Run whose language has no supported catalog
+
+- **WHEN** the Worker reads a valid recorded communication tag that resolves to no supported language
+- **THEN** it uses English for Azami-authored guidance
+- **AND** it preserves the recorded tag and submitted body
 
 #### Scenario: Defer when the Worker cannot decode a guidance representation
 

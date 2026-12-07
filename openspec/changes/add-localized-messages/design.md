@@ -137,13 +137,10 @@ layer uses the request's browser preferences in the OS input slot.
 [macOS locale source](https://docs.rs/crate/sys-locale/0.3.2/source/src/apple.rs),
 [GNU gettext LANGUAGE handling](https://www.gnu.org/software/gettext/manual/html_node/The-LANGUAGE-variable.html).
 
-Read the display `lang` through `azami-config` from the user
-configuration layer. Use
-`$XDG_CONFIG_HOME/azami/config.toml` when `XDG_CONFIG_HOME` is an absolute
-path and `~/.config/azami/config.toml` otherwise. The server accepts the
-key in the user layer and ignores it for server behavior. Use a separate
-user-layer schema around the common settings. System and project files,
-including an explicit `--config` project override, reject `lang` as unknown.
+Consume the display preference returned by `azami-config` under the
+`add-shared-config` contract. An absent preference permits OS lookup.
+If that lookup of the configured preference fails, render English and
+leave the invoked command's operational configuration handling in place.
 
 ### Build localized help before the full parse
 
@@ -160,7 +157,10 @@ including an explicit `--config` project override, reject `lang` as unknown.
 3. Call `try_get_matches_from` and then `Cli::from_arg_matches`. Keep
    help and version on the success path. Route parse failures through
    the typed CLI failure mapping. Check missing values, repeated or
-   misplaced options, and the `--` terminator.
+   misplaced options, and the `--` terminator. Enforce placement even
+   if clap accepts a root option after another root option. For example,
+   if a root `--json` flag is added, `azami --json --lang ja`
+   must produce a usage error without selecting Japanese.
 
 The current [clap builder](https://docs.rs/clap/4.6.10/clap/builder/struct.Command.html)
 supports customizing the template, descriptions, and headings. Supply
@@ -233,7 +233,8 @@ Changes to repository settings affect later Runs. Display language and
 artifact language do not enter this rendering path. The server supplies
 the recorded facts and keeps API errors, Receipts, and logs independent
 of language. For a Run recorded before the communication tag was
-introduced, use English for Azami-authored guidance. Leave the historical
+introduced, or whose recorded tag resolves to no supported language,
+use English for Azami-authored guidance. Leave the historical
 Run record and submitted body intact. A Worker must defer before handoff
 if it receives a guidance representation it cannot decode.
 
@@ -249,8 +250,9 @@ routes in v0.0.2 acceptance. The Herdr route requires a host-enforced
 expected-session precondition, tracked by the delivery change as an
 upstream dependency. If the host lacks that capability and no native
 route can hand off, the delivery path records a visible deferral and
-notifies the coordinator. Display that outcome from its typed facts
-using the viewer's display language.
+notifies the coordinator. The notification's framing and language policy
+belong to `add-message-delivery`. Render the recorded outcome in status
+and inbox views from its typed facts using the viewer's display language.
 
 For seating, Run start, and Run end, localize the label for the actor
 recorded by the lifecycle Event. Preserve the identity and actor kind
@@ -317,10 +319,19 @@ differences in help prose.
 Pin revisions, fixture digests, machine and toolchain, release profile,
 cache state, and load. Measure one run at a time. Start with 30 A/A
 samples per side, then alternate at least 30 A/B samples per side.
-Report elapsed milliseconds at p50 and p95 with the sample counts and
-A/A spread. Agree on a regression budget before sampling and mark
-effects within baseline variation as inconclusive. Record the results
-under `docs/experiments/` and link the matching decision record. Web
+For Worker rendering use the median user-space retired instructions
+per envelope as the primary metric, measured with `perf stat -e
+instructions:u`. Subtract the paired pre-rendered baseline to report
+the added work in instructions per envelope. Use elapsed milliseconds
+at p50, p95, and p99 for CLI output completion and as supporting
+evidence for Worker rendering. Report sample counts and A/A spread.
+Investigate before adopting the implementation if a reproducible
+regression exceeds 5 ms at CLI p95 or if Worker rendering adds more than
+100,000 retired instructions per envelope. These initial budgets bound
+the added work before process exit or handoff. Effects within baseline
+variation are inconclusive. If counters are unavailable, leave the
+Worker CPU result unmeasured. Record the results under
+`docs/experiments/` and link the matching decision record. Web
 request latency belongs to the future localized Web implementation.
 
 ## Migration plan
