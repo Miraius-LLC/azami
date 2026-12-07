@@ -59,6 +59,12 @@ A/B protocol. Use the first integrated resolver as the baseline for
 future resolver changes. Keep this result separate from CLI startup
 because it excludes process startup, file reads, and TOML parsing.
 
+For verification preflight, exercise full-suite lookup in the resolver
+harness with a configured entry point, a repository registration, and
+neither. Run the lookup on already resolved policy, consume its entry
+point and origin or its blocker, and keep check execution out of the
+timed loop. Full-suite lookup latency has not been measured.
+
 ## Server configuration compatibility
 
 Test absent, legacy server-only, and versioned shared files separately.

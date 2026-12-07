@@ -63,7 +63,7 @@
 - [ ] 4.6 Verify repository-confined Formation and Markdown references,
   Role-specific seating, common Assignment guidance, and pinned policy for
   a replacement Member.
-- [ ] 4.7 Test versioned user policy defaults, selector/rules conflicts,
+- [x] 4.7 Test versioned user policy defaults, selector/rules conflicts,
   configured and registered full-suite entry points, and the missing-suite blocker.
 - [ ] 4.8 Extend Formation version 1 with optional `[workflow]` and route
   validation through the host and shared resolver. Preserve located

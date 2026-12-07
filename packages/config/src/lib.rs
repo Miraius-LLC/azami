@@ -2,6 +2,7 @@
 
 mod resolve;
 mod schema;
+mod verification;
 
 use std::{
     error::Error,
@@ -22,6 +23,7 @@ pub use schema::{
 };
 use serde::{Deserialize, de::DeserializeOwned};
 use toml::Spanned;
+pub use verification::{FullSuite, FullSuiteError, FullSuiteOrigin};
 
 const SCHEMA_VERSION: i64 = 1;
 
