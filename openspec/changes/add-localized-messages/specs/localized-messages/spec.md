@@ -110,16 +110,23 @@ catalog. The server SHALL leave error translation to clients.
 - **THEN** they receive the same code and interpolation values
 - **AND** each client renders the error in its own language
 
-### Requirement: Provide a client-side renderer for plugins
+### Requirement: Expose reusable message and localization packages
 
-The shared localization package SHALL expose language selection and
-message rendering for plugin-owned message catalogs. The server SHALL
+The message and localization packages SHALL expose domain-independent keys,
+values, and rendering for external plugins and other features. They SHALL
+remain independent of Formation and Herdr. Consuming adapters SHALL own
+their domain-specific wording and delivery behavior. The API server SHALL
 remain independent of the localization package.
 
 #### Scenario: Translate a plugin-owned message
 
-- **WHEN** a plugin renders a message from its own catalog using the Japanese presentation language
-- **THEN** it receives the Japanese template with its named values inserted
+- **WHEN** an external plugin supplies its own catalog, Japanese locale, and named values to the public APIs
+- **THEN** it receives the Japanese message without using Formation or Herdr types
+
+#### Scenario: Reuse message data in another feature
+
+- **WHEN** a feature outside Formation builds a message with its own key and scalar values
+- **THEN** it can use the same public types and render that message from its own catalog
 
 ### Requirement: Keep machine-readable output independent of language
 

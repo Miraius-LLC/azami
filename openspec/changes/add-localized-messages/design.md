@@ -20,14 +20,20 @@ identifiers pass through as data.
 
 ### Embed a shared Fluent catalog
 
-Keep one authoritative catalog in `packages/i18n/locales/`, with UTF-8
-Fluent resources named `en.ftl` and `ja.ftl`. Fluent resources describe
-one locale each. The `azami-i18n` package embeds both resources at build
-time and formats them using `fluent-bundle` 0.16 directly. Use stable
-surface-prefixed IDs such as `cli-status-help`, `picker-select-formation`,
-and `web-run-summary`. Map wire error codes to message IDs in the
-renderer. Named values use Fluent variables such as `$address`. Values
-are passed to the formatter as data.
+Keep one authoritative Azami product catalog in the repository-level
+`locales/` directory, with UTF-8 Fluent resources named `en.ftl` and
+`ja.ftl`. The CLI embeds both resources at build time and passes them
+to `azami-i18n`, which formats them using `fluent-bundle` 0.16 directly.
+Apply stable surface prefixes such as `cli-status-help`,
+`picker-select-formation`, and `web-run-summary`. Each adapter owns its
+message keys and decides how to map its data to those keys. Named values
+use Fluent variables such as `$address` and are passed in as data.
+
+Use the product catalog for Azami-authored wording, including the
+adapter-owned labels for Formation roles. Keep that content outside the
+reusable packages. The Herdr adapter owns pane delivery, and the
+Formation adapters own domain values and their mapping to labels.
+External plugins supply their own resources for the same renderer.
 
 | Option | Interpolation and plurals | Coverage checks |
 | --- | --- | --- |
@@ -57,7 +63,7 @@ The future Web UI renders HTML in `apps/web` using Topcoat. Enable
 the resource path, resolves a path beginning with `../` from the file
 containing the invocation, and embeds the matched files. From
 `apps/web/src/lib.rs`, use
-`messages!("../../../packages/i18n/locales/{locale}.ftl")`. The macro
+`messages!("../../../locales/{locale}.ftl")`. The macro
 provides `t!` for the same Fluent IDs, including hyphenated IDs passed
 as string literals. Topcoat's catalog source uses `fluent-bundle` 0.16.
 Use Topcoat's default `discover` feature to register the macro's catalog.
@@ -140,22 +146,35 @@ dependency. Builder-based help keeps command metadata and translation
 validation in Azami's existing paths. Upstream tracks native localization
 in [clap issue 380](https://github.com/clap-rs/clap/issues/380).
 
-### Keep localization dependencies on client surfaces
+### Make message data and localization reusable
 
-Place the Herdr picker renderer in `apps/cli`. The Herdr plugin's UI
-manifest calls the CLI for picker actions, as it does for other UI
-actions. The launcher and hook registration stay in `plugins/herdr`.
-Allow `apps/cli` and the future `apps/web` renderer to depend on
-`azami-i18n`. The package has no workspace dependencies. Keep it out
-of `apps/server` and its transitive workspace dependencies, including
-`packages/core` and `packages/plugin-api`. Encode the allowed edges
-and a server reachability rejection in xtask. Record the client edges
-in [ADR 0002](../../../docs/adr/0002-layout-and-boundaries.md#workspace-dependency-rules).
+Use `packages/messages` (`azami-messages`) for locale-free message keys
+and named scalar values. It has no workspace dependencies.
+Use `packages/i18n` (`azami-i18n`) for language selection, validation
+of caller-supplied catalogs, and formatting. It may depend on
+`azami-messages` as its only workspace dependency. Both APIs use generic
+keys and values. Formation, Run, Role, and Herdr vocabulary, types, and
+delivery behavior belong to the code that uses those APIs.
 
-Expose a versioned public Rust API from `azami-i18n` for locale selection,
-validated catalog construction, and rendering a message key with named
-values. Apply semantic versioning to the API and the supported catalog
-format. External plugin authors may embed their own resources and use
+Permit the CLI and future Web renderer to use both packages. The
+protocol adapter may map server error codes and values to the
+locale-free message data package. The API server and its dependencies
+remain independent of `azami-i18n`. The Herdr UI manifest invokes the
+CLI picker. The renderer stays in `apps/cli`. The launcher, pane
+integration, and hook registration stay in `plugins/herdr`.
+
+Add the allowable edges to xtask and assert that neither reusable
+package can reach `domain/formation` or `plugins/herdr`. Reject direct
+and transitive server paths to `azami-i18n`. Record these edges and
+constraints in
+[ADR 0002](../../../docs/adr/0002-layout-and-boundaries.md#workspace-dependency-rules)
+during implementation.
+
+Expose versioned public Rust APIs for generic keys and values in
+`azami-messages`, and locale selection, validated catalog construction,
+and formatting in `azami-i18n`. Apply semantic versioning to both APIs
+and to the supported catalog format. A future feature can use either API
+with its own message keys and resources. External plugin authors may embed their own resources and use
 the API in their presentation code. The bundled Herdr plugin keeps its
 existing dependency boundary and obtains picker rendering through the CLI. Keep the bundled catalog private and keep the
 public hook and wire contracts in `azami-plugin-api`. Explain in
@@ -201,9 +220,9 @@ and permits multiple client languages on one server.
 
 - A missing key or a placeholder typo could leave a surface incomplete.
   Validate the complete list of required message keys and both templates
-  at build time. Parse both Fluent resources, reject missing and duplicate
-  message IDs, and compare variable references across both languages
-  with the declared argument sets. Include selector arms in the check
+  at build time. The product catalog checks parse both Fluent resources,
+  reject missing and duplicate message IDs, and compare variable
+  references across both languages with the adapters' declared arguments. Include selector arms in the check
   and exercise formatting in both languages. When Web localization lands,
   run `topcoat l10n check` for Web `t!` lookups. Missing Web translations,
   required variables, and unresolved references fail that check.

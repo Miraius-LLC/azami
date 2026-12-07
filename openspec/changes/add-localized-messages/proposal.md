@@ -13,8 +13,9 @@ while keeping the data consumed by scripts and tools stable.
   usage examples. Share Fluent resources with the future Topcoat Web UI.
 - Resolve the presentation language on the client from command, environment,
   user configuration, and locale preferences.
-- Share the resolver and formatter through a client-side Rust package
-  with a public API for plugin-owned messages.
+- Share generic message data and localization through separate public Rust
+  packages. Keep product wording and delivery behavior in the consuming
+  adapters so other features and plugins can reuse the same packages.
 - Send server error codes and interpolation values to clients for rendering.
   Preserve the English machine-readable contract for error identifiers,
   JSON output, and logs.

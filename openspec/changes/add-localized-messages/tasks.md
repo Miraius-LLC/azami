@@ -2,10 +2,11 @@
 
 ## 1. Shared messages and preference resolution
 
-- [ ] 1.1 Add `packages/i18n` and embed the shared Fluent resources. Reject
-  missing or duplicate message IDs, missing translations, invalid Fluent,
-  and inconsistent variable names across locales. Test value insertion,
-  reordered variables, and English and Japanese plural selectors.
+- [ ] 1.1 Add the locale-free `packages/messages` and the
+  `packages/i18n` renderer. Keep Azami's shared Fluent files in
+  `locales/` and embed them from the CLI. Reject missing or duplicate
+  IDs, missing translations, invalid Fluent, and mismatched variable
+  names. Test interpolation and English and Japanese plural selectors.
 - [ ] 1.2 Implement client-side preference selection using `sys-locale`.
   Test the explicit precedence, empty inputs and normalization, Linux
   `LANGUAGE` and POSIX ordering, macOS preference ordering, and English
@@ -16,13 +17,12 @@
   unreadable or invalid config selecting English for successful help and
   version. Test server startup with valid `lang` and its existing failure
   report for invalid operational configuration.
-- [ ] 1.4 Expose the locale and catalog rendering API under semantic
-  versioning. Document the optional presentation library in ADR 0006.
-  Exercise an external plugin-style catalog in both languages and verify
-  independent keys.
-- [ ] 1.5 Update ADR 0002 and the xtask dependency rules to allow client
-  rendering edges and reject direct or transitive server dependencies on
-  `azami-i18n`. Exercise an allowed client edge and rejected server paths.
+- [ ] 1.4 Expose both APIs under semantic versioning. Document the optional
+  presentation libraries in ADR 0006. Exercise an external plugin catalog
+  in both languages and a feature with no Formation types.
+- [ ] 1.5 Update ADR 0002 and xtask to permit the chosen client and protocol
+  edges. Test rejection of direct and transitive paths from either reusable
+  package to Formation or Herdr, and from the API server to `azami-i18n`.
 
 ## 2. CLI and Herdr presentation
 
