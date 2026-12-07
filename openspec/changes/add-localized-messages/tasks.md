@@ -22,9 +22,12 @@ repository-policy scenarios.
   preference lookup selecting English for successful help and version.
   Verify command-specific operational configuration errors still use
   the existing failure contract.
-- [ ] 1.4 Expose the API under semantic versioning. Document the optional
-  presentation library in ADR 0006. Exercise an external plugin catalog
-  in both languages and a feature with no Formation types.
+- [ ] 1.4 Document the optional release-tagged Cargo Git dependency for
+  standalone Rust plugins in ADR 0002 and ADR 0006. Keep the existing
+  bundled plugin dependency rule and the JSON wire contract. Verify an
+  out-of-workspace fixture can consume the release source without a
+  registry package and render its own catalog in both languages.
+  Exercise a feature with no Formation types.
 - [ ] 1.5 Update ADR 0002 and xtask to permit the CLI, Worker, and future
   Web dependency edges. Test that `azami-i18n` cannot reach Formation or
   Herdr and that the API server cannot reach `azami-i18n` transitively.
@@ -46,7 +49,8 @@ repository-policy scenarios.
   in the CLI invoked by the Herdr UI manifest. Test both languages and verify
   that the selected Formation identity and user-authored text stay intact.
 - [ ] 2.3 Update the CLI conventions and the `Actionable failure reports`
-  requirement introduced by `define-cli-failures`. Define parity as the
+  requirement introduced by `define-cli-failures` before merging or
+  archiving the localized capability. Define parity as the
   same message identity and arguments in both renderings. Compare code, retry
   safety, next commands, stream routing, and exit status across languages.
   Verify that `--json` and logs use canonical English output, and that
@@ -76,8 +80,10 @@ repository-policy scenarios.
   `add-message-delivery`.
   Verify English guidance with a historical Run fixture that lacks a
   communication tag and with a valid but unsupported recorded tag.
-  Verify deferral before handoff with a guidance representation the Worker
-  cannot decode. Exercise display of the recorded operator and coordinator
+  Keep compatibility fixtures for previously recorded keys and argument
+  contracts. Verify structured deferral without handoff for an
+  undecodable representation, an unknown key, a missing required
+  argument, and an incompatible argument type. Exercise display of the recorded operator and coordinator
   Member actors once the lifecycle events expose that provenance.
 - [ ] 4.2 Record CLI help and Worker guidance latency with the paired
   fixtures and budgets in the design. Verify output parity and record

@@ -160,10 +160,22 @@ apply the Message delivery envelope and preserve the submitted body.
 - **THEN** it uses English for Azami-authored guidance
 - **AND** it preserves the recorded tag and submitted body
 
-#### Scenario: Defer when the Worker cannot decode a guidance representation
+### Requirement: Preserve persisted guidance contracts
 
-- **WHEN** a Worker receives a guidance representation it cannot decode
-- **THEN** delivery is deferred before any body is handed off
+The guidance catalog SHALL retain recorded keys and their required argument
+names and types while the associated Delivery records remain readable.
+An incompatible argument contract SHALL use a new key.
+
+#### Scenario: Render previously recorded guidance after a catalog update
+
+- **WHEN** the Worker renders a readable Delivery recorded before a new guidance key was added
+- **THEN** the previous key and argument contract still render the guidance
+
+#### Scenario: Defer when the Worker cannot render recorded guidance safely
+
+- **WHEN** a Worker receives an undecodable representation, an unknown key, a missing required argument, or an argument of the wrong type
+- **THEN** it reports a structured deferral before any body is handed off
+- **AND** the recorded key, arguments, and body remain available for compatible rendering
 
 #### Scenario: Display a deferred Delivery in the viewer's language
 
@@ -186,14 +198,16 @@ identity.
 ### Requirement: Expose reusable localization and message values
 
 The localization package SHALL expose domain-independent keys, values,
-and rendering for external plugins and other features. It SHALL remain
+and rendering to other features and to standalone Rust plugins via a
+release-tagged Cargo Git dependency. The external plugin wire contract
+SHALL remain language-neutral. It SHALL remain
 independent of Formation and Herdr. Consuming adapters SHALL own
 domain-specific wording and delivery behavior. The API server SHALL
 remain independent of the localization package.
 
 #### Scenario: Translate a plugin-owned message
 
-- **WHEN** an external plugin supplies its own catalog, Japanese locale, and named values
+- **WHEN** a standalone Rust plugin uses the release-tagged localization library and supplies its own catalog, Japanese locale, and named values
 - **THEN** it receives the Japanese message without using Formation or Herdr types
 
 #### Scenario: Reuse message values in another feature

@@ -206,10 +206,16 @@ server components. Record the rule and its scope in
 during implementation.
 
 Apply semantic versioning to the public Rust API and supported catalog
-format. External plugins and future features can supply their own keys
-and resources. The bundled Herdr plugin obtains picker rendering
-through the CLI. Keep the product catalog private. Document the optional renderer with
-the [public plugin contracts](../../../docs/adr/0006-plugins.md#hooks-and-manifest).
+format. Document an optional Cargo Git dependency pinned to an Azami
+release tag for standalone Rust plugins outside the Azami workspace.
+The crate stays unpublished on registries. External callers supply their
+own keys and resources. Keep the product catalog private. Record this
+distribution path in ADR 0002 and the
+[public plugin contracts](../../../docs/adr/0006-plugins.md#hooks-and-manifest).
+Bundled plugins keep their workspace dependency rules and the Herdr
+plugin obtains picker rendering through the CLI. External plugins
+communicate through the versioned JSON protocol and can render messages
+with libraries in their own language.
 
 When external plugin presentation is added, the host supplies its
 resolved `en` or `ja` as an optional `display_locale` field in the
@@ -234,8 +240,17 @@ the recorded facts and keeps API errors, Receipts, and logs independent
 of language. For a Run recorded before the communication tag was
 introduced, or whose recorded tag resolves to no supported language,
 use English for Azami-authored guidance. Leave the historical
-Run record and submitted body intact. A Worker must defer before handoff
-if it receives a guidance representation it cannot decode.
+Run record and submitted body intact.
+
+A key used in persisted guidance and its required argument names and
+types remain supported for as long as the corresponding Delivery records
+are readable. A change to an argument contract uses a new key. The
+Worker defers before handoff when it cannot decode the guidance or when
+the key is unknown, a required value is missing, or a value has the wrong
+type. It returns a structured failure reason through the Delivery path
+without sending a partial envelope or changing the record's input.
+Retry requires a compatible Worker or corrected input and follows the
+Delivery change's retry contract.
 
 The Worker uses the envelope defined by `add-message-delivery`: rendered
 shared guidance when applicable, the submitted body verbatim, then a
