@@ -8,15 +8,17 @@ repository-policy scenarios.
 
 ## 1. Shared messages and preference resolution
 
-- [ ] 1.1 Add `packages/i18n` with generic keys, named scalar values,
-  and rendering. Keep the shared Fluent files in `locales/` and embed
-  them from the CLI and Worker. Reject missing or duplicate
-  IDs, missing translations, invalid Fluent, and mismatched variable
-  names. Test interpolation and English and Japanese plural selectors.
-- [ ] 1.2 Implement client-side preference selection using `sys-locale`.
-  Test the explicit precedence, empty inputs and normalization, Linux
-  `LANGUAGE` and POSIX ordering, macOS preference ordering, and English
-  fallback when no OS preference matches.
+- [x] 1.1a Add `packages/i18n` with generic keys, named scalar values,
+  and rendering from caller-supplied Fluent resources. Reject invalid
+  syntax and duplicate entries at load time. Test missing messages and
+  values, interpolation, and English and Japanese plural selectors.
+- [ ] 1.1b Keep the shared Fluent files in `locales/` and embed them
+  from the CLI and Worker. Validate required IDs, translation coverage,
+  and matching variable names across locales.
+- [x] 1.2 Implement client-side preference selection using `sys-locale`.
+  Test explicit precedence, blank and unsupported inputs, and English
+  fallback. Verify Linux `LANGUAGE` and POSIX ordering in a child process
+  and test ordered preferences such as those returned by macOS.
 - [ ] 1.3 Consume the display preference through `azami-config`.
   Test an absent preference falling through to the OS and a failed
   preference lookup selecting English for successful help and version.
@@ -28,9 +30,10 @@ repository-policy scenarios.
   out-of-workspace fixture can consume the release source without a
   registry package and render its own catalog in both languages.
   Exercise a feature with no Formation types.
-- [ ] 1.5 Update ADR 0002 and xtask to permit the CLI, Worker, and future
-  Web dependency edges. Test that `azami-i18n` cannot reach Formation or
-  Herdr and that the API server cannot reach `azami-i18n` transitively.
+- [x] 1.5a Update xtask to permit CLI, Worker, and future Web dependency
+  edges to `azami-i18n`. Test that `azami-i18n` cannot reach Formation
+  or Herdr and that the API server cannot reach `azami-i18n` transitively.
+- [ ] 1.5b Document the localization dependency rules in ADR 0002.
 - [ ] 1.6 Verify the integration with `add-shared-config`: use
   the resolved `language.communication` and `language.artifact` policies.
   Test two display languages with the same resolved policy and verify

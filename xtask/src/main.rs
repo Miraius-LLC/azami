@@ -170,6 +170,12 @@ struct DependencyRule {
 }
 
 const CLIENT_SURFACE_DEPENDENCIES: &[&str] = &["packages/client", "packages/protocol", "domain/"];
+const LOCALIZED_SURFACE_DEPENDENCIES: &[&str] = &[
+    "packages/client",
+    "packages/i18n",
+    "packages/protocol",
+    "domain/",
+];
 
 // Canonical workspace dependency policy described in ADR 0002.
 const DEPENDENCY_RULES: &[DependencyRule] = &[
@@ -192,7 +198,7 @@ const DEPENDENCY_RULES: &[DependencyRule] = &[
     DependencyRule {
         crates: &["azami-cli"],
         row: "apps/cli",
-        allowed: Some(CLIENT_SURFACE_DEPENDENCIES),
+        allowed: Some(LOCALIZED_SURFACE_DEPENDENCIES),
     },
     DependencyRule {
         crates: &["azami-mcp"],
@@ -202,13 +208,14 @@ const DEPENDENCY_RULES: &[DependencyRule] = &[
     DependencyRule {
         crates: &["azami-web"],
         row: "apps/web",
-        allowed: Some(CLIENT_SURFACE_DEPENDENCIES),
+        allowed: Some(LOCALIZED_SURFACE_DEPENDENCIES),
     },
     DependencyRule {
         crates: &["azami-worker"],
         row: "apps/worker",
         allowed: Some(&[
             "packages/client",
+            "packages/i18n",
             "packages/protocol",
             "domain/",
             "packages/plugin",
@@ -242,6 +249,11 @@ const DEPENDENCY_RULES: &[DependencyRule] = &[
     DependencyRule {
         crates: &["azami-config"],
         row: "packages/config",
+        allowed: Some(&[]),
+    },
+    DependencyRule {
+        crates: &["azami-i18n"],
+        row: "packages/i18n",
         allowed: Some(&[]),
     },
     DependencyRule {
@@ -291,7 +303,29 @@ fn dependency_violations(edges: &BTreeSet<(&str, &str)>) -> Vec<String> {
             ));
         }
     }
+    if depends_on(edges, "azami-server", "azami-i18n") {
+        violations.push("The API server must not depend on azami-i18n, even transitively.".into());
+    }
     violations
+}
+
+fn depends_on<'a>(edges: &BTreeSet<(&'a str, &'a str)>, from: &'a str, target: &str) -> bool {
+    let mut seen = BTreeSet::new();
+    let mut pending = vec![from];
+    while let Some(crate_name) = pending.pop() {
+        if crate_name == target {
+            return true;
+        }
+        if seen.insert(crate_name) {
+            pending.extend(
+                edges
+                    .range((crate_name, "")..)
+                    .take_while(|(consumer, _)| *consumer == crate_name)
+                    .map(|(_, dependency)| *dependency),
+            );
+        }
+    }
+    false
 }
 
 #[derive(Deserialize)]
@@ -427,6 +461,39 @@ mod tests {
     }
 
     #[test]
+    fn i18n_has_no_workspace_dependencies() {
+        let edges = BTreeSet::from([
+            ("azami-i18n", "azami-config"),
+            ("azami-i18n", "azami-formation"),
+            ("azami-i18n", "azami-plugin-herdr"),
+        ]);
+        assert_eq!(
+            dependency_violations(&edges),
+            [
+                "Workspace rule packages/i18n forbids azami-i18n -> azami-config.",
+                "Workspace rule packages/i18n forbids azami-i18n -> azami-formation.",
+                "Workspace rule packages/i18n forbids azami-i18n -> azami-plugin-herdr.",
+            ]
+        );
+    }
+
+    #[test]
+    fn server_cannot_reach_i18n_through_workspace_dependencies() {
+        let edges = BTreeSet::from([
+            ("azami-server", "azami-application"),
+            ("azami-application", "azami-core"),
+            ("azami-core", "azami-i18n"),
+        ]);
+        assert_eq!(
+            dependency_violations(&edges),
+            [
+                "Workspace rule packages/core forbids azami-core -> azami-i18n.",
+                "The API server must not depend on azami-i18n, even transitively.",
+            ]
+        );
+    }
+
+    #[test]
     fn metadata_tracks_renamed_and_target_specific_workspace_dependencies() {
         let metadata: WorkspaceMetadata = serde_json::from_value(serde_json::json!({
             "packages": [
@@ -471,7 +538,10 @@ mod tests {
             ("azami", "azami-server"),
             ("azami", "azami-worker"),
             ("azami", "azami-plugin-herdr"),
+            ("azami-cli", "azami-i18n"),
+            ("azami-web", "azami-i18n"),
             ("azami-worker", "azami-client"),
+            ("azami-worker", "azami-i18n"),
             ("azami-worker", "azami-plugin"),
             ("azami-client", "azami-protocol"),
             ("azami-protocol", "azami-formation"),

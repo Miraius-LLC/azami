@@ -4,6 +4,7 @@ members = [
     "domain/formation",
     "packages/config",
     "packages/core",
+    "packages/i18n",
     "packages/plugin",
     "packages/protocol",
     "packages/storage",

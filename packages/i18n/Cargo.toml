@@ -1,0 +1,15 @@
+[package]
+name = "azami-i18n"
+description = "Language selection and Fluent rendering for Azami clients."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+fluent-bundle = "0.16"
+sys-locale = "0.3.2"
+thiserror = "2"
+
+[lints]
+workspace = true

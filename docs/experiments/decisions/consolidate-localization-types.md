@@ -17,3 +17,10 @@ language-independent facts through the protocol.
 The localization design defines an implementation comparison for CLI help
 and Worker guidance. Record the baseline, sample counts, output parity,
 and timing results when that comparison is run.
+
+The first library implementation exercises explicit preferences, native
+Linux locale ordering, Fluent resource errors, and English and Japanese
+rendering with fixtures. The workspace check rejects outgoing workspace
+dependencies from `azami-i18n` and paths from the API server to it.
+CLI help and Worker handoff latency remain unmeasured while those
+entry points are still awaiting localization integration.
