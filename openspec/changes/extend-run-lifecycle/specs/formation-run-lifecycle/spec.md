@@ -1,5 +1,24 @@
 ## ADDED Requirements
 
+### Requirement: Authorize Run lifecycle actors
+
+The server SHALL allow the Run's authorized Operator or current
+coordinator Member to start a Run, change seating, or end the Run.
+It SHALL record the actual actor and its kind in the resulting Events.
+An Operator SHALL use client credentials. A coordinator Member SHALL
+use a short-lived Member token issued after the local Worker verifies
+the agent session's binding to its pane.
+
+#### Scenario: Apply the same lifecycle rules to both actors
+
+- **WHEN** an authenticated Operator or current coordinator Member submits a valid lifecycle command
+- **THEN** the server applies the same state rules and records the actual actor
+
+#### Scenario: Reject expired or displaced Member authority
+
+- **WHEN** the Member token expires or the pane-to-session binding has changed
+- **THEN** the server rejects the command without mutating the Run
+
 ### Requirement: Start a Run with initial seating
 
 The server SHALL accept initial seating with one Run start command.
@@ -29,7 +48,7 @@ and the command result together, with no partial seating or handover.
 
 #### Scenario: Apply multiple Role changes together
 
-- **WHEN** the coordinator applies a current plan with valid additions, removals, and transfers
+- **WHEN** an authorized Operator or coordinator Member applies a current plan with valid additions, removals, and transfers
 - **THEN** the Ledger commits the corresponding seating, vacancy, transfer, and handover Events together
 - **AND** an authorized matching retry returns the same outcome without another write, even after the Run revision advances
 
@@ -60,7 +79,7 @@ coordinator Role. It SHALL reject a reseat of a Member with open Assignments.
 
 #### Scenario: Move a seated session within a confirmed plan
 
-- **WHEN** the coordinator submits a plan that reseats a Member without open Assignments into a Role made available by that plan
+- **WHEN** an authorized Operator or coordinator Member submits a plan that reseats a Member without open Assignments into a Role made available by that plan
 - **THEN** the same Member occupies only the destination Role after the plan commits
 - **AND** the former Role keeps its historical attribution and a matching retry returns the original command outcome
 
@@ -78,7 +97,7 @@ coordinator Role. It SHALL reject a reseat of a Member with open Assignments.
 
 ### Requirement: Vacate a Role
 
-The current coordinator SHALL be able to vacate an occupied Role while the
+An authorized Operator or coordinator Member SHALL be able to vacate an occupied Role while the
 Run is active. The command SHALL match the expected Member and SHALL reject
 a request that would leave open Assignments with the outgoing Member or
 leave the coordinator Role vacant. Success SHALL record
@@ -86,7 +105,7 @@ leave the coordinator Role vacant. Success SHALL record
 
 #### Scenario: Remove a Member with resolved work
 
-- **WHEN** the coordinator vacates a non-coordinator Role whose expected Member has no open Assignments
+- **WHEN** an authorized Operator or coordinator Member vacates a non-coordinator Role whose expected Member has no open Assignments
 - **THEN** the ledger records one `member_unseated` Event
 - **AND** the Role is vacant, new Delivery attempts to the former Member for that Role stop, and closed Assignments retain their original history
 
@@ -102,7 +121,7 @@ leave the coordinator Role vacant. Success SHALL record
 
 ### Requirement: Transfer a Role and its open Assignments
 
-The current coordinator SHALL be able to replace the expected Member with a
+An authorized Operator or coordinator Member SHALL be able to replace the expected Member with a
 distinct eligible agent session in the same Role. The request SHALL name all
 of the outgoing Member's open Assignments. Success SHALL atomically record
 `member_transferred` followed by explicit `assignment_handed_over` Events
@@ -110,7 +129,7 @@ and SHALL make the successor the only active occupant. Ordinary seating SHALL re
 
 #### Scenario: Transfer all open work to the successor
 
-- **WHEN** the coordinator transfers a Role with the exact set of open Assignments to an eligible session
+- **WHEN** an authorized Operator or coordinator Member transfers a Role with the exact set of open Assignments to an eligible session
 - **THEN** the successor receives a new Member identity in the same Role
 - **AND** the handover Events keep each Assignment's identity, earlier acknowledgments, reports, and integration evidence
 - **AND** the successor's acknowledgment is separate from the outgoing Member's acknowledgment
@@ -140,23 +159,40 @@ and SHALL make the successor the only active occupant. Ordinary seating SHALL re
 
 ### Requirement: Decide candidates under repository policy
 
-The server SHALL evaluate each fixed candidate against repository rules.
-A clear pass SHALL record `candidate_accepted` with the actor and target ref
-and authorize integration. A clear failure SHALL record `candidate_declined`
-and return the candidate to its Member. Inconclusive evidence SHALL hold
-the candidate. Only a policy exception SHALL require a coordinator decision.
+The server SHALL evaluate each fixed candidate using the repository's
+rules, including review requirements by change type. A clear failure
+SHALL be declined for rework. Inconclusive evidence SHALL hold the
+candidate. A passing candidate SHALL be accepted automatically with
+`shipping.automatic` on and require coordinator acceptance with it off.
 
-#### Scenario: Separate outcomes under the repository rules
+#### Scenario: Accept and hand off a passing candidate automatically
 
-- **WHEN** a repository evaluation passes, fails, or lacks conclusive evidence
-- **THEN** the server accepts, declines for rework, or holds the candidate, respectively
-- **AND** only an acceptance authorizes integration into the specified target ref
-- **AND** automatic decisions record the evaluator as actor with the policy evidence
+- **WHEN** a candidate passes repository policy and the server's effective `shipping.automatic` setting is on
+- **THEN** the server records `candidate_accepted` with the evaluator, candidate, and target ref
+- **AND** it dispatches the authorized candidate to the shipper
+
+#### Scenario: Require manual acceptance for a passing candidate
+
+- **WHEN** a candidate passes repository policy and the server's effective `shipping.automatic` setting is off
+- **THEN** the server requires the coordinator's acceptance and records the coordinator as the actor
+
+#### Scenario: Decline or hold a candidate under repository rules
+
+- **WHEN** a candidate fails a rule or the evidence is inconclusive
+- **THEN** the server declines it for rework or holds it, respectively
+- **AND** it records the actor and evidence for a decline
+
+#### Scenario: Respect configuration lock ownership
+
+- **WHEN** deployment and local configuration both carry locks for shipping policy
+- **THEN** the deployment lock constrains the server's automatic decisions
+- **AND** the local lock constrains only the Operator's own CLI and picker actions
 
 #### Scenario: Decide an exception to the rules
 
 - **WHEN** repository policy delegates the decision of an exception to the coordinator
 - **THEN** acceptance or decline records the coordinator actor and reason
+- **AND** the decision cannot waive review required by repository rules
 - **AND** a decline leaves the Assignment open for a revised candidate
 
 ### Requirement: Record integration facts independently of authorization
@@ -192,7 +228,7 @@ outstanding integration authorization.
 
 ### Requirement: End a Run without abandoning work
 
-The current coordinator SHALL be able to end an active Run after all
+An authorized Operator or coordinator Member SHALL be able to end an active Run after all
 Assignments are closed and all integrations have a recorded terminal
 disposition. Success SHALL record `run_ended` and close lifecycle writes
 for that Run. The prerequisite check SHALL serialize with changes to
@@ -206,7 +242,7 @@ Assignments and integration admission.
 
 #### Scenario: Preserve history after ending
 
-- **WHEN** the coordinator ends a Run with no outstanding work
+- **WHEN** an authorized Operator or coordinator Member ends a Run with no outstanding work
 - **THEN** the ledger records one `run_ended` Event and retains history for authorized reads
 - **AND** new seating, handover, Assignment, report, or integration commands for the ended Run return `run_ended`
 - **AND** no new Deliveries are dispatched and earlier evidence remains attributable to its original identities
@@ -266,8 +302,8 @@ changing the input or resolving a prerequisite.
 
 #### Scenario: Classify a disallowed lifecycle command
 
-- **WHEN** a non-coordinator attempts a new removal, transfer, or Run end
-- **THEN** the CLI writes `coordinator_required` to standard error, exits with status 6, and supplies an actionable next command
+- **WHEN** a caller with neither required authority attempts a new start, seating change, or Run end
+- **THEN** the CLI writes `run_actor_required` to standard error, exits with status 6, and supplies an actionable next command
 - **AND** the server leaves the recorded state unchanged
 
 #### Scenario: Report a lifecycle state conflict
@@ -284,15 +320,22 @@ changing the input or resolving a prerequisite.
 ### Requirement: Demonstrate delivery recovery on one host in v0.0.2
 
 The v0.0.2 acceptance Run SHALL use one host with a server, Worker, and
-actual coordinator and Member terminal panes. The Member SHALL receive the
-same Assignment exactly once across a server restart.
+actual coordinator and Member terminal panes. It SHALL demonstrate native
+Claude Code and Codex delivery across a server restart. A path without a
+session guarantee SHALL hold the Delivery, expose its path and reason, and
+notify the coordinator.
 
-#### Scenario: Resume after dispatch with a missing server receipt
+#### Scenario: Resume each native path after a missing server Receipt
 
-- **WHEN** the server restarts after the Worker hands off the Assignment but before the final receipt is recorded at the server
-- **THEN** the reconnected server reconciles the original Delivery and its receipt for the same Run and Assignment
-- **AND** the target terminal pane receives no second input for that Assignment
-- **AND** the Ledger contains one Assignment and one Delivery identity for the original handoff
+- **WHEN** the server restarts after Worker handoff with Claude Code or Codex and before the final Receipt is recorded at the server
+- **THEN** reconnect recovers the original Delivery identity and evidence for the same Run and Assignment
+- **AND** the target terminal pane receives the Assignment exactly once
+
+#### Scenario: Hold delivery on a host without a session guarantee
+
+- **WHEN** the selected host path cannot guarantee the expected agent session
+- **THEN** the server records a visible held Delivery with the path and reason
+- **AND** it notifies the coordinator without injecting text into the pane
 
 ## MODIFIED Requirements
 

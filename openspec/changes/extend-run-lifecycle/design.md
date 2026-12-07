@@ -24,7 +24,7 @@ durable outcomes when seating changes or a Run ends.
 ### Configuration and responsibility
 
 - Resolve deployment settings through `azami-config`. The lifecycle
-  introduces no new knobs. Its authority, one-occupant rule, and closure
+  introduces no settings of its own. Its authority, one-occupant rule, and closure
   prerequisites are invariants, and the version and error codes are
   compatibility contracts.
 - Follow [ADR 0002](../../../docs/adr/0002-layout-and-boundaries.md).
@@ -44,7 +44,17 @@ durable outcomes when seating changes or a Run ends.
 
 ### Seating and authority
 
-The current coordinator authorizes all three commands. Each seating command
+The Run's Operator and an authenticated current coordinator Member can
+start a Run, change seating, or end the Run when authorized for that
+operation. The Operator uses their own client credentials through the CLI
+or picker. A Member uses a short-lived Member token issued by the local
+Worker after it verifies the pane-to-session binding. Validate that the
+binding and the Member's authority still apply when accepting a command.
+Initial seating does not authenticate a future coordinator.
+
+Record whether an Event's actual actor was an Operator or a coordinator
+Member. Preserve the batch actor if the command changes the coordinator
+seat, even when an Operator performs the change. Each seating command
 identifies the expected occupant, so a stale request cannot vacate or replace
 a later Member. Seating into a vacant Role remains part of the existing
 lifecycle. A coordinator may move the coordinator Role to another session,
@@ -107,8 +117,8 @@ the updated revision on a mismatch for refresh and confirmation.
 Authorize and validate all entries before committing any of them. Emit
 Role changes in Formation Role order, using the source Role for a reseat. Record each transfer's handovers
 immediately after its transfer Event in Assignment ID order. Preserve the
-coordinator's authority at the start of the batch for every entry, even
-when the batch changes that Role's occupant. Replay stages withdrawals
+caller's authority at the start of the batch for every entry, even when
+the batch changes the coordinator Role's occupant. Replay stages withdrawals
 and placements across the complete plan before exposing its seating.
 Apply explicit handover facts in recorded order using the batch actor. Report the first rejected entry in
 request order with its index and Role, adding an Assignment identifier
@@ -127,14 +137,29 @@ and launch downstream work only after it commits.
 ### Candidate decisions and Assignment closure
 
 Evaluate the fixed candidate and target ref against repository-owned
-policy. A clear pass records `candidate_accepted` with the policy evaluator
-as actor and authorizes integration into that ref. A clear failure records
-`candidate_declined` automatically and returns the candidate to its
-Member for rework. Inconclusive evidence holds the candidate for further
-evaluation. Refer an exception to the coordinator only when the policy
-cannot decide it; record the coordinator's acceptance or decline with its
-actor, rationale, and evidence. Neither a hold nor a decline authorizes
-integration.
+policy. Only repository rules determine review requirements by change type.
+Decisions on policy exceptions record the applicable evidence and reasoning.
+Coordinator decisions cannot waive review required by the repository.
+
+A clear failure records `candidate_declined` automatically and returns the
+candidate to its Member for rework. Inconclusive evidence holds the candidate
+until it can be evaluated. A policy exception goes to the coordinator when
+the rules cannot decide it. When the rules pass, `shipping.automatic` controls
+who accepts the candidate:
+
+| Effective setting | Acceptance and handoff |
+| --- | --- |
+| On | The server records `candidate_accepted` with the policy evaluator as actor, then dispatches the authorized candidate to the shipper. |
+| Off | The coordinator explicitly accepts each passing candidate and is recorded as its actor. |
+
+Acceptance binds the candidate to its target ref. Automatic acceptance and
+handoff grant no automatic merge or push. Those operations have their own
+configuration in a later release.
+
+A deployment-level lock can constrain the server's effective
+`shipping.automatic` setting through `azami-config`. A local lock constrains
+only that person's CLI and picker actions. A local configuration cannot
+enable or disable automatic acceptance on the server.
 
 A Formation file may specify `shipper = "<role id>"` at its TOML root.
 When present it references a declared Role. The declaration identifies
@@ -145,8 +170,11 @@ In v0.0.2 the server verifies integration outcomes and writes
 `integration_landed` for a verified landing or `integration_stopped` for a
 verified terminal stop. It records the authorizing candidate and target
 ref with either fact. Landing requires Git ancestry of the candidate head
-at the configured integration tip in the same repository. A queue report
-or patch-equivalence check alone does not establish landing.
+at the configured integration tip in the same repository. Repositories
+using azami integration in v0.0.2 must use fast-forward or merge commits
+that preserve the candidate head. Squash and rebase integration belong
+to a later shipping release. A queue report or patch-equivalence check
+alone does not establish landing.
 `assignment_closed` is a separate Formation Event whose `causation_id`
 references the verified `integration_landed` for that candidate. Both Events
 may commit together. An Assignment without a code candidate closes on
@@ -234,6 +262,7 @@ which supplies concrete next commands in each report.
 
 | Failure code | Exit | Retry safe | Next action |
 | --- | ---: | --- | --- |
+| `run_actor_required` | 6 | No | Authenticate as the Run's Operator or its current coordinator Member. |
 | `coordinator_required` | 6 | No | Use a session authorized as the current coordinator. |
 | `role_occupant_changed`, `handover_set_changed` | 5 | No | Inspect seating and open Assignments before submitting a new intent. |
 | `member_has_open_assignments`, `coordinator_role_required` | 5 | No | Close or explicitly hand over open work, or transfer the coordinator Role. |
@@ -290,14 +319,19 @@ its own file under `docs/experiments/decisions/`.
 ### v0.0.2 acceptance on one host
 
 Run a SQLite-backed server and Worker on one host with actual coordinator
-and Member terminal panes. Deliver a single Assignment and restart the
-server after the Worker hands off the message, before the server has
-recorded the final delivery receipt. Keep the Worker available so it can
-return evidence of the original handoff after reconnect. Reconnect and reconcile using the
-same Run, Assignment, and Delivery identities. Compare the durable
-receipt history and the target pane's observed inputs. Pass when the
-Member receives the Assignment once, the original receipt is recovered,
-and no additional delivery or Assignment is created.
+and Member terminal panes. Exercise the native Claude Code and Codex text
+delivery paths separately. For each, restart the server after the Worker
+hands off the Assignment and before the server records the final Receipt.
+Keep the Worker available to return its original evidence after reconnect.
+Compare the recorded and observed inputs. Pass when the original Run,
+Assignment, and Delivery identities survive and the Member receives the
+Assignment once.
+
+Propose an expected-session precondition for Herdr's text delivery. If the
+host cannot guarantee the binding for the chosen text path, hold the
+Delivery, make its path and hold reason visible, and notify the
+coordinator. Verify that fallback on the same host with an incapable path
+fixture. The hold must issue no terminal input.
 
 ### Later acceptance across three Nodes
 

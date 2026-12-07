@@ -30,6 +30,10 @@ The terms under **Avoid** can have other meanings in their own contexts.
   Worker verifies the pane and session association.
 
   **Avoid** member lane, pane, or worker as names for a Member.
+- **Operator** is the person who owns a Run and controls it through an
+  authenticated client, such as the CLI or a picker. Their actions use
+  their own client credentials.
+
 - **Assignment** is a bounded unit of work given to a Member in a Run. Its
   scope limits the work, and its acceptance criteria define what counts as
   complete.
