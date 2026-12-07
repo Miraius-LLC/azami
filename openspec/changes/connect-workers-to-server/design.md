@@ -55,25 +55,22 @@ lifetime and bounded, jittered reconnect backoff. Incompatible peers and
 revoked pairings need operator action. A transient failure resumes with the
 same Node binding.
 
-### Operator and Member commands
+### Issue short-lived Member credentials
 
-The operator is the person who owns the Run and acts through the CLI or
-picker with their own Client credential. The operator and the current
-coordinator Member can start the Run, change seating, and end it under the
-Run lifecycle contract. For Run start, the server verifies the coordinator
-against the authorized initial binding. A caller cannot acquire that
-authority by claiming a Role in the request. Record the authenticated
-actor kind and identity on the resulting Events. A human operator does
-not need to occupy a Member seat.
-
-A Worker issues a short-lived Member credential only after it verifies the
-local pane-to-session binding. Bind the credential to the Node, Run,
-Member and session. The server verifies the issuer, expiry, current binding
-and permitted operation before applying a command. A displaced coordinator
-or replaced session loses its former authority immediately. Worker scope
-alone carries no Member authority. Token format, lifetime and bootstrap
-mechanics belong to the implementation contract. Keep token values out of
+The local Worker verifies the pane-to-session binding against its live
+provider before issuing a short-lived Member token. Scope the token to
+the paired Node, Run, Member and verified session. If the pane is missing,
+the binding has changed, or its identity cannot be established, refuse
+issuance. The server verifies the issuer, expiry and current binding
+before passing the authenticated Member identity to lifecycle authorization.
+Worker scope alone carries no Member authority. Keep token values out of
 Events, plugin settings and logs.
+
+`extend-run-lifecycle` owns operator and coordinator command authorization,
+the Run start and end Events, and actor provenance. The ADR 0008 change owns
+the term definitions in `CONTEXT.md`. `add-message-delivery` owns the record
+of Member guidance message keys and named arguments. The `azami-i18n`
+change owns the catalog and Worker-side rendering.
 
 ### One observation path
 
@@ -128,11 +125,9 @@ record. A conflicting response for the same request is rejected.
 A matching digest checks the transmitted bytes. The server records a Worker
 attestation about repository state. Independent checkout or cryptographic
 verification that the evidence belongs to the requested tree is deferred.
-The integration domain uses ancestry as the sole proof that the accepted
-candidate commit is integrated in v0.0.2. Participating repositories use
-fast-forward or merge-commit integration. Squash and rebase integration
-belong to a later release. Keep the Worker's ancestry evidence distinct
-from the server's integration decision.
+ADR 0008 owns the integration policy, including which ancestry evidence
+qualifies as an Integration outcome. The Worker supplies the attributed
+ancestry result.
 
 ### Public plugin host services
 
@@ -195,16 +190,9 @@ and invocation layers cannot relax them. Pairing origin and client unary
 deadline reuse shared client configuration. The delivery deadline remains
 owned by the message delivery change. Credentials use protected storage.
 
-The server deployment lock governs automatic Candidate acceptance on the
-server. A local settings lock governs only that operator's CLI and picker
-actions. `shipping.automatic` is lockable. When enabled, a Candidate that
-meets repository policy produces `candidate_accepted` and is handed to the
-shipper. Otherwise the coordinator accepts each Candidate. Automatic merge
-and push belong to a later setting. Repository policy determines review by
-change type. The coordinator resolves cases where that policy cannot
-determine the requirement. A coordinator exemption declaration carries no
-authority. The config and integration changes own these policy rules.
-The Worker reads revision-pinned policy and reports evidence.
+`add-shared-config` owns `shipping.automatic` and its server and local
+lock semantics. The ADR 0008 change owns Candidate acceptance and review
+policy. The Worker reads revision-pinned policy and reports evidence.
 
 | Proposed key | Type | Provisional default | Sources and policy | Owner |
 | --- | --- | --- | --- | --- |
@@ -251,6 +239,6 @@ Retaining provenance allows that trust decision to be audited.
 ## Open questions
 
 - Which principals can enroll or revoke Workers and grant repository read
-  access? The authorized operator and coordinator commands are defined above.
+  access? Run command authorization belongs to `extend-run-lifecycle`.
 - What pairing-link expiry and replay policy should the enrollment protocol
   expose? This draft requires revocation and origin/scope binding.

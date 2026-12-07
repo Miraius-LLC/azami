@@ -2,10 +2,10 @@
 
 ## 1. Align the foundation contracts
 
-- [ ] 1.1 Resolve enrollment and repository authorization. Align lifecycle actor attribution and implement short-lived Member credentials with a verified local binding, expiry and loss of authority on a binding change.
+- [ ] 1.1 Resolve enrollment and repository authorization. Implement short-lived Member credential issuance with a verified local binding and test expiry and session replacement. Use actor and Event contracts from `extend-run-lifecycle`.
 - [ ] 1.2 Specify and land `extend-plugin-host-services`. Exercise observation snapshots and continuity, conditional send outcomes, resolved non-secret settings, and compatibility with the prior public crate.
 - [ ] 1.3 Register the proposed Worker liveness, reconnect and repository-read keys through `add-shared-config`. Reuse shared client and delivery settings.
-- [ ] 1.4 Align the picker and Run lifecycle deltas with server-projected observations and per-binding seating preconditions. Register the operator term in the shared domain glossary with the lifecycle change.
+- [ ] 1.4 Align the picker and Run lifecycle deltas with server-projected observations and per-binding seating preconditions. Use the operator term from the ADR 0008 change.
 
 ## 2. Connect and project
 

@@ -25,25 +25,28 @@ binding and SHALL fence superseded connections.
 - **THEN** the Worker gets a typed next action and retains any previously saved valid credential
 - **AND** the server admits no Worker stream for the failed connection
 
-### Requirement: Bind privileged Run commands to the authenticated actor
+### Requirement: Issue Member tokens for verified local bindings
 
-The server SHALL permit the Run's operator and its authorized coordinator
-Member to start the Run, change seating and end the Run under the lifecycle
-preconditions. It SHALL record the authenticated actor kind and identity
-on the resulting Events. An operator uses a Client credential. The local
-Worker SHALL issue a short-lived Member token only after verifying the
-pane and session binding. The server SHALL validate the token and current
-Member authority before accepting the command.
+The local Worker SHALL verify the live pane-to-session binding before
+issuing a short-lived Member token scoped to its paired Node, Run, Member
+and session. The server SHALL validate the issuer, expiry and current
+binding before using the credential to identify the Member. Run command
+authorization and actor provenance belong to the Run lifecycle contract.
 
-#### Scenario: Distinguish operator and Member commands
+#### Scenario: Issue a token for a verified session
 
-- **WHEN** the operator changes seating through the picker and the current coordinator Member makes a subsequent permitted lifecycle command
-- **THEN** the server records the respective operator and Member as the authenticated actors
+- **WHEN** the local Worker verifies the requested Member's pane and live session binding
+- **THEN** it issues a short-lived token scoped to that exact binding
 
-#### Scenario: Reject a credential after the binding changes
+#### Scenario: Refuse an unverified binding
 
-- **WHEN** a former coordinator or replaced session presents a previously valid Member token
-- **THEN** the server denies the command and writes no lifecycle Event
+- **WHEN** the pane is absent, the session has changed, or the Worker cannot confirm its identity
+- **THEN** the Worker issues no Member token
+
+#### Scenario: Reject a token after the binding changes
+
+- **WHEN** a request presents an expired token or a token for a replaced session
+- **THEN** the server rejects the credential before applying a command
 
 ### Requirement: Serve one revisioned view of Worker observations
 
