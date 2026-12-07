@@ -73,6 +73,17 @@ must be resolved through the Run's handover rules before they can be applied.
 A draft based on changed seating or unavailable panes remains editable for
 the operator to review before a new confirmation.
 
+The separate Run lifecycle change defines the server operations and their
+failure, retry, and coordinator rules. Submit the initial seating with the
+start request. The picker reports the server's result for the whole draft
+and does not assemble a start from successive seating commands.
+
+Each Role has one seat. If several panes select it, mark the affected rows
+and keep Enter from submitting while the conflict remains. Keep the current
+occupant's choice until the operator explicitly changes it. Show additions,
+removals, and moves before Enter applies the draft. If a concurrent update
+changes an occupant, request a review of the refreshed draft.
+
 ### Observe the pane and verify its session before delivery
 
 The Herdr adapter bootstraps pane and agent observations with
@@ -87,9 +98,12 @@ for structured agent status.
 
 Immediately before a Delivery to a Herdr pane, use `pane.get` to read
 the structured `agent_session` binding and compare it with the intended
-recipient.
-Hold the Delivery and offer a refresh if the binding changed or cannot be
-verified. A replacement session requires a new confirmed target.
+recipient. If the binding changed or cannot be verified, the adapter holds
+the Delivery and reports that outcome through the delivery interface, even
+when no picker is open. An open picker can show the reason and offer a
+refresh. A replacement session requires a new confirmed target.
+The lookup and a subsequent pane send are separate calls; see the
+session-guarded send question below.
 
 ### Make activity useful in a small terminal
 
@@ -100,8 +114,11 @@ status, and any applicable display metadata. An available Formation
 Assignment can explain the work shown in the focused row. Model and task
 detail depend on the data the host or Run supplies. Shared agent and model
 values appear once in a summary. Rows highlight values that differ. Label a retained observation
-as stale when its freshness cannot be confirmed, and show unavailable when
-no observation can be displayed. Use fresh values for the shared summary.
+as stale while the event stream is disconnected or an event cannot be
+reconciled with the current snapshot. Resume showing observations as
+current after a fresh snapshot and a working subscription have been
+reconciled. Show unavailable when no observation can be displayed.
+Use fresh values for the shared summary.
 Preserve an identifiable focus even in a smaller terminal.
 
 A user-supplied or opt-in account name can supplement the focused pane's
@@ -114,10 +131,12 @@ picker.
 
 ### Keep destructive actions apart
 
-Expose disbanding through a separate Run actions view. Applying seating
-always applies the draft. Opening the disband dialog shows the targeted Run
-and explains its effect. The initial focus is Cancel, and returning from
-the dialog preserves any unapplied seating draft.
+Declare a separate Herdr workspace and pane action to open the disband
+confirmation. The seating popup has no disband control. The action resolves
+the Run from its invocation context, prompts for a selection if several
+Runs match, and shows the Formation ID and unique Run ID before confirming.
+The initial focus is Cancel. The action uses the same host popup lifecycle
+and obeys Herdr's single-popup limit.
 
 ### Resolve interface messages through the shared catalog
 
@@ -183,7 +202,9 @@ Verify release · p9
 The separate destructive action dialog:
 
 ```text
-Disband Release prep?
+Disband Run?
+Formation: release-prep
+Run: run-7d3
 This ends the Run and releases its seated panes.
 
 > Cancel           Disband Run
@@ -198,6 +219,13 @@ the server with an explicit refresh step keeps those changes visible.
 
 ## Open questions
 
+- Could Herdr support sending to a pane only if its current session matches
+  the intended session? The v0.9.5 pane-send request has no expected-session
+  field, so a replacement can occur between lookup and send. A host guard
+  would close that race.
+- Could Herdr expose opt-in account labels bound to a native session?
+  The v0.9.5 pane response supplies session identity but has no standard
+  account label. Omit the label unless a source can verify the association.
 - Could Herdr expose reusable terminal list, detail, and confirmation
   components to plugins? In v0.9.5 the plugin host provides the popup
   terminal; the picker renders its own Formation controls inside it.

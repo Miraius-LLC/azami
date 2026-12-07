@@ -1,5 +1,8 @@
 # Tasks
 
+Implement after the separate Formation Run lifecycle contract and the
+public APIs from `add-localized-messages` are available.
+
 ## 1. Connect the picker to Formation Runs
 
 - [ ] 1.1 Declare Herdr workspace and pane actions and a native popup
@@ -14,7 +17,8 @@
   authorization, seating validation, preservation of open Assignments,
   and refresh on stale seating or an unavailable pane.
 - [ ] 1.4 Revalidate the intended pane and session immediately before
-  Delivery. Exercise a replacement session and a missing binding.
+  Delivery. Exercise a replacement session, a missing binding, and a
+  held outcome when the picker is closed.
 
 ## 2. Implement keyboard selection and confirmation
 
@@ -23,9 +27,12 @@
 - [ ] 2.2 Verify that changing focus preserves the draft and that only a
   confirmation changes seating. Exercise both starting a Run and adding,
   removing, and moving panes in an active Run.
-- [ ] 2.3 Add the separate Run actions view and a disband confirmation
-  focused on Cancel. Verify that seating confirmation keeps the Run active
-  and that cancelling disbanding preserves the draft.
+- [ ] 2.3 Add the separate Herdr disband action and a confirmation that
+  identifies the Run and focuses Cancel. Verify cancellation and that
+  seating confirmation keeps the Run active.
+- [ ] 2.4 Show additions, removals, and moves before submission. Mark
+  conflicting pane rows and prevent submission until each Role has at
+  most one selected pane. Exercise a concurrent seating change.
 
 ## 3. Render and localize the picker
 

@@ -27,8 +27,9 @@ use the host popup for focus, input, and lifecycle.
 ### Requirement: Use the picker to start and manage a Run
 
 The picker SHALL use a selected Formation definition when starting a Run
-and the active Run's Formation definition when editing seating. The server
-SHALL validate permissions and seating before applying a confirmed draft.
+and the active Run's Formation definition when editing seating. The picker
+SHALL submit a confirmed draft through the separate Run lifecycle contract.
+The server SHALL validate permissions and seating before applying the draft.
 
 #### Scenario: Start a Run from a selected definition
 
@@ -80,6 +81,19 @@ keys as its sole keyboard controls.
   remains in the picker
 - **AND** the Run changes only after the operator confirms the draft
 
+#### Scenario: Two panes select the same Role
+
+- **WHEN** two pane rows in the seating draft select the same Role
+- **THEN** the picker marks both rows and prevents submission
+- **AND** an existing occupant remains selected until the operator
+  explicitly changes that row
+
+#### Scenario: Review changes before applying seating
+
+- **WHEN** the draft removes a pane or moves it to another Role
+- **THEN** the picker displays the affected panes and choices before
+  Enter can submit the draft
+
 ### Requirement: Show choices, pane activity, and results
 
 The picker SHALL show pane identity, current activity when available, Role
@@ -96,9 +110,9 @@ Internal ledger versions and storage locations SHALL remain hidden.
 
 #### Scenario: An observation is missing or stale
 
-- **WHEN** recent pane activity cannot be obtained
-- **THEN** the picker marks a retained observation as stale or shows
-  unavailable if it has no observation to display
+- **WHEN** observation continuity is lost or the host cannot supply activity
+- **THEN** the picker marks retained observations with lost continuity as
+  stale and shows unavailable where there is no observation to display
 - **AND** the pane identity and Role choice remain visible
 
 #### Scenario: A pane becomes unavailable before application
@@ -136,14 +150,17 @@ SHALL proceed only to the verified session selected for the recipient.
 #### Scenario: The pane changes sessions after it was selected
 
 - **WHEN** the pane now hosts a different session or its binding cannot be verified
-- **THEN** the adapter holds the Delivery and the picker offers a refresh
+- **THEN** the adapter holds the Delivery and reports the outcome through
+  the delivery interface, including when the picker is closed
+- **AND** an open picker offers a refresh
 - **AND** delivering to a replacement session requires confirming the new target
 
 ### Requirement: Confirm destructive Run actions separately
 
 The picker SHALL place destructive Run actions, including disbanding a Run,
-outside the seating confirmation. Each destructive action SHALL require
-explicit confirmation that identifies the Run and describes the consequence.
+outside the seating confirmation. The plugin SHALL expose disbanding as a
+separate Herdr action. Each destructive action SHALL require explicit
+confirmation that identifies the unique Run and describes the consequence.
 The confirmation SHALL default to cancellation.
 
 #### Scenario: Apply seating with Enter
@@ -153,8 +170,10 @@ The confirmation SHALL default to cancellation.
 
 #### Scenario: Disband a running Run
 
-- **WHEN** the operator opens the disband action for the running Run
-- **THEN** the picker shows a separate confirmation with cancellation focused
+- **WHEN** the operator invokes the separate Herdr disband action and
+  the target Run is selected
+- **THEN** the popup shows the Formation ID and unique Run ID with
+  cancellation focused
 - **AND** the Run ends only if the operator explicitly selects and confirms
   the disband action
 

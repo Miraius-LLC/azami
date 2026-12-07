@@ -19,6 +19,13 @@ Run actions their own confirmation.
 - Use the shared localization from `add-localized-messages` for English
   and Japanese picker text.
 
+## Dependencies
+
+Implement this picker after the separate Formation Run lifecycle change
+defines the server contract for starting with initial seating, applying
+seating changes, and ending a Run. The picker also requires the public
+localization and message APIs proposed in `add-localized-messages`.
+
 ## Capabilities
 
 ### New Capabilities
