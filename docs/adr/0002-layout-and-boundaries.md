@@ -57,7 +57,9 @@ Web UI, and Worker-side plugin integration belong as they are implemented.
 - `apps/server` is the central API. It owns the Formation ledger,
   assignments, and decisions about when to wake agents.
 - `apps/cli`, `apps/mcp`, `apps/web`, and `apps/worker` are clients of the
-  central API.
+  central API. The planned picker is an interactive client interface
+  for choosing and starting a Formation and managing its seating.
+  It calls the central API with the Operator's client credentials.
 - `apps/worker` is a thin daemon running alongside Herdr on a Node. It
   reports pane observations to the server, delivers messages from the
   server to panes, and returns delivery receipts. The Worker loads the

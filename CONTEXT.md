@@ -15,7 +15,8 @@ The terms under **Avoid** can have other meanings in their own contexts.
   **Avoid** Formation instance, session, or job as names for a Run.
 - **Operator** is the person who owns a Run. The Operator acts in a
   capacity separate from any Member seat and uses their own client
-  credentials in the CLI or picker. The Operator and the current
+  credentials in the CLI or [picker](docs/adr/0002-layout-and-boundaries.md#application-surfaces-and-packages).
+  The Operator and the current
   coordinator Member can start or end the Run and manage its seating.
   Events for those actions record who acted.
 - **Role** defines a responsibility in a Formation. A coordinator is a Role

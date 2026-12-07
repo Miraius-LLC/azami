@@ -127,17 +127,16 @@ external queue provides that information.
 
 ### Cleanup after integration
 
-Cleanup has its own safety criteria for removing a Candidate's worktree,
-branch, and temporary storage. Patch coverage is evidence for resource
-cleanup only. Recording an Integration outcome or closing an Assignment
-as already integrated requires Git ancestry. Before removing any of these
-resources, azami verifies all three conditions:
+Cleanup follows a recorded `integration_landed` Event. Before removing
+the Candidate's worktree, branch, or temporary storage, azami verifies all
+three conditions:
 
-1. The candidate's head is an ancestor of the integration branch's tip, or
-   every patch in the candidate is already present on that branch, including
-   patches integrated by cherry-pick.
-2. The candidate has no uncommitted or otherwise unsaved changes.
+1. The Candidate's head is an ancestor of the integration branch's current tip.
+2. The Candidate has no uncommitted or otherwise unsaved changes.
 3. The resource is no longer in use.
+
+Preserve the Candidate's resources when ancestry cannot be verified so the
+Assignment can continue through review and integration.
 
 Azami keeps any resource whose conditions are unmet or cannot be verified and
 reports what it kept and why. Azami makes these decisions itself so successful
