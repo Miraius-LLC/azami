@@ -117,6 +117,11 @@ with the first use case for an independently supplied runtime.
 
 ## Formation reference
 
+Model offerings change frequently, so model and effort selection belongs
+to the Role or Member, with an optional model setting on a future Role.
+For that feature, `AgentDefinition` records only whether the runtime
+accepts a model selection.
+
 Existing Formation v1 files can keep their current strict shape while a
 preserved runtime ID is associated with the session at binding time.
 If Role-level selection is needed, propose an optional `runtime_id` that
