@@ -177,7 +177,7 @@ and to the supported catalog format. A future feature can use either API
 with its own message keys and resources. External plugin authors may embed their own resources and use
 the API in their presentation code. The bundled Herdr plugin keeps its
 existing dependency boundary and obtains picker rendering through the CLI. Keep the bundled catalog private and keep the
-public hook and wire contracts in `azami-plugin-api`. Explain in
+public hook and wire contracts in `azami-plugin`. Explain in
 [ADR 0006](../../../docs/adr/0006-plugins.md#hooks-and-manifest) that this
 optional presentation library is independent of the required plugin
 contracts. External plugins remain language-agnostic processes.
