@@ -20,9 +20,9 @@ text and identifiers SHALL retain their original values.
 ### Requirement: Keep display language independent of repository policies
 
 Display language SHALL be a per-user or per-request preference.
-Repository `azami.toml` SHALL carry language tags for
-`language.communication` and `language.artifact`. Its `[language]` table
-SHALL be limited to these two repository policies. Client renderers SHALL choose display language independently
+The repository configuration defined by `add-shared-config` SHALL carry
+language tags for `language.communication` and `language.artifact`.
+These are repository policies. Client renderers SHALL choose display language independently
 of those policies and preserve Message, Assignment, and report text.
 
 #### Scenario: View one repository in different languages

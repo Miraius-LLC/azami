@@ -34,3 +34,7 @@ the Herdr Formation picker, and the server error payload. The shared catalog
 also defines the integration point for a future Web UI renderer. CLI
 classification, retry safety, next commands, and exit statuses retain their
 existing meanings.
+
+The `add-shared-config` change supplies the `azami-config` display
+preference API and repository policy schema. Implement those interfaces
+before wiring localization into client entry points.

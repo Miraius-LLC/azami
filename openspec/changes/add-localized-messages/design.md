@@ -29,7 +29,10 @@ identifiers pass through as data.
 The shared configuration change, `add-shared-config`, owns the repository
 schema. The `[language]` table in `azami.toml` has `communication` and
 `artifact` keys with language tags such as `ja` and `en`. The display
-setting uses `lang` in the user configuration and has no repository key. Member guidance and Message handling
+setting uses `lang` in the user configuration and has no repository key. Repository
+`azami.toml` carries these collaboration policies. The existing
+`.azami/config.toml` continues to carry project-level server settings,
+with `--config` and `AZAMI_CONFIG` retaining their operational roles. Member guidance and Message handling
 consume those policies through their own adapters.
 
 Localization handles display language. It passes through Message bodies,

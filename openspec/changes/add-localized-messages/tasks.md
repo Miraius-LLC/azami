@@ -1,5 +1,11 @@
 # Tasks
 
+The locale resolver and catalog can be developed independently. Before
+integrating client configuration, implement the display preference API
+and repository language schema from `add-shared-config` in `azami-config`.
+Then wire the shared lookup into the CLI and picker and verify the
+repository-policy scenarios.
+
 ## 1. Shared messages and preference resolution
 
 - [ ] 1.1 Add the locale-free `packages/messages` and the
