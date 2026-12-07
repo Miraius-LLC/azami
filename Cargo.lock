@@ -279,6 +279,7 @@ version = "0.0.1"
 name = "azami-cli"
 version = "0.0.1"
 dependencies = [
+ "azami-client",
  "clap",
  "serde",
  "serde_json",
@@ -343,6 +344,9 @@ dependencies = [
 [[package]]
 name = "azami-mcp"
 version = "0.0.1"
+dependencies = [
+ "azami-client",
+]
 
 [[package]]
 name = "azami-plugin"
@@ -415,6 +419,7 @@ dependencies = [
 name = "azami-worker"
 version = "0.0.1"
 dependencies = [
+ "azami-client",
  "azami-config",
  "azami-plugin",
 ]

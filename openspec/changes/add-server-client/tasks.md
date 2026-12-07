@@ -6,6 +6,8 @@
 - [ ] 1.2 Add finite call deadlines, safe same-ID retries, and typed failure
   mapping. Extend the CLI failure table with codes, exit statuses, retry
   rules, and next actions. Wire the CLI, MCP, and Worker. Keep Herdr behind the host contract.
+  The shared client and surface failure classification are implemented.
+  Command dispatch awaits the server RPCs and resolved credentials.
 - [ ] 1.3 Add the client side of scoped enrollment with protected credential
   input, persistence through the existing credential store, and subsequent
   retrieval through `azami-config`.

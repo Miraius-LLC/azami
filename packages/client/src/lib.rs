@@ -110,6 +110,22 @@ impl ClientError {
         matches!(self, Self::DeadlineExceeded | Self::Unavailable)
     }
 
+    /// Exit classification shared by command and tool surfaces.
+    pub fn exit_code(self) -> u8 {
+        match self {
+            Self::InvalidConfiguration => 78,
+            Self::DeadlineExceeded => 7,
+            Self::Unavailable => 8,
+            Self::OutcomeUnknown => 9,
+            Self::EndpointRejected => 10,
+            Self::TlsFailed => 11,
+            Self::AuthenticationFailed => 12,
+            Self::ProtocolIncompatible => 13,
+            Self::ServerErrorUnknown => 14,
+            Self::MemberCredentialRejected => 15,
+        }
+    }
+
     pub fn next_action(self) -> RecoveryAction {
         match self {
             Self::InvalidConfiguration | Self::EndpointRejected | Self::TlsFailed => {

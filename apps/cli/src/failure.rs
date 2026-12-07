@@ -1,5 +1,6 @@
 use std::fmt;
 
+use azami_client::{ClientError, RecoveryAction};
 use serde::Serialize;
 use thiserror::Error;
 
@@ -21,6 +22,13 @@ pub enum Failure {
     NotImplemented {
         message: &'static str,
         next_command: &'static str,
+    },
+    #[error("{}", client_message(*error))]
+    Client {
+        error: ClientError,
+        /// A caller-owned command that preserves the original intent and command ID.
+        retry_command: Option<String>,
+        inspect_command: Option<String>,
     },
     #[error("The check finished with a failing result.")]
     CheckFailed { next_command: String },
@@ -61,6 +69,32 @@ impl Failure {
             Self::NotImplemented { next_command, .. } => {
                 ("not_implemented", false, *next_command, 69)
             }
+            Self::Client {
+                error,
+                retry_command,
+                inspect_command,
+            } => {
+                let inspect = inspect_command
+                    .as_deref()
+                    .filter(|command| !command.trim().is_empty())
+                    .unwrap_or("azami status");
+                let (retry_safe, next) = match error.next_action() {
+                    RecoveryAction::RetrySameOperation => match retry_command
+                        .as_deref()
+                        .filter(|command| !command.trim().is_empty())
+                    {
+                        Some(command) => (error.retry_safe(), command),
+                        None => (false, inspect),
+                    },
+                    RecoveryAction::InspectOutcome => (false, inspect),
+                    RecoveryAction::InspectConfiguration => (false, "azami config explain"),
+                    RecoveryAction::RestoreEnrollment => (false, "azami setup"),
+                    RecoveryAction::RestoreMember => (false, "azami status"),
+                    RecoveryAction::UpdateClient => (false, "azami update"),
+                    RecoveryAction::CheckVersion => (false, "azami --version"),
+                };
+                (error.code(), retry_safe, next, error.exit_code())
+            }
             Self::CheckFailed { next_command } => ("check_failed", false, next_command.as_str(), 3),
             Self::Timeout { retry_command } => ("timeout", true, retry_command.as_str(), 124),
             Self::ResourceExhausted { retry_command } => {
@@ -78,6 +112,27 @@ impl Failure {
     }
 }
 
+fn client_message(error: ClientError) -> &'static str {
+    match error {
+        ClientError::InvalidConfiguration => "The client settings are invalid.",
+        ClientError::DeadlineExceeded => "The server call exceeded its deadline.",
+        ClientError::Unavailable => "The server is temporarily unavailable.",
+        ClientError::OutcomeUnknown => {
+            "The server may have applied the command. Inspect its outcome."
+        }
+        ClientError::EndpointRejected => "The server origin was rejected.",
+        ClientError::TlsFailed => "The server TLS connection could not be verified.",
+        ClientError::AuthenticationFailed => "The server rejected the Client or Worker credential.",
+        ClientError::ProtocolIncompatible => {
+            "The server and client could not negotiate a compatible protocol."
+        }
+        ClientError::ServerErrorUnknown => "The server returned an unrecognized failure.",
+        ClientError::MemberCredentialRejected => {
+            "The server rejected the Member token. Ask the Worker to verify and restore the session binding."
+        }
+    }
+}
+
 impl fmt::Display for FailureReport<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
@@ -91,3 +146,6 @@ impl fmt::Display for FailureReport<'_> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;
