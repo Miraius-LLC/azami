@@ -43,6 +43,12 @@ option names and generated invocation syntax.
 - **THEN** the help text uses Japanese and exits successfully
 - **AND** the displayed command and option spellings are the same as in English
 
+#### Scenario: Reject a language flag after the subcommand
+
+- **WHEN** a user runs `azami server --lang ja`
+- **THEN** the CLI rejects the misplaced option as a usage error through the standard CLI failure contract
+- **AND** the flag does not override the presentation language
+
 ### Requirement: Resolve the presentation language with client precedence
 
 A command SHALL select the first nonempty value from `--lang`, `AZAMI_LANG`,
@@ -136,11 +142,22 @@ apply the Message delivery envelope and preserve the submitted body.
 - **THEN** the Worker renders the common guidance in Japanese, followed by the verbatim body and the separately framed correlation token
 - **AND** the same Run uses Japanese guidance after a repository configuration change
 
+#### Scenario: Render guidance for a Run recorded without a communication tag
+
+- **WHEN** the Worker renders Azami-authored guidance for a Run recorded before the communication tag was introduced
+- **THEN** it uses English for the guidance and preserves the submitted body verbatim
+- **AND** the original Run record remains unchanged
+
+#### Scenario: Defer when the Worker cannot decode a guidance representation
+
+- **WHEN** a Worker receives a guidance representation it cannot decode
+- **THEN** delivery is deferred before any body is handed off
+
 #### Scenario: Display a deferred Delivery in the viewer's language
 
 - **WHEN** no eligible native route is available and the host lacks the expected-session precondition
 - **THEN** client display renders the recorded pending Delivery outcome in the viewer's language
-- **AND** the coordinator can read the deferral and the recorded facts are the same across display languages
+- **AND** the delivery path notifies the coordinator and the recorded facts are the same across display languages
 
 ### Requirement: Expose reusable localization and message values
 

@@ -10,7 +10,8 @@ reason = "The types are the renderer's input contract and require no domain or a
 
 `azami-i18n` owns generic message keys, named values, locale selection,
 and formatting. The Worker and human-facing clients can use the same
-types. `azami-message` owns handoff and evidence. The API server carries
+types. The Message delivery proposal assigns handoff and evidence to
+`azami-message`. The API server carries
 language-independent facts through the protocol.
 
 The localization design defines an implementation comparison for CLI help

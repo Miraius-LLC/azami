@@ -230,7 +230,10 @@ renders the guidance through `azami-i18n` with the recorded Run tag.
 Changes to repository settings affect later Runs. Display language and
 artifact language do not enter this rendering path. The server supplies
 the recorded facts and keeps API errors, Receipts, and logs independent
-of language.
+of language. For a Run recorded before the communication tag was
+introduced, use English for Azami-authored guidance. Leave the historical
+Run record and submitted body intact. A Worker must defer before handoff
+if it receives a guidance representation it cannot decode.
 
 The Worker uses the envelope defined by `add-message-delivery`: rendered
 shared guidance when applicable, the submitted body verbatim, then a
@@ -319,6 +322,12 @@ request latency belongs to the future localized Web implementation.
 ## Migration plan
 
 An installation without a language setting follows its locale and defaults
-to English when no supported language resolves. Deployment requires no
-ledger migration. Rollback to a version that rejects unknown configuration
-keys requires removing the optional `lang` entry before restarting.
+to English when no supported language resolves. The stored v1 Event
+payloads remain readable with their original shapes. Recording a
+communication tag and typed guidance requires a versioned ledger
+contract. Before enabling new writes, deploy readers that support both
+representations and ensure that Workers understand the guidance contract.
+A rollback after new writes requires readers that can still decode those
+records. The ledger change specifies the event versions and any database
+migration. Rollback to a version that rejects unknown configuration keys
+requires removing the optional `lang` entry before restarting.
