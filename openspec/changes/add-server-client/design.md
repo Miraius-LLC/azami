@@ -40,21 +40,19 @@ Treat the configured URL as the API origin. Use verified TLS for HTTPS and
 allow plain HTTP only when the configured host is a loopback IP literal.
 Reject credentials embedded in the URL and redirects. Construct
 authorization metadata at the request boundary from the redacting token.
-`azami-config` owns the typed settings, defaults, configuration layers,
-and precedence for the client profile. The caller passes the resolved
-endpoint, unary deadline, and protected credential to the client.
-Resolution of non-interactive token inputs uses `AZAMI_TOKEN` or standard
-input where supported. The shared resolver handles these protected inputs
-separately from ordinary settings. Settings
-files and configuration explanations contain no token values. The
-calling surface keeps credential storage behind the existing keyring or
-protected-file boundary in
-[ADR 0003](../../../docs/adr/0003-protocol-transport-and-auth.md).
+The caller passes the resolved `server_url`, `client.unary_deadline_ms`,
+and scoped redacting credential to the client. The
+[shared key registry](../add-shared-config/keys.md) defines the keys,
+defaults, sources, and credential inputs. The
+[shared configuration contract](../add-shared-config/specs/shared-config/spec.md)
+owns resolution and protected storage by server origin and scope. The
+client consumes the supplied values without inspecting configuration
+sources or credential provenance.
 Changing the credential requires new resolved inputs and a new
 authenticated session.
 
 For seating, Run start, and Run end, the calling surface supplies either
-the Operator's Client credential or the coordinator's short-lived Member
+the [Operator](../../../CONTEXT.md)'s Client credential or the coordinator's short-lived Member
 token, according to the Run lifecycle contract. The Worker connection
 contract owns how the local Worker verifies the pane-to-session binding
 and how the server accepts the resulting Member token. The client forwards
@@ -101,9 +99,11 @@ authentication, compatibility, and server rejections. Preserve a
 recognized server code and use a typed unknown-code case for forward
 compatibility. Carry retry safety and a semantic next action such as
 reconfigure, enroll, update, retry the same operation, or inspect its
-outcome. The server and client keep these values language-neutral.
-The CLI maps them to its failure report and exit status. Other callers
-select and localize the presentation of the same classification. Keep
+outcome. The server and client keep these values language-neutral and preserve
+safe named interpolation values for
+[caller-side rendering](../add-localized-messages/specs/localized-messages/spec.md).
+The CLI maps the classification to its failure report and exit status.
+Other callers select and localize the same classification. Keep
 the existing CLI codes and exit statuses for their established meanings.
 For a retry-safe operation, use `client_deadline_exceeded` for an expired
 transport budget and `client_unavailable` for a transient connection

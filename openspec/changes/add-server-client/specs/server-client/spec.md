@@ -45,7 +45,8 @@ secrets and credential-bearing inputs from logs and errors.
 #### Scenario: Reject an insecure connection
 
 - **WHEN** the configured HTTP host is not a loopback IP literal or HTTPS TLS validation fails
-- **THEN** the client returns a typed connection failure without sending the token
+- **THEN** the client returns a non-retryable connection failure without sending the token
+- **AND** the CLI does not classify the rejection as `client_unavailable`
 
 #### Scenario: Reject a loopback hostname over HTTP
 
@@ -60,16 +61,14 @@ secrets and credential-bearing inputs from logs and errors.
 
 ### Requirement: Accept resolved client settings and credentials
 
-The client SHALL use settings resolved by `azami-config` and SHALL
-leave configuration layers, precedence, and file access to that
-resolver. Non-interactive callers SHALL be able to supply a token through
-`AZAMI_TOKEN` or standard input as specified in ADR 0003. Tokens SHALL
-stay out of ordinary configuration files, command arguments, and
-configuration explanations.
+The client SHALL accept the resolved `server_url`,
+`client.unary_deadline_ms`, and a scoped redacting credential. The shared
+configuration contract SHALL own settings and credential resolution.
+The client SHALL leave precedence and file access to the resolver.
 
 #### Scenario: Connect using settings resolved by shared configuration
 
-- **WHEN** a caller passes the resolved settings and a token supplied through standard input
+- **WHEN** a caller passes the resolved settings and a protected credential resolved from explicitly requested standard input
 - **THEN** the client uses the resolved endpoint and deadline without reading configuration sources
 - **AND** the token is handled as a protected credential
 
@@ -162,9 +161,9 @@ against the same deployment.
 
 The client SHALL return typed failure codes, retry safety, and semantic
 next actions. It SHALL preserve supported server codes and handle unknown
-codes without assuming they are safe to retry. The server SHALL keep
-failure classifications language-neutral. Callers SHALL localize readable
-output and use the shared failure convention for command guidance and,
+codes without assuming they are safe to retry. The client SHALL preserve
+safe named interpolation values for recognized server errors. Callers SHALL
+render language-neutral errors using their resolved language and use the shared failure convention for command guidance and,
 where applicable, process status.
 
 #### Scenario: Receive an unrecognized failure code
@@ -182,6 +181,11 @@ The CLI SHALL preserve existing failure classifications and add these rows.
 | `client_deadline_exceeded` | 7 | Yes | Retry with the original ID for a mutation. |
 | `client_unavailable` | 8 | Yes | Retry with the original ID for a mutation. |
 | `client_outcome_unknown` | 9 | No | Inspect the outcome before taking another action. |
+
+#### Scenario: Report a transient connection failure before dispatch
+
+- **WHEN** a retry-safe operation ends with a transient connection failure before dispatch and the deadline has not expired
+- **THEN** the CLI reports `client_unavailable`, marks retry as safe, and exits with status 8
 
 #### Scenario: Lose the response to a mutation without a resend guarantee
 
