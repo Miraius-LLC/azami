@@ -4,8 +4,8 @@ area = "Agent runtime"
 title = "Bundle two versioned agent runtime definitions"
 status = "Adopted"
 experiment = "Compare public agent and extension declarations with azami baseline b3e674d, then parse two versioned TOML fixtures in a standalone Rust crate."
-result = "Nine parser tests passed. Both built-in fixtures loaded, and unknown keys and unsupported versions were rejected with source spans. Performance: not measured."
-reason = "Bundle a minimal, strict definition per runtime and leave provider-specific detection and delivery in adapters. Keep user-authored definitions and schema publication for a later change."
+result = "Nine tests passed for the initial scalar-route prototype. The accepted ordered route and host alias contract extends that prototype. Performance: not measured."
+reason = "Bundle ordered native route candidates and optional host aliases so the Worker resolves typed routes and runtime identity from definitions. Adapters verify the session and perform delivery."
 +++
 
 # Agent runtime definitions for v0.0.2
@@ -38,8 +38,8 @@ observations from `src/manifest/mod.rs`. [Manifest API](https://docs.rs/agentpla
 | Multiple documents | agentplane's `parse_all` handles YAML documents separated by `---`, validates each, and rejects repeated names. `parse_each` collects individually sourced definitions and checks name uniqueness. Adopt the one-source-per-ID pattern and duplicate-ID check. Two embedded TOML files need neither a multi-document grammar nor a bundle manifest. |
 
 agentplane's model, tool, budget, and policy grants belong to its execution
-contract. azami's first definition supplies identification and a typed route
-that the Worker can test at handoff time.
+contract. azami's definition supplies runtime identity and ordered native
+route candidates for the Worker to consider at handoff time.
 
 ### Other precedents
 
@@ -59,14 +59,18 @@ that the Worker can test at handoff time.
 | `version` | Required integer | Definition format version `1`. The installed runtime version is observed separately. |
 | `id` | Required string, typed as `AgentRuntimeId` | Stable lowercase kebab-case ID with ASCII letters and digits, such as `claude-code` or `codex`. Check uniqueness across the bundled set and keep IDs stable across product renames and upgrades. |
 | `display_name` | Required nonblank string | Canonical product name, such as Claude Code or Codex. Localize surrounding labels and explanations in the presentation layer. IDs, product names, version text, and state codes stay locale-independent. |
-| `native_delivery` | Optional enum | Candidate route. `session-socket` and `session-queue` are the two v1 values. Omission means the definition advertises no built-in native route. A live session still needs positive evidence before use. |
+| `native_routes` | Optional ordered array of enum values | Native route candidates, highest priority first. `session-socket` and `session-queue` are v1 values. Omission and an empty list both advertise no native route. Reject duplicate and unknown entries. |
+| `host_aliases` | Optional table of host names to alias lists | Host-reported names that identify a runtime family. Version 1 recognizes the `herdr` namespace. Match exact nonblank aliases and reject duplicate aliases within a host namespace across the catalog. |
 
 ```toml
 # claude-code.toml
 version = 1
 id = "claude-code"
 display_name = "Claude Code"
-native_delivery = "session-socket"
+native_routes = ["session-socket"]
+
+[host_aliases]
+herdr = ["claude"]
 ```
 
 ```toml
@@ -74,8 +78,19 @@ native_delivery = "session-socket"
 version = 1
 id = "codex"
 display_name = "Codex"
-native_delivery = "session-queue"
+native_routes = ["session-queue"]
+
+[host_aliases]
+herdr = ["codex"]
 ```
+
+Keep host aliases in the definition so there is one place to validate runtime
+IDs and aliases. An alias is a discovery hint scoped to its host. An unknown
+alias leaves the runtime unresolved, and an alias match still requires live
+session verification. A hard-coded Worker table would duplicate these
+definitions, while a per-host adapter table would hide catalog-wide collisions.
+The host adapter owns observations and verification, and the runtime crate
+treats host names and aliases as data.
 
 An **agent runtime** is the program that hosts sessions, including sessions
 outside a Formation. A Member is a session seated in a Run, a Worker is
@@ -97,16 +112,18 @@ and its source solely for diagnostics. The adapter can obtain the version
 from a supported handshake tied to the session or from `--version` on a
 verified executable. A default executable on `PATH` identifies only that
 executable, and the version of a remote or wrapped session can remain unknown.
-Keep version commands, parsers, executable aliases, and backend tags in
-adapter code keyed by runtime ID. Introduce a minimum version into
+Keep version commands, parsers, and executable detection in adapter code
+keyed by runtime ID. Introduce a minimum version into
 `AgentDefinition` only when a concrete incompatible version is identified.
 [Claude Code CLI flags](https://code.claude.com/docs/en/cli-reference) · [Codex App Server](https://developers.openai.com/codex/app-server/)
 
-The static route is a candidate. At handoff, confirm the session binding and
-probe whether the native capability is available in that session. Distinguish
-available, unavailable, and unknown evidence. When the native capability is
-unavailable or unconfirmed before submission, use Herdr after verifying the
-target. A possible native write requires reconciliation of that attempt.
+At handoff, confirm the session binding and consider native routes in
+declared order. The Worker resolves each typed route through its adapter
+registry and probes availability for the live session. It can try the next
+candidate only after proving that no input was submitted. After exhausting
+the native routes without submitting, use Herdr only when the host enforces
+the expected session at submission and policy permits it. A possible write
+requires reconciliation of the original attempt.
 Keep endpoint discovery, invocation, receipts, and fallback policy in the
 adapters and Worker. Add hook and Monitor capabilities when a released
 feature consumes them. [Delivery and receipt boundaries](../../adr/0004-delivery-and-state.md#worker-and-delivery)
@@ -139,8 +156,9 @@ agent definition files or depend on Herdr. [Formation file](../../formation-file
 Sources and repo contracts above were read. The following results were
 executed separately from the product workspace on Linux x86-64 with Rust
 and Cargo `1.100.1`, edition 2024, `serde 1.0.229`, `toml 1.2.3+spec-1.1.0`,
-and `serde_spanned 1.1.3`. The fixture contents are the two examples above
-without the filename comments.
+and `serde_spanned 1.1.3`. The initial fixtures used the same IDs and names,
+with one `native_delivery` enum per definition and no host aliases. They
+tested the parser approach before the ordered route model was selected.
 
 The loader first decoded a permissive header containing `Spanned<i64>`.
 It required version 1, then decoded a v1 Serde struct with
@@ -167,3 +185,10 @@ Separately, read-only local version commands returned
 `codex --version`. This observes the local executables only. Native
 delivery, Herdr, live session version matching, a multi-file catalog,
 production diagnostics and JSON Schema generation were outside the spike.
+
+For the ordered format, the implementation tests should verify that parsing
+preserves route order, rejects duplicate routes and unknown variants, and
+treats an omitted route array as empty. Catalog validation should reject
+duplicate IDs, blank aliases, and aliases claimed by multiple runtimes in
+the same host namespace. Delivery tests should verify that a possible
+submission prevents the next candidate from receiving input.
