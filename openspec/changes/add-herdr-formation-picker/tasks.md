@@ -22,8 +22,9 @@ view through `add-server-client`, and the public localization API from
   or a stale Run revision without showing either revision. Exercise a
   failed multi-pane change with no partial effect and a lost response
   followed by an exact retry with the same command ID. Test operator
-  credentials and Worker-issued coordinator Member tokens and verify
-  that Events preserve the authenticated actor.
+  credentials and Worker-issued coordinator Member tokens. Cover the
+  Operator's first Run and a coordinator's follow-on Run of the same
+  Formation. Verify that Events preserve ownership and the actor.
 
 ## 2. Implement keyboard selection and confirmation
 

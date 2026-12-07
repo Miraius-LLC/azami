@@ -101,12 +101,21 @@ observations and apply the complete draft atomically.
 
 ### Requirement: Preserve Run actor authority
 
-The server SHALL authorize Run start, seating, and end for the
-authorized Operator or current coordinator Member under the lifecycle
-contract.
-It SHALL record the authenticated actor on the resulting Events.
-Local configuration locks SHALL constrain the local user's picker
-and CLI actions.
+The server SHALL authorize Run operations under the lifecycle contract.
+Only an authorized Operator may start the first Run of a Formation.
+A current coordinator Member may start a follow-on Run of the same
+Formation for the same Operator. Either actor may change seating or
+end a Run they control. The server SHALL record the actual actor
+separately from ownership. Local configuration locks SHALL constrain
+the local user's picker and CLI actions.
+
+#### Scenario: A coordinator Member starts a follow-on Run
+
+- **WHEN** the current coordinator of an active Run starts another
+  Run of the same Formation
+- **THEN** the picker supplies the source Run to the lifecycle command
+- **AND** the server preserves the owning Operator and records the
+  coordinator Member as the actor
 
 #### Scenario: A Run operator confirms a seating change
 

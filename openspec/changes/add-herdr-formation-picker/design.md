@@ -89,15 +89,19 @@ is active, show a concise retry outcome without opening another surface.
 
 ### Authorize the Run actor
 
-The server authorizes Run start, seating, and end through the lifecycle
-contract for the Run's authorized Operator or current coordinator
-Member. An Operator uses their own client credentials in the CLI or
-picker.
+The server authorizes Run operations through the lifecycle contract.
+The authenticated Operator creates the first Run of a Formation. A
+current coordinator Member can start a follow-on Run of the same
+Formation with the same owning Operator. The Operator or current
+coordinator Member can change seating or end a Run they control.
+
+An Operator uses their own client credentials in the CLI or picker.
 An agent acting as a Member uses a short-lived Member token issued by
-its local Worker after verifying the pane-to-session binding. The
-server records whether the actor was the Operator or the coordinator
-Member on the resulting Events. Popup context locates the Run and
-pane. Authenticated credentials establish authority.
+its local Worker after verifying the pane-to-session binding. For a
+coordinator's follow-on start, the picker supplies the source Run
+internally and the server preserves its Operator. The server records
+the authenticated actor separately from Run ownership. Popup context
+locates the Run and pane. Authenticated credentials establish authority.
 
 ### Apply a draft through the Run interface
 
