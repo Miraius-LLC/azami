@@ -32,7 +32,8 @@ None.
 
 ## Impact
 
-The bundled Herdr plugin opens the picker through its CLI integration.
+The bundled plugin declares Herdr workspace and pane actions that open
+a Herdr-managed terminal popup for the Formation picker.
 The picker uses the shared localization and message packages through their
 public APIs and submits changes through the server's Formation Run
 interface. The server remains responsible for validating permissions,

@@ -7,6 +7,23 @@ Formation Run and managing the Members seated in a running Run.
 
 ## ADDED Requirements
 
+### Requirement: Open the picker through Herdr's plugin host
+
+The plugin SHALL declare workspace and pane actions and open the picker in
+a Herdr-managed terminal popup with the invoking context. The picker SHALL
+use the host popup for focus, input, and lifecycle.
+
+#### Scenario: Open from the context of a pane
+
+- **WHEN** the operator invokes the picker from a Herdr pane
+- **THEN** the picker opens in a Herdr popup with the pane's workspace context
+- **AND** closing the popup restores focus to the underlying Herdr view
+
+#### Scenario: Herdr is already showing a modal
+
+- **WHEN** Herdr cannot open the picker because another modal is active
+- **THEN** the action reports that the picker can be opened after the modal closes
+
 ### Requirement: Use the picker to start and manage a Run
 
 The picker SHALL use a selected Formation definition when starting a Run

@@ -42,12 +42,31 @@ format, a Role's declared `id` is its name. Left reverses the cycle, including
 the wrap at either end. The coordinator's Role appears under its declared
 name. Seating an agent session in any Role makes it a Member of the Run.
 
+### Use the Herdr plugin host
+
+The host capabilities below were checked against Herdr v0.9.5 (socket
+protocol 22, schema version 1). See the versioned
+[plugin guide](https://github.com/herdrdev/herdr/blob/v0.9.5/docs/next/website/src/content/docs/plugins.mdx)
+and [socket API](https://github.com/herdrdev/herdr/blob/v0.9.5/docs/next/website/src/content/docs/socket-api.mdx).
+The bundled schema from `herdr api schema --json` describes the socket
+methods; `herdr api snapshot` and `herdr pane get` expose the live read
+shapes.
+
+| Surface | Herdr owns | The azami plugin supplies |
+| --- | --- | --- |
+| Launch | Manifest actions for workspace and pane contexts, keybindings, and structured invocation context | Start or edit actions that pass the relevant context to the picker |
+| Window | Manifest popup entrypoint and `plugin.pane.open`; Herdr manages the frame, focus, terminal input, sizing, and close lifecycle | Formation-specific pane rows, Role selection, and confirmation inside the popup |
+| Observations | Built-in agent detection, status, pane metadata, snapshot, and socket event subscriptions | A view of the host data alongside Formation seating and any available Run activity |
+
+Read the invoking workspace and tiled pane from `HERDR_PLUGIN_CONTEXT_JSON`.
+Herdr's session-modal popup has no pane identity of its own. Let Herdr
+restore focus when the picker exits. If Herdr reports that another modal
+is active, show a concise retry outcome without opening another surface.
+
 ### Apply a draft through the Run interface
 
-The bundled Herdr plugin opens the CLI picker through its UI manifest. The
-picker calls the server for Run operations. Arrow keys only update the local
-draft. Enter
-submits the draft and reports the server's outcome. Esc discards the draft.
+The picker calls the server for Run operations. Arrow keys update the local
+draft. Enter submits it and reports the server's outcome. Esc discards it.
 The server owns authority checks, seating rules, preservation of open
 Assignments, and durable Events. Role changes that would strand open work
 must be resolved through the Run's handover rules before they can be applied.
@@ -56,17 +75,19 @@ the operator to review before a new confirmation.
 
 ### Observe the pane and verify its session before delivery
 
-The Herdr adapter reads a structured snapshot of pane identities, agent
-sessions, and activity, then applies supported Herdr events. Refresh the
-snapshot after a disconnect or an event gap. Follow the
+The Herdr adapter bootstraps pane and agent observations with
+`session.snapshot`. Use one `events.subscribe` connection for the open
+picker. Subscribe to pane lifecycle, metadata, and agent events such as
+`pane.updated`, `pane.agent_detected`, and `pane.agent_status_changed`.
+The adapter consumes Herdr's detection results as typed data. Reconcile
+events with the snapshot and refresh after a disconnect or a gap that
+prevents reconciliation. Follow the
 [Herdr integration boundary](../../../docs/architecture/agent-and-shell-integration.md)
-for structured agent status. Use a shared event subscription scoped to
-the picker and the adapter's existing session lifecycle. Parse responses
-as typed data in the adapter and derive session identity solely from
-Herdr's structured pane-to-session binding.
+for structured agent status.
 
-Immediately before a Delivery to a Herdr pane, the adapter reads the current
-pane-to-session binding and compares it with the intended recipient.
+Immediately before a Delivery to a Herdr pane, use `pane.get` to read
+the structured `agent_session` binding and compare it with the intended
+recipient.
 Hold the Delivery and offer a refresh if the binding changed or cannot be
 verified. A replacement session requires a new confirmed target.
 
@@ -74,9 +95,11 @@ verified. A replacement session requires a new confirmed target.
 
 Use a compact pane list with one visible focus marker and a detail area
 for the focused pane. The list shows pane titles and a short activity
-description. Details show the pane's identity and the current work when it
-is available to the operator. Shared agent and model values appear once in
-a summary. Rows highlight values that differ. Label a retained observation
+description. Render Herdr's pane label or terminal title, semantic agent
+status, and any applicable display metadata. An available Formation
+Assignment can explain the work shown in the focused row. Model and task
+detail depend on the data the host or Run supplies. Shared agent and model
+values appear once in a summary. Rows highlight values that differ. Label a retained observation
 as stale when its freshness cannot be confirmed, and show unavailable when
 no observation can be displayed. Use fresh values for the shared summary.
 Preserve an identifiable focus even in a smaller terminal.
@@ -175,5 +198,12 @@ the server with an explicit refresh step keeps those changes visible.
 
 ## Open questions
 
+- Could Herdr expose reusable terminal list, detail, and confirmation
+  components to plugins? In v0.9.5 the plugin host provides the popup
+  terminal; the picker renders its own Formation controls inside it.
+- Could Herdr expose common optional activity and model metadata across
+  agent integrations? In v0.9.5 the record provides semantic status with
+  optional titles and extensible metadata; the picker can display a model
+  or richer activity only when a source supplies it.
 - Where should the start flow direct an operator to author a Formation when
   no definitions are available?

@@ -2,11 +2,14 @@
 
 ## 1. Connect the picker to Formation Runs
 
-- [ ] 1.1 Add the bundled Herdr plugin's picker entry for starting a
-  Run from a selected definition and for editing a running Run.
-- [ ] 1.2 Read panes, agent sessions, and activity from a structured Herdr
-  API snapshot and supported events, and read Role order and seating from
-  the Run interface. Exercise disconnection and event-gap refresh.
+- [ ] 1.1 Declare Herdr workspace and pane actions and a native popup
+  entrypoint. Use Herdr invocation context for starting or editing a Run.
+  Exercise popup input, close and focus restoration, and the busy outcome
+  against the documented host version.
+- [ ] 1.2 Read panes, agent sessions, and display metadata from Herdr's
+  snapshot and one picker-scoped event subscription. Read Role order and
+  seating from the Run interface. Exercise disconnection and event-gap
+  refresh.
 - [ ] 1.3 Apply the confirmed draft through the Run interface. Verify
   authorization, seating validation, preservation of open Assignments,
   and refresh on stale seating or an unavailable pane.
