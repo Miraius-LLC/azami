@@ -43,13 +43,18 @@
 - [ ] 2.4 Install Claude Code and Codex hooks via `azami install hooks`.
   Test authorized and mismatched hook reports, duplicate installation
   without overwriting unrelated hooks, and trailing token framing when
-  the submitted body contains a token lookalike. Resolve the hook and
+  the submitted body contains a token lookalike. Verify the Worker
+  waits for the durable binding before input, the hook can match the
+  stored digest after restart, and a different token for the same
+  session is rejected. Resolve the hook and
   reconnect question in ADR 0004 after the contract is implemented.
 
 - [ ] 2.5 Report quota notices from explicit runtime rejections scoped to
   the current session. Test silence, high account usage, and stale
-  session binding. Verify that notices carry no credentials and do not
-  change Delivery state or switch accounts.
+  session binding. Check the Member's quota block and resume-time
+  fields, with and without a resolvable timestamp. Verify that notices
+  carry no credentials and do not change Receipt stages or switch
+  accounts.
 
 ## 3. Client consistency
 

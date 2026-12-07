@@ -165,13 +165,27 @@ evidence.
 - **WHEN** the Worker cannot establish what happened to the original handoff
 - **THEN** reconciliation leaves the outcome unconfirmed and submits no input
 
+### Requirement: Persist the hook correlation binding before input
+
+The Worker SHALL mint an opaque correlation token for each authorized
+submission. Before supplying any input, it SHALL obtain acknowledgment
+that the server persisted the token digest with the Delivery ID and
+intended session in the Delivery record. The record SHALL survive
+reconnect and restart. The plaintext token SHALL stay out of the ledger
+and diagnostics.
+
+#### Scenario: Lose the response before input
+
+- **WHEN** the Worker cannot confirm that the server persisted the binding
+- **THEN** the Worker submits no input until persistence is confirmed
+
 ### Requirement: Correlate agent hook Receipts
 
 Azami SHALL provide `azami install hooks` for the Claude Code and Codex
 input-acceptance hooks. Each hook SHALL report the Delivery ID,
 correlation token, and observed session ID through the Azami CLI.
 A `turn_started` Receipt SHALL require an authorized match to the
-original Delivery and session binding.
+persisted Delivery ID, session ID, and correlation token digest.
 
 #### Scenario: Recover an agent hook Receipt after reconnect
 
@@ -182,6 +196,11 @@ original Delivery and session binding.
 #### Scenario: Reject evidence from another session
 
 - **WHEN** a hook reports an otherwise valid token from a different session
+- **THEN** the system keeps the Delivery's Receipt unchanged
+
+#### Scenario: Reject a different token from the same session
+
+- **WHEN** an authorized hook reports the correct Delivery and session IDs with a token whose digest differs from the persisted digest
 - **THEN** the system keeps the Delivery's Receipt unchanged
 
 ### Requirement: Preserve the outbound text envelope
@@ -210,6 +229,19 @@ Receipt stages or trigger an account switch.
 - **WHEN** the adapter observes a quota rejection from the runtime and verifies that it belongs to the current session
 - **THEN** the system records an authorized quota notice with its reason and evidence source in ledger-backed status or inbox
 - **AND** the notice does not authorize retrying the original input
+
+### Requirement: Record the Member quota block and available resume time
+
+For a verified quota rejection, the server SHALL record the affected
+Member as blocked for the provider usage limit. When provided, the
+notice SHALL retain the resume-time display text and an absolute
+timestamp if the time can be resolved. Persist only the resume-time
+field and exclude credentials and raw provider responses.
+
+#### Scenario: Record a provider-supplied resume time
+
+- **WHEN** an explicit quota rejection for the bound session supplies a resume time with a resolvable absolute timestamp
+- **THEN** status or inbox shows the Member's quota block and the notice retains both the display text and absolute timestamp
 
 #### Scenario: Observe high account usage or a silent session
 

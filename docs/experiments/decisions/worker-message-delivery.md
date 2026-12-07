@@ -4,7 +4,7 @@ area = "Architecture"
 title = "Deliver Messages through a Worker-side adapter"
 status = "Adopted"
 experiment = "Inspect the Worker, Delivery protocol, local agent messaging approaches, and Herdr's documented prompt behavior at azami snapshot b3e674d."
-result = "Herdr can establish pane handoff. Socket writes and queue insertion provide different evidence from agent input acceptance. Performance: not measured."
+result = "Socket writes and queue insertion provide transport evidence. Guarded Herdr handoff and end-to-end agent acceptance are unverified. Performance: not measured."
 reason = "A small Worker-side boundary can reuse the server's Delivery and Receipt contracts while keeping agent-specific transport details local to the Node."
 +++
 
@@ -90,8 +90,10 @@ and [design spec](https://github.com/tanguc/agent-bus/blob/cb3c040c5bc82670d0b07
   path and would require its own correlation and capability verification.
   A native response can help correlate transport progress. A matching
   agent hook receipt establishes input acceptance.
-- **Herdr.** Agent-targeted prompt submission can establish that the
-  Worker handed input to the intended pane. Successful input writes,
+- **Herdr.** An acknowledged submission under a host-enforced
+  session precondition could establish handoff to the intended pane.
+  Herdr 0.9.5 exposes no such precondition in its bundled schema.
+  Guarded handoff remains unverified. Successful input writes,
   screen text, and transitions to working are different observations.
   Herdr's wait observes agent lifecycle state and does not corroborate
   one specific turn. A timeout or stalled prompt can follow a completed

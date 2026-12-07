@@ -191,9 +191,13 @@ input-acceptance hooks while preserving unrelated hook configuration.
 When accepting the delivered input, the hook extracts the token from
 the envelope and invokes the Azami CLI with the Delivery ID and the
 session ID from the hook event. The CLI sends these values and the token
-using the existing Receipt path. Bind the token to one Delivery and its
-intended session. Verify authorization and the original binding before
-accepting the Receipt. A token alone grants no authorization. Ignore
+using the existing Receipt path. Before submission, the Worker mints
+an opaque token and waits for the server to confirm that the Delivery
+record contains its digest and the intended session binding. The server
+checks authorization, Delivery ID, session ID, and token digest on
+receipt. Reject a mismatched digest even when the session matches.
+Retain the digest across reconnects and keep the plaintext token out of
+the ledger and diagnostics. A token alone grants no authorization. Ignore
 tokens embedded in the submitted body by parsing only the envelope's
 dedicated trailing frame. Keep tokens out of logs and reuse the Receipt
 command identity on retry.
@@ -201,7 +205,7 @@ command identity on retry.
 Proposed ADR 0004 resolution for implementation: Claude Code and Codex
 acceptance hooks provide `turn_started` through the CLI. After
 reconnect, use the original Delivery, session binding, and correlation
-token to match later hook evidence and the original command identity
+token digest to match later hook evidence and the original command identity
 to retry an already observed Receipt.
 
 ### Report quota rejections from the affected session
@@ -212,6 +216,8 @@ A timeout, silence, or account-level usage reading leaves the reason
 unknown by itself. Account usage may accompany an established rejection as advisory
 context. The Worker forwards a typed reason and its provenance to the
 existing ledger-backed status or inbox for an authorized recipient.
+The server records the Member's quota block and includes the provider's
+resume-time display text and an absolute timestamp when resolvable.
 Any Delivery carrying the notice is supplemental. Keep credentials
 and provider response bodies out of the notice. A quota notice records
 a runtime rejection independently of any Delivery Receipt or authorization
