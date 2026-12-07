@@ -183,9 +183,22 @@ and diagnostics.
 
 Azami SHALL provide `azami install hooks` for the Claude Code and Codex
 input-acceptance hooks. Each hook SHALL report the Delivery ID,
-correlation token, and observed session ID through the Azami CLI.
-A `turn_started` Receipt SHALL require an authorized match to the
-persisted Delivery ID, session ID, and correlation token digest.
+correlation token, and observed session ID through the Azami CLI to
+the local Worker. Only the Worker SHALL submit `RecordDeliveryReceipt`
+with hook provenance.
+
+#### Scenario: Forward acceptance through the Worker
+
+- **WHEN** an authorized hook report reaches the Worker through the CLI
+- **THEN** the Worker sends the Delivery ID, observed session ID, and computed digest to the server with `agent_hook` provenance
+
+### Requirement: Validate hook evidence through the Worker protocol
+
+The Worker protocol SHALL provide an idempotent binding request and
+additive optional hook evidence on `RecordDeliveryReceiptRequest`.
+The server SHALL require that evidence for `turn_started` and match
+the Delivery ID, session ID, and digest against the persisted binding.
+Existing Worker evidence for `received` remains valid.
 
 #### Scenario: Recover an agent hook Receipt after reconnect
 
@@ -197,6 +210,11 @@ persisted Delivery ID, session ID, and correlation token digest.
 
 - **WHEN** a hook reports an otherwise valid token from a different session
 - **THEN** the system keeps the Delivery's Receipt unchanged
+
+#### Scenario: Reject a hook Receipt without binding evidence
+
+- **WHEN** a Worker reports `turn_started` without the observed session ID or token digest
+- **THEN** the server keeps the Delivery's Receipt unchanged
 
 #### Scenario: Reject a different token from the same session
 

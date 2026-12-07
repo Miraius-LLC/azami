@@ -38,7 +38,10 @@
   sending input. Test lost responses, repeated Receipt command IDs, and
   unrelated or missing evidence. Verify that only a bound agent hook
   can establish `turn_started`, and that `received` requires independent
-  Worker evidence of pane handoff.
+  Worker evidence of pane handoff. Add an idempotent Worker binding
+  request and optional session ID and token digest evidence to the
+  Receipt request. Preserve existing Receipt field numbers and test
+  existing `received` requests and missing `turn_started` evidence.
 
 - [ ] 2.4 Install Claude Code and Codex hooks via `azami install hooks`.
   Test authorized and mismatched hook reports, duplicate installation
@@ -46,7 +49,8 @@
   the submitted body contains a token lookalike. Verify the Worker
   waits for the durable binding before input, the hook can match the
   stored digest after restart, and a different token for the same
-  session is rejected. Resolve the hook and
+  session is rejected. Route evidence through the local Worker using
+  the reporting session credential. Resolve the hook and
   reconnect question in ADR 0004 after the contract is implemented.
 
 - [ ] 2.5 Report quota notices from explicit runtime rejections scoped to
@@ -84,3 +88,7 @@
 - [ ] 4.2 Record conditions, fixtures, sample counts, percentiles, and
   limitations under `docs/experiments/messaging/`. Link the evidence
   from the decision record.
+- [ ] 4.3 Exercise ADR 0007's delivery and restart acceptance on both native
+  routes. Require supported Receipt stages, prove no duplicate input
+  during evidence-backed recovery, and verify that uncertain delivery
+  remains visible without repeating input.

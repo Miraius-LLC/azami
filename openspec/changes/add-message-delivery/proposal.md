@@ -21,8 +21,9 @@ happened and avoid duplicate input.
 - Expose deferred delivery through ledger-backed status or inbox.
   Store Member guidance keys and named arguments in the Delivery
   record for the Worker renderer supplied by `add-localized-messages`.
-- Connect those outcomes to the existing Delivery and Receipt protocol
-  and make reconnect reconciliation read-only with respect to agent input.
+- Extend the Worker protocol with durable correlation binding and
+  Receipt evidence. Keep reconciliation read-only with respect to
+  agent input.
 - Keep CLI and MCP sends on the central API with shared command identity.
 
 ## Capabilities

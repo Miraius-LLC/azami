@@ -53,7 +53,7 @@ a deadline. The adapter returns generic evidence and distinguishes
 confirmed handoff, proven non-submission and uncertainty. Evidence
 includes its source and an observation time when available. Worker code
 maps the Formation Delivery and verified target into these inputs and
-maps the outcome back into the existing Receipt RPC. Endpoints and
+maps the outcome back into the Worker Receipt RPC. Endpoints and
 runtime-specific I/O stay in the adapters.
 
 Use the public `AgentDefinition` and runtime IDs supplied by the
@@ -188,25 +188,29 @@ RPC with the original command ID for an already observed Receipt.
 
 Provide `azami install hooks` to install the Claude Code and Codex
 input-acceptance hooks while preserving unrelated hook configuration.
-When accepting the delivered input, the hook extracts the token from
-the envelope and invokes the Azami CLI with the Delivery ID and the
-session ID from the hook event. The CLI sends these values and the token
-using the existing Receipt path. Before submission, the Worker mints
-an opaque token and waits for the server to confirm that the Delivery
-record contains its digest and the intended session binding. The server
-checks authorization, Delivery ID, session ID, and token digest on
-receipt. Reject a mismatched digest even when the session matches.
-Retain the digest across reconnects and keep the plaintext token out of
-the ledger and diagnostics. A token alone grants no authorization. Ignore
-tokens embedded in the submitted body by parsing only the envelope's
-dedicated trailing frame. Keep tokens out of logs and reuse the Receipt
-command identity on retry.
+When the agent accepts the input, the hook invokes the Azami CLI.
+The CLI forwards the Delivery ID, the session ID from the hook event,
+and the framed token to an authenticated local Worker endpoint.
+The Worker checks the reporting session and computes the token digest.
+Only the Worker sends `RecordDeliveryReceipt`; the provenance remains
+`agent_hook`. The hook uses its local Member credential from
+`connect-workers-to-server`. A correlation token grants no authorization.
+
+Extend the Worker protocol additively. Use a distinct, idempotent
+Worker request to store the Delivery ID, session ID, and token digest
+before handoff. Wait for durable acknowledgment before supplying input.
+Extend `RecordDeliveryReceiptRequest` with optional hook evidence
+containing the observed session ID and token digest. Preserve the
+existing Receipt fields and stage values. Require the new evidence for
+`turn_started` and compare the complete binding on the server. Keep
+`received` available to existing Worker evidence. Keep plaintext
+tokens out of the ledger, server requests, and diagnostics.
 
 Proposed ADR 0004 resolution for implementation: Claude Code and Codex
-acceptance hooks provide `turn_started` through the CLI. After
-reconnect, use the original Delivery, session binding, and correlation
-token digest to match later hook evidence and the original command identity
-to retry an already observed Receipt.
+acceptance hooks provide `turn_started` evidence through the local CLI
+and Worker. After reconnect, compare the original Delivery, session ID,
+and digest. Retry an already observed Receipt with the original command
+identity.
 
 ### Report quota rejections from the affected session
 
@@ -279,6 +283,15 @@ the wall-clock budgets on a controlled host with real sessions and
 record misses. Busy sessions, unsupported routes and missing Receipts
 are reported separately. The timing numbers are advisory and do not
 gate shared CI.
+
+For the Phase 1 acceptance in ADR 0007, verify supported Receipt
+stages separately. Each native route must show `sent` and matching
+hook evidence for `turn_started`. Require `received` only where the
+Worker can prove pane handoff. In restart trials, complete delivery
+once when prior evidence proves that input did not occur, or reconcile
+an already observed handoff without sending again. With possible input
+and no conclusive evidence, preserve the Delivery and its unknown
+outcome without submitting again.
 
 At implementation, save the method, omissions, results, and evidence
 under `docs/experiments/messaging/` following the
