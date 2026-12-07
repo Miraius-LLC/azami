@@ -16,10 +16,12 @@ command from `extend-run-lifecycle`, and the public APIs from
   Read Role order and seating from the Run interface. Exercise
   disconnection and event-gap refresh.
 - [ ] 1.3 Send one Run command per confirmed draft, including all initial
-  seating or all seating changes. Verify permission checks, preservation
-  of open Assignments, and refresh on stale seating. Exercise a failed
-  multi-pane change with no partial effect and a lost response followed
-  by an exact retry with the same command ID.
+  seating or all seating changes. Exercise a move of an already seated
+  session within the same Run. Verify permission checks, preservation of
+  open Assignments, and refresh on a stale Run revision without showing
+  the revision. Exercise a failed multi-pane change with no partial
+  effect and a lost response followed by an exact retry with the same
+  command ID.
 - [ ] 1.4 Revalidate the intended pane and session immediately before
   Delivery. Exercise a replacement session, a missing binding, and a
   held outcome when the picker is closed.

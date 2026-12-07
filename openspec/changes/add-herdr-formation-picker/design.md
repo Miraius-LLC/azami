@@ -93,9 +93,13 @@ the operator to review before a new confirmation.
 
 The `extend-run-lifecycle` change defines the server operations and their
 failure, retry, and coordinator rules. For a new Run, send one command
-with the Formation and all initial seating. For an active Run, send one
-command with the confirmed additions, removals, and moves and the
-expected seating they were based on.
+with the Formation and all initial seating, including the coordinator
+Role. For an active Run, send one command with the confirmed additions,
+removals, and moves and the opaque Run revision from the edited view.
+A move of an already seated session to another Role is an explicit
+reseating operation from the lifecycle contract. Show its source and
+destination before confirmation. The server owns validation of final
+seating, coordinator authority, and open Assignments.
 
 The server commits the command's Events and saved outcome together in
 one transaction. The picker reports one outcome for the whole draft.

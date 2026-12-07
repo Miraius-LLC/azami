@@ -48,6 +48,15 @@ outcome together or leave the Run and seating unchanged.
 - **AND** the operator can confirm changes that add, remove, or move panes
   within the Run's Roles
 
+#### Scenario: Move a seated session within the same Run
+
+- **WHEN** the operator moves an already seated session to a vacant Role
+  in the same Run and confirms the valid draft
+- **THEN** the picker submits the source and destination as a move in the
+  confirmed plan
+- **AND** the server commits the new seating with the session seated
+  once, in the destination Role
+
 #### Scenario: A multi-pane change fails validation
 
 - **WHEN** a confirmed draft adds, removes, or moves several panes and
@@ -72,9 +81,11 @@ outcome together or leave the Run and seating unchanged.
 
 #### Scenario: The live seating changes during editing
 
-- **WHEN** the draft is based on seating that changed before confirmation
+- **WHEN** the server rejects the submitted draft's expected Run revision
+  because the seating changed
 - **THEN** the picker explains that the seating changed and asks the
   operator to review the refreshed choices before applying them
+- **AND** the explanation omits the internal revision
 
 ### Requirement: Select pane Roles with arrow keys
 
