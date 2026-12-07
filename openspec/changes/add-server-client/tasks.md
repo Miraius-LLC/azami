@@ -22,7 +22,7 @@
 - [ ] 2.2 Exercise lost responses after commit, unsafe retries and conflicts,
   deadline exhaustion, and equivalent CLI and MCP failure classification.
   Verify that an uncertain mutation without resend safety has no retry or
-  retry command.
+  retry command. Assert the distinct CLI exit status for each client failure.
 - [ ] 2.3 Exercise successful enrollment and rejection for invalid,
   revoked, expired, and wrong-scope pairing inputs.
 - [ ] 2.4 Compare cold, warm, and recovery latency with the direct-stub

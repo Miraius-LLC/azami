@@ -179,9 +179,9 @@ The CLI SHALL preserve existing failure classifications and add these rows.
 
 | Code | Exit status | Retry safe | Next action |
 | --- | ---: | --- | --- |
-| `client_deadline_exceeded` | 75 | Yes | Retry with the original ID for a mutation. |
-| `client_unavailable` | 75 | Yes | Retry with the original ID for a mutation. |
-| `client_outcome_unknown` | 1 | No | Inspect the outcome before taking another action. |
+| `client_deadline_exceeded` | 7 | Yes | Retry with the original ID for a mutation. |
+| `client_unavailable` | 8 | Yes | Retry with the original ID for a mutation. |
+| `client_outcome_unknown` | 9 | No | Inspect the outcome before taking another action. |
 
 #### Scenario: Lose the response to a mutation without a resend guarantee
 
