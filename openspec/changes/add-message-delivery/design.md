@@ -52,7 +52,7 @@ Keep both packages independent of each other and free of workspace
 dependencies. The Worker consumes them and owns route selection. Wrap
 Herdr through the public plugin contract, with Herdr I/O staying in the
 bundled provider. Keep the provider's workspace edges limited to
-`packages/plugin-api`. External callers can implement the handoff
+`packages/plugin` (`azami-plugin`). External callers can implement the handoff
 interface for other uses. Add the narrow allowed Worker edges and
 dependency checks, and record the boundary in
 [ADR 0002](../../../docs/adr/0002-layout-and-boundaries.md#workspace-dependency-rules)

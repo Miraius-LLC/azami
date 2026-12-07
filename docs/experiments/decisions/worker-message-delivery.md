@@ -128,7 +128,7 @@ and [design spec](https://github.com/tanguc/agent-bus/blob/cb3c040c5bc82670d0b07
    dependencies. Keep Formation and Herdr types and vocabulary in the
    callers. A Worker-side adapter can wrap a Herdr provider through
    the public plugin contract. Keep Herdr I/O in the provider, with
-   its workspace dependencies limited to `packages/plugin-api`.
+   its workspace dependencies limited to `packages/plugin` (`azami-plugin`).
    Keep Formation-specific labels and provider presentation at the
    respective callers of `azami-i18n`. When implementing, document
    both independent package boundaries in ADR 0002 and enforce them
