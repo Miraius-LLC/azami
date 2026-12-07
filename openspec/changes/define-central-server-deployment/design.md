@@ -42,20 +42,14 @@ tools or services installed on the host.
 
 ### Resolve settings before starting the server
 
-Resolve TOML settings using the configuration layers in the
-[CLI conventions](../../../docs/conventions/cli.md#configuration). Read
-`/etc/azami/config.toml`, the XDG user file `azami/config.toml`, and the
-project's `.azami/config.toml` in that order. `--config` or `AZAMI_CONFIG`
-selects the project file explicitly. Then apply azami environment settings
-and explicit listener flags, with flags taking precedence. Use `env_file`
-for Compose or `EnvironmentFile` for systemd. Keep database values out of
-command-line arguments and diagnostics.
+Follow [explicit server deployment files](../add-shared-config/design.md#select-the-server-deployment-file-explicitly)
+for file selection, environment settings, and listener precedence. Use
+`env_file` for Compose or `EnvironmentFile` for systemd. Keep database
+values out of command-line arguments and diagnostics.
 
-Resolve the API address first, then apply `PORT` to its port component.
 The image uses `--bind-address 0.0.0.0` to preserve the configured port.
-Without `PORT`, resolve the API port from `--listen`, `AZAMI_LISTEN`,
-TOML `listen`, or the built-in default, in that order. Reject an invalid
-port or an API and health port conflict before binding either listener.
+Reject an invalid port or an API and health port conflict before binding
+either listener.
 
 ### Use separate liveness and readiness probes
 

@@ -1,0 +1,94 @@
+# v0.0.2 configuration key registry
+
+The [configuration requirements](specs/shared-config/spec.md) define
+precedence and validation. System and user are the global layers.
+Repository and Formation are workflow layers. Invocation options and
+environment variables apply only to keys registered for those sources.
+Unknown keys are rejected in each TOML schema. The owner column names
+the feature that defines the value's meaning and validation.
+
+| Key | Type | Default | Allowed sources | Lockable | Owner |
+| --- | --- | --- | --- | --- | --- |
+| `version` | Integer schema version | Required in versioned files, value `1` | Versioned system, user, and repository TOML | No | Configuration schema |
+| `lang` | Presentation language preference | OS or browser preference, then English | User TOML, `AZAMI_LANG`, `--lang` on native clients; explicit viewer preference in the Web UI | No | Presentation |
+| `server_url` | Credential-free origin URL | Unconfigured | System, user, `AZAMI_SERVER_URL`, `--server-url` | No | Server client |
+| `client.unary_deadline_ms` | Positive finite duration in milliseconds | 10000 | System, user, typed invocation option | No | Server client |
+| `delivery.deadline_ms` | Positive finite duration in milliseconds | 30000 | System, user, typed invocation option | No | Message Delivery |
+| `delivery.allow_herdr` | Boolean route eligibility | False | Server deployment policy | No | Message Delivery |
+| `language.communication` | Language tag | Unset | System, user, repository, Formation, typed invocation option | No | Formation communication |
+| `language.artifact` | Language tag | Unset | System, user, repository, Formation, typed invocation option | No | Formation artifact policy |
+| `formation.definition` | Repository-relative Formation TOML path | No implicit definition | System, user, repository, explicit Formation selection | No | Formation setup |
+| `guidance.on_seat` | Repository-relative Markdown path | Unset | System, user, repository, Formation, typed invocation option | No | Member guidance |
+| `guidance.assignment_rules` | Repository-relative Markdown path | Unset | System, user, repository, Formation, typed invocation option | No | Assignment guidance |
+| `guidance.roles.<role_id>` | Map entry with repository-relative Markdown path | Unset for each Role | System, user, repository, Formation, typed invocation option | No | Member guidance |
+| `shipping.automatic` | Boolean | False | System, local user, server deployment, repository, Formation, typed invocation option | Yes | Shipping |
+| `shipping.review.required_by_change_type.<type>` | Boolean per registered change type | Unclassified changes require review and go to the coordinator | Repository policy at the candidate integration base | Yes, the review map or an individual change type | Review |
+| `shipping.checks.selector` | Registered selector identifier | Unset | System, local user, server deployment, repository, Formation, typed invocation option | Through `shipping.checks` | Verification |
+| `shipping.checks.rules` | List of path-to-check rules | Unset | System, local user, server deployment, repository, Formation, typed invocation option | Through `shipping.checks` | Verification |
+| `shipping.checks.full_suite` | Registered full-suite check entry point | Repository's registered full suite | System, local user, server deployment, repository, Formation, typed invocation option | Through `shipping.checks` | Verification |
+| `policy.locked_keys` | List of registered dotted key names | Empty | Server deployment or local user settings | Context-specific | Configuration policy |
+
+The picker consumes `lang`, resolved server client settings, and
+`formation.definition`. Role order comes from the Formation definition.
+Herdr owns launch bindings and popup sizing. Version 1 registers no
+additional picker-only keys. The Herdr permission only makes a route
+eligible for the Message Delivery adapter to evaluate. The route must
+still satisfy the adapter's host-enforced expected-session precondition.
+Claude Code and Codex native routes are the v0.0.2 acceptance paths.
+When no guaranteed route is available, Delivery remains visibly deferred
+and the coordinator is notified.
+
+`shipping.automatic` governs candidate acceptance and handoff to the
+shipper Role. Repository review classification cannot be overridden by a
+Formation or invocation. Server locks constrain automatic acceptance.
+Local user locks constrain that person's CLI and picker actions.
+The server deployment schema accepts its own `[policy]` section and
+can supply server-side defaults for `shipping.automatic` and
+`shipping.checks`. These values override system defaults for the server
+and precede repository policy. Local user defaults are only inputs to
+that user's operations.
+
+## Worker connection deployment settings
+
+These settings belong to the respective deployment operator. They do
+not accept overrides from repository policy, a Formation, or per-command
+invocation options. Deployment-only keys need no separate lock entry.
+
+| Key | Type | Provisional default | Allowed sources | Lockable | Owner |
+| --- | --- | --- | --- | --- | --- |
+| `worker.heartbeat_interval_ms` | Positive integer, milliseconds | 5,000 | Worker deployment settings only | No | Worker transport |
+| `server.worker_lease_timeout_ms` | Positive integer, milliseconds | 20,000 | Server deployment settings only | No | Server liveness |
+| `worker.reconnect_initial_delay_ms` | Positive integer, milliseconds | 100 | Worker deployment settings only | No | Worker transport |
+| `worker.reconnect_max_delay_ms` | Positive integer, milliseconds | 2,000 | Worker deployment settings only | No | Worker transport |
+| `server.repository_read_max_bytes` | Positive integer, bytes | 1,048,576 per response | Server deployment settings only | No | Repository read service |
+
+The Worker rejects a reconnect range whose initial delay exceeds the
+maximum. It declares its effective heartbeat interval during connection
+setup. The server accepts registration only when that value is shorter
+than the server's own lease timeout.
+
+## Server deployment inputs
+
+The listener fields `[server].listen`, `health_port`, `tls_cert`, and
+`tls_key` use the `[server]` namespace in versioned system and user
+TOML. Explicit deployment files and legacy server-only system/user TOML
+use the corresponding unprefixed names.
+
+| Key | Type | Default | Allowed sources | Lockable | Owner |
+| --- | --- | --- | --- | --- | --- |
+| `listen` | API socket address | `127.0.0.1:7420` | System, user, explicit deployment file, `AZAMI_LISTEN`, `--listen` | No | Server listener |
+| `health_port` | Nonzero 16-bit port | 7421 | System, user, explicit deployment file, `AZAMI_HEALTH_PORT` | No | Server health listener |
+| `tls_cert`, `tls_key` | Paths, supplied together | Unset | System, user, explicit deployment file, `AZAMI_TLS_CERT` and `AZAMI_TLS_KEY` | No | Server TLS |
+| `database_url` | Protected database connection URL | Local SQLite | Legacy server-only system/user TOML, explicit deployment file, `AZAMI_DATABASE_URL` | No | Server storage |
+| `client_token_sha256`, `worker_token_sha256` | Scoped SHA-256 digest | Unset | Legacy server-only system/user TOML, explicit deployment file, corresponding `AZAMI_CLIENT_TOKEN_SHA256` and `AZAMI_WORKER_TOKEN_SHA256` | No | Server authentication |
+| `AZAMI_REQUIRE_POSTGRES` | Boolean sentinel, `0` or `1` | False | Environment only | No | Server storage |
+| `PORT` | Nonzero 16-bit port | Unset | Deployment environment only | No | Server API port |
+| `--bind-address` | IP address | Unset | Server invocation only | No | Server API host |
+| `--config` / `AZAMI_CONFIG` | Explicit deployment file path | Unset | Server invocation or deployment environment | No | Server configuration loader |
+
+The client credential is a protected input, not a TOML key. It has no
+default and is resolved from requested standard input, `AZAMI_TOKEN`,
+or protected storage permitted by its Client or Worker profile. Its
+owner is enrollment and authentication. Explain omits credential values
+and origins. Existing Formation fields such as `roles` and
+`assignment_defaults` belong to the Formation definition schema.

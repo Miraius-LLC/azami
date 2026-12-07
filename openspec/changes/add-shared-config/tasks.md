@@ -1,0 +1,71 @@
+# Tasks
+
+## 1. Shared resolver
+
+- [ ] 1.1 Add `azami-config`, typed source declarations, user-file discovery,
+  the versioned client and server envelope, and safe file diagnostics.
+- [ ] 1.2 Test precedence, type and version errors, unknown fields, file
+  locations, absent files, and credential rejection.
+
+## 2. Consumers and compatibility
+
+- [ ] 2.1 Wire the CLI and Worker to the resolver and deliver resolved
+  Herdr settings through the public plugin contract.
+- [ ] 2.2 Integrate language selection with the localized messages change,
+  including help, invalid-file fallback, and OS locale selection.
+- [ ] 2.3 Read the versioned server user layer and preserve the existing
+  unversioned user format, other server layers, and container port behavior.
+  Test explicit deployment selection without working-directory discovery,
+  repository policy isolation, and the v0.0.1 migration.
+- [ ] 2.4 Update ADR 0002 and xtask dependency rules alongside the new
+  edges and test that config introduces no dependency on Formation or Herdr.
+
+## 3. Explain and verify
+
+- [ ] 3.1 Implement `azami config explain` and JSON output, stable source
+  identifiers, secret omission, and actionable failure reporting. Extend the shared
+  CLI failure table with `invalid_configuration` and verify the code, exit
+  status, output streams, and next command.
+- [ ] 3.2 Document the versioned file,
+  including how to migrate an existing server-only user file.
+- [ ] 3.3 Verify default startup, cross-platform file discovery, server
+  compatibility, and the human and JSON output contracts.
+- [ ] 3.4 Implement the protected credential store and verify priority,
+  file permissions, origin and scope binding, and failed enrollment.
+- [ ] 3.5 Register the latency protocol before measuring, then record the
+  A/A and AB/BA startup and resolver results in `docs/experiments/config`.
+
+## 4. Repository policy
+
+- [ ] 4.1 Discover the two repository paths at the Git root, reject duplicates,
+  validate the versioned policy sections, and report repository origins.
+- [ ] 4.2 Accept the same policy sections in global user and server defaults, apply
+  repository overrides and keep
+  candidate decisions pinned to the integration base.
+- [ ] 4.3 Test missing, duplicate, unsupported-version and secret-bearing
+  files, scoped overrides, mixed change types, full-suite fallback, and
+  a candidate that changes its repository policy.
+- [ ] 4.4 Resolve the selected Formation and layer its typed policy over
+  repository defaults. Verify server and local-user permission locks and invocation precedence.
+- [ ] 4.5 Keep presentation, communication, and artifact language independent
+  in CLI, Herdr, and Web UI tests. Verify that repository policy rejects a
+  presentation-language key.
+- [ ] 4.6 Verify repository-confined Formation and Markdown references,
+  Role-specific seating, common Assignment guidance, and pinned policy for
+  a replacement Member.
+- [ ] 4.7 Test versioned user policy defaults, selector/rules conflicts,
+  configured and registered full-suite entry points, and the missing-suite blocker.
+- [ ] 4.8 Extend Formation version 1 with optional `[workflow]` and route
+  validation through the host and shared resolver. Preserve located
+  diagnostics, existing definitions, and package dependency boundaries.
+- [ ] 4.9 Exercise browser-language fallback and verify that opting into
+  automatic shipping cannot grant push authorization.
+- [ ] 4.10 Implement the version 1 key registry and verify schema acceptance,
+  registered consumer defaults, and provenance for global, server, and lock
+  sources. Check that locked review and test requirements cannot be weakened.
+- [ ] 4.11 Verify repository-only review classification, both acceptance
+  modes, and execution-context lock isolation.
+- [ ] 4.12 Verify operator and coordinator Member attribution and the
+  visible deferred Delivery and notice when no guaranteed route exists.
+- [ ] 4.13 Exercise server deployment check defaults and provenance, the
+  effective full-suite fallback, and the Worker deployment timing constraints.

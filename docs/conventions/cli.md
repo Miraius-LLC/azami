@@ -51,27 +51,11 @@ that exceeds the limit.
 
 ## Configuration
 
-Apply four layers in order from lowest to highest precedence.
-
-1. System configuration in `/etc/azami`.
-2. User configuration in the XDG `config.toml`.
-3. Project configuration in the repository's `.azami/` directory.
-4. Environment variables and command-line flags.
-
-`azami config explain` shows the origin of each effective value. Reject unknown
-TOML keys and report their position in the file. Formation definitions use TOML.
-
-### Current server configuration
-
-The server reads system, user, then project TOML. For the project layer,
-`--config` takes precedence over `AZAMI_CONFIG`, followed by
-`.azami/config.toml` in the current directory. Other layers still apply.
-
-For the API listener, `--listen` takes precedence over `AZAMI_LISTEN`,
-the layered TOML value, and the built-in default. `--bind-address` overrides
-the host of the selected listener and is mutually exclusive with `--listen`.
-When the deployment provides `PORT`, it overrides the API port, including a
-port supplied in `--listen`. It leaves the health port independent.
+The [shared configuration requirements](../../openspec/changes/add-shared-config/specs/shared-config/spec.md)
+define setting sources, precedence, and diagnostics.
+`azami config explain` reports the source of each effective public value.
+See [explicit server deployment files](../../openspec/changes/add-shared-config/design.md#select-the-server-deployment-file-explicitly)
+for deployment files and listener overrides.
 
 ## Setup and remote access
 
@@ -162,7 +146,7 @@ When the server is unreachable, offer no dynamic candidates and stay silent.
 - Submit heavy work beyond a node's concurrency limit and verify the server queues the excess.
 - Parse JSON-mode output for representative success and failure cases.
 - Check the clap definitions for secret-bearing argv fields and exercise both stdin and environment token input.
-- Verify configuration precedence and origin reporting with fixtures for all four layers and check the location reported for an unknown TOML key.
+- Verify configuration precedence and origin reporting with fixtures for all registered configuration layers and check the location reported for an unknown TOML key.
 - Exercise each install target and verify that ordinary plugin installation preserves the explicit enablement step.
 - Check manifest fixtures for required declarations, filter policies, and the bundled plugins' hook contract.
 - Test target-specific and untargeted updates with channel fixtures and check direct-install checksum rejection and atomic activation.
