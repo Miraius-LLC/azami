@@ -22,3 +22,8 @@ cli-example =
     使用例:
       azami --lang en server --help
       azami --lang ja server migrate --help
+
+picker-new-run = { $formation }を開始
+picker-active-run = { $formation } · { $time }
+picker-unassigned = 未割り当て
+picker-controls = ↑ ↓ ペインを選ぶ   ← → Role を選ぶ   Enter 確定   Esc 破棄

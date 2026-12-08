@@ -24,6 +24,10 @@ const REQUIRED_MESSAGES: &[(&str, &[&str])] = &[
     ("cli-heading-arguments", &[]),
     ("cli-heading-options", &[]),
     ("cli-example", &[]),
+    ("picker-new-run", &["formation"]),
+    ("picker-active-run", &["formation", "time"]),
+    ("picker-unassigned", &[]),
+    ("picker-controls", &[]),
     ("worker-member-guidance", &["role"]),
 ];
 

@@ -22,3 +22,8 @@ cli-example =
     Examples:
       azami --lang en server --help
       azami --lang ja server migrate --help
+
+picker-new-run = Start { $formation }
+picker-active-run = { $formation } · { $time }
+picker-unassigned = Unassigned
+picker-controls = ↑ ↓ Select pane   ← → Choose Role   Enter Apply   Esc Discard

@@ -9,19 +9,17 @@ pub struct PickerText(Catalog);
 
 impl PickerText {
     pub fn new(language: Language) -> Result<Self, CatalogError> {
-        let source = match language {
-            Language::English => include_str!("en.ftl"),
-            Language::Japanese => include_str!("ja.ftl"),
-        };
-        Catalog::new(language, source).map(Self)
+        crate::product_catalog(language).map(Self)
     }
 
     pub fn render<C: PickerClient>(&self, picker: &Picker<'_, C>) -> Result<String, CatalogError> {
         let mut screen = match &picker.view.run {
             Run::New { formation } => {
                 let formation = plain_text(formation);
-                self.0
-                    .render("new-run", &[("formation", MessageValue::Text(&formation))])?
+                self.0.render(
+                    "picker-new-run",
+                    &[("formation", MessageValue::Text(&formation))],
+                )?
             }
             Run::Active {
                 formation,
@@ -31,7 +29,7 @@ impl PickerText {
                 let formation = plain_text(formation);
                 let started_at = plain_text(started_at);
                 self.0.render(
-                    "active-run",
+                    "picker-active-run",
                     &[
                         ("formation", MessageValue::Text(&formation)),
                         ("time", MessageValue::Text(&started_at)),
@@ -39,7 +37,7 @@ impl PickerText {
                 )?
             }
         };
-        let unassigned = self.0.render("unassigned", &[])?;
+        let unassigned = self.0.render("picker-unassigned", &[])?;
         for row in picker.rows() {
             let focus = if row.focused { '>' } else { ' ' };
             let label = plain_text(row.label);
@@ -51,7 +49,7 @@ impl PickerText {
             );
         }
         screen.push('\n');
-        screen.push_str(&self.0.render("controls", &[])?);
+        screen.push_str(&self.0.render("picker-controls", &[])?);
         Ok(screen)
     }
 }
