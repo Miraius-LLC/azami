@@ -2,19 +2,22 @@
 
 ## 1. Pairing interaction and trust design
 
-- [ ] 1.1 Choose the trusted approval surface and a reviewed numeric
-  comparison construction. Document how the transcript binds the actual
-  endpoint certificate, origin, requested scope, and fresh attempt.
-- [ ] 1.2 Extend shared enrollment with one short-code confirmation,
-  authenticated approval, a separate device secret, expiry, and bounded
-  polling. Preserve the existing authorized role and credential storage.
+- [ ] 1.1 Choose a reviewed short-code construction that binds the
+  observed certificate, origin, requested scope, and fresh attempt.
+- [ ] 1.2 Share the pairing flow between `azami login <server>` and
+  `azami worker join <server>`. Implement server-owned approval from
+  Web UI or authenticated `azami approve <code>`, with Operator-only
+  Worker approval, a separate device secret, expiry, and bounded polling.
+- [ ] 1.2a Bootstrap only the first Operator using a one-time startup log
+  code. Verify consumption, refusal after that enrollment, and no
+  disclosure in routine diagnostics.
 - [ ] 1.3 Use platform trust by default. Persist an origin-scoped pin after
   verified private pairing and only on successful enrollment. Keep TLS
   identity and validity checks and type mismatches and expired attempts.
 
 ## 2. Verify the UX and trust boundaries
 
-- [ ] 2.1 Test the same command, code confirmation, and completion on a
+- [ ] 2.1 Test the same command, code entry and approval, and completion on a
   public CA endpoint, Tailscale, and a LAN IP. Include an IP SAN and a
   private DNS SAN. Verify private pairing needs no CA file.
 - [ ] 2.2 Exercise mismatch, denial, expiry, replay, rate limits, wrong

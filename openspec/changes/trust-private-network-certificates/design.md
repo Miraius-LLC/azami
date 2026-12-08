@@ -34,20 +34,32 @@ proposal with its own trust model and no dependency on provider accounts.
 
 ## Decisions
 
-### Confirm one pairing session
+### Enter one code and let the server authorize pairing
 
-The client runs one setup command and displays a short comparison code.
-An authenticated approval surface identifies the waiting device and the
-requested role or scope. The user checks that the codes match and
-approves or denies the request. The setup command reports completion
-when the server issues the existing scoped credential. Use the same
-interaction on public CA, Tailscale, and LAN paths.
+A new Client runs `azami login <server>`. A Worker runs
+`azami worker join <server>`. Both use the same enrollment flow and
+display a short code. Enter the code on the server's Web UI approval
+screen or through an authenticated `azami approve <code>` session.
+The approval entry point identifies the waiting device and its requested
+scope. The server alone decides and records whether to authorize the
+request. Worker enrollment requires an Operator approval. On success,
+the original device receives its scoped credential and reports completion.
+Use the same interaction on public CA, Tailscale, and LAN paths.
 
-Use RFC 8628's separation of public confirmation and device secrets,
-limited lifetime, and bounded polling. Keep the server's role checks,
-revocation, and protected credential storage. The public short code is
-for comparison. Redemption requires the secret of the original pairing
-session and the server's authenticated approval.
+Use RFC 8628's separation of the human-entered code and the device secret,
+limited lifetime, and bounded polling. The short code identifies an
+attempt for approval. Redemption requires the original device secret
+and the recorded authorization.
+
+### Bootstrap the first Operator
+
+When no Operator has been enrolled, the server prints a one-time
+bootstrap code in its startup log. An operator with trusted access to the
+server log uses that code to authorize the first Operator enrollment.
+Consume the code and create the first Operator in the same transaction.
+Stop issuing bootstrap codes once an Operator exists. Treat the bootstrap code as a secret and keep it out of
+routine diagnostics, approval history, and client output. The requested
+scope and server identity still belong to that first pairing attempt.
 
 ### Bind the code to the TLS endpoint
 
@@ -56,21 +68,29 @@ in the shared client for OS-backed trust. When the endpoint is outside
 OS trust, the first design option is for the same short-code approval
 to establish a pin. No local CA file key is required by this option.
 
-The client and independently trusted approval surface must compare
-values derived from the same fresh pairing transcript. Bind the
-transcript to the requested HTTPS origin, the server certificate the
-client actually observed, and the scoped enrollment session. The
-trusted surface must use the local server identity or an already
-authenticated view of it. A code supplied by the tentative server or a
-truncated fingerprint alone cannot establish trust. Select a reviewed
-numeric comparison construction before implementation and verify its
-resistance to active interception and replay. Until approval and
-verification complete, keep the tentative exchange limited to pairing
-and send no operational credential.
+The new device derives its displayed code using the server certificate
+it observed in TLS. The server checks the entered code against its own
+certificate and the same fresh enrollment attempt before recording
+approval. Bind the code to the HTTPS origin, certificate fingerprint,
+requested scope, and attempt. A code supplied by the tentative peer or
+a truncated certificate fingerprint alone cannot establish trust.
+Choose a reviewed construction and verify its resistance to active
+interception, guessing, and replay before enabling private pairing.
+Until verification and approval complete, limit the tentative exchange
+to pairing and send no operational credential.
 
-Persist the full certificate fingerprint for the exact origin after
-successful enrollment. Keep endpoint identity and validity checks on
-later HTTPS connections. A different certificate for a pinned origin
+Design estimates are eight unambiguous base32 characters, a five-minute
+lifetime, and at most five failed approvals per attempt, with a
+server-wide limit as well. Confirm these values and the exact fingerprint
+binding during the security review. The bootstrap code is a separate
+one-time secret.
+
+The enrollment store persists the full certificate fingerprint with the
+credential after successful enrollment. The resolver reads it for the
+exact origin and hands the scoped trust to the shared client. Config
+explain can name the trust source without exposing either credential
+material or the bootstrap code. Later HTTPS connections verify the
+endpoint identity and certificate validity. A different certificate for a pinned origin
 requires a new approval. Failed, denied, expired, or mismatched
 pairing leaves prior trust and credentials intact. HTTP stays limited
 to configured loopback IP literals.
@@ -85,11 +105,8 @@ identity. Finding an address does not establish trust.
 
 ## Open questions
 
-- Where should approval occur, on the server's local terminal or on a
-  machine that already has an authenticated connection to that server?
-- Which reviewed numeric comparison construction and transcript encoding
-  meet the trust and usability requirements without adding a second step?
-- If a scoped certificate pin proves insufficient for a deployment,
-  should a later design add an explicit local CA file or a CA fingerprint
-  delivered out of band? Evaluate rotation and local policy before adding
-  a key. This is an alternative to the first design, not an extra step.
+- Which reviewed code construction and transcript encoding provide a
+  short entry step while binding the server certificate and the attempt?
+- Should a later release support pre-issued join keys for batches of
+  unattended Workers? The initial flow requires Operator approval for
+  each Worker.

@@ -11,8 +11,10 @@ of the one-time pairing interaction.
 
 ## What Changes
 
-- Give Clients and Workers one enrollment command, a short code to
-  confirm on a separate trusted surface, and an explicit completion result.
+- Give Clients and Workers one enrollment flow, a short code to enter
+  at a trusted approval surface, and an explicit completion result.
+  Let the server own authorization and bootstrap the first Operator
+  with a one-time startup code.
 - Use OS trust for ordinary HTTPS. For an endpoint outside that trust,
   tie the same pairing approval to a verified server certificate pin
   stored for that origin.

@@ -1,35 +1,50 @@
 ## ADDED Requirements
 
-### Requirement: Use one short-code enrollment interaction
+### Requirement: Enroll Clients and Workers through server approval
 
-Clients and Workers SHALL start pairing from one setup command and display a
-short code. A trusted approval surface SHALL identify the requested scope
-and present a code for comparison. Credentials SHALL be issued only after
-authenticated approval and a valid redemption from the original device.
-The same interaction SHALL apply on public CA, Tailscale, and LAN paths.
+`azami login <server>` and `azami worker join <server>` SHALL use the same
+pairing flow. The new device displays a short code for entry in the
+server Web UI or authenticated CLI. The server SHALL decide and record
+approval. Only an Operator SHALL approve a Worker. The original device
+redeems approval using a separate secret. The interaction SHALL be the
+same on public CA, Tailscale, and LAN paths.
 
-#### Scenario: Approve enrollment from a trusted surface
+#### Scenario: Approve a Worker
 
-- **WHEN** the operator confirms the matching codes and approves the original device's requested scope
-- **THEN** setup retrieves and stores the scoped credential and reports completion
+- **WHEN** an Operator enters the pending Worker's code in a supported approval UI or with `azami approve <code>`
+- **THEN** the server records approval for the requested Worker scope and the original Worker obtains its scoped credential
+- **AND** a caller without Operator authority cannot authorize Worker enrollment
 
 #### Scenario: Refuse an unsuccessful approval
 
-- **WHEN** the codes differ, approval is denied, or the pairing attempt expires
+- **WHEN** the entered code is invalid, approval is denied, or the pairing attempt expires
 - **THEN** setup reports a typed failure and issues no usable credential
 - **AND** existing trust and credentials remain intact
+
+### Requirement: Bootstrap the first Operator with a one-time code
+
+Before enrolling an Operator, the server SHALL expose a one-time
+bootstrap code in its startup log. It SHALL consume the code with the
+first Operator enrollment and SHALL disable bootstrap enrollment once
+that enrollment succeeds.
+
+#### Scenario: Enroll the first Operator without an existing credential
+
+- **WHEN** no Operator exists and an operator with trusted server log access uses the active bootstrap code
+- **THEN** the server authorizes the first Operator enrollment
+- **AND** the code cannot authorize any later enrollment
 
 ### Requirement: Bind private endpoint trust to pairing approval
 
 The shared client SHALL use OS trust for HTTPS. Where this trust cannot
-establish an endpoint, pairing SHALL bind the approved session to the
-actual server certificate and exact HTTPS origin before saving a pin.
+establish an endpoint, pairing SHALL verify the entered code against its own
+certificate and the fresh enrollment attempt before saving an origin pin.
 A short comparison code alone SHALL NOT authorize redemption. Later
 connections SHALL validate the pinned identity without repeating pairing.
 
 #### Scenario: Pin a private server during approved enrollment
 
-- **WHEN** an independent trusted surface confirms the server identity and the matching fresh pairing session
+- **WHEN** the server verifies that the entered code binds the certificate observed by the new device to the fresh pairing session and requested origin
 - **THEN** setup can enroll and retain the full server certificate fingerprint for that origin
 - **AND** later connections verify the pin, certificate validity, and server identity
 
