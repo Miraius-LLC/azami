@@ -143,10 +143,10 @@ credentials outside the plugin interface.
 [Public plugin boundary](../../../docs/adr/0006-plugins.md)
 
 Use the [host services contract](../extend-plugin-host-services/specs/plugin-host-services/spec.md)
-for ordered live native route evaluation and guarded Herdr submission.
-The Worker applies the server deployment's `delivery.allow_herdr` policy
-before considering Herdr. For v0.0.2, acceptance exercises the Claude Code
-and Codex native routes. If no eligible route can hand off, the Worker
+for the submission operation and evidence, and the
+[Message Delivery route conditions](../add-message-delivery/specs/message-delivery/spec.md#requirement-select-a-verified-handoff-route)
+for route order and eligibility. For v0.0.2, acceptance exercises the
+Claude Code and Codex native routes. If no eligible route can hand off, the Worker
 reports the deferral and its reason to the server so the coordinator can
 see it even when delivery to the original target is unavailable.
 

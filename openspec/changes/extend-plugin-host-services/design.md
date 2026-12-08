@@ -54,14 +54,12 @@ expiry before any input yields definitive non-submission. Evidence
 distinguishes confirmed handoff, definitive non-submission, and uncertainty
 after possible submission.
 
-The Worker evaluates the live session's `AgentDefinition.native_routes`
-in declared order. It can advance to another route only after establishing
-that the current route submitted no input. Once native routes are exhausted
-without submitting input, the Worker may consider Herdr only if server
-deployment policy enables `delivery.allow_herdr` (default false). The host
-must still enforce the expected-session precondition. When no eligible
-route can hand off, the Worker records a visible deferral and notifies the
-coordinator through Message Delivery. A possible submission requires
+The Worker follows the
+[Message Delivery route conditions](../add-message-delivery/specs/message-delivery/spec.md#requirement-select-a-verified-handoff-route)
+for native route order and Herdr text eligibility. The host service
+supplies the guarded submission operation and its evidence. When no
+eligible route can hand off, the Worker reports a deferral through
+Message Delivery. A possible submission requires
 reconciliation of the original attempt under the delivery contract.
 
 ### Pass resolved settings at activation
@@ -90,8 +88,8 @@ version history.
 
 ## Risks / Trade-offs
 
-A host that lacks the submission guard can still provide observations. Its
-Herdr text route remains deferred until the host can enforce the guard.
+A host that lacks the submission guard can still provide observations.
+Message Delivery determines whether any route can hand off.
 Observation loss temporarily reduces the choices a user can confirm, while
 a fresh snapshot restores a verifiable view. Mapping generic types in the
 Worker adds a boundary that keeps provider and Formation internals separate.

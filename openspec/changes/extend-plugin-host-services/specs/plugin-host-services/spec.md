@@ -60,7 +60,7 @@ uncertainty. Expiry before input SHALL produce definitive non-submission.
 
 #### Scenario: The host confirms handoff
 
-- **WHEN** the host enforces the expected binding and confirms submission within the deadline
+- **WHEN** Message Delivery selects an eligible Herdr text route and the host confirms submission to the expected binding within the deadline
 - **THEN** the provider reports confirmed handoff with the available evidence
 
 #### Scenario: Submission cannot be confirmed
@@ -71,13 +71,12 @@ uncertainty. Expiry before input SHALL produce definitive non-submission.
 
 ### Requirement: Worker delivery route eligibility
 
-The Worker SHALL evaluate `AgentDefinition.native_routes` in declared order
-for the live session. It SHALL advance to another route only after
-establishing that no input was submitted. The Worker SHALL consider Herdr
-only after exhausting the native routes without submission and when server
-deployment policy enables `delivery.allow_herdr`, which defaults to false.
-When no eligible route can hand off, the Worker SHALL keep the Delivery
-visibly deferred and notify the coordinator.
+The Worker SHALL follow the
+[Message Delivery route conditions](../../../add-message-delivery/specs/message-delivery/spec.md#requirement-select-a-verified-handoff-route)
+for ordered native routes and Herdr text eligibility. A host that supports
+guarded submission provides a capability. Message Delivery decides when
+that capability is eligible. When no eligible route can hand off, the
+Worker SHALL expose the deferral and notify the coordinator.
 
 #### Scenario: Native routes are tried in declared order
 
