@@ -1,8 +1,10 @@
 //! Node Worker application surface for azami.
 
+mod catalog;
 mod delivery;
 mod observations;
 
+pub use catalog::product_catalog;
 pub use delivery::{
     DeferralReason, DeliveryDisposition, DeliveryRoute, NativeDelivery, route_delivery,
 };

@@ -48,3 +48,11 @@ the effective language and its source. An explicit or OS preference for
 English retains that source. An unsupported explicit value, unavailable
 configuration, or exhausted OS preferences reports English fallback.
 Tests cover each outcome. This change adds no extra preference lookup.
+
+The CLI and Worker embed the root English and Japanese Fluent resources.
+Their build scripts check required message values and argument names
+against the catalog entries, including variables in selector arms.
+An isolated build fixture rendered both languages and failed when one
+translation used a different argument name. The container build context
+copies the same resources. CLI startup and Worker handoff measurements
+remain part of the later rendering integration.

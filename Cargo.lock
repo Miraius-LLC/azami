@@ -345,6 +345,7 @@ name = "azami-i18n"
 version = "0.0.1"
 dependencies = [
  "fluent-bundle",
+ "fluent-syntax",
  "sys-locale",
  "thiserror",
 ]
@@ -434,6 +435,7 @@ dependencies = [
  "azami-agent-runtime",
  "azami-client",
  "azami-config",
+ "azami-i18n",
  "azami-plugin",
  "tokio",
 ]

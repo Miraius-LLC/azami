@@ -10,10 +10,14 @@ publish.workspace = true
 azami-agent-runtime = { path = "../../packages/agent-runtime" }
 azami-client = { path = "../../packages/client" }
 azami-config = { path = "../../packages/config" }
+azami-i18n = { path = "../../packages/i18n" }
 azami-plugin.workspace = true
 
 [dev-dependencies]
 tokio.workspace = true
+
+[build-dependencies]
+azami-i18n = { path = "../../packages/i18n" }
 
 [lints]
 workspace = true

@@ -1,6 +1,9 @@
 //! Command-line definitions shared by the azami executable and its help.
 
+mod catalog;
 mod failure;
+
+pub use catalog::product_catalog;
 mod presentation;
 
 use std::{net::IpAddr, path::PathBuf};

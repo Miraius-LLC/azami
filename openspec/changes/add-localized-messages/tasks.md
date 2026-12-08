@@ -12,7 +12,7 @@ repository-policy scenarios.
   and rendering from caller-supplied Fluent resources. Reject invalid
   syntax and duplicate entries at load time. Test missing messages and
   values, interpolation, and English and Japanese plural selectors.
-- [ ] 1.1b Keep the shared Fluent files in `locales/` and embed them
+- [x] 1.1b Keep the shared Fluent files in `locales/` and embed them
   from the CLI and Worker. Validate required IDs, translation coverage,
   and matching variable names across locales.
 - [x] 1.2 Implement client-side preference selection using `sys-locale`.

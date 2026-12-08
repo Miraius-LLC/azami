@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 fluent-bundle = "0.16"
+fluent-syntax = "0.12"
 sys-locale = "0.3.2"
 thiserror = "2"
 

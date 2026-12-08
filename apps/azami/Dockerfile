@@ -4,6 +4,7 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY apps/ apps/
 COPY domain/ domain/
+COPY locales/ locales/
 COPY packages/ packages/
 COPY plugins/ plugins/
 COPY xtask/ xtask/
