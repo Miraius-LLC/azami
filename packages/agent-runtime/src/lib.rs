@@ -1,10 +1,14 @@
 //! Agent runtime definitions for use by the Worker and its adapters.
 
-use std::ops::Range;
+use std::{collections::HashSet, ops::Range};
 
 use serde::{Deserialize, de::DeserializeOwned};
 use thiserror::Error;
 use toml::Spanned;
+
+mod catalog;
+
+pub use catalog::{AgentCatalog, AgentCatalogError};
 
 const VERSION: i64 = 1;
 
@@ -19,7 +23,7 @@ impl AgentRuntimeId {
 }
 
 /// Native delivery route advertised by a runtime definition.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum NativeRoute {
     SessionSocket,
@@ -61,6 +65,9 @@ pub enum AgentDefinitionError {
 
     #[error("display name must not be blank")]
     BlankDisplayName { span: Range<usize> },
+
+    #[error("duplicate native delivery route")]
+    DuplicateNativeRoute { span: Range<usize> },
 }
 
 #[derive(Deserialize)]
@@ -75,7 +82,7 @@ struct DefinitionV1 {
     id: Spanned<String>,
     display_name: Spanned<String>,
     #[serde(default)]
-    native_routes: Vec<NativeRoute>,
+    native_routes: Vec<Spanned<NativeRoute>>,
     #[serde(default)]
     host_aliases: HostAliases,
 }
@@ -110,11 +117,22 @@ impl AgentDefinition {
             });
         }
 
+        let mut seen = HashSet::new();
+        for route in &definition.native_routes {
+            if !seen.insert(*route.get_ref()) {
+                return Err(AgentDefinitionError::DuplicateNativeRoute { span: route.span() });
+            }
+        }
+
         Ok(Self {
             version: definition.version,
             id: AgentRuntimeId(definition.id.into_inner()),
             display_name: definition.display_name.into_inner(),
-            native_routes: definition.native_routes,
+            native_routes: definition
+                .native_routes
+                .into_iter()
+                .map(Spanned::into_inner)
+                .collect(),
             host_aliases: definition.host_aliases,
         })
     }
