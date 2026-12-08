@@ -24,6 +24,27 @@ cargo test --locked -p azami-server --test observation_projection
 The initial fixture failed to compile before the projection was added.
 All five cases passed with the projection in place.
 
+## Binding evidence for seating
+
+The projection must return a binding revision only for the current Node,
+pane, and session. The unit fixtures check that boundary using direct
+reports and fixed sequence numbers.
+
+```sh
+cargo test --locked -p azami-server --lib observations::tests
+```
+
+| Case | Expected binding evidence |
+| --- | --- |
+| Wrong Node | A report for another Node leaves the binding and the next sequence intact. A lookup for that Node returns no revision. |
+| Duplicate update | An identical retry returns the original outcome. A conflicting retry changes neither the accepted pane data nor its revision. |
+| Snapshot continuity | A consecutive full snapshot preserves the revision. A gap makes the retained pane stale. A retry and an older snapshot cannot restore it. The next accepted snapshot establishes a new revision even when the session is the same. |
+| Session replacement | The observed session no longer supplies a revision after replacement. If it returns to the same pane, its new revision invalidates seating prepared before the replacement. |
+
+All four binding regression cases passed. The server's unit test binary
+and the projection integration suite passed 15 and 5 cases respectively.
+The fixtures required no change to projection behavior.
+
 Live RPC intake, the client read path, and restart acceptance are tracked
 in [the Worker connection tasks](../../../openspec/changes/connect-workers-to-server/tasks.md).
 End-to-end observation latency remains unmeasured until the client can read

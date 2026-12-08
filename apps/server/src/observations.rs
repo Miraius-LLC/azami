@@ -254,3 +254,200 @@ impl ObservationProjection {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NODE: &str = "node-a";
+    const GENERATION: &str = "generation-a";
+    const PANE: &str = "pane-a";
+    const SESSION: &str = "session-a";
+
+    fn observed_pane(session_id: &str) -> PaneObservation {
+        PaneObservation {
+            pane_id: PANE.into(),
+            label: None,
+            session: Some(SessionObservation {
+                session_id: session_id.into(),
+                agent_runtime_id: None,
+                activity: None,
+            }),
+        }
+    }
+
+    fn current_projection() -> ObservationProjection {
+        let mut projection = ObservationProjection::new(NODE, GENERATION);
+        assert_eq!(
+            projection.report(
+                NODE,
+                GENERATION,
+                1,
+                ObservationReport::Snapshot(vec![observed_pane(SESSION)]),
+            ),
+            ReportOutcome::Accepted
+        );
+        projection
+    }
+
+    #[test]
+    fn another_node_cannot_claim_a_binding_or_advance_its_sequence() {
+        let mut projection = current_projection();
+        let revision = projection
+            .current_binding_revision(NODE, PANE, SESSION)
+            .unwrap()
+            .clone();
+        let replacement = ObservationReport::PaneUpdated(observed_pane("session-b"));
+
+        assert_eq!(
+            projection.report("node-b", GENERATION, 2, replacement),
+            ReportOutcome::WrongConnection
+        );
+        assert_eq!(
+            projection.current_binding_revision("node-b", PANE, SESSION),
+            None
+        );
+        assert_eq!(
+            projection.current_binding_revision(NODE, PANE, SESSION),
+            Some(&revision)
+        );
+        assert_eq!(
+            projection.report(
+                NODE,
+                GENERATION,
+                2,
+                ObservationReport::PaneUpdated(observed_pane(SESSION)),
+            ),
+            ReportOutcome::Accepted
+        );
+    }
+
+    #[test]
+    fn retrying_a_pane_update_does_not_apply_a_second_change() {
+        let mut projection = current_projection();
+        let mut pane = observed_pane("session-b");
+        pane.label = Some("Test pane".into());
+        let update = ObservationReport::PaneUpdated(pane.clone());
+
+        assert_eq!(
+            projection.report(NODE, GENERATION, 2, update.clone()),
+            ReportOutcome::Accepted
+        );
+        let revision = projection
+            .current_binding_revision(NODE, PANE, "session-b")
+            .unwrap()
+            .clone();
+        assert_eq!(
+            projection.report(NODE, GENERATION, 2, update),
+            ReportOutcome::Accepted
+        );
+        assert_eq!(
+            projection.report(
+                NODE,
+                GENERATION,
+                2,
+                ObservationReport::PaneUpdated(observed_pane(SESSION)),
+            ),
+            ReportOutcome::ConflictingSequence
+        );
+        let PaneView::Current(current) = projection.pane(PANE) else {
+            panic!("expected the accepted update to remain current");
+        };
+        assert_eq!(current.observation, pane);
+        assert_eq!(current.revision, revision);
+        assert_eq!(
+            projection.current_binding_revision(NODE, PANE, SESSION),
+            None
+        );
+    }
+
+    #[test]
+    fn seating_requires_a_new_revision_after_snapshot_continuity_is_lost() {
+        let mut projection = current_projection();
+        let initial_snapshot = ObservationReport::Snapshot(vec![observed_pane(SESSION)]);
+        let seating_revision = projection
+            .current_binding_revision(NODE, PANE, SESSION)
+            .unwrap()
+            .clone();
+
+        assert_eq!(
+            projection.report(NODE, GENERATION, 2, initial_snapshot.clone()),
+            ReportOutcome::Accepted
+        );
+        assert_eq!(
+            projection.current_binding_revision(NODE, PANE, SESSION),
+            Some(&seating_revision)
+        );
+        assert_eq!(
+            projection.report(NODE, GENERATION, 4, initial_snapshot.clone()),
+            ReportOutcome::SnapshotRequired
+        );
+        assert!(matches!(projection.pane(PANE), PaneView::Stale(_)));
+        assert_eq!(
+            projection.current_binding_revision(NODE, PANE, SESSION),
+            None
+        );
+        assert_eq!(
+            projection.report(NODE, GENERATION, 4, initial_snapshot.clone()),
+            ReportOutcome::SnapshotRequired
+        );
+        assert_eq!(
+            projection.report(NODE, GENERATION, 3, initial_snapshot.clone()),
+            ReportOutcome::Superseded
+        );
+        assert_eq!(
+            projection.current_binding_revision(NODE, PANE, SESSION),
+            None
+        );
+        assert_eq!(
+            projection.report(NODE, GENERATION, 5, initial_snapshot),
+            ReportOutcome::Accepted
+        );
+        let refreshed = projection
+            .current_binding_revision(NODE, PANE, SESSION)
+            .unwrap();
+        assert_ne!(refreshed, &seating_revision);
+    }
+
+    #[test]
+    fn returning_to_an_observed_session_does_not_restore_its_old_binding_revision() {
+        let mut projection = current_projection();
+        let observed_before_seating = projection
+            .current_binding_revision(NODE, PANE, SESSION)
+            .unwrap()
+            .clone();
+
+        assert_eq!(
+            projection.report(
+                NODE,
+                GENERATION,
+                2,
+                ObservationReport::PaneUpdated(observed_pane("session-b")),
+            ),
+            ReportOutcome::Accepted
+        );
+        assert_eq!(
+            projection.current_binding_revision(NODE, PANE, SESSION),
+            None
+        );
+        assert!(
+            projection
+                .current_binding_revision(NODE, PANE, "session-b")
+                .is_some()
+        );
+
+        assert_eq!(
+            projection.report(
+                NODE,
+                GENERATION,
+                3,
+                ObservationReport::PaneUpdated(observed_pane(SESSION)),
+            ),
+            ReportOutcome::Accepted
+        );
+        let returned = projection
+            .current_binding_revision(NODE, PANE, SESSION)
+            .unwrap();
+        assert_ne!(returned, &observed_before_seating);
+    }
+}
