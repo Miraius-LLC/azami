@@ -39,6 +39,21 @@ there is one. State whether the command succeeded or failed. Show history
 and listings only when requested through an explicit option. The existing
 `--json` output contract applies independently of these display rules.
 
+### CLI help language
+
+Place `--lang` immediately after `azami`, as in
+`azami --lang ja server --help`. The `--lang=ja` form also works.
+A missing value, repeated flag, or a flag elsewhere before the argument
+terminator is a usage error.
+
+Help uses the first nonblank preference from `--lang`, `AZAMI_LANG`,
+and the user configuration's `lang`. With no explicit preference, it
+uses the OS locale and falls back to English. Unsupported explicit
+languages and an unavailable user configuration also fall back to
+English when those sources determine the preference. The supported help
+languages are English and Japanese. Command names and option spellings
+are the same in both languages.
+
 ### Load and failure classification
 
 Use distinct result codes for a failing test or check and for work interrupted

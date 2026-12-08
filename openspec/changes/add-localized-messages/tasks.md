@@ -44,7 +44,7 @@ repository-policy scenarios.
 
 ## 2. CLI and Herdr presentation
 
-- [ ] 2.1 Add a leading `--lang` prefix and `AZAMI_LANG` support. Apply
+- [x] 2.1 Add a leading `--lang` prefix and `AZAMI_LANG` support. Apply
   localized metadata to the derived clap tree before full parsing. Test
   top-level and nested help, blank overrides, missing and repeated values, misplaced
   options, and the argument terminator. Verify a misplaced language flag

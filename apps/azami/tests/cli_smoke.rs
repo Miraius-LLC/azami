@@ -35,6 +35,82 @@ fn executable_and_server_help_are_available() {
 }
 
 #[test]
+fn executable_localizes_root_and_nested_help_using_display_precedence() {
+    let fixture = ServerConfigFixture::new("localized-help");
+    fixture.write("xdg/azami/config.toml", "version = 1\nlang = 'ja'\n");
+
+    for (args, environment, expected) in [
+        (
+            &["--lang", "ja", "--help"][..],
+            "en",
+            &["使い方:", "フォーメーションを調整", "--lang", "使用例:"][..],
+        ),
+        (
+            &["--lang=ja", "server", "migrate", "--help"][..],
+            "en",
+            &["使い方:", "未適用の台帳マイグレーション", "--config"][..],
+        ),
+        (
+            &["--lang", "en", "--help"][..],
+            "ja",
+            &["Usage:", "Coordinate coding agents"][..],
+        ),
+        (
+            &["--lang=", "--help"][..],
+            "en",
+            &["Usage:", "Coordinate coding agents"][..],
+        ),
+        (&["--lang", " ", "--help"][..], "ja", &["使い方:"][..]),
+        (&["--help"][..], "en", &["Usage:"][..]),
+        (&["--lang=", "--help"][..], " ", &["使い方:"][..]),
+        (&["--help"][..], "", &["使い方:"][..]),
+        (&["--lang", "fr", "--help"][..], "ja", &["Usage:"][..]),
+        (
+            &["--lang", "ja", "help", "server"][..],
+            "en",
+            &["使い方:", "中央サーバー"][..],
+        ),
+    ] {
+        let output = fixture
+            .azami()
+            .args(args)
+            .env("AZAMI_LANG", environment)
+            .env("LANG", "en_US.UTF-8")
+            .output()
+            .expect("start azami");
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        assert!(output.stderr.is_empty(), "{args:?}: {output:?}");
+        let help = String::from_utf8(output.stdout).expect("help should be UTF-8");
+        for entry in expected {
+            assert!(help.contains(entry), "{args:?} should list {entry}: {help}");
+        }
+    }
+}
+
+#[test]
+fn executable_rejects_missing_repeated_and_misplaced_language_flags() {
+    let fixture = ServerConfigFixture::new("invalid-language-flag");
+    for args in [
+        &["--lang"][..],
+        &["--lang", "--help"][..],
+        &["--lang", "ja", "--lang=en", "--help"][..],
+        &["server", "--lang=ja", "--help"][..],
+        &["--help", "--lang", "ja"][..],
+        &["--version", "--lang=ja"][..],
+    ] {
+        let output = fixture.azami().args(args).output().expect("start azami");
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
+        assert_failure(&output.stderr, "invalid_arguments", false, "azami --help");
+        let stderr = String::from_utf8(output.stderr).expect("diagnostic should be UTF-8");
+        assert!(
+            stderr.contains("Invalid command-line arguments."),
+            "{stderr}"
+        );
+    }
+}
+
+#[test]
 fn invalid_display_file_preserves_help_version_and_operational_failures() {
     let fixture = ServerConfigFixture::new("invalid-display-preference");
     fixture.write("xdg/azami/config.toml", "version = 1\nlang = [\n");
