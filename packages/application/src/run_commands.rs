@@ -83,25 +83,9 @@ impl RunLifecycle {
         command: &RunCommand<'_>,
         principal: &RunPrincipal,
     ) -> Result<LedgerCommandResult, RunCommandError> {
-        principal.check_run_scope(command.run)?;
-        let mut history = self.storage.read_run_events(command.run).await?;
-        if history.is_empty() {
-            return Err(RunCommandError::MissingRun);
-        }
-        // On a retry of the terminal command, authorize against the state just
-        // before it ended the Run. The ledger verifies that the retry matches.
-        if history.last().is_some_and(|record| {
-            record.entry.command_id.as_deref() == Some(command.command_id)
-                && record.entry.event.transition == RunTransition::End
-        }) {
-            history.pop();
-        }
-        let events: Vec<_> = history
-            .into_iter()
-            .map(|record| record.entry.event)
-            .collect();
-        let run = Run::replay(&events).map_err(LoadRunError::from)?;
-        let actor = principal.authorize(&run, RunIntent::End)?;
+        let actor = self
+            .authorize_command(command, principal, RunIntent::End)
+            .await?;
         let expected = match principal {
             RunPrincipal::Member { binding, .. } => Some(binding),
             _ => None,
@@ -120,12 +104,7 @@ impl RunLifecycle {
         intent: RunIntent<'_>,
         transition: impl FnOnce(MemberId) -> RunTransition,
     ) -> Result<LedgerCommandResult, RunCommandError> {
-        principal.check_run_scope(command.run)?;
-        let run = self
-            .load_run(command.run)
-            .await?
-            .ok_or(RunCommandError::MissingRun)?;
-        let actor = principal.authorize(&run, intent)?;
+        let actor = self.authorize_command(command, principal, intent).await?;
         let (SeatingActor::Member { member, .. }, RunPrincipal::Member { binding, .. }) =
             (&actor, principal)
         else {
@@ -137,6 +116,41 @@ impl RunLifecycle {
             .storage
             .append_bound_member_command(&event, binding)
             .await?)
+    }
+
+    async fn authorize_command(
+        &self,
+        command: &RunCommand<'_>,
+        principal: &RunPrincipal,
+        intent: RunIntent<'_>,
+    ) -> Result<SeatingActor, RunCommandError> {
+        principal.check_run_scope(command.run)?;
+        let mut history = self.storage.read_run_events(command.run).await?;
+        if history.is_empty() {
+            return Err(RunCommandError::MissingRun);
+        }
+
+        let recorded = history
+            .iter()
+            .any(|record| record.entry.command_id.as_deref() == Some(command.command_id));
+
+        // For a recorded retry, verify the caller against the last live seats.
+        // The ledger compares the actor and intent before returning the result.
+        if recorded
+            && history
+                .last()
+                .is_some_and(|record| record.entry.event.transition == RunTransition::End)
+        {
+            history.pop();
+        }
+
+        let events: Vec<_> = history
+            .into_iter()
+            .map(|record| record.entry.event)
+            .collect();
+        let run = Run::replay(&events).map_err(LoadRunError::from)?;
+        let intent = if recorded { RunIntent::Status } else { intent };
+        Ok(principal.authorize(&run, intent)?)
     }
 }
 

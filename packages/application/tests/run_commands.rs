@@ -5,10 +5,10 @@ use azami_application::{
     SeatingCommand,
 };
 use azami_formation::{
-    Assignment, AssignmentId, FormationDefinition, MemberId, ReportId, ReportKind, RoleId, RunId,
-    RunStart, SeatBinding, SeatingActor, SeatingChange,
+    Assignment, AssignmentId, FormationDefinition, MemberId, ReportId, ReportKind, RoleId,
+    RunEvent, RunId, RunStart, RunTransition, SeatBinding, SeatingActor, SeatingChange,
 };
-use azami_storage::{LedgerError, MigrationMode, Storage};
+use azami_storage::{LedgerActor, LedgerError, MigrationMode, NewLedgerEvent, Storage};
 
 struct Fixture {
     storage: Arc<Storage>,
@@ -177,7 +177,7 @@ async fn assigns_and_reports_only_for_the_authorized_current_member() {
                 &report,
                 &assignee,
                 &assignment.id,
-                report_id,
+                report_id.clone(),
                 ReportKind::Result
             )
             .await
@@ -201,6 +201,81 @@ async fn assigns_and_reports_only_for_the_authorized_current_member() {
         recorded.entry.actor.session_id.as_deref(),
         Some(binding.session_id.as_str())
     );
+
+    let RunPrincipal::Member {
+        member: coordinator,
+        ..
+    } = &leader
+    else {
+        panic!("the coordinator is a Member");
+    };
+    storage
+        .append_run_event(&NewLedgerEvent {
+            event_id: "close".into(),
+            occurred_at: 5,
+            source_at: None,
+            actor: LedgerActor {
+                member: Some(coordinator.clone()),
+                ..LedgerActor::default()
+            },
+            node_id: None,
+            command_id: None,
+            causation_id: None,
+            event: RunEvent {
+                run: run.clone(),
+                transition: RunTransition::CloseAssignment {
+                    by: coordinator.clone(),
+                    assignment: assignment.id.clone(),
+                },
+            },
+        })
+        .await
+        .unwrap();
+    lifecycle.end(&end, &leader).await.unwrap();
+    let ended_history = storage.read_run_events(&run).await.unwrap();
+    let assign_retry = lifecycle.assign(&assign, &leader, assignment.clone()).await;
+    let report_retry = lifecycle
+        .report(
+            &report,
+            &assignee,
+            &assignment.id,
+            report_id.clone(),
+            ReportKind::Result,
+        )
+        .await;
+    assert!(
+        assign_retry
+            .as_ref()
+            .is_ok_and(|result| result == &assigned)
+            && report_retry
+                .as_ref()
+                .is_ok_and(|result| result == &reported),
+        "assign retry: {assign_retry:?}, report retry: {report_retry:?}"
+    );
+    let changed_report = lifecycle
+        .report(
+            &report,
+            &assignee,
+            &assignment.id,
+            ReportId("different-result".into()),
+            ReportKind::Result,
+        )
+        .await;
+    assert!(matches!(
+        changed_report,
+        Err(RunCommandError::Ledger(LedgerError::CommandConflict))
+    ));
+    let new_assign = RunCommand {
+        command_id: "new-assign",
+        ..assign
+    };
+    assert!(matches!(
+        lifecycle.assign(&new_assign, &leader, assignment).await,
+        Err(RunCommandError::Authorization(
+            RunAuthorizationError::RunEnded
+        ))
+    ));
+    assert_eq!(storage.read_run_events(&run).await.unwrap(), ended_history);
 }
 
 #[tokio::test]
