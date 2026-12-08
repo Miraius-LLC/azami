@@ -40,7 +40,8 @@ Server startup and migration read `/etc/azami/config.toml`, then
 `azami/config.toml` under an absolute `XDG_CONFIG_HOME` or
 `$HOME/.config`. These files contribute listener settings from the
 version 1 `[server]` table. Existing unversioned server-only files
-remain readable.
+remain readable. See [user-file migration](../configuration.md#migrate-an-unversioned-server-only-user-file)
+to convert an existing file to the shared format.
 
 ```toml
 version = 1
@@ -60,8 +61,8 @@ container's `PORT` still changes only the API listener port.
 Deployments using the v0.0.1 working-directory lookup should move
 `.azami/config.toml` to a protected location outside the repository and
 pass its path to both startup and migration. Verify readiness with the
-same file. Repository policy in `.config/azami.toml` or `.azami.toml`
-belongs to [repository workflow policy](../adr/0008-separate-formation-from-integration.md#candidate-acceptance-and-roles).
+same file. See [repository policy](../configuration.md#repository-policy)
+for workflow and verification settings.
 
 ## Metrics
 

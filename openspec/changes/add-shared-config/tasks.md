@@ -35,7 +35,7 @@
   identifiers, secret omission, and actionable failure reporting. Extend the shared
   CLI failure table with `invalid_configuration` and verify the code, exit
   status, output streams, and next command.
-- [ ] 3.2 Document the versioned file and server-only user-file migration.
+- [x] 3.2 Document the versioned file and server-only user-file migration.
   Link the repository config documentation to ADR 0008 and document both
   lookup paths and the `[shipping.checks]` section it refers to.
 - [ ] 3.3 Verify default startup, cross-platform file discovery, server
