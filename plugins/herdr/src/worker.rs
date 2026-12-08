@@ -186,4 +186,35 @@ mod tests {
             assert_eq!(host.input_actions.load(Ordering::Relaxed), 2);
         }
     }
+
+    #[tokio::test]
+    #[ignore = "manual latency reference with an in-process fake guard"]
+    async fn measure_provider_guarded_submission() {
+        let host = FakeGuard {
+            live_session: SessionId("bound".into()),
+            calls: AtomicUsize::new(0),
+            input_actions: AtomicUsize::new(0),
+            lose_receipt: false,
+        };
+        let target = TargetId("pane".into());
+        let mut samples = Vec::with_capacity(200);
+        for iteration in 0..220 {
+            let request = Submission {
+                target: &target,
+                expected_session: &host.live_session,
+                text: "text",
+                deadline: Instant::now() + Duration::from_secs(5),
+            };
+            let started = Instant::now();
+            let result = submit_guarded(Some(std::hint::black_box(&host)), request).await;
+            let elapsed = started.elapsed();
+            assert!(matches!(result, SubmissionOutcome::ConfirmedHandoff(_)));
+            if iteration >= 20 {
+                samples.push(elapsed.as_nanos());
+            }
+        }
+        assert_eq!(host.calls.load(Ordering::Relaxed), 220);
+        assert_eq!(host.input_actions.load(Ordering::Relaxed), 440);
+        crate::report_latency("provider fake guarded submission", samples);
+    }
 }

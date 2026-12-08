@@ -12,6 +12,6 @@
 
 ## 3. Integration and measurement
 
-- [ ] 3.1 Verify the boundaries with AgentDefinition, shared configuration, localized messages, and the shared client. Document the observation and delivery integration cases for the dependent changes.
+- [x] 3.1 Verify the boundaries with AgentDefinition, shared configuration, localized messages, and the shared client. Document the observation and delivery integration cases for the dependent changes.
 - [ ] 3.2 With `connect-workers-to-server` and the picker in place, verify that the client reads the server observation projection and that a changed binding revision requires refresh and confirmation. Check the guarded Herdr path on a host that supports the precondition and the visible deferral on one that lacks it.
 - [ ] 3.3 During implementation, measure snapshot-to-current and bounded submission latency with a fixed fixture. Keep provider timings distinct from Worker-to-server timings and document the conditions, sample counts, and results in `docs/experiments`.

@@ -375,4 +375,30 @@ mod tests {
         .await
         .expect("fake host should complete without waiting for another request");
     }
+
+    #[tokio::test]
+    #[ignore = "manual latency reference with a fixed socket fixture"]
+    async fn measure_provider_snapshot() {
+        timeout(Duration::from_secs(30), async {
+            let directory = tempfile::tempdir().unwrap();
+            let path = Arc::new(directory.path().join("herdr.sock"));
+            let listener = UnixListener::bind(path.as_ref()).unwrap();
+            let mut samples = Vec::with_capacity(200);
+            for iteration in 0..220 {
+                let started = std::time::Instant::now();
+                let (observed, host) =
+                    tokio::join!(observe(Arc::clone(&path)), subscribe(&listener, "fixture"));
+                let elapsed = started.elapsed();
+                let observed = observed.unwrap();
+                assert_eq!(observed.initial.panes[0].label.as_deref(), Some("fixture"));
+                drop(host);
+                if iteration >= 20 {
+                    samples.push(elapsed.as_nanos());
+                }
+            }
+            crate::report_latency("provider snapshot", samples);
+        })
+        .await
+        .expect("snapshot fixture must finish before the measurement deadline");
+    }
 }

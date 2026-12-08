@@ -27,3 +27,16 @@ impl Plugin for HerdrPlugin {
         );
     }
 }
+
+#[cfg(all(test, unix))]
+fn report_latency(name: &str, mut samples: Vec<u128>) {
+    samples.sort_unstable();
+    let quantile = |percent: usize| samples[(samples.len() * percent).div_ceil(100) - 1];
+    println!(
+        "{name}: n={} p50={:.3} us p95={:.3} us p99={:.3} us",
+        samples.len(),
+        quantile(50) as f64 / 1_000.0,
+        quantile(95) as f64 / 1_000.0,
+        quantile(99) as f64 / 1_000.0,
+    );
+}

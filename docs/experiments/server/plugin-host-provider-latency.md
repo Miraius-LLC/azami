@@ -1,0 +1,94 @@
+# Plugin host provider latency
+
+## Questions and conditions
+
+Record the elapsed latency of the bundled Herdr provider's initial
+snapshot and the local guarded submission contract as reference values.
+The snapshot fixture starts an explicit subscription and reads one pane
+from a separate Unix socket connection. The submission fixture presents a
+matching session to an in-process fake guard with one acknowledged text
+handoff. No real pane receives input.
+
+Use the release profile and a single Tokio test thread. Take 20 warm-up
+iterations and retain 200 samples per case. Report p50, p95, and p99 in
+microseconds using nearest rank. Exclude listener setup and fake guard construction from the timed
+interval. The snapshot interval includes the fake socket peer's responses. Check the returned pane or confirmed
+handoff on every iteration. Stop on an incorrect result or a hung fixture.
+The two cases exercise different paths, so their values do not form a
+before-and-after comparison or set a release threshold.
+
+The snapshot boundary ends when the provider returns its populated
+snapshot. The submission boundary ends when the provider returns the
+fake host's result. Worker-to-server transfer, server projection, picker
+refresh, and native Herdr guarded submission require separate workloads.
+
+## Reproduce
+
+```sh
+cargo test --locked --release -p azami-plugin-herdr measure_provider_ -- --ignored --nocapture --test-threads=1
+```
+
+The test fixtures use a single pane `w1:p1` named `fixture` and a
+matching session named `bound`. The exact wire and submission fixtures are
+defined in the tests beside the provider code.
+
+## Integration cases
+
+Source inspection on the baseline confirms that the Worker takes the
+ordered routes from `AgentDefinition` and takes the provider deadline and
+Herdr eligibility from `azami-config`. The Worker returns typed dispositions
+for the delivery layer and maintains a current pane view for one provider
+subscription. It drops that view when continuity is lost. The server
+projection owns the connection generation that fences observation reports.
+The shared client exposes connection primitives and failure types, and
+the localization crate exposes the message catalog API. No client method
+reads the Worker observation projection yet, and the typed deferral has
+no live coordinator notification path. The cases below give the acceptance
+boundaries for the dependent changes.
+
+- **AgentDefinition and shared configuration.** Pass the resolved delivery
+  deadline into provider settings. Preserve declaration order for native
+  routes. Apply the server's resolved deployment policy before trying
+  Herdr. Continue only after definitive non-submission.
+- **Observation and the shared client.** Feed a provider snapshot into the
+  Worker view. Invalidate it on a gap and reopen from a fresh snapshot.
+  When the server projection and picker are available, exercise reading a
+  binding through the client, replacing that session, and rejecting the old
+  seating confirmation without changing seats. Refresh and require a new
+  confirmation.
+- **Localization and Delivery.** Keep the provider and Worker outcomes
+  typed. The consuming delivery path presents the visible deferral and
+  coordinator notice through the localization API. Verify the same
+  deferral reason in both views for a host without the guard. A confirmed
+  handoff is evidence of input admission. An uncertain result requires
+  reconciliation of the original attempt.
+- **Guard enforcement.** The fake host exercises a guarded handoff and a
+  session replacement at the input boundary. The native success case
+  requires a Herdr host with a documented expected-session precondition.
+
+## Observations
+
+The baseline is `bd4cba36725d64d29015caad47b78c3f04f7e7e3` plus
+the measurement tests in this change. The provider implementation was
+unchanged. The SHA-256 digests of the tested source files are
+`bcd0d699d677afdd169e5fb0528a251b51fd4a2379b20c5fe9c7f046fc541a39`
+for `lib.rs`,
+`cfd0145c39faa61438afc29082d492183f9521bf48d1a702fb4b3c2400419843`
+for `observation.rs`, and
+`3a05a3bae079e3674e2f6c2595d21e70bb83910158272739950bb125401fe622`
+for `worker.rs`.
+
+The machine used an AMD Ryzen 9 9955HX with 32 logical CPUs, Linux
+7.3.6, x86-64, and rustc 1.100.1. A single release-profile run completed
+both tests with zero failures. The one-minute load average was 74.63
+during compilation and 70.08 immediately after the run. CPU isolation
+was unavailable, so the results are reference observations from a loaded
+host.
+
+| Timed boundary | Samples | p50 (µs) | p95 (µs) | p99 (µs) |
+| --- | ---: | ---: | ---: | ---: |
+| Provider snapshot | 200 | 54.322 | 144.008 | 220.793 |
+| Provider submission with an in-process fake guard | 200 | 0.110 | 0.121 | 0.141 |
+
+Worker-to-server latency and native guarded submission were not measured.
+The server projection read and picker reconfirmation remain unverified.
