@@ -17,8 +17,8 @@ Run actions their own confirmation.
   observation binding with the confirmed seating draft.
 - Use Herdr pane labels and the Formation name and Run start time for
   operator-facing context.
-- Add a separate, explicitly confirmed disband action after the initial
-  start, seating, and observation flow.
+- Defer the separate, explicitly confirmed disband action until after
+  v0.0.2.
 - Use the shared localization from `add-localized-messages` for English
   and Japanese picker text.
 

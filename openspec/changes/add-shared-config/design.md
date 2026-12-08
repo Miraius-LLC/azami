@@ -133,6 +133,9 @@ is available when required.
 
 ### Interpret automatic shipping as acceptance and handoff
 
+In v0.0.2, the coordinator explicitly accepts each eligible Candidate.
+The automatic path described below follows after v0.0.2.
+
 With `shipping.automatic = true`, Formation records `candidate_accepted`
 for a candidate meeting its repository requirements and hands it to the
 shipper Role. The server runs this Formation workflow. With the setting
@@ -157,7 +160,7 @@ change defines how to select and resolve the policy inputs for acceptance.
 
 Presentation is a user's choice. Native clients use the applicable
 `--lang`, `AZAMI_LANG`, and root `lang` in the user's XDG file, then
-OS preferences and English. The Web UI uses the viewer's saved
+OS preferences and English. After v0.0.2, the Web UI uses the viewer's saved
 presentation preference, then ordered browser languages and English.
 The host passes the resolved tag to the localized messages layer, which
 owns the shared English and Japanese message catalog, translations, and
@@ -228,7 +231,7 @@ the action. Configuration declares no actor identity and grants no access.
 
 Message Delivery verifies native delivery for Claude Code and Codex.
 A Herdr route requires a host-enforced expected-session precondition.
-Expose no Herdr fallback until that precondition is available in Herdr.
+Herdr text fallback follows after v0.0.2 and requires that precondition.
 Configuration may enable route evaluation but cannot supply the missing
 guarantee. A Delivery with no guaranteed route remains visibly
 deferred and notifies the coordinator.

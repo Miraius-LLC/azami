@@ -15,7 +15,8 @@ Node and may reconnect independently of the Members seated in a Run.
 Enrollment grants transport credentials. The Formation and Ledger
 contracts govern membership, work state, and Events.
 
-CLI, Worker, and MCP use the library directly. The Worker hosts the
+CLI and Worker use the library directly. Formation MCP operations follow
+after v0.0.2 and use the same library. The Worker hosts the
 client for Herdr through operations supplied by the public
 `azami-plugin` contract. Herdr retains its sole workspace dependency
 on that contract. Any host operation added to that public contract
@@ -111,7 +112,7 @@ transport budget and `client_unavailable` for a transient connection
 failure. If a mutation might have committed and resend safety is unknown,
 return `client_outcome_unknown` and direct the caller to inspect its
 outcome. These codes are separate from the existing work-item `timeout`.
-Propagate known server codes unchanged. The CLI and MCP use the same
+Propagate known server codes unchanged. The CLI and future MCP operations use the same
 failure classification. The CLI uses the exit statuses specified in
 this change for client failures. The Run lifecycle contract owns the
 CLI mapping for preserved server errors such as `ledger_command_conflict`.

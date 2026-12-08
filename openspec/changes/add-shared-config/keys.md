@@ -36,15 +36,17 @@ of `<role_id>`.
 The picker consumes `lang`, resolved server client settings, and
 `formation.definition`. Role order comes from the Formation definition.
 Herdr owns launch bindings and popup sizing. Version 1 registers no
-additional picker-only keys. The Herdr permission only makes a route
+additional picker-only keys. Herdr text handoff follows after v0.0.2.
+The Herdr permission only makes a route
 eligible for the Message Delivery adapter to evaluate. The route must
 still satisfy the adapter's host-enforced expected-session precondition.
 Claude Code and Codex native routes are the v0.0.2 acceptance paths.
 When no guaranteed route is available, Delivery remains visibly deferred
 and the coordinator is notified.
 
-`shipping.automatic` governs candidate acceptance and handoff to the
-shipper Role. Repository review classification cannot be overridden by a
+`shipping.automatic` governs automatic Candidate acceptance and handoff
+to the Shipper Role after v0.0.2. In v0.0.2, the coordinator accepts
+eligible Candidates. Repository review classification cannot be overridden by a
 Formation or invocation. Server locks constrain automatic acceptance.
 Local user locks constrain that person's CLI and picker actions.
 The server deployment schema accepts its own `[policy]` section and

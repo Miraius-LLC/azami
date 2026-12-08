@@ -238,7 +238,7 @@ All native observation I/O SHALL stay in the Worker provider.
 ### Requirement: Confirm destructive Run actions separately
 
 The initial picker SHALL limit seating confirmation to Run start and
-seating changes. If the follow-up disband action is enabled, the plugin
+seating changes. After v0.0.2, if the follow-up disband action is enabled, the plugin
 SHALL expose it as a separate Herdr action with explicit confirmation,
 the Formation name and Run start time, and the consequence of ending the
 Run. The confirmation SHALL default to cancellation.
@@ -250,8 +250,7 @@ Run. The confirmation SHALL default to cancellation.
 
 #### Scenario: Disband a running Run
 
-- **WHEN** the operator invokes the separate Herdr disband action and
-  the target Run is selected
+- **WHEN** the follow-up Herdr disband action is available after v0.0.2 and the operator invokes it for a selected Run
 - **THEN** the popup shows the Formation name and Run start time with
   cancellation focused
 - **AND** the Run ends only if the operator explicitly selects and confirms

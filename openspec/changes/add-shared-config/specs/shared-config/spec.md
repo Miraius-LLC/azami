@@ -195,27 +195,27 @@ referred to the coordinator as policy exceptions.
 
 ### Requirement: Apply the candidate acceptance mode
 
-When `shipping.automatic` is enabled, Formation SHALL record
-`candidate_accepted` for an eligible candidate and hand it to the
-shipper Role. When disabled, the coordinator SHALL decide whether to
-accept each eligible candidate. Merge and push remain manual in v0.0.2.
+In v0.0.2, the coordinator SHALL decide whether to accept each
+eligible Candidate. Formation records the acceptance and hands the
+Candidate to the Shipper Role. Merge and push remain manual.
+Automatic acceptance under `shipping.automatic` follows after v0.0.2.
 
 #### Scenario: Accept and hand off an eligible candidate
 
-- **WHEN** automatic acceptance is enabled and a candidate satisfies the applicable repository requirements
+- **WHEN** a Candidate satisfies the applicable repository requirements and the coordinator accepts it in v0.0.2
 - **THEN** Formation records `candidate_accepted` and hands the candidate to the shipper Role
 - **AND** merge and push are left to the manual integration workflow
 
 ### Requirement: Require a guaranteed Message Delivery route
 
 The Worker SHALL support verified native routes for Claude Code and
-Codex. Herdr eligibility SHALL require a host-enforced expected-session
-precondition. A Message with no guaranteed route SHALL stay visibly
+Codex. Herdr text handoff is deferred until after v0.0.2 and SHALL
+require a host-enforced expected-session precondition. A Message with no guaranteed route SHALL stay visibly
 deferred and SHALL notify the coordinator.
 
 #### Scenario: Show a Delivery with no guaranteed route
 
-- **WHEN** no verified native route is usable and the host lacks a guaranteed Herdr route
+- **WHEN** no verified native route is usable in v0.0.2
 - **THEN** the Delivery remains visibly deferred and the coordinator is notified
 
 ### Requirement: Keep configuration separate from Formation authorization
@@ -233,8 +233,8 @@ Event SHALL record the acting identity and kind.
 
 ### Requirement: Separate the three language choices
 
-The CLI, Herdr picker, and Web UI SHALL resolve presentation language
-from the viewer's inputs. Repository policy
+The CLI and Herdr picker SHALL resolve presentation language from the
+viewer's inputs in v0.0.2. Browser fallback follows after v0.0.2. Repository policy
 MAY set `language.communication` for Messages, Assignment bodies, and
 reports, and `language.artifact` for code, comments, documentation and
 commit messages. Repository policy SHALL reject a presentation
@@ -371,14 +371,10 @@ file.
 
 ### Requirement: Resolve presentation language without blocking help
 
-For CLI and native picker clients, use the first nonempty preference
-from the applicable `--lang`, `AZAMI_LANG`, and user file `lang`,
-then OS preferences and English. The Web UI SHALL use the viewer's
-explicit presentation preference, then ordered browser languages and
-English. The message catalog renders the resulting language. With no
-explicit preference,
-an unreadable or invalid user file SHALL select English for presentation.
-Operational commands SHALL retain strict validation separately.
+CLI and picker clients SHALL use the first nonempty preference from
+`--lang`, `AZAMI_LANG`, user `lang`, and OS preferences, then English. With no explicit preference, an
+invalid or unreadable user file SHALL select English for display.
+Operational commands SHALL retain strict validation.
 
 #### Scenario: Print help with invalid configuration
 
@@ -388,8 +384,9 @@ Operational commands SHALL retain strict validation separately.
 
 #### Scenario: Use a Web UI viewer's preferred language
 
-- **WHEN** a viewer has no explicit Web UI language and the browser prefers an unsupported language followed by `ja-JP`
-- **THEN** the Web UI selects Japanese without using the server process's locale or the repository language policy
+- **WHEN** the localized Web UI is available after v0.0.2, a viewer has no explicit preference, and the browser prefers an unsupported language followed by `ja-JP`
+- **THEN** the Web UI selects Japanese independently of the server locale and repository policy
+- **AND** its precedence is explicit viewer preference, ordered browser languages, then English
 
 ### Requirement: Normalize the winning presentation language
 

@@ -52,19 +52,19 @@ Coordinator decisions SHALL preserve those requirements.
 ### Requirement: Authorize manual integration
 
 Formation SHALL record `candidate_accepted` for a policy-qualified Candidate
-and its fixed target ref. The evaluator SHALL authorize it automatically
-with effective `shipping.automatic` enabled. The coordinator SHALL accept it
-explicitly with that setting disabled.
+and its fixed target ref. In v0.0.2, the coordinator SHALL accept it
+explicitly. Automatic acceptance under `shipping.automatic` is deferred
+until after v0.0.2.
 
 #### Scenario: Hand off an automatically accepted Candidate
 
-- **WHEN** the Candidate passes all required gates and automatic acceptance is enabled
+- **WHEN** automatic acceptance is available after v0.0.2, the Candidate passes all required gates, and automatic acceptance is enabled
 - **THEN** the Ledger records `candidate_accepted` with the evaluator and the fixed revisions and target ref
 - **AND** the handoff refers to the recorded authorization and Git operations remain with the Shipper Member
 
 #### Scenario: Await coordinator authorization
 
-- **WHEN** the Candidate passes all required gates and automatic acceptance is disabled, including by a server deployment lock
+- **WHEN** the Candidate passes all required gates in v0.0.2
 - **THEN** the Candidate awaits the coordinator's decision
 - **AND** the handoff becomes available only after the coordinator's acceptance commits
 

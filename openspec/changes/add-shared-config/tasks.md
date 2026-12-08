@@ -61,7 +61,7 @@
 - [ ] 4.4 Resolve the selected Formation and layer its typed policy over
   repository defaults. Verify server and local-user permission locks and invocation precedence.
 - [ ] 4.5 Keep presentation, communication, and artifact language independent
-  in CLI, Herdr, and Web UI tests. Verify that repository policy rejects a
+  in CLI and Herdr tests. Verify that repository policy rejects a
   presentation-language key.
 - [ ] 4.6 Verify repository-confined Formation and Markdown references,
   Role-specific seating, common Assignment guidance, and pinned policy for
@@ -73,16 +73,24 @@
 - [ ] 4.8.2 Extend the Formation parser to recognize optional `[workflow]`
   and route the original source through the host to the config validator.
   Preserve definition diagnostics and dependency boundaries.
-- [ ] 4.9 Exercise browser-language fallback and verify that opting into
-  automatic shipping cannot grant push authorization.
+- [ ] 4.9 Verify that opting into automatic shipping cannot grant push
+  authorization.
 - [ ] 4.10 Implement the version 1 key registry and verify schema acceptance,
   registered consumer defaults, and provenance for global, server, and lock
   sources. Verify that each typed invocation input reports its registered
   identifier and that unregistered flags and variables do not set values.
   Check that locked review and test requirements cannot be weakened.
-- [ ] 4.11 Verify repository-only review classification, both acceptance
-  modes, and execution-context lock isolation.
+- [ ] 4.11 Verify repository-only review classification, coordinator
+  acceptance, and execution-context lock isolation.
 - [ ] 4.12 Verify operator and coordinator Member attribution and the
   visible deferred Delivery and notice when no guaranteed route exists.
 - [ ] 4.13 Exercise server deployment check defaults and provenance, the
   effective full-suite fallback, and the Worker deployment timing constraints.
+
+## Deferred after v0.0.2
+
+- [ ] 4.5 (Web UI) Test that the Web UI keeps presentation, communication,
+  and artifact language independent.
+- [ ] 4.9 (Web UI) Exercise browser-language fallback.
+- [ ] 4.11 (Automatic acceptance) Verify automated acceptance with the
+  repository policy and deployment lock.

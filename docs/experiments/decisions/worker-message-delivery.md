@@ -141,7 +141,7 @@ and [design spec](https://github.com/tanguc/agent-bus/blob/cb3c040c5bc82670d0b07
 
 The Worker checks `AgentDefinition.native_routes` in order for the
 verified live session. It advances only with evidence that no input
-was submitted. When native routes are exhausted without input, Herdr
+was submitted. After v0.0.2, when native routes are exhausted without input, Herdr
 requires both server policy `delivery.allow_herdr` (default false) and
 host-enforced submission to the same session. Pass the resolved deadline
 through the public host service. Defer visibly and record a durable
@@ -192,7 +192,7 @@ boundary. Consistent with the localization design, the server returns
 canonical error codes and structured arguments. Clients translate their
 own presentation text. Receipts, IDs, and state codes are locale-independent.
 
-## Quota notices
+## Quota notices after v0.0.2
 
 Emit a quota-exhaustion notice only when an explicit runtime rejection
 matches the current session. Silence, a timeout, and account usage
@@ -242,10 +242,9 @@ workspace checker during implementation.
 ## v0.0.2 scope
 
 - Implement the Claude Code socket and Codex native queue in the
-  Worker-side adapters, plus text handoff to an existing, verified Herdr
-  agent. Use the built-in runtime definitions from the AgentDefinition
-  change and observe live versions and availability through the adapters. Use the Herdr route under the pre-submission
-  conditions above. Install Claude Code and Codex acceptance hooks
+  Worker-side adapters. Use the built-in runtime definitions from the
+  AgentDefinition change and observe live versions and availability
+  through the adapters. Install Claude Code and Codex acceptance hooks
   with `azami install hooks`. Append a framed correlation token after
   the verbatim body and use the CLI to report the token, Delivery ID
   and observed session ID to the local Worker. The Worker reports
@@ -257,13 +256,13 @@ workspace checker during implementation.
   to prepend applicable guidance before the submitted text. Defer
   before input if the renderer rejects the stored key or arguments.
   Expose the typed result in the Formation CLI's status or inbox.
-- Verify each native path, unsupported capability routing to Herdr,
+- Verify each native path, visible deferral when no route can hand off,
   a stale or busy target, known pre-write rejection, reconnect after
   handoff, and a timeout after possible input. Verify that receipt
   retries preserve identity, that reconciliation never submits input,
   and that mismatched evidence cannot upgrade the Delivery. Keep the
   Message body out of delivery diagnostics.
-- Defer additional native connectors, forced wakeups,
+- Defer guarded Herdr text handoff, quota notices, additional native connectors, forced wakeups,
   app-server bridge ownership, autonomous transport switching,
   remote store sync, and history export or import.
 

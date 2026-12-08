@@ -47,7 +47,7 @@ repository policy alone.
 | A rule clearly fails | Record `candidate_declined` as an evaluator action and return the failure to the Member. |
 | Evidence cannot support a conclusion | Keep the Candidate pending and identify the missing or inconclusive evidence. |
 | Applicable rules cannot resolve the case | Refer the exception to the coordinator with the evidence and preserve the repository review gate. |
-| Requirements pass | Authorize automatically when `shipping.automatic` is enabled. Otherwise, record explicit coordinator acceptance. |
+| Requirements pass | Record explicit coordinator acceptance in v0.0.2. Automatic acceptance under `shipping.automatic` follows in a later release. |
 
 Use the coordinator Role when the Formation omits `shipper`. If the
 declared Shipper Role is vacant, retain the pending authorization and

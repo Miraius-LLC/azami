@@ -86,11 +86,10 @@ current assignee's verified Member identity. A report SHALL preserve
 its recorded author and remain distinct from acknowledgment, Delivery
 Receipts, and Assignment closure.
 
-#### Scenario: Assign and report across authorized interfaces
+#### Scenario: Assign and report through the CLI
 
 - **WHEN** the coordinator assigns work and the current assignee reports its result
 - **THEN** the server records the Assignment and report with their actors
-- **AND** equivalent authorized intents from CLI and MCP use the same application rules and recorded outcome types
 
 #### Scenario: Reject a report outside the current Assignment
 

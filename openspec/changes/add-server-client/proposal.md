@@ -1,6 +1,6 @@
 ## Why
 
-CLI, Worker, and MCP need a shared way to connect to the central server,
+CLI and Worker need a shared way to connect to the central server,
 handle credentials, and recover from interruptions. Herdr needs the same
 behavior when requesting a server operation through its host. The
 CLI-hosted Herdr picker reads the server's view of Worker observations

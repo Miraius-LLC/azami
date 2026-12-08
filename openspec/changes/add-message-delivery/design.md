@@ -150,7 +150,7 @@ shared Message handoff or Receipt mapping.
 ### Select one eligible path and record its evidence
 
 Use the first eligible native route. Advance only when evidence
-establishes that the earlier route submitted no input. Consider Herdr
+establishes that the earlier route submitted no input. After v0.0.2, consider Herdr
 after exhausting the native routes without input and only if server
 deployment policy enables `delivery.allow_herdr` (default false).
 Keep an ambiguous submission on its original path for evidence lookup.
@@ -230,7 +230,7 @@ and Worker. After reconnect, compare the original Delivery, session ID,
 and digest. Retry an already observed Receipt with the original command
 identity.
 
-### Report quota rejections from the affected session
+### Report quota rejections after v0.0.2
 
 An adapter can report a quota rejection when the runtime explicitly
 rejects a request and the evidence matches the current session binding.
@@ -247,7 +247,7 @@ to resubmit. Account handling stays with the user and agent runtime.
 
 ### Retain the central API for agent-facing tools
 
-`azami_send` and `azami_inbox` in `define-mcp-tools` use the same
+After v0.0.2, Formation's `azami_send` and `azami_inbox` MCP tools use the same
 central client intents as the CLI. The send result includes Message
 identity and the recorded Delivery outcome for that command. The
 server authorizes Run recipients and persists Message content through
@@ -260,18 +260,17 @@ without taking over the Worker or opening a native session directly.
 ## Verification plan
 
 Use deterministic adapter fixtures to cover first handoff, pre-write
-rejection and Herdr fallback, a stale target, an ambiguous timeout,
+rejection and visible deferral, a stale target, an ambiguous timeout,
 and repeated offers after restart. Assert both the observable Receipt
 stages and the number of submissions to each transport. Check
-session-bound quota evidence separately. Use real sessions for the
+session-bound quota evidence separately when implementing quota notices after v0.0.2. Use real sessions for the
 Claude Code and Codex happy paths and retained evidence after
 reconnect. For the one-host v0.0.2 acceptance Run, demonstrate both
 native routes across a server restart, using recoverable evidence to
 verify one submission per Delivery. Also demonstrate visible deferral
 and a durable coordinator notice when no guaranteed route is available.
 Propose the expected-session precondition upstream. Exercise the
-guarded Herdr success path when a host implements it. That external
-capability is optional for v0.0.2 acceptance.
+guarded Herdr success path after v0.0.2 when a host implements it.
 
 Measure latency from the normal server and Worker entry points.
 Measure Worker-local offer-to-adapter-result with a monotonic clock.

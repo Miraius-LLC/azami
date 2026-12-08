@@ -2,10 +2,11 @@
 
 ### Requirement: Use one shared central server client
 
-The CLI, Worker, MCP, and Herdr host operations SHALL use the shared
+The CLI, Worker, and Herdr host operations SHALL use the shared
 `azami-client` transport. The library SHALL use the checked-in Connect
 bindings from `azami-protocol`. Herdr SHALL access server operations
-through its public plugin host contract.
+through its public plugin host contract. Formation MCP operations are
+deferred until after v0.0.2 and will use the same client.
 
 #### Scenario: Invoke an operation through the Herdr host
 

@@ -29,7 +29,8 @@ None.
 
 ## Impact
 
-The CLI, MCP, and picker call the server through the shared client.
+The CLI and picker call the server through the shared client. Formation
+MCP operations follow after v0.0.2.
 `packages/application` owns shared Formation use cases and transaction
 orchestration. This change consumes the existing Run and Worker
 contracts. Message routing and Integration outcomes are separate changes.

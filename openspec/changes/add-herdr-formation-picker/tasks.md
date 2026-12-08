@@ -74,12 +74,15 @@ view through `add-server-client`, and the public localization API from
 
 ## 5. Follow-up actions and delivery display
 
-- [ ] 5.1 Add the separate Herdr disband action using the
-  `extend-run-lifecycle` end command. Identify the selected Run by
-  Formation name and start time, default to Cancel, and exercise an
-  ambiguous match.
 - [ ] 5.2 After `add-message-delivery` defines the outcome read contract,
   display held and unconfirmed Delivery outcomes from the server client.
   Exercise the visible held outcome from a host without the send-time
   precondition and the corresponding coordinator notification.
   Verify that displaying an unconfirmed outcome submits no input.
+
+## Deferred after v0.0.2
+
+- [ ] 5.1 Add the separate Herdr disband action using the
+  `extend-run-lifecycle` end command. Identify the selected Run by
+  Formation name and start time, default to Cancel, and exercise an
+  ambiguous match.

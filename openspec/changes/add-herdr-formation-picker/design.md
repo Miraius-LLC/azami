@@ -19,7 +19,7 @@ defines seating and authorization.
 - Let the operator review observations from the server, select Roles
   with arrow keys, and see the result of a Run command.
 - Keep the initial flow focused on observation, Run start, and seating
-  changes. Give the follow-up disband action its own confirmation.
+  changes. Give the disband action its own confirmation after v0.0.2.
 - Provide equivalent English and Japanese controls and outcomes.
 
 **Non-Goals**
@@ -42,8 +42,7 @@ given session.
 
 Resolve locks on local settings with `azami-config`. A local lock
 applies only to that user's actions through the picker or CLI. The
-server deployment lock independently governs the server's automatic
-candidate acceptance.
+server deployment lock independently governs server policy.
 
 Follow [ADR 0002](../../../docs/adr/0002-layout-and-boundaries.md#workspace-dependency-rules)
 for dependency placement. The Herdr plugin owns its manifest and terminal
@@ -253,7 +252,7 @@ Verify release
 ↑ ↓ ペインを選ぶ     ← → 役割を変える     Enter 変更を適用     Esc キャンセル
 ```
 
-The follow-up disband dialog:
+The disband dialog, deferred until after v0.0.2:
 
 ```text
 Disband Run?

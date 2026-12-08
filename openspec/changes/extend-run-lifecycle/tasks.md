@@ -4,14 +4,14 @@
 
 ## 1. Shared application and seating
 
-- [x] 1.1 Create `packages/application` in v0.0.2 for the shared lifecycle operations used by server entry points serving CLI, MCP, and picker clients.
+- [x] 1.1 Create `packages/application` in v0.0.2 for the shared lifecycle operations used by server entry points serving CLI and picker clients.
 - [ ] 1.2 Implement atomic initial seating and apply-plan commands with Operator credentials, Member tokens from `connect-workers-to-server`, session observations, explicit transfers and reseats, and scoped seating-plan revisions.
 - [ ] 1.3 Add codecs starting at schema version 1 per new Event kind. Record Run start and end provenance and the resolved communication tag. Record the tagged actor for each new seat, including initial seating, and replay historical seating without rewriting it. Implement automatic registry activation and admission checks while retaining existing v1 fixtures.
 - [ ] 1.4 Exercise replay, command retries, plan failures, swaps, and final seating invariants. Make start, apply-plan, and session observation available to picker clients independently of Delivery results and candidate Events.
 
 ## 2. Candidate and Run completion
 
-- [ ] 2.1 Implement repository-owned review rules, pass and fail outcomes, inconclusive holds, and coordinator exceptions. Apply `shipping.automatic` with deployment and local lock scope. Record target refs and attributed decisions.
+- [ ] 2.1 Implement repository-owned review rules, pass and fail outcomes, inconclusive holds, and coordinator exceptions. Require coordinator acceptance for eligible Candidates. Record target refs and attributed decisions.
 - [ ] 2.2 Validate the optional root shipper Role. Cover coordinator fallback and pending handoff for a vacant declared Role. Verify landing and stop facts, record withdrawal, and test that stop and withdrawal permit a revised candidate with fresh acceptance. Test that replay requires matching landed causation and verifier provenance for code closure.
 - [ ] 2.3 Implement Run end, fence old deliveries, and serialize closure with integration admission. Verify terminal and open-work cases.
 - [ ] 2.4 Publish the revised closure contract in the architecture guide, including the fast-forward or merge-commit repository requirement and the separate cleanup rule.
@@ -22,3 +22,8 @@
 - [ ] 3.2 Verify configuration and adapter boundaries with provider-neutral session fixtures.
 - [ ] 3.3 Measure command, write-lock, Git verification, and replay latency on a controlled host against the provisional budgets. Publish the record and fixtures in `docs/experiments/formation/`.
 - [ ] 3.4 Run one-host restart acceptance for native Claude Code and Codex with actual panes and record the delivery evidence. Verify visible hold and coordinator notice on an incapable host path, and propose the expected-session condition for Herdr. Track the formal three-Node Run separately for a later release.
+
+## Deferred after v0.0.2
+
+- [ ] 1.1 (MCP) Serve the MCP lifecycle entry points through the shared application operations.
+- [ ] 2.1 (Automatic acceptance) Apply `shipping.automatic` with deployment and local lock scope.

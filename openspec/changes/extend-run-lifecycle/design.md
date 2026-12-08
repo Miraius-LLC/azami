@@ -38,7 +38,7 @@ durable outcomes when seating changes or a Run ends.
   session identities and capabilities without branching on provider names.
 - The shared configuration and agent definition changes own those contracts.
   The Herdr picker consumes the lifecycle commands and owns session
-  selection. CLI and MCP clients share the server's authorization and
+  selection. CLI clients and future MCP operations share the server's authorization and
   lifecycle rules. Integration queues supply recorded dispositions, while
   the lifecycle owns the decision to end a Run.
 
@@ -172,8 +172,9 @@ Coordinator decisions cannot waive review required by the repository.
 A clear failure records `candidate_declined` automatically and returns the
 candidate to its Member for rework. Inconclusive evidence holds the candidate
 until it can be evaluated. A policy exception goes to the coordinator when
-the rules cannot decide it. When the rules pass, `shipping.automatic` controls
-who accepts the candidate:
+the rules cannot decide it. In v0.0.2, the coordinator explicitly accepts
+each passing Candidate. After v0.0.2, `shipping.automatic` controls who
+accepts the Candidate:
 
 | Effective setting | Acceptance and handoff |
 | --- | --- |

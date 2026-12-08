@@ -21,7 +21,7 @@
 ## 2. Worker handoff and reconciliation
 
 - [ ] 2.1 Bind the offered Delivery to a verified destination at the
-  Worker and connect the approved native and Herdr adapters. Observe
+  Worker and connect the approved native adapters. Observe
   live versions and availability in the adapters. Compose configuration
   through `azami-config` and server calls through `azami-client`.
   Evaluate `native_routes` in order and pass the resolved deadline
@@ -37,8 +37,7 @@
   retains uncertainty without a Receipt or resend after an ambiguous
   response. Verify the recorded route and reason in status and the
   coordinator's durable inbox notice without a pushed notice.
-  Propose the Herdr API precondition upstream and exercise the success
-  path on a supporting host when available.
+  Propose the Herdr API precondition upstream.
 - [ ] 2.3 Submit evidenced Receipts and reconcile earlier offers without
   sending input. Test lost responses, repeated Receipt command IDs, and
   unrelated or missing evidence. Verify that only a bound agent hook
@@ -58,16 +57,9 @@
   the reporting session credential. Resolve the hook and
   reconnect question in ADR 0004 after the contract is implemented.
 
-- [ ] 2.5 Report quota notices from explicit runtime rejections scoped to
-  the current session. Test silence, high account usage, and stale
-  session binding. Check the Member's quota block and resume-time
-  fields, with and without a resolvable timestamp. Verify that notices
-  carry no credentials and do not change Receipt stages or switch
-  accounts.
-
 ## 3. Client consistency
 
-- [ ] 3.1 Verify that CLI and MCP send intents preserve command identity,
+- [ ] 3.1 Verify that CLI send intents preserve command identity,
   the original Message body, and the recorded Delivery outcome.
   Use Member credentials from `connect-workers-to-server`.
 - [ ] 3.2 Check picker and localization boundaries. Preserve canonical
@@ -98,3 +90,18 @@
   routes. Require supported Receipt stages, prove no duplicate input
   during evidence-backed recovery, and verify that uncertain delivery
   remains visible without repeating input.
+
+## Deferred after v0.0.2
+
+- [ ] 2.1 (Herdr text) Connect the Herdr text adapter under the deployment
+  policy and the expected-session submission guard.
+- [ ] 2.2 (Herdr text) Exercise a successful guarded text submission
+  on a supporting host.
+- [ ] 2.5 Report quota notices from explicit runtime rejections scoped to
+  the current session. Test silence, high account usage, and stale
+  session binding. Check the Member's quota block and resume-time
+  fields, with and without a resolvable timestamp. Verify that notices
+  carry no credentials and do not change Receipt stages or switch
+  accounts.
+- [ ] 3.1 (MCP) Verify MCP uses the same send intent, command identity,
+  original Message body, and recorded Delivery outcome as the CLI.

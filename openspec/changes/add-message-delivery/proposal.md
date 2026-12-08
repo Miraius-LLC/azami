@@ -12,10 +12,9 @@ happened and avoid duplicate input.
 - Add a reusable Rust handoff and evidence interface in `azami-message`.
 - Use `azami-agent-runtime` definitions to select candidate routes.
 - Deliver text to verified Claude Code and Codex sessions through their
-  native paths, with Herdr text handoff requiring a host-enforced
-  expected-session precondition proposed for the upstream Herdr API.
-  Release acceptance requires both native routes and visible deferral
-  for hosts without that precondition.
+  native paths. Release acceptance requires both native routes and
+  visible deferral when none can hand off. Herdr text handoff follows
+  after v0.0.2 and requires a host-enforced expected-session precondition.
 - Add `azami install hooks` and correlate agent acceptance with the
   original Delivery and session.
 - Expose deferred delivery through ledger-backed status or inbox.
@@ -24,7 +23,8 @@ happened and avoid duplicate input.
 - Extend the Worker protocol with durable correlation binding and
   Receipt evidence. Keep reconciliation read-only with respect to
   agent input.
-- Keep CLI and MCP sends on the central API with shared command identity.
+- Keep CLI sends on the central API with shared command identity. Defer
+  Formation MCP sends and session quota notices until after v0.0.2.
 
 ## Capabilities
 
@@ -46,5 +46,4 @@ crate rename and the configuration and client changes. Use
 `extend-plugin-host-services` and `connect-workers-to-server` at the
 Worker boundary. Consume the Run tag and rendering contracts from
 `extend-run-lifecycle` and `add-localized-messages`. Status and inbox
-follow `expose-formation-cli`, with the picker and MCP retaining their
-own presentation and authorization contracts.
+follow `expose-formation-cli` and provide outcomes to the picker.

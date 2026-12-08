@@ -69,7 +69,7 @@ coordinator Role.
 
 ### Share operation and output contracts
 
-Construct the same typed intent for CLI, MCP, and picker callers where
+Construct the same typed intent for CLI and picker callers where
 they expose the same operation. They use the shared client to reach the
 server. In `packages/application`, evaluate authorization and
 orchestrate the transaction using the Formation domain and Ledger

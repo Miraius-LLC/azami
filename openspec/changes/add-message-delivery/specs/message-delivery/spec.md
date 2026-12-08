@@ -43,7 +43,7 @@ IDs and route candidates.
 For `HAND_OFF`, the Worker SHALL verify the destination session and
 support Claude Code and Codex native input. It SHALL try verified
 `AgentDefinition.native_routes` in order, advancing only on evidence
-of no input. Herdr MAY follow exhausted native routes only under
+of no input. After v0.0.2, Herdr MAY follow exhausted native routes only under
 `delivery.allow_herdr` and a host-enforced expected-session guard.
 
 #### Scenario: Use an applicable native route
@@ -53,7 +53,7 @@ of no input. Herdr MAY follow exhausted native routes only under
 
 #### Scenario: Use Herdr after a known native non-submission
 
-- **WHEN** native input was unavailable or was rejected before any input and the Herdr host can guarantee submission to the same live session
+- **WHEN** Herdr text handoff is available after v0.0.2, native input was unavailable or rejected before any input, and the Herdr host can guarantee submission to the same live session
 - **THEN** the Worker may use the Herdr route if the native candidates are exhausted and server deployment policy enables it
 - **AND** the handoff stays associated with the same Delivery
 
@@ -70,10 +70,10 @@ of no input. Herdr MAY follow exhausted native routes only under
 
 ### Requirement: Bind Herdr submission to the intended session
 
-The Herdr adapter SHALL send input only through a host-enforced
+After v0.0.2, the Herdr adapter SHALL send input only through a host-enforced
 expected-session precondition covering text and submission, through
 `extend-plugin-host-services`. When no native route can hand off and
-the host lacks that precondition, the Worker SHALL defer without input.
+the release or host cannot provide guarded text handoff, the Worker SHALL defer without input.
 Worker observation reports SHALL NOT establish a Receipt or substitute
 for the submission precondition.
 
@@ -84,7 +84,7 @@ for the submission precondition.
 
 #### Scenario: Defer when the host lacks the precondition
 
-- **WHEN** no native route can hand off and the Herdr host offers no expected-session precondition
+- **WHEN** no native route can hand off and either v0.0.2 is in use or the host lacks an expected-session precondition
 - **THEN** the Worker leaves the Delivery pending without sending input
 
 ### Requirement: Expose handoff problems independently of transport
@@ -237,7 +237,7 @@ The token SHALL remain outside the ledger Message body.
 
 ### Requirement: Report quota exhaustion from session-bound rejections
 
-Azami SHALL emit a quota-exhaustion notice only for an explicit runtime
+After v0.0.2, Azami SHALL emit a quota-exhaustion notice only for an explicit runtime
 rejection tied to the current target session. Silence, timeouts, and
 account-level usage SHALL NOT establish that rejection. Account usage
 MAY accompany the notice as advisory context. The notice SHALL exclude
@@ -246,13 +246,13 @@ Receipt stages or trigger an account switch.
 
 #### Scenario: Observe an explicit quota rejection in the current session
 
-- **WHEN** the adapter observes a quota rejection from the runtime and verifies that it belongs to the current session
+- **WHEN** quota notices are available after v0.0.2 and the adapter observes a quota rejection from the runtime and verifies that it belongs to the current session
 - **THEN** the system records an authorized quota notice with its reason and evidence source in ledger-backed status or inbox
 - **AND** the notice does not authorize retrying the original input
 
 ### Requirement: Record the Member quota block and available resume time
 
-For a verified quota rejection, the server SHALL record the affected
+After v0.0.2, for a verified quota rejection, the server SHALL record the affected
 Member as blocked for the provider usage limit. When provided, the
 notice SHALL retain the resume-time display text and an absolute
 timestamp if the time can be resolved. Persist only the resume-time
@@ -260,7 +260,7 @@ field and exclude credentials and raw provider responses.
 
 #### Scenario: Record a provider-supplied resume time
 
-- **WHEN** an explicit quota rejection for the bound session supplies a resume time with a resolvable absolute timestamp
+- **WHEN** quota notices are available after v0.0.2 and an explicit quota rejection for the bound session supplies a resume time with a resolvable absolute timestamp
 - **THEN** status or inbox shows the Member's quota block and the notice retains both the display text and absolute timestamp
 
 #### Scenario: Observe high account usage or a silent session
@@ -275,15 +275,17 @@ field and exclude credentials and raw provider responses.
 
 ### Requirement: Keep the central Message intent consistent across clients
 
-CLI and MCP send requests SHALL use the central API's authorized Run
+CLI send requests SHALL use the central API's authorized Run
 recipient and command identity. They SHALL expose Message identity and
 the Delivery outcome recorded for that command. The Message body,
 stage identifiers, and structured error facts SHALL remain independent
 of the caller's presentation locale.
 
+Formation sends through MCP follow after v0.0.2 and use the same intent.
+
 #### Scenario: Initiate a send through MCP
 
-- **WHEN** an authorized caller invokes `azami_send` for a Run recipient
+- **WHEN** Formation sends through MCP are available after v0.0.2 and an authorized caller invokes `azami_send` for a Run recipient
 - **THEN** the central API accepts or rejects the same typed send intent as the CLI
 - **AND** a successful response may report dispatch acceptance before a Worker or agent Receipt exists
 

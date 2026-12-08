@@ -214,24 +214,25 @@ SHALL require a vacant Role.
 The server SHALL evaluate each fixed candidate using the repository's
 rules, including review requirements by change type. A clear failure
 SHALL be declined for rework. Inconclusive evidence SHALL hold the
-candidate. A passing candidate SHALL be accepted automatically with
-`shipping.automatic` on and require coordinator acceptance with it off.
+candidate. In v0.0.2, a passing Candidate SHALL require coordinator
+acceptance. After v0.0.2, `shipping.automatic` can enable automatic
+acceptance.
 
 #### Scenario: Accept and hand off a passing candidate automatically
 
-- **WHEN** a candidate passes repository policy and the server's effective `shipping.automatic` setting is on
+- **WHEN** automatic acceptance is available after v0.0.2, the Candidate passes repository policy, and the server's effective `shipping.automatic` setting is on
 - **THEN** the server records `candidate_accepted` with the evaluator, candidate identity and fixed revisions, repository, target ref, and authorization identity
 - **AND** it dispatches the authorized candidate to the declared shipper Role, using the coordinator Role when the Formation omits `shipper`
 
 #### Scenario: Hold handoff for a vacant shipper Role
 
-- **WHEN** the declared shipper Role is vacant at automatic acceptance
+- **WHEN** the declared shipper Role is vacant when an accepted Candidate is ready for handoff
 - **THEN** the server keeps the authorized handoff pending for that Role and notifies the coordinator
 - **AND** the handoff resumes to the Role when an eligible Member is seated
 
 #### Scenario: Require manual acceptance for a passing candidate
 
-- **WHEN** a candidate passes repository policy and the server's effective `shipping.automatic` setting is off
+- **WHEN** a Candidate passes repository policy in v0.0.2
 - **THEN** the server requires the coordinator's acceptance and records the coordinator as the actor
 
 #### Scenario: Decline or hold a candidate under repository rules
@@ -243,7 +244,7 @@ candidate. A passing candidate SHALL be accepted automatically with
 #### Scenario: Respect configuration lock ownership
 
 - **WHEN** deployment and local configuration both carry locks for shipping policy
-- **THEN** the deployment lock constrains the server's automatic decisions
+- **THEN** the deployment lock constrains server policy
 - **AND** the local lock constrains only the Operator's own CLI and picker actions
 
 #### Scenario: Decide an exception to the rules
@@ -355,7 +356,7 @@ evaluator or integration verifier as applicable.
 
 #### Scenario: Attribute automated decisions and verified outcomes
 
-- **WHEN** the server writes an automatic candidate decision or verifies an integration outcome
+- **WHEN** the server records a policy-based decline or verifies an Integration outcome
 - **THEN** the Event records the policy evaluator or integration verifier respectively
 
 ### Requirement: Preserve command outcomes across retries

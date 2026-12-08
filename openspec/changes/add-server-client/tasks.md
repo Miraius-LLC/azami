@@ -5,7 +5,7 @@
   enforce the workspace dependency edges in `xtask`.
 - [ ] 1.2 Add finite call deadlines, safe same-ID retries, and typed failure
   mapping. Extend the CLI failure table with codes, exit statuses, retry
-  rules, and next actions. Wire the CLI, MCP, and Worker. Keep Herdr behind the host contract.
+  rules, and next actions. Wire the CLI and Worker. Keep Herdr behind the host contract.
   The shared client and surface failure classification are implemented.
   Command dispatch awaits the server RPCs and resolved credentials.
 - [ ] 1.3 Add the client side of scoped enrollment with protected credential
@@ -44,3 +44,7 @@
   prevents Member token issuance without falling back to another credential.
   Check that a rejected Member token directs the caller to the Worker,
   with no enrollment fallback or automatic command replay.
+
+## Deferred after v0.0.2
+
+- [ ] 1.2 (MCP) Wire MCP to the shared client for Formation operations.

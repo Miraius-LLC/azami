@@ -45,10 +45,10 @@ CI, and independent review. This policy also defines check selection and
 supersedes the separate verification file in the original ADR 0007 design.
 Formation applies the policy as follows.
 
-- When the evidence satisfies the policy and `shipping.automatic` is on,
-  Formation records `candidate_accepted` and hands the Candidate to the
-  shipper automatically. When it is off, the coordinator makes the
-  acceptance decision for each eligible Candidate.
+- In v0.0.2, the coordinator decides whether to accept each eligible
+  Candidate. After v0.0.2, when the evidence satisfies policy and
+  `shipping.automatic` is on, Formation can record `candidate_accepted`
+  and hand the Candidate to the shipper automatically.
 - Reject automatically and return the result to the Member when the
   evidence establishes a policy failure.
 - Keep the Candidate pending while evidence is unavailable or
