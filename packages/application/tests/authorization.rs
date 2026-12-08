@@ -281,7 +281,10 @@ fn an_ended_run_remains_readable_to_its_operator() {
         run: id.clone(),
         transition,
     };
-    let run = Run::replay(&[
+    let member = MemberId("coordinator".into());
+    let role = RoleId("coordinator".into());
+    let seat = binding("one");
+    let mut run = Run::replay(&[
         event(RunTransition::StartWithSeating {
             start,
             operator_id: authority.operator_id,
@@ -290,14 +293,31 @@ fn an_ended_run_remains_readable_to_its_operator() {
             seats: 1,
         }),
         event(RunTransition::ChangeSeat(SeatingChange::Add {
-            role: RoleId("coordinator".into()),
-            member: MemberId("coordinator".into()),
-            binding: binding("one"),
+            role: role.clone(),
+            member: member.clone(),
+            binding: seat.clone(),
         })),
-        event(RunTransition::End),
     ])
     .unwrap();
+    let authenticated_member = RunPrincipal::Member {
+        run: id.clone(),
+        member: member.clone(),
+        role,
+        binding: seat,
+    };
+    let inbox = RunIntent::Inbox { recipient: &member };
+    for intent in [RunIntent::Status, inbox] {
+        assert!(authenticated_member.authorize(&run, intent).is_ok());
+    }
 
+    run.apply(&event(RunTransition::End)).unwrap();
+
+    for intent in [RunIntent::Status, inbox] {
+        assert_eq!(
+            authenticated_member.authorize(&run, intent),
+            Err(RunAuthorizationError::Denied),
+        );
+    }
     assert!(operator.authorize(&run, RunIntent::Status).is_ok());
     for intent in [RunIntent::Seat, RunIntent::End] {
         assert_eq!(

@@ -127,8 +127,14 @@ impl RunPrincipal {
         if !authorized {
             return Err(RunAuthorizationError::Denied);
         }
-        if run.is_ended() && !matches!(intent, RunIntent::Status | RunIntent::Inbox { .. }) {
-            return Err(RunAuthorizationError::RunEnded);
+        if run.is_ended() {
+            if !matches!(intent, RunIntent::Status | RunIntent::Inbox { .. }) {
+                return Err(RunAuthorizationError::RunEnded);
+            }
+            // Historical seats no longer grant Member read access after Run end.
+            if matches!(actor, SeatingActor::Member { .. }) {
+                return Err(RunAuthorizationError::Denied);
+            }
         }
         Ok(actor)
     }
