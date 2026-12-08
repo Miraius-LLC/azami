@@ -5,6 +5,10 @@ use thiserror::Error;
 
 use crate::{Assignment, AssignmentId, FormationDefinition, MemberId, RoleId};
 
+mod seating;
+
+pub use seating::{SeatBinding, SeatingActor, SeatingChange, SeatingError, SeatingPlanError};
+
 /// Identifier of one execution of a Formation.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RunId(pub String);
@@ -47,6 +51,22 @@ pub struct RunEvent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunTransition {
     Start(RunStart),
+    StartWithSeating {
+        start: RunStart,
+        operator_id: String,
+        communication_tag: Option<String>,
+        source_run: Option<RunId>,
+        seats: usize,
+    },
+    SeatingPlanApplied {
+        entries: usize,
+    },
+    ChangeSeat(SeatingChange),
+    SeatingHandover {
+        assignment: AssignmentId,
+        successor: MemberId,
+        by: Option<MemberId>,
+    },
     /// A new Member may take over an occupied Role.
     SeatMember {
         member: MemberId,
@@ -86,7 +106,12 @@ impl RunTransition {
             | Self::AcknowledgeAssignment { by, .. }
             | Self::CloseAssignment { by, .. } => Some(by),
             Self::RecordReport { report, .. } => Some(&report.by),
-            Self::Start(_) | Self::SeatMember { .. } => None,
+            Self::SeatingHandover { by, .. } => by.as_ref(),
+            Self::Start(_)
+            | Self::StartWithSeating { .. }
+            | Self::SeatingPlanApplied { .. }
+            | Self::ChangeSeat(_)
+            | Self::SeatMember { .. } => None,
         }
     }
 }
@@ -120,6 +145,8 @@ impl AssignmentState {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum TransitionError {
+    #[error("The seating events do not form a complete valid plan.")]
+    InvalidSeatingBatch,
     #[error("The event belongs to another Run.")]
     WrongRun,
     #[error("The Run has already started.")]
@@ -156,8 +183,14 @@ pub enum TransitionError {
     ResultRequired,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ReplayError {
+    #[error("Invalid seating plan at event index {index}: {source}")]
+    InvalidSeatingPlan {
+        index: usize,
+        #[source]
+        source: SeatingPlanError,
+    },
     #[error("Run history must begin with a start event.")]
     MissingStart,
     #[error("Invalid Run event at index {index}: {source}")]
@@ -173,10 +206,16 @@ pub enum ReplayError {
 pub struct Run {
     id: RunId,
     start: RunStart,
+    operator_id: Option<String>,
+    communication_tag: Option<String>,
     member_roles: HashMap<MemberId, RoleId>,
     occupants: HashMap<RoleId, MemberId>,
+    seat_bindings: HashMap<MemberId, SeatBinding>,
     assignments: HashMap<AssignmentId, AssignmentState>,
     report_ids: HashSet<ReportId>,
+    event_count: usize,
+    last_seating_change: usize,
+    last_open_work_change: HashMap<MemberId, usize>,
 }
 
 impl Run {
@@ -188,10 +227,16 @@ impl Run {
         Ok(Self {
             id,
             start,
+            operator_id: None,
+            communication_tag: None,
             member_roles: HashMap::new(),
             occupants: HashMap::new(),
+            seat_bindings: HashMap::new(),
             assignments: HashMap::new(),
             report_ids: HashSet::new(),
+            event_count: 1,
+            last_seating_change: 0,
+            last_open_work_change: HashMap::new(),
         })
     }
 
@@ -201,6 +246,14 @@ impl Run {
 
     pub fn start_facts(&self) -> &RunStart {
         &self.start
+    }
+
+    pub fn operator_id(&self) -> Option<&str> {
+        self.operator_id.as_deref()
+    }
+
+    pub fn communication_tag(&self) -> Option<&str> {
+        self.communication_tag.as_deref()
     }
 
     /// Returns the Member's recorded Role, including after a takeover.
@@ -222,22 +275,46 @@ impl Run {
     /// An invalid history returns the first failing position as a zero-based
     /// index. An empty history or one without an initial start is rejected.
     pub fn replay(events: &[RunEvent]) -> Result<Self, ReplayError> {
-        let Some((first, rest)) = events.split_first() else {
-            return Err(ReplayError::MissingStart);
+        let first = events.first().ok_or(ReplayError::MissingStart)?;
+        let invalid = |index, source| ReplayError::InvalidEvent { index, source };
+        let start = match &first.transition {
+            RunTransition::Start(start) | RunTransition::StartWithSeating { start, .. } => start,
+            _ => return Err(ReplayError::MissingStart),
         };
-        let RunTransition::Start(start) = &first.transition else {
-            return Err(ReplayError::MissingStart);
-        };
-        let mut run = Self::start(first.run.clone(), start.clone())
-            .map_err(|source| ReplayError::InvalidEvent { index: 0, source })?;
-        for (index, event) in rest.iter().enumerate() {
-            run.apply(event)
-                .map_err(|source| ReplayError::InvalidEvent {
-                    index: index + 1,
-                    source,
-                })?;
+        let mut run =
+            Self::start(first.run.clone(), start.clone()).map_err(|source| invalid(0, source))?;
+        let mut index = 1;
+        if let RunTransition::StartWithSeating {
+            operator_id,
+            communication_tag,
+            seats,
+            ..
+        } = &first.transition
+        {
+            run.operator_id = Some(operator_id.clone());
+            run.communication_tag = communication_tag.clone();
+            index = run.replay_seating_batch(events, index, *seats, true)?;
+        }
+
+        while let Some(event) = events.get(index) {
+            if event.run != run.id {
+                return Err(invalid(index, TransitionError::WrongRun));
+            }
+            if let RunTransition::SeatingPlanApplied { entries } = event.transition {
+                index = run.replay_seating_batch(events, index + 1, entries, false)?;
+                continue;
+            }
+
+            run.apply(event).map_err(|source| invalid(index, source))?;
+            index += 1;
         }
         Ok(run)
+    }
+
+    fn open_member(&self, id: &AssignmentId) -> Option<&MemberId> {
+        self.assignment(id)
+            .filter(|state| !state.is_closed())
+            .map(|state| &state.assignment.member)
     }
 
     /// Validates and applies an Event. Rejected Events leave the Run unchanged.
@@ -245,8 +322,35 @@ impl Run {
         if event.run != self.id {
             return Err(TransitionError::WrongRun);
         }
-        match &event.transition {
-            RunTransition::Start(_) => Err(TransitionError::AlreadyStarted),
+        let assignment = match &event.transition {
+            RunTransition::IssueAssignment { assignment, .. } => Some(&assignment.id),
+            RunTransition::CloseAssignment { assignment, .. }
+            | RunTransition::HandoverAssignment { assignment, .. } => Some(assignment),
+            _ => None,
+        };
+        let previous = assignment.and_then(|id| self.open_member(id)).cloned();
+        self.apply_transition(&event.transition)?;
+        let current = assignment.and_then(|id| self.open_member(id)).cloned();
+        if previous != current {
+            for member in previous.into_iter().chain(current) {
+                self.last_open_work_change.insert(member, self.event_count);
+            }
+        }
+        if matches!(event.transition, RunTransition::SeatMember { .. }) {
+            self.last_seating_change = self.event_count;
+        }
+        self.event_count += 1;
+        Ok(())
+    }
+
+    fn apply_transition(&mut self, transition: &RunTransition) -> Result<(), TransitionError> {
+        match transition {
+            RunTransition::Start(_) | RunTransition::StartWithSeating { .. } => {
+                Err(TransitionError::AlreadyStarted)
+            }
+            RunTransition::SeatingPlanApplied { .. }
+            | RunTransition::ChangeSeat(_)
+            | RunTransition::SeatingHandover { .. } => Err(TransitionError::InvalidSeatingBatch),
             RunTransition::SeatMember { member, role } => self.seat_member(member, role),
             RunTransition::IssueAssignment { by, assignment } => {
                 self.issue_assignment(by, assignment)
@@ -298,7 +402,9 @@ impl Run {
             return Err(TransitionError::DuplicateMember);
         }
         self.member_roles.insert(member.clone(), role.clone());
-        self.occupants.insert(role.clone(), member.clone());
+        if let Some(previous) = self.occupants.insert(role.clone(), member.clone()) {
+            self.seat_bindings.remove(&previous);
+        }
         Ok(())
     }
 
@@ -348,9 +454,7 @@ impl Run {
         }
 
         let state = self.open_assignment_mut(assignment)?;
-        state.assignment.member = successor.clone();
-        // The recorded acknowledgment belongs to the previous assignee.
-        state.acknowledged = false;
+        state.reassign(successor);
         Ok(())
     }
 
@@ -414,6 +518,12 @@ impl Run {
 }
 
 impl AssignmentState {
+    fn reassign(&mut self, successor: &MemberId) {
+        self.assignment.member = successor.clone();
+        // The recorded acknowledgment belongs to the previous assignee.
+        self.acknowledged = false;
+    }
+
     fn require_open(&self) -> Result<&Self, TransitionError> {
         if self.closed {
             return Err(TransitionError::AssignmentClosed);

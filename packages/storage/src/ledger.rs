@@ -1,11 +1,20 @@
-use azami_formation::{AssignmentId, MemberId, RoleId, Run, RunEvent, RunId, RunTransition};
+use azami_formation::{
+    AssignmentId, MemberId, ReplayError, RoleId, Run, RunEvent, RunId, RunTransition, SeatBinding,
+    SeatingActor, SeatingChange, SeatingPlanError,
+};
 use sqlx::sqlite::SqliteRow;
 use sqlx::{FromRow, Row, Sqlite, SqliteExecutor, SqlitePool, Transaction};
 
 use crate::{Backend, Pool, Storage};
 
+mod seating;
 mod v1;
 mod write_secrets;
+
+use seating::{
+    SeatingPreconditions, in_formation_order, is_seating_event, same_seating_actor,
+    validate_seating, validate_seating_envelopes,
+};
 
 const SCHEMA_VERSION: i64 = 1;
 
@@ -36,6 +45,7 @@ pub struct LedgerEvent {
     pub sequence: i64,
     pub schema_version: i64,
     pub entry: NewLedgerEvent,
+    pub seating_actor: Option<SeatingActor>,
 }
 
 /// Event sequences and Run state at the end of a committed command.
@@ -45,13 +55,17 @@ pub struct LedgerCommandResult {
     pub projection: Run,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LedgerError {
     UnsupportedBackend(Backend),
     UnsupportedSchemaVersion(i64),
     InvalidEvent,
     InvalidCommand,
     CommandConflict,
+    SeatingPlanStale { current_revision: Vec<usize> },
+    InvalidSeatingPlan(SeatingPlanError),
+    RunActorRequired,
+    TargetSessionIneligible,
     ContainsSecret,
     Read,
     Write,
@@ -60,13 +74,17 @@ pub enum LedgerError {
 impl LedgerError {
     /// Returns a stable machine-readable identifier.
     #[must_use]
-    pub const fn code(self) -> &'static str {
+    pub const fn code(&self) -> &'static str {
         match self {
             Self::UnsupportedBackend(_) => "ledger_unsupported_backend",
             Self::UnsupportedSchemaVersion(_) => "ledger_unsupported_schema_version",
             Self::InvalidEvent => "ledger_invalid_event",
             Self::InvalidCommand => "ledger_invalid_command",
             Self::CommandConflict => "ledger_command_conflict",
+            Self::SeatingPlanStale { .. } => "seating_plan_stale",
+            Self::InvalidSeatingPlan(error) => error.reason.code(),
+            Self::RunActorRequired => "run_actor_required",
+            Self::TargetSessionIneligible => "target_session_ineligible",
             Self::ContainsSecret => "ledger_contains_secret",
             Self::Read => "ledger_read",
             Self::Write => "ledger_write",
@@ -87,6 +105,16 @@ impl std::fmt::Display for LedgerError {
             Self::InvalidCommand => f.write_str("Invalid lifecycle command."),
             Self::CommandConflict => {
                 f.write_str("The command ID already identifies different or ambiguous work.")
+            }
+            Self::SeatingPlanStale { .. } => {
+                f.write_str("Refresh the Run and confirm the seating plan again.")
+            }
+            Self::InvalidSeatingPlan(error) => error.fmt(f),
+            Self::RunActorRequired => {
+                f.write_str("Use the owning Operator or current coordinator.")
+            }
+            Self::TargetSessionIneligible => {
+                f.write_str("Refresh the Worker observation and select an eligible session.")
             }
             Self::ContainsSecret => {
                 f.write_str("Remove the credential from the ledger input and retry.")
@@ -116,7 +144,7 @@ impl Storage {
                 let result = self.append_run_command(std::slice::from_ref(entry)).await?;
                 Ok(result.sequences[0])
             }
-            Pool::Sqlite(pool) => append(pool, entry).await,
+            Pool::Sqlite(pool) => append(pool, entry, None).await,
             Pool::Postgres(_) => Err(LedgerError::UnsupportedBackend(Backend::Postgres)),
         }
     }
@@ -133,7 +161,33 @@ impl Storage {
         entries: &[NewLedgerEvent],
     ) -> Result<LedgerCommandResult, LedgerError> {
         match &self.pool {
-            Pool::Sqlite(pool) => append_command(pool, entries).await,
+            Pool::Sqlite(pool) => append_command(pool, entries, None).await,
+            Pool::Postgres(_) => Err(LedgerError::UnsupportedBackend(Backend::Postgres)),
+        }
+    }
+
+    /// Commits a seating command using its verified actor and observation preconditions.
+    ///
+    /// The callback checks each proposed seat only for a new command, under the write transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid command, stale plan, ineligible binding,
+    /// unauthorized actor, or failed ledger write.
+    pub async fn append_seating_command(
+        &self,
+        entries: &[NewLedgerEvent],
+        actor: &SeatingActor,
+        expected_revision: Option<&[usize]>,
+        binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
+    ) -> Result<LedgerCommandResult, LedgerError> {
+        let preconditions = SeatingPreconditions {
+            actor,
+            expected_revision,
+            binding_is_current: Box::new(binding_is_current),
+        };
+        match &self.pool {
+            Pool::Sqlite(pool) => append_command(pool, entries, Some(preconditions)).await,
             Pool::Postgres(_) => Err(LedgerError::UnsupportedBackend(Backend::Postgres)),
         }
     }
@@ -155,6 +209,25 @@ impl Storage {
 fn transition_fields(transition: &RunTransition) -> (&'static str, Option<&AssignmentId>) {
     match transition {
         RunTransition::Start(_) => ("run_started", None),
+        RunTransition::StartWithSeating { .. } => ("run_started_with_communication", None),
+        RunTransition::SeatingPlanApplied { .. } => ("seating_plan_applied", None),
+        RunTransition::SeatingHandover { assignment, by, .. } => (
+            if by.is_some() {
+                "assignment_handed_over"
+            } else {
+                "assignment_handed_over_by_operator"
+            },
+            Some(assignment),
+        ),
+        RunTransition::ChangeSeat(change) => (
+            match change {
+                SeatingChange::Add { .. } => "member_seated_with_actor",
+                SeatingChange::Vacate { .. } => "member_unseated",
+                SeatingChange::Transfer { .. } => "member_transferred",
+                SeatingChange::Reseat { .. } => "member_reseated",
+            },
+            None,
+        ),
         RunTransition::SeatMember { .. } => ("member_seated", None),
         RunTransition::IssueAssignment { assignment, .. } => {
             ("assignment_issued", Some(&assignment.id))
@@ -182,16 +255,48 @@ fn member_attribution_conflicts(transition: &RunTransition, recorded: Option<&st
 async fn append<'c>(
     executor: impl SqliteExecutor<'c>,
     entry: &NewLedgerEvent,
+    actor: Option<&SeatingActor>,
 ) -> Result<i64, LedgerError> {
     let transition = &entry.event.transition;
+    if is_seating_event(transition) != actor.is_some() {
+        return Err(LedgerError::InvalidEvent);
+    }
     let (kind, assignment) = transition_fields(transition);
+    let (actor_kind, operator_id, member, role, session_id) = match actor {
+        Some(SeatingActor::Operator { operator_id }) => (
+            Some("operator"),
+            Some(operator_id.as_str()),
+            None,
+            None,
+            None,
+        ),
+        Some(SeatingActor::Member {
+            member,
+            role,
+            session_id,
+        }) => (
+            Some("member"),
+            None,
+            Some(member.0.as_str()),
+            Some(role.0.as_str()),
+            Some(session_id.as_str()),
+        ),
+        None => (
+            None,
+            None,
+            entry.actor.member.as_ref().map(|id| id.0.as_str()),
+            entry.actor.role.as_ref().map(|id| id.0.as_str()),
+            entry.actor.session_id.as_deref(),
+        ),
+    };
     let data = v1::encode(transition).map_err(|_| LedgerError::Write)?;
-    write_secrets::validate(entry, &data)?;
+    write_secrets::validate(entry, [operator_id, member, role, session_id], &data)?;
     sqlx::query_scalar(
         "INSERT INTO azami_ledger_events (
             event_id, run_id, assignment_id, event_type, schema_version, occurred_at, source_at,
-            actor_member_id, actor_role_id, actor_session_id, node_id, command_id, causation_id, transition
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            actor_member_id, actor_role_id, actor_session_id, node_id, command_id, causation_id, transition,
+            actor_kind, actor_operator_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         RETURNING sequence",
     )
     .bind(&entry.event_id)
@@ -201,13 +306,15 @@ async fn append<'c>(
     .bind(SCHEMA_VERSION)
     .bind(entry.occurred_at)
     .bind(entry.source_at)
-    .bind(entry.actor.member.as_ref().map(|id| id.0.as_str()))
-    .bind(entry.actor.role.as_ref().map(|id| id.0.as_str()))
-    .bind(entry.actor.session_id.as_deref())
+    .bind(member)
+    .bind(role)
+    .bind(session_id)
     .bind(entry.node_id.as_deref())
     .bind(entry.command_id.as_deref())
     .bind(entry.causation_id.as_deref())
     .bind(data)
+    .bind(actor_kind)
+    .bind(operator_id)
     .fetch_one(executor)
     .await
     .map_err(|_| LedgerError::Write)
@@ -254,6 +361,7 @@ async fn recorded_range(
 async fn append_command(
     pool: &SqlitePool,
     entries: &[NewLedgerEvent],
+    seating: Option<SeatingPreconditions<'_>>,
 ) -> Result<LedgerCommandResult, LedgerError> {
     let first = entries.first().ok_or(LedgerError::InvalidCommand)?;
     let command = first
@@ -262,10 +370,12 @@ async fn append_command(
         .filter(|id| !id.trim().is_empty())
         .ok_or(LedgerError::InvalidCommand)?;
     let run = &first.event.run;
-    if entries
-        .iter()
-        .any(|entry| entry.command_id.as_deref() != Some(command) || &entry.event.run != run)
-    {
+    let actor = seating.as_ref().map(|preconditions| preconditions.actor);
+    if entries.iter().any(|entry| {
+        entry.command_id.as_deref() != Some(command)
+            || &entry.event.run != run
+            || is_seating_event(&entry.event.transition) != actor.is_some()
+    }) {
         return Err(LedgerError::InvalidCommand);
     }
 
@@ -275,16 +385,21 @@ async fn append_command(
         .await
         .map_err(|_| LedgerError::Write)?;
     if let Some(range) = recorded_range(&mut transaction, command).await? {
-        let result = replay_result(&mut transaction, run, command, entries, range).await?;
+        let result = replay_result(&mut transaction, run, command, entries, actor, range).await?;
         transaction.commit().await.map_err(|_| LedgerError::Write)?;
         return Ok(result);
     }
 
     if entries.iter().any(|entry| {
-        member_attribution_conflicts(
-            &entry.event.transition,
-            entry.actor.member.as_ref().map(|member| member.0.as_str()),
-        )
+        let recorded_member = match actor {
+            Some(SeatingActor::Member { member, .. }) => Some(member.0.as_str()),
+            Some(SeatingActor::Operator { .. }) => None,
+            None => entry.actor.member.as_ref().map(|member| member.0.as_str()),
+        };
+        if let RunTransition::SeatingHandover { by, .. } = &entry.event.transition {
+            return by.as_ref().map(|member| member.0.as_str()) != recorded_member;
+        }
+        member_attribution_conflicts(&entry.event.transition, recorded_member)
     }) {
         return Err(LedgerError::InvalidEvent);
     }
@@ -294,12 +409,23 @@ async fn append_command(
         .into_iter()
         .map(|row| row.entry.event)
         .collect();
+    if let Some(preconditions) = seating {
+        validate_seating(&mut transaction, entries, &history, preconditions).await?;
+    }
     history.extend(entries.iter().map(|entry| entry.event.clone()));
-    let projection = Run::replay(&history).map_err(|_| LedgerError::InvalidEvent)?;
+    let projection = Run::replay(&history).map_err(|error| match error {
+        ReplayError::InvalidSeatingPlan { source, .. } => LedgerError::InvalidSeatingPlan(source),
+        _ => LedgerError::InvalidEvent,
+    })?;
 
+    let entries = if actor.is_some() {
+        in_formation_order(entries, &projection)
+    } else {
+        entries.iter().collect()
+    };
     let mut sequences = Vec::with_capacity(entries.len());
     for entry in entries {
-        sequences.push(append(&mut *transaction, entry).await?);
+        sequences.push(append(&mut *transaction, entry, actor).await?);
     }
     sqlx::query(
         "INSERT INTO azami_ledger_command_results
@@ -324,6 +450,7 @@ async fn replay_result(
     run: &RunId,
     command: &str,
     entries: &[NewLedgerEvent],
+    actor: Option<&SeatingActor>,
     range: CommandRange,
 ) -> Result<LedgerCommandResult, LedgerError> {
     if range.run_id != run.0 {
@@ -340,19 +467,37 @@ async fn replay_result(
     {
         return Err(LedgerError::InvalidEvent);
     }
-    if recorded.len() != entries.len()
-        || recorded.iter().zip(entries).any(|(row, entry)| {
-            row.entry.event != entry.event
-                || row.entry.actor.member != entry.actor.member
-                || row.entry.actor.role != entry.actor.role
+    let events: Vec<_> = history.iter().map(|row| row.entry.event.clone()).collect();
+    let projection = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
+    let matching_entry = |row: &LedgerEvent, entry: &NewLedgerEvent| {
+        row.entry.event == entry.event
+            && same_seating_actor(row.seating_actor.as_ref(), actor)
+            && (actor.is_some()
+                || (row.entry.actor.member == entry.actor.member
+                    && row.entry.actor.role == entry.actor.role))
+    };
+    let matches = if actor.is_some() {
+        // Persisted events use Formation order, while the retry supplies request order.
+        let by_id: std::collections::HashMap<_, _> = recorded
+            .iter()
+            .map(|row| (row.entry.event_id.as_str(), row))
+            .collect();
+        let mut seen = std::collections::HashSet::new();
+        entries.iter().all(|entry| {
+            let id = entry.event_id.as_str();
+            seen.insert(id) && by_id.get(id).is_some_and(|row| matching_entry(row, entry))
         })
-    {
+    } else {
+        recorded
+            .iter()
+            .zip(entries)
+            .all(|(row, entry)| matching_entry(row, entry))
+    };
+    if recorded.len() != entries.len() || !matches {
         return Err(LedgerError::CommandConflict);
     }
 
     let sequences = recorded.iter().map(|row| row.sequence).collect();
-    let events: Vec<_> = history.into_iter().map(|row| row.entry.event).collect();
-    let projection = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
     Ok(LedgerCommandResult {
         sequences,
         projection,
@@ -375,6 +520,8 @@ struct EventRow {
     command_id: Option<String>,
     causation_id: Option<String>,
     transition: String,
+    actor_kind: Option<String>,
+    actor_operator_id: Option<String>,
 }
 
 impl FromRow<'_, SqliteRow> for EventRow {
@@ -396,6 +543,8 @@ impl FromRow<'_, SqliteRow> for EventRow {
             command_id: row.try_get(12)?,
             causation_id: row.try_get(13)?,
             transition: row.try_get(14)?,
+            actor_kind: row.try_get(15)?,
+            actor_operator_id: row.try_get(16)?,
         })
     }
 }
@@ -406,6 +555,21 @@ impl EventRow {
             return Err(LedgerError::UnsupportedSchemaVersion(self.schema_version));
         }
         let transition = v1::decode(&self.transition).map_err(|_| LedgerError::InvalidEvent)?;
+        let transition = match (self.actor_kind.as_deref(), transition) {
+            (
+                Some("member"),
+                RunTransition::HandoverAssignment {
+                    by,
+                    assignment,
+                    successor,
+                },
+            ) => RunTransition::SeatingHandover {
+                by: Some(by),
+                assignment,
+                successor,
+            },
+            (_, transition) => transition,
+        };
         let (kind, assignment) = transition_fields(&transition);
         if kind != self.event_type
             || assignment.map(|id| id.0.as_str()) != self.assignment_id.as_deref()
@@ -413,7 +577,32 @@ impl EventRow {
         {
             return Err(LedgerError::InvalidEvent);
         }
+        let seating_actor = match (
+            self.actor_kind.as_deref(),
+            self.actor_operator_id,
+            &self.actor_member_id,
+            &self.actor_role_id,
+            &self.actor_session_id,
+        ) {
+            (None, None, _, _, _) if !is_seating_event(&transition) => None,
+            (Some("operator"), Some(operator_id), None, None, None)
+                if is_seating_event(&transition) && !operator_id.is_empty() =>
+            {
+                Some(SeatingActor::Operator { operator_id })
+            }
+            (Some("member"), None, Some(member), Some(role), Some(session_id))
+                if is_seating_event(&transition) && !session_id.is_empty() =>
+            {
+                Some(SeatingActor::Member {
+                    member: MemberId(member.clone()),
+                    role: RoleId(role.clone()),
+                    session_id: session_id.clone(),
+                })
+            }
+            _ => return Err(LedgerError::InvalidEvent),
+        };
         Ok(LedgerEvent {
+            seating_actor,
             sequence: self.sequence,
             schema_version: self.schema_version,
             entry: NewLedgerEvent {
@@ -446,7 +635,7 @@ async fn read<'c>(
     let rows: Vec<EventRow> = sqlx::query_as(
         "SELECT sequence, event_id, run_id, assignment_id, event_type, schema_version,
             occurred_at, source_at, actor_member_id, actor_role_id, actor_session_id, node_id,
-            command_id, causation_id, transition
+            command_id, causation_id, transition, actor_kind, actor_operator_id
          FROM azami_ledger_events
          WHERE run_id = ? AND sequence <= ?
          ORDER BY sequence",
@@ -456,7 +645,12 @@ async fn read<'c>(
     .fetch_all(executor)
     .await
     .map_err(|_| LedgerError::Read)?;
-    rows.into_iter().map(EventRow::decode).collect()
+    let events = rows
+        .into_iter()
+        .map(EventRow::decode)
+        .collect::<Result<Vec<_>, _>>()?;
+    validate_seating_envelopes(&events)?;
+    Ok(events)
 }
 
 #[cfg(test)]

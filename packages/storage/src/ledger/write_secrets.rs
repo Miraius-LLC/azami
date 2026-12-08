@@ -9,19 +9,26 @@ use serde_json::Value;
 use super::{LedgerError, NewLedgerEvent};
 
 /// Check caller-supplied envelope fields and the text persisted by the codec.
-pub(super) fn validate(entry: &NewLedgerEvent, encoded: &str) -> Result<(), LedgerError> {
+pub(super) fn validate(
+    entry: &NewLedgerEvent,
+    actor_fields: [Option<&str>; 4],
+    encoded: &str,
+) -> Result<(), LedgerError> {
     let envelope = [
         Some(entry.event_id.as_str()),
         Some(entry.event.run.0.as_str()),
-        entry.actor.member.as_ref().map(|id| id.0.as_str()),
-        entry.actor.role.as_ref().map(|id| id.0.as_str()),
-        entry.actor.session_id.as_deref(),
         entry.node_id.as_deref(),
         entry.command_id.as_deref(),
         entry.causation_id.as_deref(),
     ];
     let payload = serde_json::from_str(encoded).map_err(|_| LedgerError::Write)?;
-    if envelope.into_iter().flatten().any(contains_secret) || has_secret_text(&payload) {
+    if envelope
+        .into_iter()
+        .chain(actor_fields)
+        .flatten()
+        .any(contains_secret)
+        || has_secret_text(&payload)
+    {
         return Err(LedgerError::ContainsSecret);
     }
     Ok(())
@@ -83,7 +90,35 @@ fn entropy(value: &str) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use super::contains_secret;
+    use azami_formation::{RunEvent, RunId, RunTransition};
+
+    use super::{LedgerError, NewLedgerEvent, contains_secret, validate};
+
+    #[test]
+    fn rejects_credentials_in_the_persisted_actor_fields() {
+        let entry = NewLedgerEvent {
+            event_id: "event".into(),
+            occurred_at: 1,
+            source_at: None,
+            actor: Default::default(),
+            node_id: None,
+            command_id: None,
+            causation_id: None,
+            event: RunEvent {
+                run: RunId("run".into()),
+                transition: RunTransition::SeatingPlanApplied { entries: 1 },
+            },
+        };
+        let token = ["eyJfixture", "example", "signature"].join(".");
+        for field in 0..4 {
+            let mut actor = [None; 4];
+            actor[field] = Some(token.as_str());
+            assert_eq!(
+                validate(&entry, actor, "{}"),
+                Err(LedgerError::ContainsSecret)
+            );
+        }
+    }
 
     #[test]
     fn recognizes_private_key_headers_and_signed_tokens() {

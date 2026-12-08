@@ -1,0 +1,434 @@
+//! Seating rules and atomic replay for a Formation Run.
+
+use std::collections::HashSet;
+
+use thiserror::Error;
+
+use super::{ReplayError, Run, RunEvent, RunTransition, TransitionError};
+use crate::{AssignmentId, MemberId, RoleId};
+
+/// Authenticated principal captured before a seating command changes authority.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SeatingActor {
+    Operator {
+        operator_id: String,
+    },
+    Member {
+        member: MemberId,
+        role: RoleId,
+        session_id: String,
+    },
+}
+
+/// The Worker-verified pane and session identity for a seat.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeatBinding {
+    pub node_id: String,
+    pub pane_id: String,
+    pub session_id: String,
+}
+
+impl SeatBinding {
+    fn session(&self) -> (&str, &str) {
+        (&self.node_id, &self.session_id)
+    }
+}
+
+/// One explicit change in a confirmed seating plan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SeatingChange {
+    Add {
+        role: RoleId,
+        member: MemberId,
+        binding: SeatBinding,
+    },
+    Vacate {
+        role: RoleId,
+        member: MemberId,
+    },
+    Transfer {
+        role: RoleId,
+        outgoing: MemberId,
+        successor: MemberId,
+        binding: SeatBinding,
+        assignments: Vec<AssignmentId>,
+    },
+    Reseat {
+        source: RoleId,
+        destination: RoleId,
+        member: MemberId,
+        binding: SeatBinding,
+    },
+}
+
+impl SeatingChange {
+    /// The Role that determines where an entry is recorded in Formation order.
+    #[must_use]
+    pub fn ordering_role(&self) -> &RoleId {
+        match self {
+            Self::Add { role, .. } | Self::Vacate { role, .. } | Self::Transfer { role, .. } => {
+                role
+            }
+            Self::Reseat { source, .. } => source,
+        }
+    }
+
+    /// The proposed Worker binding when this entry places a Member.
+    #[must_use]
+    pub fn target_binding(&self) -> Option<&SeatBinding> {
+        self.placement().map(|(_, _, binding)| binding)
+    }
+
+    fn withdrawal(&self) -> Option<(&RoleId, &MemberId)> {
+        match self {
+            Self::Add { .. } => None,
+            Self::Vacate { role, member } => Some((role, member)),
+            Self::Transfer { role, outgoing, .. } => Some((role, outgoing)),
+            Self::Reseat { source, member, .. } => Some((source, member)),
+        }
+    }
+
+    fn placement(&self) -> Option<(&RoleId, &MemberId, &SeatBinding)> {
+        match self {
+            Self::Add {
+                role,
+                member,
+                binding,
+            } => Some((role, member, binding)),
+            Self::Vacate { .. } => None,
+            Self::Transfer {
+                role,
+                successor,
+                binding,
+                ..
+            } => Some((role, successor, binding)),
+            Self::Reseat {
+                destination,
+                member,
+                binding,
+                ..
+            } => Some((destination, member, binding)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum SeatingError {
+    #[error("The seating plan has no entries.")]
+    EmptyPlan,
+    #[error("The Role is not defined in the Formation.")]
+    UnknownRole,
+    #[error("The expected Member no longer occupies the Role.")]
+    OccupantChanged,
+    #[error("The destination Role is occupied.")]
+    OccupiedRole,
+    #[error("The seating plan repeats a Role, Member, or session.")]
+    Conflict,
+    #[error("The Member has open Assignments.")]
+    OpenAssignments,
+    #[error("The transfer must name each open Assignment exactly once.")]
+    HandoverSetChanged,
+    #[error("The coordinator Role must remain occupied.")]
+    CoordinatorRequired,
+    #[error("The proposed pane and session cannot occupy this seat.")]
+    IneligibleSession,
+}
+
+impl SeatingError {
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::EmptyPlan | Self::UnknownRole => "invalid_arguments",
+            Self::OccupantChanged | Self::OccupiedRole => "role_occupant_changed",
+            Self::Conflict => "seating_plan_conflict",
+            Self::OpenAssignments => "member_has_open_assignments",
+            Self::HandoverSetChanged => "handover_set_changed",
+            Self::CoordinatorRequired => "coordinator_role_required",
+            Self::IneligibleSession => "target_session_ineligible",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("{reason}")]
+pub struct SeatingPlanError {
+    pub entry: Option<usize>,
+    pub role: Option<RoleId>,
+    pub assignment: Option<AssignmentId>,
+    pub reason: SeatingError,
+}
+
+impl Run {
+    /// Check the authenticated principal against the pre-command Run state.
+    pub fn can_manage_seating(&self, actor: &SeatingActor) -> bool {
+        match actor {
+            SeatingActor::Operator { operator_id } => self.operator_id() == Some(operator_id),
+            SeatingActor::Member {
+                member,
+                role,
+                session_id,
+            } => {
+                role == &self.start.definition.coordinator
+                    && self.occupant(role) == Some(member)
+                    && self
+                        .seat_binding(member)
+                        .is_some_and(|binding| &binding.session_id == session_id)
+            }
+        }
+    }
+
+    /// Identifies the seating state and open work relevant to a confirmed plan.
+    pub fn seating_revision(&self, changes: &[SeatingChange]) -> Vec<usize> {
+        let mut members: Vec<_> = changes
+            .iter()
+            .filter_map(SeatingChange::withdrawal)
+            .map(|(_, member)| member)
+            .collect();
+        members.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+        members.dedup();
+        std::iter::once(self.last_seating_change)
+            .chain(
+                members
+                    .into_iter()
+                    .map(|member| self.last_open_work_change.get(member).copied().unwrap_or(0)),
+            )
+            .collect()
+    }
+
+    /// The recorded binding of a seated Member, if the Event carried one.
+    pub fn seat_binding(&self, member: &MemberId) -> Option<&SeatBinding> {
+        self.seat_bindings.get(member)
+    }
+
+    /// Validate against one base and apply the final seating atomically.
+    ///
+    /// The caller supplies already-authorized, current observations. On
+    /// failure, the original seating and Assignments remain intact.
+    pub fn apply_seating_plan(
+        &mut self,
+        changes: &[SeatingChange],
+    ) -> Result<(), SeatingPlanError> {
+        if changes.is_empty() {
+            return Err(SeatingPlanError {
+                entry: None,
+                role: None,
+                assignment: None,
+                reason: SeatingError::EmptyPlan,
+            });
+        }
+
+        let withdrawals: HashSet<_> = changes
+            .iter()
+            .filter_map(SeatingChange::withdrawal)
+            .map(|(role, _)| role)
+            .collect();
+        let coordinator = &self.start.definition.coordinator;
+        let coordinator_placed = changes.iter().any(|change| {
+            change
+                .placement()
+                .is_some_and(|(role, _, _)| role == coordinator)
+        });
+        let mut withdrawn = HashSet::new();
+        let mut placed = HashSet::new();
+        let mut members = HashSet::new();
+        let mut sessions = HashSet::new();
+
+        for (index, change) in changes.iter().enumerate() {
+            let reject = |role: &RoleId, reason, assignment| SeatingPlanError {
+                entry: Some(index),
+                role: Some(role.clone()),
+                assignment,
+                reason,
+            };
+            if let Some((role, member)) = change.withdrawal() {
+                if self.occupant(role) != Some(member) {
+                    return Err(reject(role, SeatingError::OccupantChanged, None));
+                }
+                if !withdrawn.insert(role) {
+                    return Err(reject(role, SeatingError::Conflict, None));
+                }
+                let open = self.open_assignments_for(member);
+                if let SeatingChange::Transfer { assignments, .. } = change {
+                    let supplied: HashSet<_> = assignments.iter().collect();
+                    let missing = open.iter().find(|id| !supplied.contains(*id));
+                    let extra = assignments.iter().find(|id| !open.contains(id));
+                    if supplied.len() != assignments.len() || missing.is_some() || extra.is_some() {
+                        return Err(reject(
+                            role,
+                            SeatingError::HandoverSetChanged,
+                            missing.copied().or(extra).cloned(),
+                        ));
+                    }
+                } else if let Some(assignment) = open.first() {
+                    return Err(reject(
+                        role,
+                        SeatingError::OpenAssignments,
+                        Some((*assignment).clone()),
+                    ));
+                }
+                if role == coordinator
+                    && !coordinator_placed
+                    && matches!(change, SeatingChange::Vacate { .. })
+                {
+                    return Err(reject(role, SeatingError::CoordinatorRequired, None));
+                }
+            }
+            if let Some((role, member, binding)) = change.placement() {
+                if !self
+                    .start
+                    .definition
+                    .roles
+                    .iter()
+                    .any(|candidate| candidate.id == *role)
+                {
+                    return Err(reject(role, SeatingError::UnknownRole, None));
+                }
+                if self.occupant(role).is_some() && !withdrawals.contains(role) {
+                    return Err(reject(role, SeatingError::OccupiedRole, None));
+                }
+                if !placed.insert(role)
+                    || !members.insert(member)
+                    || !sessions.insert(binding.session())
+                {
+                    return Err(reject(role, SeatingError::Conflict, None));
+                }
+                let base_binding = self.seat_binding(member);
+                if let SeatingChange::Reseat { source, .. } = change {
+                    if source == role || base_binding != Some(binding) {
+                        return Err(reject(role, SeatingError::IneligibleSession, None));
+                    }
+                } else {
+                    if self.member_roles.contains_key(member) {
+                        return Err(reject(role, SeatingError::Conflict, None));
+                    }
+                    if self
+                        .seat_bindings
+                        .values()
+                        .any(|seat| seat.session() == binding.session())
+                    {
+                        return Err(reject(role, SeatingError::IneligibleSession, None));
+                    }
+                }
+            }
+        }
+
+        if !coordinator_placed
+            && (withdrawals.contains(coordinator) || self.occupant(coordinator).is_none())
+        {
+            let entry = changes.iter().position(|change| {
+                change
+                    .withdrawal()
+                    .is_some_and(|(role, _)| role == coordinator)
+            });
+            return Err(SeatingPlanError {
+                entry,
+                role: Some(coordinator.clone()),
+                assignment: None,
+                reason: SeatingError::CoordinatorRequired,
+            });
+        }
+
+        for change in changes {
+            if let Some((role, member)) = change.withdrawal() {
+                self.occupants.remove(role);
+                self.seat_bindings.remove(member);
+            }
+        }
+        for change in changes {
+            if let Some((role, member, binding)) = change.placement() {
+                self.occupants.insert(role.clone(), member.clone());
+                self.member_roles.insert(member.clone(), role.clone());
+                self.seat_bindings.insert(member.clone(), binding.clone());
+            }
+            if let SeatingChange::Transfer {
+                successor,
+                assignments,
+                ..
+            } = change
+            {
+                for id in assignments {
+                    let state = self
+                        .assignments
+                        .get_mut(id)
+                        .expect("validated open Assignment");
+                    state.reassign(successor);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn open_assignments_for(&self, member: &MemberId) -> Vec<&AssignmentId> {
+        let mut ids: Vec<_> = self
+            .assignments
+            .iter()
+            .filter(|(_, state)| state.assignment.member == *member && !state.closed)
+            .map(|(id, _)| id)
+            .collect();
+        ids.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+        ids
+    }
+
+    pub(super) fn replay_seating_batch(
+        &mut self,
+        events: &[RunEvent],
+        first: usize,
+        count: usize,
+        initial: bool,
+    ) -> Result<usize, ReplayError> {
+        let invalid = || ReplayError::InvalidEvent {
+            index: first.saturating_sub(1),
+            source: TransitionError::InvalidSeatingBatch,
+        };
+        let end = first.checked_add(count).ok_or_else(invalid)?;
+        let batch = events.get(first..end).ok_or_else(invalid)?;
+        let mut changes = Vec::new();
+        for event in batch {
+            if event.run != self.id {
+                return Err(invalid());
+            }
+            match &event.transition {
+                RunTransition::ChangeSeat(change)
+                    if !initial || matches!(change, SeatingChange::Add { .. }) =>
+                {
+                    changes.push(change.clone());
+                }
+                RunTransition::SeatingHandover {
+                    assignment,
+                    successor,
+                    ..
+                } if !initial => match changes.last_mut() {
+                    Some(SeatingChange::Transfer {
+                        successor: expected,
+                        assignments,
+                        ..
+                    }) if successor == expected => {
+                        assignments.push(assignment.clone());
+                    }
+                    _ => return Err(invalid()),
+                },
+                _ => return Err(invalid()),
+            }
+        }
+        self.apply_seating_plan(&changes)
+            .map_err(|source| ReplayError::InvalidSeatingPlan {
+                index: first.saturating_sub(1),
+                source,
+            })?;
+        self.event_count = end;
+        self.last_seating_change = end - 1;
+        for change in changes {
+            if let SeatingChange::Transfer {
+                outgoing,
+                successor,
+                assignments,
+                ..
+            } = change
+                && !assignments.is_empty()
+            {
+                self.last_open_work_change.insert(outgoing, end - 1);
+                self.last_open_work_change.insert(successor, end - 1);
+            }
+        }
+        Ok(end)
+    }
+}

@@ -49,6 +49,12 @@ fn policy(backend: Backend, version: i64) -> Option<Policy> {
             upgrade_bound: None,
             minimum: BASELINE_GENERATION,
         }),
+        // Nullable columns preserve the existing event envelope and require no backfill.
+        (Backend::Sqlite, 4) => Some(Policy {
+            fresh_bound: Duration::from_secs(1),
+            upgrade_bound: Some(Duration::from_secs(1)),
+            minimum: BASELINE_GENERATION,
+        }),
         #[cfg(test)]
         // Synthetic upgrade shared by the rollback and old-image tests.
         (_, 999) => Some(Policy {

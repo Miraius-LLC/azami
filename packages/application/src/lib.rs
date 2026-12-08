@@ -2,8 +2,11 @@
 
 use std::sync::Arc;
 
-use azami_formation::{ReplayError, Run, RunId};
-use azami_storage::{LedgerError, Storage};
+use azami_formation::{
+    ReplayError, Run, RunEvent, RunId, RunStart, RunTransition, SeatBinding, SeatingActor,
+    SeatingChange,
+};
+use azami_storage::{LedgerActor, LedgerCommandResult, LedgerError, NewLedgerEvent, Storage};
 use thiserror::Error;
 
 /// Failure to reconstruct the committed state of a Run.
@@ -20,10 +23,155 @@ pub struct RunLifecycle {
     storage: Arc<Storage>,
 }
 
+/// Command metadata supplied by the server after authenticating the caller
+/// and authorizing access to the repository.
+/// The actor is derived from that authenticated identity.
+pub struct SeatingCommand<'a> {
+    pub run: &'a RunId,
+    pub command_id: &'a str,
+    pub occurred_at: i64,
+    pub actor: &'a SeatingActor,
+}
+
+/// Start facts and the initial seats to commit with the new Run.
+#[derive(Clone)]
+pub struct InitialSeating {
+    pub start: RunStart,
+    pub operator_id: String,
+    pub communication_tag: Option<String>,
+    pub source_run: Option<RunId>,
+    pub seats: Vec<SeatingChange>,
+}
+
 impl RunLifecycle {
     #[must_use]
     pub fn new(storage: Arc<Storage>) -> Self {
         Self { storage }
+    }
+
+    /// Creates a Run and its initial seats as one command.
+    ///
+    /// The server supplies authenticated identity and verifies affected Worker
+    /// bindings against their expected observations using the callback. A matching replay skips live observations.
+    ///
+    /// # Errors
+    ///
+    /// Returns the ledger error if the command cannot be committed.
+    pub async fn start_with_seating(
+        &self,
+        command: &SeatingCommand<'_>,
+        initial: InitialSeating,
+        binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
+    ) -> Result<LedgerCommandResult, LedgerError> {
+        let header = RunTransition::StartWithSeating {
+            start: initial.start,
+            operator_id: initial.operator_id,
+            communication_tag: initial.communication_tag,
+            source_run: initial.source_run,
+            seats: initial.seats.len(),
+        };
+        self.commit_seating(
+            command,
+            header,
+            initial
+                .seats
+                .into_iter()
+                .map(RunTransition::ChangeSeat)
+                .collect(),
+            None,
+            binding_is_current,
+        )
+        .await
+    }
+
+    /// Applies a confirmed seating plan against its Run revision.
+    ///
+    /// # Errors
+    ///
+    /// Returns the ledger error if the command cannot be committed, including
+    /// a stale revision or an ineligible observed binding.
+    pub async fn apply_seating_plan(
+        &self,
+        command: &SeatingCommand<'_>,
+        expected_revision: &[usize],
+        changes: &[SeatingChange],
+        binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
+    ) -> Result<LedgerCommandResult, LedgerError> {
+        let mut transitions = Vec::new();
+        for mut change in changes.iter().cloned() {
+            let handovers = match &mut change {
+                SeatingChange::Transfer {
+                    successor,
+                    assignments,
+                    ..
+                } => {
+                    let mut assignments = std::mem::take(assignments);
+                    assignments.sort_by(|left, right| left.0.cmp(&right.0));
+                    let by = match command.actor {
+                        SeatingActor::Operator { .. } => None,
+                        SeatingActor::Member { member, .. } => Some(member.clone()),
+                    };
+                    assignments
+                        .into_iter()
+                        .map(|assignment| RunTransition::SeatingHandover {
+                            assignment,
+                            successor: successor.clone(),
+                            by: by.clone(),
+                        })
+                        .collect()
+                }
+                _ => Vec::new(),
+            };
+            transitions.push(RunTransition::ChangeSeat(change));
+            transitions.extend(handovers);
+        }
+
+        let header = RunTransition::SeatingPlanApplied {
+            entries: transitions.len(),
+        };
+        self.commit_seating(
+            command,
+            header,
+            transitions,
+            Some(expected_revision),
+            binding_is_current,
+        )
+        .await
+    }
+
+    async fn commit_seating(
+        &self,
+        command: &SeatingCommand<'_>,
+        header: RunTransition,
+        changes: Vec<RunTransition>,
+        expected_revision: Option<&[usize]>,
+        binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
+    ) -> Result<LedgerCommandResult, LedgerError> {
+        let entries: Vec<_> = std::iter::once(header)
+            .chain(changes)
+            .enumerate()
+            .map(|(index, transition)| NewLedgerEvent {
+                event_id: format!("seating:{}:{index}", command.command_id),
+                occurred_at: command.occurred_at,
+                source_at: None,
+                actor: LedgerActor::default(),
+                node_id: None,
+                command_id: Some(command.command_id.to_owned()),
+                causation_id: None,
+                event: RunEvent {
+                    run: command.run.clone(),
+                    transition,
+                },
+            })
+            .collect();
+        self.storage
+            .append_seating_command(
+                &entries,
+                command.actor,
+                expected_revision,
+                binding_is_current,
+            )
+            .await
     }
 
     /// Reconstructs a Run from its committed Events.

@@ -13,7 +13,8 @@ use serde::{Deserialize, Serialize};
 pub use definition::{AssignmentDefaults, FormationDefinition, FormationParseError, Role, RoleId};
 pub use run::{
     AssignmentState, ReplayError, Report, ReportId, ReportKind, Run, RunEvent, RunId, RunStart,
-    RunTransition, TransitionError,
+    RunTransition, SeatBinding, SeatingActor, SeatingChange, SeatingError, SeatingPlanError,
+    TransitionError,
 };
 
 /// Identifier of a formation.
