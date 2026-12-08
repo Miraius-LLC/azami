@@ -42,6 +42,27 @@ On GitHub, open a pull request from your branch to `develop` in the azami
 repository. Explain what changed and why, link the relevant issue, OpenSpec
 proposal, or ADR when one exists, and include the checks you ran.
 
+### Design and review
+
+Account for implementation effort and runtime cost. Measure the affected
+workflow when comparing speed, using the same inputs and entry point.
+Keep versioning, release notes, and compatible migrations in scope when
+the change needs them.
+
+Check correctness and answer these four questions during review.
+
+- Does a change to one rule require edits to copies, lists, or records elsewhere?
+- Does each piece support the current workflow? Leave deferred features out
+  of the current specification.
+- Can the next contributor find the relevant code and tell where a change belongs?
+- Does each type, function, and crate have a clear and focused responsibility?
+
+Use existing permissions and context for routine operations. For rare
+operations with consequences that are hard to undo, put the safeguard at
+the point where the action takes effect. Remove unused code, configuration,
+and tests unless they serve a documented purpose. Verify the affected
+behavior after a removal with the same care as after an addition.
+
 ## Propose a change
 
 Start with an OpenSpec proposal before changing user-visible behavior, such
