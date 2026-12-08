@@ -54,12 +54,7 @@ Coordinator decisions SHALL preserve those requirements.
 Formation SHALL record `candidate_accepted` for a policy-qualified Candidate
 and its fixed target ref. The evaluator SHALL authorize it automatically
 with effective `shipping.automatic` enabled. The coordinator SHALL accept it
-explicitly with that setting disabled. The server SHALL hand off only
-committed authorizations to the current eligible Member in the declared
-Shipper Role, or the coordinator Role when `shipper` is omitted. That
-Member SHALL perform the Git operation. The server SHALL expose the
-recorded authorization and available Delivery evidence through authorized
-`status` or `inbox` reads.
+explicitly with that setting disabled.
 
 #### Scenario: Hand off an automatically accepted Candidate
 
@@ -72,6 +67,14 @@ recorded authorization and available Delivery evidence through authorized
 - **WHEN** the Candidate passes all required gates and automatic acceptance is disabled, including by a server deployment lock
 - **THEN** the Candidate awaits the coordinator's decision
 - **AND** the handoff becomes available only after the coordinator's acceptance commits
+
+### Requirement: Hand off a recorded authorization
+
+The server SHALL hand off committed authorizations to the current eligible
+Member in the declared Shipper Role, or the coordinator Role when
+`shipper` is omitted. That Member SHALL perform the Git operation. The
+server SHALL expose the authorization and available Delivery evidence
+through authorized `status` or `inbox` reads.
 
 #### Scenario: Await an occupied Shipper Role
 
@@ -139,10 +142,6 @@ Verified landing SHALL require evidence that the fixed Candidate head
 is an ancestor of the observed target tip in the same repository.
 Repositories using this workflow in v0.0.2 SHALL use
 fast-forward or merge commits. Only the server verifier SHALL record verified landing or stop outcomes.
-A Shipper Member SHALL be able to notify an authorized Run recipient
-through the Formation CLI's `send` operation. The notification SHALL
-preserve the sender's identity and can prompt verification. Assignment
-reporting authority remains with the existing Formation CLI contract.
 
 #### Scenario: Record a verified landing
 
@@ -172,6 +171,19 @@ reporting authority remains with the existing Formation CLI contract.
 - **WHEN** verification establishes a stop for one target
 - **THEN** only work on that target or dependent Candidates waits for resolution
 - **AND** the server continues processing unrelated work
+
+### Requirement: Allow a Shipper Member to notify a Run recipient
+
+A Shipper Member SHALL be able to notify an authorized Run recipient
+through the Formation CLI's `send` operation. The notification SHALL
+preserve the sender's identity. Assignment reporting authority remains
+with the existing Formation CLI contract.
+
+#### Scenario: Signal a completed manual Git operation
+
+- **WHEN** a Shipper Member sends a notice about a Git operation
+- **THEN** the notice can prompt the server to verify the outcome
+- **AND** verification still requires attributed Git evidence
 
 ### Requirement: Close a code Assignment with verified causation
 
