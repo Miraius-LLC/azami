@@ -20,6 +20,7 @@ use crate::{
 pub const DISPLAY_LANGUAGE_ENV: &str = "AZAMI_LANG";
 const SERVER_URL_ENV: &str = "AZAMI_SERVER_URL";
 const LANG_OPTION: &str = "--lang";
+pub(crate) const GUIDANCE_ROLES: &str = "guidance.roles";
 const SERVER_URL_OPTION: &str = "--server-url";
 const UNARY_DEADLINE: &str = "client.unary_deadline_ms";
 const DELIVERY_DEADLINE: &str = "delivery.deadline_ms";
@@ -392,7 +393,7 @@ impl<'a> WorkflowValues<'a> {
                 key.clone(),
                 Resolved {
                     value: value.clone(),
-                    origin: field("guidance.roles"),
+                    origin: field(GUIDANCE_ROLES),
                 },
             )
         }));

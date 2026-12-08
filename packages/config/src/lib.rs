@@ -1,5 +1,6 @@
 //! Shared configuration file discovery and decoding.
 
+mod explain;
 mod resolve;
 mod schema;
 mod verification;
@@ -10,6 +11,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub use explain::{
+    ConfigExplanation, ExplainedLock, ExplainedSetting, ExplainedSource, PublicValue, SourceKind,
+};
 pub use resolve::{
     DISPLAY_LANGUAGE_ENV, DisplayPreference, Environment, Execution, FileLayer, Invocation, Origin,
     ResolveError, ResolveInputs, Resolved, ResolvedSettings, ServerDefaults, WorkflowOptions,

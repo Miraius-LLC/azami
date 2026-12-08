@@ -5,7 +5,7 @@ use std::{
     path::PathBuf,
 };
 
-use serde::{Deserialize, Deserializer, de};
+use serde::{Deserialize, Deserializer, Serialize, de};
 use url::Url;
 
 /// Global settings from the versioned system file.
@@ -155,7 +155,7 @@ pub enum CheckMode {
     Rules(Vec<CheckRule>),
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CheckRule {
     pub paths: Vec<String>,
@@ -196,17 +196,17 @@ fn deserialize_origin<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Opti
 
 pub(crate) fn parse_origin(value: &str) -> Result<Url, ()> {
     let origin = Url::parse(value).map_err(|_| ())?;
-    if !matches!(origin.scheme(), "http" | "https")
-        || origin.host().is_none()
-        || !origin.username().is_empty()
-        || origin.password().is_some()
-        || origin.path() != "/"
-        || origin.query().is_some()
-        || origin.fragment().is_some()
-    {
-        return Err(());
-    }
-    Ok(origin)
+    is_public_origin(&origin).then_some(origin).ok_or(())
+}
+
+pub(crate) fn is_public_origin(origin: &Url) -> bool {
+    matches!(origin.scheme(), "http" | "https")
+        && origin.host().is_some()
+        && origin.username().is_empty()
+        && origin.password().is_none()
+        && origin.path() == "/"
+        && origin.query().is_none()
+        && origin.fragment().is_none()
 }
 
 // Match the original server reader's field names and types. The user

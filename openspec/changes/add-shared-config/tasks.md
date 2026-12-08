@@ -31,10 +31,13 @@
 
 ## 3. Explain and verify
 
-- [ ] 3.1 Implement `azami config explain` and JSON output, stable source
-  identifiers, secret omission, and actionable failure reporting. Extend the shared
-  CLI failure table with `invalid_configuration` and verify the code, exit
-  status, output streams, and next command.
+- [x] 3.1.1 Expose a serializable explanation of public resolved values
+  with stable keys and source identifiers. Keep lock declarations and
+  winning values separate, and test credential omission.
+- [ ] 3.1.2 Implement `azami config explain` and JSON output with actionable
+  failure reporting. Extend the shared CLI failure table with
+  `invalid_configuration` and verify the code, exit status, output
+  streams, and next command.
 - [x] 3.2 Document the versioned file and server-only user-file migration.
   Link the repository config documentation to ADR 0008 and document both
   lookup paths and the `[shipping.checks]` section it refers to.

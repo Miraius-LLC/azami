@@ -72,6 +72,13 @@ only the validator against in-memory source text. Record instructions,
 elapsed time, and equivalent typed output before comparing parser
 changes. Workflow parsing latency has not been measured.
 
+Measure explanation separately from resolution by reusing an already
+resolved snapshot with system, user, repository, and Formation origins.
+Include declared locks and compare the serialized public values and
+source identifiers before comparing timings. Exclude argument parsing
+and output streams from this measurement. Explanation serialization
+latency has not been measured.
+
 ## Server configuration compatibility
 
 Test absent, legacy server-only, and versioned shared files separately.
