@@ -2,6 +2,7 @@
 
 mod catalog;
 mod failure;
+pub mod formation_picker;
 mod help;
 mod presentation;
 

@@ -1,0 +1,180 @@
+use azami_cli::formation_picker::{
+    Input, Outcome, Pane, Picker, PickerClient, PickerText, Plan, Run, View,
+};
+use azami_i18n::Language;
+use thiserror::Error;
+
+struct Fixture {
+    view: View,
+    submitted: Vec<Plan>,
+    fail_apply: bool,
+}
+
+#[derive(Debug, Error)]
+#[error("the fixture lost the response")]
+struct LostResponse;
+
+impl PickerClient for Fixture {
+    type Error = LostResponse;
+
+    fn read(&mut self) -> Result<View, Self::Error> {
+        Ok(self.view.clone())
+    }
+
+    fn apply(&mut self, plan: Plan) -> Result<(), Self::Error> {
+        self.submitted.push(plan);
+        if self.fail_apply {
+            Err(LostResponse)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+fn fixture(run: Run, roles: [Option<usize>; 2]) -> Fixture {
+    Fixture {
+        view: View {
+            run,
+            roles: vec!["Lead".into(), "Implementer".into()],
+            panes: ["Editor", "Tests"]
+                .into_iter()
+                .enumerate()
+                .map(|(index, label)| Pane {
+                    id: format!("internal-pane-{index}"),
+                    label: label.into(),
+                    role: roles[index],
+                })
+                .collect(),
+        },
+        submitted: Vec::new(),
+        fail_apply: false,
+    }
+}
+
+#[test]
+fn cycles_in_formation_order_and_only_enter_applies() {
+    let mut client = fixture(
+        Run::New {
+            formation: "Release".into(),
+        },
+        [None, None],
+    );
+    let mut picker = Picker::open(&mut client).unwrap();
+    assert_eq!(picker.input(Input::Left).unwrap(), Outcome::Editing);
+    assert_eq!(picker.rows()[0].role, Some("Implementer"));
+    picker.input(Input::Right).unwrap();
+    assert_eq!(picker.rows()[0].role, None);
+    picker.input(Input::Right).unwrap();
+    picker.input(Input::Down).unwrap();
+    picker.input(Input::Right).unwrap();
+    assert_eq!(picker.input(Input::Enter).unwrap(), Outcome::Conflict);
+    picker.input(Input::Right).unwrap();
+    let rows = picker.rows();
+    assert_eq!(rows[0].role, Some("Lead"));
+    assert_eq!(rows[1].role, Some("Implementer"));
+    assert!(rows[1].focused);
+    assert_eq!(picker.input(Input::Enter).unwrap(), Outcome::Applied);
+    assert_eq!(picker.input(Input::Enter).unwrap(), Outcome::Applied);
+    drop(picker);
+    assert_eq!(client.submitted.len(), 1);
+    assert_eq!(client.submitted[0].seats[0].role.as_deref(), Some("Lead"));
+    assert_eq!(
+        client.submitted[0].seats[1].role.as_deref(),
+        Some("Implementer")
+    );
+}
+
+#[test]
+fn escape_discards_edits_even_if_enter_follows() {
+    let mut client = fixture(
+        Run::New {
+            formation: "Release".into(),
+        },
+        [None, None],
+    );
+    let mut picker = Picker::open(&mut client).unwrap();
+    picker.input(Input::Right).unwrap();
+    assert_eq!(picker.input(Input::Esc).unwrap(), Outcome::Discarded);
+    assert_eq!(picker.input(Input::Enter).unwrap(), Outcome::Discarded);
+    drop(picker);
+    assert!(client.submitted.is_empty());
+}
+
+#[test]
+fn localizes_controls_and_displays_names_instead_of_ids() {
+    let mut client = fixture(
+        Run::Active {
+            id: "internal-run".into(),
+            formation: "Release".into(),
+            started_at: "2026-12-08 12:00 UTC".into(),
+        },
+        [Some(0), None],
+    );
+    let mut picker = Picker::open(&mut client).unwrap();
+    picker.input(Input::Right).unwrap();
+    let english = PickerText::new(Language::English)
+        .unwrap()
+        .render(&picker)
+        .unwrap();
+    let japanese = PickerText::new(Language::Japanese)
+        .unwrap()
+        .render(&picker)
+        .unwrap();
+    for screen in [&english, &japanese] {
+        assert!(screen.contains("Release"));
+        assert!(screen.contains("2026-12-08 12:00 UTC"));
+        assert!(screen.contains("> Editor"));
+        assert!(screen.contains("Implementer"));
+        assert!(!screen.contains("internal-"));
+    }
+    assert!(english.contains("Unassigned"));
+    assert!(japanese.contains("未割り当て"));
+}
+
+#[test]
+fn an_active_run_draft_can_move_a_role_between_panes() {
+    let mut client = fixture(
+        Run::Active {
+            id: "internal-run".into(),
+            formation: "Release".into(),
+            started_at: "2026-12-08 12:00 UTC".into(),
+        },
+        [Some(0), None],
+    );
+    {
+        let mut picker = Picker::open(&mut client).unwrap();
+        picker.input(Input::Left).unwrap();
+        picker.input(Input::Down).unwrap();
+        picker.input(Input::Right).unwrap();
+        assert_eq!(picker.input(Input::Enter).unwrap(), Outcome::Applied);
+    }
+    let [plan] = client.submitted.as_slice() else {
+        panic!("expected one draft");
+    };
+    assert!(matches!(&plan.run, Run::Active { id, .. } if id == "internal-run"));
+    assert_eq!(plan.seats[0].pane_id, "internal-pane-0");
+    assert_eq!(plan.seats[0].role, None);
+    assert_eq!(plan.seats[1].pane_id, "internal-pane-1");
+    assert_eq!(plan.seats[1].role.as_deref(), Some("Lead"));
+}
+
+#[test]
+fn a_failed_apply_does_not_resubmit_on_a_repeated_enter() {
+    let mut client = fixture(
+        Run::New {
+            formation: "Release".into(),
+        },
+        [None, None],
+    );
+    client.fail_apply = true;
+    {
+        let mut picker = Picker::open(&mut client).unwrap();
+        picker.input(Input::Right).unwrap();
+        assert!(picker.input(Input::Enter).is_err());
+        assert_eq!(
+            picker.input(Input::Enter).unwrap(),
+            Outcome::SubmissionFailed
+        );
+    }
+    assert_eq!(client.submitted.len(), 1);
+}

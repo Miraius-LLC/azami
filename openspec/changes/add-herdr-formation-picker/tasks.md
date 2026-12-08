@@ -30,6 +30,12 @@ view through `add-server-client`, and the public localization API from
 
 - [ ] 2.1 Implement pane focus, bidirectional cycling through Unassigned
   and the definition's ordered Roles, Enter to apply, and Esc to discard.
+  - [x] 2.1.1 Exercise the draft and its English and Japanese display
+    through a fixture client. Verify cyclic Role selection, focus changes,
+    confirmation, discard, and that internal identifiers stay out of the
+    display.
+  - [ ] 2.1.2 Connect the Herdr popup's keyboard input and redraw loop to
+    the draft and the server client.
 - [ ] 2.2 Verify that changing focus preserves the draft and that only a
   confirmation changes seating. Exercise both starting a Run and adding,
   removing, and moving panes in an active Run.
