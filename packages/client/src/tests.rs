@@ -53,7 +53,7 @@ use http::{HeaderMap, Response, StatusCode, header};
 use secrecy::SecretString;
 use tokio::{net::TcpListener, task::JoinHandle};
 
-use super::{Client, ClientError, Credential};
+use super::{Client, ClientError, Credential, UNARY_RETRY_DELAY};
 
 struct TestServer {
     origin: String,
@@ -231,29 +231,55 @@ async fn retries_transient_handshake_once() {
 }
 
 #[tokio::test]
-async fn replays_the_same_v1_run_start_after_a_lost_response() {
+async fn replays_the_same_v1_run_start_with_the_remaining_budget() {
+    use std::sync::Mutex;
+
     use azami_protocol::azami::v1::{
         FORMATION_SERVICE_START_RUN_SPEC, StartRunRequest, StartRunResponse,
     };
 
-    let commits = Arc::new(std::sync::Mutex::new(Option::<StartRunRequest>::None));
+    #[derive(Default)]
+    struct RunStartTrace {
+        committed: Option<StartRunRequest>,
+        requests: Vec<(&'static str, u64)>,
+    }
+
+    fn timeout_ms(headers: &HeaderMap) -> u64 {
+        headers["connect-timeout-ms"]
+            .to_str()
+            .expect("the Connect timeout is ASCII")
+            .parse()
+            .expect("the Connect timeout is an integer")
+    }
+
+    let trace = Arc::new(Mutex::new(RunStartTrace::default()));
     let router = Router::new()
         .route(
             HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure,
-            post(|| async { handshake_response(1, 1, 1) }),
+            post(
+                |State(trace): State<Arc<Mutex<RunStartTrace>>>, headers: HeaderMap| async move {
+                    trace
+                        .lock()
+                        .unwrap()
+                        .requests
+                        .push(("handshake", timeout_ms(&headers)));
+                    handshake_response(1, 1, 1)
+                },
+            ),
         )
         .route(
             FORMATION_SERVICE_START_RUN_SPEC.procedure,
             post(
-                |State(commits): State<Arc<std::sync::Mutex<Option<StartRunRequest>>>>,
+                |State(trace): State<Arc<Mutex<RunStartTrace>>>,
                  headers: HeaderMap,
                  body: Bytes| async move {
                     assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture-credential");
                     let request = StartRunRequest::decode(&mut body.as_ref()).unwrap();
-                    let mut committed = commits.lock().unwrap();
-                    match &*committed {
+                    let mut trace = trace.lock().unwrap();
+                    trace.requests.push(("start", timeout_ms(&headers)));
+                    match &trace.committed {
                         None => {
-                            *committed = Some(request);
+                            trace.committed = Some(request);
                             StatusCode::SERVICE_UNAVAILABLE.into_response()
                         }
                         Some(original) => {
@@ -267,20 +293,40 @@ async fn replays_the_same_v1_run_start_after_a_lost_response() {
                 },
             ),
         )
-        .with_state(commits.clone());
+        .with_state(trace.clone());
     let server = TestServer::start(router).await;
+    let budget_ms = 4_000;
+    let client = Client::new(
+        &server.origin,
+        budget_ms,
+        Credential::Client(SecretString::from("fixture-credential")),
+    )
+    .unwrap();
     let request = StartRunRequest {
         command_id: "fixture-command".to_owned(),
         formation_toml: "version = 1".to_owned(),
         ..Default::default()
     };
-    let reply = client(&server.origin)
-        .start_run(request.clone())
-        .await
-        .unwrap();
+    let reply = client.start_run(request.clone()).await.unwrap();
 
     assert_eq!(reply.run_id, "fixture-run");
-    assert_eq!(*commits.lock().unwrap(), Some(request));
+    let trace = trace.lock().unwrap();
+    assert_eq!(trace.committed, Some(request));
+    let [
+        ("handshake", first_handshake),
+        ("start", first_start),
+        ("handshake", second_handshake),
+        ("start", second_start),
+    ] = trace.requests.as_slice()
+    else {
+        panic!("expected one handshake per attempt: {:?}", trace.requests);
+    };
+    assert!(*first_handshake <= budget_ms);
+    assert!(*first_start <= *first_handshake);
+    // Allow one millisecond for the precision of the relative wire timeout.
+    let minimum_elapsed = UNARY_RETRY_DELAY.as_millis() - 1;
+    assert!(u128::from(*second_handshake) + minimum_elapsed <= u128::from(*first_start));
+    assert!(0 < *second_start && *second_start <= *second_handshake);
 }
 
 #[tokio::test]

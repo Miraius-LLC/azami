@@ -35,7 +35,7 @@
   baseline. Record results and any adoption decision under `docs/experiments/`.
 - [ ] 2.5 Exercise picker refresh through the shared client and rejection of a
   seating proposal after a displayed pane-to-session binding revision becomes stale.
-- [ ] 2.6 Verify that a resolved unary budget bounds the call and its retry.
+- [x] 2.6 Verify that a resolved unary budget bounds the call and its retry.
 - [ ] 2.7 Exercise operator and coordinator credentials on Run control calls.
   Verify the recorded actor and that a changed pane-to-session binding
   prevents Member token issuance without falling back to another credential.
