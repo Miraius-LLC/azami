@@ -18,7 +18,7 @@ async fn main() -> ExitCode {
 }
 
 async fn run() -> Result<(), Failure> {
-    let Some(command) = azami_cli::parse()? else {
+    let Some(command) = azami_cli::parse()?.command else {
         return Ok(());
     };
     match command {

@@ -285,9 +285,12 @@ name = "azami-cli"
 version = "0.0.1"
 dependencies = [
  "azami-client",
+ "azami-config",
+ "azami-i18n",
  "clap",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror",
 ]
 

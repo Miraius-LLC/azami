@@ -199,7 +199,13 @@ const DEPENDENCY_RULES: &[DependencyRule] = &[
     DependencyRule {
         crates: &["azami-cli"],
         row: "apps/cli",
-        allowed: Some(LOCALIZED_SURFACE_DEPENDENCIES),
+        allowed: Some(&[
+            "packages/client",
+            "packages/config",
+            "packages/i18n",
+            "packages/protocol",
+            "domain/",
+        ]),
     },
     DependencyRule {
         crates: &["azami-mcp"],
@@ -592,6 +598,7 @@ mod tests {
             ("azami", "azami-server"),
             ("azami", "azami-worker"),
             ("azami", "azami-plugin-herdr"),
+            ("azami-cli", "azami-config"),
             ("azami-cli", "azami-i18n"),
             ("azami-web", "azami-i18n"),
             ("azami-worker", "azami-client"),

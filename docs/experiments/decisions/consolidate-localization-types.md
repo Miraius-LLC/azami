@@ -24,3 +24,12 @@ rendering with fixtures. The workspace check rejects outgoing workspace
 dependencies from `azami-i18n` and paths from the API server to it.
 CLI help and Worker handoff latency remain unmeasured while those
 entry points are still awaiting localization integration.
+
+The CLI resolves the display preference through shared configuration before
+parsing and keeps the selected language with the invocation. Operational
+server settings still use their existing loading and error path. The CLI
+smoke test covers help and version output and the server failure contract
+with a malformed user file. The language selection test supplies a fixed
+OS preference and checks missing, malformed, and valid user files.
+Measure help latency when the localized clap
+tree is integrated, using the same user file for the baseline and candidate.

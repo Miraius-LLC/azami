@@ -35,6 +35,44 @@ fn executable_and_server_help_are_available() {
 }
 
 #[test]
+fn invalid_display_file_preserves_help_version_and_operational_failures() {
+    let fixture = ServerConfigFixture::new("invalid-display-preference");
+    fixture.write("xdg/azami/config.toml", "version = 1\nlang = [\n");
+
+    for (args, expected) in [
+        (&["--help"][..], "Usage:"),
+        (
+            &["--version"][..],
+            concat!("azami ", env!("CARGO_PKG_VERSION")),
+        ),
+        (&["server", "--help"][..], "Usage:"),
+    ] {
+        let output = fixture
+            .azami()
+            .args(args)
+            .env("LANG", "ja_JP.UTF-8")
+            .output()
+            .expect("start azami");
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        assert!(output.stderr.is_empty(), "{args:?}: {output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains(expected));
+    }
+
+    let output = fixture
+        .azami()
+        .args(["server", "migrate"])
+        .output()
+        .expect("start azami");
+    assert_eq!(output.status.code(), Some(1));
+    assert_failure(
+        &output.stderr,
+        "server_failed",
+        false,
+        "azami server --help",
+    );
+}
+
+#[test]
 fn rejects_api_and_health_port_conflict_before_binding() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port().to_string();

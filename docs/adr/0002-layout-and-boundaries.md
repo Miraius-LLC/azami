@@ -113,7 +113,8 @@ development, optional, and target-specific dependencies. The
 
 The CLI, MCP, Web UI, and Worker clients can depend on the client,
 protocol, and domain layers. The CLI, Web UI, and Worker can also depend
-on `packages/i18n`. The Worker can depend on the public plugin API.
+on `packages/i18n`. The CLI uses `packages/config` to resolve the display
+preference before parsing. The Worker can depend on the public plugin API.
 The workspace check rejects every path from the API server to
 `packages/i18n`, including paths through other workspace crates.
 Application and storage are unreachable from all four clients, including

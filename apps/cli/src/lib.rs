@@ -1,9 +1,11 @@
 //! Command-line definitions shared by the azami executable and its help.
 
 mod failure;
+mod presentation;
 
 use std::{net::IpAddr, path::PathBuf};
 
+use azami_i18n::Language;
 use clap::{Parser, Subcommand};
 pub use failure::{Failure, FailureReport};
 
@@ -49,8 +51,21 @@ pub enum ServerCommand {
     Migrate,
 }
 
-/// Parse an invocation. Help and version requests print to stdout and return no command.
-pub fn parse() -> Result<Option<Command>, Failure> {
+/// The presentation language and command selected for one invocation.
+pub struct ParsedInvocation {
+    pub language: Language,
+    /// Help and version output is printed during parsing and has no command.
+    pub command: Option<Command>,
+}
+
+/// Resolve presentation before parsing, independently of operational settings.
+pub fn parse() -> Result<ParsedInvocation, Failure> {
+    let language = presentation::language();
+    let command = parse_command()?;
+    Ok(ParsedInvocation { language, command })
+}
+
+fn parse_command() -> Result<Option<Command>, Failure> {
     match Cli::try_parse() {
         Ok(Cli {
             command:
