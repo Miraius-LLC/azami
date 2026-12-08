@@ -540,3 +540,193 @@ async fn commits_initial_seats_and_rejects_a_stale_plan() {
         Some(transferred.projection)
     );
 }
+
+#[tokio::test]
+async fn reopens_the_run_and_retries_commands_after_losing_the_assignment_reply() {
+    use azami_application::{
+        InitialSeating, RunCommand, RunCommandError, RunPrincipal, SeatingCommand,
+    };
+    use azami_formation::{
+        Assignment, AssignmentId, ReportId, ReportKind, SeatBinding, SeatingActor, SeatingChange,
+    };
+    use azami_storage::LedgerError;
+
+    let directory = tempfile::tempdir().unwrap();
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        directory.path().join("lifecycle.db").display()
+    );
+    let run = RunId("acceptance-run".into());
+    let coordinator = RoleId("coordinator".into());
+    let reviewer = RoleId("reviewer".into());
+    let leader = MemberId("leader".into());
+    let member = MemberId("reviewer".into());
+    let binding = |name: &str| SeatBinding {
+        node_id: "local".into(),
+        pane_id: format!("pane-{name}"),
+        session_id: format!("session-{name}"),
+    };
+    let principal = |role: &RoleId, member: &MemberId, name: &str| RunPrincipal::Member {
+        run: run.clone(),
+        role: role.clone(),
+        member: member.clone(),
+        binding: binding(name),
+    };
+    let leader_principal = principal(&coordinator, &leader, "lead");
+    let reviewer_principal = principal(&reviewer, &member, "review");
+    let assignment = Assignment {
+        id: AssignmentId("acceptance-assignment".into()),
+        member: member.clone(),
+        summary: "Check the interrupted command".into(),
+        touching: vec![],
+        acceptance: vec!["The committed command can be retried".into()],
+    };
+    let assign = RunCommand {
+        run: &run,
+        command_id: "assign",
+        occurred_at: 2,
+    };
+
+    let saved = {
+        let storage = Arc::new(Storage::connect(&url).await.unwrap());
+        storage.migrate(MigrationMode::Explicit).await.unwrap();
+        let reader = storage.register_ledger_reader().await.unwrap().unwrap();
+        let lifecycle = RunLifecycle::new(Arc::clone(&storage));
+        let actor = SeatingActor::Operator {
+            operator_id: "operator".into(),
+        };
+        lifecycle.start_with_seating(
+            &SeatingCommand { run: &run, command_id: "start", occurred_at: 1, actor: &actor },
+            InitialSeating {
+                start: RunStart {
+                    definition: FormationDefinition::from_toml(
+                        "version = 1\nid = 'team'\ncoordinator = 'coordinator'\n[[roles]]\nid = 'coordinator'\n[[roles]]\nid = 'reviewer'\n",
+                    ).unwrap(),
+                    definition_digest: "fixture-digest".into(),
+                    azami_version: "0.0.2".into(),
+                    policy_version: "1".into(),
+                },
+                operator_id: "operator".into(),
+                communication_tag: None,
+                source_run: None,
+                seats: vec![
+                    SeatingChange::Add { role: coordinator, member: leader.clone(), binding: binding("lead") },
+                    SeatingChange::Add { role: reviewer, member: member.clone(), binding: binding("review") },
+                ],
+            },
+            |seat| [binding("lead"), binding("review")].contains(seat),
+        ).await.unwrap();
+        // The application commits the command, then the caller loses its reply.
+        // Native handoff and Delivery Receipts belong to the live host exercise.
+        drop(
+            lifecycle
+                .assign(&assign, &leader_principal, assignment.clone())
+                .await
+                .unwrap(),
+        );
+        let saved = storage.read_run_events(&run).await.unwrap();
+        reader.retire().await.unwrap();
+        saved
+    };
+
+    let storage = Arc::new(Storage::connect(&url).await.unwrap());
+    let lifecycle = RunLifecycle::new(Arc::clone(&storage));
+    let recovered = lifecycle.load_run(&run).await.unwrap().unwrap();
+    assert_eq!(recovered.id(), &run);
+    assert_eq!(recovered.seat_binding(&member), Some(&binding("review")));
+    assert_eq!(
+        recovered.assignment(&assignment.id).unwrap().assignment(),
+        &assignment
+    );
+    let retry = lifecycle
+        .assign(&assign, &leader_principal, assignment.clone())
+        .await
+        .unwrap();
+    let recorded = saved.last().unwrap();
+    assert_eq!(
+        recorded.entry.command_id.as_deref(),
+        Some(assign.command_id)
+    );
+    assert_eq!(retry.sequences, [recorded.sequence]);
+    assert_eq!(retry.projection, recovered);
+    assert_eq!(storage.read_run_events(&run).await.unwrap(), saved);
+
+    let report = RunCommand {
+        run: &run,
+        command_id: "report",
+        occurred_at: 3,
+    };
+    let result_id = ReportId("result".into());
+    let result = lifecycle
+        .report(
+            &report,
+            &reviewer_principal,
+            &assignment.id,
+            result_id.clone(),
+            ReportKind::Result,
+        )
+        .await
+        .unwrap();
+    let end = RunCommand {
+        run: &run,
+        command_id: "end",
+        occurred_at: 5,
+    };
+    assert!(matches!(
+        lifecycle.end(&end, &leader_principal).await,
+        Err(RunCommandError::Ledger(LedgerError::RunHasOpenAssignments))
+    ));
+    let mut close = event(
+        &run,
+        "close",
+        RunTransition::CloseAssignment {
+            by: leader.clone(),
+            assignment: assignment.id.clone(),
+        },
+    );
+    close.occurred_at = 4;
+    close.actor.member = Some(leader);
+    // Coordinator acceptance currently enters this fixture at the ledger boundary.
+    storage.append_run_event(&close).await.unwrap();
+    let reader = storage.register_ledger_reader().await.unwrap().unwrap();
+    let ended = lifecycle.end(&end, &leader_principal).await.unwrap();
+    assert!(ended.projection.is_ended());
+    assert!(
+        ended
+            .projection
+            .assignment(&assignment.id)
+            .unwrap()
+            .is_closed()
+    );
+    let terminal_history = storage.read_run_events(&run).await.unwrap();
+    assert_eq!(terminal_history.len(), saved.len() + 3);
+    reader.retire().await.unwrap();
+    drop(reader);
+    drop(lifecycle);
+    drop(storage);
+
+    let storage = Arc::new(Storage::connect(&url).await.unwrap());
+    let lifecycle = RunLifecycle::new(Arc::clone(&storage));
+    assert_eq!(
+        lifecycle.load_run(&run).await.unwrap(),
+        Some(ended.projection.clone())
+    );
+    assert_eq!(
+        lifecycle
+            .report(
+                &report,
+                &reviewer_principal,
+                &assignment.id,
+                result_id,
+                ReportKind::Result
+            )
+            .await
+            .unwrap(),
+        result
+    );
+    assert_eq!(lifecycle.end(&end, &leader_principal).await.unwrap(), ended);
+    assert_eq!(
+        storage.read_run_events(&run).await.unwrap(),
+        terminal_history
+    );
+}
