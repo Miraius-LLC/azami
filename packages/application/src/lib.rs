@@ -33,6 +33,31 @@ pub struct SeatingCommand<'a> {
     pub actor: &'a SeatingActor,
 }
 
+/// A current Worker observation and its opaque binding revision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionObservation {
+    pub binding: SeatBinding,
+    pub revision: String,
+}
+
+/// Reads a usable session binding for one authorized Node and pane.
+///
+/// The adapter supplies only observations that are current in its Worker
+/// projection. The result can be compared to a confirmed observation when
+/// the seating command rechecks the binding.
+pub fn observe_session(
+    node_id: &str,
+    pane_id: &str,
+    current_observation: impl FnOnce(&str, &str) -> Option<SessionObservation>,
+) -> Option<SessionObservation> {
+    current_observation(node_id, pane_id).filter(|observation| {
+        observation.binding.node_id == node_id
+            && observation.binding.pane_id == pane_id
+            && !observation.binding.session_id.is_empty()
+            && !observation.revision.is_empty()
+    })
+}
+
 /// Start facts and the initial seats to commit with the new Run.
 #[derive(Clone)]
 pub struct InitialSeating {

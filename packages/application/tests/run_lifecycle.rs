@@ -1,4 +1,7 @@
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 use azami_application::{LoadRunError, RunLifecycle};
 use azami_formation::{
@@ -84,75 +87,204 @@ fn event(run: &RunId, id: &str, transition: RunTransition) -> NewLedgerEvent {
     }
 }
 
-#[test]
-fn applies_a_seating_swap_atomically() {
-    use azami_formation::{Run, SeatBinding, SeatingChange, SeatingError};
+#[tokio::test]
+async fn replays_an_atomic_swap_and_retries_it_after_reopening_the_ledger() {
+    use azami_application::{InitialSeating, SeatingCommand, SessionObservation, observe_session};
+    use azami_formation::{SeatBinding, SeatingActor, SeatingChange, SeatingError};
+    use azami_storage::LedgerError;
 
+    let directory = tempfile::tempdir().unwrap();
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        directory.path().join("swap.db").display()
+    );
+    let storage = Arc::new(Storage::connect(&url).await.unwrap());
+    storage.migrate(MigrationMode::Explicit).await.unwrap();
+    let reader = storage.register_ledger_reader().await.unwrap().unwrap();
+    let lifecycle = RunLifecycle::new(Arc::clone(&storage));
+    let run = RunId("seating-run".into());
     let coordinator = RoleId("coordinator".into());
     let worker = RoleId("worker".into());
     let lead = MemberId("lead".into());
     let reviewer = MemberId("reviewer".into());
-    let binding = |pane: &str, session: &str| SeatBinding {
-        node_id: "test-node".into(),
-        pane_id: pane.into(),
-        session_id: session.into(),
+    let observed = |pane: &str, session: &str| SessionObservation {
+        binding: SeatBinding {
+            node_id: "test-node".into(),
+            pane_id: pane.into(),
+            session_id: session.into(),
+        },
+        revision: format!("current-{pane}"),
     };
-    let lead_binding = binding("lead-pane", "lead-session");
-    let reviewer_binding = binding("worker-pane", "worker-session");
-    let definition = FormationDefinition::from_toml(
-        "version = 1\nid = 'team'\ncoordinator = 'coordinator'\n[[roles]]\nid = 'coordinator'\n[[roles]]\nid = 'worker'\n",
-    )
-    .unwrap();
-    let mut run = Run::start(
-        RunId("seating-run".into()),
-        RunStart {
-            definition,
-            definition_digest: "fixture-digest".into(),
-            azami_version: "0.0.1".into(),
-            policy_version: "1".into(),
-        },
-    )
-    .unwrap();
-
-    let seats = [
-        SeatingChange::Add {
-            role: coordinator.clone(),
-            member: lead.clone(),
-            binding: lead_binding.clone(),
-        },
-        SeatingChange::Add {
-            role: worker.clone(),
-            member: reviewer.clone(),
-            binding: reviewer_binding.clone(),
-        },
-    ];
-    run.apply_seating_plan(&seats).unwrap();
-    let before = run.clone();
-
+    let lead_seat = observed("lead-pane", "lead-session");
+    let worker_seat = observed("worker-pane", "worker-session");
+    let current = [lead_seat.clone(), worker_seat.clone()];
+    let replaced = AtomicBool::new(false);
+    let lookup = |node: &str, pane: &str| {
+        let mut observation = current
+            .iter()
+            .find(|candidate| {
+                candidate.binding.node_id == node && candidate.binding.pane_id == pane
+            })?
+            .clone();
+        if pane == "worker-pane" && replaced.load(Ordering::Relaxed) {
+            observation.revision = "new-worker-observation".into();
+        }
+        Some(observation)
+    };
+    assert_eq!(
+        observe_session("test-node", "lead-pane", lookup),
+        Some(lead_seat.clone())
+    );
+    assert_eq!(observe_session("other-node", "lead-pane", lookup), None);
+    let verified = |binding: &SeatBinding| {
+        observe_session(&binding.node_id, &binding.pane_id, lookup)
+            .is_some_and(|value| current.contains(&value) && value.binding == *binding)
+    };
+    let start = RunStart {
+        definition: FormationDefinition::from_toml(
+            "version = 1\nid = 'team'\ncoordinator = 'coordinator'\n[[roles]]\nid = 'coordinator'\n[[roles]]\nid = 'worker'\n[[roles]]\nid = 'observer'\n",
+        ).unwrap(),
+        definition_digest: "fixture-digest".into(),
+        azami_version: "0.0.1".into(),
+        policy_version: "1".into(),
+    };
+    let actor = SeatingActor::Operator {
+        operator_id: "operator".into(),
+    };
+    let begin = SeatingCommand {
+        run: &run,
+        command_id: "start",
+        occurred_at: 1,
+        actor: &actor,
+    };
+    let first = lifecycle
+        .start_with_seating(
+            &begin,
+            InitialSeating {
+                start,
+                operator_id: "operator".into(),
+                communication_tag: None,
+                source_run: None,
+                seats: vec![
+                    SeatingChange::Add {
+                        role: coordinator.clone(),
+                        member: lead.clone(),
+                        binding: lead_seat.binding.clone(),
+                    },
+                    SeatingChange::Add {
+                        role: worker.clone(),
+                        member: reviewer.clone(),
+                        binding: worker_seat.binding.clone(),
+                    },
+                ],
+            },
+            verified,
+        )
+        .await
+        .unwrap();
+    let command = SeatingCommand {
+        command_id: "swap",
+        ..begin
+    };
     let swap = [
         SeatingChange::Reseat {
             source: coordinator.clone(),
             destination: worker.clone(),
             member: lead.clone(),
-            binding: lead_binding,
+            binding: lead_seat.binding.clone(),
         },
         SeatingChange::Reseat {
             source: worker.clone(),
             destination: coordinator.clone(),
             member: reviewer.clone(),
-            binding: reviewer_binding.clone(),
+            binding: worker_seat.binding.clone(),
         },
     ];
-    assert_eq!(
-        run.apply_seating_plan(&swap[..1]).unwrap_err().reason,
-        SeatingError::OccupiedRole
-    );
-    assert_eq!(run, before);
+    let before_events = storage.read_run_events(&run).await.unwrap();
+    let cases = [
+        (vec![swap[0].clone()], SeatingError::OccupiedRole, 0),
+        (
+            vec![SeatingChange::Vacate {
+                role: coordinator.clone(),
+                member: lead.clone(),
+            }],
+            SeatingError::CoordinatorRequired,
+            0,
+        ),
+        (
+            vec![swap[0].clone(), swap[1].clone(), swap[0].clone()],
+            SeatingError::Conflict,
+            2,
+        ),
+        (
+            vec![SeatingChange::Add {
+                role: RoleId("observer".into()),
+                member: MemberId("observer".into()),
+                binding: lead_seat.binding.clone(),
+            }],
+            SeatingError::IneligibleSession,
+            0,
+        ),
+    ];
+    for (changes, reason, index) in cases {
+        let result = lifecycle
+            .apply_seating_plan(
+                &command,
+                &first.projection.seating_revision(&changes),
+                &changes,
+                verified,
+            )
+            .await;
+        assert!(matches!(result, Err(LedgerError::InvalidSeatingPlan(error))
+            if error.reason == reason && error.entry == Some(index)));
+        assert_eq!(storage.read_run_events(&run).await.unwrap(), before_events);
+    }
 
-    run.apply_seating_plan(&swap).unwrap();
-    assert_eq!(run.occupant(&coordinator), Some(&reviewer));
-    assert_eq!(run.occupant(&worker), Some(&lead));
-    assert_eq!(run.seat_binding(&reviewer), Some(&reviewer_binding));
+    let revision = first.projection.seating_revision(&swap);
+    replaced.store(true, Ordering::Relaxed);
+    assert_eq!(
+        lifecycle
+            .apply_seating_plan(&command, &revision, &swap, verified)
+            .await,
+        Err(LedgerError::TargetSessionIneligible)
+    );
+    assert_eq!(storage.read_run_events(&run).await.unwrap(), before_events);
+    replaced.store(false, Ordering::Relaxed);
+    let applied = lifecycle
+        .apply_seating_plan(&command, &revision, &swap, verified)
+        .await
+        .unwrap();
+    assert_eq!(applied.projection.occupant(&coordinator), Some(&reviewer));
+    assert_eq!(applied.projection.occupant(&worker), Some(&lead));
+    assert_eq!(
+        applied.projection.seat_binding(&reviewer),
+        Some(&worker_seat.binding)
+    );
+    assert_eq!(
+        applied.projection.seat_binding(&lead),
+        Some(&lead_seat.binding)
+    );
+    let saved = storage.read_run_events(&run).await.unwrap();
+    assert_eq!(saved.len(), before_events.len() + 3);
+    reader.retire().await.unwrap();
+    drop(reader);
+    drop(lifecycle);
+    drop(storage);
+
+    let storage = Arc::new(Storage::connect(&url).await.unwrap());
+    let reopened = RunLifecycle::new(Arc::clone(&storage));
+    assert_eq!(
+        reopened.load_run(&run).await.unwrap(),
+        Some(applied.projection.clone())
+    );
+    let retry = reopened
+        .apply_seating_plan(&command, &revision, &swap, |_| {
+            panic!("a committed retry must not consult live observations")
+        })
+        .await
+        .unwrap();
+    assert_eq!(retry, applied);
+    assert_eq!(storage.read_run_events(&run).await.unwrap(), saved);
 }
 
 #[tokio::test]
