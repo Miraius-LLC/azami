@@ -1,6 +1,8 @@
 cli-about = Coordinate coding agents in formations.
 worker-member-guidance = Follow the instructions for your { $role } role.
 
+cli-command-config = Inspect shared configuration.
+cli-command-explain = Show effective public settings and their sources.
 cli-command-server = Run the central server.
 cli-command-worker = Start the Node Worker (planned).
 cli-command-mcp = Serve the MCP endpoint over standard input and output (planned).

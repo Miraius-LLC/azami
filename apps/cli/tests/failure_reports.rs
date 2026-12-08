@@ -14,6 +14,15 @@ fn failure_kinds_have_stable_reports() {
             2,
         ),
         (
+            Failure::InvalidConfiguration {
+                diagnostic: "config.toml:2:1: Correct the TOML syntax, key, or value.".into(),
+            },
+            "invalid_configuration",
+            false,
+            "azami config explain",
+            78,
+        ),
+        (
             Failure::ServerFailed {
                 migration_required: false,
             },

@@ -1,6 +1,8 @@
 cli-about = コーディングエージェントのフォーメーションを調整します。
 worker-member-guidance = { $role } ロールの指示に従ってください。
 
+cli-command-config = 共有設定を確認します。
+cli-command-explain = 有効な公開設定とその出どころを表示します。
 cli-command-server = 中央サーバーを起動します。
 cli-command-worker = ノードの Worker を起動します（予定）。
 cli-command-mcp = 標準入出力で MCP エンドポイントを提供します（予定）。

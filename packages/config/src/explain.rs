@@ -30,7 +30,7 @@ pub enum PublicValue<'a> {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(into = "&'static str")]
 pub enum SourceKind {
     Default,
     Option,
@@ -41,6 +41,29 @@ pub enum SourceKind {
     Repository,
     Formation,
     Lock,
+}
+
+impl SourceKind {
+    /// The stable source identifier used in public output.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Option => "option",
+            Self::Environment => "environment",
+            Self::File => "file",
+            Self::Global => "global",
+            Self::Server => "server",
+            Self::Repository => "repository",
+            Self::Formation => "formation",
+            Self::Lock => "lock",
+        }
+    }
+}
+
+impl From<SourceKind> for &'static str {
+    fn from(kind: SourceKind) -> Self {
+        kind.as_str()
+    }
 }
 
 #[derive(Debug, Serialize)]

@@ -1,6 +1,7 @@
 //! Command-line definitions shared by the azami executable and its help.
 
 mod catalog;
+mod config;
 mod failure;
 pub mod formation_picker;
 mod help;
@@ -16,6 +17,7 @@ use std::{
 use azami_i18n::Language;
 pub use catalog::product_catalog;
 use clap::{FromArgMatches, Parser, Subcommand};
+pub use config::{ConfigCommand, explain_config};
 pub use failure::{Failure, FailureReport};
 pub use output::{SuccessReport, write_json};
 
@@ -57,6 +59,11 @@ pub enum Command {
         #[command(subcommand)]
         action: Option<ServerCommand>,
     },
+    /// Inspect shared configuration.
+    Config {
+        #[command(subcommand)]
+        action: ConfigCommand,
+    },
     /// Start the Node Worker (planned).
     Worker,
     /// Serve the MCP endpoint over standard input and output (planned).
@@ -72,6 +79,8 @@ pub enum ServerCommand {
 /// The presentation language and command selected for one invocation.
 pub struct ParsedInvocation {
     pub language: Language,
+    /// The explicit display preference before normalization.
+    pub language_option: Option<OsString>,
     pub json: bool,
     /// Help and version output is printed during parsing and has no command.
     pub command: Result<Option<Command>, Failure>,
@@ -111,6 +120,7 @@ fn parse_invocation(args: Vec<OsString>) -> ParsedInvocation {
     };
     ParsedInvocation {
         language,
+        language_option: flag.ok().flatten().map(OsStr::to_os_string),
         json,
         command,
     }

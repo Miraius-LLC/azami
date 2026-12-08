@@ -1,23 +1,27 @@
 //! Assemble the application libraries into the azami executable.
 
 use std::{
+    ffi::OsString,
     io::{self, Write},
     process::ExitCode,
 };
 
-use azami_cli::{Command, Failure, ServerCommand, SuccessReport, write_json};
+use azami_cli::{
+    Command, ConfigCommand, Failure, ServerCommand, SuccessReport, explain_config, write_json,
+};
 use azami_server::{ListenerConfigError, MigrationRemediation, StorageError};
 
 #[tokio::main]
 async fn main() -> ExitCode {
     let invocation = azami_cli::parse();
+    let writes_result = matches!(invocation.command, Ok(Some(Command::Config { .. })));
     let result = match invocation.command {
         Ok(None) => return ExitCode::SUCCESS,
-        Ok(Some(command)) => run(command, invocation.json).await,
+        Ok(Some(command)) => run(command, invocation.json, invocation.language_option).await,
         Err(failure) => Err(failure),
     };
     let result = result.and_then(|()| {
-        if invocation.json {
+        if invocation.json && !writes_result {
             let report = SuccessReport { result: () };
             write_json(io::stdout().lock(), &report).map_err(Failure::OutputFailed)?;
         }
@@ -40,7 +44,11 @@ async fn main() -> ExitCode {
     }
 }
 
-async fn run(command: Command, json: bool) -> Result<(), Failure> {
+async fn run(
+    command: Command,
+    json: bool,
+    language_option: Option<OsString>,
+) -> Result<(), Failure> {
     match command {
         Command::Server {
             config,
@@ -77,6 +85,9 @@ async fn run(command: Command, json: bool) -> Result<(), Failure> {
                 .await
                 .map_err(|error| log_server_failure(error, false))
         }
+        Command::Config {
+            action: ConfigCommand::Explain,
+        } => explain_config(json, language_option, io::stdout().lock()),
         Command::Worker => Err(Failure::WorkerUnavailable),
         Command::Mcp => Err(Failure::McpUnavailable),
     }

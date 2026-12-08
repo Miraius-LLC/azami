@@ -1,0 +1,170 @@
+//! Explain the settings available to the local CLI invocation.
+
+use std::{
+    env,
+    ffi::OsString,
+    fs,
+    io::{self, Write},
+    path::Path,
+};
+
+use azami_config::{
+    ConfigExplanation, Environment, Execution, ExplainedSetting, ExplainedSource, Invocation,
+    PublicValue, ResolveInputs, SYSTEM_CONFIG_PATH, SourceKind, load_repository_config,
+    load_system_config, load_user_config, resolve,
+};
+use azami_i18n::{
+    ConfiguredLanguage, LanguageSource, ResolvedLanguage, resolve_native_language_with_source,
+};
+use clap::Subcommand;
+
+use crate::{Failure, SuccessReport, write_json};
+
+#[derive(Subcommand)]
+pub enum ConfigCommand {
+    /// Show effective public settings and their sources.
+    Explain,
+}
+
+/// Resolve public settings before writing any part of the explanation.
+pub fn explain_config(
+    json: bool,
+    language_option: Option<OsString>,
+    mut output: impl Write,
+) -> Result<(), Failure> {
+    let directory = env::current_dir().map_err(|error| Failure::InvalidConfiguration {
+        diagnostic: format!("Cannot locate the working directory ({}).", error.kind()),
+    })?;
+    let system = load_system_config(Path::new(SYSTEM_CONFIG_PATH)).map_err(invalid_config)?;
+    let xdg = env::var_os("XDG_CONFIG_HOME");
+    let home = env::var_os("HOME");
+    let user = load_user_config(
+        xdg.as_deref().map(Path::new),
+        home.as_deref().map(Path::new),
+    )
+    .map_err(invalid_config)?;
+    let repository = repository_root(&directory)?
+        .map(load_repository_config)
+        .transpose()
+        .map_err(invalid_config)?
+        .flatten();
+    let inputs = ResolveInputs {
+        system: system.as_ref(),
+        execution: Execution::Local(user.as_ref()),
+        repository: repository.as_ref(),
+        formation: None,
+    };
+    let environment = Environment::capture(|key| env::var_os(key));
+    let invocation = Invocation {
+        lang: language_option
+            .map(OsString::into_string)
+            .transpose()
+            .map_err(|_| invalid_config("--lang: The setting must be valid Unicode."))?,
+        ..Invocation::default()
+    };
+    let settings = resolve(inputs, &environment, &invocation).map_err(invalid_config)?;
+    let preference = settings
+        .lang
+        .as_ref()
+        .map_or(ConfiguredLanguage::Unset, |lang| {
+            ConfiguredLanguage::Value(&lang.value)
+        });
+    let language = resolve_native_language_with_source(None, None, preference);
+    let mut explanation = settings.explain();
+    explain_language(&mut explanation, language);
+    if json {
+        write_json(
+            output,
+            &SuccessReport {
+                result: explanation,
+            },
+        )
+        .map_err(Failure::OutputFailed)
+    } else {
+        let rendered = render(&explanation)
+            .map_err(io::Error::from)
+            .map_err(Failure::OutputFailed)?;
+        writeln!(output, "{rendered}").map_err(Failure::OutputFailed)
+    }
+}
+
+fn explain_language(explanation: &mut ConfigExplanation<'_>, language: ResolvedLanguage) {
+    let value = PublicValue::Text(language.language.tag().into());
+    let identifier = match language.source {
+        LanguageSource::Explicit => {
+            if let Some(setting) = explanation.settings.get_mut("lang") {
+                setting.value = value;
+            }
+            return;
+        }
+        LanguageSource::OsLocale => "os_locale",
+        LanguageSource::EnglishFallback => "english_fallback",
+    };
+    explanation.settings.insert(
+        "lang".into(),
+        ExplainedSetting {
+            value,
+            source: ExplainedSource {
+                kind: SourceKind::Default,
+                identifier: Some(identifier.into()),
+                path: None,
+                layer: None,
+            },
+        },
+    );
+}
+
+fn invalid_config(error: impl std::fmt::Display) -> Failure {
+    Failure::InvalidConfiguration {
+        diagnostic: error.to_string(),
+    }
+}
+
+fn repository_root(directory: &Path) -> Result<Option<&Path>, Failure> {
+    for ancestor in directory.ancestors() {
+        let marker = ancestor.join(".git");
+        match fs::metadata(&marker) {
+            // Working trees use a directory or a gitfile pointing to the Git directory.
+            Ok(metadata) if metadata.is_dir() || metadata.is_file() => return Ok(Some(ancestor)),
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(Failure::InvalidConfiguration {
+                    diagnostic: format!("Cannot inspect {} ({}).", marker.display(), error.kind()),
+                });
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn render(explanation: &ConfigExplanation<'_>) -> serde_json::Result<String> {
+    let mut lines = Vec::with_capacity(1 + explanation.settings.len() + explanation.locks.len());
+    lines.push("Effective public settings".to_owned());
+    for (key, setting) in &explanation.settings {
+        let value = serde_json::to_string(&setting.value)?;
+        let source = display_source(&setting.source)?;
+        lines.push(format!("{} = {value} ({source})", key.escape_debug()));
+    }
+    for lock in &explanation.locks {
+        let source = display_source(&lock.source)?;
+        lines.push(format!(
+            "Declared lock for {} ({source})",
+            lock.key.escape_debug()
+        ));
+    }
+    Ok(lines.join("\n"))
+}
+
+fn display_source(source: &ExplainedSource<'_>) -> serde_json::Result<String> {
+    let mut description = source.kind.as_str().to_owned();
+    if let Some(path) = &source.path {
+        description.push(' ');
+        description.push_str(&serde_json::to_string(path)?);
+    }
+    if let Some(identifier) = &source.identifier {
+        description.push(' ');
+        description.extend(identifier.escape_debug());
+    }
+    Ok(description)
+}

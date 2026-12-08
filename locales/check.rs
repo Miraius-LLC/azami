@@ -6,6 +6,8 @@ const ENGLISH: &str = include_str!("en.ftl");
 const JAPANESE: &str = include_str!("ja.ftl");
 const REQUIRED_MESSAGES: &[(&str, &[&str])] = &[
     ("cli-about", &[]),
+    ("cli-command-config", &[]),
+    ("cli-command-explain", &[]),
     ("cli-command-server", &[]),
     ("cli-command-worker", &[]),
     ("cli-command-mcp", &[]),

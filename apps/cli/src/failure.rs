@@ -13,6 +13,9 @@ use crate::output::product_message;
 pub enum Failure {
     InvalidArguments,
     InvalidMigrationOptions,
+    InvalidConfiguration {
+        diagnostic: String,
+    },
     ServerFailed {
         migration_required: bool,
     },
@@ -63,6 +66,9 @@ impl Failure {
                     "azami --help"
                 };
                 ("invalid_arguments", false, next, 2)
+            }
+            Self::InvalidConfiguration { .. } => {
+                ("invalid_configuration", false, "azami config explain", 78)
             }
             Self::ServerFailed { migration_required } => {
                 let next = if *migration_required {
@@ -133,9 +139,13 @@ impl Failure {
             Self::McpUnavailable => "cli-error-mcp-not-implemented".to_owned(),
             _ => format!("cli-error-{}", code.replace('_', "-")),
         };
-        product_message(language, &key)
+        let message = product_message(language, &key)
             .or_else(|| product_message(Language::English, &key))
-            .unwrap_or_else(|| format!("Command failed ({code})."))
+            .unwrap_or_else(|| format!("Command failed ({code})."));
+        match self {
+            Self::InvalidConfiguration { diagnostic } => format!("{message} {diagnostic}"),
+            _ => message,
+        }
     }
 }
 

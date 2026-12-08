@@ -3,7 +3,7 @@ use std::process::Command;
 #[test]
 fn executable_and_server_help_are_available() {
     for (args, entries) in [
-        (&["--help"][..], &["server", "worker", "mcp"][..]),
+        (&["--help"][..], &["config", "server", "worker", "mcp"][..]),
         (&["--version"][..], &["azami"][..]),
         (
             &["server", "--help"][..],
@@ -89,6 +89,47 @@ fn executable_localizes_root_and_nested_help_using_display_precedence() {
         let help = String::from_utf8(output.stdout).expect("help should be UTF-8");
         for entry in expected {
             assert!(help.contains(entry), "{args:?} should list {entry}: {help}");
+        }
+    }
+}
+
+#[test]
+fn executable_localizes_config_explain_help() {
+    let fixture = ServerConfigFixture::new("config-explain-help");
+    for (language, config, explain, json) in [
+        (
+            "ja",
+            "共有設定を確認します。",
+            "有効な公開設定とその出どころを表示します。",
+            "コマンドの結果と診断を JSON で出力します。",
+        ),
+        (
+            "en",
+            "Inspect shared configuration.",
+            "Show effective public settings and their sources.",
+            "Write command results and diagnostics as JSON.",
+        ),
+    ] {
+        for (args, expected) in [
+            (&["--help"][..], &[config][..]),
+            (&["config", "--help"][..], &[explain][..]),
+            (
+                &["config", "explain", "--help"][..],
+                &[explain, "--json", json][..],
+            ),
+        ] {
+            let output = fixture
+                .azami()
+                .args(["--lang", language])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            assert!(output.stderr.is_empty(), "{output:?}");
+            let help = String::from_utf8(output.stdout).unwrap();
+            for entry in expected {
+                assert!(help.contains(entry), "{language} {args:?}: {help}");
+            }
         }
     }
 }
@@ -563,6 +604,149 @@ fn versioned_and_legacy_user_files_preserve_the_health_port() {
             "azami server --help",
         );
     }
+}
+
+#[test]
+fn config_explain_reports_environment_and_repository_sources() {
+    let fixture = ServerConfigFixture::new("explain");
+    fixture.write(".git/HEAD", "ref: refs/heads/main\n");
+    fixture.write(
+        ".config/azami.toml",
+        "version = 1\n[language]\nartifact = 'en'\n",
+    );
+    fixture.write("xdg/azami/config.toml", "version = 1\nlang = 'en'\n");
+    std::fs::create_dir_all(fixture.0.join("nested")).unwrap();
+
+    let run = |json| {
+        let mut command = fixture.azami();
+        command
+            .current_dir(fixture.0.join("nested"))
+            .args(["config", "explain"])
+            .env("AZAMI_LANG", "ja_JP.UTF-8");
+        if json {
+            command.arg("--json");
+        }
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+
+    let human = run(false);
+    assert!(
+        human.contains(r#"lang = "ja" (environment AZAMI_LANG)"#),
+        "{human}"
+    );
+    assert!(human.contains("language.artifact"), "{human}");
+    assert!(human.contains(".config/azami.toml"), "{human}");
+    let json = run(true);
+    assert!(json.starts_with(r#"{"result":{"settings":{"#), "{json}");
+    assert_eq!(json.lines().count(), 1, "{json}");
+    assert!(
+        json.contains(
+            r#""lang":{"value":"ja","source":{"kind":"environment","identifier":"AZAMI_LANG"}}"#
+        ),
+        "{json}"
+    );
+    assert!(
+        json.contains(r#""kind":"repository","identifier":"language.artifact""#),
+        "{json}"
+    );
+    let output = fixture
+        .azami()
+        .args(["--lang", "ja", "config", "explain", "--json"])
+        .env("AZAMI_LANG", "en")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let json = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        json.contains(r#""lang":{"value":"ja","source":{"kind":"option","identifier":"--lang"}}"#),
+        "{json}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn config_explain_distinguishes_os_locale_and_english_fallback() {
+    let fixture = ServerConfigFixture::new("explain-language-fallback");
+    for (locale, input, value, source) in [
+        ("en_US.UTF-8", None, "en", "os_locale"),
+        ("ja_JP.UTF-8", None, "ja", "os_locale"),
+        ("C", None, "en", "english_fallback"),
+        ("ja_JP.UTF-8", Some("fr-FR"), "en", "english_fallback"),
+    ] {
+        let mut command = fixture.azami();
+        command
+            .args(["config", "explain", "--json"])
+            .env("LANG", locale);
+        if let Some(input) = input {
+            command.env("AZAMI_LANG", input);
+        }
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let json = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            json.contains(&format!(
+                r#""lang":{{"value":"{value}","source":{{"kind":"default","identifier":"{source}"}}}}"#
+            )),
+            "{json}"
+        );
+    }
+}
+
+#[test]
+fn config_explain_reports_safe_failures_before_writing_stdout() {
+    let fixture = ServerConfigFixture::new("explain-invalid");
+    fixture.write(
+        "xdg/azami/config.toml",
+        "version = 1\nserver_url = 'https://private-value@example.test'\n",
+    );
+
+    let run = |args: &[&str]| {
+        let output = fixture
+            .azami()
+            .args(["config", "explain"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("private-value"));
+        output
+    };
+
+    let human = run(&[]);
+    assert_eq!(human.status.code(), Some(78));
+    assert_failure(
+        &human.stderr,
+        "invalid_configuration",
+        false,
+        "azami config explain",
+    );
+    assert!(String::from_utf8_lossy(&human.stderr).contains("config.toml:2:"));
+
+    let json = run(&["--json"]);
+    assert_eq!(json.status.code(), Some(78));
+    let diagnostic = String::from_utf8(json.stderr).unwrap();
+    for expected in [
+        r#""code":"invalid_configuration""#,
+        "config.toml:2:",
+        r#""retry_safe":false"#,
+        r#""next_commands":["azami config explain"]"#,
+        r#""exit_code":78"#,
+    ] {
+        assert!(diagnostic.contains(expected), "{diagnostic}");
+    }
+
+    let invalid = run(&["--json", "--unknown"]);
+    assert_eq!(invalid.status.code(), Some(2));
+    let diagnostic = String::from_utf8(invalid.stderr).unwrap();
+    assert!(
+        diagnostic.starts_with(r#"{"code":"invalid_arguments""#),
+        "{diagnostic}"
+    );
+    assert!(diagnostic.contains(r#""exit_code":2"#), "{diagnostic}");
 }
 
 struct ServerConfigFixture(std::path::PathBuf);
