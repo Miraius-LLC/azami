@@ -1,18 +1,19 @@
 //! Keyboard-driven Formation seating draft for an interactive client.
 
+mod server;
 mod text;
 
 pub use text::PickerText;
 
 use std::collections::HashSet;
 
+use azami_client::ObservationFreshness;
 use thiserror::Error;
 
-/// Supplies the picker view and accepts a confirmed draft.
+/// Accepts a confirmed draft at the Run command boundary.
 pub trait PickerClient {
     type Error: std::error::Error;
 
-    fn read(&mut self) -> Result<View, Self::Error>;
     fn apply(&mut self, plan: Plan) -> Result<(), Self::Error>;
 }
 
@@ -32,9 +33,21 @@ pub enum Run {
 /// One pane in the view. The current Role is an index into the view's ordered Roles.
 #[derive(Clone)]
 pub struct Pane {
-    pub id: String,
+    pub target: PaneTarget,
     pub label: String,
+    pub freshness: ObservationFreshness,
+    pub agent_runtime_id: Option<String>,
+    pub activity: Option<String>,
     pub role: Option<usize>,
+}
+
+/// Pane identity and the precondition supplied by the server for its binding.
+#[derive(Clone)]
+pub struct PaneTarget {
+    pub node_id: String,
+    pub pane_id: String,
+    pub session_id: Option<String>,
+    pub binding_revision: Option<String>,
 }
 
 #[derive(Clone)]
@@ -42,16 +55,18 @@ pub struct View {
     pub run: Run,
     pub roles: Vec<String>,
     pub panes: Vec<Pane>,
+    pub seating_plan_revision: Option<String>,
 }
 
 /// The confirmed choices for the entire draft.
 pub struct Plan {
     pub run: Run,
     pub seats: Vec<Seat>,
+    pub seating_plan_revision: Option<String>,
 }
 
 pub struct Seat {
-    pub pane_id: String,
+    pub target: PaneTarget,
     pub role: Option<String>,
 }
 
@@ -74,15 +89,18 @@ pub enum Outcome {
 }
 
 #[derive(Debug, Error)]
-pub enum OpenError<E> {
+pub enum OpenError {
     #[error("could not read the seating view")]
-    Read(#[source] E),
+    Read(#[source] azami_client::ClientError),
     #[error("the seating view refers to a Role outside the Formation definition")]
     InvalidRole,
 }
 
 pub struct Row<'a> {
     pub label: &'a str,
+    pub freshness: ObservationFreshness,
+    pub agent_runtime_id: Option<&'a str>,
+    pub activity: Option<&'a str>,
     pub role: Option<&'a str>,
     pub focused: bool,
 }
@@ -96,8 +114,7 @@ pub struct Picker<'a, C> {
 }
 
 impl<'a, C: PickerClient> Picker<'a, C> {
-    pub fn open(client: &'a mut C) -> Result<Self, OpenError<C::Error>> {
-        let view = client.read().map_err(OpenError::Read)?;
+    pub fn open(client: &'a mut C, view: View) -> Result<Self, OpenError> {
         let selected: Vec<_> = view.panes.iter().map(|pane| pane.role).collect();
         if selected
             .iter()
@@ -142,6 +159,9 @@ impl<'a, C: PickerClient> Picker<'a, C> {
             .enumerate()
             .map(|(index, (pane, role))| Row {
                 label: &pane.label,
+                freshness: pane.freshness,
+                agent_runtime_id: pane.agent_runtime_id.as_deref(),
+                activity: pane.activity.as_deref(),
                 role: role.map(|role| self.view.roles[role].as_str()),
                 focused: index == self.focus,
             })
@@ -180,7 +200,7 @@ impl<'a, C: PickerClient> Picker<'a, C> {
             .iter()
             .zip(&self.selected)
             .map(|(pane, role)| Seat {
-                pane_id: pane.id.clone(),
+                target: pane.target.clone(),
                 role: role.map(|role| self.view.roles[role].clone()),
             })
             .collect();
@@ -189,6 +209,7 @@ impl<'a, C: PickerClient> Picker<'a, C> {
         self.client.apply(Plan {
             run: self.view.run.clone(),
             seats,
+            seating_plan_revision: self.view.seating_plan_revision.clone(),
         })?;
         self.closed = Some(Outcome::Applied);
         Ok(Outcome::Applied)

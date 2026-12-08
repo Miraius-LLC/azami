@@ -15,6 +15,11 @@ view through `add-server-client`, and the public localization API from
   observations through the client. Read Role order and current seating
   from the Run interface. Exercise stale and unavailable observations
   and recovery through the server client.
+  - [x] 1.2.1 Open the picker through the shared client and exercise the
+    projection at the picker boundary with fixture responses. Keep Role
+    order, pane and session identity, and revision checks in the view.
+  - [ ] 1.2.2 Exercise recovery and seating refresh once the server
+    exposes the picker view.
 - [ ] 1.3 Send one Run command per confirmed draft, including all initial
   seating or all seating changes. Exercise a move of an already seated
   session within the same Run. Verify permission checks, preservation of

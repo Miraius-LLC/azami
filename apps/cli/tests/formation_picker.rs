@@ -1,6 +1,7 @@
 use azami_cli::formation_picker::{
-    Input, Outcome, Pane, Picker, PickerClient, PickerText, Plan, Run, View,
+    Input, Outcome, Pane, PaneTarget, Picker, PickerClient, PickerText, Plan, Run, View,
 };
+use azami_client::ObservationFreshness;
 use azami_i18n::Language;
 use thiserror::Error;
 
@@ -17,10 +18,6 @@ struct LostResponse;
 impl PickerClient for Fixture {
     type Error = LostResponse;
 
-    fn read(&mut self) -> Result<View, Self::Error> {
-        Ok(self.view.clone())
-    }
-
     fn apply(&mut self, plan: Plan) -> Result<(), Self::Error> {
         self.submitted.push(plan);
         if self.fail_apply {
@@ -29,6 +26,13 @@ impl PickerClient for Fixture {
             Ok(())
         }
     }
+}
+
+fn open_fixture(
+    client: &mut Fixture,
+) -> Result<Picker<'_, Fixture>, azami_cli::formation_picker::OpenError> {
+    let view = client.view.clone();
+    Picker::open(client, view)
 }
 
 fn fixture(run: Run, roles: [Option<usize>; 2]) -> Fixture {
@@ -40,11 +44,20 @@ fn fixture(run: Run, roles: [Option<usize>; 2]) -> Fixture {
                 .into_iter()
                 .enumerate()
                 .map(|(index, label)| Pane {
-                    id: format!("internal-pane-{index}"),
+                    target: PaneTarget {
+                        node_id: "internal-node".into(),
+                        pane_id: format!("internal-pane-{index}"),
+                        session_id: None,
+                        binding_revision: None,
+                    },
                     label: label.into(),
+                    freshness: ObservationFreshness::Unspecified,
+                    agent_runtime_id: None,
+                    activity: None,
                     role: roles[index],
                 })
                 .collect(),
+            seating_plan_revision: None,
         },
         submitted: Vec::new(),
         fail_apply: false,
@@ -59,7 +72,7 @@ fn cycles_in_formation_order_and_only_enter_applies() {
         },
         [None, None],
     );
-    let mut picker = Picker::open(&mut client).unwrap();
+    let mut picker = open_fixture(&mut client).unwrap();
     assert_eq!(picker.input(Input::Left).unwrap(), Outcome::Editing);
     assert_eq!(picker.rows()[0].role, Some("Implementer"));
     picker.input(Input::Right).unwrap();
@@ -92,7 +105,7 @@ fn escape_discards_edits_even_if_enter_follows() {
         },
         [None, None],
     );
-    let mut picker = Picker::open(&mut client).unwrap();
+    let mut picker = open_fixture(&mut client).unwrap();
     picker.input(Input::Right).unwrap();
     assert_eq!(picker.input(Input::Esc).unwrap(), Outcome::Discarded);
     assert_eq!(picker.input(Input::Enter).unwrap(), Outcome::Discarded);
@@ -110,7 +123,7 @@ fn localizes_controls_and_displays_names_instead_of_ids() {
         },
         [Some(0), None],
     );
-    let mut picker = Picker::open(&mut client).unwrap();
+    let mut picker = open_fixture(&mut client).unwrap();
     picker.input(Input::Right).unwrap();
     let english = PickerText::new(Language::English)
         .unwrap()
@@ -142,7 +155,7 @@ fn an_active_run_draft_can_move_a_role_between_panes() {
         [Some(0), None],
     );
     {
-        let mut picker = Picker::open(&mut client).unwrap();
+        let mut picker = open_fixture(&mut client).unwrap();
         picker.input(Input::Left).unwrap();
         picker.input(Input::Down).unwrap();
         picker.input(Input::Right).unwrap();
@@ -152,9 +165,9 @@ fn an_active_run_draft_can_move_a_role_between_panes() {
         panic!("expected one draft");
     };
     assert!(matches!(&plan.run, Run::Active { id, .. } if id == "internal-run"));
-    assert_eq!(plan.seats[0].pane_id, "internal-pane-0");
+    assert_eq!(plan.seats[0].target.pane_id, "internal-pane-0");
     assert_eq!(plan.seats[0].role, None);
-    assert_eq!(plan.seats[1].pane_id, "internal-pane-1");
+    assert_eq!(plan.seats[1].target.pane_id, "internal-pane-1");
     assert_eq!(plan.seats[1].role.as_deref(), Some("Lead"));
 }
 
@@ -168,7 +181,7 @@ fn a_failed_apply_does_not_resubmit_on_a_repeated_enter() {
     );
     client.fail_apply = true;
     {
-        let mut picker = Picker::open(&mut client).unwrap();
+        let mut picker = open_fixture(&mut client).unwrap();
         picker.input(Input::Right).unwrap();
         assert!(picker.input(Input::Enter).is_err());
         assert_eq!(
