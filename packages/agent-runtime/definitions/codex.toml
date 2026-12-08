@@ -1,0 +1,7 @@
+version = 1
+id = "codex"
+display_name = "Codex"
+native_routes = ["session-queue"]
+
+[host_aliases]
+herdr = ["codex"]

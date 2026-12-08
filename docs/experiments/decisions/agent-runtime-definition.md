@@ -200,5 +200,10 @@ submission prevents the next candidate from receiving input.
 ## Implementation
 
 - [x] Register `azami-agent-runtime` in the workspace and enforce its dependency boundary.
-- [ ] Bundle the Claude Code and Codex TOML definitions and add strict, version-aware loading.
+- [x] Bundle the Claude Code and Codex TOML definitions and add strict, version-aware loading.
 - [ ] Validate ordered native routes and resolve host aliases with catalog-wide collision checks.
+
+The crate's definition tests cover both bundled files, version-first
+diagnostics, unknown keys and route values, invalid IDs and names, and
+omitted optional fields. Catalog collision and alias resolution checks
+belong to the remaining step. Loader latency has not been measured.

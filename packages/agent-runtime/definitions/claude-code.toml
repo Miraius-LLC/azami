@@ -1,0 +1,7 @@
+version = 1
+id = "claude-code"
+display_name = "Claude Code"
+native_routes = ["session-socket"]
+
+[host_aliases]
+herdr = ["claude"]
