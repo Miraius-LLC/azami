@@ -3,8 +3,9 @@
 ## 1. Reusable packages
 
 - [ ] 1.0 Verify the base includes the `azami-plugin` rename and
-  `azami-config` and `azami-client`. Confirm interfaces against the
-  integrated localization and picker changes.
+  `azami-config` and `azami-client`. Confirm interfaces against
+  host services, Worker connection and observations, Run lifecycle,
+  localization, picker, and Formation CLI.
 - [ ] 1.1 Add the public `azami-message` text handoff and evidence
   interface, with tests that use caller-provided identifiers and targets.
 - [ ] 1.2 Consume the runtime IDs and route candidates from the
@@ -23,7 +24,10 @@
   Worker and connect the approved native and Herdr adapters. Observe
   live versions and availability in the adapters. Compose configuration
   through `azami-config` and server calls through `azami-client`.
-  Register adapters by typed route and pass validated deadline settings.
+  Evaluate `native_routes` in order and pass the resolved deadline
+  and expected session to the host service. Test that the policy
+  default disables Herdr and that an earlier observation cannot
+  substitute for the submission guard.
 - [ ] 2.2 Exercise live Claude Code and Codex handoff for release acceptance. Cover native
   unavailability, pre-write rejection, stale or busy sessions, and
   ambiguous timeouts, including a repeated `HAND_OFF` after a crash
@@ -31,7 +35,8 @@
   replacement at submission, defers visibly and alerts the coordinator
   on hosts without the upstream expected-session precondition, and
   retains uncertainty without a Receipt or resend after an ambiguous
-  response. Verify status or inbox visibility without a pushed notice.
+  response. Verify the recorded route and reason in status and the
+  coordinator's durable inbox notice without a pushed notice.
   Propose the Herdr API precondition upstream and exercise the success
   path on a supporting host when available.
 - [ ] 2.3 Submit evidenced Receipts and reconcile earlier offers without
@@ -73,7 +78,8 @@
   change. Verify that replay exposes the original guidance key and
   named arguments from the Delivery record. Start any new Delivery
   event type at `schema_version: 1`. Verify the text envelope order
-  with the renderer from `add-localized-messages`.
+  with the renderer from `add-localized-messages`. Test a typed
+  deferral with zero submitted input when guidance rendering fails.
 - [ ] 3.3 Run the workspace check and document the evidence each route
   can produce, including how to diagnose an unknown capability.
 

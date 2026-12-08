@@ -139,17 +139,14 @@ and [design spec](https://github.com/tanguc/agent-bus/blob/cb3c040c5bc82670d0b07
    with the existing `xtask` dependency rules.
    [ADR 0002](../../adr/0002-layout-and-boundaries.md#workspace-dependency-rules).
 
-The Worker derives available paths from the verified agent session and
-supported capabilities. It keeps transport endpoints local and transport
-selection separate from the submitted text. Prefer native session input
-for Claude Code and the native queue for Codex. Select Herdr before any
-native submission if the native path is unsupported, unverified, or
-known unavailable and an eligible live Herdr target has the same session
-binding. If an attempted native call proves that it produced no input,
-Herdr is eligible only after revalidating that same binding and server
-policy. Defer if no path is eligible. Once native input might have been
-submitted, retain that path for evidence lookup. Treat a timeout, lost
-response, or missing agent-side receipt as uncertainty.
+The Worker checks `AgentDefinition.native_routes` in order for the
+verified live session. It advances only with evidence that no input
+was submitted. When native routes are exhausted without input, Herdr
+requires both server policy `delivery.allow_herdr` (default false) and
+host-enforced submission to the same session. Pass the resolved deadline
+through the public host service. Defer visibly and record a durable
+coordinator notice if no route is eligible. If input may have been
+submitted, retain the original path for evidence lookup.
 
 The outcomes below map each observable fact into the Formation protocol.
 | Result | What the Worker can record or do |
@@ -236,7 +233,9 @@ through `packages/client` (`azami-client`). These are direct Worker
 dependencies supplied by the v0.0.2 configuration and client work. Neither
 `azami-message` nor `azami-agent-runtime` depends on the configuration
 or server client package. The Herdr provider exposes observations
-through the public plugin contract, and the Worker maps them locally.
+through the public plugin contract, and the Worker reports normalized
+snapshots and updates under `connect-workers-to-server`. Observations
+are independent of submission authorization and Receipt evidence.
 Record these dependencies in ADR 0002 and enforce them with the
 workspace checker during implementation.
 
@@ -249,12 +248,15 @@ workspace checker during implementation.
   conditions above. Install Claude Code and Codex acceptance hooks
   with `azami install hooks`. Append a framed correlation token after
   the verbatim body and use the CLI to report the token, Delivery ID
-  and observed session ID. Verify the original binding and authorization.
+  and observed session ID to the local Worker. The Worker reports
+  verified evidence to the server under the Receipt contract.
   Keep `turn_started` unknown until matching hook evidence exists.
 - Store guidance keys and named arguments in the Delivery record.
   Use the Run-start communication tag from `extend-run-lifecycle`
   and the catalog and Worker renderer from `add-localized-messages`
-  to prepend applicable guidance before the submitted text.
+  to prepend applicable guidance before the submitted text. Defer
+  before input if the renderer rejects the stored key or arguments.
+  Expose the typed result in the Formation CLI's status or inbox.
 - Verify each native path, unsupported capability routing to Herdr,
   a stale or busy target, known pre-write rejection, reconnect after
   handoff, and a timeout after possible input. Verify that receipt

@@ -40,9 +40,13 @@ packages on the base. The Worker can depend directly on both alongside
 allowed edges in ADR 0002 and the workspace checker during
 implementation.
 
-The sibling `add-localized-messages` and `add-herdr-formation-picker`
-drafts define the presentation boundary below. Verify their public
-names and interfaces against the integrated base before implementation.
+Use [the public host services](../extend-plugin-host-services/design.md)
+for conditional submission and [the Worker connection](../connect-workers-to-server/design.md)
+for observation and receipt reporting. The [Run lifecycle](../extend-run-lifecycle/design.md)
+owns the one-host release acceptance Run. The
+[Formation picker](../add-herdr-formation-picker/design.md) and
+[Formation CLI](../expose-formation-cli/design.md) read server state and
+leave handoffs to the Worker.
 
 ### Keep generic packages at the Worker boundary
 
@@ -120,6 +124,12 @@ Run. `add-localized-messages` owns the `azami-i18n` catalog and Worker
 rendering. API error facts, Receipts, and operational logs remain
 locale-independent.
 
+The localization contract defines the English rendering fallback for a
+missing or unsupported recorded tag. If resolution of the guidance key
+or named arguments fails, record a typed deferral before any input.
+The stored body and guidance remain available for a compatible Worker
+or corrected input under the normal Delivery retry rules.
+
 Compose the outbound text in order: rendered shared guidance if
 applicable, the submitted body verbatim, then a separately framed
 correlation token. Preserve the body and its line endings as supplied.
@@ -128,24 +138,29 @@ Message body. Use the same envelope on all three routes.
 
 ### Resolve settings and select adapters by capability
 
-Resolve configurable delivery settings, including the deadline, once
-through `azami-config` at Worker startup. Pass validated settings to
-the adapters. Keep built-in route candidates in `AgentDefinition`.
-The Worker maps each typed candidate to an adapter through one
-registration table. The adapter reports live availability for the
-bound session. Added runtime support extends the definitions and
+Resolve delivery settings through `azami-config`. The Worker passes
+the resolved handoff deadline to the adapter and applies server
+deployment policy when choosing a route. It evaluates
+`AgentDefinition.native_routes` in declared order and maps each typed
+candidate to its adapter through one registration table. A verified
+adapter reports live availability for the bound session. Added runtime support extends the definitions and
 adapter registration without adding runtime-name branches to the
 shared Message handoff or Receipt mapping.
 
 ### Select one eligible path and record its evidence
 
-Use verified native session input for Claude Code and the verified
-native queue for Codex. Use Herdr when the same eligible destination is
-verified and the native path is unavailable or can prove it submitted
-no input. Consider that fallback in the same handoff, under server
-policy. Keep an ambiguous submission on its original path for evidence
-lookup. Recheck the destination binding before acting on an earlier
-offer or before falling back.
+Use the first eligible native route. Advance only when evidence
+establishes that the earlier route submitted no input. Consider Herdr
+after exhausting the native routes without input and only if server
+deployment policy enables `delivery.allow_herdr` (default false).
+Keep an ambiguous submission on its original path for evidence lookup.
+
+Use the Worker connection's generation-scoped observations for the
+server projection. Stale observations and pane binding revisions do
+not establish a Receipt or authorize submission. Recheck the intended
+session at handoff. The public host service receives an opaque expected
+session binding, target, text and deadline and enforces the binding
+when sending.
 
 Herdr 0.9.5's bundled API schema (version 1, inspected with
 `herdr api schema --json`) gives `agent.prompt` a `target`, `text`,
@@ -161,10 +176,12 @@ capability leaves the Delivery pending. A mismatch at submission
 rejects the input. An ambiguous response after possible input leaves
 the outcome uncertain and triggers reconciliation without resending.
 
-Record deferred and uncertain Delivery outcomes in the existing
-ledger so the coordinator can read them in status or inbox even when
-transport is unavailable. Any pushed notification supplements that
-record.
+Record the route, typed reason and outcome of deferral or uncertainty
+in the existing ledger. When no route can hand off, record a durable
+notice for the coordinator. CLI `azami status` reads the Run projection
+and `azami inbox` reads authorized notices and Messages in bounded
+pages. Those views render typed reasons using the viewer's display
+language. A pushed notification can supplement the durable notice.
 
 The server records `sent`. The Worker reports `received` when it
 verifies handoff to the target pane, as with an acknowledged Herdr
@@ -196,7 +213,8 @@ Only the Worker sends `RecordDeliveryReceipt`; the provenance remains
 `agent_hook`. The hook uses its local Member credential from
 `connect-workers-to-server`. A correlation token grants no authorization.
 
-Extend the Worker protocol additively. Use a distinct, idempotent
+Extend the Worker protocol additively and gate the extension on
+negotiated support under `connect-workers-to-server`. Use a distinct, idempotent
 Worker request to store the Delivery ID, session ID, and token digest
 before handoff. Wait for durable acknowledgment before supplying input.
 Extend `RecordDeliveryReceiptRequest` with optional hook evidence
@@ -247,8 +265,10 @@ and repeated offers after restart. Assert both the observable Receipt
 stages and the number of submissions to each transport. Check
 session-bound quota evidence separately. Use real sessions for the
 Claude Code and Codex happy paths and retained evidence after
-reconnect. Release acceptance requires both native routes and visible
-ledger-backed deferral for hosts without the Herdr precondition.
+reconnect. For the one-host v0.0.2 acceptance Run, demonstrate both
+native routes across a server restart, using recoverable evidence to
+verify one submission per Delivery. Also demonstrate visible deferral
+and a durable coordinator notice when no guaranteed route is available.
 Propose the expected-session precondition upstream. Exercise the
 guarded Herdr success path when a host implements it. That external
 capability is optional for v0.0.2 acceptance.

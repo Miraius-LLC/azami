@@ -40,13 +40,11 @@ IDs and route candidates.
 
 ### Requirement: Select a verified handoff route
 
-For a `HAND_OFF` offer, the Worker SHALL bind the destination to the
-intended live agent session and verify route availability before input.
-It SHALL support Claude Code native session input and the Codex native
-queue. The Worker SHALL prefer the applicable verified native route.
-It MAY use Herdr under server policy if the native route cannot be
-used, no native input was submitted, and the host can enforce the
-expected-session precondition for the same verified target.
+For `HAND_OFF`, the Worker SHALL verify the destination session and
+support Claude Code and Codex native input. It SHALL try verified
+`AgentDefinition.native_routes` in order, advancing only on evidence
+of no input. Herdr MAY follow exhausted native routes only under
+`delivery.allow_herdr` and a host-enforced expected-session guard.
 
 #### Scenario: Use an applicable native route
 
@@ -56,7 +54,7 @@ expected-session precondition for the same verified target.
 #### Scenario: Use Herdr after a known native non-submission
 
 - **WHEN** native input was unavailable or was rejected before any input and the Herdr host can guarantee submission to the same live session
-- **THEN** the Worker may use the Herdr route under server policy
+- **THEN** the Worker may use the Herdr route if the native candidates are exhausted and server deployment policy enables it
 - **AND** the handoff stays associated with the same Delivery
 
 #### Scenario: Defer after an ambiguous submission
@@ -73,9 +71,11 @@ expected-session precondition for the same verified target.
 ### Requirement: Bind Herdr submission to the intended session
 
 The Herdr adapter SHALL send input only through a host-enforced
-expected-session precondition covering text and submission. When the
-host lacks that precondition, the Worker SHALL defer delivery without
-sending input.
+expected-session precondition covering text and submission, through
+`extend-plugin-host-services`. When no native route can hand off and
+the host lacks that precondition, the Worker SHALL defer without input.
+Worker observation reports SHALL NOT establish a Receipt or substitute
+for the submission precondition.
 
 #### Scenario: Reject replacement at submission
 
@@ -84,20 +84,22 @@ sending input.
 
 #### Scenario: Defer when the host lacks the precondition
 
-- **WHEN** the host offers no expected-session precondition
+- **WHEN** no native route can hand off and the Herdr host offers no expected-session precondition
 - **THEN** the Worker leaves the Delivery pending without sending input
 
 ### Requirement: Expose handoff problems independently of transport
 
-The Worker SHALL record a deferred or uncertain Delivery outcome and
-its reason in the existing ledger. The coordinator SHALL be able to
-see that outcome through status or inbox. A pushed notice MAY
-supplement the ledger record.
+The Worker SHALL report the route, outcome, and typed reason for a
+deferred or uncertain Delivery. The server SHALL record these facts in
+the ledger and retain a durable notice for the coordinator if no route
+can hand off. The CLI exposes the outcome through status or inbox
+according to `expose-formation-cli`. A pushed notice MAY supplement
+the durable notice.
 
 #### Scenario: Report deferral when no notification transport is available
 
 - **WHEN** the Herdr host cannot guard submission and a notice cannot be delivered
-- **THEN** the coordinator can still read the pending outcome and reason through status or inbox
+- **THEN** the coordinator can read the recorded route and reason through status or the durable notice in inbox
 
 ### Requirement: Record Receipt stages from matching evidence
 
@@ -317,6 +319,12 @@ and use the catalog and rendering owned by `add-localized-messages`.
 - **THEN** the Worker renders the notice or instructions in Japanese using the Run tag
 - **AND** English remains the repository policy for code, comments, documentation, and commit messages
 
+
+#### Scenario: Defer when the Worker cannot render recorded guidance
+
+- **WHEN** the Worker cannot decode the guidance or the renderer rejects its key or arguments
+- **THEN** the Worker records a typed deferral without submitting any portion of the envelope
+- **AND** it retains the stored guidance and the original submitted body
 
 #### Scenario: Preserve the communication language of an active Run
 
