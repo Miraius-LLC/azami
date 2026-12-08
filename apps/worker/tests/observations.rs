@@ -149,3 +149,42 @@ fn cancelling_an_in_flight_read_requires_a_fresh_snapshot() {
     assert!(observed.current_panes().is_none());
     assert_eq!(poll_ready(observed.next_change()), Err(ContinuityLost::Gap));
 }
+
+#[test]
+#[ignore = "opt-in latency measurement"]
+fn measure_worker_snapshot_to_current() {
+    use std::{hint::black_box, time::Instant};
+
+    const WARMUP: usize = 20;
+    const SAMPLE_COUNT: usize = 200;
+
+    let expected = pane("w1:p1", "bound");
+    let host = Host(
+        ObservationSnapshot {
+            panes: vec![expected.clone()],
+        },
+        Updates::Pending,
+    );
+
+    let mut samples = Vec::with_capacity(SAMPLE_COUNT);
+    for iteration in 0..WARMUP + SAMPLE_COUNT {
+        let started = Instant::now();
+        let observed = poll_ready(WorkerObservations::subscribe(black_box(&host))).unwrap();
+        let current = black_box(observed.current_pane(&expected.target));
+        let elapsed = started.elapsed();
+        assert_eq!(current, Some(&expected));
+        if iteration >= WARMUP {
+            samples.push(elapsed.as_nanos());
+        }
+    }
+
+    samples.sort_unstable();
+    let quantile =
+        |percent: usize| samples[(SAMPLE_COUNT * percent).div_ceil(100) - 1] as f64 / 1_000.0;
+    println!(
+        "worker snapshot to current: n={SAMPLE_COUNT} p50={:.3} us p95={:.3} us p99={:.3} us",
+        quantile(50),
+        quantile(95),
+        quantile(99)
+    );
+}

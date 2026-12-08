@@ -95,3 +95,52 @@ host.
 
 Worker-to-server latency and native guarded submission were not measured.
 The server projection read and picker reconfirmation remain unverified.
+
+## Fixed-fixture Worker and provider measurement
+
+Measure the Worker's initial current view in a separate case. Reuse the
+in-process fake host in [the Worker observation tests](../../../apps/worker/tests/observations.rs).
+It holds one typed pane `w1:p1` with session `bound`, agent label
+`fixture-agent`, no pane label or activity, and no updates. The timer
+starts before `WorkerObservations::subscribe` and ends after
+`current_pane` returns. The interval includes the fake host cloning the
+snapshot, Worker view construction, and the lookup. Fixture setup, pane
+equality checking, and view teardown are outside the interval.
+
+Rerun the two provider cases on the same machine with the same release
+profile, warm-up, and sample count. The provider snapshot uses the
+existing one-pane Unix socket fixture. The guarded submission fixture
+uses target `pane`, session `bound`, text `text`, and a five-second
+deadline created before each timed submission. The fake guard confirms
+one handoff per iteration and the test checks the accumulated action
+counts. No real input is sent.
+
+```sh
+cargo test --locked --release -p azami-worker --test observations measure_worker_snapshot_to_current -- --ignored --exact --nocapture --test-threads=1
+cargo test --locked --release -p azami-plugin-herdr measure_provider_ -- --ignored --nocapture --test-threads=1
+```
+
+The test cases each discard 20 warm-up iterations and report nearest-rank
+p50, p95, and p99 from 200 samples. These timings use different fixtures
+and cannot be added to estimate end-to-end latency. The observation
+report has a protocol definition, and the server has an in-process
+projection. Worker-to-server observation transfer has no runnable
+entry point at this baseline, so it has no measured value here.
+
+The measurement used baseline
+`af5fc302062f7eae92f69e16f44b610f4e40803b` plus the Worker test.
+The SHA-256 digest of `apps/worker/tests/observations.rs` is
+`a81f793762cc0f1812f184d9b00799218c0413fe3f2b30ac8844a670042989f9`.
+The provider test sources match the three earlier digests.
+
+All three tests passed in one sequential run on an AMD Ryzen 9 9955HX
+with 32 logical CPUs, Linux 7.3.6, x86-64, and rustc 1.100.1. The
+one-minute load average was 30.28 before the run and 30.91 after it.
+The tests ran without CPU isolation. Treat each result as a shared-host
+reference measurement.
+
+| Timed boundary | Samples | p50 (µs) | p95 (µs) | p99 (µs) |
+| --- | ---: | ---: | ---: | ---: |
+| Worker subscription to current pane with an in-process fake host | 200 | 0.181 | 0.220 | 1.172 |
+| Provider subscription to initial snapshot with a fake socket peer | 200 | 34.175 | 103.754 | 130.004 |
+| Provider bounded submission with an in-process fake guard | 200 | 0.110 | 0.150 | 0.170 |
