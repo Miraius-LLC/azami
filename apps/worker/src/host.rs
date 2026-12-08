@@ -54,7 +54,13 @@ pub struct ObservationReports {
     connection_generation: Arc<str>,
     catalog: Arc<AgentCatalog>,
     sequence: u64,
-    needs_snapshot: bool,
+    snapshot: Option<SnapshotSource>,
+}
+
+#[derive(Clone, Copy)]
+enum SnapshotSource {
+    CurrentView,
+    FreshSubscription,
 }
 
 impl ActiveHost {
@@ -72,21 +78,37 @@ impl ActiveHost {
             connection_generation,
             catalog,
             sequence: 0,
-            needs_snapshot: true,
+            snapshot: Some(SnapshotSource::CurrentView),
         };
         (host, reports)
     }
 }
 
 impl ObservationReports {
+    /// Use a fresh host snapshot and restart numbering for a new generation.
+    pub fn restart(&mut self, connection_generation: Arc<str>) {
+        if connection_generation != self.connection_generation {
+            self.connection_generation = connection_generation;
+            self.sequence = 0;
+            self.snapshot = Some(SnapshotSource::FreshSubscription);
+        }
+    }
+
+    /// Send the current view in response to a snapshot request from the server.
+    pub fn require_snapshot(&mut self) {
+        self.snapshot.get_or_insert(SnapshotSource::CurrentView);
+    }
+
     /// Start at one with a snapshot and emit consecutive reports. A lost
     /// subscription emits a loss report, then needs a fresh snapshot.
     /// The server projection checks report order and handles identical retries.
     pub async fn next_report(&mut self) -> Result<ObservationReport, ContinuityLost> {
         let sequence = self.sequence.checked_add(1).ok_or(ContinuityLost::Gap)?;
-        let payload = if self.needs_snapshot {
+        let payload = if let Some(source) = self.snapshot {
             let observations = &mut self.observations;
-            if observations.current_panes().is_none() {
+            if matches!(source, SnapshotSource::FreshSubscription)
+                || observations.current_panes().is_none()
+            {
                 *observations = WorkerObservations::subscribe(self.host.as_ref())
                     .await
                     .map_err(|_| ContinuityLost::Disconnected)?;
@@ -97,7 +119,7 @@ impl ObservationReports {
                 .map(|pane| observed_pane(pane, &self.catalog))
                 .collect();
             panes.sort_unstable_by(|a, b| a.pane_id.cmp(&b.pane_id));
-            self.needs_snapshot = false;
+            self.snapshot = None;
             ObservationPayload::Snapshot(panes)
         } else {
             match self.observations.next_change().await {
@@ -108,10 +130,13 @@ impl ObservationReports {
                     ObservationPayload::PaneRemoved(target.0)
                 }
                 Err(reason) => {
-                    self.needs_snapshot = true;
+                    self.snapshot = Some(SnapshotSource::FreshSubscription);
                     ObservationPayload::ContinuityLost(reason)
                 }
-                Ok(_) => return Err(ContinuityLost::Gap),
+                Ok(_) => {
+                    self.snapshot = Some(SnapshotSource::FreshSubscription);
+                    ObservationPayload::ContinuityLost(ContinuityLost::Gap)
+                }
             }
         };
         self.sequence = sequence;
@@ -270,6 +295,54 @@ mod tests {
         assert!(
             matches!(refreshed.payload, ObservationPayload::Snapshot(panes) if panes.is_empty())
         );
+    }
+
+    #[tokio::test]
+    async fn reconnect_starts_at_one_with_a_fresh_snapshot() {
+        let host = Box::new(FixtureHost(Mutex::new(VecDeque::from([
+            subscription(vec![pane("old", "claude")], []),
+            subscription(vec![pane("fresh", "codex")], []),
+        ]))));
+        let observations = WorkerObservations::subscribe(host.as_ref()).await.unwrap();
+        let active = ActiveHost { host, observations };
+        let catalog = Arc::new(AgentCatalog::bundled().unwrap());
+        let (_, mut reports) = active.into_observation_reports("generation-1".into(), catalog);
+        assert_eq!(reports.next_report().await.unwrap().sequence, 1);
+
+        reports.restart("generation-2".into());
+        reports.require_snapshot();
+        let snapshot = reports.next_report().await.unwrap();
+        assert_eq!(&*snapshot.connection_generation, "generation-2");
+        assert_eq!(snapshot.sequence, 1);
+        assert!(matches!(
+            snapshot.payload,
+            ObservationPayload::Snapshot(panes) if panes[0].pane_id == "fresh",
+        ));
+    }
+
+    #[tokio::test]
+    async fn requested_snapshot_keeps_the_current_generation_and_sequence() {
+        let host = Box::new(FixtureHost(Mutex::new(VecDeque::from([subscription(
+            vec![pane("pane", "claude")],
+            [Ok(ObservationChange::PaneUpdated(pane("pane", "codex")))],
+        )]))));
+        let observations = WorkerObservations::subscribe(host.as_ref()).await.unwrap();
+        let active = ActiveHost { host, observations };
+        let catalog = Arc::new(AgentCatalog::bundled().unwrap());
+        let (_, mut reports) = active.into_observation_reports("generation-1".into(), catalog);
+        reports.next_report().await.unwrap();
+        assert_eq!(reports.next_report().await.unwrap().sequence, 2);
+
+        reports.restart("generation-1".into());
+        reports.require_snapshot();
+        let snapshot = reports.next_report().await.unwrap();
+        assert_eq!(&*snapshot.connection_generation, "generation-1");
+        assert_eq!(snapshot.sequence, 3);
+        assert!(matches!(
+            snapshot.payload,
+            ObservationPayload::Snapshot(panes)
+                if panes[0].session.agent_runtime_id.as_deref() == Some("codex"),
+        ));
     }
 
     #[tokio::test]
