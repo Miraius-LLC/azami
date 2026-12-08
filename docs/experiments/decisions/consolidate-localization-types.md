@@ -42,3 +42,9 @@ The dependency graph contains no Formation, Herdr, or other Azami
 workspace crate. The fixture verifies distribution and rendering.
 External process activation and the versioned JSON exchange are
 covered by the plugin contract.
+
+Configuration explanations can use the same resolver as rendering to get
+the effective language and its source. An explicit or OS preference for
+English retains that source. An unsupported explicit value, unavailable
+configuration, or exhausted OS preferences reports English fallback.
+Tests cover each outcome. This change adds no extra preference lookup.

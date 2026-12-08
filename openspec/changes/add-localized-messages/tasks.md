@@ -19,6 +19,9 @@ repository-policy scenarios.
   Test explicit precedence, blank and unsupported inputs, and English
   fallback. Verify Linux `LANGUAGE` and POSIX ordering in a child process
   and test ordered preferences such as those returned by macOS.
+- [x] 1.2a Expose the selected language and its source for configuration
+  explanations. Share the resolver with the language-only API. Test
+  supported explicit and OS values separately from English fallback.
 - [x] 1.3 Consume the display preference through `azami-config`.
   Test an absent preference falling through to the OS and a failed
   preference lookup selecting English for successful help and version.
