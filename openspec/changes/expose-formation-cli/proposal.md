@@ -1,0 +1,35 @@
+# Proposal
+
+## Why
+
+People and agents need a command-line path from Run setup to Assignment
+reporting. The CLI needs to use the same authorization and recorded
+outcomes as the other Formation interfaces.
+
+## What Changes
+
+- Expose `assign`, `report`, `status`, and `inbox` for authorized callers.
+- Expose Run start, seating, and end under `run`, with distinct Operator
+  and Member credentials and recorded actors.
+- Use the shared client and application operations. Generate help and
+  completion from clap, and provide localized text and stable JSON output.
+- Recover recorded work through status and inbox even when a pushed
+  notice is delayed or unavailable.
+
+## Capabilities
+
+### New Capabilities
+
+- `formation-cli` covers command intents, credential selection, ledger
+  reads, and command-line output for Formation.
+
+### Modified Capabilities
+
+None.
+
+## Impact
+
+The CLI, MCP, and picker call the server through the shared client.
+`packages/application` owns shared Formation use cases and transaction
+orchestration. This change consumes the existing Run and Worker
+contracts. Message routing and Integration outcomes are separate changes.

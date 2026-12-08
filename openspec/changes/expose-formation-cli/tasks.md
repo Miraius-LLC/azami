@@ -1,0 +1,20 @@
+# Tasks
+
+## 1. Wire Formation operations
+
+- [ ] 1.1 Define typed intents for assign, report, status, inbox, Run start, seating, and end. Reuse the shared client and implement shared authorization and transaction orchestration in `packages/application`.
+- [ ] 1.2 Resolve Operator credentials and Worker-issued Member tokens through shared configuration and the existing credential contracts. Verify current Run, Role, and Assignment authority and preserve actor provenance.
+- [ ] 1.3 Reuse picker observation resolution for start and seating. Submit all seating in one operation under the Run lifecycle preconditions.
+- [ ] 1.4 Project bounded Ledger-backed status and inbox results, including available Delivery evidence. Preserve command identity and recover through the shared client retry rules.
+
+## 2. Publish the command surface
+
+- [ ] 2.1 Add the clap commands and generate their help and completion. Verify ordering, one intent per invocation, and the removal of raw observations from user inputs.
+- [ ] 2.2 Render human output through shared i18n and support leading root `--lang`. Share JSON output types, enum codes, exit statuses, retry safety, and next actions with the existing failure contract.
+
+## 3. Verify behavior and latency
+
+- [ ] 3.1 Test the Operator, current coordinator Member, and assigned Member separately. Cover first and follow-on start, recovery from rejected Member tokens without replay or actor change, stale seating after a binding or open Assignment changes, end preconditions, scoped reads, and cross-Run denial.
+- [ ] 3.2 Test command help and completion, language prefix ordering, protected credential input, identical English JSON diagnostics across display languages, and equivalent CLI, MCP, and picker outcomes for shared intents.
+- [ ] 3.3 Test successful commits with missing notifications, bounded inbox paging, partial Delivery evidence, response loss, and retry with and without an idempotency guarantee. Assert that a seating command conflict and each client failure use the owning mapping for both process status and JSON.
+- [ ] 3.4 Measure CLI startup, shared client round trips, and Ledger operations against the shared latency plan with fixed Run fixtures. Record load, sample counts, percentiles, and failures in `docs/experiments`. Measure asynchronous Delivery and interactive selection separately.

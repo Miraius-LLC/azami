@@ -1,0 +1,109 @@
+# Design
+
+## Context
+
+Run lifecycle owns authority and transitions. Worker pairing establishes
+the local session binding. The shared client handles the server protocol.
+The picker already prepares seating from observations returned by the
+server. CLI operations use those same contracts.
+
+## Goals / Non-Goals
+
+**Goals**
+
+- Let an authenticated Operator or Member state one intent at a time.
+- Preserve actor provenance, commit evidence, and retry safety.
+- Keep the operation semantics consistent across interfaces.
+
+**Non-goals**
+
+- Agent launch, token issuance logic, and new Message delivery routes.
+- New lifecycle or Integration transitions.
+- A second CLI namespace or changes to the MCP allowlist.
+
+## Decisions
+
+### Group lifecycle operations under Run
+
+| Command | Intent |
+| --- | --- |
+| `azami assign` | Assign work with a summary, scope, and acceptance criteria. |
+| `azami report` | Record progress or a result for one Assignment. |
+| `azami status` | Inspect the current state of a Run. |
+| `azami inbox` | Read a bounded page of incoming notices and Messages. |
+| `azami run start` | Start a Run with its Formation and initial seating. |
+| `azami run seat` | Apply one seating plan to an existing Run. |
+| `azami run end` | End a Run subject to its lifecycle prerequisites. |
+
+Intent inputs identify work, Roles, or the desired seating. Use the
+picker's observed session choices to prepare seating. Carry affected
+binding revisions and the seating-plan revision internally from the
+server view. A change to an affected binding, seating, or an affected
+Member's open Assignments invalidates the plan without a partial write.
+Standalone commands can resolve a single authorized context from the
+system. If several contexts are eligible, require selection of the
+intended logical Run or Assignment. Keep the existing short verbs near
+the start of top-level help and nest lifecycle operations under `run`
+to keep the overall command count near 15.
+
+### Authenticate the actual actor
+
+An Operator uses their Client credential. A Member uses a short-lived
+Member token issued through the Worker contract for the verified local
+pane and session. Pass the credential to the shared client without
+accepting a caller-asserted actor or falling back to another identity.
+For a rejected Member token, use the client failure mapping and direct
+the caller to restore the binding through the Worker and inspect Run
+state. Recovery preserves the actor and submits no mutation.
+Use shared configuration and protected credential storage, with the
+supported non-interactive secret input kept out of argv and output.
+
+The server verifies the credential and current authority at the
+operation boundary. The Run's Operator or current coordinator Member
+may change seating or end the Run. An Operator creates the first Run.
+For a coordinator's follow-on start, the server derives the Formation
+and owning Operator from the coordinator's active source Run. Commit
+the start or seating as a complete command through the Run lifecycle.
+Retain the command's authenticated actor even when it moves the
+coordinator Role.
+
+### Share operation and output contracts
+
+Construct the same typed intent for CLI, MCP, and picker callers where
+they expose the same operation. They use the shared client to reach the
+server. In `packages/application`, evaluate authorization and
+orchestrate the transaction using the Formation domain and Ledger
+ports. Surface-specific parsing and rendering stay at the edges.
+
+Status reads the Run projection. Inbox reads the authorized recipient's
+recorded notices and Messages, with continuation for additional results.
+Both can recover durable state after a reconnect. Pending delivery or
+missing Receipt evidence remains visible and distinct from a recorded
+Assignment or progress report.
+
+Choose the mutation command ID before dispatch. Preserve it on retries
+allowed by the shared client. Inspect recorded outcomes after uncertain
+dispatch without a resend guarantee. The recorded result and Delivery
+evidence remain distinct in command output.
+
+Generate help and completion from clap. Human output uses the shared
+i18n renderer and leading root `--lang` option. JSON uses the shared
+English catalog for diagnostic text and keeps its fields, identifiers,
+and classifications stable across display languages. Present
+the registered enum code, retry safety, and next commands for each
+failure. Build command guidance from typed next actions. Resolve
+`ledger_command_conflict` using the Run lifecycle failure mapping in
+`extend-run-lifecycle`. Resolve deadline, connection, and uncertain
+outcome failures using the mapping in `add-server-client`. Keep one
+mapping per failure and derive both the process status and JSON
+`exit_code` from it.
+
+## Risks / Trade-offs
+
+- A valid token can refer to a seat whose authority has changed.
+  Revalidate current authority and seating preconditions server-side.
+- Lost responses can conceal a successful mutation. Preserve the
+  command identity and expose a recorded outcome where available.
+- Measure parsing, shared client calls, and Ledger reads or writes
+  separately from human selection and asynchronous Delivery. Record
+  reproducible results in the experiments using the shared latency plan.

@@ -1,0 +1,169 @@
+# Formation CLI
+
+## Purpose
+
+Provide command-line access to authorized Formation operations and their
+recorded outcomes for people and agents.
+
+## ADDED Requirements
+
+### Requirement: Expose one Formation intent per invocation
+
+The CLI SHALL expose `assign`, `report`, `status`, and `inbox`, and SHALL
+group start, seating, and end under `run`. Each invocation SHALL express
+one intent. The CLI SHALL obtain observable pane, session, and revision
+values from the system. Explicit selectors SHALL identify the intended
+logical work or seating selection. The CLI SHALL use clap as the source
+for parsing, help, and completion.
+
+#### Scenario: Resolve the caller and target without raw observations
+
+- **WHEN** a seated Member invokes `report` for an intended Assignment
+- **THEN** the CLI resolves its verified context without accepting raw pane, session, or revision inputs
+
+#### Scenario: Ask for an unambiguous logical target
+
+- **WHEN** the CLI cannot determine one intended target from the supplied intent and authorized context
+- **THEN** it returns actionable guidance for selecting the target and performs no mutation
+
+### Requirement: Authenticate Formation commands as their actual actor
+
+An Operator SHALL use their own Client credential. A Member SHALL use
+a short-lived Member token issued under the Worker contract for the
+verified pane and session. The CLI SHALL pass the acting credential
+through the shared client. The server SHALL enforce its scope and
+check current authority. Secrets SHALL stay out of argv and output.
+
+#### Scenario: Reject an obsolete Member binding
+
+- **WHEN** a Member token is expired or its scoped session binding has been replaced
+- **THEN** the request fails without writing an Event
+- **AND** the CLI uses `client_member_credential_rejected` under the shared client contract and directs the caller to restore the Worker binding and inspect Run state
+- **AND** recovery preserves the actor and does not replay the mutation
+
+#### Scenario: Preserve Operator identity
+
+- **WHEN** the Run's Operator uses an authorized lifecycle command
+- **THEN** its recorded actor is the Operator authenticated by the Client credential
+
+### Requirement: Apply Run start seating and end through the lifecycle
+
+Only an Operator SHALL start the first Run of a Formation. A current
+coordinator Member SHALL be allowed to start a follow-on Run of the same
+Formation for its existing Operator. The Run's Operator and current
+coordinator Member SHALL each be allowed to change seating or end the Run
+under the lifecycle preconditions. The server SHALL record the
+authenticated actor of each committed command.
+
+#### Scenario: Start a follow-on Run as coordinator
+
+- **WHEN** a current coordinator Member requests another Run of the Formation from their active source Run
+- **THEN** the server derives the same Formation and owning Operator, applies initial seating under the lifecycle contract, and records the Member as the actor
+
+#### Scenario: Refuse a start outside coordinator authority
+
+- **WHEN** a Member tries to create the first Run, start a different Formation, or start after losing coordinator authority
+- **THEN** the server rejects the command without creating a Run
+
+#### Scenario: Preserve seating preconditions
+
+- **WHEN** an Operator or current coordinator Member confirms a seating plan after an affected binding, seating, or an affected Member's open Assignments change
+- **THEN** the server rejects the stale plan without partial seating or handover
+- **AND** the CLI directs the caller to refresh and confirm the plan
+
+#### Scenario: Enforce Run end prerequisites
+
+- **WHEN** an authorized caller requests Run end while a lifecycle prerequisite remains unmet
+- **THEN** the Run stays active and the CLI exposes the reason and a next action
+
+### Requirement: Record Assignments and reports with shared operations
+
+The CLI SHALL submit Assignment creation and reporting through the
+shared client to the server's shared application operations. A current
+coordinator Member SHALL supply a summary, scope, and acceptance
+criteria when assigning a seated Member. Reporting SHALL use the
+current assignee's verified Member identity. A report SHALL preserve
+its recorded author and remain distinct from acknowledgment, Delivery
+Receipts, and Assignment closure.
+
+#### Scenario: Assign and report across authorized interfaces
+
+- **WHEN** the coordinator assigns work and the current assignee reports its result
+- **THEN** the server records the Assignment and report with their actors
+- **AND** equivalent authorized intents from CLI and MCP use the same application rules and recorded outcome types
+
+#### Scenario: Reject a report outside the current Assignment
+
+- **WHEN** a Member outside the Assignment attempts to report on it
+- **THEN** the server rejects the report without appending an Event
+
+### Requirement: Recover recorded state through status and inbox
+
+The CLI SHALL read authorized Run state through `status` and authorized
+recipient records through `inbox`. Inbox SHALL return bounded results
+with continuation where applicable. These Ledger-backed reads SHALL
+expose recorded work and notices independently of pushed notification
+success. Reads SHALL preserve the distinction between a committed fact,
+pending delivery, and a confirmed Receipt.
+
+#### Scenario: Recover state after a missing notification
+
+- **WHEN** an authorized client reconnects after a pushed notification is unavailable
+- **THEN** status or inbox exposes the relevant recorded state and its available Delivery evidence
+
+### Requirement: Preserve mutation identity across retries
+
+The CLI SHALL preserve a mutation's command ID and intent under the
+shared client retry contract. After possible dispatch without a resend
+guarantee, it SHALL report the outcome as uncertain and direct the
+caller to inspect recorded state.
+
+#### Scenario: Recover a committed mutation with retry protection
+
+- **WHEN** a report response is lost and the negotiated contract guarantees retry safety
+- **THEN** a retry with the original command identity returns the recorded result without appending another report
+
+#### Scenario: Inspect an uncertain mutation
+
+- **WHEN** the client reports that a mutation may have committed without a resend guarantee
+- **THEN** the CLI preserves the failure code and directs the caller to inspect with status or inbox
+- **AND** retry safety is false in both terminal and JSON output
+
+### Requirement: Present actionable outcomes in text and JSON
+
+Failure output SHALL include the registered enum code, retry safety,
+next commands, and the registered process exit status. The CLI SHALL
+offer JSON for success and failure. It SHALL render terminal prose in the
+selected display language and JSON diagnostic text in English through
+shared i18n. An explicit `--lang` SHALL appear immediately after the
+executable.
+
+#### Scenario: Keep JSON diagnostics independent of display language
+
+- **WHEN** a caller repeats the same failing invocation against the same server state with a leading `--lang ja` and then `--lang en`
+- **THEN** the terminal diagnostics use the selected language
+- **AND** in JSON mode both invocations return identical fields and values, including English diagnostic text
+
+#### Scenario: Reject a misplaced language option
+
+- **WHEN** a caller places `--lang` after a subcommand
+- **THEN** the CLI returns the registered argument failure
+
+### Requirement: Use the owning contract for failure mapping
+
+The CLI SHALL use the Run lifecycle mapping for
+`ledger_command_conflict` and the shared client mapping for
+`client_deadline_exceeded`, `client_unavailable`, and
+`client_outcome_unknown`. The process exit status and JSON
+`exit_code` SHALL come from the same mapping.
+
+#### Scenario: Reuse a command identity for changed seating
+
+- **WHEN** a caller submits a different seating plan using an already recorded command ID
+- **THEN** the CLI reports `ledger_command_conflict` with the Run lifecycle exit status in the process result and in JSON
+- **AND** it marks the invocation unsafe to retry and directs the caller to inspect the recorded outcome
+
+#### Scenario: Classify a client failure
+
+- **WHEN** the shared client reports a deadline, connection, or uncertain outcome failure
+- **THEN** the CLI preserves that classification and uses the exit status and retry safety from the client contract
