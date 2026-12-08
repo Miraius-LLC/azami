@@ -47,83 +47,82 @@ the web UI, and bundled plugins.
 
 ### Application surfaces and packages
 
-The layout below describes the target Formation architecture. The executable
-already starts the server, and the workspace includes the Formation domain,
-storage adapters, generated protocol bindings, and the public hook contract
-used by the bundled Herdr provider. The
-client and application boundaries describe where the live API, Worker, MCP,
-Web UI, and Worker-side plugin integration belong as they are implemented.
+| Crate | Responsibility |
+| --- | --- |
+| `apps/azami` | Assemble the executable and wire the applications, Web UI, and bundled providers together. |
+| `apps/cli` | Present command-line operations and host the interactive picker. |
+| `apps/mcp` | Expose central server operations as MCP tools. |
+| `apps/server` | Own the central API, authenticated request and Worker connection boundaries, and observation projection. |
+| `apps/web` | Present central server data and operations through the Web UI. |
+| `apps/worker` | Maintain the Node's connection and carry out local observations, evidence collection, and delivery for the server. |
+| `packages/agent-runtime` | Define and validate agent runtime descriptors. |
+| `packages/application` | Run authenticated Formation use cases and coordinate domain transitions, persistence, and hooks. |
+| `packages/client` | Call the central server through `packages/protocol` with the origin, credential, and call budget supplied by the client surface. |
+| `packages/config` | Define typed settings and resolve their precedence, locks, and provenance. |
+| `packages/core` | Execute internal hooks through the public plugin contract. |
+| `packages/i18n` | Select a presentation language and render caller-supplied Fluent catalogs. |
+| `packages/plugin` | Define the public hook, host-service, and versioned wire contracts. |
+| `packages/protocol` | Define and generate the central API types, services, and protocol versions. |
+| `packages/storage` | Provide transactions and SQLite or PostgreSQL adapters for the deployment's single database. |
+| `domain/formation` | Own the pure Formation vocabulary, models, and invariants. |
+| `plugins/herdr` | Implement native Herdr I/O and provide the manifest for Herdr actions. |
 
-- `apps/server` is the central API. It owns the Formation ledger,
-  assignments, and decisions about when to wake agents. It uses
-  `packages/config` to read versioned global settings.
-- `apps/cli`, `apps/mcp`, `apps/web`, and `apps/worker` are clients of the
-  central API. The planned picker is an interactive client interface
-  for choosing and starting a Formation and managing its seating.
-  It calls the central API with the Operator's client credentials.
-- `apps/worker` is a thin daemon running alongside Herdr on a Node. It
-  reports pane observations to the server, delivers messages from the
-  server to panes, and returns delivery receipts. The Worker loads the
-  bundled Herdr provider through the public plugin contract. The server
-  makes the Formation decisions.
-- `packages/application` implements Formation use cases, evaluates
-  authorization, and fires hooks independently of the calling surface.
-- `packages/storage` owns the PostgreSQL and SQLite adapters and
-  transaction support. Each deployment uses one database. Supabase
-  deployments use the PostgreSQL adapter with a direct PostgreSQL
-  connection string. [ADR 0005](0005-storage-and-speed.md) defines
-  the storage boundary.
-- `packages/protocol` defines generated API types and services and
-  their protocol versions.
-- `packages/client` calls the central API using `packages/protocol`.
-  Calling surfaces supply the resolved API origin, call budget, and
-  credential. The client is independent of configuration sources and
-  layers.
-- `packages/config` owns the shared settings schema and resolver. It has
-  no workspace dependencies. The server applies its own deployment inputs
-  and keeps legacy server credentials at its boundary.
-- `packages/i18n` selects the presentation language and renders
-  caller-supplied Fluent catalogs. Clients supply resolved configuration
-  inputs and own product wording. The package has no workspace dependencies.
-  Standalone Rust plugins can use the same library from a release tag as
-  described in [ADR 0006](0006-plugins.md#localization-in-standalone-rust-plugins).
-- `packages/agent-runtime` owns runtime definitions and their validation.
-  It has no workspace dependencies. The Worker and its adapters own live
-  session observations and delivery.
-- `packages/core` owns the internal hook runtime.
-- The `azami-plugin` crate in `packages/plugin` owns the public hook and
-  versioned wire contracts,
-  with compatibility governed by semantic versioning. Plugins depend only
-  on this package among workspace crates. Core has no dependency on plugins.
-- `domain/formation` is the Phase 1 domain crate. It holds the pure
-  Formation vocabulary, models, and invariants. Application surfaces can
-  use it directly. Transport, storage, and terminal integration belong
-  outside the domain. [ADR 0008](0008-separate-formation-from-integration.md)
-  defines a separate integration domain for a future phase.
-- `plugins/herdr` contains both the provider crate loaded by the Worker
-  and the Herdr UI manifest. The UI actions call the azami CLI. Ledger
-  access stays behind the server API. [ADR 0006](0006-plugins.md) defines
-  the plugin contract and lifecycle.
+[ADR 0005](0005-storage-and-speed.md) defines the storage boundary, including
+direct PostgreSQL connections for Supabase. [ADR 0006](0006-plugins.md)
+defines plugin compatibility and lifecycle. [ADR 0008](0008-separate-formation-from-integration.md)
+defines a separate integration domain for a future phase.
+
+### Worker modules
+
+Use separate Worker modules for these responsibilities as they are implemented.
+
+| Module responsibility | Work owned |
+| --- | --- |
+| Connection | Maintain enrollment, reconnects, the connection generation, and the Worker lease. |
+| Observations | Normalize provider snapshots and updates for the server projection. |
+| Member authorization | Verify pane-to-session bindings locally and relay the evidence for server-issued tokens. |
+| Repository reads | Obtain requested Git facts and return their provenance. |
+| Delivery | Select eligible routes, submit through the runtime or provider, and report receipt evidence. |
+
+The provider owns native terminal I/O. The server owns authorization
+decisions and durable Formation state.
+
+### CLI and picker
+
+The CLI command handlers and picker use the server's projections and Run
+commands through the shared client. Command handlers own arguments and
+terminal output. The picker owns its editable draft, keyboard input, and
+confirmation. The CLI can launch the picker through an entry point. Each
+uses shared client operations directly, without importing the other's
+handlers or view resolution. The server decides whether a submitted
+command can update a Run.
+
+### Configuration consumers
+
+The resolver checks settings against their schema and applies precedence
+and locks. It returns values with their origins. The consuming operation
+decides whether those values and the current facts allow work to proceed.
+For example, verification decides whether a required full-suite entry
+point is available from the repository. Run commands own authorization
+and use the application and domain to apply state transitions.
 
 ### Workspace dependency rules
 
 The [workspace dependency rules](../../xtask/src/main.rs) in
 `DEPENDENCY_RULES` define the allowed direct workspace dependencies.
 The workspace check validates declared direct Cargo edges, including build,
-development, optional, and target-specific dependencies. The
-`azami` assembly binary wires the product libraries together.
+development, optional, and target-specific dependencies. The `azami`
+assembly binary wires the product libraries together.
 
-The CLI, MCP, Web UI, and Worker clients can depend on the client,
-protocol, and domain layers. The CLI, Web UI, and Worker can also depend
-on `packages/i18n`. The CLI uses `packages/config` to resolve the display
-preference before parsing. The Worker can depend on the public plugin API.
-The workspace check rejects every path from the API server to
-`packages/i18n`, including paths through other workspace crates.
-Application and storage are unreachable from all four clients, including
-through intermediate packages. Core executes the hooks registered through
-`packages/plugin`. Plugins depend on that contract alone among
-workspace crates. The bundled Herdr provider uses it to register its
-startup action.
+Calls from client surfaces flow through the shared client to the central
+API. The CLI, MCP, Web UI, and Worker cannot reach the server's application
+or storage crates, even through intermediate packages. The Worker uses
+the public plugin API, and the bundled Herdr provider depends only on
+that API among workspace crates. The server calls application use cases
+and storage through their declared boundaries. The workspace check
+rejects every dependency path from the API server to `packages/i18n`.
+`azami-config` has no workspace dependencies. The Formation domain keeps
+transport, storage, and terminal integration outside its boundary.
 
 ### Initial priority
 

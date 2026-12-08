@@ -320,6 +320,18 @@ fn dependency_violations(edges: &BTreeSet<(&str, &str)>) -> Vec<String> {
     if depends_on(edges, "azami-server", "azami-i18n") {
         violations.push("The API server must not depend on azami-i18n, even transitively.".into());
     }
+    for surface in ["azami-cli", "azami-mcp", "azami-web", "azami-worker"] {
+        for server_internal in ["azami-application", "azami-storage"] {
+            // The direct dependency rules already diagnose direct edges.
+            if !edges.contains(&(surface, server_internal))
+                && depends_on(edges, surface, server_internal)
+            {
+                violations.push(format!(
+                    "Client surface {surface} must not depend on {server_internal} transitively."
+                ));
+            }
+        }
+    }
     violations
 }
 
@@ -551,6 +563,33 @@ mod tests {
             [
                 "Workspace rule packages/core forbids azami-core -> azami-i18n.",
                 "The API server must not depend on azami-i18n, even transitively.",
+            ]
+        );
+    }
+
+    #[test]
+    fn client_surfaces_cannot_reach_server_internals_through_shared_crates() {
+        let edges = BTreeSet::from([
+            ("azami-cli", "azami-client"),
+            ("azami-mcp", "azami-client"),
+            ("azami-web", "azami-client"),
+            ("azami-worker", "azami-client"),
+            ("azami-client", "azami-protocol"),
+            ("azami-protocol", "azami-application"),
+            ("azami-application", "azami-storage"),
+        ]);
+        assert_eq!(
+            dependency_violations(&edges),
+            [
+                "Workspace rule packages/protocol forbids azami-protocol -> azami-application.",
+                "Client surface azami-cli must not depend on azami-application transitively.",
+                "Client surface azami-cli must not depend on azami-storage transitively.",
+                "Client surface azami-mcp must not depend on azami-application transitively.",
+                "Client surface azami-mcp must not depend on azami-storage transitively.",
+                "Client surface azami-web must not depend on azami-application transitively.",
+                "Client surface azami-web must not depend on azami-storage transitively.",
+                "Client surface azami-worker must not depend on azami-application transitively.",
+                "Client surface azami-worker must not depend on azami-storage transitively.",
             ]
         );
     }
