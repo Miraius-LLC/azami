@@ -49,7 +49,10 @@ boundaries for the dependent changes.
 - **AgentDefinition and shared configuration.** Pass the resolved delivery
   deadline into provider settings. Preserve declaration order for native
   routes. Apply the server's resolved deployment policy before trying
-  Herdr. Continue only after definitive non-submission.
+  Herdr. An unavailable route guarantees no input and permits the next
+  declared route. A definitive non-submission also permits the next route
+  while the deadline remains. On expiry, defer the Delivery. When input
+  may have been submitted, reconcile the original attempt.
 - **Observation and the shared client.** Feed a provider snapshot into the
   Worker view. Invalidate it on a gap and reopen from a fresh snapshot.
   When the server projection and picker are available, exercise reading a
