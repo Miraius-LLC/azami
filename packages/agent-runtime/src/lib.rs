@@ -1,8 +1,9 @@
 //! Agent runtime definitions for use by the Worker and its adapters.
 
-use std::{error::Error, fmt, ops::Range};
+use std::ops::Range;
 
 use serde::{Deserialize, de::DeserializeOwned};
+use thiserror::Error;
 use toml::Spanned;
 
 const VERSION: i64 = 1;
@@ -43,20 +44,24 @@ pub struct AgentDefinition {
     pub host_aliases: HostAliases,
 }
 
-/// A definition error with an optional byte range in the input.
-#[derive(Debug)]
-pub struct AgentDefinitionError {
-    pub span: Option<Range<usize>>,
-    message: String,
-}
+/// A definition error with a byte range when the input identifies its location.
+#[derive(Debug, Error)]
+pub enum AgentDefinitionError {
+    #[error("{message}")]
+    Toml {
+        message: String,
+        span: Option<Range<usize>>,
+    },
 
-impl fmt::Display for AgentDefinitionError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.message)
-    }
-}
+    #[error("unsupported AgentDefinition version {version}")]
+    UnsupportedVersion { version: i64, span: Range<usize> },
 
-impl Error for AgentDefinitionError {}
+    #[error("runtime ID must be lowercase ASCII kebab-case")]
+    InvalidRuntimeId { span: Range<usize> },
+
+    #[error("display name must not be blank")]
+    BlankDisplayName { span: Range<usize> },
+}
 
 #[derive(Deserialize)]
 struct VersionHeader {
@@ -81,9 +86,9 @@ impl AgentDefinition {
         let header: VersionHeader = decode(source)?;
         let version = *header.version.get_ref();
         if version != VERSION {
-            return Err(AgentDefinitionError {
-                span: Some(header.version.span()),
-                message: format!("unsupported AgentDefinition version {version}"),
+            return Err(AgentDefinitionError::UnsupportedVersion {
+                version,
+                span: header.version.span(),
             });
         }
 
@@ -95,15 +100,13 @@ impl AgentDefinition {
                     .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
         });
         if !valid_id {
-            return Err(AgentDefinitionError {
-                span: Some(definition.id.span()),
-                message: "runtime ID must be lowercase ASCII kebab-case".into(),
+            return Err(AgentDefinitionError::InvalidRuntimeId {
+                span: definition.id.span(),
             });
         }
         if definition.display_name.get_ref().trim().is_empty() {
-            return Err(AgentDefinitionError {
-                span: Some(definition.display_name.span()),
-                message: "display name must not be blank".into(),
+            return Err(AgentDefinitionError::BlankDisplayName {
+                span: definition.display_name.span(),
             });
         }
 
@@ -126,7 +129,7 @@ pub fn bundled_definitions() -> Result<[AgentDefinition; 2], AgentDefinitionErro
 }
 
 fn decode<T: DeserializeOwned>(source: &str) -> Result<T, AgentDefinitionError> {
-    toml::from_str(source).map_err(|error| AgentDefinitionError {
+    toml::from_str(source).map_err(|error| AgentDefinitionError::Toml {
         span: error.span(),
         message: error.message().into(),
     })

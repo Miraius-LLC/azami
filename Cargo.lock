@@ -276,6 +276,7 @@ name = "azami-agent-runtime"
 version = "0.0.1"
 dependencies = [
  "serde",
+ "thiserror",
  "toml",
 ]
 

@@ -1,4 +1,6 @@
-use azami_agent_runtime::{AgentDefinition, NativeRoute, bundled_definitions};
+use azami_agent_runtime::{
+    AgentDefinition, AgentDefinitionError, NativeRoute, bundled_definitions,
+};
 
 const MINIMAL: &str = "version = 1\nid = \"test-agent\"\ndisplay_name = \"Test Agent\"\n";
 
@@ -21,12 +23,11 @@ fn loads_the_bundled_products() {
 fn reports_an_unsupported_version_before_validating_its_fields() {
     let error = AgentDefinition::parse("version = 2\nfuture_key = true\n").unwrap_err();
 
-    assert_eq!(error.span, Some(10..11));
-    assert!(
-        error
-            .to_string()
-            .contains("unsupported AgentDefinition version 2")
-    );
+    assert!(matches!(
+        error,
+        AgentDefinitionError::UnsupportedVersion { version: 2, span }
+            if span == (10..11)
+    ));
 }
 
 #[test]
@@ -64,12 +65,18 @@ fn rejects_invalid_runtime_ids_and_blank_names() {
     for id in ["", "Claude_Code", "-test", "test--agent", "test-"] {
         let source = format!("version = 1\nid = \"{id}\"\ndisplay_name = \"Name\"\n");
         let error = AgentDefinition::parse(&source).unwrap_err();
-        assert!(error.to_string().contains("runtime ID"), "{error}");
+        assert!(matches!(
+            error,
+            AgentDefinitionError::InvalidRuntimeId { .. }
+        ));
     }
 
     let error =
         AgentDefinition::parse("version = 1\nid = \"test\"\ndisplay_name = \"  \"\n").unwrap_err();
-    assert!(error.to_string().contains("display name"), "{error}");
+    assert!(matches!(
+        error,
+        AgentDefinitionError::BlankDisplayName { .. }
+    ));
 }
 
 #[test]
