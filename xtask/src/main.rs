@@ -612,6 +612,7 @@ mod tests {
             ("azami-plugin-herdr", "azami-plugin"),
             ("azami-server", "azami-application"),
             ("azami-server", "azami-config"),
+            ("azami-application", "azami-formation"),
             ("azami-application", "azami-storage"),
         ]);
 
