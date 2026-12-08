@@ -1,8 +1,10 @@
 //! Shared Formation use cases for authenticated server entry points.
 
 mod authorization;
+mod run_commands;
 
 pub use authorization::{RunAuthorizationError, RunIntent, RunPrincipal, StartAuthority};
+pub use run_commands::{RunCommand, RunCommandError};
 
 use std::sync::Arc;
 

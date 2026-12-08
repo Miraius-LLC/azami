@@ -16,7 +16,8 @@
 - [ ] 2.1 Implement repository-owned review rules, pass and fail outcomes, inconclusive holds, and coordinator exceptions. Require coordinator acceptance for eligible Candidates. Record target refs and attributed decisions.
 - [ ] 2.2 Validate the optional root shipper Role. Cover coordinator fallback and pending handoff for a vacant declared Role. Verify landing and stop facts, record withdrawal, and test that stop and withdrawal permit a revised candidate with fresh acceptance. Test that replay requires matching landed causation and verifier provenance for code closure.
 - [x] 2.3 Add ledger commands to record tagged Run termination and to write Assignments and reports against an expected Member seat binding. Check the binding and open Assignments in the write transaction.
-- [ ] 2.3.1 Connect these ledger commands to the shared authorization policy. Fence old Deliveries and serialize Run termination with integration admission. Verify terminal and open-work cases through server entry points.
+- [x] 2.3.1 Connect the Assignment, Report, and Run termination ledger commands to the shared authorization policy in the application layer.
+- [ ] 2.3.2 Fence old Deliveries and serialize Run termination with integration admission once server-side Delivery dispatch and integration state are available. Verify terminal and open-work cases through server entry points.
 - [ ] 2.4 Publish the revised closure contract in the architecture guide, including the fast-forward or merge-commit repository requirement and the separate cleanup rule.
 
 ## 3. Failure handling and verification
