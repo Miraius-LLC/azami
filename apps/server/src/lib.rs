@@ -5,6 +5,7 @@ pub use azami_storage::{MigrationFailure, MigrationRemediation, StorageError};
 
 mod config;
 mod metrics;
+pub mod observations;
 
 pub use config::{Config, ListenerConfigError};
 

@@ -1,0 +1,30 @@
+# Server projection of Worker observations
+
+The server keeps one observation projection per Node. The intake boundary
+provides the authenticated Node, and reports are scoped to the current
+connection generation. Lease expiry fences that generation. A new
+generation starts again with a full snapshot.
+
+In this fixture, the projection receives reports directly. There is no
+network, timer, or database dependency. Run the cases with locked
+dependencies.
+
+```sh
+cargo test --locked -p azami-server --test observation_projection
+```
+
+| Case | Expected outcome |
+| --- | --- |
+| Reconnect | Retained observations become stale. Reports from the wrong Node or an old generation cannot change them. A full snapshot establishes a fresh view and new binding revisions. |
+| Sequence gap and expiry | A missing report invalidates continuity. An older snapshot cannot restore it. A new full snapshot may be empty. Expiry prevents more reports from the expired generation, and delayed expiry of the old generation leaves its replacement active. |
+| Retries and binding revisions | The latest identical retry returns the same outcome. A conflicting retry leaves the projection intact. Activity and unrelated panes preserve the selected binding revision. A replaced session changes it. |
+| Duplicate pane IDs | A snapshot with repeated pane IDs leaves the current view and sequence intact. |
+| Provider continuity loss | Updates leave retained observations stale until a fresh full snapshot arrives. |
+
+The initial fixture failed to compile before the projection was added.
+All five cases passed with the projection in place.
+
+Live RPC intake, the client read path, and restart acceptance are tracked
+in [the Worker connection tasks](../../../openspec/changes/connect-workers-to-server/tasks.md).
+End-to-end observation latency remains unmeasured until the client can read
+a live, Worker-fed projection.
