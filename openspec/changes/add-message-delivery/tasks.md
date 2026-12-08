@@ -21,8 +21,8 @@
 ## 2. Worker handoff and reconciliation
 
 - [ ] 2.1 Bind the offered Delivery to a verified destination at the
-  Worker and connect the approved native adapters. Observe
-  live versions and availability in the adapters. Compose configuration
+  Worker and connect the approved native adapters. In v0.0.2, leave the
+  Herdr text adapter unwired at route selection. Observe live versions and availability in the adapters. Compose configuration
   through `azami-config` and server calls through `azami-client`.
   Evaluate `native_routes` in order and pass the resolved deadline
   and expected session to the host service. Test that the policy
@@ -36,8 +36,10 @@
   on hosts without the upstream expected-session precondition, and
   retains uncertainty without a Receipt or resend after an ambiguous
   response. Verify the recorded route and reason in status and the
-  coordinator's durable inbox notice without a pushed notice.
-  Propose the Herdr API precondition upstream.
+  coordinator's durable inbox notice without a pushed notice. With
+  `delivery.allow_herdr = true` and no eligible native route, verify
+  visible deferral, a durable coordinator notice, and zero Herdr text
+  or submit calls. Propose the Herdr API precondition upstream.
 - [ ] 2.3 Submit evidenced Receipts and reconcile earlier offers without
   sending input. Test lost responses, repeated Receipt command IDs, and
   unrelated or missing evidence. Verify that only a bound agent hook

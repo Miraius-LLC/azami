@@ -149,11 +149,12 @@ shared Message handoff or Receipt mapping.
 
 ### Select one eligible path and record its evidence
 
-Use the first eligible native route. Advance only when evidence
-establishes that the earlier route submitted no input. After v0.0.2, consider Herdr
-after exhausting the native routes without input and only if server
-deployment policy enables `delivery.allow_herdr` (default false).
-Keep an ambiguous submission on its original path for evidence lookup.
+Use the [route selection contract](specs/message-delivery/spec.md#requirement-select-a-verified-handoff-route)
+to select a route. In v0.0.2, wire the Worker with native adapters and
+leave the Herdr text adapter unwired, even when the deployment setting
+allows it. The public host service remains available for later guarded
+text handoff. Keep an ambiguous submission on its original path for
+evidence lookup.
 
 Use the Worker connection's generation-scoped observations for the
 server projection. Stale observations and pane binding revisions do

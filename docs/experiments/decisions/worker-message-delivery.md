@@ -139,12 +139,10 @@ and [design spec](https://github.com/tanguc/agent-bus/blob/cb3c040c5bc82670d0b07
    with the existing `xtask` dependency rules.
    [ADR 0002](../../adr/0002-layout-and-boundaries.md#workspace-dependency-rules).
 
-The Worker checks `AgentDefinition.native_routes` in order for the
-verified live session. It advances only with evidence that no input
-was submitted. After v0.0.2, when native routes are exhausted without input, Herdr
-requires both server policy `delivery.allow_herdr` (default false) and
-host-enforced submission to the same session. Pass the resolved deadline
-through the public host service. Defer visibly and record a durable
+The Worker evaluates the declared native routes for the verified live
+session under the
+[Message Delivery route conditions](../../../openspec/changes/add-message-delivery/specs/message-delivery/spec.md#requirement-select-a-verified-handoff-route).
+Pass the resolved deadline through the public host service. Defer visibly and record a durable
 coordinator notice if no route is eligible. If input may have been
 submitted, retain the original path for evidence lookup.
 
@@ -156,7 +154,7 @@ The outcomes below map each observable fact into the Formation protocol.
 | Claude Code native socket write | A completed write or EOF shows transport progress. Keep the outcome unconfirmed without evidence tied to the intended session and Delivery. A matching agent-side hook receipt can establish `turn_started`. |
 | Codex native queue insertion | Successful insertion shows that the thread's queue accepted the input. Keep pane handoff and turn start unconfirmed on that fact alone. Only a matching agent-side hook receipt can establish `turn_started`. Treat unrelated turns and an idle thread as insufficient evidence. |
 | Matching agent-side hook receipt | Report `turn_started` with agent-hook provenance. `received` requires independent Worker evidence of handoff to the target pane. |
-| No handoff attempted | Preserve the reason, such as unsupported capability, a stale target, or a known rejection before input. Use Herdr only when the same target is verified, the selected policy allows it, and there is positive evidence that the first path produced no input. Otherwise defer under server policy. |
+| No handoff attempted | Preserve the reason, such as unsupported capability, a stale target, or a known rejection before input. Reevaluate eligible routes under the Message Delivery contract or visibly defer if none can hand off. |
 | Possible handoff or weak evidence | Retain uncertainty. An ambiguous timeout, native queue insertion alone, or a write to an unverified destination does not authorize another submission or a stronger Receipt. Reconcile without submitting again. |
 
 Herdr 0.9.5's bundled schema (version 1, read with

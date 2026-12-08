@@ -15,7 +15,7 @@ of `<role_id>`.
 | Key | Type | Default | Allowed sources | Lockable | Owner |
 | --- | --- | --- | --- | --- | --- |
 | `version` | Integer schema version | Required in versioned files, value `1` | Versioned system, user, and repository TOML | No | Configuration schema |
-| `lang` | Presentation language preference | OS or browser preference, then English | User TOML, `AZAMI_LANG`, `--lang` on native clients; explicit viewer preference in the Web UI | No | Presentation |
+| `lang` | Presentation language preference | OS preference, then English | User TOML, `AZAMI_LANG`, `--lang` on native clients | No | Presentation |
 | `server_url` | Credential-free origin URL | Unconfigured | System, user, `AZAMI_SERVER_URL`, `--server-url` | No | Server client |
 | `client.unary_deadline_ms` | Positive finite duration in milliseconds | 10000 | System, user, typed invocation `client.unary_deadline_ms` | No | Server client |
 | `delivery.deadline_ms` | Positive finite duration in milliseconds | 30000 | System, user, typed invocation `delivery.deadline_ms` | No | Message Delivery |
@@ -36,13 +36,14 @@ of `<role_id>`.
 The picker consumes `lang`, resolved server client settings, and
 `formation.definition`. Role order comes from the Formation definition.
 Herdr owns launch bindings and popup sizing. Version 1 registers no
-additional picker-only keys. Herdr text handoff follows after v0.0.2.
-The Herdr permission only makes a route
-eligible for the Message Delivery adapter to evaluate. The route must
-still satisfy the adapter's host-enforced expected-session precondition.
-Claude Code and Codex native routes are the v0.0.2 acceptance paths.
-When no guaranteed route is available, Delivery remains visibly deferred
-and the coordinator is notified.
+additional picker-only keys. Browser preferences apply when the Web UI
+adds localization after v0.0.2.
+
+In v0.0.2, the resolver accepts `delivery.allow_herdr` and configuration
+explain reports its resolved value. This setting does not enable terminal
+input in v0.0.2. See the
+[Message Delivery route conditions](../add-message-delivery/specs/message-delivery/spec.md#requirement-select-a-verified-handoff-route)
+for when the Worker can use Herdr text handoff.
 
 `shipping.automatic` governs automatic Candidate acceptance and handoff
 to the Shipper Role after v0.0.2. In v0.0.2 the key resolves normally
