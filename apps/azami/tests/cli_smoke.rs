@@ -449,18 +449,14 @@ fn json_success_write_failure_reports_an_english_diagnostic() {
         .expect("start azami");
     assert_eq!(output.status.code(), Some(74), "{output:?}");
     let stderr = String::from_utf8(output.stderr).unwrap();
-    // The tracing subscriber can also report failed writes of operational logs.
-    let diagnostic = stderr.lines().last().expect("an output failure diagnostic");
-    assert!(
-        diagnostic.starts_with('{') && diagnostic.ends_with('}'),
-        "{stderr}"
-    );
-    assert!(diagnostic.contains(r#""code":"output_failed""#), "{stderr}");
-    assert!(diagnostic.contains(r#""exit_code":74"#), "{stderr}");
-    assert!(diagnostic.contains(r#""retry_safe":false"#), "{stderr}");
-    assert!(
-        diagnostic.contains("The result could not be written."),
-        "{stderr}"
+    assert_eq!(
+        stderr,
+        concat!(
+            r#"{"code":"output_failed","message":"The result could not be written. "#,
+            r#"Check the output destination and inspect the command's effects before retrying.","#,
+            r#""retry_safe":false,"next_commands":["azami --help"],"exit_code":74}"#,
+            "\n",
+        ),
     );
 }
 

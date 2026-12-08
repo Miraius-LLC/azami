@@ -13,7 +13,7 @@ async fn main() -> ExitCode {
     let invocation = azami_cli::parse();
     let result = match invocation.command {
         Ok(None) => return ExitCode::SUCCESS,
-        Ok(Some(command)) => run(command).await,
+        Ok(Some(command)) => run(command, invocation.json).await,
         Err(failure) => Err(failure),
     };
     let result = result.and_then(|()| {
@@ -40,7 +40,7 @@ async fn main() -> ExitCode {
     }
 }
 
-async fn run(command: Command) -> Result<(), Failure> {
+async fn run(command: Command, json: bool) -> Result<(), Failure> {
     match command {
         Command::Server {
             config,
@@ -54,6 +54,7 @@ async fn run(command: Command) -> Result<(), Failure> {
                 .with_writer(std::io::stdout)
                 .with_current_span(false)
                 .with_span_list(false)
+                .log_internal_errors(!json)
                 .init();
             let config = azami_server::Config::load(config.as_deref(), listen, bind_address)
                 .map_err(|error| log_server_failure(error, false))?;
