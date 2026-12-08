@@ -32,13 +32,17 @@ service EnrollmentService {
   rpc Enroll(EnrollRequest) returns (EnrollResponse);
 }
 
-// Streams Deliveries to Workers and accepts their Receipts.
+// Streams Deliveries to Workers and accepts Receipts and observations.
 service WorkerService {
   // Open an outbound subscription from a Worker to the server.
   rpc SubscribeDeliveries(SubscribeDeliveriesRequest) returns (stream Delivery);
 
   // Renew the lease for the current authenticated Worker connection.
   rpc WorkerHeartbeat(WorkerHeartbeatRequest) returns (WorkerHeartbeatResponse);
+
+  // Update the authenticated Node's observation view. Requires
+  // worker.connection-generation and worker.observations.
+  rpc ReportObservations(ReportObservationsRequest) returns (ReportObservationsResponse);
 
   // Record Worker handoff evidence or an agent-side Receipt.
   rpc RecordDeliveryReceipt(RecordDeliveryReceiptRequest) returns (RecordDeliveryReceiptResponse);
@@ -202,6 +206,77 @@ message WorkerHeartbeatRequest {
 }
 
 message WorkerHeartbeatResponse {}
+
+// An ordered report for the current authenticated Worker generation.
+// The server derives the Node from the Worker credential.
+message ReportObservationsRequest {
+  string connection_generation = 1;
+
+  // Starts at one for the generation's initial snapshot. Increment for each
+  // subsequent report. A retry sends the same sequence and payload.
+  uint64 sequence = 2;
+
+  oneof report {
+    // Replaces the view. An empty snapshot records that no panes are present.
+    ObservationSnapshot snapshot = 3;
+
+    // Replaces the observations for this pane, including its session.
+    ObservedPane pane_updated = 4;
+
+    string pane_removed_id = 5;
+
+    // Makes the retained view stale until a fresh snapshot is accepted.
+    ObservationContinuityLost continuity_lost = 6;
+  }
+}
+
+message ObservationSnapshot {
+  repeated ObservedPane panes = 1;
+}
+
+message ObservedPane {
+  // Opaque pane identity within the reporting Node.
+  string pane_id = 1;
+
+  optional string label = 2;
+
+  // Absent when the Worker has no session observation for this pane.
+  ObservedSession session = 3;
+}
+
+message ObservedSession {
+  // Opaque session identity reported by the provider.
+  string session_id = 1;
+
+  // Stable AgentDefinition identity, when identified.
+  optional string agent_runtime_id = 2;
+
+  // The observed activity, when available. This is neither authorization nor
+  // a Delivery Receipt.
+  optional string activity = 3;
+}
+
+message ObservationContinuityLost {
+  ObservationContinuityReason reason = 1;
+}
+
+enum ObservationContinuityReason {
+  OBSERVATION_CONTINUITY_REASON_UNSPECIFIED = 0;
+  OBSERVATION_CONTINUITY_REASON_GAP = 1;
+  OBSERVATION_CONTINUITY_REASON_DISCONNECTED = 2;
+}
+
+message ReportObservationsResponse {
+  oneof outcome {
+    // Confirms the sequence in the request, including an identical retry.
+    uint64 accepted_sequence = 1;
+
+    // The projection requires a fresh snapshot after a discontinuity.
+    ObservationSnapshotRequired snapshot_required = 2;
+  }
+}
+
+message ObservationSnapshotRequired {}
 
 // Tells the Worker whether to hand off a Message or reconcile its prior outcome.
 enum DeliveryAction {

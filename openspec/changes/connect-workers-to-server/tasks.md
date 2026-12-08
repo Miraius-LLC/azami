@@ -13,6 +13,7 @@
 - [x] 2.1.1 Add the enrollment, Worker handshake, generation-aware subscription, heartbeat and receipt wire contract. Verify legacy decoding and stable identities across reconnect on the wire.
 - [ ] 2.2 Implement structured observation snapshots and ordered updates through the Worker provider, and serve the revisioned projection to clients.
 - [x] 2.2.1 Consume the provider snapshot and ordered pane changes in the Worker. Invalidate the current view after continuity loss and require a fresh snapshot.
+- [x] 2.2.2 Define the Worker observation report wire contract for generation-scoped snapshots, ordered pane updates and removals, continuity loss, and resynchronization.
 - [ ] 2.3 Check snapshot continuity, wrong Node attribution, duplicate updates, stale seating, and replacement after observation.
 - [ ] 2.4 Implement authorized immutable repository reads, correlated evidence and content provenance. Cover traversal, oversized responses, missing history, digest mismatch and conflicting retries.
 
