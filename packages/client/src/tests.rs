@@ -417,6 +417,68 @@ async fn does_not_replay_a_possibly_dispatched_run_start_without_a_command_id() 
     assert_eq!(calls.load(Ordering::Relaxed), 1);
 }
 
+#[tokio::test]
+async fn does_not_retry_a_conflicting_run_start() {
+    use std::sync::Mutex;
+
+    use azami_protocol::azami::v1::{
+        FORMATION_SERVICE_START_RUN_SPEC, StartRunRequest, StartRunResponse,
+    };
+
+    let requests = Arc::new(Mutex::new(Vec::<StartRunRequest>::new()));
+    let router = Router::new()
+        .route(
+            HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure,
+            post(|| async { handshake_response(1, 1, 1) }),
+        )
+        .route(
+            FORMATION_SERVICE_START_RUN_SPEC.procedure,
+            post(|State(requests): State<Arc<Mutex<Vec<StartRunRequest>>>>, body: Bytes| async move {
+                let request = StartRunRequest::decode(&mut body.as_ref()).unwrap();
+                let mut requests = requests.lock().unwrap();
+                let response = match requests.first() {
+                    None => protobuf(&StartRunResponse {
+                        run_id: "fixture-run".to_owned(),
+                        ..Default::default()
+                    }),
+                    Some(original) if request.command_id == original.command_id && &request != original => (
+                        StatusCode::CONFLICT,
+                        [(header::CONTENT_TYPE, "application/json")],
+                        r#"{"code":"already_exists","message":"fixture-private-diagnostic"}"#,
+                    )
+                        .into_response(),
+                    Some(_) => StatusCode::BAD_REQUEST.into_response(),
+                };
+                requests.push(request);
+                response
+            }),
+        )
+        .with_state(requests.clone());
+    let server = TestServer::start(router).await;
+    let client = client(&server.origin);
+    let original = StartRunRequest {
+        command_id: "fixture-command".to_owned(),
+        formation_toml: "version = 1".to_owned(),
+        ..Default::default()
+    };
+    let conflict = StartRunRequest {
+        formation_toml: "version = 2".to_owned(),
+        ..original.clone()
+    };
+    assert_eq!(
+        client.start_run(original.clone()).await.unwrap().run_id,
+        "fixture-run"
+    );
+
+    // The V1 transport has no typed ledger error detail. Its fallback must
+    // remain non-retryable and must not forward the server's diagnostic.
+    let failure = client.start_run(conflict.clone()).await.unwrap_err();
+    assert_eq!(failure, ClientError::ServerErrorUnknown);
+    assert!(!failure.retry_safe());
+    assert_eq!(failure.to_string(), "client_server_error_unknown");
+    assert_eq!(*requests.lock().unwrap(), [original, conflict]);
+}
+
 fn protobuf(message: &impl Message) -> Response<Body> {
     Response::builder()
         .header(header::CONTENT_TYPE, "application/proto")

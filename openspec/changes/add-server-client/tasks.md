@@ -25,10 +25,12 @@
   authentication, compatibility, and unknown server failures.
   Client tests cover the connection and redaction behavior. CLI mapping tests
   cover typed connection failures independently of command dispatch.
-- [ ] 2.2 Exercise lost responses after commit, unsafe retries and conflicts,
+- [x] 2.2 Exercise lost responses after commit, unsafe retries and conflicts,
   deadline exhaustion, and equivalent CLI and MCP failure classification.
   Verify that an uncertain mutation without resend safety has no retry or
   retry command. Assert the distinct CLI exit status for each client failure.
+  The conflict regression covers a non-retryable Connect response. Preserving
+  typed Ledger conflict details remains part of task 1.2.
 - [ ] 2.3 Exercise successful enrollment and rejection for invalid,
   revoked, expired, and wrong-scope pairing inputs.
 - [ ] 2.4 Compare cold, warm, and recovery latency with the direct-stub
