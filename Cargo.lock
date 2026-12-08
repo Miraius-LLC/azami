@@ -281,6 +281,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "azami-application"
+version = "0.0.1"
+dependencies = [
+ "azami-formation",
+ "azami-storage",
+ "tempfile",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "azami-cli"
 version = "0.0.1"
 dependencies = [
@@ -391,6 +402,7 @@ version = "0.0.1"
 dependencies = [
  "axum",
  "axum-server",
+ "azami-application",
  "azami-config",
  "azami-core",
  "azami-formation",

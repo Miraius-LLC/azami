@@ -1,0 +1,19 @@
+[package]
+name = "azami-application"
+description = "Shared Formation use cases for the central server."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+azami-formation.workspace = true
+azami-storage.workspace = true
+thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3"
+tokio.workspace = true
+
+[lints]
+workspace = true

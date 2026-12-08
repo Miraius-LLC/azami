@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "domain/formation",
     "packages/agent-runtime",
+    "packages/application",
     "packages/client",
     "packages/config",
     "packages/core",
@@ -28,6 +29,7 @@ repository = "https://github.com/Miraius-LLC/azami"
 publish = false
 
 [workspace.dependencies]
+azami-application = { path = "packages/application" }
 azami-formation = { path = "domain/formation" }
 azami-core = { path = "packages/core" }
 azami-plugin = { path = "packages/plugin" }

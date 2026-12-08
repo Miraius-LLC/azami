@@ -7,6 +7,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+azami-application.workspace = true
 azami-config = { path = "../../packages/config" }
 azami-core.workspace = true
 azami-formation.workspace = true

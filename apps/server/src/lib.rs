@@ -218,7 +218,7 @@ pub async fn serve(mut config: Config, hooks: &Hooks) -> io::Result<()> {
     let probe_listener = TcpListener::bind(health_address).await?;
     let probe_handle: Handle<SocketAddr> = Handle::new();
     let ready = Arc::new(AtomicBool::new(false));
-    let ledger = Arc::new(OnceLock::<Storage>::new());
+    let ledger = Arc::new(OnceLock::<Arc<Storage>>::new());
     let probe_ledger = Arc::clone(&ledger);
     let probe_router = probes(Arc::clone(&ready), move || {
         let ledger = Arc::clone(&probe_ledger);
@@ -240,14 +240,17 @@ pub async fn serve(mut config: Config, hooks: &Hooks) -> io::Result<()> {
         result = &mut signal => return result,
         result = migrate_at_startup(database_url) => result?,
     };
-    ledger.get_or_init(|| storage);
+    let storage = Arc::clone(ledger.get_or_init(|| Arc::new(storage)));
 
     let listener = TcpListener::bind(&addresses[..]).await?;
     let listen = listener.local_addr()?;
     let api_handle: Handle<SocketAddr> = Handle::new();
     let api_handle_for_server = api_handle.clone();
     let listener = listener.into_std()?;
-    let api_service = api(config.token_hashes).into_make_service();
+    let lifecycle = Arc::new(azami_application::RunLifecycle::new(storage));
+    let api_service = api(config.token_hashes)
+        .layer(axum::Extension(lifecycle))
+        .into_make_service();
     let api_server = async move {
         match tls {
             Some(tls) => {
