@@ -33,8 +33,9 @@
   typed Ledger conflict details remains part of task 1.2.
 - [ ] 2.3 Exercise successful enrollment and rejection for invalid,
   revoked, expired, and wrong-scope pairing inputs.
-- [ ] 2.4 Compare cold, warm, and recovery latency with the direct-stub
+- [x] 2.4 Compare cold, warm, and recovery latency with the direct-stub
   baseline. Record results and any adoption decision under `docs/experiments/`.
+  See the [loopback latency experiment](../../../docs/experiments/client/connect-latency.md).
 - [ ] 2.5 Exercise picker refresh through the shared client and rejection of a
   seating proposal after a displayed pane-to-session binding revision becomes stale.
 - [x] 2.6 Verify that a resolved unary budget bounds the call and its retry.

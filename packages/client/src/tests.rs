@@ -517,3 +517,5 @@ async fn retry_reuses_the_original_deadline() {
     assert_eq!(Instant::now() - start, Duration::from_millis(100));
     assert_eq!(calls.get(), 2);
 }
+
+mod latency;
