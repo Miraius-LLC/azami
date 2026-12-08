@@ -4,10 +4,15 @@
 
 use std::{error::Error, fmt, io, net::IpAddr, sync::Arc, time::Duration};
 
+use azami_protocol::PICKER_VIEW_CAPABILITY;
 use azami_protocol::azami::v1::{
     FormationServiceClient, HandshakeRequest, HandshakeResponse, HandshakeServiceClient,
     ListAssignmentReportsRequest, ListAssignmentReportsResponse, PeerCompatibility,
     StartRunRequest, StartRunResponse, handshake_response::Outcome,
+};
+pub use azami_protocol::azami::v1::{
+    ObservationFreshness, ObservedPane, ObservedSession, PickerPaneObservation, PickerSeat,
+    PickerSeating, ReadPickerViewRequest, ReadPickerViewResponse,
 };
 use connectrpc::{
     ConnectError, ErrorCode,
@@ -194,7 +199,7 @@ impl Client {
         self.with_one_retry(async |deadline| {
             let (transport, config, bearer) = self.prepare()?;
             let client = HandshakeServiceClient::new(transport, config);
-            self.handshake(&client, &bearer, deadline).await
+            self.handshake(&client, &bearer, deadline, None).await
         })
         .await
     }
@@ -210,6 +215,7 @@ impl Client {
         let has_command_id = !request.command_id.trim().is_empty();
         self.formation_unary(
             ReplayPolicy::RunStart { has_command_id },
+            None,
             async |client, options| {
                 client
                     .start_run_with_options(request.clone(), options)
@@ -225,7 +231,7 @@ impl Client {
         &self,
         request: ListAssignmentReportsRequest,
     ) -> Result<ListAssignmentReportsResponse, ClientError> {
-        self.formation_unary(ReplayPolicy::ReadOnly, async |client, options| {
+        self.formation_unary(ReplayPolicy::ReadOnly, None, async |client, options| {
             client
                 .list_assignment_reports_with_options(request.clone(), options)
                 .await
@@ -234,9 +240,37 @@ impl Client {
         .await
     }
 
+    /// Read the pane observations and optional Run seating for a picker.
+    pub async fn read_picker_view(
+        &self,
+        request: ReadPickerViewRequest,
+    ) -> Result<ReadPickerViewResponse, ClientError> {
+        let view = self
+            .formation_unary(
+                ReplayPolicy::ReadOnly,
+                Some(PICKER_VIEW_CAPABILITY),
+                async |client, options| {
+                    client
+                        .read_picker_view_with_options(request.clone(), options)
+                        .await
+                        .map(|response| response.into_owned())
+                },
+            )
+            .await?;
+
+        let seating = view.seating.as_option();
+        if seating.map(|seating| seating.run_id.as_str()) != request.run_id.as_deref()
+            || seating.is_some_and(|seating| seating.seating_plan_revision.is_empty())
+        {
+            return Err(ClientError::ProtocolIncompatible);
+        }
+        Ok(view)
+    }
+
     async fn formation_unary<T>(
         &self,
         policy: ReplayPolicy,
+        required_capability: Option<&str>,
         call: impl AsyncFn(
             &FormationServiceClient<OriginTransport>,
             CallOptions,
@@ -245,7 +279,9 @@ impl Client {
         self.with_one_retry(async |deadline| {
             let (transport, config, bearer) = self.prepare()?;
             let handshake = HandshakeServiceClient::new(transport.clone(), config.clone());
-            let wire_version = self.handshake(&handshake, &bearer, deadline).await?;
+            let wire_version = self
+                .handshake(&handshake, &bearer, deadline, required_capability)
+                .await?;
             let replay_safe = policy.permits_replay(wire_version);
             let client = FormationServiceClient::new(transport, config);
             let options = call_options(&bearer, deadline)?;
@@ -295,12 +331,14 @@ impl Client {
         client: &HandshakeServiceClient<OriginTransport>,
         bearer: &HeaderValue,
         deadline: Instant,
+        required_capability: Option<&str>,
     ) -> Result<u32, ClientError> {
         let options = call_options(bearer, deadline)?;
         let request = HandshakeRequest {
             peer: PeerCompatibility {
                 minimum_supported_version: MINIMUM_WIRE_VERSION,
                 version: HIGHEST_WIRE_VERSION,
+                capabilities: required_capability.into_iter().map(str::to_owned).collect(),
                 ..Default::default()
             }
             .into(),
@@ -310,7 +348,18 @@ impl Client {
             .await
             .map_err(|_| ClientError::DeadlineExceeded)?
             .map_err(|error| self.classify_rpc_error(error))?;
-        negotiated_version(&response.into_owned())
+        let response = response.into_owned();
+        let version = negotiated_version(&response)?;
+        if required_capability.is_some_and(|required| {
+            !response
+                .peer
+                .capabilities
+                .iter()
+                .any(|capability| capability == required)
+        }) {
+            return Err(ClientError::ProtocolIncompatible);
+        }
+        Ok(version)
     }
 
     fn classify_rpc_error(&self, error: ConnectError) -> ClientError {

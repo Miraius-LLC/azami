@@ -61,6 +61,10 @@ service FormationService {
 
   // Read reports for an Assignment from the server's ledger.
   rpc ListAssignmentReports(ListAssignmentReportsRequest) returns (ListAssignmentReportsResponse);
+
+  // Read visible pane observations and optional Run seating for a picker.
+  // Requires formation.picker-view.
+  rpc ReadPickerView(ReadPickerViewRequest) returns (ReadPickerViewResponse);
 }
 
 // Version range and advertised capabilities of one peer.
@@ -522,4 +526,62 @@ message AssignmentReport {
 
   // When the server recorded the report Event.
   google.protobuf.Timestamp occurred_at = 7;
+}
+
+
+message ReadPickerViewRequest {
+  // Absent when creating a Run. Otherwise request seating for this Run.
+  optional string run_id = 1;
+}
+
+message ReadPickerViewResponse {
+  // Observations visible to the authenticated caller across Nodes.
+  repeated PickerPaneObservation panes = 1;
+
+  // Present for a successful read of a selected Run, even with no seats.
+  // An inaccessible or missing requested Run is an RPC failure.
+  PickerSeating seating = 2;
+}
+
+message PickerPaneObservation {
+  // The server assigns Node identity from the authenticated Worker binding.
+  string node_id = 1;
+
+  // The pane ID is scoped to the Node.
+  ObservedPane pane = 2;
+
+  ObservationFreshness freshness = 3;
+
+  // Opaque precondition for a current pane-to-session binding. Absent when
+  // that binding is unavailable or stale.
+  optional string binding_revision = 4;
+}
+
+enum ObservationFreshness {
+  // Treat unspecified and unrecognized values as unavailable.
+  OBSERVATION_FRESHNESS_UNSPECIFIED = 0;
+  OBSERVATION_FRESHNESS_CURRENT = 1;
+  OBSERVATION_FRESHNESS_STALE = 2;
+}
+
+message PickerSeating {
+  string run_id = 1;
+
+  // Opaque basis for the lifecycle command to check the proposed seating
+  // changes. Independent of the pane-to-session binding revisions.
+  string seating_plan_revision = 2;
+
+  // All Roles in Formation definition order, including vacant Roles.
+  repeated string role_ids = 3;
+
+  // The Run's current Members and their seating.
+  repeated PickerSeat seats = 4;
+}
+
+message PickerSeat {
+  string role_id = 1;
+  string member_id = 2;
+  string node_id = 3;
+  string pane_id = 4;
+  string session_id = 5;
 }

@@ -15,6 +15,7 @@
 - [x] 2.2.1 Consume the provider snapshot and ordered pane changes in the Worker. Invalidate the current view after continuity loss and require a fresh snapshot.
 - [x] 2.2.2 Define the Worker observation report wire contract for generation-scoped snapshots, ordered pane updates and removals, continuity loss, and resynchronization.
 - [x] 2.2.3 Implement the server-side observation projection with Node and generation fencing, sequence recovery, freshness, and per-binding revisions.
+- [x] 2.2.4 Define the picker read wire contract and shared client call for revisioned pane observations and optional Run seating.
 - [ ] 2.3 Check snapshot continuity, wrong Node attribution, duplicate updates, stale seating, and replacement after observation.
 - [ ] 2.4 Implement authorized immutable repository reads, correlated evidence and content provenance. Cover traversal, oversized responses, missing history, digest mismatch and conflicting retries.
 

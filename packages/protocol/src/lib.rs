@@ -24,5 +24,8 @@ pub const WORKER_CONNECTION_CAPABILITY: &str = "worker.connection-generation";
 /// Capability for sending ordered observation reports for a Worker generation.
 pub const WORKER_OBSERVATIONS_CAPABILITY: &str = "worker.observations";
 
+/// Capability for reading pane observations and Run seating for the picker.
+pub const PICKER_VIEW_CAPABILITY: &str = "formation.picker-view";
+
 /// Sensitive response header carrying the credential issued by enrollment.
 pub const ENROLLMENT_CREDENTIAL_HEADER: &str = "azami-enrollment-credential";

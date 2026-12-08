@@ -518,4 +518,149 @@ async fn retry_reuses_the_original_deadline() {
     assert_eq!(calls.get(), 2);
 }
 
+#[tokio::test]
+async fn reads_picker_observations_and_run_seating_together() {
+    use azami_protocol::{
+        PICKER_VIEW_CAPABILITY,
+        azami::v1::{
+            FORMATION_SERVICE_READ_PICKER_VIEW_SPEC, ObservationFreshness, ObservedPane,
+            ObservedSession, PickerPaneObservation, PickerSeat, PickerSeating,
+        },
+    };
+
+    let router = Router::new()
+        .route(
+            HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure,
+            post(|headers: HeaderMap, body: Bytes| async move {
+                assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture-credential");
+                let request = HandshakeRequest::decode_from_slice(&body).unwrap();
+                assert_eq!(request.peer.capabilities, [PICKER_VIEW_CAPABILITY]);
+                protobuf(&HandshakeResponse {
+                    peer: PeerCompatibility {
+                        version: 1,
+                        minimum_supported_version: 1,
+                        capabilities: vec![PICKER_VIEW_CAPABILITY.into()],
+                        ..Default::default()
+                    }
+                    .into(),
+                    outcome: Some(Outcome::NegotiatedVersion(1)),
+                    ..Default::default()
+                })
+            }),
+        )
+        .route(
+            FORMATION_SERVICE_READ_PICKER_VIEW_SPEC.procedure,
+            post(|headers: HeaderMap, body: Bytes| async move {
+                assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture-credential");
+                let request = super::ReadPickerViewRequest::decode_from_slice(&body).unwrap();
+                let mut view = super::ReadPickerViewResponse {
+                    panes: vec![
+                        PickerPaneObservation {
+                            node_id: "node-1".into(),
+                            pane: ObservedPane {
+                                pane_id: "pane-1".into(),
+                                session: ObservedSession {
+                                    session_id: "session-1".into(),
+                                    ..Default::default()
+                                }
+                                .into(),
+                                ..Default::default()
+                            }
+                            .into(),
+                            freshness: ObservationFreshness::Current.into(),
+                            binding_revision: Some("binding-revision".into()),
+                            ..Default::default()
+                        },
+                        PickerPaneObservation {
+                            node_id: "node-2".into(),
+                            pane: ObservedPane {
+                                pane_id: "pane-1".into(),
+                                ..Default::default()
+                            }
+                            .into(),
+                            freshness: ObservationFreshness::Stale.into(),
+                            ..Default::default()
+                        },
+                    ],
+                    seating: PickerSeating {
+                        run_id: "run-1".into(),
+                        seating_plan_revision: "seating-revision".into(),
+                        role_ids: vec!["coordinator".into(), "reviewer".into()],
+                        seats: vec![PickerSeat {
+                            role_id: "reviewer".into(),
+                            member_id: "member-1".into(),
+                            node_id: "node-1".into(),
+                            pane_id: "pane-1".into(),
+                            session_id: "session-1".into(),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    }
+                    .into(),
+                    ..Default::default()
+                };
+                if request.run_id.is_none() {
+                    view.seating = Default::default();
+                }
+                protobuf(&view)
+            }),
+        );
+    let server = TestServer::start(router).await;
+    let client = client(&server.origin);
+    let view = client
+        .read_picker_view(super::ReadPickerViewRequest {
+            run_id: Some("run-1".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        view.panes[0].binding_revision.as_deref(),
+        Some("binding-revision")
+    );
+    assert_eq!(view.panes[0].pane.session.session_id, "session-1");
+    assert_eq!(view.panes[1].freshness, ObservationFreshness::Stale);
+    assert_eq!(view.panes[1].binding_revision, None);
+    assert_eq!(view.seating.seating_plan_revision, "seating-revision");
+    assert_eq!(view.seating.role_ids, ["coordinator", "reviewer"]);
+    assert_eq!(view.seating.seats[0].member_id, "member-1");
+    let initial = client
+        .read_picker_view(super::ReadPickerViewRequest::default())
+        .await
+        .unwrap();
+    assert_eq!(initial.panes, view.panes);
+    assert!(initial.seating.is_unset());
+    assert_eq!(
+        client
+            .read_picker_view(super::ReadPickerViewRequest {
+                run_id: Some("wrong-run".into()),
+                ..Default::default()
+            })
+            .await,
+        Err(ClientError::ProtocolIncompatible)
+    );
+}
+
+#[tokio::test]
+async fn refuses_picker_reads_when_the_server_lacks_the_capability() {
+    use azami_protocol::azami::v1::FORMATION_SERVICE_READ_PICKER_VIEW_SPEC;
+
+    let router = Router::new()
+        .route(
+            HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure,
+            post(|| async { handshake_response(1, 1, 1) }),
+        )
+        .route(
+            FORMATION_SERVICE_READ_PICKER_VIEW_SPEC.procedure,
+            post(|| async { StatusCode::IM_A_TEAPOT }),
+        );
+    let server = TestServer::start(router).await;
+    assert_eq!(
+        client(&server.origin)
+            .read_picker_view(super::ReadPickerViewRequest::default())
+            .await,
+        Err(ClientError::ProtocolIncompatible)
+    );
+}
+
 mod latency;
