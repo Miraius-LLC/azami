@@ -18,8 +18,8 @@ replayed Run retains its ID, the target binding, and the Assignment. The
 retry returns the original sequence and the event history stays identical.
 
 The reviewer then records a result. Ending the Run while its Assignment is
-open returns `RunHasOpenAssignments`. The fixture records coordinator
-acceptance directly in the ledger before ending the Run. A second reopen
+open returns `RunHasOpenAssignments`. The fixture records Assignment
+closure directly in the ledger before ending the Run. A second reopen
 recovers the ended Run and closed Assignment. Retrying Report and End
 returns the original results and leaves the terminal history intact.
 
@@ -32,7 +32,15 @@ returns the original results and leaves the terminal history intact.
 | 3. Defer ineligible routes | The recorded route reason, durable coordinator notice, and zero Herdr text and submit calls. |
 | 4. Continue Integration | Shipper handoff after coordinator acceptance, Git work after restart, and verification by a second authorized client. |
 
-Server-side Delivery dispatch, Receipt persistence, and Integration
-admission are required to exercise those paths. The fixture drops only
-the application reply. Native handoff, Delivery fencing, and atomic
-Integration admission remain unverified. Latency was not measured.
+Steps 1–3 depend on the write RPCs from
+[expose-formation-cli](../../../openspec/changes/expose-formation-cli/tasks.md)
+and the dispatch, Worker handoff, and durable Receipts from
+[add-message-delivery](../../../openspec/changes/add-message-delivery/tasks.md).
+Step 4 depends on coordinator acceptance, Shipper handoff, and outcome
+recording from
+[record-manual-integration](../../../openspec/changes/record-manual-integration/tasks.md).
+The Delivery fence and atomic Integration admission are tracked in
+[extend-run-lifecycle §2.3.2](../../../openspec/changes/extend-run-lifecycle/tasks.md#2-candidate-and-run-completion).
+
+The fixture drops only the application reply. Live Delivery, Delivery
+fencing, and Integration remain unverified. Latency was not measured.
