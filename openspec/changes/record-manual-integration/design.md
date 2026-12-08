@@ -6,8 +6,10 @@ Formation owns the work and its authorization. A Member seated in the
 Shipper Role operates Git. In v0.0.2, the server verifies the outcome
 using evidence from a paired Worker and records the facts needed by the
 Run lifecycle. The Worker connection, shared configuration, Run lifecycle,
-and message delivery contracts supply the existing authorizations and
-delivery mechanisms.
+Formation CLI, and message delivery contracts supply the existing
+authority and delivery mechanisms. This design follows
+[ADR 0008](../../../docs/adr/0008-separate-formation-from-integration.md)
+for the separation of acceptance, outcomes, and closure.
 
 ## Goals / Non-Goals
 
@@ -31,10 +33,10 @@ delivery mechanisms.
 ### Evaluate policy at the fixed base
 
 The Candidate retains a fixed repository, base, head, and target ref for
-authorization. The Worker checks the policy paths defined by shared
-configuration, `.config/azami.toml` and `.azami.toml`, at the integration
-base. The resolver uses global
-defaults when the Worker confirms both paths are absent. It records the
+authorization. The server requests the repository policy paths registered by
+`add-shared-config` at the fixed integration base. The resolver uses global
+defaults when the Worker confirms every registered path is absent. A
+conflicting pair or invalid policy stops evaluation. It records the
 default source or the policy file's path and digest, the fixed base,
 relevant deployment lock provenance, and decision evidence. Local locks
 constrain the local CLI or picker. Review requirements come from
@@ -47,10 +49,25 @@ repository policy alone.
 | Applicable rules cannot resolve the case | Refer the exception to the coordinator with the evidence and preserve the repository review gate. |
 | Requirements pass | Authorize automatically when `shipping.automatic` is enabled. Otherwise, record explicit coordinator acceptance. |
 
-Handoffs use the existing delivery mechanism after the authorization
-commits. If the Role is unoccupied, the authorization stays available
-for a Member seated later. A retry retains the Candidate, target, and
-authorization identity while each remains valid.
+Use the coordinator Role when the Formation omits `shipper`. If the
+declared Shipper Role is vacant, retain the pending authorization and
+notify the coordinator. Dispatch to an eligible occupant when one is seated.
+
+After acceptance commits, expose the handoff through authorized `status`
+and `inbox` reads. Push it through the existing Delivery contract. A
+missing Receipt leaves the result unconfirmed and requires evidence
+of non-submission before resending. The CLI retains the authenticated
+actor and command identity. A Shipper Member can notify an authorized
+Run recipient through `send`. This can prompt Git verification without
+extending Assignment reporting authority. The server verifier establishes
+the Git outcome.
+
+Check the bound target before a manual integration attempt. When the
+target advances through unrelated changes, verify that preparation
+preserves the reviewed range and run the checks required for the
+prepared revision. Keep the same authorization only while its fixed
+Candidate and target remain valid. A revised Candidate needs fresh
+policy evaluation and authorization.
 
 ### Request narrowly scoped Git evidence
 
@@ -84,7 +101,7 @@ repository assertion belongs to a later integration capability.
 | `candidate_accepted` | Formation records the evaluator or coordinator, fixed Candidate and target, policy revision, and decision evidence. Its event ID is the authorization reference. |
 | `integration_landed` | The server verifier records the Candidate, target ref, observed tip, attributed Git ancestry evidence, and authorization reference when present. |
 | `integration_stopped` | The server verifier records the Candidate, ref, authorization, and verified reason requiring intervention. |
-| `assignment_closed` | Formation references the matching `integration_landed` through `causation_id`. |
+| `assignment_closed_after_landing` | Formation records the closure fact with the same integration verifier actor and points `causation_id` to the matching `integration_landed`. The existing `assignment_closed` kind retains its Member-attributed payload for non-code closure. |
 | `integration_withdrawn` | Formation records the coordinator, the outstanding authorization, and its withdrawal. |
 
 Apply the existing ledger command consistency rules. Before committing a
@@ -93,8 +110,9 @@ state. Assignment closure may commit in the same ordered transaction as
 landing while preserving distinct events and causation. The server
 records valid evidence of an already integrated Candidate without
 creating historical authorization. For this case, replay restores closure
-from `integration_landed` and the `assignment_closed` that references it.
-A terminal stop records a known outcome and leaves the Assignment open.
+from `integration_landed` and the `assignment_closed_after_landing` that
+references it. A terminal stop leaves the Assignment open and returns it to
+the assigned Member for a revised Candidate.
 A timeout after a side effect keeps work pending reconciliation.
 
 ### Preserve recovery and availability
@@ -103,9 +121,9 @@ After resumption, reconstruct pending handoffs and authorized work
 from persisted history. Before retrying a potentially effective
 operation, resolve the same target again and reconcile the outcome.
 Withdrawal prevents new actions under the withdrawn authorization.
-Work already in flight is reconciled before ending the Run. The
-withdrawal satisfies the Integration prerequisite for the Run end
-command while the existing Assignment prerequisite still applies.
+Work already in flight is reconciled before ending the Run. A resolved withdrawal satisfies the Integration prerequisite for Run end
+and returns the open Assignment to its assigned Member. The existing
+Assignment prerequisite still applies.
 
 Use per-kind version 1 payloads for new records and the shared
 deployment registry for write activation. Enable each kind after all
@@ -124,4 +142,8 @@ and dependent work.
 - Operator wait includes repository checks, CI, review, and intervention.
   Measure Git verification and Ledger recording separately from those
   waits. Use the Integration budget and fixture in the shared latency
-  plan and record measured results in the experiments.
+  plan in `extend-run-lifecycle`. Run deterministic fixture and replay
+  checks in CI. Measure latency on a controlled host and record the
+  pinned fixtures, sample counts, p50, p95, p99, and failures under
+  `docs/experiments/formation/`. Record any adoption decision in its
+  individual file under `docs/experiments/decisions/`.

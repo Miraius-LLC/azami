@@ -55,8 +55,11 @@ Formation SHALL record `candidate_accepted` for a policy-qualified Candidate
 and its fixed target ref. The evaluator SHALL authorize it automatically
 with effective `shipping.automatic` enabled. The coordinator SHALL accept it
 explicitly with that setting disabled. The server SHALL hand off only
-committed authorizations, and the seated Shipper Member SHALL perform the
-Git operation.
+committed authorizations to the current eligible Member in the declared
+Shipper Role, or the coordinator Role when `shipper` is omitted. That
+Member SHALL perform the Git operation. The server SHALL expose the
+recorded authorization and available Delivery evidence through authorized
+`status` or `inbox` reads.
 
 #### Scenario: Hand off an automatically accepted Candidate
 
@@ -73,13 +76,26 @@ Git operation.
 #### Scenario: Await an occupied Shipper Role
 
 - **WHEN** the Run has no eligible Member seated in the declared Shipper Role
-- **THEN** the handoff remains pending
-- **AND** a later handoff uses the current seated Member
+- **THEN** the handoff remains pending and the coordinator can see the notice
+- **AND** a later handoff uses the current eligible Member seated in that Role
+
+#### Scenario: Recover an authorization after an uncertain notification
+
+- **WHEN** an accepted Candidate's handoff may have submitted input but has no confirming Receipt
+- **THEN** the authorized recipient can recover the recorded authorization through status or inbox
+- **AND** the Worker reconciles the existing Delivery and sends no further input without proof of non-submission
+
+#### Scenario: Verify that preparation preserves a reviewed Candidate
+
+- **WHEN** the integration target has advanced through unrelated changes before the authorized Member integrates
+- **THEN** the Member verifies that preparation preserves the reviewed range and runs the checks required for the prepared revision
+- **AND** integration keeps the same authorization only while the fixed Candidate and target remain valid
 
 ### Requirement: Obtain attributed Git evidence through a Worker
 
 The server SHALL route a repository read to an authorized paired Worker.
-The Worker SHALL read pinned Git objects. For each policy path it SHALL
+The Worker SHALL read pinned Git objects. For each path selected by the
+shared configuration contract it SHALL
 return confirmed absence at the pinned commit or the file's bytes, path,
 blob identity, commit ID, and digest. The server SHALL correlate the
 response and record Worker and Node provenance. Independent re-verification
@@ -93,12 +109,12 @@ of the Worker's Git assertion is deferred.
 
 #### Scenario: Resolve policy from global defaults
 
-- **WHEN** the Worker confirms both supported repository policy paths are absent at the integration base
+- **WHEN** the Worker confirms all registered repository policy paths are absent at the integration base
 - **THEN** the server applies the shared resolver's global defaults and records their source and the observed base
 
 #### Scenario: Hold unverified policy discovery
 
-- **WHEN** the Worker cannot confirm the presence or absence of either policy path at the integration base
+- **WHEN** the Worker cannot confirm the presence or absence of a registered policy path at the integration base
 - **THEN** the server keeps policy evaluation pending
 
 ### Requirement: Bind ancestry to an observed target tip
@@ -122,8 +138,11 @@ attempt.
 Verified landing SHALL require evidence that the fixed Candidate head
 is an ancestor of the observed target tip in the same repository.
 Repositories using this workflow in v0.0.2 SHALL use
-fast-forward or merge commits. Only the server SHALL record verified
-landing or stop outcomes.
+fast-forward or merge commits. Only the server verifier SHALL record verified landing or stop outcomes.
+A Shipper Member SHALL be able to notify an authorized Run recipient
+through the Formation CLI's `send` operation. The notification SHALL
+preserve the sender's identity and can prompt verification. Assignment
+reporting authority remains with the existing Formation CLI contract.
 
 #### Scenario: Record a verified landing
 
@@ -146,7 +165,7 @@ landing or stop outcomes.
 
 - **WHEN** the server verifies that an authorized attempt has stopped and needs intervention
 - **THEN** it records `integration_stopped` with the Candidate, target, authorization, stable reason, and supporting evidence
-- **AND** it keeps the Assignment open and routes the intervention to the affected work
+- **AND** it keeps the Assignment open, returns it to the assigned Member for a revised Candidate, and routes the intervention to the affected work
 
 #### Scenario: Continue unrelated work during a stop
 
@@ -156,12 +175,12 @@ landing or stop outcomes.
 
 ### Requirement: Close a code Assignment with verified causation
 
-Formation SHALL record an `assignment_closed` Event for integrated code
-work with `causation_id` pointing to the verified `integration_landed`
-Event for the same Run, Assignment, Candidate, and target. Its closure
-decision SHALL use persisted facts. Historical closures and closure for
-Assignments without code Candidates SHALL follow the Run lifecycle
-contract.
+Formation SHALL record the `assignment_closed` fact for integrated code
+work as `assignment_closed_after_landing`. Its `causation_id` SHALL point
+to the verified `integration_landed` Event for the same Run, Assignment,
+Candidate, and target, and the closure SHALL record the same integration
+verifier actor. The legacy `assignment_closed` kind and its v1 payload
+remain governed by the Run lifecycle contract.
 
 #### Scenario: Close an Assignment after authorized integration
 
@@ -172,7 +191,7 @@ contract.
 #### Scenario: Close an Assignment after discovering an earlier landing
 
 - **WHEN** Formation verifies that the Candidate is already integrated and has no recorded acceptance
-- **THEN** Formation records `assignment_closed` with `causation_id` pointing to the verified `integration_landed`
+- **THEN** Formation records `assignment_closed_after_landing` with `causation_id` pointing to the verified `integration_landed`
 - **AND** these two Ledger facts suffice to replay the Assignment's closed status
 
 ### Requirement: Withdraw an authorization and reconcile uncertain work
@@ -189,7 +208,7 @@ remains in history.
 
 - **WHEN** the coordinator withdraws authorization and no operation remains in flight or uncertain
 - **THEN** the withdrawal satisfies the Integration prerequisite for ending the Run
-- **AND** the Run lifecycle still checks its open Assignments before ending
+- **AND** the open Assignment returns to the assigned Member for a revised Candidate and the Run lifecycle still checks its open Assignments before ending
 
 #### Scenario: Resume observation after an interrupted attempt
 

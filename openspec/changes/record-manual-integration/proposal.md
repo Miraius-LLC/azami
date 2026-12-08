@@ -17,7 +17,8 @@ what Git verifies, and why the Assignment closes.
   v0.0.2.
 - Use the Worker repository-read contract for pinned policy and attributed
   Git ancestry evidence. The server records the verified Integration
-  outcome. Formation records Assignment closure with its cause.
+  outcome. Formation records `assignment_closed_after_landing` with its
+  causal link and the same verifier actor.
 - Record withdrawals separately. A withdrawn authorization satisfies the
   Run's Integration prerequisite once outstanding work is resolved.
 - Activate new Ledger event kinds at schema version 1 under the rolling
@@ -41,6 +42,6 @@ the Git operation. Automated merge and push, squash and rebase verification,
 and an independent Integration domain are deferred.
 
 This change follows the shared configuration, Worker connection, Run
-lifecycle, and message delivery contracts. The Run lifecycle owns the
+lifecycle, Formation CLI, and message delivery contracts. The Run lifecycle owns the
 Shipper Role declaration, actors, and Run end command. This change owns
 the verification and evidence used to record Integration outcomes.
