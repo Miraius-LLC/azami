@@ -1,9 +1,9 @@
 # Getting started
 
-Build the development preview from source and start a local azami server. You
-will check that it starts and opens a SQLite ledger, the database used to
-record azami events. The preview does not yet run Formations from the CLI or
-provide the Worker, MCP endpoint, or Web UI.
+Build azami from source, start a local server with a SQLite ledger, and check
+readiness.
+
+See the [v0.0.2 acceptance steps](roadmap/v0-0-2.md#v002-live-session-checks) for the Formation workflow.
 
 ## Build from source
 
@@ -15,9 +15,10 @@ versions in the lockfile.
 ```sh
 cargo build --locked --package azami
 target/debug/azami --version
+target/debug/azami server --help
 ```
 
-The second command prints the version of the executable you just built.
+The executable prints its version and lists the server options.
 
 ## Start a local server
 

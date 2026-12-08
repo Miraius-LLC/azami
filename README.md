@@ -24,36 +24,6 @@ A Formation is a TOML file that defines roles, names a coordinator, and can
 set defaults for assigned work. Check it in with your project so the team can
 review and reuse the same definition.
 
-The development preview includes the Formation parser and a server that can
-start with a local SQLite database. Starting a Formation from the CLI,
-connecting Workers, serving MCP, and the Web UI are planned.
-
-<a id="try-it"></a>
-
-## Quick start
-
-Follow the [source build prerequisites](docs/getting-started.md#build-from-source).
-From the checkout root, run:
-
-```sh
-cargo build --locked --package azami
-```
-
-Cargo builds the CLI at `target/debug/azami` using the locked dependencies.
-[Start a local server and check readiness](docs/getting-started.md#start-a-local-server)
-to try it with SQLite.
-
-The server checks the ledger schema and applies eligible migrations before
-reporting ready. For explicit migrations, use `azami server migrate` with
-the same database settings. A remote API listener requires TLS and bearer
-authentication. See [Server deployment](docs/operations/server.md) for
-configuration and the Compose reference.
-
-If you have access to [GitHub Releases](https://github.com/Miraius-LLC/azami/releases),
-download the archive and matching SHA-256 checksum for your platform.
-[Verify the archive](docs/release.md#release-assets), extract it, and place
-`azami` in a directory already on your `PATH`.
-
 ### A minimal example
 
 This file defines one role and names it as the coordinator. See the
@@ -68,6 +38,21 @@ coordinator = "lead"
 [[roles]]
 id = "lead"
 ```
+
+<a id="try-it"></a>
+
+## Quick start
+
+Install the [source build prerequisites](docs/getting-started.md#build-from-source)
+and run these commands from the checkout root:
+
+```sh
+cargo build --locked --package azami
+target/debug/azami --help
+```
+
+[Start the local SQLite server and check readiness](docs/getting-started.md#start-a-local-server).
+See the [v0.0.2 acceptance steps](docs/roadmap/v0-0-2.md#v002-live-session-checks) for the Formation workflow.
 
 See the [documentation index](docs/README.md) for more guides and design
 references.
