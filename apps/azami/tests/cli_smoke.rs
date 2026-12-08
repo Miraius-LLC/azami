@@ -860,8 +860,22 @@ mod worker_connection {
             let config = Config::load(Some(&self.config), Some(self.listen.clone()), None).unwrap();
             let server =
                 tokio::spawn(async move { azami_server::serve(config, &Hooks::default()).await });
+            let probe = Client::new(
+                &self.origin,
+                500,
+                Credential::Client(SecretString::from(OPERATOR)),
+            )
+            .unwrap();
             timeout(Duration::from_secs(5), async {
-                while tokio::net::TcpStream::connect(&self.listen).await.is_err() {
+                // The server binds the socket before its ledger reader is ready.
+                while let Err(error) = probe.connect().await {
+                    assert!(
+                        matches!(
+                            error,
+                            ClientError::Unavailable | ClientError::DeadlineExceeded
+                        ),
+                        "unexpected readiness failure: {error}"
+                    );
                     assert!(!server.is_finished(), "server exited before becoming ready");
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
@@ -904,6 +918,14 @@ mod worker_connection {
         assert_eq!(
             unprivileged.grant_worker_pairing().await.err(),
             Some(ClientError::AuthenticationFailed)
+        );
+        let revoked = operator.grant_worker_pairing().await.unwrap();
+        operator.revoke_worker(&revoked.node_id).await.unwrap();
+        assert_eq!(
+            Client::enroll_worker(&fixture.origin, 1_000, revoked.pairing_input)
+                .await
+                .err(),
+            Some(ClientError::WorkerPairingRevoked)
         );
         let link = operator.grant_worker_pairing().await.unwrap();
         fixture.directory.write(
@@ -974,7 +996,7 @@ mod worker_connection {
             Client::enroll_worker(&fixture.origin, 1_000, link.pairing_input)
                 .await
                 .err(),
-            Some(ClientError::AuthenticationFailed)
+            Some(ClientError::WorkerPairingInvalid)
         );
 
         let client = Client::new(

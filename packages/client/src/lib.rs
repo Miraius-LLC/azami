@@ -80,6 +80,10 @@ pub enum ClientError {
     EndpointRejected,
     TlsFailed,
     AuthenticationFailed,
+    WorkerPairingInvalid,
+    WorkerPairingExpired,
+    WorkerPairingRevoked,
+    WorkerPairingScopeMismatch,
     MemberCredentialRejected,
     ProtocolIncompatible,
     ServerErrorUnknown,
@@ -107,6 +111,10 @@ impl ClientError {
             Self::EndpointRejected => "client_endpoint_rejected",
             Self::TlsFailed => "client_tls_failed",
             Self::AuthenticationFailed => "client_authentication_failed",
+            Self::WorkerPairingInvalid => "client_worker_pairing_invalid",
+            Self::WorkerPairingExpired => "client_worker_pairing_expired",
+            Self::WorkerPairingRevoked => "client_worker_pairing_revoked",
+            Self::WorkerPairingScopeMismatch => "client_worker_pairing_scope_mismatch",
             Self::MemberCredentialRejected => "client_member_credential_rejected",
             Self::ProtocolIncompatible => "client_protocol_incompatible",
             Self::ServerErrorUnknown => "client_server_error_unknown",
@@ -130,7 +138,11 @@ impl ClientError {
             Self::OutcomeUnknown => 9,
             Self::EndpointRejected => 10,
             Self::TlsFailed => 11,
-            Self::AuthenticationFailed => 12,
+            Self::AuthenticationFailed
+            | Self::WorkerPairingInvalid
+            | Self::WorkerPairingExpired
+            | Self::WorkerPairingRevoked
+            | Self::WorkerPairingScopeMismatch => 12,
             Self::ProtocolIncompatible => 13,
             Self::ServerErrorUnknown => 14,
             Self::MemberCredentialRejected => 15,
@@ -142,7 +154,11 @@ impl ClientError {
             Self::InvalidConfiguration | Self::EndpointRejected | Self::TlsFailed => {
                 RecoveryAction::InspectConfiguration
             }
-            Self::AuthenticationFailed => RecoveryAction::RestoreEnrollment,
+            Self::AuthenticationFailed
+            | Self::WorkerPairingInvalid
+            | Self::WorkerPairingExpired
+            | Self::WorkerPairingRevoked
+            | Self::WorkerPairingScopeMismatch => RecoveryAction::RestoreEnrollment,
             Self::MemberCredentialRejected => RecoveryAction::RestoreMember,
             Self::ProtocolIncompatible => RecoveryAction::UpdateClient,
             Self::ServerErrorUnknown => RecoveryAction::CheckVersion,
@@ -444,7 +460,16 @@ impl Client {
                     credential,
                 })
             }
-            Some(enroll_response::Outcome::Rejection(_)) => Err(ClientError::AuthenticationFailed),
+            Some(enroll_response::Outcome::Rejection(rejection)) => {
+                use azami_protocol::azami::v1::enrollment_rejection::Code;
+                Err(match rejection.code.as_known() {
+                    Some(Code::PairingInvalid) => ClientError::WorkerPairingInvalid,
+                    Some(Code::PairingExpired) => ClientError::WorkerPairingExpired,
+                    Some(Code::PairingRevoked) => ClientError::WorkerPairingRevoked,
+                    Some(Code::ScopeMismatch) => ClientError::WorkerPairingScopeMismatch,
+                    _ => ClientError::ProtocolIncompatible,
+                })
+            }
             _ => Err(ClientError::ProtocolIncompatible),
         }
     }

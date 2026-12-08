@@ -32,7 +32,7 @@ use azami_protocol::{
         enroll_response, enrollment_rejection, handshake_rejection, handshake_response,
     },
 };
-use azami_storage::Storage;
+use azami_storage::{Storage, WorkerPairingOutcome};
 use connectrpc::{Encodable, RequestContext, Response, ServiceRequest, ServiceResult};
 use secrecy::{ExposeSecret as _, SecretString};
 use sha2::{Digest as _, Sha256};
@@ -54,6 +54,7 @@ struct Connection {
     generation: String,
     deadline: watch::Sender<Instant>,
     resources: WorkerResources,
+    capabilities: Vec<String>,
     deliveries: Option<mpsc::Sender<Delivery>>,
 }
 
@@ -65,7 +66,13 @@ impl WorkerConnections {
         }
     }
 
-    pub(crate) fn connect(&self, node_id: &str, generation: &str, resources: WorkerResources) {
+    pub(crate) fn connect(
+        &self,
+        node_id: &str,
+        generation: &str,
+        resources: WorkerResources,
+        capabilities: Vec<String>,
+    ) {
         let mut nodes = self.nodes();
         let node = nodes.entry(node_id.to_owned()).or_insert_with(|| Node {
             projection: ObservationProjection::new(node_id, generation),
@@ -76,6 +83,7 @@ impl WorkerConnections {
             generation: generation.to_owned(),
             deadline: watch::Sender::new(Instant::now() + self.lease_timeout),
             resources,
+            capabilities,
             deliveries: None,
         });
     }
@@ -137,6 +145,17 @@ impl WorkerConnections {
     ) -> Result<WorkerResources, ConnectError> {
         Ok(current(&mut self.nodes(), node_id, generation)?
             .resources
+            .clone())
+    }
+
+    /// Return the capabilities advertised by this Worker generation.
+    pub fn capabilities(
+        &self,
+        node_id: &str,
+        generation: &str,
+    ) -> Result<Vec<String>, ConnectError> {
+        Ok(current(&mut self.nodes(), node_id, generation)?
+            .capabilities
             .clone())
     }
 
@@ -334,7 +353,7 @@ impl HandshakeService for WorkerTransport {
         request: ServiceRequest<'_, HandshakeRequest>,
     ) -> ServiceResult<impl Encodable<HandshakeResponse> + Send + use<'a>> {
         let request = request.to_owned_message();
-        let offered = request.peer;
+        let offered = request.peer.into_option().unwrap_or_default();
         let peer = PeerCompatibility {
             version: 1,
             minimum_supported_version: 1,
@@ -402,6 +421,7 @@ impl HandshakeService for WorkerTransport {
                 &node_id,
                 &generation,
                 worker.resources.into_option().unwrap_or_default(),
+                offered.capabilities,
             );
             response.worker = WorkerConnection {
                 node_id,
@@ -440,7 +460,7 @@ impl EnrollmentService for WorkerTransport {
             .map_err(|_| registry_unavailable())?;
         header.set_sensitive(true);
         let _admission = self.admission.lock().await;
-        let node_id = self
+        let redemption = self
             .storage
             .redeem_worker_pairing(
                 origin,
@@ -450,8 +470,12 @@ impl EnrollmentService for WorkerTransport {
             )
             .await
             .map_err(|_| registry_unavailable())?;
-        let Some(node_id) = node_id else {
-            return Ok(reject(enrollment_rejection::Code::PairingInvalid));
+        use enrollment_rejection::Code;
+        let node_id = match redemption {
+            WorkerPairingOutcome::Enrolled(node) => node,
+            WorkerPairingOutcome::Invalid => return Ok(reject(Code::PairingInvalid)),
+            WorkerPairingOutcome::Expired => return Ok(reject(Code::PairingExpired)),
+            WorkerPairingOutcome::Revoked => return Ok(reject(Code::PairingRevoked)),
         };
         Ok(Response::new(EnrollResponse {
             outcome: Some(enroll_response::Outcome::Enrolled(Box::new(Enrollment {
@@ -614,12 +638,28 @@ mod tests {
             logical_cpus: Some(2),
             ..WorkerResources::default()
         };
-        connections.connect("node", "before", resources.clone());
+        connections.connect(
+            "node",
+            "before",
+            resources.clone(),
+            vec![WORKER_CONNECTION_CAPABILITY.into()],
+        );
+        assert_eq!(
+            connections.capabilities("node", "before").unwrap(),
+            [WORKER_CONNECTION_CAPABILITY]
+        );
         assert_eq!(connections.resources("node", "before").unwrap(), resources);
         assert!(!connections.offer("node", "before", Delivery::default()));
         let mut before = connections.subscribe("node", "before").unwrap();
         assert!(connections.offer("node", "before", Delivery::default()));
-        connections.connect("node", "after", resources);
+        connections.connect("node", "after", resources, Vec::new());
+        assert!(connections.capabilities("node", "before").is_err());
+        assert!(
+            connections
+                .capabilities("node", "after")
+                .unwrap()
+                .is_empty()
+        );
         assert!(before.next().await.is_none());
         assert!(!connections.offer("node", "before", Delivery::default()));
 
@@ -633,9 +673,71 @@ mod tests {
     #[tokio::test]
     async fn an_expired_lease_cannot_be_renewed_or_receive_an_offer() {
         let connections = Arc::new(WorkerConnections::new(Duration::ZERO));
-        connections.connect("node", "expired", WorkerResources::default());
+        connections.connect("node", "expired", WorkerResources::default(), Vec::new());
         assert!(connections.renew("node", "expired").is_err());
         assert!(connections.subscribe("node", "expired").is_err());
         assert!(!connections.offer("node", "expired", Delivery::default()));
+    }
+    #[tokio::test]
+    async fn the_wrong_scope_does_not_consume_a_worker_pairing_link() {
+        let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
+        storage
+            .migrate(azami_storage::MigrationMode::Explicit)
+            .await
+            .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let fixture_input = "scope-test-pairing-input";
+        storage
+            .create_worker_pairing("node", &origin, &digest(fixture_input), i64::MAX)
+            .await
+            .unwrap();
+        let transport = Arc::new(WorkerTransport::new(
+            storage,
+            Duration::from_secs(10),
+            ServerCredentialLifetimes::resolve(None, None).unwrap(),
+            crate::config::TokenHashes::default(),
+        ));
+        let server = tokio::spawn(async move {
+            axum::serve(listener, transport.router(false))
+                .await
+                .unwrap();
+        });
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(2))
+            .build()
+            .unwrap();
+        use azami_protocol::azami::v1::{EnrollRequestOwnedView, EnrollResponseOwnedView};
+        let enroll = |scope: EnrollmentScope| {
+            let request = EnrollRequestOwnedView::from_owned(&EnrollRequest {
+                scope: scope.into(),
+                ..EnrollRequest::default()
+            })
+            .unwrap();
+            http.post(format!("{origin}/azami.v1.EnrollmentService/Enroll"))
+                .bearer_auth(fixture_input)
+                .header("content-type", "application/proto")
+                .header("connect-protocol-version", "1")
+                .body(request.into_bytes())
+        };
+        let rejected = enroll(EnrollmentScope::Client).send().await.unwrap();
+        assert!(rejected.status().is_success());
+        let rejected = EnrollResponseOwnedView::decode(rejected.bytes().await.unwrap())
+            .unwrap()
+            .to_owned_message();
+        assert!(matches!(
+            rejected.outcome,
+            Some(enroll_response::Outcome::Rejection(rejection))
+                if rejection.code == enrollment_rejection::Code::ScopeMismatch
+        ));
+        let accepted = enroll(EnrollmentScope::Worker).send().await.unwrap();
+        assert!(accepted.status().is_success());
+        assert!(
+            accepted
+                .headers()
+                .contains_key(ENROLLMENT_CREDENTIAL_HEADER)
+        );
+        server.abort();
     }
 }

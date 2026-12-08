@@ -1,4 +1,4 @@
-use azami_storage::{MigrationMode, Storage};
+use azami_storage::{MigrationMode, Storage, WorkerPairingOutcome as Outcome};
 
 #[tokio::test]
 async fn registration_survives_reopen_and_pairing_is_consumed_only_once() {
@@ -30,7 +30,7 @@ async fn registration_survives_reopen_and_pairing_is_consumed_only_once() {
             .redeem_worker_pairing("https://other.example", &pairing, &first, 10)
             .await
             .unwrap(),
-        None
+        Outcome::Invalid
     );
 
     let (left, right) = tokio::join!(
@@ -40,11 +40,11 @@ async fn registration_survives_reopen_and_pairing_is_consumed_only_once() {
     let (left, right) = (left.unwrap(), right.unwrap());
     let node = Some("node-1".to_owned());
     let active = match (left, right) {
-        (Some(id), None) => {
+        (Outcome::Enrolled(id), Outcome::Invalid) => {
             assert_eq!(Some(id), node);
             first
         }
-        (None, Some(id)) => {
+        (Outcome::Invalid, Outcome::Enrolled(id)) => {
             assert_eq!(Some(id), node);
             second
         }
@@ -69,7 +69,7 @@ async fn registration_survives_reopen_and_pairing_is_consumed_only_once() {
             .redeem_worker_pairing(origin, &pairing, &[8; 32], 10)
             .await
             .unwrap(),
-        None
+        Outcome::Invalid
     );
     assert!(storage.revoke_worker_registration("node-1").await.unwrap());
     assert_eq!(
@@ -101,13 +101,13 @@ async fn expired_and_revoked_links_cannot_enroll_a_worker() {
             .unwrap()
     );
     assert!(storage.revoke_worker_registration("revoked").await.unwrap());
-    for pairing in [[1; 32], [2; 32]] {
+    for (pairing, outcome) in [([1; 32], Outcome::Expired), ([2; 32], Outcome::Revoked)] {
         assert_eq!(
             storage
                 .redeem_worker_pairing(origin, &pairing, &[3; 32], 5)
                 .await
                 .unwrap(),
-            None
+            outcome
         );
     }
 }

@@ -16,7 +16,7 @@ mod workers;
 
 pub use ledger::event_registry::LedgerReaderLease;
 pub use ledger::{LedgerActor, LedgerCommandResult, LedgerError, LedgerEvent, NewLedgerEvent};
-pub use workers::WorkerRegistryError;
+pub use workers::{WorkerPairingOutcome, WorkerRegistryError};
 
 use std::time::Duration;
 use tokio::time::{Instant, timeout_at};

@@ -196,7 +196,7 @@ async fn issued_member_credentials_can_apply_seating_within_the_repository_scope
         ActiveRepositorySeat, MemberBinding, MemberCredentials, PendingMemberCredential,
         authorize_repository_read,
     };
-    use azami_storage::{MigrationMode, Storage};
+    use azami_storage::{MigrationMode, Storage, WorkerPairingOutcome};
     use secrecy::SecretString;
 
     let node = "node-1";
@@ -301,9 +301,8 @@ async fn issued_member_credentials_can_apply_seating_within_the_repository_scope
         storage
             .redeem_worker_pairing(origin, &pairing_digest, &worker_digest, 10)
             .await
-            .unwrap()
-            .as_deref(),
-        Some(node)
+            .unwrap(),
+        WorkerPairingOutcome::Enrolled(node.to_owned())
     );
     let changes = [SeatingChange::Add {
         role: reviewer.clone(),

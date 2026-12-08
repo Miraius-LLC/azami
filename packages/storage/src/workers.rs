@@ -14,6 +14,15 @@ impl std::fmt::Display for WorkerRegistryError {
 
 impl std::error::Error for WorkerRegistryError {}
 
+/// Result of trying to consume a Worker-scoped pairing link.
+#[derive(Debug, PartialEq, Eq)]
+pub enum WorkerPairingOutcome {
+    Enrolled(String),
+    Invalid,
+    Expired,
+    Revoked,
+}
+
 macro_rules! query_worker_registry {
     ($storage:expr, |$pool:ident| $query:expr) => {
         match &$storage.pool {
@@ -62,8 +71,8 @@ impl Storage {
         pairing_digest: &[u8; 32],
         worker_digest: &[u8; 32],
         now_ms: i64,
-    ) -> Result<Option<String>, WorkerRegistryError> {
-        query_worker_registry!(self, |pool| sqlx::query_scalar(
+    ) -> Result<WorkerPairingOutcome, WorkerRegistryError> {
+        let node = query_worker_registry!(self, |pool| sqlx::query_scalar(
             "UPDATE azami_worker_registrations
              SET worker_digest = $1, pairing_digest = NULL
              WHERE origin = $2 AND pairing_digest = $3 AND pairing_expires_at_ms > $4
@@ -74,7 +83,24 @@ impl Storage {
         .bind(origin)
         .bind(pairing_digest.as_slice())
         .bind(now_ms)
-        .fetch_optional(pool))
+        .fetch_optional(pool))?;
+        if let Some(node) = node {
+            return Ok(WorkerPairingOutcome::Enrolled(node));
+        }
+
+        let reason = query_worker_registry!(self, |pool| sqlx::query_scalar::<_, i32>(
+            "SELECT CASE WHEN revoked THEN 1 WHEN pairing_expires_at_ms <= $3 THEN 2 ELSE 0 END
+             FROM azami_worker_registrations WHERE origin = $1 AND pairing_digest = $2",
+        )
+        .bind(origin)
+        .bind(pairing_digest.as_slice())
+        .bind(now_ms)
+        .fetch_optional(pool))?;
+        Ok(match reason {
+            Some(1) => WorkerPairingOutcome::Revoked,
+            Some(2) => WorkerPairingOutcome::Expired,
+            _ => WorkerPairingOutcome::Invalid,
+        })
     }
 
     /// Find the authenticating Node for a credential digest on this origin.
@@ -106,7 +132,7 @@ impl Storage {
         Ok(
             query_worker_registry!(self, |pool| sqlx::query_scalar::<_, String>(
                 "UPDATE azami_worker_registrations
-             SET revoked = TRUE, pairing_digest = NULL, worker_digest = NULL
+             SET revoked = TRUE, worker_digest = NULL
              WHERE node_id = $1 AND NOT revoked
              RETURNING node_id",
             )
