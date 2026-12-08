@@ -32,7 +32,9 @@ object being pushed. The check SHALL use version equality.
 ### Requirement: Route version checks and workspace checks by ref
 
 The pre-push hook SHALL run the shared workspace check once when the push
-includes a branch update, after all release tag checks succeed.
+includes a branch update, after all release tag checks succeed, unless
+the push qualifies for the existing record-only skip. Only a single
+qualifying integration-branch update is eligible for that skip.
 
 #### Scenario: Only a matching release tag is pushed
 
@@ -41,10 +43,15 @@ includes a branch update, after all release tag checks succeed.
 
 #### Scenario: Only a branch is updated
 
-- **WHEN** a push updates a branch and contains no release tag
+- **WHEN** a push updates a branch, contains no release tag, and does not qualify for the record-only skip
 - **THEN** the existing shared workspace check runs once
+
+#### Scenario: A record-only integration branch update is pushed
+
+- **WHEN** a push contains only an integration-branch update that qualifies for the record-only skip
+- **THEN** the hook skips the shared workspace check
 
 #### Scenario: Branch updates accompany a matching release tag
 
-- **WHEN** a push updates multiple branches and also includes a matching release tag
+- **WHEN** a push updates one or more branches and also includes a matching release tag
 - **THEN** the version check runs for the tag and the shared workspace check runs once

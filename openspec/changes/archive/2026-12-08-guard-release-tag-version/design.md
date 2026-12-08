@@ -9,15 +9,18 @@ remote.
 
 ## Goals / Non-Goals
 
-Keep the existing shared check for branch updates and validate release tags
-against the committed Cargo version files. Publishing releases and choosing the
+Keep the existing check selection for branch updates and validate release
+tags against the committed Cargo version files. Publishing releases and choosing the
 next version are outside this change.
 
 ## Decisions
 
 Use a Lefthook pre-push script with standard input enabled so it receives
-tag-only updates. The script routes release tags to the version check and runs
-the shared workspace check once if the push includes a branch update.
+tag-only updates. The script routes release tags to the version check before
+considering workspace verification. A branch update runs the shared
+workspace check once unless the entire push qualifies for the record-only
+skip. A push that includes a release tag and a branch update runs the
+workspace check after the version check succeeds.
 
 The version check peels annotated tags to commits and parses the Cargo files
 from that commit. The destination tag names the requested release, including

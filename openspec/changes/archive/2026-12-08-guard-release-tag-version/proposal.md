@@ -10,7 +10,7 @@ release, even when the workspace checks pass.
 
 - Check release tags during pre-push and report version mismatches in English.
 - Run the version check on tag-only pushes without using the shared workspace
-  check queue. Keep the existing shared check for branch updates.
+  check queue. Keep the existing workspace check selection for branch updates.
 
 ## Capabilities
 
