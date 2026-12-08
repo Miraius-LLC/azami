@@ -17,6 +17,8 @@
 - [x] 2.2.2 Define the Worker observation report wire contract for generation-scoped snapshots, ordered pane updates and removals, continuity loss, and resynchronization.
 - [x] 2.2.3 Implement the server-side observation projection with Node and generation fencing, sequence recovery, freshness, and per-binding revisions.
 - [x] 2.2.4 Define the picker read wire contract and shared client call for revisioned pane observations and optional Run seating.
+- [x] 2.2.5 Prepare generation-scoped observation reports from the Worker host, with an initial snapshot, ordered pane updates, and a fresh snapshot after lost continuity.
+- [ ] 2.2.6 Send those reports through the generation-aware Worker connection from 2.1 and apply the existing server projection and resynchronization contract.
 - [x] 2.3 Check snapshot continuity, wrong Node attribution, duplicate updates, stale seating, and replacement after observation.
   Verify that projected binding evidence remains valid only for the
   current Node, pane, and session.
