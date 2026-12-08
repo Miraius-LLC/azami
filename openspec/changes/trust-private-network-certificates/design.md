@@ -42,12 +42,16 @@ display a short code. Enter the code on the server's Web UI approval
 screen or through an authenticated `azami approve <code>` session.
 The approval entry point identifies the waiting device and its requested
 scope. The server alone decides and records whether to authorize the
-request. A server Operator is an authenticated human with the
-server-wide enrollment authority established at bootstrap. Owning a Run
-does not grant that authority. The server checks the same authority
-through both approval surfaces. For a Client request, it grants the
-requested scope only if the approving server Operator may delegate all
-of it. For a Worker request, the approving server Operator may grant
+request.
+
+In a single v0.0.3 deployment, the same [Operator](../../../CONTEXT.md)
+owns Runs and manages deployment enrollment. Bootstrap enrolls the
+first Operator with approval permission for that deployment before
+they start their first Run. The server checks that deployment permission
+through both approval surfaces. Run ownership alone does not grant it.
+
+For a Client request, the server grants the requested scope only if the
+approving Operator may delegate all of it. For a Worker request, the approving Operator may grant
 only Worker scope. Worker and Member credentials cannot approve either
 kind of request. On success, the original device receives its scoped
 credential and reports completion.
@@ -60,14 +64,14 @@ and the recorded authorization. Pairing lifetime and polling cadence
 govern the whole interaction. Each poll is a separate request using
 the existing shared client deadline and retry policy.
 
-### Bootstrap the first server Operator
+### Bootstrap the first Operator
 
-When no server Operator has been enrolled, the server prints a one-time
+When no Operator has been enrolled, the server prints a one-time
 bootstrap code in its startup log. A person with trusted access to the
-server log uses that code to authorize the first server Operator enrollment.
-Consume the code and create the first server Operator in the same transaction.
+server log uses that code to authorize the first Operator enrollment.
+Consume the code and create the first Operator in the same transaction.
 Expire unused bootstrap codes and invalidate them on restart. Stop
-issuing them after the first server Operator is enrolled. Treat the
+issuing them after the first Operator is enrolled. Treat the
 bootstrap code as a secret and keep it out of routine diagnostics,
 approval history, and client output. The requested scope and server
 identity still belong to that first pairing attempt. Use a trusted
@@ -123,5 +127,5 @@ identity. Finding an address does not establish trust.
 - Which reviewed code construction and transcript encoding provide a
   short entry step while binding the server certificate and the attempt?
 - Should a later release support pre-issued join keys for batches of
-  unattended Workers? The initial flow requires server Operator approval for
+  unattended Workers? The initial flow requires Operator approval for
   each Worker.

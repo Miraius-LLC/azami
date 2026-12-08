@@ -6,11 +6,11 @@
   observed certificate, origin, requested scope, and fresh attempt.
 - [ ] 1.2 Share the pairing flow between `azami login <server>` and
   `azami worker join <server>`. Implement server-owned approval from
-  Web UI or authenticated `azami approve <code>`, with server Operator
+  Web UI or authenticated `azami approve <code>`, with Operator
   approval of Worker scope, a separate device secret, expiry, and bounded
-  polling. Enforce Client approval authority and test excessive scope and
-  Worker or Member approval attempts.
-- [ ] 1.2a Bootstrap only the first server Operator using a one-time startup log
+  polling. Enforce Client approval authority and test excessive scope,
+  Run ownership alone, and Worker or Member approval attempts.
+- [ ] 1.2a Bootstrap only the first Operator using a one-time startup log
   code. Verify expiry, restart invalidation, single use, refusal after
   enrollment, and secret handling at the trusted approval surface.
 - [ ] 1.3 Use platform trust by default. Persist an origin-scoped pin after

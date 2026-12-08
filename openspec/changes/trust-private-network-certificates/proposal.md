@@ -13,7 +13,7 @@ of the one-time pairing interaction.
 
 - Give Clients and Workers one enrollment flow, a short code to enter
   at a trusted approval surface, and an explicit completion result.
-  Let the server own authorization and bootstrap the first server Operator
+  Let the server own authorization and bootstrap the first Operator
   with a one-time startup code.
 - Use OS trust for ordinary HTTPS. For an endpoint outside that trust,
   tie the same pairing approval to a verified server certificate pin
@@ -31,7 +31,7 @@ of the one-time pairing interaction.
   identify the trust source in configuration diagnostics.
 - `worker-connection`: Use shared server approval to join a Worker and
   preserve its authenticated Node binding on reconnect.
-- `central-server-deployment`: Bootstrap the first server Operator and
+- `central-server-deployment`: Bootstrap the first Operator and
   offer provider-neutral listen address candidates during setup.
 
 ## Impact

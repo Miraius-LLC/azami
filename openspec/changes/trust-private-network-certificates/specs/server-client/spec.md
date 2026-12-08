@@ -4,16 +4,17 @@
 
 Clients and Workers SHALL share one short-code pairing flow across
 public CA, Tailscale, and LAN paths. The server SHALL authorize and
-record approvals. After bootstrap, only server Operators SHALL approve
-enrollment. The server SHALL reject scope beyond the approver's
+record approvals. After bootstrap, only Operators with the deployment's
+enrollment approval permission SHALL approve enrollment. The server SHALL reject scope beyond the approver's
 delegation authority and require a separate device secret to redeem
 approval.
 
 #### Scenario: Enforce Client approval authority
 
-- **WHEN** a server Operator approves a pending Client request whose scope they may delegate by entering its code in the server Web UI or via authenticated `azami approve <code>`
+- **WHEN** an Operator approves a pending Client request whose scope they may delegate by entering its code in the server Web UI or via authenticated `azami approve <code>`
 - **THEN** the original Client obtains a credential with exactly the requested scope
-- **AND** the server refuses requests that exceed the approver's delegation authority or come from an approver using Worker or Member credentials
+- **AND** the server rejects approval based on Run ownership alone or on Worker or Member credentials
+- **AND** the server rejects requests beyond the approver's delegation authority
 
 #### Scenario: Refuse an unsuccessful approval
 
