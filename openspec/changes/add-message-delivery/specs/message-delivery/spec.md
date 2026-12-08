@@ -132,7 +132,7 @@ Receipt SHALL retain its source. Unsupported stages remain unconfirmed.
 
 #### Scenario: Observe Herdr handoff
 
-- **WHEN** Herdr confirms input submission to the verified pane
+- **WHEN** an eligible Herdr text route confirms input submission to the verified pane
 - **THEN** the Worker reports `received` with Worker provenance
 - **AND** a visible change or transition to working leaves `turn_started` unconfirmed without a matching agent hook receipt
 

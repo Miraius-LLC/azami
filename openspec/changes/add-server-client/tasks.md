@@ -47,4 +47,4 @@
 
 ## Deferred after v0.0.2
 
-- [ ] 1.2 (MCP) Wire MCP to the shared client for Formation operations.
+- [ ] 1.2a (MCP) Wire MCP to the shared client for Formation operations.

@@ -374,9 +374,11 @@ file.
 ### Requirement: Resolve presentation language without blocking help
 
 CLI and picker clients SHALL use the first nonempty preference from
-`--lang`, `AZAMI_LANG`, user `lang`, and OS preferences, then English. With no explicit preference, an
-invalid or unreadable user file SHALL select English for display.
-Operational commands SHALL retain strict validation.
+`--lang`, `AZAMI_LANG`, user `lang`, and OS preferences, then English.
+With no explicit preference, an invalid or unreadable user file SHALL
+select English for display. Operational commands SHALL retain strict
+validation. The later Web UI SHALL use the viewer's explicit preference,
+ordered browser languages, then English.
 
 #### Scenario: Print help with invalid configuration
 
@@ -388,7 +390,6 @@ Operational commands SHALL retain strict validation.
 
 - **WHEN** the localized Web UI is available after v0.0.2, a viewer has no explicit preference, and the browser prefers an unsupported language followed by `ja-JP`
 - **THEN** the Web UI selects Japanese independently of the server locale and repository policy
-- **AND** its precedence is explicit viewer preference, ordered browser languages, then English
 
 ### Requirement: Normalize the winning presentation language
 

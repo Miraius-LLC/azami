@@ -93,9 +93,9 @@
 
 ## Deferred after v0.0.2
 
-- [ ] 2.1 (Herdr text) Connect the Herdr text adapter under the deployment
+- [ ] 2.1a (Herdr text) Connect the Herdr text adapter under the deployment
   policy and the expected-session submission guard.
-- [ ] 2.2 (Herdr text) Exercise a successful guarded text submission
+- [ ] 2.2a (Herdr text) Exercise a successful guarded text submission
   on a supporting host.
 - [ ] 2.5 Report quota notices from explicit runtime rejections scoped to
   the current session. Test silence, high account usage, and stale
@@ -103,5 +103,5 @@
   fields, with and without a resolvable timestamp. Verify that notices
   carry no credentials and do not change Receipt stages or switch
   accounts.
-- [ ] 3.1 (MCP) Verify MCP uses the same send intent, command identity,
+- [ ] 3.1a (MCP) Verify MCP uses the same send intent, command identity,
   original Message body, and recorded Delivery outcome as the CLI.

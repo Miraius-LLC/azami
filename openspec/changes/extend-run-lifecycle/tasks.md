@@ -25,5 +25,5 @@
 
 ## Deferred after v0.0.2
 
-- [ ] 1.1 (MCP) Serve the MCP lifecycle entry points through the shared application operations.
-- [ ] 2.1 (Automatic acceptance) Apply `shipping.automatic` with deployment and local lock scope.
+- [ ] 1.1a (MCP) Serve the MCP lifecycle entry points through the shared application operations.
+- [ ] 2.1a (Automatic acceptance) Apply `shipping.automatic` with deployment and local lock scope.

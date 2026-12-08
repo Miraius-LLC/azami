@@ -21,4 +21,4 @@
 
 ## Deferred after v0.0.2
 
-- [ ] 3.2 (MCP) Verify equivalent CLI and MCP outcomes for shared intents.
+- [ ] 3.2a (MCP) Verify equivalent CLI and MCP outcomes for shared intents.

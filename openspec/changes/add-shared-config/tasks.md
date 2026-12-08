@@ -89,8 +89,8 @@
 
 ## Deferred after v0.0.2
 
-- [ ] 4.5 (Web UI) Test that the Web UI keeps presentation, communication,
+- [ ] 4.5a (Web UI) Test that the Web UI keeps presentation, communication,
   and artifact language independent.
-- [ ] 4.9 (Web UI) Exercise browser-language fallback.
-- [ ] 4.11 (Automatic acceptance) Verify automated acceptance with the
+- [ ] 4.9a (Web UI) Exercise browser-language fallback.
+- [ ] 4.11a (Automatic acceptance) Verify automated acceptance with the
   repository policy and deployment lock.

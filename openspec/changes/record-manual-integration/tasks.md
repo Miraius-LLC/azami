@@ -22,5 +22,5 @@
 
 ## Deferred after v0.0.2
 
-- [ ] 1.3 (Automatic acceptance) Record policy-qualified acceptance with the evaluator as actor when the effective policy enables it.
-- [ ] 3.1 (Automatic acceptance) Cover automatic acceptance, its deployment locks, and handoff to the effective Shipper Role.
+- [ ] 1.3a (Automatic acceptance) Record policy-qualified acceptance with the evaluator as actor when the effective policy enables it.
+- [ ] 3.1a (Automatic acceptance) Cover automatic acceptance, its deployment locks, and handoff to the effective Shipper Role.

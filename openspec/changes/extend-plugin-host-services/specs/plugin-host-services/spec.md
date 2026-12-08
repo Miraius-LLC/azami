@@ -78,15 +78,10 @@ guarded submission provides a capability. Message Delivery decides when
 that capability is eligible. When no eligible route can hand off, the
 Worker SHALL expose the deferral and notify the coordinator.
 
-#### Scenario: Native routes are tried in declared order
+#### Scenario: No eligible route can hand off
 
-- **WHEN** the first declared native route is unavailable and the Worker establishes that it submitted no input
-- **THEN** the Worker evaluates the next declared route for the live session
-
-#### Scenario: Deployment policy disables Herdr fallback
-
-- **WHEN** the native routes are exhausted without submission and server deployment policy disables `delivery.allow_herdr`
-- **THEN** the Worker does not attempt Herdr and exposes the deferral to the coordinator
+- **WHEN** the Message Delivery route conditions leave no eligible route that can hand off
+- **THEN** the Worker exposes the deferral and notifies the coordinator without submitting input
 
 ### Requirement: Resolved settings at provider activation
 

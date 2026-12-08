@@ -70,9 +70,8 @@ the view only as part of enabled Worker-side activation. The settings type
 belongs to the public plugin contract. Configuration sources, precedence,
 validation, defaults, and keys belong to `azami-config`. The provider
 receives neither credentials nor a resolver and does not reopen configuration
-sources. The Worker applies `delivery.allow_herdr` as server deployment
-policy at route selection. Herdr UI actions that launch the CLI use that
-process's resolver.
+sources. The Worker passes the resolved server delivery policy to route
+selection. Herdr UI actions that launch the CLI use that process's resolver.
 
 ### Check Rust API compatibility against the previous release
 
