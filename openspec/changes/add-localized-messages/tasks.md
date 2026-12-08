@@ -24,7 +24,7 @@ repository-policy scenarios.
   preference lookup selecting English for successful help and version.
   Verify command-specific operational configuration errors still use
   the existing failure contract.
-- [ ] 1.4 Document the optional release-tagged Cargo Git dependency for
+- [x] 1.4 Document the optional release-tagged Cargo Git dependency for
   standalone Rust plugins in ADR 0002 and ADR 0006. Keep the existing
   bundled plugin dependency rule and the JSON wire contract. Verify an
   out-of-workspace fixture can consume the release source without a

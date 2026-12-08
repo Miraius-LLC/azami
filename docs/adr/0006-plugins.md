@@ -51,6 +51,26 @@ because a server-side filter can stop a delivery. Use `azami config plugin list`
 to inspect installed plugins, `azami config plugin enable <id>` to enable one,
 and `azami config plugin disable <id>` to disable one.
 
+### Localization in standalone Rust plugins
+
+A standalone Rust plugin can opt in to `azami-i18n` as a Cargo Git
+dependency. Replace `<release-tag>` with a published Azami release tag
+that contains `packages/i18n`. The crate is distributed as source in the
+Azami repository.
+
+```toml
+[dependencies]
+azami-i18n = { git = "https://github.com/Miraius-LLC/azami", tag = "<release-tag>" }
+```
+
+Supply the plugin's own Fluent resources to `Catalog::new` for each
+supported language. Render a message key with `Catalog::render` and
+pass argument names and `MessageValue` values from the plugin.
+This optional renderer runs in the plugin process. External plugins
+continue to use the versioned JSON wire contract regardless of their
+language or renderer. Bundled plugins follow the
+[workspace dependency rules](0002-layout-and-boundaries.md#workspace-dependency-rules).
+
 ### Installation and updates
 
 `azami install <target>` installs a target, `azami uninstall <target>`

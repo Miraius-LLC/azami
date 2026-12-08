@@ -33,3 +33,12 @@ with a malformed user file. The language selection test supplies a fixed
 OS preference and checks missing, malformed, and valid user files.
 Measure help latency when the localized clap
 tree is integrated, using the same user file for the baseline and candidate.
+
+A standalone Cargo consumer verified release-source distribution by
+resolving a local fixture tag at `64a8193` in an isolated Git repository.
+The test passed with exact English and Japanese output from its own
+Fluent resources.
+The dependency graph contains no Formation, Herdr, or other Azami
+workspace crate. The fixture verifies distribution and rendering.
+External process activation and the versioned JSON exchange are
+covered by the plugin contract.
