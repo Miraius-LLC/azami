@@ -31,7 +31,8 @@ of the one-time pairing interaction.
 ## Impact
 
 The shared client owns TLS verification. Setup and server enrollment own
-pairing approval and scoped credential issuance. Follow the existing
-[shared client enrollment contract](../add-server-client/specs/server-client/spec.md#requirement-enroll-clients-and-workers-through-the-shared-client).
-This proposal targets v0.0.3. v0.0.2 keeps its existing trust and acceptance
-requirements.
+pairing approval and scoped credential issuance. In v0.0.3 short-code
+approval replaces presentation of a pre-issued pairing input for both
+Clients and Workers. Preserve origin and scope checks, revocation, and
+protected credential storage. See the migration task for the v0.0.2
+requirements this proposal supersedes.

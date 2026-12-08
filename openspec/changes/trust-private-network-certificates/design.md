@@ -26,7 +26,7 @@ three cases.
 - [Syncthing's device identity](https://docs.syncthing.net/users/security)
   uses a full certificate fingerprint. [Bluetooth Numeric Comparison](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-60/out/en/architecture%2C-change-history%2C-and-conventions/architecture.html)
   demonstrates the short comparison interaction. These are precedents
-  for the interaction and persistent identity, respectively.
+  for persistent identity and the short-code interaction, respectively.
 
 The local observations are help and version output. The login sequences
 above come from the official documentation. Azami's flow below is a
@@ -42,24 +42,38 @@ display a short code. Enter the code on the server's Web UI approval
 screen or through an authenticated `azami approve <code>` session.
 The approval entry point identifies the waiting device and its requested
 scope. The server alone decides and records whether to authorize the
-request. Worker enrollment requires an Operator approval. On success,
-the original device receives its scoped credential and reports completion.
+request. A server Operator is an authenticated human with the
+server-wide enrollment authority established at bootstrap. Owning a Run
+does not grant that authority. The server checks the same authority
+through both approval surfaces. For a Client request, it grants the
+requested scope only if the approving server Operator may delegate all
+of it. For a Worker request, the approving server Operator may grant
+only Worker scope. Worker and Member credentials cannot approve either
+kind of request. On success, the original device receives its scoped
+credential and reports completion.
 Use the same interaction on public CA, Tailscale, and LAN paths.
 
 Use RFC 8628's separation of the human-entered code and the device secret,
 limited lifetime, and bounded polling. The short code identifies an
 attempt for approval. Redemption requires the original device secret
-and the recorded authorization.
+and the recorded authorization. Pairing lifetime and polling cadence
+govern the whole interaction. Each poll is a separate request using
+the existing shared client deadline and retry policy.
 
 ### Bootstrap the first Operator
 
-When no Operator has been enrolled, the server prints a one-time
+When no server Operator has been enrolled, the server prints a one-time
 bootstrap code in its startup log. An operator with trusted access to the
 server log uses that code to authorize the first Operator enrollment.
 Consume the code and create the first Operator in the same transaction.
-Stop issuing bootstrap codes once an Operator exists. Treat the bootstrap code as a secret and keep it out of
-routine diagnostics, approval history, and client output. The requested
-scope and server identity still belong to that first pairing attempt.
+Expire unused bootstrap codes and invalidate them on restart. Stop
+issuing them after the first server Operator is enrolled. Treat the
+bootstrap code as a secret and keep it out of routine diagnostics,
+approval history, and client output. The requested scope and server
+identity still belong to that first pairing attempt. Use a trusted
+server-local approval surface for private bootstrap. The security
+review must verify how that surface establishes trust before it accepts
+the bootstrap secret.
 
 ### Bind the code to the TLS endpoint
 

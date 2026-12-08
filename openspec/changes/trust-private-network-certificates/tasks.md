@@ -7,13 +7,26 @@
 - [ ] 1.2 Share the pairing flow between `azami login <server>` and
   `azami worker join <server>`. Implement server-owned approval from
   Web UI or authenticated `azami approve <code>`, with Operator-only
-  Worker approval, a separate device secret, expiry, and bounded polling.
+  approval of Worker scope, a separate device secret, expiry, and bounded
+  polling. Enforce Client approval authority and test excessive scope and
+  Worker or Member approval attempts.
 - [ ] 1.2a Bootstrap only the first Operator using a one-time startup log
-  code. Verify consumption, refusal after that enrollment, and no
-  disclosure in routine diagnostics.
+  code. Verify expiry, restart invalidation, single use, refusal after
+  enrollment, and secret handling at the trusted approval surface.
 - [ ] 1.3 Use platform trust by default. Persist an origin-scoped pin after
   verified private pairing and only on successful enrollment. Keep TLS
-  identity and validity checks and type mismatches and expired attempts.
+  identity and validity checks. Report typed failures for mismatch,
+  denial, and expiry with the applicable login, join, or configuration
+  diagnostics as the next action.
+- [ ] 1.4 After `add-server-client` and `connect-workers-to-server` are
+  archived and before implementing this change, convert the shared client
+  enrollment delta to `MODIFIED` for the existing
+  [enrollment requirement](../add-server-client/specs/server-client/spec.md#requirement-enroll-clients-and-workers-through-the-shared-client).
+  Update the Worker
+  [enrollment and reconnect requirement](../connect-workers-to-server/specs/worker-connection/spec.md#requirement-enroll-and-reconnect-a-worker-to-one-node)
+  to reference shared enrollment. Replace the pairing input scenarios
+  with the server approval scenarios while preserving revocation,
+  protected storage, and Worker reconnect behavior.
 
 ## 2. Verify the UX and trust boundaries
 
@@ -25,7 +38,7 @@
   attempts preserve existing trust and send no operational credential.
 - [ ] 2.3 Test setup address candidates with LAN and overlay addresses,
   manual selection, and no available private interface.
-- [ ] 2.4 Run the Phase 1 lifecycle checks with three Nodes over a
+- [ ] 2.4 Verify pairing and a Run with three Nodes over a
   Tailscale path and an HTTPS LAN IP path. Record the trust used and
   outcomes. Measure handshake and pairing intervals separately on
   fixed fixtures and record results under `docs/experiments/`.
