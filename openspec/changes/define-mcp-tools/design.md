@@ -9,7 +9,9 @@ resources. Member seating remains a CLI operation because attachment to
 an existing pane is part of operator setup. The allowlist also keeps
 local configuration and other lifecycle actions outside the agent tool
 surface. Use the CLI for acknowledgment, closure, handover, review
-evidence, and history search (`recall`) as those operations become available. MCP is a companion to the CLI for this release.
+evidence, and history search (`recall`) as those operations become available.
+Formation MCP tools follow after v0.0.2 and use the same server operations
+as the CLI.
 Installation, registration, and reconciliation follow the existing
 [agent integration design](../../../docs/architecture/agent-and-shell-integration.md)
 and [ADR 0006](../../../docs/adr/0006-plugins.md).

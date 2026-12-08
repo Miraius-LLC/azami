@@ -59,9 +59,9 @@ them. The repository's rules for change types determine whether independent
 review is required. Those rules apply to both automatic and coordinator
 acceptance.
 
-The server deployment can lock `shipping.automatic` to govern acceptance
-that the server performs automatically. Local configuration locks apply
-only to the user's own actions in the CLI or picker.
+When automatic acceptance becomes available after v0.0.2, the server
+deployment can lock `shipping.automatic` to govern it. Local configuration
+locks apply only to the user's own CLI or picker actions.
 
 The shipper Role is a Formation Role. An agent or an automated service
 can occupy it as a Member. In v0.0.2, a Member in this Role performs the
@@ -110,4 +110,6 @@ changes.
   result, but it duplicates repository policy and queues routine work
   behind the coordinator. Automatic acceptance delegates routine decisions
   to the policy, with coordinator decisions for exceptions. Deployments
-  can opt into per-Candidate acceptance by disabling `shipping.automatic`.
+  can opt into per-Candidate acceptance by disabling `shipping.automatic`
+  once automatic acceptance is available. v0.0.2 uses per-Candidate
+  coordinator acceptance while automatic acceptance is deferred.

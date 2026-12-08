@@ -45,8 +45,9 @@ When no guaranteed route is available, Delivery remains visibly deferred
 and the coordinator is notified.
 
 `shipping.automatic` governs automatic Candidate acceptance and handoff
-to the Shipper Role after v0.0.2. In v0.0.2, the coordinator accepts
-eligible Candidates. Repository review classification cannot be overridden by a
+to the Shipper Role after v0.0.2. In v0.0.2 the key resolves normally
+for configuration explanation, and the coordinator accepts eligible
+Candidates. Repository review classification cannot be overridden by a
 Formation or invocation. Server locks constrain automatic acceptance.
 Local user locks constrain that person's CLI and picker actions.
 The server deployment schema accepts its own `[policy]` section and

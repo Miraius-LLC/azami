@@ -205,7 +205,8 @@ boundaries.
 ### Constrain permission-sensitive overrides
 
 Set `policy.locked_keys` in the server deployment settings to constrain
-server-side automatic acceptance. Set it in the user's local settings
+server policy. A lock on `shipping.automatic` constrains automatic
+acceptance once that behavior is available after v0.0.2. Set it in the user's local settings
 to constrain that person's own CLI and picker actions. Each operation
 applies the lock for its execution context. A local lock cannot change
 server policy, and a deployment lock cannot change the local resolver's

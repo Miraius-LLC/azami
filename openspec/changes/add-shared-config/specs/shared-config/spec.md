@@ -148,7 +148,7 @@ no entry point exists, verification SHALL stop.
 ### Requirement: Constrain permission-sensitive overrides
 
 Server deployment and local user settings MAY declare `policy.locked_keys`.
-A server deployment lock SHALL constrain server-side automatic acceptance.
+A server deployment lock SHALL constrain server policy.
 A local user lock SHALL constrain only that user's CLI and picker actions.
 Version 1 SHALL support locking `shipping.automatic`,
 `shipping.review.required_by_change_type`, and `shipping.checks`.
@@ -157,14 +157,14 @@ review policy in the lock source.
 
 #### Scenario: Keep local locks local
 
-- **WHEN** a user locks automatic acceptance off locally while server policy permits it
+- **WHEN** automatic acceptance is available after v0.0.2 and a user locks it off locally while server policy permits it
 - **THEN** the user's CLI and picker actions remain constrained
 - **AND** the server's automatic acceptance policy is unaffected
 
 #### Scenario: Reject a conflicting automatic acceptance setting
 
-- **WHEN** server deployment locks automatic acceptance off and repository policy tries to enable it
-- **THEN** the resolver rejects the override before automatic acceptance
+- **WHEN** a server deployment locks `shipping.automatic` off and repository policy tries to enable it
+- **THEN** the resolver rejects the conflicting configuration
 
 ### Requirement: Reject weaker review or check requirements
 
@@ -199,6 +199,8 @@ In v0.0.2, the coordinator SHALL decide whether to accept each
 eligible Candidate. Formation records the acceptance and hands the
 Candidate to the Shipper Role. Merge and push remain manual.
 Automatic acceptance under `shipping.automatic` follows after v0.0.2.
+In v0.0.2, configuration explain can report the resolved value and its
+origin. The value does not activate automatic acceptance.
 
 #### Scenario: Accept and hand off an eligible candidate
 

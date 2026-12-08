@@ -182,7 +182,7 @@ This first release should recover evidence already available through
 the Worker and provider boundary while preserving uncertainty when it
 cannot. Pane reuse or a replaced session invalidates the old binding.
 
-The [MCP proposal](../../../openspec/changes/define-mcp-tools/specs/mcp-tools/spec.md)
+After v0.0.2, the [MCP contract](../../../openspec/changes/define-mcp-tools/specs/mcp-tools/spec.md)
 makes `azami_send` a client of the same server intent as the CLI. It
 returns Message identity and the Delivery outcome recorded for that
 command. It does not acquire a worker-local endpoint or wait for a
