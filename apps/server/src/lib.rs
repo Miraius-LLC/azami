@@ -27,7 +27,7 @@ use axum::{
 };
 use axum_server::{Handle, tls_rustls::RustlsConfig};
 use azami_core::{Hooks, ServerStarted};
-use azami_storage::{Backend, MigrationMode, Storage};
+use azami_storage::{Backend, LedgerReaderLease, MigrationMode, Storage};
 use secrecy::{ExposeSecret as _, SecretString};
 use sha2::{Digest as _, Sha256};
 use subtle::{Choice, ConstantTimeEq as _};
@@ -69,6 +69,27 @@ fn api(hashes: Vec<TokenHash>) -> Router {
     Router::new()
         .fallback(|| async { StatusCode::SERVICE_UNAVAILABLE })
         .layer(middleware::from_fn_with_state(Arc::from(hashes), authorize))
+}
+
+async fn require_current_reader(
+    State(reader): State<Option<Arc<LedgerReaderLease>>>,
+    request: Request,
+    next: Next,
+) -> Result<Response, StatusCode> {
+    if reader.as_ref().is_some_and(|reader| !reader.is_current()) {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    Ok(next.run(request).await)
+}
+
+async fn renew_ledger_reader(reader: Option<&LedgerReaderLease>) -> io::Result<()> {
+    let Some(reader) = reader else {
+        return std::future::pending().await;
+    };
+    loop {
+        tokio::time::sleep(reader.renewal_interval()).await;
+        reader.renew().await.map_err(io::Error::other)?;
+    }
 }
 
 fn probes<F, Fut>(ready: Arc<AtomicBool>, ledger_reachable: F) -> Router
@@ -247,8 +268,17 @@ pub async fn serve(mut config: Config, hooks: &Hooks) -> io::Result<()> {
     let api_handle: Handle<SocketAddr> = Handle::new();
     let api_handle_for_server = api_handle.clone();
     let listener = listener.into_std()?;
+    let reader = timeout(STARTUP_BUDGET, storage.register_ledger_reader())
+        .await
+        .map_err(io::Error::other)?
+        .map_err(io::Error::other)?
+        .map(Arc::new);
     let lifecycle = Arc::new(azami_application::RunLifecycle::new(storage));
     let api_service = api(config.token_hashes)
+        .layer(middleware::from_fn_with_state(
+            reader.clone(),
+            require_current_reader,
+        ))
         .layer(axum::Extension(lifecycle))
         .into_make_service();
     let api_server = async move {
@@ -273,24 +303,35 @@ pub async fn serve(mut config: Config, hooks: &Hooks) -> io::Result<()> {
         listen: listen.to_string(),
     });
 
-    tokio::pin!(api_server);
-    let signal_result = tokio::select! {
+    let renew_reader = renew_ledger_reader(reader.as_deref());
+    tokio::pin!(api_server, renew_reader);
+    let (signal_result, renewal_stopped) = tokio::select! {
         result = &mut api_server => return result,
         result = &mut probe_server => return result,
-        result = &mut signal => result,
+        result = &mut signal => (result, false),
+        result = &mut renew_reader => (result, true),
     };
 
     ready.store(false, Ordering::Release);
     tracing::info!("Server draining");
     api_handle.graceful_shutdown(Some(REQUEST_DRAIN));
     probe_handle.graceful_shutdown(Some(REQUEST_DRAIN));
-    match timeout(SHUTDOWN_BUDGET, async {
+    let drain = timeout(SHUTDOWN_BUDGET, async {
         tokio::try_join!(api_server, probe_server)
-    })
-    .await
-    {
+    });
+    let drained = tokio::select! {
+        result = drain => result,
+        result = &mut renew_reader, if !renewal_stopped => return result,
+    };
+    match drained {
         Ok(result) => {
             result?;
+            if let Some(reader) = &reader {
+                timeout(LEDGER_PROBE_BUDGET, reader.retire())
+                    .await
+                    .map_err(io::Error::other)?
+                    .map_err(io::Error::other)?;
+            }
         }
         Err(_) => tracing::warn!("Shutdown deadline reached"),
     }

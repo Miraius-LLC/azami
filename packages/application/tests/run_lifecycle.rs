@@ -214,6 +214,15 @@ async fn commits_initial_seats_and_rejects_a_stale_plan() {
             },
         ],
     };
+    assert_eq!(
+        lifecycle
+            .start_with_seating(&begin, initial.clone(), |_| true)
+            .await,
+        Err(LedgerError::EventKindUnavailable)
+    );
+    assert!(storage.read_run_events(&run).await.unwrap().is_empty());
+    let _reader = storage.register_ledger_reader().await.unwrap().unwrap();
+
     let first = lifecycle
         .start_with_seating(&begin, initial.clone(), |seat| {
             matches!(

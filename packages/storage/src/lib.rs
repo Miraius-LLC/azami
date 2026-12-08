@@ -13,6 +13,7 @@ mod migration_tests;
 mod postgres;
 mod sqlite;
 
+pub use ledger::event_registry::LedgerReaderLease;
 pub use ledger::{LedgerActor, LedgerCommandResult, LedgerError, LedgerEvent, NewLedgerEvent};
 
 use std::time::Duration;

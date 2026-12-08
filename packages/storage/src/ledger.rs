@@ -7,10 +7,12 @@ use sqlx::{FromRow, Row, Sqlite, SqliteExecutor, SqlitePool, Transaction};
 
 use crate::{Backend, Pool, Storage};
 
+pub(super) mod event_registry;
 mod seating;
 mod v1;
 mod write_secrets;
 
+use event_registry::{GatedEventKind, is_gated, require_active};
 use seating::{
     SeatingPreconditions, in_formation_order, is_seating_event, same_seating_actor,
     validate_seating, validate_seating_envelopes,
@@ -45,6 +47,7 @@ pub struct LedgerEvent {
     pub sequence: i64,
     pub schema_version: i64,
     pub entry: NewLedgerEvent,
+    /// Tagged provenance of a lifecycle Event.
     pub seating_actor: Option<SeatingActor>,
 }
 
@@ -59,6 +62,9 @@ pub struct LedgerCommandResult {
 pub enum LedgerError {
     UnsupportedBackend(Backend),
     UnsupportedSchemaVersion(i64),
+    EventKindUnavailable,
+    ReaderIncompatible,
+    ReaderLeaseExpired,
     InvalidEvent,
     InvalidCommand,
     CommandConflict,
@@ -78,6 +84,9 @@ impl LedgerError {
         match self {
             Self::UnsupportedBackend(_) => "ledger_unsupported_backend",
             Self::UnsupportedSchemaVersion(_) => "ledger_unsupported_schema_version",
+            Self::EventKindUnavailable => "ledger_event_kind_unavailable",
+            Self::ReaderIncompatible => "ledger_reader_incompatible",
+            Self::ReaderLeaseExpired => "ledger_reader_lease_expired",
             Self::InvalidEvent => "ledger_invalid_event",
             Self::InvalidCommand => "ledger_invalid_command",
             Self::CommandConflict => "ledger_command_conflict",
@@ -101,6 +110,13 @@ impl std::fmt::Display for LedgerError {
             Self::UnsupportedSchemaVersion(version) => {
                 write!(f, "Unsupported ledger event schema version: {version}.")
             }
+            Self::EventKindUnavailable => {
+                f.write_str("Wait for compatible readers before writing this Event kind.")
+            }
+            Self::ReaderIncompatible => {
+                f.write_str("Use a server that can read the activated ledger Events.")
+            }
+            Self::ReaderLeaseExpired => f.write_str("The server's ledger reader lease expired."),
             Self::InvalidEvent => f.write_str("Invalid lifecycle event in the ledger."),
             Self::InvalidCommand => f.write_str("Invalid lifecycle command."),
             Self::CommandConflict => {
@@ -143,6 +159,9 @@ impl Storage {
             Pool::Sqlite(_) if entry.command_id.is_some() => {
                 let result = self.append_run_command(std::slice::from_ref(entry)).await?;
                 Ok(result.sequences[0])
+            }
+            Pool::Sqlite(_) if is_gated(transition_fields(&entry.event.transition).0) => {
+                Err(LedgerError::InvalidCommand)
             }
             Pool::Sqlite(pool) => append(pool, entry, None).await,
             Pool::Postgres(_) => Err(LedgerError::UnsupportedBackend(Backend::Postgres)),
@@ -209,22 +228,27 @@ impl Storage {
 fn transition_fields(transition: &RunTransition) -> (&'static str, Option<&AssignmentId>) {
     match transition {
         RunTransition::Start(_) => ("run_started", None),
-        RunTransition::StartWithSeating { .. } => ("run_started_with_communication", None),
-        RunTransition::SeatingPlanApplied { .. } => ("seating_plan_applied", None),
+        RunTransition::End => (GatedEventKind::RunEnded.name(), None),
+        RunTransition::StartWithSeating { .. } => {
+            (GatedEventKind::RunStartedWithCommunication.name(), None)
+        }
+        RunTransition::SeatingPlanApplied { .. } => {
+            (GatedEventKind::SeatingPlanApplied.name(), None)
+        }
         RunTransition::SeatingHandover { assignment, by, .. } => (
             if by.is_some() {
                 "assignment_handed_over"
             } else {
-                "assignment_handed_over_by_operator"
+                GatedEventKind::AssignmentHandedOverByOperator.name()
             },
             Some(assignment),
         ),
         RunTransition::ChangeSeat(change) => (
             match change {
-                SeatingChange::Add { .. } => "member_seated_with_actor",
-                SeatingChange::Vacate { .. } => "member_unseated",
-                SeatingChange::Transfer { .. } => "member_transferred",
-                SeatingChange::Reseat { .. } => "member_reseated",
+                SeatingChange::Add { .. } => GatedEventKind::MemberSeatedWithActor.name(),
+                SeatingChange::Vacate { .. } => GatedEventKind::MemberUnseated.name(),
+                SeatingChange::Transfer { .. } => GatedEventKind::MemberTransferred.name(),
+                SeatingChange::Reseat { .. } => GatedEventKind::MemberReseated.name(),
             },
             None,
         ),
@@ -245,6 +269,10 @@ fn transition_fields(transition: &RunTransition) -> (&'static str, Option<&Assig
     }
 }
 
+fn requires_lifecycle_actor(transition: &RunTransition) -> bool {
+    is_seating_event(transition) || matches!(transition, RunTransition::End)
+}
+
 fn member_attribution_conflicts(transition: &RunTransition, recorded: Option<&str>) -> bool {
     transition
         .acting_member()
@@ -258,7 +286,7 @@ async fn append<'c>(
     actor: Option<&SeatingActor>,
 ) -> Result<i64, LedgerError> {
     let transition = &entry.event.transition;
-    if is_seating_event(transition) != actor.is_some() {
+    if requires_lifecycle_actor(transition) != actor.is_some() {
         return Err(LedgerError::InvalidEvent);
     }
     let (kind, assignment) = transition_fields(transition);
@@ -374,7 +402,7 @@ async fn append_command(
     if entries.iter().any(|entry| {
         entry.command_id.as_deref() != Some(command)
             || &entry.event.run != run
-            || is_seating_event(&entry.event.transition) != actor.is_some()
+            || requires_lifecycle_actor(&entry.event.transition) != actor.is_some()
     }) {
         return Err(LedgerError::InvalidCommand);
     }
@@ -402,6 +430,14 @@ async fn append_command(
         member_attribution_conflicts(&entry.event.transition, recorded_member)
     }) {
         return Err(LedgerError::InvalidEvent);
+    }
+
+    let mut kinds = std::collections::HashSet::new();
+    for entry in entries {
+        let (kind, _) = transition_fields(&entry.event.transition);
+        if is_gated(kind) && kinds.insert(kind) {
+            require_active(&mut transaction, kind, SCHEMA_VERSION).await?;
+        }
     }
 
     let mut history: Vec<_> = read(&mut *transaction, run, i64::MAX)
@@ -584,14 +620,14 @@ impl EventRow {
             &self.actor_role_id,
             &self.actor_session_id,
         ) {
-            (None, None, _, _, _) if !is_seating_event(&transition) => None,
+            (None, None, _, _, _) if !requires_lifecycle_actor(&transition) => None,
             (Some("operator"), Some(operator_id), None, None, None)
-                if is_seating_event(&transition) && !operator_id.is_empty() =>
+                if requires_lifecycle_actor(&transition) && !operator_id.is_empty() =>
             {
                 Some(SeatingActor::Operator { operator_id })
             }
             (Some("member"), None, Some(member), Some(role), Some(session_id))
-                if is_seating_event(&transition) && !session_id.is_empty() =>
+                if requires_lifecycle_actor(&transition) && !session_id.is_empty() =>
             {
                 Some(SeatingActor::Member {
                     member: MemberId(member.clone()),
@@ -683,4 +719,59 @@ async fn reading_an_unfamiliar_event_schema_fails() {
         storage.read_run_events(&RunId("run".into())).await,
         Err(LedgerError::UnsupportedSchemaVersion(2))
     );
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn replays_a_version_one_end_with_tagged_actor() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("ended.sqlite");
+    let storage = Storage::connect(&format!("sqlite://{}?mode=rwc", path.display()))
+        .await
+        .unwrap();
+    storage
+        .migrate(crate::MigrationMode::Explicit)
+        .await
+        .unwrap();
+    let Pool::Sqlite(pool) = &storage.pool else {
+        unreachable!();
+    };
+
+    let start = include_str!("../tests/fixtures/ledger-v1.jsonl")
+        .lines()
+        .next()
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO azami_ledger_events
+         (event_id, run_id, event_type, schema_version, occurred_at, transition)
+         VALUES ('start', 'run', 'run_started', 1, 0, ?)",
+    )
+    .bind(start)
+    .execute(pool)
+    .await
+    .unwrap();
+    let end = v1::encode(&RunTransition::End).unwrap();
+    assert_eq!(end, r#"{"run_ended":{}}"#);
+    sqlx::query(
+        "INSERT INTO azami_ledger_events
+         (event_id, run_id, event_type, schema_version, occurred_at, transition,
+          actor_kind, actor_operator_id)
+         VALUES ('end', 'run', 'run_ended', 1, 1, ?, 'operator', 'owning-operator')",
+    )
+    .bind(end)
+    .execute(pool)
+    .await
+    .unwrap();
+    let records = storage.read_run_events(&RunId("run".into())).await.unwrap();
+    assert_eq!(
+        records[1].seating_actor,
+        Some(SeatingActor::Operator {
+            operator_id: "owning-operator".into(),
+        }),
+    );
+    let events: Vec<_> = records
+        .into_iter()
+        .map(|record| record.entry.event)
+        .collect();
+    assert!(Run::replay(&events).unwrap().is_ended());
 }

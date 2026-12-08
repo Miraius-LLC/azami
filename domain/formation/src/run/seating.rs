@@ -114,6 +114,8 @@ impl SeatingChange {
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum SeatingError {
+    #[error("The Run has ended.")]
+    RunEnded,
     #[error("The seating plan has no entries.")]
     EmptyPlan,
     #[error("The Role is not defined in the Formation.")]
@@ -137,6 +139,7 @@ pub enum SeatingError {
 impl SeatingError {
     pub const fn code(&self) -> &'static str {
         match self {
+            Self::RunEnded => "run_ended",
             Self::EmptyPlan | Self::UnknownRole => "invalid_arguments",
             Self::OccupantChanged | Self::OccupiedRole => "role_occupant_changed",
             Self::Conflict => "seating_plan_conflict",
@@ -160,6 +163,9 @@ pub struct SeatingPlanError {
 impl Run {
     /// Check the authenticated principal against the pre-command Run state.
     pub fn can_manage_seating(&self, actor: &SeatingActor) -> bool {
+        if self.is_ended() {
+            return false;
+        }
         match actor {
             SeatingActor::Operator { operator_id } => self.operator_id() == Some(operator_id),
             SeatingActor::Member {
@@ -207,6 +213,14 @@ impl Run {
         &mut self,
         changes: &[SeatingChange],
     ) -> Result<(), SeatingPlanError> {
+        if self.is_ended() {
+            return Err(SeatingPlanError {
+                entry: None,
+                role: None,
+                assignment: None,
+                reason: SeatingError::RunEnded,
+            });
+        }
         if changes.is_empty() {
             return Err(SeatingPlanError {
                 entry: None,

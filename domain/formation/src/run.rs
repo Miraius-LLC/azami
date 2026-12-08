@@ -61,6 +61,7 @@ pub enum RunTransition {
     SeatingPlanApplied {
         entries: usize,
     },
+    End,
     ChangeSeat(SeatingChange),
     SeatingHandover {
         assignment: AssignmentId,
@@ -110,6 +111,7 @@ impl RunTransition {
             Self::Start(_)
             | Self::StartWithSeating { .. }
             | Self::SeatingPlanApplied { .. }
+            | Self::End
             | Self::ChangeSeat(_)
             | Self::SeatMember { .. } => None,
         }
@@ -151,6 +153,10 @@ pub enum TransitionError {
     WrongRun,
     #[error("The Run has already started.")]
     AlreadyStarted,
+    #[error("The Run has ended.")]
+    RunEnded,
+    #[error("The Run has open Assignments.")]
+    RunHasOpenAssignments,
     #[error(
         "The Formation definition needs a nonblank ID, distinct nonblank Role IDs, and a defined coordinator Role."
     )]
@@ -208,6 +214,7 @@ pub struct Run {
     start: RunStart,
     operator_id: Option<String>,
     communication_tag: Option<String>,
+    ended: bool,
     member_roles: HashMap<MemberId, RoleId>,
     occupants: HashMap<RoleId, MemberId>,
     seat_bindings: HashMap<MemberId, SeatBinding>,
@@ -229,6 +236,7 @@ impl Run {
             start,
             operator_id: None,
             communication_tag: None,
+            ended: false,
             member_roles: HashMap::new(),
             occupants: HashMap::new(),
             seat_bindings: HashMap::new(),
@@ -250,6 +258,12 @@ impl Run {
 
     pub fn operator_id(&self) -> Option<&str> {
         self.operator_id.as_deref()
+    }
+
+    /// Whether a recorded termination closed the Run.
+    #[must_use]
+    pub fn is_ended(&self) -> bool {
+        self.ended
     }
 
     pub fn communication_tag(&self) -> Option<&str> {
@@ -322,6 +336,9 @@ impl Run {
         if event.run != self.id {
             return Err(TransitionError::WrongRun);
         }
+        if self.ended {
+            return Err(TransitionError::RunEnded);
+        }
         let assignment = match &event.transition {
             RunTransition::IssueAssignment { assignment, .. } => Some(&assignment.id),
             RunTransition::CloseAssignment { assignment, .. }
@@ -347,6 +364,13 @@ impl Run {
         match transition {
             RunTransition::Start(_) | RunTransition::StartWithSeating { .. } => {
                 Err(TransitionError::AlreadyStarted)
+            }
+            RunTransition::End => {
+                if self.assignments.values().any(|state| !state.is_closed()) {
+                    return Err(TransitionError::RunHasOpenAssignments);
+                }
+                self.ended = true;
+                Ok(())
             }
             RunTransition::SeatingPlanApplied { .. }
             | RunTransition::ChangeSeat(_)

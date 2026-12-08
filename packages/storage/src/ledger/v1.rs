@@ -22,6 +22,8 @@ pub(super) fn decode(json: &str) -> serde_json::Result<RunTransition> {
 enum Payload {
     #[serde(rename = "start")]
     RunStarted(Start),
+    #[serde(rename = "run_ended")]
+    RunEnded {},
     #[serde(rename = "run_started_with_communication")]
     RunStartedWithCommunication {
         start: Start,
@@ -284,6 +286,7 @@ impl From<&RunTransition> for Payload {
                     successor: successor.0.clone(),
                 },
             },
+            RunTransition::End => Self::RunEnded {},
             RunTransition::SeatMember { member, role } => Self::MemberSeated {
                 member: member.0.clone(),
                 role: role.0.clone(),
@@ -394,6 +397,7 @@ impl From<Payload> for RunTransition {
                 successor: MemberId(successor),
                 by: None,
             },
+            Payload::RunEnded {} => Self::End,
             Payload::MemberSeated { member, role } => Self::SeatMember {
                 member: MemberId(member),
                 role: RoleId(role),
