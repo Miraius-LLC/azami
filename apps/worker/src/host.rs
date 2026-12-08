@@ -1,4 +1,4 @@
-use std::cmp::Ordering;
+use std::sync::Arc;
 
 use azami_agent_runtime::AgentCatalog;
 use azami_client::{ObservedPane, ObservedSession};
@@ -32,8 +32,8 @@ pub async fn start_host(
 
 /// An observation report ready for conversion to the Worker wire request.
 #[derive(Clone, Debug)]
-pub struct ObservationReport<'a> {
-    pub connection_generation: &'a str,
+pub struct ObservationReport {
+    pub connection_generation: Arc<str>,
     pub sequence: u64,
     pub payload: ObservationPayload,
 }
@@ -47,78 +47,62 @@ pub enum ObservationPayload {
     ContinuityLost(ContinuityLost),
 }
 
-/// Position relative to the last report accepted in the same generation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ObservationOrder {
-    Next,
-    Duplicate,
-    OutOfOrder,
-    Gap,
-}
-
-impl ObservationReport<'_> {
-    /// Classify sequence order before sending. A retry keeps its original payload.
-    pub fn order_after(&self, last_sequence: u64) -> ObservationOrder {
-        match self.sequence.cmp(&last_sequence) {
-            Ordering::Less => ObservationOrder::OutOfOrder,
-            Ordering::Equal => ObservationOrder::Duplicate,
-            Ordering::Greater if self.sequence - last_sequence == 1 => ObservationOrder::Next,
-            Ordering::Greater => ObservationOrder::Gap,
-        }
-    }
-}
-
 /// Produces one sequence of reports for an authenticated connection generation.
-pub struct ObservationReports<'a> {
-    active: &'a mut ActiveHost,
-    connection_generation: &'a str,
-    catalog: &'a AgentCatalog,
+pub struct ObservationReports {
+    host: Arc<dyn WorkerHost>,
+    observations: WorkerObservations,
+    connection_generation: Arc<str>,
+    catalog: Arc<AgentCatalog>,
     sequence: u64,
     needs_snapshot: bool,
 }
 
 impl ActiveHost {
-    /// Begin reporting for a new connection, using the host's current view.
+    /// Split the host for delivery and observation reporting.
     /// Create one producer per generation and retain it across fresh snapshots.
-    pub fn observation_reports<'a>(
-        &'a mut self,
-        connection_generation: &'a str,
-        catalog: &'a AgentCatalog,
-    ) -> ObservationReports<'a> {
-        ObservationReports {
-            active: self,
+    pub fn into_observation_reports(
+        self,
+        connection_generation: Arc<str>,
+        catalog: Arc<AgentCatalog>,
+    ) -> (Arc<dyn WorkerHost>, ObservationReports) {
+        let host: Arc<dyn WorkerHost> = self.host.into();
+        let reports = ObservationReports {
+            host: Arc::clone(&host),
+            observations: self.observations,
             connection_generation,
             catalog,
             sequence: 0,
             needs_snapshot: true,
-        }
+        };
+        (host, reports)
     }
 }
 
-impl<'a> ObservationReports<'a> {
-    /// Start at one with a snapshot. A lost subscription emits a loss report,
-    /// followed by a fresh snapshot on the next read.
-    pub async fn next_report(&mut self) -> Result<ObservationReport<'a>, ContinuityLost> {
+impl ObservationReports {
+    /// Start at one with a snapshot and emit consecutive reports. A lost
+    /// subscription emits a loss report, then needs a fresh snapshot.
+    /// The server projection checks report order and handles identical retries.
+    pub async fn next_report(&mut self) -> Result<ObservationReport, ContinuityLost> {
         let sequence = self.sequence.checked_add(1).ok_or(ContinuityLost::Gap)?;
         let payload = if self.needs_snapshot {
-            let observations = &mut self.active.observations;
+            let observations = &mut self.observations;
             if observations.current_panes().is_none() {
-                *observations = WorkerObservations::subscribe(self.active.host.as_ref())
+                *observations = WorkerObservations::subscribe(self.host.as_ref())
                     .await
                     .map_err(|_| ContinuityLost::Disconnected)?;
             }
             let mut panes: Vec<_> = observations
                 .current_panes()
                 .ok_or(ContinuityLost::Gap)?
-                .map(|pane| observed_pane(pane, self.catalog))
+                .map(|pane| observed_pane(pane, &self.catalog))
                 .collect();
             panes.sort_unstable_by(|a, b| a.pane_id.cmp(&b.pane_id));
             self.needs_snapshot = false;
             ObservationPayload::Snapshot(panes)
         } else {
-            match self.active.observations.next_change().await {
+            match self.observations.next_change().await {
                 Ok(ObservationChange::PaneUpdated(pane)) => {
-                    ObservationPayload::PaneUpdated(observed_pane(&pane, self.catalog))
+                    ObservationPayload::PaneUpdated(observed_pane(&pane, &self.catalog))
                 }
                 Ok(ObservationChange::PaneRemoved(target)) => {
                     ObservationPayload::PaneRemoved(target.0)
@@ -132,7 +116,7 @@ impl<'a> ObservationReports<'a> {
         };
         self.sequence = sequence;
         Ok(ObservationReport {
-            connection_generation: self.connection_generation,
+            connection_generation: Arc::clone(&self.connection_generation),
             sequence,
             payload,
         })
@@ -227,12 +211,23 @@ mod tests {
             subscription(Vec::new(), []),
         ]))));
         let observations = WorkerObservations::subscribe(host.as_ref()).await.unwrap();
-        let mut active = ActiveHost { host, observations };
-        let catalog = AgentCatalog::bundled().unwrap();
-        let mut reports = active.observation_reports("generation-1", &catalog);
+        let active = ActiveHost { host, observations };
+        let catalog = Arc::new(AgentCatalog::bundled().unwrap());
+        let (host, mut reports) = active.into_observation_reports("generation-1".into(), catalog);
 
-        let snapshot = reports.next_report().await.unwrap();
-        assert_eq!(snapshot.connection_generation, "generation-1");
+        let (snapshot, update, removal, lost, refreshed) = tokio::spawn(async move {
+            (
+                reports.next_report().await.unwrap(),
+                reports.next_report().await.unwrap(),
+                reports.next_report().await.unwrap(),
+                reports.next_report().await.unwrap(),
+                reports.next_report().await.unwrap(),
+            )
+        })
+        .await
+        .unwrap();
+        drop(host);
+        assert_eq!(&*snapshot.connection_generation, "generation-1");
         assert_eq!(snapshot.sequence, 1);
         let ObservationPayload::Snapshot(panes) = snapshot.payload else {
             panic!("expected an initial snapshot");
@@ -244,49 +239,60 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["a", "z"]
         );
-        let session = panes[0].session.as_ref().unwrap();
+        let session = panes[0].session.as_option().unwrap();
         assert_eq!(session.session_id, "session-a");
         assert_eq!(session.agent_runtime_id.as_deref(), Some("claude-code"));
         assert_eq!(session.activity.as_deref(), Some("idle"));
         assert_eq!(panes[0].label.as_deref(), Some("window"));
-        assert_eq!(panes[1].session.as_ref().unwrap().agent_runtime_id, None);
+        assert_eq!(panes[1].session.as_option().unwrap().agent_runtime_id, None);
 
-        let update = reports.next_report().await.unwrap();
         assert_eq!(update.sequence, 2);
         let ObservationPayload::PaneUpdated(pane) = update.payload else {
             panic!("expected an update");
         };
         assert_eq!(
-            pane.session.as_ref().unwrap().agent_runtime_id.as_deref(),
+            pane.session
+                .as_option()
+                .unwrap()
+                .agent_runtime_id
+                .as_deref(),
             Some("codex")
         );
 
-        let removal = reports.next_report().await.unwrap();
         assert_eq!(removal.sequence, 3);
         assert!(matches!(removal.payload, ObservationPayload::PaneRemoved(id) if id == "z"));
-        let lost = reports.next_report().await.unwrap();
         assert_eq!(lost.sequence, 4);
         assert!(matches!(
             lost.payload,
             ObservationPayload::ContinuityLost(ContinuityLost::Gap)
         ));
-        let refreshed = reports.next_report().await.unwrap();
         assert_eq!(refreshed.sequence, 5);
         assert!(
             matches!(refreshed.payload, ObservationPayload::Snapshot(panes) if panes.is_empty())
         );
     }
 
-    #[test]
-    fn classifies_report_order_before_sending() {
-        let report = ObservationReport {
-            connection_generation: "generation-1",
-            sequence: 3,
-            payload: ObservationPayload::Snapshot(Vec::new()),
-        };
-        assert_eq!(report.order_after(2), ObservationOrder::Next);
-        assert_eq!(report.order_after(3), ObservationOrder::Duplicate);
-        assert_eq!(report.order_after(4), ObservationOrder::OutOfOrder);
-        assert_eq!(report.order_after(1), ObservationOrder::Gap);
+    #[tokio::test]
+    async fn failed_refresh_does_not_consume_an_observation_sequence() {
+        let host = Box::new(FixtureHost(Mutex::new(VecDeque::from([subscription(
+            Vec::new(),
+            [Err(ContinuityLost::Disconnected)],
+        )]))));
+        let observations = WorkerObservations::subscribe(host.as_ref()).await.unwrap();
+        let active = ActiveHost { host, observations };
+        let catalog = Arc::new(AgentCatalog::bundled().unwrap());
+        let (_, mut reports) = active.into_observation_reports("generation-1".into(), catalog);
+        assert_eq!(reports.next_report().await.unwrap().sequence, 1);
+        let lost = reports.next_report().await.unwrap();
+        assert_eq!(lost.sequence, 2);
+        assert!(matches!(
+            lost.payload,
+            ObservationPayload::ContinuityLost(ContinuityLost::Disconnected),
+        ));
+        assert!(matches!(
+            reports.next_report().await,
+            Err(ContinuityLost::Disconnected),
+        ));
+        assert_eq!(reports.sequence, 2);
     }
 }
