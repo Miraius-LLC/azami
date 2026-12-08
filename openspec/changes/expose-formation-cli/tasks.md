@@ -2,7 +2,8 @@
 
 ## 1. Wire Formation operations
 
-- [ ] 1.1 Define typed intents for assign, report, status, inbox, Run start, seating, and end. Reuse the shared client and implement shared authorization and transaction orchestration in `packages/application`.
+- [x] 1.1.1 Define typed Run intents and shared authorization in `packages/application`. Pass the authenticated Client or Worker principal to server handlers.
+- [ ] 1.1.2 The Run lifecycle implementation owns Assignment, report, and Run end writes. Reuse 1.1.1 and verify the actor and current binding in the ledger transaction.
 - [ ] 1.2 Resolve Operator credentials and Worker-issued Member tokens through shared configuration and the existing credential contracts. Verify current Run, Role, and Assignment authority and preserve actor provenance.
 - [ ] 1.3 Reuse picker observation resolution for start and seating. Submit all seating in one operation under the Run lifecycle preconditions.
 - [ ] 1.4 Project bounded Ledger-backed status and inbox results, including available Delivery evidence. Preserve command identity and recover through the shared client retry rules.

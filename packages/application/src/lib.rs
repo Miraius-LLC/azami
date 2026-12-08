@@ -1,5 +1,9 @@
 //! Shared Formation use cases for authenticated server entry points.
 
+mod authorization;
+
+pub use authorization::{RunAuthorizationError, RunIntent, RunPrincipal, StartAuthority};
+
 use std::sync::Arc;
 
 use azami_formation::{
@@ -12,6 +16,8 @@ use thiserror::Error;
 /// Failure to reconstruct the committed state of a Run.
 #[derive(Debug, Error)]
 pub enum LoadRunError {
+    #[error(transparent)]
+    Authorization(#[from] RunAuthorizationError),
     #[error(transparent)]
     Ledger(#[from] LedgerError),
     #[error("Could not replay the Run history: {0}")]
@@ -199,9 +205,30 @@ impl RunLifecycle {
             .await
     }
 
+    /// Loads a Run only for a caller allowed to perform the requested operation.
+    ///
+    /// Command handlers still commit through the lifecycle, which revalidates
+    /// seating against the pre-command ledger state.
+    ///
+    /// # Errors
+    /// Returns an authorization or ledger read error.
+    pub async fn load_authorized_run(
+        &self,
+        principal: &RunPrincipal,
+        run: &RunId,
+        intent: RunIntent<'_>,
+    ) -> Result<Option<Run>, LoadRunError> {
+        principal.check_run_scope(run)?;
+        let current = self.load_run(run).await?;
+        if let Some(current) = &current {
+            principal.authorize(current, intent)?;
+        }
+        Ok(current)
+    }
+
     /// Reconstructs a Run from its committed Events.
     ///
-    /// The server must authorize access before calling this operation.
+    /// Server entry points use [Self::load_authorized_run] for caller access.
     /// An absent history returns `None`.
     ///
     /// # Errors

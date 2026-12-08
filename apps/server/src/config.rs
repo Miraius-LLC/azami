@@ -16,6 +16,29 @@ const DEFAULT_HEALTH_PORT: u16 = 7421;
 pub(crate) const DEFAULT_DATABASE_URL: &str = "sqlite://azami.db?mode=rwc";
 pub(crate) type TokenHash = [u8; 32];
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct TokenHashes {
+    pub(crate) client: Option<TokenHash>,
+    pub(crate) worker: Option<TokenHash>,
+}
+
+impl TokenHashes {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.client.is_none() && self.worker.is_none()
+    }
+}
+
+fn parse_token_hash(value: Option<String>) -> io::Result<Option<TokenHash>> {
+    value
+        .map(|value| {
+            let mut hash = [0; 32];
+            hex::decode_to_slice(value, &mut hash)
+                .map_err(|_| invalid("A bearer token hash must be 64 hexadecimal digits"))?;
+            Ok(hash)
+        })
+        .transpose()
+}
+
 pub struct Config {
     listen: String,
     bind_address: Option<IpAddr>,
@@ -24,7 +47,7 @@ pub struct Config {
     pub(crate) require_postgres: bool,
     pub(crate) database_url: Option<SecretString>,
     pub(crate) tls: Option<(PathBuf, PathBuf)>,
-    pub(crate) token_hashes: Vec<TokenHash>,
+    pub(crate) token_hashes: TokenHashes,
     credential_lifetimes: ServerCredentialLifetimes,
 }
 
@@ -225,20 +248,13 @@ impl Config {
             (None, None) => None,
             _ => return Err(invalid("Configure both the TLS certificate and key")),
         };
-        let token_hashes = [
-            env("AZAMI_CLIENT_TOKEN_SHA256")?.or(file.client_token_sha256),
-            env("AZAMI_WORKER_TOKEN_SHA256")?.or(file.worker_token_sha256),
-        ]
-        .into_iter()
-        .flatten()
-        .map(|value| {
-            let mut hash = [0; 32];
-            hex::decode_to_slice(value, &mut hash)
-                .map_err(|_| invalid("A bearer token hash must be 64 hexadecimal digits"))?;
-            Ok(hash)
-        })
-        .collect::<io::Result<Vec<_>>>()?;
-        if let [client, worker] = token_hashes.as_slice()
+        let client_token = env("AZAMI_CLIENT_TOKEN_SHA256")?.or(file.client_token_sha256);
+        let worker_token = env("AZAMI_WORKER_TOKEN_SHA256")?.or(file.worker_token_sha256);
+        let token_hashes = TokenHashes {
+            client: parse_token_hash(client_token)?,
+            worker: parse_token_hash(worker_token)?,
+        };
+        if let (Some(client), Some(worker)) = (token_hashes.client, token_hashes.worker)
             && client == worker
         {
             return Err(invalid(

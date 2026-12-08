@@ -27,23 +27,24 @@ use axum::{
     routing::get,
 };
 use axum_server::{Handle, tls_rustls::RustlsConfig};
+use azami_application::RunPrincipal;
 use azami_core::{Hooks, ServerStarted};
 use azami_storage::{Backend, LedgerReaderLease, MigrationMode, Storage};
 use secrecy::{ExposeSecret as _, SecretString};
 use sha2::{Digest as _, Sha256};
-use subtle::{Choice, ConstantTimeEq as _};
+use subtle::ConstantTimeEq as _;
 use tokio::net::TcpListener;
 use tokio::time::{Instant, timeout, timeout_at};
 
-use config::{DEFAULT_DATABASE_URL, TokenHash};
+use config::{DEFAULT_DATABASE_URL, TokenHash, TokenHashes};
 
 const STARTUP_BUDGET: Duration = Duration::from_secs(10);
 const LEDGER_PROBE_BUDGET: Duration = Duration::from_secs(1);
 const REQUEST_DRAIN: Duration = Duration::from_secs(9);
 const SHUTDOWN_BUDGET: Duration = Duration::from_secs(10);
 async fn authorize(
-    State(hashes): State<Arc<[TokenHash]>>,
-    request: Request,
+    State(hashes): State<TokenHashes>,
+    mut request: Request,
     next: Next,
 ) -> Result<Response, StatusCode> {
     let value = request
@@ -56,20 +57,30 @@ async fn authorize(
         return Err(StatusCode::UNAUTHORIZED);
     }
     let digest: TokenHash = Sha256::digest(token.as_bytes()).into();
-    let matched = hashes.iter().fold(Choice::from(0), |matched, hash| {
-        matched | hash.ct_eq(&digest)
-    });
-    if bool::from(matched) {
-        Ok(next.run(request).await)
-    } else {
-        Err(StatusCode::UNAUTHORIZED)
-    }
+    let client = hashes
+        .client
+        .is_some_and(|hash| bool::from(hash.ct_eq(&digest)));
+    let worker = hashes
+        .worker
+        .is_some_and(|hash| bool::from(hash.ct_eq(&digest)));
+    let principal = match (client, worker) {
+        (true, false) => RunPrincipal::deployment_operator(),
+        (false, true) => RunPrincipal::Worker,
+        _ => return Err(StatusCode::UNAUTHORIZED),
+    };
+    request.extensions_mut().insert(principal);
+    Ok(next.run(request).await)
 }
 
-fn api(hashes: Vec<TokenHash>) -> Router {
-    Router::new()
-        .fallback(|| async { StatusCode::SERVICE_UNAVAILABLE })
-        .layer(middleware::from_fn_with_state(Arc::from(hashes), authorize))
+fn api(hashes: TokenHashes) -> Router {
+    authenticated_api(
+        Router::new().fallback(|| async { StatusCode::SERVICE_UNAVAILABLE }),
+        hashes,
+    )
+}
+
+fn authenticated_api(router: Router, hashes: TokenHashes) -> Router {
+    router.layer(middleware::from_fn_with_state(hashes, authorize))
 }
 
 async fn require_current_reader(
@@ -478,7 +489,11 @@ mod tests {
     #[tokio::test]
     async fn api_requires_bearer_authentication_and_has_no_probe_routes() {
         let token = "test-only-client-token";
-        let (base, task) = start_router(api(vec![Sha256::digest(token.as_bytes()).into()])).await;
+        let (base, task) = start_router(api(TokenHashes {
+            client: Some(Sha256::digest(token.as_bytes()).into()),
+            worker: None,
+        }))
+        .await;
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let request = || client.get(format!("{base}/livez"));
         assert_eq!(
@@ -505,5 +520,48 @@ mod tests {
             assert!(response.bytes().await.unwrap().is_empty());
         }
         task.abort();
+    }
+    #[tokio::test]
+    async fn bearer_authentication_passes_the_credential_kind_to_handlers() {
+        let client_token = "test-only-client-token";
+        let worker_token = "test-only-worker-token";
+        let router = || {
+            Router::new().route(
+                "/actor",
+                get(
+                    |axum::Extension(principal): axum::Extension<RunPrincipal>| async move {
+                        match principal {
+                            RunPrincipal::Operator { .. } => "operator",
+                            RunPrincipal::Worker => "worker",
+                            RunPrincipal::Member { .. } => "member",
+                        }
+                    },
+                ),
+            )
+        };
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        for client_configured in [false, true] {
+            let (base, task) = start_router(authenticated_api(
+                router(),
+                TokenHashes {
+                    client: client_configured
+                        .then(|| Sha256::digest(client_token.as_bytes()).into()),
+                    worker: Some(Sha256::digest(worker_token.as_bytes()).into()),
+                },
+            ))
+            .await;
+            let request = || client.get(format!("{base}/actor"));
+            let worker = request().bearer_auth(worker_token).send().await.unwrap();
+            assert_eq!(worker.status(), StatusCode::OK);
+            assert_eq!(worker.text().await.unwrap(), "worker");
+            let operator = request().bearer_auth(client_token).send().await.unwrap();
+            if client_configured {
+                assert_eq!(operator.status(), StatusCode::OK);
+                assert_eq!(operator.text().await.unwrap(), "operator");
+            } else {
+                assert_eq!(operator.status(), StatusCode::UNAUTHORIZED);
+            }
+            task.abort();
+        }
     }
 }
