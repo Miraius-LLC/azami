@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
 use azami_config::ServerCredentialLifetimes;
-use azami_server::credentials::{
+use azami_server::worker_access::{
     EnrollmentScope, PairingOutcome, WorkerManagement, WorkerPrincipal,
 };
 
@@ -110,10 +110,10 @@ async fn a_pairing_link_is_bound_to_its_origin_and_scope_and_consumed_once() {
 
 #[test]
 fn member_authorization_expires_and_recovery_preserves_the_member() {
-    use azami_server::credentials::{MemberBinding, MemberCredentials, PendingMemberCredential};
     use azami_server::observations::{
         ObservationProjection, ObservationReport, PaneObservation, SessionObservation,
     };
+    use azami_server::worker_access::{MemberBinding, MemberCredentials, PendingMemberCredential};
 
     use azami_server::formation::{
         FormationDefinition, MemberId, RoleId, Run, RunId, RunStart, SeatBinding, SeatingChange,
@@ -226,7 +226,7 @@ fn member_authorization_expires_and_recovery_preserves_the_member() {
 
 #[test]
 fn repository_reads_follow_active_seating_and_server_exclusions() {
-    use azami_server::credentials::{ActiveRepositorySeat, authorize_repository_read};
+    use azami_server::worker_access::{ActiveRepositorySeat, authorize_repository_read};
     use std::collections::HashSet;
 
     let seat = ActiveRepositorySeat {
