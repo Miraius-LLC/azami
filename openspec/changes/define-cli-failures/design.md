@@ -7,8 +7,8 @@ independently on rejected arguments.
 ## Decisions
 
 - Map the CLI failure enum to its classification and next command in one
-  match. Use the error's display message in both terminal and serializable
-  reports. Keep classification independent of the output format.
+  match. Follow the [failure report contract](specs/cli-failures/spec.md#requirement-actionable-failure-reports)
+  for diagnostics. Keep classification independent of the output format.
 - Let the CLI parse arguments without exiting. Preserve clap's successful
   help and version output. The executable maps all command failures to their
   process statuses at its outer boundary.

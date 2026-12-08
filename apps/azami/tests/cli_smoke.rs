@@ -433,6 +433,37 @@ fn json_success_is_reported_after_server_logs() {
     assert_eq!(stdout.lines().last(), Some(r#"{"result":null}"#));
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn json_success_write_failure_reports_an_english_diagnostic() {
+    let fixture = ServerConfigFixture::new("unwritable-stdout");
+    let sink = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .expect("open the Linux out-of-space device");
+    let output = fixture
+        .azami()
+        .args(["--lang", "ja", "--json", "server", "migrate"])
+        .stdout(sink)
+        .output()
+        .expect("start azami");
+    assert_eq!(output.status.code(), Some(74), "{output:?}");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    // The tracing subscriber can also report failed writes of operational logs.
+    let diagnostic = stderr.lines().last().expect("an output failure diagnostic");
+    assert!(
+        diagnostic.starts_with('{') && diagnostic.ends_with('}'),
+        "{stderr}"
+    );
+    assert!(diagnostic.contains(r#""code":"output_failed""#), "{stderr}");
+    assert!(diagnostic.contains(r#""exit_code":74"#), "{stderr}");
+    assert!(diagnostic.contains(r#""retry_safe":false"#), "{stderr}");
+    assert!(
+        diagnostic.contains("The result could not be written."),
+        "{stderr}"
+    );
+}
+
 #[test]
 fn migration_and_readiness_cannot_be_requested_together() {
     let output = Command::new(env!("CARGO_BIN_EXE_azami"))
