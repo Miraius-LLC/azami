@@ -10,8 +10,8 @@
   approval of Worker scope, a separate device secret, expiry, and bounded
   polling. Enforce Client approval authority and test excessive scope,
   Run ownership alone, and Worker or Member approval attempts.
-- [ ] 1.2a Bootstrap only the first Operator using a one-time startup log
-  code. Verify expiry, restart invalidation, single use, refusal after
+- [ ] 1.2a Bootstrap only the first Operator using a one-time code in restricted
+  startup output. Verify expiry, restart invalidation, single use, refusal after
   enrollment, and secret handling at the trusted approval surface.
 - [ ] 1.3 Use platform trust by default. Persist an origin-scoped pin after
   verified private pairing and only on successful enrollment. Keep TLS
@@ -43,6 +43,8 @@
 - [ ] 2.2 Exercise mismatch, denial, expiry, replay, rate limits, wrong
   scope, changed certificate, and a substituted origin. Confirm failed
   attempts preserve existing trust and send no operational credential.
+  Verify that certificate replacement requires explicit re-pairing and
+  that only successfully approved enrollment replaces the stored pin.
 - [ ] 2.3 Test setup address candidates with LAN and overlay addresses,
   manual selection, and no available private interface.
 - [ ] 2.4 Verify pairing and a Run with three Nodes over a

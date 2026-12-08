@@ -24,13 +24,12 @@ approval.
 
 ### Requirement: Bind private endpoint trust to pairing approval
 
-The shared client SHALL use OS trust for HTTPS unless the origin has an
-enrolled pin. If OS verification fails for an unpinned origin, only the
-pairing exchange MAY proceed on a tentative connection. The server
-SHALL verify the entered code against its presented certificate and the
-fresh attempt. The client SHALL send no operational credentials before
-verification and approval. Later connections SHALL validate a stored
-pin without repeating pairing.
+The shared client SHALL use OS trust unless the origin has a pin.
+Only an explicit pairing or re-pairing exchange MAY use a tentative
+connection after verification fails. The server SHALL verify the
+entered code against its presented certificate and the fresh attempt.
+The client SHALL withhold operational credentials until verification
+and approval, and check any stored pin on later connections.
 
 #### Scenario: Pin a private server during approved enrollment
 
@@ -41,4 +40,10 @@ pin without repeating pairing.
 #### Scenario: Reject a changed certificate or another origin
 
 - **WHEN** the pinned endpoint presents a different certificate or another origin tries to use the pin
-- **THEN** the client rejects the pin for that connection and sends no credential based on it
+- **THEN** the client rejects the connection and sends no operational credential
+
+#### Scenario: Re-pair an origin after certificate replacement
+
+- **WHEN** the device explicitly starts pairing again and the server approves the replacement certificate for the same origin
+- **THEN** the approved pin replaces the stored pin after successful enrollment
+- **AND** a failed or abandoned attempt leaves the existing pin and credential intact

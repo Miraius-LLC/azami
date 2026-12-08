@@ -67,13 +67,14 @@ the existing shared client deadline and retry policy.
 ### Bootstrap the first Operator
 
 When no Operator has been enrolled, the server prints a one-time
-bootstrap code in its startup log. A person with trusted access to the
-server log uses that code to authorize the first Operator enrollment.
+bootstrap code in startup output restricted to the person deploying the
+server. That person uses the code to authorize the first Operator
+enrollment.
 Consume the code and create the first Operator in the same transaction.
 Expire unused bootstrap codes and invalidate them on restart. Stop
 issuing them after the first Operator is enrolled. Treat the
-bootstrap code as a secret and keep it out of routine diagnostics,
-approval history, and client output. The requested scope and server
+bootstrap code as a secret. Exclude it from the routine log stream,
+forwarded diagnostics, approval history, and client output. The requested scope and server
 identity still belong to that first pairing attempt. Use a trusted
 server-local approval surface for private bootstrap. The security
 review must verify how that surface establishes trust before it accepts
@@ -109,8 +110,10 @@ exact origin and hands the scoped trust to the shared client. Config
 explain can name the trust source without exposing either credential
 material or the bootstrap code. An enrolled pin takes precedence over OS trust for its origin. Later
 HTTPS connections verify endpoint identity and certificate validity.
-A different certificate for a pinned origin
-requires a new approval. Failed, denied, expired, or mismatched
+A different certificate for a pinned origin requires explicit
+re-pairing. Ordinary requests fail on a pin mismatch. Only a fresh
+pairing attempt may open the tentative connection, and it replaces
+the saved pin only after successful enrollment. Failed, denied, expired, or mismatched
 pairing leaves prior trust and credentials intact. HTTP stays limited
 to configured loopback IP literals.
 
