@@ -25,18 +25,18 @@ returns the original results and leaves the terminal history intact.
 
 ## Evidence still needed on a live host
 
-| Acceptance step | Evidence still needed |
+| Verification area | Evidence still needed |
 | --- | --- |
-| 1. Restart after Worker handoff | Worker reconnection, the original Delivery ID, submission count, Receipt persistence, and agent hook evidence. |
-| 2. Recover interrupted Delivery | No-input recovery, confirmed handoff reconciliation, and inconclusive handoff without resubmission. |
-| 3. Defer ineligible routes | The recorded route reason, durable coordinator notice, and zero Herdr text and submit calls. |
-| 4. Continue Integration | Shipper handoff after coordinator acceptance, Git work after restart, and verification by a second authorized client. |
+| Restart after Worker handoff | Worker reconnection, the original Delivery ID, submission count, Receipt persistence, and agent hook evidence. |
+| Recover interrupted Delivery | No-input recovery, confirmed handoff reconciliation, and inconclusive handoff without resubmission. |
+| Defer ineligible routes | The recorded route reason, durable coordinator notice, and zero Herdr text and submit calls. |
+| Continue Integration | Shipper handoff after coordinator acceptance, Git work after restart, and verification by a second authorized client. |
 
-Steps 1–3 depend on the write RPCs from
+Live Delivery checks depend on the write RPCs from
 [expose-formation-cli](../../../openspec/changes/expose-formation-cli/tasks.md)
 and the dispatch, Worker handoff, and durable Receipts from
 [add-message-delivery](../../../openspec/changes/add-message-delivery/tasks.md).
-Step 4 depends on coordinator acceptance, Shipper handoff, and outcome
+Integration verification depends on coordinator acceptance, Shipper handoff, and outcome
 recording from
 [record-manual-integration](../../../openspec/changes/record-manual-integration/tasks.md).
 The Delivery fence and atomic Integration admission are tracked in
