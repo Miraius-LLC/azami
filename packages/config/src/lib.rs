@@ -5,6 +5,7 @@ mod explain;
 mod resolve;
 mod schema;
 mod verification;
+mod worker_deployment;
 
 use std::{
     error::Error,
@@ -34,6 +35,9 @@ pub use schema::{
 use serde::{Deserialize, de::DeserializeOwned};
 use toml::Spanned;
 pub use verification::{FullSuite, FullSuiteError, FullSuiteOrigin};
+pub use worker_deployment::{
+    WorkerDeployment, WorkerIdentity, WorkerTiming, canonical_worker_origin, worker_lease_timeout,
+};
 
 const SCHEMA_VERSION: i64 = 1;
 
@@ -118,6 +122,22 @@ pub fn user_config_path(xdg_config_home: Option<&Path>, home: Option<&Path>) -> 
                 .map(|path| path.join(".config"))
         })?;
     Some(config_home.join("azami/config.toml"))
+}
+
+/// Load explicit Worker deployment settings using the shared TOML decoder.
+pub fn load_worker_deployment(path: &Path) -> Result<WorkerDeployment, ConfigError> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct DeploymentFile {
+        worker: WorkerDeployment,
+    }
+
+    let source = fs::read_to_string(path).map_err(|error| ConfigError::Read {
+        path: path.to_owned(),
+        kind: error.kind(),
+    })?;
+    let file: DeploymentFile = decode(path, &source)?;
+    Ok(file.worker)
 }
 
 /// The versioned system file used by hosts that load shared settings.

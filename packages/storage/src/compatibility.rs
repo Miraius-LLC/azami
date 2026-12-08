@@ -61,6 +61,12 @@ fn policy(backend: Backend, version: i64) -> Option<Policy> {
             upgrade_bound: Some(Duration::from_secs(1)),
             minimum: BASELINE_GENERATION,
         }),
+        // Worker registrations add an empty table without changing ledger Events.
+        (Backend::Sqlite, 6) | (Backend::Postgres, 2) => Some(Policy {
+            fresh_bound: Duration::from_secs(1),
+            upgrade_bound: Some(Duration::from_secs(1)),
+            minimum: BASELINE_GENERATION,
+        }),
         #[cfg(test)]
         // Synthetic upgrade shared by the rollback and old-image tests.
         (_, 999) => Some(Policy {

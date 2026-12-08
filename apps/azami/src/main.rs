@@ -2,14 +2,23 @@
 
 use std::{
     ffi::OsString,
-    io::{self, Write},
+    io::{self, BufRead as _, Read as _, Write},
+    path::{Path, PathBuf},
     process::ExitCode,
 };
 
 use azami_cli::{
-    Command, ConfigCommand, Failure, ServerCommand, SuccessReport, explain_config, write_json,
+    Command, ConfigCommand, Failure, ServerCommand, SuccessReport, WorkerCommand, explain_config,
+    write_json,
+};
+use azami_client::{Client, ClientError, Credential};
+use azami_config::{
+    Environment, Execution, Invocation, ResolveInputs, SYSTEM_CONFIG_PATH, WorkerDeployment,
+    WorkerIdentity, canonical_worker_origin, load_system_config, load_user_config,
+    load_worker_deployment, resolve, user_config_path,
 };
 use azami_server::{ListenerConfigError, MigrationRemediation, StorageError};
+use secrecy::{ExposeSecret as _, SecretString};
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -88,9 +97,182 @@ async fn run(
         Command::Config {
             action: ConfigCommand::Explain,
         } => explain_config(json, language_option, io::stdout().lock()),
-        Command::Worker => Err(Failure::WorkerUnavailable),
+        Command::Worker { config, action } => run_worker(config.as_deref(), action, json).await,
         Command::Mcp => Err(Failure::McpUnavailable),
     }
+}
+
+async fn run_worker(
+    deployment: Option<&Path>,
+    action: Option<WorkerCommand>,
+    json: bool,
+) -> Result<(), Failure> {
+    let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let config_path = user_config_path(xdg.as_deref(), home.as_deref())
+        .ok_or_else(|| worker_failure(ClientError::InvalidConfiguration))?;
+    let identity_path = config_path.with_file_name("worker-enrollment");
+    let environment = Environment::capture(|name| std::env::var_os(name));
+    let system =
+        load_system_config(Path::new(SYSTEM_CONFIG_PATH)).map_err(worker_config_failure)?;
+    let user = load_user_config(xdg.as_deref(), home.as_deref()).map_err(worker_config_failure)?;
+    let settings = resolve(
+        ResolveInputs {
+            system: system.as_ref(),
+            execution: Execution::Local(user.as_ref()),
+            ..ResolveInputs::default()
+        },
+        &environment,
+        &Invocation::default(),
+    )
+    .map_err(worker_config_failure)?;
+    let unary_deadline_ms = settings.unary_deadline_ms.value.get();
+    match action {
+        Some(WorkerCommand::Join { server }) => {
+            let timing = worker_deployment(deployment)?;
+            let origin = canonical_worker_origin(&server)
+                .ok_or_else(|| worker_failure(ClientError::EndpointRejected))?;
+            let issued = Client::enroll_worker(&origin, unary_deadline_ms, input_credential()?)
+                .await
+                .map_err(worker_failure)?;
+            let client = Client::new(
+                &origin,
+                unary_deadline_ms,
+                Credential::Worker(issued.credential.clone()),
+            )
+            .map_err(worker_failure)?;
+            let connected = client
+                .connect_worker(azami_client::WorkerHandshake {
+                    heartbeat_interval_ms: timing.heartbeat_interval_ms.get(),
+                    ..Default::default()
+                })
+                .await
+                .map_err(worker_failure)?;
+            if connected.node_id() != issued.node_id {
+                return Err(worker_failure(ClientError::ProtocolIncompatible));
+            }
+            WorkerIdentity {
+                origin,
+                credential: issued.credential.expose_secret().to_owned(),
+            }
+            .save(&identity_path)
+            .map_err(worker_config_failure)
+        }
+        Some(WorkerCommand::Pairing { server }) => {
+            // This command intentionally writes the one-use secret to the terminal.
+            // Machine-readable diagnostics, logs and piped output must not carry it.
+            use std::io::IsTerminal as _;
+            if json || !io::stdout().is_terminal() {
+                return Err(Failure::InvalidArguments);
+            }
+            let client = Client::new(
+                &server,
+                unary_deadline_ms,
+                Credential::Client(input_credential()?),
+            )
+            .map_err(worker_failure)?;
+            let pairing = client
+                .grant_worker_pairing()
+                .await
+                .map_err(worker_failure)?;
+            writeln!(
+                io::stdout().lock(),
+                "{}
+{}",
+                pairing.node_id,
+                pairing.pairing_input.expose_secret()
+            )
+            .map_err(Failure::OutputFailed)
+        }
+        Some(WorkerCommand::Revoke { server, node }) => {
+            let client = Client::new(
+                &server,
+                unary_deadline_ms,
+                Credential::Client(input_credential()?),
+            )
+            .map_err(worker_failure)?;
+            client.revoke_worker(&node).await.map_err(worker_failure)
+        }
+        None => {
+            let identity = WorkerIdentity::load(&identity_path).map_err(|error| {
+                if error.kind() == io::ErrorKind::NotFound {
+                    worker_failure(ClientError::AuthenticationFailed)
+                } else {
+                    worker_config_failure(error)
+                }
+            })?;
+            let origin = settings
+                .server_url
+                .as_ref()
+                .map_or(identity.origin.as_str(), |value| value.value.as_str());
+            if canonical_worker_origin(origin).as_deref() != Some(identity.origin.as_str()) {
+                return Err(worker_failure(ClientError::EndpointRejected));
+            }
+            let client = Client::new(
+                origin,
+                unary_deadline_ms,
+                Credential::Worker(SecretString::from(identity.credential)),
+            )
+            .map_err(worker_failure)?;
+            let shutdown = worker_shutdown()?;
+            azami_worker::run_connection(
+                &client,
+                worker_deployment(deployment)?,
+                shutdown,
+                |_| {},
+                async |_| Err(ClientError::ProtocolIncompatible),
+            )
+            .await
+            .map_err(worker_failure)
+        }
+    }
+}
+
+fn worker_deployment(path: Option<&Path>) -> Result<azami_config::WorkerTiming, Failure> {
+    path.map(load_worker_deployment)
+        .transpose()
+        .map_err(worker_config_failure)?
+        .unwrap_or_else(WorkerDeployment::default)
+        .resolve()
+        .ok_or_else(|| worker_failure(ClientError::InvalidConfiguration))
+}
+
+fn input_credential() -> Result<SecretString, Failure> {
+    let mut secret = String::new();
+    io::stdin()
+        .lock()
+        .take(4_097)
+        .read_line(&mut secret)
+        .map_err(worker_config_failure)?;
+    let size = secret.trim_end_matches(['\r', '\n']).len();
+    secret.truncate(size);
+    if secret.is_empty() || secret.len() > 4_096 {
+        return Err(worker_failure(ClientError::AuthenticationFailed));
+    }
+    Ok(SecretString::from(secret))
+}
+
+fn worker_shutdown() -> Result<impl Future<Output = ()>, Failure> {
+    #[cfg(unix)]
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        .map_err(worker_config_failure)?;
+    Ok(async move {
+        #[cfg(unix)]
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = tokio::signal::ctrl_c() => {}
+        }
+        #[cfg(not(unix))]
+        let _ = tokio::signal::ctrl_c().await;
+    })
+}
+
+fn worker_failure(error: ClientError) -> Failure {
+    Failure::Worker { error }
+}
+
+fn worker_config_failure(_: impl std::error::Error) -> Failure {
+    worker_failure(ClientError::InvalidConfiguration)
 }
 
 fn log_server_failure(error: io::Error, readiness_probe: bool) -> Failure {

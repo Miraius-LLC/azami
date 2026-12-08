@@ -1,0 +1,640 @@
+//! Runtime leases and delivery subscriptions for enrolled Workers.
+
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, MutexGuard},
+    time::Duration,
+};
+
+use azami_protocol::azami::v1::{Delivery, WorkerResources};
+use connectrpc::{ConnectError, ServiceStream};
+use tokio::{
+    sync::{mpsc, watch},
+    time::{Instant, sleep_until},
+};
+
+use axum::{
+    Router,
+    extract::Request,
+    http::{HeaderValue, header},
+    middleware::{self, Next},
+};
+use azami_config::ServerCredentialLifetimes;
+use azami_protocol::{
+    ENROLLMENT_CAPABILITY, ENROLLMENT_CREDENTIAL_HEADER, WORKER_CONNECTION_CAPABILITY,
+    azami::v1::{
+        EnrollRequest, EnrollResponse, Enrollment, EnrollmentRejection, EnrollmentScope,
+        EnrollmentService, EnrollmentServiceExt, HandshakeRejection, HandshakeRequest,
+        HandshakeResponse, HandshakeService, HandshakeServiceExt, PeerCompatibility,
+        RecordDeliveryReceiptRequest, RecordDeliveryReceiptResponse, ReportObservationsRequest,
+        ReportObservationsResponse, SubscribeDeliveriesRequest, WorkerConnection,
+        WorkerHeartbeatRequest, WorkerHeartbeatResponse, WorkerService, WorkerServiceExt,
+        enroll_response, enrollment_rejection, handshake_rejection, handshake_response,
+    },
+};
+use azami_storage::Storage;
+use connectrpc::{Encodable, RequestContext, Response, ServiceRequest, ServiceResult};
+use secrecy::{ExposeSecret as _, SecretString};
+use sha2::{Digest as _, Sha256};
+
+use crate::{observations::ObservationProjection, worker_access::WorkerManagement};
+
+/// Keeps the active generation and its observation view together for each Node.
+pub struct WorkerConnections {
+    nodes: Mutex<HashMap<String, Node>>,
+    lease_timeout: Duration,
+}
+
+struct Node {
+    projection: ObservationProjection,
+    connection: Option<Connection>,
+}
+
+struct Connection {
+    generation: String,
+    deadline: watch::Sender<Instant>,
+    resources: WorkerResources,
+    deliveries: Option<mpsc::Sender<Delivery>>,
+}
+
+impl WorkerConnections {
+    pub(crate) fn new(lease_timeout: Duration) -> Self {
+        Self {
+            nodes: Mutex::default(),
+            lease_timeout,
+        }
+    }
+
+    pub(crate) fn connect(&self, node_id: &str, generation: &str, resources: WorkerResources) {
+        let mut nodes = self.nodes();
+        let node = nodes.entry(node_id.to_owned()).or_insert_with(|| Node {
+            projection: ObservationProjection::new(node_id, generation),
+            connection: None,
+        });
+        node.projection.reconnect(generation);
+        node.connection = Some(Connection {
+            generation: generation.to_owned(),
+            deadline: watch::Sender::new(Instant::now() + self.lease_timeout),
+            resources,
+            deliveries: None,
+        });
+    }
+
+    pub(crate) fn renew(&self, node_id: &str, generation: &str) -> Result<(), ConnectError> {
+        let mut nodes = self.nodes();
+        let connection = current(&mut nodes, node_id, generation)?;
+        connection
+            .deadline
+            .send_replace(Instant::now() + self.lease_timeout);
+        Ok(())
+    }
+
+    pub(crate) fn subscribe(
+        self: &Arc<Self>,
+        node_id: &str,
+        generation: &str,
+    ) -> Result<ServiceStream<Delivery>, ConnectError> {
+        let subscription = {
+            let mut nodes = self.nodes();
+            let connection = current(&mut nodes, node_id, generation)?;
+            if connection.deliveries.is_some() {
+                return Err(ConnectError::already_exists("Worker is already subscribed"));
+            }
+            let (deliveries, receiver) = mpsc::channel(1);
+            connection.deliveries = Some(deliveries);
+            Subscription {
+                owner: Arc::clone(self),
+                node_id: node_id.to_owned(),
+                generation: generation.to_owned(),
+                deadline: connection.deadline.subscribe(),
+                receiver,
+            }
+        };
+        Ok(Box::pin(futures_util::stream::unfold(
+            subscription,
+            |mut subscription| async move {
+                let delivery = subscription.receive().await?;
+                Some((Ok(delivery), subscription))
+            },
+        )))
+    }
+
+    /// Offer a delivery only to the currently subscribed generation.
+    ///
+    /// The caller keeps the durable delivery pending until its outcome is known.
+    pub fn offer(&self, node_id: &str, generation: &str, delivery: Delivery) -> bool {
+        current(&mut self.nodes(), node_id, generation)
+            .ok()
+            .and_then(|connection| connection.deliveries.as_ref())
+            .is_some_and(|stream| stream.try_send(delivery).is_ok())
+    }
+
+    /// Return the resource report for a current Worker generation.
+    pub fn resources(
+        &self,
+        node_id: &str,
+        generation: &str,
+    ) -> Result<WorkerResources, ConnectError> {
+        Ok(current(&mut self.nodes(), node_id, generation)?
+            .resources
+            .clone())
+    }
+
+    pub(crate) fn disconnect(&self, node_id: &str, generation: &str) {
+        if let Some(node) = self.nodes().get_mut(node_id)
+            && node
+                .connection
+                .as_ref()
+                .is_some_and(|connection| connection.generation == generation)
+        {
+            node.projection.expire(generation);
+            node.connection = None;
+        }
+    }
+
+    pub(crate) fn revoke(&self, node_id: &str) {
+        self.nodes().remove(node_id);
+    }
+
+    fn nodes(&self) -> MutexGuard<'_, HashMap<String, Node>> {
+        self.nodes.lock().expect("Worker connections mutex")
+    }
+}
+
+fn current<'a>(
+    nodes: &'a mut HashMap<String, Node>,
+    node_id: &str,
+    generation: &str,
+) -> Result<&'a mut Connection, ConnectError> {
+    let fenced = || ConnectError::failed_precondition("Worker connection is no longer current");
+    let node = nodes.get_mut(node_id).ok_or_else(fenced)?;
+    let connection = node.connection.as_ref().ok_or_else(fenced)?;
+    if connection.generation != generation {
+        return Err(fenced());
+    }
+    if *connection.deadline.borrow() <= Instant::now() {
+        node.projection.expire(generation);
+        node.connection = None;
+        return Err(fenced());
+    }
+    node.connection.as_mut().ok_or_else(fenced)
+}
+
+struct Subscription {
+    owner: Arc<WorkerConnections>,
+    node_id: String,
+    generation: String,
+    deadline: watch::Receiver<Instant>,
+    receiver: mpsc::Receiver<Delivery>,
+}
+
+impl Subscription {
+    async fn receive(&mut self) -> Option<Delivery> {
+        loop {
+            let deadline = *self.deadline.borrow_and_update();
+            tokio::select! {
+                biased;
+                changed = self.deadline.changed() => changed.ok()?,
+                () = sleep_until(deadline) => return None,
+                offer = self.receiver.recv() => return offer,
+            }
+        }
+    }
+}
+
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        self.owner.disconnect(&self.node_id, &self.generation);
+    }
+}
+
+#[derive(Clone)]
+struct RequestOrigin(String);
+
+/// Handles the authenticated Worker protocol and its durable enrollment boundary.
+pub(crate) struct WorkerTransport {
+    storage: Arc<Storage>,
+    pub(crate) connections: Arc<WorkerConnections>,
+    lifetimes: ServerCredentialLifetimes,
+    hashes: crate::config::TokenHashes,
+    admission: tokio::sync::Mutex<()>,
+}
+
+impl WorkerTransport {
+    pub(crate) fn new(
+        storage: Arc<Storage>,
+        lease_timeout: Duration,
+        lifetimes: ServerCredentialLifetimes,
+        hashes: crate::config::TokenHashes,
+    ) -> Self {
+        Self {
+            storage,
+            connections: Arc::new(WorkerConnections::new(lease_timeout)),
+            lifetimes,
+            hashes,
+            admission: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    pub(crate) fn router(self: Arc<Self>, tls: bool) -> Router {
+        let service = HandshakeServiceExt::register(Arc::clone(&self), connectrpc::Router::new());
+        let service = EnrollmentServiceExt::register(Arc::clone(&self), service);
+        let service = WorkerServiceExt::register(Arc::clone(&self), service).into_axum_service();
+        let manager = crate::authenticated_api(
+            Router::new()
+                .route("/worker/pairing", axum::routing::post(grant_pairing))
+                .route(
+                    "/worker/registrations/{node}",
+                    axum::routing::delete(revoke_worker),
+                )
+                .with_state(Arc::clone(&self)),
+            self.hashes,
+        );
+        Router::new()
+            .route_service("/azami.v1.HandshakeService/Handshake", service.clone())
+            .route_service("/azami.v1.EnrollmentService/Enroll", service.clone())
+            .route_service("/azami.v1.WorkerService/{method}", service)
+            .merge(manager)
+            .layer(middleware::from_fn(
+                move |mut request: Request, next: Next| async move {
+                    let authority = request.uri().authority().cloned().or_else(|| {
+                        request
+                            .headers()
+                            .get(header::HOST)?
+                            .to_str()
+                            .ok()?
+                            .parse()
+                            .ok()
+                    });
+                    if let Some(authority) = authority {
+                        let scheme = if tls { "https" } else { "http" };
+                        if let Some(origin) = azami_config::canonical_worker_origin(&format!(
+                            "{scheme}://{authority}"
+                        )) {
+                            request.extensions_mut().insert(RequestOrigin(origin));
+                        }
+                    }
+                    next.run(request).await
+                },
+            ))
+    }
+
+    pub(crate) async fn grant_pairing(
+        &self,
+        _: &WorkerManagement,
+        origin: &str,
+    ) -> Result<(String, SecretString), ConnectError> {
+        let node_id = random_identifier()?;
+        let pairing = SecretString::from(random_identifier()?);
+        let ttl_ms = i64::try_from(self.lifetimes.worker_pairing_link().as_millis())
+            .map_err(|_| registry_unavailable())?;
+        let expiry = now_ms()?.saturating_add(ttl_ms);
+        let created = self
+            .storage
+            .create_worker_pairing(&node_id, origin, &digest(pairing.expose_secret()), expiry)
+            .await
+            .map_err(|_| registry_unavailable())?;
+        if !created {
+            return Err(registry_unavailable());
+        }
+        Ok((node_id, pairing))
+    }
+
+    pub(crate) async fn revoke(
+        &self,
+        _: &WorkerManagement,
+        node_id: &str,
+    ) -> Result<bool, ConnectError> {
+        let _admission = self.admission.lock().await;
+        let changed = self
+            .storage
+            .revoke_worker_registration(node_id)
+            .await
+            .map_err(|_| registry_unavailable())?;
+        if changed {
+            self.connections.revoke(node_id);
+        }
+        Ok(changed)
+    }
+
+    async fn authenticate(&self, ctx: &RequestContext) -> Result<String, ConnectError> {
+        let (origin, credential) = request_credential(ctx)?;
+        self.storage
+            .authenticate_worker(origin, &credential)
+            .await
+            .map_err(|_| registry_unavailable())?
+            .ok_or_else(|| ConnectError::unauthenticated("Worker credential rejected"))
+    }
+}
+
+impl HandshakeService for WorkerTransport {
+    async fn handshake<'a>(
+        &'a self,
+        ctx: RequestContext,
+        request: ServiceRequest<'_, HandshakeRequest>,
+    ) -> ServiceResult<impl Encodable<HandshakeResponse> + Send + use<'a>> {
+        let request = request.to_owned_message();
+        let offered = request.peer;
+        let peer = PeerCompatibility {
+            version: 1,
+            minimum_supported_version: 1,
+            capabilities: vec![
+                ENROLLMENT_CAPABILITY.to_owned(),
+                WORKER_CONNECTION_CAPABILITY.to_owned(),
+            ],
+            ..PeerCompatibility::default()
+        };
+        if request.worker.as_option().is_none()
+            && !offered
+                .capabilities
+                .iter()
+                .any(|capability| capability == ENROLLMENT_CAPABILITY)
+            && crate::bearer_principal(self.hashes, ctx.headers()).is_err()
+        {
+            return Err(ConnectError::unauthenticated("Caller credential rejected"));
+        }
+        let rejection = |code: handshake_rejection::Code, next_command: &str| {
+            Response::new(HandshakeResponse {
+                peer: peer.clone().into(),
+                outcome: Some(handshake_response::Outcome::Rejection(Box::new(
+                    HandshakeRejection {
+                        code: code.into(),
+                        next_command: next_command.to_owned(),
+                        ..HandshakeRejection::default()
+                    },
+                ))),
+                ..HandshakeResponse::default()
+            })
+        };
+        use handshake_rejection::Code;
+        if offered.minimum_supported_version == 0
+            || offered.minimum_supported_version > offered.version
+        {
+            return Ok(rejection(Code::InvalidVersionRange, "azami --version"));
+        }
+        if offered.minimum_supported_version > peer.version {
+            return Ok(rejection(Code::IncompatibleVersion, "azami update"));
+        }
+        let mut response = HandshakeResponse {
+            peer: peer.clone().into(),
+            outcome: Some(handshake_response::Outcome::NegotiatedVersion(peer.version)),
+            ..HandshakeResponse::default()
+        };
+        if let Some(worker) = request.worker.into_option() {
+            let _admission = self.admission.lock().await;
+            let node_id = self.authenticate(&ctx).await?;
+            let heartbeat = Duration::from_millis(worker.heartbeat_interval_ms);
+            if !offered
+                .capabilities
+                .iter()
+                .any(|capability| capability == WORKER_CONNECTION_CAPABILITY)
+            {
+                return Ok(rejection(Code::IncompatibleVersion, "azami update"));
+            }
+            if heartbeat.is_zero() || heartbeat >= self.connections.lease_timeout {
+                return Ok(rejection(
+                    Code::InvalidWorkerHeartbeatInterval,
+                    "azami config explain",
+                ));
+            }
+            let generation = random_identifier()?;
+            self.connections.connect(
+                &node_id,
+                &generation,
+                worker.resources.into_option().unwrap_or_default(),
+            );
+            response.worker = WorkerConnection {
+                node_id,
+                generation,
+                ..WorkerConnection::default()
+            }
+            .into();
+        }
+        Response::ok(response)
+    }
+}
+
+impl EnrollmentService for WorkerTransport {
+    async fn enroll<'a>(
+        &'a self,
+        ctx: RequestContext,
+        request: ServiceRequest<'_, EnrollRequest>,
+    ) -> ServiceResult<impl Encodable<EnrollResponse> + Send + use<'a>> {
+        let (origin, pairing) = request_credential(&ctx)?;
+        let reject = |code: enrollment_rejection::Code| {
+            Response::new(EnrollResponse {
+                outcome: Some(enroll_response::Outcome::Rejection(Box::new(
+                    EnrollmentRejection {
+                        code: code.into(),
+                        ..EnrollmentRejection::default()
+                    },
+                ))),
+                ..EnrollResponse::default()
+            })
+        };
+        if request.to_owned_message().scope != EnrollmentScope::Worker {
+            return Ok(reject(enrollment_rejection::Code::ScopeMismatch));
+        }
+        let credential = SecretString::from(random_identifier()?);
+        let mut header = HeaderValue::from_str(credential.expose_secret())
+            .map_err(|_| registry_unavailable())?;
+        header.set_sensitive(true);
+        let _admission = self.admission.lock().await;
+        let node_id = self
+            .storage
+            .redeem_worker_pairing(
+                origin,
+                &pairing,
+                &digest(credential.expose_secret()),
+                now_ms()?,
+            )
+            .await
+            .map_err(|_| registry_unavailable())?;
+        let Some(node_id) = node_id else {
+            return Ok(reject(enrollment_rejection::Code::PairingInvalid));
+        };
+        Ok(Response::new(EnrollResponse {
+            outcome: Some(enroll_response::Outcome::Enrolled(Box::new(Enrollment {
+                scope: EnrollmentScope::Worker.into(),
+                node_id: Some(node_id),
+                ..Enrollment::default()
+            }))),
+            ..EnrollResponse::default()
+        })
+        .with_header(ENROLLMENT_CREDENTIAL_HEADER, header))
+    }
+}
+
+impl WorkerService for WorkerTransport {
+    async fn subscribe_deliveries(
+        &self,
+        ctx: RequestContext,
+        request: ServiceRequest<'_, SubscribeDeliveriesRequest>,
+    ) -> ServiceResult<ServiceStream<impl Encodable<Delivery> + Send + use<>>> {
+        let _admission = self.admission.lock().await;
+        let node = self.authenticate(&ctx).await?;
+        let request = request.to_owned_message();
+        let generation = request
+            .connection_generation
+            .as_deref()
+            .ok_or_else(|| ConnectError::failed_precondition("Worker handshake required"))?;
+        Response::ok(self.connections.subscribe(&node, generation)?)
+    }
+
+    async fn worker_heartbeat<'a>(
+        &'a self,
+        ctx: RequestContext,
+        request: ServiceRequest<'_, WorkerHeartbeatRequest>,
+    ) -> ServiceResult<impl Encodable<WorkerHeartbeatResponse> + Send + use<'a>> {
+        let _admission = self.admission.lock().await;
+        let node = self.authenticate(&ctx).await?;
+        self.connections
+            .renew(&node, &request.to_owned_message().connection_generation)?;
+        Response::ok(WorkerHeartbeatResponse::default())
+    }
+
+    async fn report_observations<'a>(
+        &'a self,
+        _ctx: RequestContext,
+        _request: ServiceRequest<'_, ReportObservationsRequest>,
+    ) -> ServiceResult<impl Encodable<ReportObservationsResponse> + Send + use<'a>> {
+        Err::<Response<ReportObservationsResponse>, _>(ConnectError::unimplemented(
+            "Worker observation transport is unavailable",
+        ))
+    }
+
+    async fn record_delivery_receipt<'a>(
+        &'a self,
+        _ctx: RequestContext,
+        _request: ServiceRequest<'_, RecordDeliveryReceiptRequest>,
+    ) -> ServiceResult<impl Encodable<RecordDeliveryReceiptResponse> + Send + use<'a>> {
+        Err::<Response<RecordDeliveryReceiptResponse>, _>(ConnectError::unimplemented(
+            "Worker receipt transport is unavailable",
+        ))
+    }
+}
+
+async fn grant_pairing(
+    axum::extract::State(transport): axum::extract::State<Arc<WorkerTransport>>,
+    axum::Extension(principal): axum::Extension<azami_application::RunPrincipal>,
+    axum::Extension(origin): axum::Extension<RequestOrigin>,
+) -> Result<axum::response::Response, ConnectError> {
+    use axum::response::IntoResponse as _;
+    let manager = worker_manager(&principal)?;
+    let (node, pairing) = transport.grant_pairing(&manager, &origin.0).await?;
+    let mut secret =
+        HeaderValue::from_str(pairing.expose_secret()).map_err(|_| registry_unavailable())?;
+    secret.set_sensitive(true);
+    let node = HeaderValue::from_str(&node).map_err(|_| registry_unavailable())?;
+    Ok((
+        axum::http::StatusCode::CREATED,
+        [
+            (ENROLLMENT_CREDENTIAL_HEADER, secret),
+            ("azami-worker-node", node),
+            (
+                header::CACHE_CONTROL.as_str(),
+                HeaderValue::from_static("no-store"),
+            ),
+        ],
+    )
+        .into_response())
+}
+
+async fn revoke_worker(
+    axum::extract::State(transport): axum::extract::State<Arc<WorkerTransport>>,
+    axum::Extension(principal): axum::Extension<azami_application::RunPrincipal>,
+    axum::extract::Path(node): axum::extract::Path<String>,
+) -> Result<axum::http::StatusCode, ConnectError> {
+    let manager = worker_manager(&principal)?;
+    transport.revoke(&manager, &node).await?;
+    Ok(axum::http::StatusCode::NO_CONTENT)
+}
+
+fn worker_manager(
+    principal: &azami_application::RunPrincipal,
+) -> Result<WorkerManagement, ConnectError> {
+    use crate::worker_access::WorkerPrincipal;
+    let principal = match principal {
+        azami_application::RunPrincipal::Operator { .. } => WorkerPrincipal::Operator,
+        azami_application::RunPrincipal::Worker => WorkerPrincipal::Worker,
+        azami_application::RunPrincipal::Member { .. } => WorkerPrincipal::Member,
+    };
+    WorkerManagement::authorize(principal)
+        .ok_or_else(|| ConnectError::permission_denied("Worker management requires an Operator"))
+}
+
+fn request_credential(ctx: &RequestContext) -> Result<(&str, [u8; 32]), ConnectError> {
+    let rejected = || ConnectError::unauthenticated("Worker or pairing credential required");
+    let origin = ctx
+        .extensions()
+        .get::<RequestOrigin>()
+        .ok_or_else(rejected)?;
+    let (scheme, value) = ctx
+        .header(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split_once(' '))
+        .ok_or_else(rejected)?;
+    if !scheme.eq_ignore_ascii_case("bearer") || value.is_empty() {
+        return Err(rejected());
+    }
+    Ok((&origin.0, digest(value)))
+}
+
+fn digest(value: &str) -> [u8; 32] {
+    Sha256::digest(value.as_bytes()).into()
+}
+
+fn random_identifier() -> Result<String, ConnectError> {
+    let mut bytes = [0; 32];
+    getrandom::fill(&mut bytes).map_err(|_| registry_unavailable())?;
+    Ok(hex::encode(bytes))
+}
+
+fn now_ms() -> Result<i64, ConnectError> {
+    let elapsed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| registry_unavailable())?;
+    i64::try_from(elapsed.as_millis()).map_err(|_| registry_unavailable())
+}
+
+fn registry_unavailable() -> ConnectError {
+    ConnectError::unavailable("Worker registration is unavailable")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_util::StreamExt as _;
+
+    #[tokio::test]
+    async fn only_the_current_subscribed_worker_receives_offers() {
+        let connections = Arc::new(WorkerConnections::new(Duration::from_secs(1)));
+        let resources = WorkerResources {
+            logical_cpus: Some(2),
+            ..WorkerResources::default()
+        };
+        connections.connect("node", "before", resources.clone());
+        assert_eq!(connections.resources("node", "before").unwrap(), resources);
+        assert!(!connections.offer("node", "before", Delivery::default()));
+        let mut before = connections.subscribe("node", "before").unwrap();
+        assert!(connections.offer("node", "before", Delivery::default()));
+        connections.connect("node", "after", resources);
+        assert!(before.next().await.is_none());
+        assert!(!connections.offer("node", "before", Delivery::default()));
+
+        let mut after = connections.subscribe("node", "after").unwrap();
+        assert!(connections.offer("node", "after", Delivery::default()));
+        assert!(after.next().await.unwrap().is_ok());
+        drop(after);
+        assert!(!connections.offer("node", "after", Delivery::default()));
+        assert!(connections.renew("node", "after").is_err());
+    }
+    #[tokio::test]
+    async fn an_expired_lease_cannot_be_renewed_or_receive_an_offer() {
+        let connections = Arc::new(WorkerConnections::new(Duration::ZERO));
+        connections.connect("node", "expired", WorkerResources::default());
+        assert!(connections.renew("node", "expired").is_err());
+        assert!(connections.subscribe("node", "expired").is_err());
+        assert!(!connections.offer("node", "expired", Delivery::default()));
+    }
+}

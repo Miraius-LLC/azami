@@ -11,10 +11,13 @@ azami-application.workspace = true
 azami-config = { path = "../../packages/config" }
 azami-core.workspace = true
 azami-formation.workspace = true
+azami-protocol = { path = "../../packages/protocol" }
 azami-storage.workspace = true
 tokio.workspace = true
 axum.workspace = true
 axum-server.workspace = true
+connectrpc = { version = "0.9.1", default-features = false, features = ["axum"] }
+futures-util = "0.3"
 getrandom = "0.4"
 hex.workspace = true
 prometheus-client.workspace = true

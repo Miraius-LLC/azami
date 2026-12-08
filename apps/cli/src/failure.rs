@@ -21,6 +21,9 @@ pub enum Failure {
     },
     ReadinessCheckFailed,
     WorkerUnavailable,
+    Worker {
+        error: ClientError,
+    },
     McpUnavailable,
     OutputFailed(#[source] std::io::Error),
     Client {
@@ -88,6 +91,14 @@ impl Failure {
                     "azami mcp --help"
                 };
                 ("not_implemented", false, next, 69)
+            }
+            Self::Worker { error } => {
+                let next = match error.next_action() {
+                    RecoveryAction::RestoreEnrollment => "azami worker join --help",
+                    RecoveryAction::UpdateClient => "azami --version",
+                    _ => "azami worker --help",
+                };
+                (error.code(), false, next, error.exit_code())
             }
             Self::OutputFailed(_) => ("output_failed", false, "azami --help", 74),
             Self::Client {

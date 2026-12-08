@@ -66,8 +66,14 @@ pub enum Command {
         #[command(subcommand)]
         action: ConfigCommand,
     },
-    /// Start the Node Worker (planned).
-    Worker,
+    /// Run the enrolled Node Worker.
+    Worker {
+        /// Read Worker deployment settings from this TOML file.
+        #[arg(long)]
+        config: Option<PathBuf>,
+        #[command(subcommand)]
+        action: Option<WorkerCommand>,
+    },
     /// Serve the MCP endpoint over standard input and output (planned).
     Mcp,
 }
@@ -76,6 +82,16 @@ pub enum Command {
 pub enum ServerCommand {
     /// Apply pending ledger migrations using the server's database settings.
     Migrate,
+}
+
+#[derive(Subcommand)]
+pub enum WorkerCommand {
+    /// Join a server using a one-time pairing input read from standard input.
+    Join { server: String },
+    /// Issue a one-time pairing input as an Operator, authenticated via standard input.
+    Pairing { server: String },
+    /// Revoke a Worker as an Operator, authenticated via standard input.
+    Revoke { server: String, node: String },
 }
 
 /// The presentation language and command selected for one invocation.

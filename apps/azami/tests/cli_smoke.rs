@@ -6,6 +6,10 @@ fn executable_and_server_help_are_available() {
         (&["--help"][..], &["config", "server", "worker", "mcp"][..]),
         (&["--version"][..], &["azami"][..]),
         (
+            &["worker", "--help"][..],
+            &["join", "pairing", "revoke"][..],
+        ),
+        (
             &["server", "--help"][..],
             &[
                 "--listen",
@@ -174,13 +178,22 @@ fn executable_rejects_missing_repeated_and_misplaced_language_flags() {
 #[test]
 fn json_diagnostics_remain_english_across_display_languages() {
     let fixture = ServerConfigFixture::new("json-diagnostics");
-    for (name, english, japanese, adr) in [
-        ("worker", "The Node Worker", "Node Worker", "ADR 0007"),
+    for (name, status, code, english, japanese, next) in [
+        (
+            "worker",
+            12,
+            "client_authentication_failed",
+            "The server rejected the Client or Worker credential.",
+            "サーバーが Client または Worker の資格情報を拒否しました。",
+            "azami worker join --help",
+        ),
         (
             "mcp",
+            69,
+            "not_implemented",
             "The MCP endpoint over standard input and output",
             "標準入出力",
-            "ADR 0002",
+            "azami mcp --help",
         ),
     ] {
         let run = |language, json| {
@@ -190,7 +203,7 @@ fn json_diagnostics_remain_english_across_display_languages() {
                 command.arg("--json");
             }
             let output = command.arg(name).output().unwrap();
-            assert_eq!(output.status.code(), Some(69), "{output:?}");
+            assert_eq!(output.status.code(), Some(status), "{output:?}");
             assert!(output.stdout.is_empty(), "{output:?}");
             String::from_utf8(output.stderr).unwrap()
         };
@@ -199,20 +212,17 @@ fn json_diagnostics_remain_english_across_display_languages() {
         assert_eq!(en, run("ja", true));
         assert!(en.starts_with('{'), "{en}");
         assert!(en.contains(english), "{en}");
-        assert!(en.contains(adr), "{en}");
-        assert!(en.contains(r#""code":"not_implemented""#), "{en}");
-        assert!(en.contains(r#""exit_code":69"#), "{en}");
+        assert!(en.contains(&format!(r#""code":"{code}""#)), "{en}");
+        assert!(en.contains(&format!(r#""exit_code":{status}"#)), "{en}");
         assert!(en.contains(r#""retry_safe":false"#), "{en}");
         assert!(
-            en.contains(&format!(r#""next_commands":["azami {name} --help"]"#)),
+            en.contains(&format!(r#""next_commands":["{next}"]"#)),
             "{en}"
         );
         let terminal = run("en", false);
         assert!(terminal.contains(english), "{terminal}");
-        assert!(terminal.contains(adr), "{terminal}");
         let terminal = run("ja", false);
         assert!(terminal.contains(japanese), "{terminal}");
-        assert!(terminal.contains(adr), "{terminal}");
     }
 }
 
@@ -256,7 +266,7 @@ fn json_before_and_after_the_subcommand_returns_the_same_diagnostic() {
         diagnostic
     };
 
-    for (name, status) in [("worker", 69), ("unknown", 2)] {
+    for (name, status) in [("worker", 12), ("unknown", 2)] {
         assert_eq!(
             run(&["--json", name], status),
             run(&[name, "--json"], status)
@@ -326,6 +336,7 @@ fn rejects_api_and_health_port_conflict_before_binding() {
 
 #[test]
 fn executable_reports_argument_and_unavailable_command_failures() {
+    let fixture = ServerConfigFixture::new("process-exit-codes");
     for (args, status, code, next) in [
         (
             &["unknown-private-value"][..],
@@ -335,13 +346,14 @@ fn executable_reports_argument_and_unavailable_command_failures() {
         ),
         (
             &["worker"][..],
-            69,
-            "not_implemented",
-            "azami worker --help",
+            12,
+            "client_authentication_failed",
+            "azami worker join --help",
         ),
         (&["mcp"][..], 69, "not_implemented", "azami mcp --help"),
     ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_azami"))
+        let output = fixture
+            .azami()
             .args(args)
             .output()
             .expect("azami should start");
@@ -367,7 +379,7 @@ fn failure_exit_status_survives_an_unwritable_stderr() {
             .stderr(sink)
             .output()
             .expect("start azami");
-        assert_eq!(output.status.code(), Some(69), "{flags:?}: {output:?}");
+        assert_eq!(output.status.code(), Some(12), "{flags:?}: {output:?}");
         assert!(output.stdout.is_empty(), "{flags:?}: {output:?}");
     }
 }
@@ -785,6 +797,300 @@ fn assert_failure(stderr: &[u8], code: &str, retry_safe: bool, next: &str) {
     );
     assert!(stderr.ends_with(&format!("next: {next}\n")), "{stderr}");
     assert!(!stderr.contains("private-value"), "{stderr}");
+}
+
+mod worker_connection {
+
+    use std::{net::TcpListener as PortReservation, path::PathBuf, time::Duration};
+
+    use azami_client::{Client, ClientError, Credential, WorkerHandshake, WorkerResources};
+    use azami_core::Hooks;
+    use azami_server::Config;
+    use secrecy::SecretString;
+    use tokio::{task::JoinHandle, time::timeout};
+
+    const OPERATOR: &str = "local-operator";
+    const LEGACY_WORKER: &str = "legacy-worker";
+
+    struct ServerFixture {
+        directory: super::ServerConfigFixture,
+        config: PathBuf,
+        origin: String,
+        listen: String,
+    }
+
+    impl ServerFixture {
+        fn new(name: &str) -> Self {
+            let root = super::ServerConfigFixture::new(name);
+            let api = PortReservation::bind("127.0.0.1:0").unwrap();
+            let health = PortReservation::bind("127.0.0.1:0").unwrap();
+            let listen = api.local_addr().unwrap().to_string();
+            let health_port = health.local_addr().unwrap().port();
+            let config = root.0.join("server.toml");
+            let sqlite = root.0.join("test.db");
+            std::fs::write(
+            &config,
+            format!(
+                "listen = '{listen}'\nhealth_port = {health_port}\ndatabase_url = 'sqlite://{}?mode=rwc'\nclient_token_sha256 = '{}'\nworker_token_sha256 = '{}'\nworker_lease_timeout_ms = 20000\n",
+                sqlite.display(),
+                "e89ea0f9ebb9513d9e60a9155fcd81ba6704ff8a473b65257f36a28b6785f472",
+                "b600507d535ff776997e063a1dc17b00d723dd8e963bf466d96f5e96dc22972f",
+            ),
+        )
+        .unwrap();
+            Self {
+                directory: root,
+                config,
+                origin: format!("http://{listen}"),
+                listen,
+            }
+        }
+
+        async fn start(&self) -> JoinHandle<std::io::Result<()>> {
+            let config = Config::load(Some(&self.config), Some(self.listen.clone()), None).unwrap();
+            let server =
+                tokio::spawn(async move { azami_server::serve(config, &Hooks::default()).await });
+            timeout(Duration::from_secs(5), async {
+                while tokio::net::TcpStream::connect(&self.listen).await.is_err() {
+                    assert!(!server.is_finished(), "server exited before becoming ready");
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("server readiness");
+            server
+        }
+    }
+
+    fn report() -> WorkerHandshake {
+        WorkerHandshake {
+            heartbeat_interval_ms: 200,
+            resources: WorkerResources {
+                logical_cpus: Some(2),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn worker_enrollment_is_operator_only_single_use_and_survives_server_restart() {
+        let fixture = ServerFixture::new("worker-connection");
+        let first_server = fixture.start().await;
+        let operator = Client::new(
+            &fixture.origin,
+            1_000,
+            Credential::Client(SecretString::from(OPERATOR)),
+        )
+        .unwrap();
+        assert_eq!(operator.connect().await, Ok(1));
+        let unprivileged = Client::new(
+            &fixture.origin,
+            1_000,
+            Credential::Worker(SecretString::from(LEGACY_WORKER)),
+        )
+        .unwrap();
+        assert_eq!(
+            unprivileged.grant_worker_pairing().await.err(),
+            Some(ClientError::AuthenticationFailed)
+        );
+        let link = operator.grant_worker_pairing().await.unwrap();
+        fixture.directory.write(
+            "invalid-worker.toml",
+            "[worker]\nreconnect_initial_delay_ms = 2000\nreconnect_max_delay_ms = 100\n",
+        );
+        let invalid = fixture
+            .directory
+            .azami()
+            .args([
+                "worker",
+                "--config",
+                "invalid-worker.toml",
+                "join",
+                &fixture.origin,
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(invalid.status.code(), Some(78), "{invalid:?}");
+        let mut join = fixture.directory.azami();
+        join.args(["worker", "join", &fixture.origin]);
+        let input = link.pairing_input.clone();
+        let joined = tokio::task::spawn_blocking(move || {
+            use secrecy::ExposeSecret as _;
+            use std::{io::Write as _, process::Stdio};
+            let mut command = join
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            writeln!(command.stdin.take().unwrap(), "{}", input.expose_secret()).unwrap();
+            command.wait_with_output().unwrap()
+        })
+        .await
+        .unwrap();
+        assert!(joined.status.success(), "{joined:?}");
+        assert!(joined.stdout.is_empty(), "{joined:?}");
+        assert!(joined.stderr.is_empty(), "{joined:?}");
+        let identity = azami_config::WorkerIdentity::load(
+            &fixture.directory.0.join("xdg/azami/worker-enrollment"),
+        )
+        .unwrap();
+        assert_eq!(identity.origin, fixture.origin);
+        assert_eq!(
+            Client::enroll_worker(&fixture.origin, 1_000, link.pairing_input)
+                .await
+                .err(),
+            Some(ClientError::AuthenticationFailed)
+        );
+
+        let client = Client::new(
+            &fixture.origin,
+            1_000,
+            Credential::Worker(SecretString::from(identity.credential)),
+        )
+        .unwrap();
+        let first = client.connect_worker(report()).await.unwrap();
+        let mut first_stream = first.subscribe_deliveries().await.unwrap();
+        first.heartbeat().await.unwrap();
+        assert_eq!(first.node_id(), link.node_id);
+        let replacement = client.connect_worker(report()).await.unwrap();
+        assert_ne!(first.generation(), replacement.generation());
+        assert_eq!(first.heartbeat().await, Err(ClientError::Unavailable));
+        assert!(
+            timeout(Duration::from_secs(1), first_stream.receive())
+                .await
+                .unwrap()
+                .unwrap()
+                .is_none()
+        );
+
+        first_server.abort();
+        assert!(first_server.await.unwrap_err().is_cancelled());
+        let second_server = fixture.start().await;
+        let reconnected = client.connect_worker(report()).await.unwrap();
+        assert_eq!(reconnected.node_id(), link.node_id);
+        assert_ne!(reconnected.generation(), replacement.generation());
+        assert_eq!(
+            unprivileged.revoke_worker(&link.node_id).await,
+            Err(ClientError::AuthenticationFailed)
+        );
+        let reconnected_stream = reconnected.subscribe_deliveries().await.unwrap();
+        drop(reconnected_stream);
+        let (stopping, shutdown) = tokio::sync::oneshot::channel();
+        let (connected, mut connections) = tokio::sync::mpsc::unbounded_channel();
+        let timing = azami_config::WorkerDeployment {
+            heartbeat_interval_ms: std::num::NonZeroU64::new(100),
+            ..Default::default()
+        }
+        .resolve()
+        .unwrap();
+        let first_connection = connected.clone();
+        let foreground = azami_worker::run_connection(
+            &client,
+            timing,
+            async {
+                let _ = shutdown.await;
+            },
+            move |worker| {
+                first_connection
+                    .send(worker.generation().to_owned())
+                    .unwrap()
+            },
+            async |_| unreachable!("the fixture has no pending offers"),
+        );
+        let stop = async {
+            let generation = timeout(Duration::from_secs(2), connections.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            stopping.send(()).unwrap();
+            generation
+        };
+        let (stopped, first_generation) = tokio::join!(foreground, stop);
+        stopped.unwrap();
+        let (stopping, shutdown) = tokio::sync::oneshot::channel();
+        let foreground = azami_worker::run_connection(
+            &client,
+            timing,
+            async {
+                let _ = shutdown.await;
+            },
+            move |worker| connected.send(worker.generation().to_owned()).unwrap(),
+            async |_| unreachable!("the fixture has no pending offers"),
+        );
+        let stop = async {
+            let generation = timeout(Duration::from_secs(2), connections.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            stopping.send(()).unwrap();
+            generation
+        };
+        let (stopped, second_generation) = tokio::join!(foreground, stop);
+        stopped.unwrap();
+        assert_ne!(first_generation, second_generation);
+        let current = client.connect_worker(report()).await.unwrap();
+        let mut reconnected_stream = current.subscribe_deliveries().await.unwrap();
+        operator.revoke_worker(&link.node_id).await.unwrap();
+        assert!(
+            timeout(Duration::from_secs(1), reconnected_stream.receive())
+                .await
+                .unwrap()
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            client.connect_worker(report()).await.err(),
+            Some(ClientError::AuthenticationFailed)
+        );
+        second_server.abort();
+    }
+    #[tokio::test]
+    #[ignore = "opt-in loopback Worker connection latency experiment"]
+    async fn worker_connect_latency() {
+        let fixture = ServerFixture::new("worker-connect-latency");
+        let server = fixture.start().await;
+        let operator = Client::new(
+            &fixture.origin,
+            1_000,
+            Credential::Client(SecretString::from(OPERATOR)),
+        )
+        .unwrap();
+        let link = operator.grant_worker_pairing().await.unwrap();
+        let enrolled = Client::enroll_worker(&fixture.origin, 1_000, link.pairing_input)
+            .await
+            .unwrap();
+        let client = Client::new(
+            &fixture.origin,
+            1_000,
+            Credential::Worker(enrolled.credential),
+        )
+        .unwrap();
+        let mut samples = Vec::new();
+        for index in 0..33 {
+            let started = std::time::Instant::now();
+            let worker = client.connect_worker(report()).await.unwrap();
+            let subscription = worker.subscribe_deliveries().await.unwrap();
+            let elapsed = started.elapsed().as_micros();
+            assert_eq!(worker.node_id(), enrolled.node_id);
+            drop(subscription);
+            if index >= 3 {
+                samples.push(elapsed);
+            }
+        }
+        samples.sort_unstable();
+        eprintln!(
+            "worker_connect samples={} min_us={} p50_us={} p95_us={} max_us={}",
+            samples.len(),
+            samples[0],
+            samples[14],
+            samples[28],
+            samples[29]
+        );
+        server.abort();
+    }
 }
 
 #[test]

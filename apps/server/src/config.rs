@@ -1,7 +1,7 @@
 use std::env;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::num::NonZeroU16;
+use std::num::{NonZeroU16, NonZeroU64};
 use std::path::{Path, PathBuf};
 
 use azami_config::{
@@ -49,6 +49,7 @@ pub struct Config {
     pub(crate) tls: Option<(PathBuf, PathBuf)>,
     pub(crate) token_hashes: TokenHashes,
     credential_lifetimes: ServerCredentialLifetimes,
+    worker_lease_timeout: std::time::Duration,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -95,6 +96,7 @@ struct FileConfig {
     worker_token_sha256: Option<String>,
     member_credential_ttl_ms: Option<u64>,
     worker_pairing_link_ttl_ms: Option<u64>,
+    worker_lease_timeout_ms: Option<NonZeroU64>,
 }
 
 impl FileConfig {
@@ -121,6 +123,7 @@ impl FileConfig {
                 let file = Self::decode_legacy(&source)?;
                 if file.member_credential_ttl_ms.is_some()
                     || file.worker_pairing_link_ttl_ms.is_some()
+                    || file.worker_lease_timeout_ms.is_some()
                 {
                     return Err(invalid(
                         "Configure credential lifetimes in the server deployment file",
@@ -153,6 +156,7 @@ impl FileConfig {
             let deployment = Self::decode_legacy(&source)?;
             file.member_credential_ttl_ms = deployment.member_credential_ttl_ms;
             file.worker_pairing_link_ttl_ms = deployment.worker_pairing_link_ttl_ms;
+            file.worker_lease_timeout_ms = deployment.worker_lease_timeout_ms;
             file.overlay(deployment);
         }
         Ok(file)
@@ -284,12 +288,17 @@ impl Config {
             tls,
             token_hashes,
             credential_lifetimes,
+            worker_lease_timeout: azami_config::worker_lease_timeout(file.worker_lease_timeout_ms),
         })
     }
 
     /// Credential lifetimes for the server's enrollment and issuance services.
     pub fn credential_lifetimes(&self) -> ServerCredentialLifetimes {
         self.credential_lifetimes
+    }
+
+    pub(crate) fn worker_lease_timeout(&self) -> std::time::Duration {
+        self.worker_lease_timeout
     }
 
     pub(crate) fn health_address(&self) -> SocketAddr {

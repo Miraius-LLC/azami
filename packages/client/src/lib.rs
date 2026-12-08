@@ -4,21 +4,27 @@
 
 use std::{error::Error, fmt, io, net::IpAddr, sync::Arc, time::Duration};
 
-use azami_protocol::PICKER_VIEW_CAPABILITY;
-use azami_protocol::azami::v1::{
-    FormationServiceClient, HandshakeRequest, HandshakeResponse, HandshakeServiceClient,
-    ListAssignmentReportsRequest, ListAssignmentReportsResponse, PeerCompatibility,
-    StartRunRequest, StartRunResponse, handshake_response::Outcome,
-};
 pub use azami_protocol::azami::v1::{
-    ObservationFreshness, ObservedPane, ObservedSession, PickerPaneObservation, PickerSeat,
-    PickerSeating, ReadPickerViewRequest, ReadPickerViewResponse,
+    Delivery, ObservationFreshness, ObservedPane, ObservedSession, PickerPaneObservation,
+    PickerSeat, PickerSeating, ReadPickerViewRequest, ReadPickerViewResponse, WorkerHandshake,
+    WorkerResources,
+};
+use azami_protocol::azami::v1::{
+    EnrollRequest, EnrollmentScope, EnrollmentServiceClient, FormationServiceClient,
+    HandshakeRequest, HandshakeResponse, HandshakeServiceClient, ListAssignmentReportsRequest,
+    ListAssignmentReportsResponse, PeerCompatibility, StartRunRequest, StartRunResponse,
+    SubscribeDeliveriesRequest, WorkerHeartbeatRequest, WorkerServiceClient, enroll_response,
+    handshake_response::Outcome,
+};
+use azami_protocol::{
+    ENROLLMENT_CAPABILITY, ENROLLMENT_CREDENTIAL_HEADER, PICKER_VIEW_CAPABILITY,
+    WORKER_CONNECTION_CAPABILITY,
 };
 use connectrpc::{
     ConnectError, ErrorCode,
-    client::{BoxFuture, CallOptions, ClientBody, ClientConfig, ClientTransport},
+    client::{BoxFuture, CallOptions, ClientBody, ClientConfig, ClientTransport, ServerStream},
 };
-use http::{HeaderValue, Request, Response, Uri, header::AUTHORIZATION};
+use http::{HeaderValue, Method, Request, Response, StatusCode, Uri, header::AUTHORIZATION};
 use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
 use hyper_util::{
     client::legacy::{Client as HyperClient, connect::HttpConnector},
@@ -161,6 +167,96 @@ pub struct Client {
     credential: Credential,
 }
 
+/// A pending Worker registration and its one-time pairing input.
+pub struct WorkerPairing {
+    pub node_id: String,
+    pub pairing_input: SecretString,
+}
+
+/// A Worker enrollment result. Store the credential before connecting the Worker.
+pub struct WorkerEnrollment {
+    pub node_id: String,
+    pub credential: SecretString,
+}
+
+/// The authenticated transport for one Worker connection generation.
+pub struct ConnectedWorker {
+    node_id: String,
+    generation: String,
+    client: WorkerServiceClient<OriginTransport>,
+    bearer: HeaderValue,
+    unary_budget: Duration,
+}
+
+/// The outbound delivery subscription for one connected Worker.
+pub struct DeliverySubscription(
+    ServerStream<
+        hyper::body::Incoming,
+        azami_protocol::azami::v1::__buffa::view::DeliveryView<'static>,
+    >,
+);
+
+impl DeliverySubscription {
+    /// Receive the next delivery. A closed stream has no further deliveries.
+    pub async fn receive(&mut self) -> Result<Option<Delivery>, ClientError> {
+        self.0
+            .message::<Delivery>()
+            .await
+            .map(|delivery| delivery.map(|delivery| delivery.to_owned_message()))
+            .map_err(worker_rpc_error)
+    }
+}
+
+impl ConnectedWorker {
+    pub fn node_id(&self) -> &str {
+        &self.node_id
+    }
+
+    pub fn generation(&self) -> &str {
+        &self.generation
+    }
+
+    /// Renew the lease for this generation.
+    pub async fn heartbeat(&self) -> Result<(), ClientError> {
+        let deadline = deadline_after(self.unary_budget)?;
+        let options = call_options(&self.bearer, deadline)?;
+        timeout_at(
+            deadline,
+            self.client.worker_heartbeat_with_options(
+                WorkerHeartbeatRequest {
+                    connection_generation: self.generation.clone(),
+                    ..Default::default()
+                },
+                options,
+            ),
+        )
+        .await
+        .map_err(|_| ClientError::DeadlineExceeded)?
+        .map_err(worker_rpc_error)?;
+        Ok(())
+    }
+
+    /// Open the delivery stream with a deadline on opening and a separate heartbeat lease.
+    pub async fn subscribe_deliveries(&self) -> Result<DeliverySubscription, ClientError> {
+        let deadline = deadline_after(self.unary_budget)?;
+        let options = CallOptions::default().with_header(AUTHORIZATION, self.bearer.clone());
+        timeout_at(
+            deadline,
+            self.client.subscribe_deliveries_with_options(
+                SubscribeDeliveriesRequest {
+                    connection_generation: Some(self.generation.clone()),
+                    ..Default::default()
+                },
+                options,
+            ),
+        )
+        .await
+        .map_err(|_| ClientError::DeadlineExceeded)?
+        .map(DeliverySubscription)
+        .map_err(worker_rpc_error)
+    }
+}
+
 #[derive(Clone, Copy)]
 enum ReplayPolicy {
     ReadOnly,
@@ -202,6 +298,172 @@ impl Client {
             self.handshake(&client, &bearer, deadline, None).await
         })
         .await
+    }
+
+    /// Ask the server to create a one-time Worker pairing input as the Operator.
+    pub async fn grant_worker_pairing(&self) -> Result<WorkerPairing, ClientError> {
+        let response = self
+            .worker_management(Method::POST, "/worker/pairing")
+            .await?;
+        if response.status() != StatusCode::CREATED {
+            return Err(ClientError::ProtocolIncompatible);
+        }
+        let header = |name: &str| {
+            response
+                .headers()
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+                .filter(|value| !value.is_empty())
+                .ok_or(ClientError::ProtocolIncompatible)
+        };
+        Ok(WorkerPairing {
+            node_id: header("azami-worker-node")?.to_owned(),
+            pairing_input: SecretString::from(header(ENROLLMENT_CREDENTIAL_HEADER)?),
+        })
+    }
+
+    /// Revoke both the outstanding pairing and issued credential for this Node.
+    pub async fn revoke_worker(&self, node_id: &str) -> Result<(), ClientError> {
+        if node_id.is_empty() || !node_id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(ClientError::InvalidConfiguration);
+        }
+        let response = self
+            .worker_management(Method::DELETE, &format!("/worker/registrations/{node_id}"))
+            .await?;
+        if response.status() != StatusCode::NO_CONTENT {
+            return Err(ClientError::ProtocolIncompatible);
+        }
+        Ok(())
+    }
+
+    async fn worker_management(
+        &self,
+        method: Method,
+        path: &str,
+    ) -> Result<Response<hyper::body::Incoming>, ClientError> {
+        let (transport, _, bearer) = self.prepare()?;
+        let mut target = self.origin.clone().into_parts();
+        target.path_and_query = Some(
+            path.parse()
+                .map_err(|_| ClientError::InvalidConfiguration)?,
+        );
+        let target = Uri::from_parts(target).map_err(|_| ClientError::InvalidConfiguration)?;
+        let request = Request::builder()
+            .method(method)
+            .uri(target)
+            .header(AUTHORIZATION, bearer)
+            .body(ClientBody::default())
+            .map_err(|_| ClientError::InvalidConfiguration)?;
+        let response = timeout_at(deadline_after(self.unary_budget)?, transport.send(request))
+            .await
+            .map_err(|_| ClientError::OutcomeUnknown)?
+            .map_err(|error| {
+                let unsent = connect_failed_before_dispatch(&error);
+                let failure = self.classify_rpc_error(error);
+                if failure.retry_safe() && !unsent {
+                    ClientError::OutcomeUnknown
+                } else {
+                    failure
+                }
+            })?;
+        match response.status() {
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
+                Err(ClientError::AuthenticationFailed)
+            }
+            StatusCode::SERVICE_UNAVAILABLE => Err(ClientError::OutcomeUnknown),
+            _ => Ok(response),
+        }
+    }
+
+    /// Exchange a one-time Worker pairing input for a credential without replaying enrollment.
+    pub async fn enroll_worker(
+        origin: &str,
+        unary_deadline_ms: u64,
+        pairing: SecretString,
+    ) -> Result<WorkerEnrollment, ClientError> {
+        let client = Self::new(origin, unary_deadline_ms, Credential::Worker(pairing))?;
+        let deadline = deadline_after(client.unary_budget)?;
+        let (transport, config, bearer) = client.prepare()?;
+        let handshake = HandshakeServiceClient::new(transport.clone(), config.clone());
+        client
+            .handshake(&handshake, &bearer, deadline, Some(ENROLLMENT_CAPABILITY))
+            .await?;
+        let enrollment = EnrollmentServiceClient::new(transport, config);
+        let response = timeout_at(
+            deadline,
+            enrollment.enroll_with_options(
+                EnrollRequest {
+                    scope: EnrollmentScope::Worker.into(),
+                    ..Default::default()
+                },
+                call_options(&bearer, deadline)?,
+            ),
+        )
+        .await
+        .map_err(|_| ClientError::OutcomeUnknown)?
+        .map_err(|error| {
+            let unsent = connect_failed_before_dispatch(&error);
+            let failure = client.classify_rpc_error(error);
+            if failure.retry_safe() && !unsent {
+                ClientError::OutcomeUnknown
+            } else {
+                failure
+            }
+        })?;
+        let (headers, response, _) = response.into_owned_parts();
+        match response.outcome {
+            Some(enroll_response::Outcome::Enrolled(enrollment))
+                if enrollment.scope == EnrollmentScope::Worker =>
+            {
+                let node_id = enrollment
+                    .node_id
+                    .filter(|id| !id.is_empty())
+                    .ok_or(ClientError::ProtocolIncompatible)?;
+                let credential = headers
+                    .get(ENROLLMENT_CREDENTIAL_HEADER)
+                    .and_then(|value| value.to_str().ok())
+                    .filter(|value| !value.is_empty())
+                    .map(SecretString::from)
+                    .ok_or(ClientError::ProtocolIncompatible)?;
+                Ok(WorkerEnrollment {
+                    node_id,
+                    credential,
+                })
+            }
+            Some(enroll_response::Outcome::Rejection(_)) => Err(ClientError::AuthenticationFailed),
+            _ => Err(ClientError::ProtocolIncompatible),
+        }
+    }
+
+    /// Negotiate a generation and report this Worker's resources.
+    pub async fn connect_worker(
+        &self,
+        report: WorkerHandshake,
+    ) -> Result<ConnectedWorker, ClientError> {
+        let deadline = deadline_after(self.unary_budget)?;
+        let (transport, config, bearer) = self.prepare()?;
+        let client = HandshakeServiceClient::new(transport.clone(), config.clone());
+        let (_, response) = self
+            .negotiate(
+                &client,
+                &bearer,
+                deadline,
+                Some(WORKER_CONNECTION_CAPABILITY),
+                Some(report),
+            )
+            .await?;
+        let worker = response
+            .worker
+            .into_option()
+            .filter(|worker| !worker.node_id.is_empty() && !worker.generation.is_empty())
+            .ok_or(ClientError::ProtocolIncompatible)?;
+        Ok(ConnectedWorker {
+            node_id: worker.node_id,
+            generation: worker.generation,
+            client: WorkerServiceClient::new(transport, config),
+            bearer,
+            unary_budget: self.unary_budget,
+        })
     }
 
     /// Start a Run using the caller's command identity and Formation payload.
@@ -307,9 +569,7 @@ impl Client {
         &self,
         attempt: impl AsyncFn(Instant) -> Result<T, ClientError>,
     ) -> Result<T, ClientError> {
-        let deadline = Instant::now()
-            .checked_add(self.unary_budget)
-            .ok_or(ClientError::InvalidConfiguration)?;
+        let deadline = deadline_after(self.unary_budget)?;
         let result = attempt(deadline).await;
         if matches!(&result, Err(ClientError::Unavailable))
             && deadline.saturating_duration_since(Instant::now()) > UNARY_RETRY_DELAY
@@ -333,6 +593,19 @@ impl Client {
         deadline: Instant,
         required_capability: Option<&str>,
     ) -> Result<u32, ClientError> {
+        self.negotiate(client, bearer, deadline, required_capability, None)
+            .await
+            .map(|(version, _)| version)
+    }
+
+    async fn negotiate(
+        &self,
+        client: &HandshakeServiceClient<OriginTransport>,
+        bearer: &HeaderValue,
+        deadline: Instant,
+        required_capability: Option<&str>,
+        worker: Option<WorkerHandshake>,
+    ) -> Result<(u32, HandshakeResponse), ClientError> {
         let options = call_options(bearer, deadline)?;
         let request = HandshakeRequest {
             peer: PeerCompatibility {
@@ -342,6 +615,7 @@ impl Client {
                 ..Default::default()
             }
             .into(),
+            worker: worker.into(),
             ..Default::default()
         };
         let response = timeout_at(deadline, client.handshake_with_options(request, options))
@@ -359,7 +633,7 @@ impl Client {
         }) {
             return Err(ClientError::ProtocolIncompatible);
         }
-        Ok(version)
+        Ok((version, response))
     }
 
     fn classify_rpc_error(&self, error: ConnectError) -> ClientError {
@@ -372,6 +646,25 @@ impl Client {
             ErrorCode::Unavailable => ClientError::Unavailable,
             _ => ClientError::ServerErrorUnknown,
         }
+    }
+}
+
+fn deadline_after(budget: Duration) -> Result<Instant, ClientError> {
+    Instant::now()
+        .checked_add(budget)
+        .ok_or(ClientError::InvalidConfiguration)
+}
+
+fn worker_rpc_error(error: ConnectError) -> ClientError {
+    match error.code {
+        ErrorCode::Unauthenticated => ClientError::AuthenticationFailed,
+        ErrorCode::FailedPrecondition | ErrorCode::Aborted => ClientError::Unavailable,
+        ErrorCode::DeadlineExceeded => ClientError::DeadlineExceeded,
+        ErrorCode::Unavailable => error
+            .source()
+            .and_then(transport_failure)
+            .unwrap_or(ClientError::Unavailable),
+        _ => ClientError::ServerErrorUnknown,
     }
 }
 

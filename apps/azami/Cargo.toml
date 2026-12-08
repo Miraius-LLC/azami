@@ -12,16 +12,19 @@ dist = true
 
 [dependencies]
 azami-cli = { path = "../cli" }
+azami-client = { path = "../../packages/client" }
+azami-config = { path = "../../packages/config" }
 azami-core.workspace = true
 azami-plugin-herdr.workspace = true
 azami-server.workspace = true
+azami-worker = { path = "../worker" }
+secrecy.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
 azami-mcp = { path = "../mcp" }
-azami-worker = { path = "../worker" }
 
 [lints]
 workspace = true

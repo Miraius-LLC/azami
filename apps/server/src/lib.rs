@@ -7,6 +7,8 @@ mod config;
 mod metrics;
 pub mod observations;
 pub mod worker_access;
+mod workers;
+pub use workers::WorkerConnections;
 
 pub use config::{Config, ListenerConfigError};
 
@@ -47,8 +49,16 @@ async fn authorize(
     mut request: Request,
     next: Next,
 ) -> Result<Response, StatusCode> {
-    let value = request
-        .headers()
+    let principal = bearer_principal(hashes, request.headers())?;
+    request.extensions_mut().insert(principal);
+    Ok(next.run(request).await)
+}
+
+fn bearer_principal(
+    hashes: TokenHashes,
+    headers: &axum::http::HeaderMap,
+) -> Result<RunPrincipal, StatusCode> {
+    let value = headers
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .ok_or(StatusCode::UNAUTHORIZED)?;
@@ -63,13 +73,11 @@ async fn authorize(
     let worker = hashes
         .worker
         .is_some_and(|hash| bool::from(hash.ct_eq(&digest)));
-    let principal = match (client, worker) {
-        (true, false) => RunPrincipal::deployment_operator(),
-        (false, true) => RunPrincipal::Worker,
-        _ => return Err(StatusCode::UNAUTHORIZED),
-    };
-    request.extensions_mut().insert(principal);
-    Ok(next.run(request).await)
+    match (client, worker) {
+        (true, false) => Ok(RunPrincipal::deployment_operator()),
+        (false, true) => Ok(RunPrincipal::Worker),
+        _ => Err(StatusCode::UNAUTHORIZED),
+    }
 }
 
 fn api(hashes: TokenHashes) -> Router {
@@ -285,8 +293,15 @@ pub async fn serve(mut config: Config, hooks: &Hooks) -> io::Result<()> {
         .map_err(io::Error::other)?
         .map_err(io::Error::other)?
         .map(Arc::new);
+    let workers = Arc::new(workers::WorkerTransport::new(
+        Arc::clone(&storage),
+        config.worker_lease_timeout(),
+        config.credential_lifetimes(),
+        config.token_hashes,
+    ));
     let lifecycle = Arc::new(azami_application::RunLifecycle::new(storage));
     let api_service = api(config.token_hashes)
+        .merge(workers.router(tls.is_some()))
         .layer(middleware::from_fn_with_state(
             reader.clone(),
             require_current_reader,
