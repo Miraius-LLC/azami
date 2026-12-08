@@ -1,0 +1,35 @@
+# Pair Clients and Workers on private networks
+
+Target release: v0.0.3.
+
+## Why
+
+Enrollment should be as easy on a LAN IP as it is at a public CA-backed
+endpoint. Today the shared client uses bundled public roots and remote
+connections require TLS. Trusting a private certificate should be part
+of the one-time pairing interaction.
+
+## What Changes
+
+- Give Clients and Workers one enrollment command, a short code to
+  confirm on a separate trusted surface, and an explicit completion result.
+- Use OS trust for ordinary HTTPS. For an endpoint outside that trust,
+  tie the same pairing approval to a verified server certificate pin
+  stored for that origin.
+- Treat LAN IPs, private DNS names, and overlays such as Tailscale alike
+  and offer detected private interface addresses at setup.
+
+## Capabilities
+
+### Modified Capabilities
+
+- `server-client`: Enroll using a short-code approval and establish
+  origin-specific certificate trust during that interaction.
+
+## Impact
+
+The shared client owns TLS verification. Setup and server enrollment own
+pairing approval and scoped credential issuance. Follow the existing
+[shared client enrollment contract](../add-server-client/specs/server-client/spec.md#requirement-enroll-clients-and-workers-through-the-shared-client).
+This proposal targets v0.0.3. v0.0.2 keeps its existing trust and acceptance
+requirements.
