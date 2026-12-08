@@ -237,6 +237,21 @@ are independent of submission authorization and Receipt evidence.
 Record these dependencies in ADR 0002 and enforce them with the
 workspace checker during implementation.
 
+## Reusable handoff interface
+
+The public Rust interface takes a caller-defined correlation key and
+destination. Submission takes text and a deadline. Evidence lookup takes
+the same key and a deadline without accepting text. The Worker maps host
+outcomes to confirmed handoff, proven non-submission, or uncertainty
+before choosing its disposition. The host contract owns input and session
+guards. The caller owns authorization, persistence, and retry policy.
+
+The interface exercise uses a mailbox fixture with independent keys and
+verbatim text. Dependency checks cover the Worker edge and keep the
+message crate free of workspace dependencies. The Worker exercises both
+bundled native route definitions separately. This work introduces no live
+transport or latency result.
+
 ## v0.0.2 scope
 
 - Implement the Claude Code socket and Codex native queue in the

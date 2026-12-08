@@ -479,6 +479,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "azami-message"
+version = "0.0.1"
+
+[[package]]
 name = "azami-mcp"
 version = "0.0.1"
 dependencies = [
@@ -571,6 +575,7 @@ dependencies = [
  "azami-client",
  "azami-config",
  "azami-i18n",
+ "azami-message",
  "azami-plugin",
  "tokio",
 ]

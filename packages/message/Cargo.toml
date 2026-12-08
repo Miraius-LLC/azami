@@ -1,0 +1,10 @@
+[package]
+name = "azami-message"
+description = "Bounded text handoff and evidence for azami."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

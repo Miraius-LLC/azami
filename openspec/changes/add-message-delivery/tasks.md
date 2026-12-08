@@ -2,15 +2,15 @@
 
 ## 1. Reusable packages
 
-- [ ] 1.0 Verify the base includes the `azami-plugin` rename and
+- [x] 1.0 Verify the base includes the `azami-plugin` rename and
   `azami-config` and `azami-client`. Confirm interfaces against
   host services, Worker connection and observations, Run lifecycle,
   localization, picker, and Formation CLI.
-- [ ] 1.1 Add the public `azami-message` text handoff and evidence
+- [x] 1.1 Add the public `azami-message` text handoff and evidence
   interface, with tests that use caller-provided identifiers and targets.
-- [ ] 1.2 Consume the runtime IDs and route candidates from the
+- [x] 1.2 Consume the runtime IDs and route candidates from the
   AgentDefinition change and test adapter selection for both built-ins.
-- [ ] 1.3 Add the narrow Worker edges to `azami-message` and
+- [x] 1.3 Add the narrow Worker edges to `azami-message` and
   `azami-agent-runtime` in the existing workspace check. Verify the
   Worker edges to `azami-config` and `azami-client` and record the
   reusable boundaries in ADR 0002. Test that the

@@ -11,6 +11,7 @@ azami-agent-runtime = { path = "../../packages/agent-runtime" }
 azami-client = { path = "../../packages/client" }
 azami-config = { path = "../../packages/config" }
 azami-i18n = { path = "../../packages/i18n" }
+azami-message = { path = "../../packages/message" }
 azami-plugin.workspace = true
 tokio.workspace = true
 

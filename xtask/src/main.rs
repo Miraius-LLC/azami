@@ -250,6 +250,7 @@ const DEPENDENCY_RULES: &[DependencyRule] = &[
             "packages/client",
             "packages/config",
             "packages/i18n",
+            "packages/message",
             "packages/protocol",
             "domain/",
             "packages/plugin",
@@ -258,6 +259,11 @@ const DEPENDENCY_RULES: &[DependencyRule] = &[
     DependencyRule {
         crates: &["azami-agent-runtime"],
         row: "packages/agent-runtime",
+        allowed: Some(&[]),
+    },
+    DependencyRule {
+        crates: &["azami-message"],
+        row: "packages/message",
         allowed: Some(&[]),
     },
     DependencyRule {
@@ -548,6 +554,8 @@ mod tests {
         let edges = BTreeSet::from([
             ("azami-worker", "azami-agent-runtime"),
             ("azami-worker", "azami-config"),
+            ("azami-worker", "azami-client"),
+            ("azami-worker", "azami-message"),
             ("azami-worker", "azami-plugin"),
             ("azami-worker", "azami-plugin-herdr"),
         ]);
@@ -555,6 +563,28 @@ mod tests {
         assert_eq!(
             dependency_violations(&edges),
             ["Workspace rule apps/worker forbids azami-worker -> azami-plugin-herdr."]
+        );
+    }
+
+    #[test]
+    fn message_cannot_depend_on_application_or_provider_crates() {
+        let edges = BTreeSet::from([
+            ("azami-message", "azami-client"),
+            ("azami-message", "azami-config"),
+            ("azami-message", "azami-formation"),
+            ("azami-message", "azami-i18n"),
+            ("azami-message", "azami-plugin-herdr"),
+        ]);
+
+        assert_eq!(
+            dependency_violations(&edges),
+            [
+                "Workspace rule packages/message forbids azami-message -> azami-client.",
+                "Workspace rule packages/message forbids azami-message -> azami-config.",
+                "Workspace rule packages/message forbids azami-message -> azami-formation.",
+                "Workspace rule packages/message forbids azami-message -> azami-i18n.",
+                "Workspace rule packages/message forbids azami-message -> azami-plugin-herdr.",
+            ]
         );
     }
 

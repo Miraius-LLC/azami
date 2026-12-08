@@ -61,6 +61,7 @@ the web UI, and bundled plugins.
 | `packages/config` | Define typed settings and resolve their precedence, locks, and provenance. |
 | `packages/core` | Execute internal hooks through the public plugin contract. |
 | `packages/i18n` | Select a presentation language and render caller-supplied Fluent catalogs. |
+| `packages/message` | Define reusable text handoff and read-only evidence lookup contracts without workspace dependencies. |
 | `packages/plugin` | Define the public hook, host-service, and versioned wire contracts. |
 | `packages/protocol` | Define and generate the central API types, services, and protocol versions. |
 | `packages/storage` | Provide transactions and SQLite or PostgreSQL adapters for the deployment's single database. |

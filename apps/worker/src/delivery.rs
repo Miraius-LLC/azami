@@ -1,5 +1,6 @@
 use azami_agent_runtime::{AgentDefinition, NativeRoute};
 use azami_config::ResolvedSettings;
+use azami_message::HandoffOutcome;
 use azami_plugin::{
     HandoffEvidence, HostFuture, NonSubmissionReason, Submission, SubmissionOutcome, WorkerHost,
 };
@@ -75,15 +76,24 @@ pub async fn route_delivery(
 }
 
 fn classify(route: DeliveryRoute, outcome: SubmissionOutcome) -> Option<DeliveryDisposition> {
+    let outcome = match outcome {
+        SubmissionOutcome::ConfirmedHandoff(evidence) => HandoffOutcome::Confirmed(evidence),
+        SubmissionOutcome::DefinitiveNonSubmission(reason) => {
+            HandoffOutcome::ProvenNonSubmission(Some(reason))
+        }
+        SubmissionOutcome::Unavailable => HandoffOutcome::ProvenNonSubmission(None),
+        _ => HandoffOutcome::Uncertain,
+    };
+
     match outcome {
-        SubmissionOutcome::ConfirmedHandoff(evidence) => {
+        HandoffOutcome::Confirmed(evidence) => {
             Some(DeliveryDisposition::Confirmed { route, evidence })
         }
-        SubmissionOutcome::DefinitiveNonSubmission(NonSubmissionReason::DeadlineExpired) => Some(
+        HandoffOutcome::ProvenNonSubmission(Some(NonSubmissionReason::DeadlineExpired)) => Some(
             DeliveryDisposition::Deferred(DeferralReason::DeadlineExpired),
         ),
-        SubmissionOutcome::Unavailable | SubmissionOutcome::DefinitiveNonSubmission(_) => None,
-        _ => Some(DeliveryDisposition::Reconcile(route)),
+        HandoffOutcome::ProvenNonSubmission(_) => None,
+        HandoffOutcome::Uncertain => Some(DeliveryDisposition::Reconcile(route)),
     }
 }
 
@@ -161,6 +171,7 @@ native_routes = ["session-queue", "session-socket"]
     }
 
     async fn deliver(
+        agent: &AgentDefinition,
         native: &FakeRoute,
         herdr: &FakeRoute,
         allow_herdr: bool,
@@ -182,7 +193,7 @@ native_routes = ["session-queue", "session-socket"]
         )
         .unwrap();
         route_delivery(
-            &agent(),
+            agent,
             native,
             Some(herdr),
             &policy,
@@ -209,7 +220,7 @@ native_routes = ["session-queue", "session-socket"]
         let herdr = FakeRoute::new([SubmissionOutcome::ConfirmedHandoff(evidence.clone())]);
 
         assert_eq!(
-            deliver(&native, &herdr, true).await,
+            deliver(&agent(), &native, &herdr, true).await,
             DeliveryDisposition::Confirmed {
                 route: DeliveryRoute::Herdr,
                 evidence,
@@ -226,6 +237,36 @@ native_routes = ["session-queue", "session-socket"]
     }
 
     #[tokio::test]
+    async fn bundled_agent_definitions_select_their_native_adapters() {
+        let definitions = azami_agent_runtime::bundled_definitions().unwrap();
+        for (id, route) in [
+            ("claude-code", NativeRoute::SessionSocket),
+            ("codex", NativeRoute::SessionQueue),
+        ] {
+            let agent = definitions
+                .iter()
+                .find(|definition| definition.id.as_str() == id)
+                .expect("bundled runtime definition");
+            let evidence = HandoffEvidence {
+                receipt_id: None,
+                observed_at: None,
+            };
+            let native = FakeRoute::new([SubmissionOutcome::ConfirmedHandoff(evidence.clone())]);
+            let herdr = FakeRoute::new([]);
+
+            assert_eq!(
+                deliver(agent, &native, &herdr, true).await,
+                DeliveryDisposition::Confirmed {
+                    route: DeliveryRoute::Native(route),
+                    evidence,
+                },
+            );
+            assert_eq!(native.calls(), [DeliveryRoute::Native(route)]);
+            assert!(herdr.calls().is_empty());
+        }
+    }
+
+    #[tokio::test]
     async fn missing_permission_or_host_guard_defers_for_the_coordinator() {
         for allowed in [false, true] {
             let native = FakeRoute::new([
@@ -235,7 +276,7 @@ native_routes = ["session-queue", "session-socket"]
             let herdr = FakeRoute::new([SubmissionOutcome::Unavailable]);
 
             assert_eq!(
-                deliver(&native, &herdr, allowed).await,
+                deliver(&agent(), &native, &herdr, allowed).await,
                 DeliveryDisposition::Deferred(DeferralReason::NoEligibleRoute)
             );
             assert_eq!(herdr.calls().len(), usize::from(allowed));
@@ -248,7 +289,7 @@ native_routes = ["session-queue", "session-socket"]
         let herdr = FakeRoute::new([]);
 
         assert_eq!(
-            deliver(&native, &herdr, true).await,
+            deliver(&agent(), &native, &herdr, true).await,
             DeliveryDisposition::Reconcile(DeliveryRoute::Native(NativeRoute::SessionQueue))
         );
         assert_eq!(
