@@ -29,7 +29,7 @@ use the host popup for focus, input, and lifecycle.
 The picker SHALL submit each confirmed draft as one
 `extend-run-lifecycle` command with the observation revisions of the
 affected bindings. A seating change SHALL also carry the
-expected Run revision. The server SHALL validate against its current
+expected seating-plan revision. The server SHALL validate against its current
 observations and apply the complete draft atomically.
 
 #### Scenario: Start a Run from a selected definition
@@ -65,11 +65,18 @@ observations and apply the complete draft atomically.
 
 #### Scenario: The response to a confirmed draft is lost
 
-- **WHEN** the picker retries after it cannot determine the outcome of a
-  start or seating change
-- **THEN** it sends the same command ID and unchanged intent
+- **WHEN** the response to a start or seating change is lost and the
+  server's idempotency guarantee makes retry safe
+- **THEN** a retry uses the same command ID, intent, and authenticated actor
 - **AND** a committed command returns its saved result without creating
   another Run or applying another seating change
+
+#### Scenario: A lost response cannot be retried safely
+
+- **WHEN** a command may have been submitted and the client has no
+  idempotency guarantee for the operation
+- **THEN** the picker shows that the outcome is unknown and offers to
+  inspect the Run without resending the command
 
 #### Scenario: Open the picker without a definition
 
@@ -78,12 +85,12 @@ observations and apply the complete draft atomically.
 - **THEN** the picker directs the operator to select a definition before
   editing or confirming seating
 
-#### Scenario: The live seating changes during editing
+#### Scenario: The seating plan becomes stale during editing
 
-- **WHEN** the server rejects the submitted draft's expected Run revision
-  because the seating changed
-- **THEN** the picker explains that the seating changed and asks the
-  operator to review the refreshed choices before applying them
+- **WHEN** the server rejects the expected seating-plan revision after
+  seating or an affected Member's open Assignments changed
+- **THEN** the picker explains the conflict and asks the operator to
+  review and confirm the refreshed draft
 - **AND** the explanation omits the internal revision
 
 #### Scenario: A pane observation changes before submission
@@ -128,6 +135,13 @@ the local user's picker and CLI actions.
 - **WHEN** the coordinator submits a permitted change using a short-lived
   Member token issued after the local Worker verified its pane and session
 - **THEN** the server records that Member as the actor
+
+#### Scenario: The Worker's Member token is rejected
+
+- **WHEN** the shared client reports a rejected Member token
+- **THEN** the picker directs the caller back to the Worker to restore
+  the verified session binding and refresh the Run state
+- **AND** recovery submits no Run command and preserves the chosen actor
 
 #### Scenario: A local lock disallows a picker action
 

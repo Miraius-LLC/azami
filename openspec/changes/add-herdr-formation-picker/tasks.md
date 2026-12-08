@@ -18,13 +18,13 @@ view through `add-server-client`, and the public localization API from
 - [ ] 1.3 Send one Run command per confirmed draft, including all initial
   seating or all seating changes. Exercise a move of an already seated
   session within the same Run. Verify permission checks, preservation of
-  open Assignments, and refresh on either a stale observation revision
-  or a stale Run revision without showing either revision. Exercise a
-  failed multi-pane change with no partial effect and a lost response
-  followed by an exact retry with the same command ID. Test operator
-  credentials and Worker-issued coordinator Member tokens. Cover the
-  Operator's first Run and a coordinator's follow-on Run of the same
-  Formation. Verify that Events preserve ownership and the actor.
+  open Assignments, and refresh on a stale observation or seating-plan
+  revision without showing either revision. Exercise a failed multi-pane
+  change with no partial effect, and lost responses with and without a
+  server idempotency guarantee. Cover the Operator's first Run and a
+  coordinator's follow-on Run of the same Formation. Verify that Events
+  preserve ownership and the actor. Exercise recovery from a rejected
+  Member token without replaying the command or changing the actor.
 
 ## 2. Implement keyboard selection and confirmation
 

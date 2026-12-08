@@ -117,7 +117,9 @@ The `extend-run-lifecycle` change defines the server operations and their
 failure, retry, and coordinator rules. For a new Run, send one command
 with the Formation and all initial seating, including the coordinator
 Role. For an active Run, send one command with the confirmed additions,
-removals, and moves and the opaque Run revision from the edited view.
+removals, and moves and the opaque seating-plan revision from the edited
+view. A seating change or a change to an affected Member's open
+Assignments invalidates that revision.
 Include the revision of each affected pane-to-session binding from the
 same server view in both start and seating plans. The server compares
 those revisions with its current Worker observations before applying the
@@ -132,8 +134,13 @@ resolved before the move.
 
 The server commits the command's Events and saved outcome together in
 one transaction. The picker reports one outcome for the whole draft.
-If the result is unknown, retain the command ID and intent so an exact
-retry returns the saved outcome without applying the draft twice.
+If the result is unknown, retain the command ID, intent, and actor.
+Retry after possible submission only when the shared client confirms the
+server's idempotency guarantee for the operation. A matching retry
+returns a saved outcome when present. Otherwise, offer to inspect the
+Run and keep the outcome uncertain. When a Member token is rejected,
+direct the caller to the Worker to restore the binding and refresh the
+Run. This recovery sends no Run command and preserves the chosen actor.
 Review refreshed seating before confirming changed intent with a new
 command ID.
 
