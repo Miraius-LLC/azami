@@ -465,6 +465,12 @@ The store SHALL bind the credential to its server origin and scope.
 - **THEN** the resolver uses the stored Worker credential
 - **AND** a different origin or Client scope does not reuse the credential
 
+#### Scenario: Persist a credential without a session keyring
+
+- **WHEN** enrollment succeeds on a headless host without a session keyring
+- **THEN** the protected file uses the default data directory from `XDG_DATA_HOME` or the user's home directory
+- **AND** enrollment requires no credential path option
+
 #### Scenario: Reject an unsafe credential file
 
 - **WHEN** a credential file is a symbolic link, has the wrong owner, or grants group or other access
@@ -504,7 +510,15 @@ Explain SHALL include policy in a repository context.
 Explain SHALL identify global workflow defaults by system or user file,
 server deployment values by their selected deployment file, and locked
 keys by their enforcing deployment or local user source. Lock metadata SHALL preserve the
-winning value's origin. Secret values and their origins SHALL be omitted.
+winning value's origin. Explain MAY report the selected Client credential
+source kind. It SHALL omit credential values, storage locations, and
+credential identifiers.
+
+#### Scenario: Explain a saved credential without exposing it
+
+- **WHEN** a Client credential for the configured server origin uses the protected file and the user runs `azami config explain --json`
+- **THEN** the result reports `credential_source` as `protected_file`
+- **AND** it does not report the token, its storage path, or its credential identifier
 
 #### Scenario: Explain a locked repository check setting
 

@@ -1,0 +1,330 @@
+use std::{
+    cell::RefCell,
+    fs,
+    io::Cursor,
+    os::unix::fs::{PermissionsExt, symlink},
+};
+
+use azami_config::{
+    ConfigExplanation, CredentialError, CredentialKeyring, CredentialScope, CredentialSource,
+    CredentialStore, CredentialTarget, EnrollmentRejected, ExposeSecret, KeyringError,
+    SecretString, credential_directory,
+};
+
+const ORIGIN: &str = "https://example.test";
+const ORIGINAL: &str = "test-credential-original";
+
+#[derive(Default)]
+struct FakeKeyring {
+    unavailable: bool,
+    entry: RefCell<Option<(String, SecretString)>>,
+}
+
+impl FakeKeyring {
+    fn headless() -> Self {
+        Self {
+            unavailable: true,
+            ..Self::default()
+        }
+    }
+}
+
+impl CredentialKeyring for FakeKeyring {
+    fn read(&self, target: &CredentialTarget) -> Result<Option<SecretString>, KeyringError> {
+        assert_eq!(target.scope(), CredentialScope::Client);
+        if self.unavailable {
+            return Err(KeyringError::Unavailable);
+        }
+        Ok(self
+            .entry
+            .borrow()
+            .as_ref()
+            .filter(|(origin, _)| origin == target.origin().as_str())
+            .map(|(_, secret)| secret.clone()))
+    }
+
+    fn write(&self, target: &CredentialTarget, secret: &SecretString) -> Result<(), KeyringError> {
+        assert_eq!(target.scope(), CredentialScope::Client);
+        if self.unavailable {
+            return Err(KeyringError::Unavailable);
+        }
+        *self.entry.borrow_mut() = Some((target.origin().to_string(), secret.clone()));
+        Ok(())
+    }
+}
+
+fn target(scope: CredentialScope) -> CredentialTarget {
+    CredentialTarget::new(ORIGIN, scope).unwrap()
+}
+
+#[test]
+fn client_uses_requested_stdin_then_environment_then_interactive_storage() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = credential_directory(Some(root.path()), None).unwrap();
+    let store = CredentialStore::new(Some(directory.clone()), FakeKeyring::default());
+    let target = target(CredentialScope::Client);
+    assert_eq!(
+        store.save_enrollment(&target, Ok(ORIGINAL.into())).unwrap(),
+        CredentialSource::Keyring
+    );
+    assert!(!directory.exists());
+
+    let mut stdin = Cursor::new(b"test-stdin\n");
+    let selected = store
+        .resolve(
+            &target,
+            Some(&mut stdin),
+            Some("test-environment".into()),
+            true,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(selected.source, CredentialSource::StandardInput);
+    assert_eq!(selected.secret.expose_secret(), "test-stdin");
+    let selected = store
+        .resolve(&target, None, Some("test-environment".into()), false)
+        .unwrap()
+        .unwrap();
+    assert_eq!(selected.source, CredentialSource::Environment);
+    assert_eq!(selected.secret.expose_secret(), "test-environment");
+    assert!(store.resolve(&target, None, None, false).unwrap().is_none());
+    let selected = store.resolve(&target, None, None, true).unwrap().unwrap();
+    assert_eq!(selected.source, CredentialSource::Keyring);
+    assert_eq!(selected.secret.expose_secret(), ORIGINAL);
+    assert!(!format!("{selected:?}").contains(ORIGINAL));
+
+    let different =
+        CredentialTarget::new("https://other.example.test", CredentialScope::Client).unwrap();
+    assert!(
+        store
+            .resolve(&different, None, None, true)
+            .unwrap()
+            .is_none()
+    );
+
+    let mut invalid = Cursor::new(b"\n");
+    assert!(matches!(
+        store.resolve(
+            &target,
+            Some(&mut invalid),
+            Some("test-environment".into()),
+            true
+        ),
+        Err(CredentialError::InvalidToken)
+    ));
+}
+
+#[test]
+fn workers_and_headless_clients_use_the_default_owner_only_store() {
+    let home = tempfile::tempdir().unwrap();
+    let directory = credential_directory(None, Some(home.path())).unwrap();
+    assert_eq!(
+        directory,
+        home.path().join(".local/share/azami/credentials")
+    );
+    let store = CredentialStore::new(Some(directory.clone()), FakeKeyring::headless());
+    for (scope, token) in [
+        (CredentialScope::Client, "test-client"),
+        (CredentialScope::Worker, "test-worker"),
+    ] {
+        let target = target(scope);
+        assert_eq!(
+            store.save_enrollment(&target, Ok(token.into())).unwrap(),
+            CredentialSource::ProtectedFile,
+        );
+        let selected = store.resolve(&target, None, None, true).unwrap().unwrap();
+        assert_eq!(selected.secret.expose_secret(), token);
+        assert_eq!(selected.source, CredentialSource::ProtectedFile);
+    }
+    let worker = target(CredentialScope::Worker);
+    let canonical_equivalent =
+        CredentialTarget::new("https://EXAMPLE.test:443/", CredentialScope::Worker).unwrap();
+    let selected = store
+        .resolve(
+            &canonical_equivalent,
+            None,
+            Some("test-client-environment".into()),
+            false,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(selected.secret.expose_secret(), "test-worker");
+    let different =
+        CredentialTarget::new("https://other.example.test", CredentialScope::Worker).unwrap();
+    assert!(
+        store
+            .resolve(&different, None, None, true)
+            .unwrap()
+            .is_none()
+    );
+    let fresh_origin =
+        CredentialTarget::new("https://second.example.test", CredentialScope::Client).unwrap();
+    store
+        .save_enrollment(&fresh_origin, Ok("test-other".into()))
+        .unwrap();
+    assert_eq!(
+        store
+            .resolve(&worker, None, None, false)
+            .unwrap()
+            .unwrap()
+            .secret
+            .expose_secret(),
+        "test-worker",
+    );
+
+    assert_eq!(
+        fs::metadata(&directory).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    let entries: Vec<_> = fs::read_dir(&directory)
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(entries.len(), 3);
+    for entry in entries {
+        assert_eq!(
+            entry.metadata().unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+}
+
+#[test]
+fn rejected_enrollment_keeps_the_saved_file_and_replacement_is_atomic() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("credentials");
+    let store = CredentialStore::new(Some(directory.clone()), FakeKeyring::headless());
+    let target = target(CredentialScope::Worker);
+
+    store.save_enrollment(&target, Ok(ORIGINAL.into())).unwrap();
+    let file_path = fs::read_dir(&directory)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let mut before = fs::File::open(&file_path).unwrap();
+    assert!(matches!(
+        store.save_enrollment(&target, Err(EnrollmentRejected)),
+        Err(CredentialError::EnrollmentRejected(_))
+    ));
+    assert_eq!(
+        store
+            .resolve(&target, None, None, false)
+            .unwrap()
+            .unwrap()
+            .secret
+            .expose_secret(),
+        ORIGINAL,
+    );
+    store
+        .save_enrollment(&target, Ok("test-replacement".into()))
+        .unwrap();
+    let mut original_inode = String::new();
+    std::io::Read::read_to_string(&mut before, &mut original_inode).unwrap();
+    assert_eq!(original_inode, ORIGINAL);
+    assert_eq!(fs::read_to_string(file_path).unwrap(), "test-replacement");
+    assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
+}
+
+#[test]
+fn refuses_unsafe_files_and_never_follows_a_symlink() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("credentials");
+    let store = CredentialStore::new(Some(directory.clone()), FakeKeyring::headless());
+    let target = target(CredentialScope::Worker);
+    store.save_enrollment(&target, Ok(ORIGINAL.into())).unwrap();
+    let path = fs::read_dir(&directory)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+    assert!(matches!(
+        store.resolve(&target, None, None, false),
+        Err(CredentialError::UnsafeFile)
+    ));
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o750)).unwrap();
+    assert!(matches!(
+        store.resolve(&target, None, None, false),
+        Err(CredentialError::UnsafeFile)
+    ));
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let outside = root.path().join("outside");
+    fs::rename(&path, &outside).unwrap();
+    symlink(&outside, &path).unwrap();
+    assert!(matches!(
+        store.resolve(&target, None, None, false),
+        Err(CredentialError::UnsafeFile)
+    ));
+    assert!(matches!(
+        store.save_enrollment(&target, Ok("test-replacement".into())),
+        Err(CredentialError::UnsafeFile)
+    ));
+    assert_eq!(fs::read_to_string(outside).unwrap(), ORIGINAL);
+}
+
+#[test]
+fn explanation_serializes_only_the_source_kind() {
+    let public = ConfigExplanation {
+        credential_source: Some(CredentialSource::ProtectedFile),
+        ..ConfigExplanation::default()
+    };
+    let output = toml::to_string(&public).unwrap();
+    assert!(output.contains("credential_source = \"protected_file\""));
+    assert!(!output.contains(ORIGINAL));
+    assert!(!output.contains("identifier"));
+    assert!(!output.contains("path"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn native_linux_without_a_session_keyring_uses_the_default_file() {
+    const CHILD: &str = "AZAMI_TEST_HEADLESS_CREDENTIAL_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let store = CredentialStore::from_environment();
+        let target = target(CredentialScope::Client);
+        assert_eq!(
+            store.save_enrollment(&target, Ok(ORIGINAL.into())).unwrap(),
+            CredentialSource::ProtectedFile
+        );
+        let reopened = CredentialStore::from_environment();
+        let saved = reopened
+            .resolve(&target, None, None, true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.source, CredentialSource::ProtectedFile);
+        assert_eq!(saved.secret.expose_secret(), ORIGINAL);
+        return;
+    }
+
+    for stale_bus in [false, true] {
+        let home = tempfile::tempdir().unwrap();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .args([
+                "--exact",
+                "native_linux_without_a_session_keyring_uses_the_default_file",
+            ])
+            .env_clear()
+            .env(CHILD, "1")
+            .env("HOME", home.path());
+        if stale_bus {
+            child.env(
+                "DBUS_SESSION_BUS_ADDRESS",
+                format!("unix:path={}", home.path().join("absent-bus").display()),
+            );
+        }
+        let output = child.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(home.path().join(".local/share/azami/credentials").is_dir());
+    }
+}

@@ -100,6 +100,7 @@ use the corresponding unprefixed names.
 The client credential is a protected input, not a TOML key. It has no
 default and is resolved from requested standard input, `AZAMI_TOKEN`,
 or protected storage permitted by its Client or Worker profile. Its
-owner is enrollment and authentication. Explain omits credential values
-and origins. Existing Formation fields such as `roles` and
+owner is enrollment and authentication. Explain may report the selected
+credential source kind. It omits the credential value, storage location,
+and credential identifier. Existing Formation fields such as `roles` and
 `assignment_defaults` belong to the Formation definition schema.

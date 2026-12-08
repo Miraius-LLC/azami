@@ -3,8 +3,8 @@ use std::{borrow::Cow, collections::BTreeMap, num::NonZeroU64, path::PathBuf};
 use serde::Serialize;
 
 use crate::{
-    CheckMode, CheckRule, FileLayer, Origin, Resolved, ResolvedSettings, resolve::GUIDANCE_ROLES,
-    schema::is_public_origin,
+    CheckMode, CheckRule, CredentialSource, FileLayer, Origin, Resolved, ResolvedSettings,
+    resolve::GUIDANCE_ROLES, schema::is_public_origin,
 };
 
 /// Public values from a resolved snapshot, with declared locks shown separately.
@@ -12,6 +12,9 @@ use crate::{
 pub struct ConfigExplanation<'a> {
     pub settings: BTreeMap<Cow<'a, str>, ExplainedSetting<'a>>,
     pub locks: Vec<ExplainedLock<'a>>,
+    /// Only the selected kind is public, never a credential or its identifier.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credential_source: Option<CredentialSource>,
 }
 
 #[derive(Debug, Serialize)]

@@ -1,0 +1,405 @@
+//! Choose scoped credentials and keep the stored value outside shared configuration.
+
+use std::{
+    env,
+    ffi::OsString,
+    fs::{self, DirBuilder, File},
+    io::{Read, Write},
+    os::unix::fs::DirBuilderExt,
+    path::{Path, PathBuf},
+};
+
+use rustix::{
+    fd::OwnedFd,
+    fs::{self as unix, AtFlags, FileType, Mode, OFlags},
+    io::Errno,
+    process::geteuid,
+};
+use secrecy::zeroize::Zeroizing;
+pub use secrecy::{ExposeSecret, SecretString};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use thiserror::Error;
+use url::Url;
+
+use crate::schema::parse_origin;
+
+/// The explicit Client credential input.
+pub const CLIENT_TOKEN_ENV: &str = "AZAMI_TOKEN";
+
+const KEYRING_SERVICE: &str = "azami";
+const OWNER_DIRECTORY: Mode = Mode::from_bits_truncate(0o700);
+const OWNER_FILE: Mode = Mode::from_bits_truncate(0o600);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CredentialScope {
+    Client,
+    Worker,
+}
+
+impl CredentialScope {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Client => "client",
+            Self::Worker => "worker",
+        }
+    }
+}
+
+/// A credential can only be selected for this canonical origin and scope.
+#[derive(Debug, Eq, PartialEq)]
+pub struct CredentialTarget {
+    origin: Url,
+    scope: CredentialScope,
+}
+
+impl CredentialTarget {
+    pub fn new(origin: &str, scope: CredentialScope) -> Result<Self, CredentialError> {
+        let origin = parse_origin(origin).map_err(|()| CredentialError::InvalidOrigin)?;
+        Ok(Self { origin, scope })
+    }
+
+    pub fn origin(&self) -> &Url {
+        &self.origin
+    }
+
+    pub fn scope(&self) -> CredentialScope {
+        self.scope
+    }
+
+    fn account(&self) -> String {
+        format!(
+            "{}:{}",
+            self.scope.name(),
+            self.origin.origin().ascii_serialization()
+        )
+    }
+
+    fn filename(&self) -> String {
+        let digest = Sha256::digest(self.account().as_bytes());
+        format!("{}-{}", self.scope.name(), hex::encode(digest))
+    }
+}
+
+/// Source kinds are safe to explain without exposing a token or storage identifier.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(into = "&'static str")]
+pub enum CredentialSource {
+    StandardInput,
+    Environment,
+    Keyring,
+    ProtectedFile,
+}
+
+impl CredentialSource {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::StandardInput => "standard_input",
+            Self::Environment => "environment",
+            Self::Keyring => "keyring",
+            Self::ProtectedFile => "protected_file",
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct ResolvedCredential {
+    pub source: CredentialSource,
+    pub secret: SecretString,
+}
+
+impl From<CredentialSource> for &'static str {
+    fn from(source: CredentialSource) -> Self {
+        source.as_str()
+    }
+}
+
+/// Recoverable keyring unavailability is distinct from corrupt or failed storage.
+#[derive(Debug, Error)]
+pub enum KeyringError {
+    #[error("The operating system keyring is unavailable.")]
+    Unavailable,
+    #[error("The operating system keyring could not complete the operation.")]
+    Failed,
+}
+
+/// The host keyring interface also allows tests to exercise headless resolution.
+pub trait CredentialKeyring {
+    fn read(&self, target: &CredentialTarget) -> Result<Option<SecretString>, KeyringError>;
+
+    fn write(&self, target: &CredentialTarget, secret: &SecretString) -> Result<(), KeyringError>;
+}
+
+#[derive(Default)]
+pub struct OsKeyring;
+
+impl OsKeyring {
+    fn entry(target: &CredentialTarget) -> Result<keyring::Entry, KeyringError> {
+        #[cfg(target_os = "linux")]
+        if env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none()
+            && !env::var_os("XDG_RUNTIME_DIR")
+                .is_some_and(|directory| Path::new(&directory).join("bus").exists())
+        {
+            return Err(KeyringError::Unavailable);
+        }
+
+        keyring::Entry::new(KEYRING_SERVICE, &target.account()).map_err(keyring_error)
+    }
+}
+
+impl CredentialKeyring for OsKeyring {
+    fn read(&self, target: &CredentialTarget) -> Result<Option<SecretString>, KeyringError> {
+        match Self::entry(target)?.get_password() {
+            Ok(value) => Ok(Some(value.into())),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(error) => Err(keyring_error(error)),
+        }
+    }
+
+    fn write(&self, target: &CredentialTarget, secret: &SecretString) -> Result<(), KeyringError> {
+        Self::entry(target)?
+            .set_password(secret.expose_secret())
+            .map_err(keyring_error)
+    }
+}
+
+fn keyring_error(error: keyring::Error) -> KeyringError {
+    match error {
+        // A host may have a session bus but no accessible Secret Service.
+        keyring::Error::NoStorageAccess(_) | keyring::Error::PlatformFailure(_) => {
+            KeyringError::Unavailable
+        }
+        _ => KeyringError::Failed,
+    }
+}
+
+#[derive(Debug, Error)]
+pub enum CredentialError {
+    #[error("Use a credential-free HTTP or HTTPS server origin.")]
+    InvalidOrigin,
+    #[error("Use a nonempty credential without whitespace or control characters.")]
+    InvalidToken,
+    #[error("The credential source could not be read. Check standard input.")]
+    InputRead,
+    #[error("The protected credential directory is unavailable. Check the user data directory.")]
+    MissingDirectory,
+    #[error(
+        "The credential store is unsafe. Use a regular owner-only file in an owner-only directory and enroll again."
+    )]
+    UnsafeFile,
+    #[error(
+        "The protected credential file operation failed. Check access to the user data directory."
+    )]
+    FileOperation,
+    #[error(transparent)]
+    Keyring(#[from] KeyringError),
+    #[error(transparent)]
+    EnrollmentRejected(#[from] EnrollmentRejected),
+}
+
+/// Enrollment supplies a credential only after the server accepts it.
+#[derive(Debug, Error)]
+#[error("Enrollment was rejected. The current credential was kept.")]
+pub struct EnrollmentRejected;
+
+pub struct CredentialStore<K = OsKeyring> {
+    directory: Option<PathBuf>,
+    keyring: K,
+}
+
+impl CredentialStore<OsKeyring> {
+    pub fn from_environment() -> Self {
+        let xdg = env::var_os("XDG_DATA_HOME");
+        let home = env::var_os("HOME");
+        Self::new(
+            credential_directory(
+                xdg.as_deref().map(Path::new),
+                home.as_deref().map(Path::new),
+            ),
+            OsKeyring,
+        )
+    }
+}
+
+/// Select the default store independently of the shared TOML location.
+pub fn credential_directory(xdg_data_home: Option<&Path>, home: Option<&Path>) -> Option<PathBuf> {
+    let directory = xdg_data_home
+        .filter(|path| path.is_absolute())
+        .map(Path::to_path_buf)
+        .or_else(|| {
+            home.filter(|path| path.is_absolute())
+                .map(|path| path.join(".local/share"))
+        })?;
+    Some(directory.join("azami/credentials"))
+}
+
+impl<K: CredentialKeyring> CredentialStore<K> {
+    pub fn new(directory: Option<PathBuf>, keyring: K) -> Self {
+        Self { directory, keyring }
+    }
+
+    /// Resolve a Client invocation. Supplying a reader explicitly requests stdin.
+    /// Workers ignore Client inputs and always read their own protected file.
+    pub fn resolve(
+        &self,
+        target: &CredentialTarget,
+        stdin: Option<&mut dyn Read>,
+        environment: Option<OsString>,
+        interactive: bool,
+    ) -> Result<Option<ResolvedCredential>, CredentialError> {
+        if target.scope == CredentialScope::Client {
+            if let Some(stdin) = stdin {
+                let mut value = Zeroizing::new(String::new());
+                stdin
+                    .read_to_string(&mut value)
+                    .map_err(|_| CredentialError::InputRead)?;
+                let value = value.trim_end_matches(['\r', '\n']);
+                return resolved(value.into(), CredentialSource::StandardInput).map(Some);
+            }
+            if let Some(value) = environment {
+                let secret = value
+                    .into_string()
+                    .map_err(|_| CredentialError::InvalidToken)?;
+                return resolved(secret.into(), CredentialSource::Environment).map(Some);
+            }
+            if !interactive {
+                return Ok(None);
+            }
+            match self.keyring.read(target) {
+                Ok(Some(secret)) => return resolved(secret, CredentialSource::Keyring).map(Some),
+                Ok(None) | Err(KeyringError::Unavailable) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+
+        let Some(root) = self.open_directory(false)? else {
+            return Ok(None);
+        };
+        let Some(file) = open_credential(&root, &target.filename())? else {
+            return Ok(None);
+        };
+        let mut file = File::from(file);
+        let mut value = Zeroizing::new(String::new());
+        file.read_to_string(&mut value)
+            .map_err(|_| CredentialError::FileOperation)?;
+        resolved(value.as_str().into(), CredentialSource::ProtectedFile).map(Some)
+    }
+
+    /// Save a server-approved credential. Rejected enrollment never opens a store.
+    pub fn save_enrollment(
+        &self,
+        target: &CredentialTarget,
+        enrollment: Result<SecretString, EnrollmentRejected>,
+    ) -> Result<CredentialSource, CredentialError> {
+        let secret = enrollment?;
+        validate(&secret)?;
+        if target.scope == CredentialScope::Client {
+            match self.keyring.write(target, &secret) {
+                Ok(()) => return Ok(CredentialSource::Keyring),
+                Err(KeyringError::Unavailable) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+
+        let root = self
+            .open_directory(true)?
+            .ok_or(CredentialError::MissingDirectory)?;
+        write_credential(&root, &target.filename(), &secret)?;
+        Ok(CredentialSource::ProtectedFile)
+    }
+
+    fn open_directory(&self, create: bool) -> Result<Option<OwnedFd>, CredentialError> {
+        let Some(path) = &self.directory else {
+            return Ok(None);
+        };
+
+        if create {
+            let parent = path.parent().ok_or(CredentialError::MissingDirectory)?;
+            fs::create_dir_all(parent).map_err(|_| CredentialError::FileOperation)?;
+            match DirBuilder::new().mode(0o700).create(path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(_) => return Err(CredentialError::FileOperation),
+            }
+        }
+
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let directory = match unix::open(path, flags, Mode::empty()) {
+            Ok(directory) => directory,
+            Err(Errno::NOENT) => return Ok(None),
+            Err(Errno::LOOP | Errno::NOTDIR) => return Err(CredentialError::UnsafeFile),
+            Err(_) => return Err(CredentialError::FileOperation),
+        };
+        check_owner(&directory, FileType::Directory, OWNER_DIRECTORY)?;
+        Ok(Some(directory))
+    }
+}
+
+fn resolved(
+    secret: SecretString,
+    source: CredentialSource,
+) -> Result<ResolvedCredential, CredentialError> {
+    validate(&secret)?;
+    Ok(ResolvedCredential { source, secret })
+}
+
+fn validate(secret: &SecretString) -> Result<(), CredentialError> {
+    let bytes = secret.expose_secret().as_bytes();
+    if bytes.is_empty() || !bytes.iter().all(u8::is_ascii_graphic) {
+        return Err(CredentialError::InvalidToken);
+    }
+    Ok(())
+}
+
+fn check_owner(file: &OwnedFd, file_type: FileType, allowed: Mode) -> Result<(), CredentialError> {
+    let stat = unix::fstat(file).map_err(|_| CredentialError::FileOperation)?;
+    let kind = FileType::from_raw_mode(stat.st_mode);
+    let mode = Mode::from_raw_mode(stat.st_mode);
+    if kind != file_type
+        || stat.st_uid != geteuid().as_raw()
+        || !mode.difference(allowed).is_empty()
+    {
+        return Err(CredentialError::UnsafeFile);
+    }
+    Ok(())
+}
+
+fn open_credential(root: &OwnedFd, name: &str) -> Result<Option<OwnedFd>, CredentialError> {
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let file = match unix::openat(root, name, flags, Mode::empty()) {
+        Ok(file) => file,
+        Err(Errno::NOENT) => return Ok(None),
+        Err(Errno::LOOP) => return Err(CredentialError::UnsafeFile),
+        Err(_) => return Err(CredentialError::FileOperation),
+    };
+    check_owner(&file, FileType::RegularFile, OWNER_FILE)?;
+    Ok(Some(file))
+}
+
+fn write_credential(
+    root: &OwnedFd,
+    name: &str,
+    secret: &SecretString,
+) -> Result<(), CredentialError> {
+    // Refuse to silently overwrite an existing file that fails policy checks.
+    open_credential(root, name)?;
+    let mut random = [0; 16];
+    getrandom::fill(&mut random).map_err(|_| CredentialError::FileOperation)?;
+    let temporary = format!(".credential-{:032x}", u128::from_ne_bytes(random));
+    let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let fd = unix::openat(root, temporary.as_str(), flags, OWNER_FILE)
+        .map_err(|_| CredentialError::FileOperation)?;
+    let mut file = File::from(fd);
+    let mut install = || -> std::io::Result<()> {
+        unix::fchmod(&file, OWNER_FILE)?;
+        file.write_all(secret.expose_secret().as_bytes())?;
+        file.sync_all()?;
+        unix::renameat(root, temporary.as_str(), root, name)?;
+        Ok(())
+    };
+    if install().is_err() {
+        let _ = unix::unlinkat(root, temporary.as_str(), AtFlags::empty());
+        return Err(CredentialError::FileOperation);
+    }
+    Ok(())
+}

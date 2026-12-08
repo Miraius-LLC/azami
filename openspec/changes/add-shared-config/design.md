@@ -328,8 +328,10 @@ saved Worker credential.
 After successful enrollment, persist a credential bound to the
 canonical server origin and its Client or Worker scope. An interactive
 client uses the keyring when available. Otherwise, and for Workers, use
-a separate owner-only file written atomically with mode `0600` in an
-owner-only directory. Reject a stored file with the wrong owner,
+a separate owner-only file written atomically with mode `0600`.
+The default directory is `$XDG_DATA_HOME/azami/credentials`, with
+`~/.local/share/azami/credentials` as the fallback. Enrollment creates
+the directory with mode `0700` when needed. Reject a stored file with the wrong owner,
 group or other access, or a symbolic link before reading it. A rejected
 enrollment never overwrites a saved credential. Changing the configured
 origin does not send a saved credential to the new origin. The shared
@@ -350,8 +352,11 @@ environment, option, or default source. Use `global` for system/user
 workflow defaults with a layer and file identifier, `server` for a
 deployment file, and `lock` for the constraint. Keep the effective
 value's winning source alongside lock metadata. JSON uses stable keys and source identifiers,
-independently of the terminal language. Output and diagnostics omit credentials, their
-origins, and sensitive input fragments. Diagnostics follow the CLI conventions and give a concrete next action.
+independently of the terminal language. For a configured server origin,
+the explanation can identify the selected Client credential source by kind
+without showing its value, location, or identifier. The explanation never
+requests standard input. Output and diagnostics omit sensitive input
+fragments. Diagnostics follow the CLI conventions and give a concrete next action.
 Invalid shared configuration uses `invalid_configuration` (exit 78,
 `retry_safe: false`). Invalid command syntax remains
 `invalid_arguments`. Server-only startup retains its existing failure

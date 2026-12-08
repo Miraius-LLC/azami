@@ -1,5 +1,6 @@
 //! Shared configuration file discovery and decoding.
 
+mod credentials;
 mod explain;
 mod resolve;
 mod schema;
@@ -11,6 +12,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub use credentials::{
+    CLIENT_TOKEN_ENV, CredentialError, CredentialKeyring, CredentialScope, CredentialSource,
+    CredentialStore, CredentialTarget, EnrollmentRejected, ExposeSecret, KeyringError, OsKeyring,
+    ResolvedCredential, SecretString, credential_directory,
+};
 pub use explain::{
     ConfigExplanation, ExplainedLock, ExplainedSetting, ExplainedSource, PublicValue, SourceKind,
 };

@@ -43,7 +43,7 @@
   lookup paths and the `[shipping.checks]` section it refers to.
 - [ ] 3.3 Verify default startup, cross-platform file discovery, server
   compatibility, and the human and JSON output contracts.
-- [ ] 3.4 Implement the protected credential store and verify priority,
+- [x] 3.4 Implement the protected credential store and verify priority,
   file permissions, origin and scope binding, and failed enrollment.
 - [ ] 3.5 Register the latency protocol before measuring, then record the
   A/A and AB/BA startup and resolver results in `docs/experiments/config`.

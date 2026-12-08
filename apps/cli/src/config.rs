@@ -9,9 +9,10 @@ use std::{
 };
 
 use azami_config::{
-    ConfigExplanation, Environment, Execution, ExplainedSetting, ExplainedSource, Invocation,
-    PublicValue, ResolveInputs, SYSTEM_CONFIG_PATH, SourceKind, load_repository_config,
-    load_system_config, load_user_config, resolve,
+    CLIENT_TOKEN_ENV, ConfigExplanation, CredentialScope, CredentialStore, CredentialTarget,
+    Environment, Execution, ExplainedSetting, ExplainedSource, Invocation, PublicValue,
+    ResolveInputs, SYSTEM_CONFIG_PATH, SourceKind, load_repository_config, load_system_config,
+    load_user_config, resolve,
 };
 use azami_i18n::{
     ConfiguredLanguage, LanguageSource, ResolvedLanguage, resolve_native_language_with_source,
@@ -72,6 +73,14 @@ pub fn explain_config(
     let language = resolve_native_language_with_source(None, None, preference);
     let mut explanation = settings.explain();
     explain_language(&mut explanation, language);
+    if let Some(server) = &settings.server_url {
+        let target = CredentialTarget::new(server.value.as_str(), CredentialScope::Client)
+            .map_err(invalid_config)?;
+        explanation.credential_source = CredentialStore::from_environment()
+            .resolve(&target, None, env::var_os(CLIENT_TOKEN_ENV), true)
+            .map_err(invalid_config)?
+            .map(|credential| credential.source);
+    }
     if json {
         write_json(
             output,
@@ -152,6 +161,9 @@ fn render(explanation: &ConfigExplanation<'_>) -> serde_json::Result<String> {
             "Declared lock for {} ({source})",
             lock.key.escape_debug()
         ));
+    }
+    if let Some(source) = explanation.credential_source {
+        lines.push(format!("Credential source ({})", source.as_str()));
     }
     Ok(lines.join("\n"))
 }
