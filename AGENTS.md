@@ -43,9 +43,12 @@ users can follow it without environment overrides or manual workarounds.
   files.
 - Keep verification effective. Preserve the coverage of existing checks
   when changing them. Add safeguards only to prevent real harm to people
-  using or upgrading azami. Match their cost to how often the operation
-  occurs and how hard its effects are to undo. Report what actually ran,
-  including failures and skips. Label a check you only inspected as unexecuted.
+  using or upgrading azami. Match their cost to the operation's frequency
+  and reversibility. Reuse the caller's established authority and verified
+  context, such as the selected Run, for routine actions. Guard rare,
+  hard-to-reverse actions at the point where they take effect. Report what
+  actually ran, including failures and skips. Label checks you only inspected
+  as unexecuted.
 
 ## Read before starting
 
@@ -82,9 +85,8 @@ Then read the references for the work you are doing.
 
 ## Design principles
 
-- Deliver the simplest complete workflow first. Keep defaults easy to use
-  and establish clear responsibilities, dependency direction, names, and
-  placement before the implementation depends on them.
+- Deliver the simplest complete workflow first. Set responsibilities,
+  dependency direction, names, and placement before building on them.
 - Use Rust edition 2024, Tokio for asynchronous work, and Topcoat for the
   web UI. Follow [the library baseline](docs/adr/0005-storage-and-speed.md#library-baseline)
   when choosing dependencies.
