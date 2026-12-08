@@ -62,9 +62,9 @@ The terms under **Avoid** can have other meanings in their own contexts.
   requests to the central server and preserves the caller's credential.
   The Herdr plugin uses the public plugin host contract for server operations.
 - **Client credential** authenticates a caller enrolled as a client.
-  A **Member token** is a short-lived credential issued by the local Worker
-  after it verifies a Member's live pane-to-session binding. The token is
-  scoped to the paired Node, Run, Member, and session.
+  A **Member token** is a short-lived credential issued by the server
+  after the Worker verifies the Member's live pane-to-session binding
+  locally. The token is scoped to the paired Node, Run, Member, and session.
 - **Pane-to-session binding** is the observed association between a pane
   and its agent session. Its **binding revision** identifies the binding
   used as a precondition for a command.
