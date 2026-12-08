@@ -16,20 +16,29 @@ The terms under **Avoid** can have other meanings in their own contexts.
 - **Operator** is the person who owns a Run. The Operator acts in a
   capacity separate from any Member seat and uses their own client
   credentials in the CLI or [picker](docs/adr/0002-layout-and-boundaries.md#application-surfaces-and-packages).
-  The Operator and the current
-  coordinator Member can start or end the Run and manage its seating.
-  Events for those actions record who acted.
+  The Operator can start a first Run. The current coordinator Member can
+  start a follow-on Run of the same Formation for the same Operator.
+  Either can change seating or end a Run they control. Events record
+  the authenticated actor separately from Run ownership.
 - **Role** defines a responsibility in a Formation. A coordinator is a Role
   that assigns work and receives reports.
 
   **Avoid** commander for the coordinator Role, and lane or slot for a Role.
 - **Member** is a participant seated in a Role within a Run. An agent
   session or an automated service can occupy a Role. A different
-  participant can take over the Role during the same Run. An agent Member
-  acts with a short-lived Member token issued by its Worker after the
-  Worker verifies the pane and session association.
+  participant can take over the Role during the same Run.
 
   **Avoid** member lane, pane, or worker as names for a Member.
+- **Seating plan** is a set of Role occupancy changes applied together to
+  an existing Run. The picker edits a draft before confirmation. A submitted
+  plan carries the expected seating-plan revision and the affected
+  pane-to-session binding revisions. The **seating-plan revision** changes
+  after seating changes or changes to an affected Member's open Assignments.
+- **Reseat** moves the same Member to another Role within a Run. **Role
+  transfer** gives the same Role to a new Member. **Assignment handover**
+  moves an open Assignment to the successor while preserving its identity
+  and history. A Role transfer records a handover for each affected open
+  Assignment.
 - **Assignment** is a bounded unit of work given to a Member in a Run. Its
   scope limits the work, and its acceptance criteria define what counts as
   complete.
@@ -46,6 +55,43 @@ The terms under **Avoid** can have other meanings in their own contexts.
 
   **Avoid** member or node as names for a Worker.
 
+## Clients and Workers
+
+- **Server client** is the shared library in `azami-client` that carries
+  requests to the central server and preserves the caller's credential.
+  The Herdr plugin uses the public plugin host contract for server operations.
+- **Client credential** authenticates a caller enrolled as a client.
+  A **Member token** is a short-lived credential issued by the local Worker
+  after it verifies a Member's live pane-to-session binding. The token is
+  scoped to the paired Node, Run, Member, and session.
+- **Pane-to-session binding** is the observed association between a pane
+  and its agent session. Its **binding revision** identifies the binding
+  used as a precondition for a command.
+- **Worker observation** is a reported fact about a pane or agent session.
+  The Worker reports an initial observation snapshot and ordered updates.
+  The server serves a revisioned **observation projection** to clients.
+- **Command ID** identifies a command across retries. Matching retries
+  preserve the original actor and intent and can retrieve a committed result.
+
+## Configuration and language
+
+- **Repository policy** is versioned workflow configuration discovered
+  at the Git root as either `.config/azami.toml` or `.azami.toml`.
+  Policy for accepting a Candidate is pinned to its integration base.
+- **Configuration lock** constrains permitted overrides. A server
+  deployment lock governs server decisions such as automatic Candidate
+  acceptance. A local lock applies to the user's own client operations.
+- **Presentation language** is the viewer's language for human-readable
+  interface text. Preferences are resolved by the client.
+- **Communication language** governs shared Formation communication.
+  The **Run communication tag** records that setting at Run start.
+- **Member guidance** is azami-authored text for events such as seating
+  notices or Assignment instructions. The Delivery records its message key
+  and named arguments. The Worker renders it using the Run communication
+  tag and preserves the submitted Message, Assignment, or report body.
+- **Artifact language** is the repository policy for code, comments,
+  documentation, and commit messages.
+
 ## Delivery and state
 
 - **Delivery** is the server-managed handoff of a Message to its target.
@@ -54,6 +100,11 @@ The terms under **Avoid** can have other meanings in their own contexts.
   start a turn (`turn_started`).
 
   **Avoid** message or notification as names for a Delivery.
+- **Handoff route** is a way for a Worker to submit a Delivery to the
+  bound session. A **native route** uses the agent runtime's own interface.
+  The **guarded host route** uses the host's text submission interface
+  with an expected-session precondition. A **Delivery deferral** records
+  why an offered Delivery is waiting, such as having no eligible route.
 - **Receipt** records evidence for one stage of a Delivery and identifies its
   source. The agent-side receipt establishes that the agent accepted the
   input to start a turn.
@@ -81,14 +132,22 @@ The terms under **Avoid** can have other meanings in their own contexts.
 - **Candidate** is a reported change identified by a repository and a fixed
   Git revision range.
 - **Candidate acceptance** is the Formation decision that authorizes a
-  Candidate for Integration into a specified repository ref.
+  Candidate for Integration into a specified repository ref. The
+  `candidate_accepted` Event records that **Integration authorization**.
+  A Shipper Member performs the Git operation in v0.0.2.
 - **Integration** is the process of verifying and landing an authorized
   Candidate on the configured repository ref, or confirming that the
   Candidate head is already in the ref's history.
 - **Integration outcome** is the recorded result of a verified landing or
   of a stop that requires intervention.
 - **Shipper Role** is the Formation Role responsible for integrating
-  authorized Candidates.
+  authorized Candidates. A **Shipper Member** is the Member who performs
+  that responsibility. The coordinator Role takes it when the Formation
+  omits `shipper`.
+- **Repository read** obtains Git evidence at explicit revisions through
+  an eligible Worker. The server records the evidence and its provenance.
+  Ancestry evidence ties the Candidate head to an observed integration
+  target tip.
 
 ## Extensions and storage
 
@@ -97,6 +156,10 @@ The terms under **Avoid** can have other meanings in their own contexts.
   Rust hook contract. The `plugins/` directory contains implementations.
 
   **Avoid** core patch or storage adapter as names for a Plugin.
+- **Plugin host** exposes the scoped services a provider can call across
+  the public plugin boundary. A **provider** implements integration with
+  an external runtime, such as the Herdr provider's observation and
+  guarded submission operations.
 - **Storage adapter** connects azami to its chosen database through the common
   storage interface.
 
