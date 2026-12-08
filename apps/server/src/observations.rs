@@ -142,6 +142,24 @@ impl ObservationProjection {
         }
     }
 
+    /// Resolve a fresh binding for the expected Node, pane and session.
+    pub(crate) fn current_binding_revision(
+        &self,
+        node_id: &str,
+        pane_id: &str,
+        session_id: &str,
+    ) -> Option<&BindingRevision> {
+        if node_id != self.node_id || session_id.is_empty() {
+            return None;
+        }
+        match self.pane(pane_id) {
+            PaneView::Current(pane) if pane.observation.session_id() == Some(session_id) => {
+                Some(&pane.revision)
+            }
+            _ => None,
+        }
+    }
+
     /// Apply an ordered report. The caller obtains the Node from authentication.
     pub fn report(
         &mut self,

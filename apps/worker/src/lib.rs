@@ -2,13 +2,15 @@
 
 mod catalog;
 mod delivery;
+mod member_credentials;
 mod observations;
 
 pub use catalog::product_catalog;
 pub use delivery::{
     DeferralReason, DeliveryDisposition, DeliveryRoute, NativeDelivery, route_delivery,
 };
-pub use observations::WorkerObservations;
+pub use member_credentials::request_member_credential;
+pub use observations::{WorkerObservations, verify_local_binding};
 
 /// Shared server failure classification for this surface.
 pub use azami_client::{ClientError as ServerFailure, RecoveryAction};

@@ -23,7 +23,7 @@ use schema::LegacyServerFile;
 pub use schema::{
     CheckMode, CheckRule, CheckSelection, ClientConfig, DeliveryConfig, FormationSelection,
     Guidance, LanguagePolicy, LocalPolicy, RepositoryConfig, RepositoryShipping, ReviewPolicy,
-    ServerConfig, ShippingDefaults, SystemConfig, UserConfig,
+    ServerConfig, ServerCredentialLifetimes, ShippingDefaults, SystemConfig, UserConfig,
 };
 use serde::{Deserialize, de::DeserializeOwned};
 use toml::Spanned;

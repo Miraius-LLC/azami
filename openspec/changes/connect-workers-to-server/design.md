@@ -29,8 +29,15 @@ application layers. [Layout and boundaries](../../../docs/adr/0002-layout-and-bo
 
 ### Pairing and the stream
 
+The Operator grants Worker enrollment and revokes Worker registrations. The coordinator Member and other Members
+use registered Workers within their existing permissions. Run command
+authorization belongs to `extend-run-lifecycle`.
+
 Use a revocable Worker-scoped enrollment input bound to a canonical server
-origin. Complete authenticated pairing and version negotiation before replacing
+origin and to the enrollment scope. The link has a short lifetime resolved
+from server deployment settings. The server consumes a link once when it
+successfully enrolls the Worker. Attempts to reuse a consumed, expired, or
+revoked link fail with a typed next action. Complete authenticated pairing and version negotiation before replacing
 a saved credential. The server assigns or confirms a stable Node identity and
 derives it on later requests from the authenticated Worker binding. Node
 names and claimed capabilities are descriptive. They confer no permissions.
@@ -57,19 +64,26 @@ same Node binding.
 
 ### Issue short-lived Member credentials
 
-The local Worker verifies the pane-to-session binding against its live
-provider before issuing a short-lived Member token. Scope the token to
-the paired Node, Run, Member and verified session. If the pane is missing,
-the binding has changed, or its identity cannot be established, refuse
-issuance. The server verifies the issuer, expiry and current binding
-before passing the authenticated Member identity to lifecycle authorization.
-Worker scope alone carries no Member authority. Keep token values out of
-Events, plugin settings and logs.
+The server resolves the current seat for the requested Run and Member
+and checks its Node against the authenticated Worker and its binding
+against the current observation. The local Worker verifies the expected
+pane-to-session binding against a fresh provider snapshot. Before issuing
+an opaque Member credential, the server checks that the authorized seat
+and observation still match. The server binds the credential to that
+Node, Run, Member and session and uses the short lifetime resolved from
+server deployment settings. A missing or changed binding prevents issuance.
 
-After a Member token is rejected, the Worker verifies the intended pane and
-session again before issuing a replacement for the same Member binding.
-The caller establishes a new authenticated client session and can inspect
-Run state. Recovery neither replays the failed command nor switches actors.
+The server verifies expiry and current binding before accepting the
+Member identity for lifecycle authorization. Worker scope alone carries
+no Member authority. Keep credential values out of Events, plugin
+settings and logs.
+
+The Worker renews credentials for the same binding automatically. After a
+Member token is rejected, the Worker verifies the intended pane and
+session again before requesting a replacement. The server rechecks the
+binding before issuing the replacement. The caller can then reconnect
+and inspect Run state. Recovery neither replays the failed command nor
+switches actors.
 [Server client credential recovery](../add-server-client/design.md)
 
 `extend-run-lifecycle` owns operator and coordinator command authorization,
@@ -104,7 +118,14 @@ at the input submission boundary under the host services contract.
 
 ### Repository evidence
 
-Authorize a bounded read for a registered repository on an eligible Worker.
+A registered Worker with a current seat in an active Run may read that
+Run's repository for the duration of that seating. The server resolves the
+repository and seat from the Run and compares the seat's Node with the
+authenticated Worker. An Operator can exclude a repository across the
+deployment. The exclusion set starts empty, so seating requires no
+separate repository grant. The server keeps this rule in its authorization
+policy outside the Event and wire schemas.
+
 Use a typed operation, a correlation ID, a full requested commit ID and
 repository-relative file paths or two explicit commit IDs for an ancestry
 query. The Worker resolves the authorized checkout through its local
@@ -217,10 +238,3 @@ provider enforces an expected session when sending. A network partition can
 leave delivery uncertain. Reconciliation retains that fact and protects
 against repeated input. Repository evidence relies on the paired Worker.
 Retaining provenance allows that trust decision to be audited.
-
-## Open questions
-
-- Which principals can enroll or revoke Workers and grant repository read
-  access? Run command authorization belongs to `extend-run-lifecycle`.
-- What pairing-link expiry and replay policy should the enrollment protocol
-  expose? This draft requires revocation and origin/scope binding.

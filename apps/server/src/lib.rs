@@ -4,6 +4,7 @@ pub use azami_formation as formation;
 pub use azami_storage::{MigrationFailure, MigrationRemediation, StorageError};
 
 mod config;
+pub mod credentials;
 mod metrics;
 pub mod observations;
 

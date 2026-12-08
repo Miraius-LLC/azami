@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use azami_plugin::{
     ContinuityLost, HostUnavailable, ObservationChange, ObservationSubscription,
-    ObservationUpdates, PaneObservation, TargetId, WorkerHost,
+    ObservationUpdates, PaneObservation, SessionId, TargetId, WorkerHost,
 };
 
 /// The Worker's current pane observations from one provider subscription.
@@ -65,4 +65,26 @@ impl WorkerObservations {
         self.panes.clear();
         Err(reason)
     }
+}
+
+/// Check the expected binding against a fresh snapshot from the local provider.
+///
+/// The result is point-in-time evidence for credential issuance. Use an
+/// authorized expected binding, and validate the current binding again when
+/// the credential is presented.
+pub async fn verify_local_binding(
+    host: &dyn WorkerHost,
+    target: &TargetId,
+    expected_session: &SessionId,
+) -> Result<bool, HostUnavailable> {
+    if target.0.is_empty() || expected_session.0.is_empty() {
+        return Ok(false);
+    }
+    let ObservationSubscription { initial, .. } = host.observe().await?;
+    let mut matches = initial.panes.iter().filter(|pane| &pane.target == target);
+    let expected = matches
+        .next()
+        .and_then(|pane| pane.session.as_ref())
+        .is_some_and(|session| &session.id == expected_session);
+    Ok(expected && matches.next().is_none())
 }

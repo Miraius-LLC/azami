@@ -3,6 +3,7 @@ use std::{
     net::SocketAddr,
     num::{NonZeroU16, NonZeroU64},
     path::PathBuf,
+    time::Duration,
 };
 
 use serde::{Deserialize, Deserializer, Serialize, de};
@@ -76,6 +77,42 @@ pub struct ServerConfig {
     pub health_port: Option<NonZeroU16>,
     pub tls_cert: Option<PathBuf>,
     pub tls_key: Option<PathBuf>,
+}
+
+/// Resolved credential lifetimes from the server deployment.
+#[derive(Debug, Clone, Copy)]
+pub struct ServerCredentialLifetimes {
+    member_credential: Duration,
+    worker_pairing_link: Duration,
+}
+
+impl ServerCredentialLifetimes {
+    /// Apply deployment overrides within the supported bounds.
+    pub fn resolve(
+        member_credential_ttl_ms: Option<u64>,
+        worker_pairing_link_ttl_ms: Option<u64>,
+    ) -> Option<Self> {
+        const MAX_LIFETIME_MS: u64 = 7_200_000;
+        let member_credential = member_credential_ttl_ms.unwrap_or(1_800_000);
+        let worker_pairing_link = worker_pairing_link_ttl_ms.unwrap_or(1_200_000);
+        if !(1..=MAX_LIFETIME_MS).contains(&member_credential)
+            || !(1..=MAX_LIFETIME_MS).contains(&worker_pairing_link)
+        {
+            return None;
+        }
+        Some(Self {
+            member_credential: Duration::from_millis(member_credential),
+            worker_pairing_link: Duration::from_millis(worker_pairing_link),
+        })
+    }
+
+    pub fn member_credential(self) -> Duration {
+        self.member_credential
+    }
+
+    pub fn worker_pairing_link(self) -> Duration {
+        self.worker_pairing_link
+    }
 }
 
 #[derive(Debug, Deserialize)]

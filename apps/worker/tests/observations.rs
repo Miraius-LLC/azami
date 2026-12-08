@@ -188,3 +188,90 @@ fn measure_worker_snapshot_to_current() {
         quantile(99)
     );
 }
+
+#[test]
+fn verifies_only_the_expected_live_session() {
+    use azami_worker::verify_local_binding;
+
+    let pane_id = TargetId("first".to_owned());
+    let session_id = SessionId("expected".to_owned());
+    let host = Host(
+        ObservationSnapshot {
+            panes: vec![pane("first", "expected"), pane("other", "unrelated")],
+        },
+        Updates::Pending,
+    );
+    assert!(poll_ready(verify_local_binding(&host, &pane_id, &session_id)).unwrap());
+
+    let replacement = Host(
+        ObservationSnapshot {
+            panes: vec![pane("first", "replacement"), pane("other", "expected")],
+        },
+        Updates::Pending,
+    );
+    assert!(!poll_ready(verify_local_binding(&replacement, &pane_id, &session_id)).unwrap());
+}
+
+#[test]
+fn refuses_ambiguous_or_missing_live_bindings() {
+    use azami_worker::verify_local_binding;
+
+    let pane_id = TargetId("first".to_owned());
+    let session_id = SessionId("expected".to_owned());
+    for panes in [
+        Vec::new(),
+        vec![PaneObservation {
+            session: None,
+            ..pane("first", "expected")
+        }],
+        vec![pane("first", "replacement"), pane("first", "expected")],
+    ] {
+        let host = Host(ObservationSnapshot { panes }, Updates::Pending);
+        assert!(!poll_ready(verify_local_binding(&host, &pane_id, &session_id)).unwrap());
+    }
+}
+
+#[test]
+fn credential_recovery_requests_only_the_same_verified_binding() {
+    use std::cell::Cell;
+
+    use azami_worker::request_member_credential;
+
+    let target = TargetId("first".to_owned());
+    let session = SessionId("expected".to_owned());
+    let requests = Cell::new(0);
+    let host = |session_id: &str| {
+        Host(
+            ObservationSnapshot {
+                panes: vec![pane("first", session_id)],
+            },
+            Updates::Pending,
+        )
+    };
+
+    let issue = async |target: &TargetId, session: &SessionId| {
+        assert_eq!(target.0, "first");
+        assert_eq!(session.0, "expected");
+        requests.set(requests.get() + 1);
+        Err(azami_worker::ServerFailure::MemberCredentialRejected)
+    };
+    assert!(matches!(
+        poll_ready(request_member_credential(
+            &host("expected"),
+            &target,
+            &session,
+            issue,
+        )),
+        Err(azami_worker::ServerFailure::MemberCredentialRejected)
+    ));
+    assert!(matches!(
+        poll_ready(request_member_credential(
+            &host("replacement"),
+            &target,
+            &session,
+            issue,
+        )),
+        Ok(None)
+    ));
+    assert_eq!(requests.get(), 1);
+}

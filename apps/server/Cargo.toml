@@ -15,6 +15,7 @@ azami-storage.workspace = true
 tokio.workspace = true
 axum.workspace = true
 axum-server.workspace = true
+getrandom = "0.4"
 hex.workspace = true
 prometheus-client.workspace = true
 reqwest.workspace = true

@@ -28,20 +28,22 @@ binding and SHALL fence superseded connections.
 ### Requirement: Issue Member tokens for verified local bindings
 
 The local Worker SHALL verify the live pane-to-session binding before
-issuing a short-lived Member token scoped to its paired Node, Run, Member
-and session. The server SHALL validate the issuer, expiry and current
-binding before using the credential to identify the Member. Run command
+requesting a short-lived Member token. The server SHALL match the
+authenticated Worker's Node and verified binding to the current seat and
+observation before issuing an opaque token scoped to that Node, Run,
+Member and session. The server SHALL verify the token's validity, expiry
+and current binding before using it to identify the Member. Run command
 authorization and actor provenance belong to the Run lifecycle contract.
 
 #### Scenario: Issue a token for a verified session
 
 - **WHEN** the local Worker verifies the requested Member's pane and live session binding
-- **THEN** it issues a short-lived token scoped to that exact binding
+- **THEN** the server issues a short-lived token scoped to that exact binding after matching the authenticated Worker, current seating and observation
 
 #### Scenario: Refuse an unverified binding
 
 - **WHEN** the pane is absent, the session has changed, or the Worker cannot confirm its identity
-- **THEN** the Worker issues no Member token
+- **THEN** the server issues no Member token for that binding
 
 #### Scenario: Reject a token after the binding changes
 
@@ -51,7 +53,8 @@ authorization and actor provenance belong to the Run lifecycle contract.
 #### Scenario: Recover a rejected Member token
 
 - **WHEN** the caller returns to the Worker after its Member token is rejected
-- **THEN** the Worker issues a replacement only after re-verifying the same Member's pane and session binding
+- **THEN** the Worker re-verifies the same Member's pane and session binding before requesting a replacement from the server
+- **AND** the server rechecks the binding before issuing the replacement
 - **AND** the recovery neither replays the failed command nor changes the actor
 
 ### Requirement: Serve one revisioned view of Worker observations

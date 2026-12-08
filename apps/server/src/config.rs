@@ -5,8 +5,8 @@ use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 
 use azami_config::{
-    GlobalFileLayer, GlobalServerConfig, SYSTEM_CONFIG_PATH, parse_global_server_config,
-    user_config_path,
+    GlobalFileLayer, GlobalServerConfig, SYSTEM_CONFIG_PATH, ServerCredentialLifetimes,
+    parse_global_server_config, user_config_path,
 };
 use secrecy::SecretString;
 use serde::Deserialize;
@@ -25,6 +25,7 @@ pub struct Config {
     pub(crate) database_url: Option<SecretString>,
     pub(crate) tls: Option<(PathBuf, PathBuf)>,
     pub(crate) token_hashes: Vec<TokenHash>,
+    credential_lifetimes: ServerCredentialLifetimes,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -69,6 +70,8 @@ struct FileConfig {
     tls_key: Option<PathBuf>,
     client_token_sha256: Option<String>,
     worker_token_sha256: Option<String>,
+    member_credential_ttl_ms: Option<u64>,
+    worker_pairing_link_ttl_ms: Option<u64>,
 }
 
 impl FileConfig {
@@ -91,7 +94,17 @@ impl FileConfig {
         match parse_global_server_config(path, &source, layer)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?
         {
-            GlobalServerConfig::Legacy => Self::decode_legacy(&source),
+            GlobalServerConfig::Legacy => {
+                let file = Self::decode_legacy(&source)?;
+                if file.member_credential_ttl_ms.is_some()
+                    || file.worker_pairing_link_ttl_ms.is_some()
+                {
+                    return Err(invalid(
+                        "Configure credential lifetimes in the server deployment file",
+                    ));
+                }
+                Ok(file)
+            }
             GlobalServerConfig::Versioned(None) => Ok(Self::default()),
             GlobalServerConfig::Versioned(Some(server)) => Ok(Self {
                 listen: server.listen.map(|listen| listen.to_string()),
@@ -114,7 +127,10 @@ impl FileConfig {
         }
         if let Some(path) = deployment {
             let source = std::fs::read_to_string(path).map_err(read_error)?;
-            file.overlay(Self::decode_legacy(&source)?);
+            let deployment = Self::decode_legacy(&source)?;
+            file.member_credential_ttl_ms = deployment.member_credential_ttl_ms;
+            file.worker_pairing_link_ttl_ms = deployment.worker_pairing_link_ttl_ms;
+            file.overlay(deployment);
         }
         Ok(file)
     }
@@ -237,6 +253,11 @@ impl Config {
             Some("1") => true,
             Some(_) => return Err(invalid("AZAMI_REQUIRE_POSTGRES must be 0 or 1")),
         };
+        let credential_lifetimes = ServerCredentialLifetimes::resolve(
+            file.member_credential_ttl_ms,
+            file.worker_pairing_link_ttl_ms,
+        )
+        .ok_or_else(|| invalid("A server credential lifetime is outside its supported range"))?;
         Ok(Self {
             listen,
             bind_address,
@@ -246,7 +267,13 @@ impl Config {
             database_url,
             tls,
             token_hashes,
+            credential_lifetimes,
         })
+    }
+
+    /// Credential lifetimes for the server's enrollment and issuance services.
+    pub fn credential_lifetimes(&self) -> ServerCredentialLifetimes {
+        self.credential_lifetimes
     }
 
     pub(crate) fn health_address(&self) -> SocketAddr {
@@ -279,6 +306,43 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deployment_overrides_credential_lifetimes_within_the_bounds() {
+        let defaults = Config::resolve(FileConfig::default(), None, None, |_| Ok(None))
+            .unwrap()
+            .credential_lifetimes();
+        assert_eq!(defaults.member_credential().as_secs(), 30 * 60);
+        assert_eq!(defaults.worker_pairing_link().as_secs(), 20 * 60);
+
+        let file = FileConfig::decode_legacy(
+            "member_credential_ttl_ms = 1000\nworker_pairing_link_ttl_ms = 2000",
+        )
+        .unwrap();
+        let config = Config::resolve(file, None, None, |_| Ok(None)).unwrap();
+        assert_eq!(
+            config
+                .credential_lifetimes()
+                .member_credential()
+                .as_millis(),
+            1000
+        );
+        assert_eq!(
+            config
+                .credential_lifetimes()
+                .worker_pairing_link()
+                .as_millis(),
+            2000
+        );
+
+        for source in [
+            "member_credential_ttl_ms = 0",
+            "worker_pairing_link_ttl_ms = 7200001",
+        ] {
+            let file = FileConfig::decode_legacy(source).unwrap();
+            assert!(Config::resolve(file, None, None, |_| Ok(None)).is_err());
+        }
+    }
 
     #[test]
     fn container_policy_refuses_sqlite_but_direct_install_accepts_it() {

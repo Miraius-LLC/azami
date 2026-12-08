@@ -70,6 +70,8 @@ invocation options. Deployment-only keys need no separate lock entry.
 | `worker.reconnect_initial_delay_ms` | Positive integer, milliseconds | 100 | Worker deployment settings only | No | Worker transport |
 | `worker.reconnect_max_delay_ms` | Positive integer, milliseconds | 2,000 | Worker deployment settings only | No | Worker transport |
 | `server.repository_read_max_bytes` | Positive integer, bytes | 1,048,576 per response | Server deployment settings only | No | Repository read service |
+| `server.member_credential_ttl_ms` | Integer from 1 to 7,200,000, milliseconds | 1,800,000 | Server deployment settings only | No | Member credential issuance |
+| `server.worker_pairing_link_ttl_ms` | Integer from 1 to 7,200,000, milliseconds | 1,200,000 | Server deployment settings only | No | Worker enrollment |
 
 The Worker rejects a reconnect range whose initial delay exceeds the
 maximum. It declares its effective heartbeat interval during connection

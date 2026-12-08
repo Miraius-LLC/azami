@@ -407,6 +407,7 @@ dependencies = [
  "azami-core",
  "azami-formation",
  "azami-storage",
+ "getrandom 0.4.3",
  "hex",
  "prometheus-client",
  "reqwest",
