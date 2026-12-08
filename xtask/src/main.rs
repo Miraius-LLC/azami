@@ -221,6 +221,7 @@ const DEPENDENCY_RULES: &[DependencyRule] = &[
         crates: &["azami-worker"],
         row: "apps/worker",
         allowed: Some(&[
+            "packages/agent-runtime",
             "packages/client",
             "packages/config",
             "packages/i18n",
@@ -475,8 +476,9 @@ mod tests {
     }
 
     #[test]
-    fn worker_can_use_config_without_linking_the_provider() {
+    fn worker_can_use_config_and_runtime_without_linking_the_provider() {
         let edges = BTreeSet::from([
+            ("azami-worker", "azami-agent-runtime"),
             ("azami-worker", "azami-config"),
             ("azami-worker", "azami-plugin"),
             ("azami-worker", "azami-plugin-herdr"),

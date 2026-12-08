@@ -1,7 +1,11 @@
 //! Node Worker application surface for azami.
 
+mod delivery;
 mod observations;
 
+pub use delivery::{
+    DeferralReason, DeliveryDisposition, DeliveryRoute, NativeDelivery, route_delivery,
+};
 pub use observations::WorkerObservations;
 
 /// Shared server failure classification for this surface.

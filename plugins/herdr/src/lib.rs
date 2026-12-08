@@ -1,6 +1,14 @@
 //! Herdr integration for Formation. It associates Members with the agent
 //! sessions in Herdr panes.
 
+#[cfg(unix)]
+mod observation;
+#[cfg(unix)]
+mod worker;
+
+#[cfg(unix)]
+pub use worker::HerdrWorkerProvider;
+
 use azami_plugin::{DEFAULT_PRIORITY, HookRegistry, Plugin};
 
 pub struct HerdrPlugin;

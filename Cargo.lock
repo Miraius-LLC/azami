@@ -365,6 +365,10 @@ name = "azami-plugin-herdr"
 version = "0.0.1"
 dependencies = [
  "azami-plugin",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
  "tracing",
 ]
 
@@ -427,9 +431,11 @@ dependencies = [
 name = "azami-worker"
 version = "0.0.1"
 dependencies = [
+ "azami-agent-runtime",
  "azami-client",
  "azami-config",
  "azami-plugin",
+ "tokio",
 ]
 
 [[package]]

@@ -1,0 +1,378 @@
+use std::{
+    collections::{BTreeMap, VecDeque},
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use azami_plugin::{
+    ContinuityLost, HostFuture, HostUnavailable, ObservationChange, ObservationSnapshot,
+    ObservationSubscription, ObservationUpdates, PaneObservation, SessionId, SessionObservation,
+    TargetId,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    net::UnixStream,
+};
+
+const SUBSCRIPTION_ID: &str = "observations";
+const SNAPSHOT_ID: &str = "snapshot";
+const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
+
+type Panes = BTreeMap<String, PaneObservation>;
+
+pub(crate) async fn observe(
+    socket: Arc<PathBuf>,
+) -> Result<ObservationSubscription, HostUnavailable> {
+    let mut stream = Wire::connect(&socket).await.map_err(|_| HostUnavailable)?;
+    stream
+        .request(
+            SUBSCRIPTION_ID,
+            "events.subscribe",
+            json!({"subscriptions": [
+                {"type": "pane.created"},
+                {"type": "pane.updated"},
+                {"type": "pane.closed"},
+                {"type": "pane.moved"},
+                {"type": "pane.exited"},
+                {"type": "pane.agent_detected"}
+            ]}),
+        )
+        .await
+        .map_err(|_| HostUnavailable)?;
+    stream
+        .response(SUBSCRIPTION_ID, "subscription_started")
+        .await
+        .map_err(|_| HostUnavailable)?;
+
+    let current = refresh(&socket, &mut stream)
+        .await
+        .map_err(|_| HostUnavailable)?;
+    let initial = ObservationSnapshot {
+        panes: current.values().cloned().collect(),
+    };
+    Ok(ObservationSubscription {
+        initial,
+        updates: Box::new(Updates {
+            socket,
+            stream,
+            current,
+            pending: VecDeque::new(),
+            needs_refresh: false,
+            ended: None,
+        }),
+    })
+}
+
+struct Updates {
+    socket: Arc<PathBuf>,
+    stream: Wire,
+    current: Panes,
+    pending: VecDeque<ObservationChange>,
+    needs_refresh: bool,
+    ended: Option<ContinuityLost>,
+}
+
+impl ObservationUpdates for Updates {
+    fn next(&mut self) -> HostFuture<'_, Result<ObservationChange, ContinuityLost>> {
+        Box::pin(async {
+            if let Some(lost) = self.ended {
+                return Err(lost);
+            }
+            loop {
+                if let Some(change) = self.pending.pop_front() {
+                    return Ok(change);
+                }
+                let state = async {
+                    if !self.needs_refresh {
+                        self.stream.event().await?;
+                        self.needs_refresh = true;
+                    }
+                    refresh(&self.socket, &mut self.stream).await
+                }
+                .await;
+                let refreshed = match state {
+                    Ok(refreshed) => refreshed,
+                    Err(lost) => {
+                        self.ended = Some(lost);
+                        return Err(lost);
+                    }
+                };
+                self.pending = differences(&self.current, &refreshed);
+                self.current = refreshed;
+                self.needs_refresh = false;
+            }
+        })
+    }
+}
+
+fn differences(previous: &Panes, current: &Panes) -> VecDeque<ObservationChange> {
+    let removed = previous
+        .iter()
+        .filter(|(id, _)| !current.contains_key(*id))
+        .map(|(_, pane)| ObservationChange::PaneRemoved(pane.target.clone()));
+    let updated = current
+        .iter()
+        .filter(|(id, pane)| previous.get(*id) != Some(*pane))
+        .map(|(_, pane)| ObservationChange::PaneUpdated(pane.clone()));
+    removed.chain(updated).collect()
+}
+
+// Herdr events invalidate cached state. A snapshot has no shared event
+// sequence, so refreshes are serialized and never replay an event payload.
+async fn refresh(socket: &Path, stream: &mut Wire) -> Result<Panes, ContinuityLost> {
+    loop {
+        let reading = snapshot(socket);
+        tokio::pin!(reading);
+        let mut dirty = false;
+        loop {
+            tokio::select! {
+                biased;
+                event = stream.event() => {
+                    event?;
+                    dirty = true;
+                }
+                result = &mut reading => {
+                    let panes = result?;
+                    if !dirty {
+                        return Ok(panes);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+}
+
+async fn snapshot(socket: &Path) -> Result<Panes, ContinuityLost> {
+    let mut wire = Wire::connect(socket).await?;
+    wire.request(SNAPSHOT_ID, "session.snapshot", json!({}))
+        .await?;
+    let response = wire.response(SNAPSHOT_ID, "session_snapshot").await?;
+    let snapshot: SnapshotResponse =
+        serde_json::from_value(response).map_err(|_| ContinuityLost::Gap)?;
+    let mut panes = Panes::new();
+    for pane in snapshot.snapshot.panes {
+        let key = pane.pane_id.clone();
+        if panes.insert(key, pane.into_observation()?).is_some() {
+            return Err(ContinuityLost::Gap);
+        }
+    }
+    Ok(panes)
+}
+
+#[derive(Deserialize)]
+struct SnapshotResponse {
+    snapshot: SessionSnapshot,
+}
+
+#[derive(Deserialize)]
+struct SessionSnapshot {
+    panes: Vec<Pane>,
+}
+
+#[derive(Deserialize)]
+struct Pane {
+    pane_id: String,
+    label: Option<String>,
+    agent_status: Option<String>,
+    agent_session: Option<AgentSession>,
+}
+
+#[derive(Deserialize)]
+struct AgentSession {
+    agent: String,
+    source: String,
+    kind: String,
+    value: String,
+}
+
+impl Pane {
+    fn into_observation(self) -> Result<PaneObservation, ContinuityLost> {
+        if self.pane_id.is_empty() {
+            return Err(ContinuityLost::Gap);
+        }
+        // Path references can contain local paths. Only host-issued IDs cross
+        // the provider boundary, with the agent and source as their namespace.
+        let session = self.agent_session.and_then(|session| {
+            (session.kind == "id" && !session.value.is_empty()).then(|| SessionObservation {
+                id: SessionId(json!([session.source, &session.agent, session.value]).to_string()),
+                agent_label: Some(session.agent),
+                activity: self.agent_status,
+            })
+        });
+        Ok(PaneObservation {
+            target: TargetId(self.pane_id),
+            label: self.label,
+            session,
+        })
+    }
+}
+
+struct Wire {
+    socket: BufReader<UnixStream>,
+    frame: Vec<u8>,
+}
+
+impl Wire {
+    async fn connect(path: &Path) -> Result<Self, ContinuityLost> {
+        let socket = UnixStream::connect(path)
+            .await
+            .map_err(|_| ContinuityLost::Disconnected)?;
+        Ok(Self {
+            socket: BufReader::new(socket),
+            frame: Vec::new(),
+        })
+    }
+
+    async fn request(
+        &mut self,
+        id: &str,
+        method: &str,
+        params: Value,
+    ) -> Result<(), ContinuityLost> {
+        let mut bytes = serde_json::to_vec(&json!({"id": id, "method": method, "params": params}))
+            .map_err(|_| ContinuityLost::Gap)?;
+        bytes.push(b'\n');
+        self.socket
+            .get_mut()
+            .write_all(&bytes)
+            .await
+            .map_err(|_| ContinuityLost::Disconnected)
+    }
+
+    async fn frame(&mut self) -> Result<Value, ContinuityLost> {
+        let remaining = MAX_FRAME_BYTES.saturating_sub(self.frame.len()) as u64;
+        // read_until preserves partial bytes when it loses a select race.
+        (&mut self.socket)
+            .take(remaining)
+            .read_until(b'\n', &mut self.frame)
+            .await
+            .map_err(|_| ContinuityLost::Disconnected)?;
+        if self.frame.last() != Some(&b'\n') {
+            return Err(if self.frame.len() == MAX_FRAME_BYTES {
+                ContinuityLost::Gap
+            } else {
+                ContinuityLost::Disconnected
+            });
+        }
+        let result = serde_json::from_slice(&self.frame).map_err(|_| ContinuityLost::Gap);
+        self.frame.clear();
+        result
+    }
+
+    async fn response(&mut self, id: &str, kind: &str) -> Result<Value, ContinuityLost> {
+        let mut frame = self.frame().await?;
+        if frame["id"].as_str() != Some(id) || frame["result"]["type"].as_str() != Some(kind) {
+            return Err(ContinuityLost::Gap);
+        }
+        Ok(frame["result"].take())
+    }
+
+    async fn event(&mut self) -> Result<(), ContinuityLost> {
+        let frame = self.frame().await?;
+        if !frame["event"].is_string() || frame.get("data").is_none() {
+            // An events_lost error is an explicit gap. An unexpected frame
+            // also breaks continuity because this is a dedicated subscription.
+            return Err(ContinuityLost::Gap);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use tokio::{net::UnixListener, time::timeout};
+
+    use super::*;
+
+    async fn accept(listener: &UnixListener) -> Wire {
+        let (socket, _) = listener.accept().await.unwrap();
+        Wire {
+            socket: BufReader::new(socket),
+            frame: Vec::new(),
+        }
+    }
+
+    async fn send(wire: &mut Wire, value: Value) {
+        let mut payload = serde_json::to_vec(&value).unwrap();
+        payload.push(b'\n');
+        wire.socket.get_mut().write_all(&payload).await.unwrap();
+    }
+
+    async fn serve_snapshot(listener: &UnixListener, label: &str) {
+        let mut wire = accept(listener).await;
+        let request = wire.frame().await.unwrap();
+        assert_eq!(request["method"], "session.snapshot");
+        send(
+            &mut wire,
+            json!({
+                "id": request["id"],
+                "result": {
+                    "type": "session_snapshot",
+                    "snapshot": {"panes": [{"pane_id": "w1:p1", "label": label}]}
+                }
+            }),
+        )
+        .await;
+    }
+
+    async fn subscribe(listener: &UnixListener, label: &str) -> Wire {
+        let mut subscription = accept(listener).await;
+        let frame = subscription.frame().await.unwrap();
+        assert_eq!(frame["method"], "events.subscribe");
+        send(
+            &mut subscription,
+            json!({"id": frame["id"], "result": {"type": "subscription_started"}}),
+        )
+        .await;
+        serve_snapshot(listener, label).await;
+        subscription
+    }
+
+    #[tokio::test]
+    async fn refreshes_in_order_and_requires_a_new_snapshot_after_continuity_loss() {
+        timeout(Duration::from_secs(5), async {
+            let directory = tempfile::tempdir().unwrap();
+            let path = Arc::new(directory.path().join("herdr.sock"));
+            let listener = UnixListener::bind(path.as_ref()).unwrap();
+            let (observed, mut host) =
+                tokio::join!(observe(Arc::clone(&path)), subscribe(&listener, "initial"));
+            let mut observed = observed.unwrap();
+            assert_eq!(observed.initial.panes[0].label.as_deref(), Some("initial"));
+
+            for label in ["updated", "updated again"] {
+                send(&mut host, json!({"event": "pane_updated", "data": {}})).await;
+                let (change, ()) =
+                    tokio::join!(observed.updates.next(), serve_snapshot(&listener, label));
+                let Ok(ObservationChange::PaneUpdated(pane)) = change else {
+                    panic!("expected a pane update");
+                };
+                assert_eq!(pane.label.as_deref(), Some(label));
+            }
+
+            send(
+                &mut host,
+                json!({"id": SUBSCRIPTION_ID, "error": {"code": "events_lost"}}),
+            )
+            .await;
+            assert_eq!(observed.updates.next().await, Err(ContinuityLost::Gap));
+            assert_eq!(observed.updates.next().await, Err(ContinuityLost::Gap));
+            drop(host);
+
+            let (observed, host) = tokio::join!(observe(path), subscribe(&listener, "fresh"));
+            let mut observed = observed.unwrap();
+            assert_eq!(observed.initial.panes[0].label.as_deref(), Some("fresh"));
+            drop(host);
+            assert_eq!(
+                observed.updates.next().await,
+                Err(ContinuityLost::Disconnected)
+            );
+        })
+        .await
+        .expect("fake host should complete without waiting for another request");
+    }
+}

@@ -7,9 +7,13 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+azami-agent-runtime = { path = "../../packages/agent-runtime" }
 azami-client = { path = "../../packages/client" }
 azami-config = { path = "../../packages/config" }
 azami-plugin.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
 
 [lints]
 workspace = true
