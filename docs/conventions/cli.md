@@ -39,20 +39,33 @@ there is one. State whether the command succeeded or failed. Show history
 and listings only when requested through an explicit option. The existing
 `--json` output contract applies independently of these display rules.
 
-### CLI help language
+### CLI presentation language
 
 Place `--lang` immediately after `azami`, as in
 `azami --lang ja server --help`. The `--lang=ja` form also works.
 A missing value, repeated flag, or a flag elsewhere before the argument
 terminator is a usage error.
 
-Help uses the first nonblank preference from `--lang`, `AZAMI_LANG`,
+Help and terminal diagnostics use the first nonblank preference from `--lang`, `AZAMI_LANG`,
 and the user configuration's `lang`. With no explicit preference, it
 uses the OS locale and falls back to English. Unsupported explicit
 languages and an unavailable user configuration also fall back to
-English when those sources determine the preference. The supported help
+English when those sources determine the preference. The supported display
 languages are English and Japanese. Command names and option spellings
 are the same in both languages.
+
+### JSON output
+
+Place `--json` before the command, after `--lang` if present. A command
+returns its success value under `result` on standard output. A failure
+writes a JSON diagnostic to standard error with the same code, retry
+safety, next commands, and exit status as the terminal diagnostic.
+JSON diagnostic text stays in English. Help and version remain display
+output. Server operational logs stay on standard output, followed by
+the success record when the command completes successfully.
+A failure to write a command result reports `output_failed` and exits with
+status 74. Check the output destination and inspect the command's effects
+before retrying.
 
 ### Load and failure classification
 

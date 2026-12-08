@@ -7,10 +7,7 @@ fn failure_kinds_have_stable_reports() {
     let retry = "azami run retry run-1";
     let cases = [
         (
-            Failure::InvalidArguments {
-                message: "Invalid command-line arguments.",
-                next_command: "azami --help",
-            },
+            Failure::InvalidArguments,
             "invalid_arguments",
             false,
             "azami --help",
@@ -42,14 +39,18 @@ fn failure_kinds_have_stable_reports() {
             4,
         ),
         (
-            Failure::NotImplemented {
-                message: "The Worker is unavailable.",
-                next_command: "azami worker --help",
-            },
+            Failure::WorkerUnavailable,
             "not_implemented",
             false,
             "azami worker --help",
             69,
+        ),
+        (
+            Failure::OutputFailed(std::io::Error::from(std::io::ErrorKind::BrokenPipe)),
+            "output_failed",
+            false,
+            "azami --help",
+            74,
         ),
         (
             Failure::CheckFailed {

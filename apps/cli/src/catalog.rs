@@ -1,3 +1,5 @@
+use std::sync::OnceLock;
+
 use azami_i18n::{Catalog, CatalogError, Language};
 
 /// Load the shared product messages embedded in this application.
@@ -7,6 +9,19 @@ pub fn product_catalog(language: Language) -> Result<Catalog, CatalogError> {
         Language::Japanese => include_str!("../../../locales/ja.ftl"),
     };
     Catalog::new(language, source)
+}
+
+pub(super) fn cached_product_catalog(language: Language) -> Option<&'static Catalog> {
+    static ENGLISH: OnceLock<Option<Catalog>> = OnceLock::new();
+    static JAPANESE: OnceLock<Option<Catalog>> = OnceLock::new();
+
+    let catalog = match language {
+        Language::English => &ENGLISH,
+        Language::Japanese => &JAPANESE,
+    };
+    catalog
+        .get_or_init(|| product_catalog(language).ok())
+        .as_ref()
 }
 
 #[cfg(test)]

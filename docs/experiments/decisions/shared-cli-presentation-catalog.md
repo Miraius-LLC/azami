@@ -1,0 +1,10 @@
++++
+date = "2026-12-08"
+area = "CLI"
+title = "Share the parsed CLI message catalog"
+status = "Adopted"
+experiment = "Compare the debug version command on the base and on the CLI presentation implementation. Use the same Japanese display locale and require byte-for-byte output equivalence."
+result = "The median instruction count increases 3.94% in 40 alternating pairs, within the 5% tolerance. Output and exit status match. Release startup and network latency are unmeasured."
+reason = "Help and terminal diagnostics can share the parsed product catalog within an invocation."
+details = "[CLI presentation startup](../config/cli-presentation-startup.md)"
++++

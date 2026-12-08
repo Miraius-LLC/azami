@@ -62,6 +62,12 @@ fn executable_localizes_root_and_nested_help_using_display_precedence() {
         ),
         (&["--lang", " ", "--help"][..], "ja", &["使い方:"][..]),
         (&["--help"][..], "en", &["Usage:"][..]),
+        (&["--help", "--", "--lang=ja"][..], "en", &["Usage:"][..]),
+        (
+            &["--lang", "ja", "--help", "--", "--lang=en"][..],
+            "en",
+            &["使い方:"][..],
+        ),
         (&["--lang=", "--help"][..], " ", &["使い方:"][..]),
         (&["--help"][..], "", &["使い方:"][..]),
         (&["--lang", "fr", "--help"][..], "ja", &["Usage:"][..]),
@@ -90,24 +96,105 @@ fn executable_localizes_root_and_nested_help_using_display_precedence() {
 #[test]
 fn executable_rejects_missing_repeated_and_misplaced_language_flags() {
     let fixture = ServerConfigFixture::new("invalid-language-flag");
-    for args in [
-        &["--lang"][..],
-        &["--lang", "--help"][..],
-        &["--lang", "ja", "--lang=en", "--help"][..],
-        &["server", "--lang=ja", "--help"][..],
-        &["--help", "--lang", "ja"][..],
-        &["--version", "--lang=ja"][..],
+    for (args, expected) in [
+        (&["--lang"][..], "Invalid command-line arguments."),
+        (&["--lang", "--help"][..], "Invalid command-line arguments."),
+        (
+            &["--lang", "ja", "--lang=en", "--help"][..],
+            "コマンドライン引数が無効です。",
+        ),
+        (
+            &["server", "--lang=ja", "--help"][..],
+            "Invalid command-line arguments.",
+        ),
+        (
+            &["--help", "--lang", "ja"][..],
+            "Invalid command-line arguments.",
+        ),
+        (
+            &["--version", "--lang=ja"][..],
+            "Invalid command-line arguments.",
+        ),
     ] {
-        let output = fixture.azami().args(args).output().expect("start azami");
+        let output = fixture
+            .azami()
+            .args(args)
+            .env("AZAMI_LANG", "en")
+            .output()
+            .expect("start azami");
         assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
         assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
         assert_failure(&output.stderr, "invalid_arguments", false, "azami --help");
         let stderr = String::from_utf8(output.stderr).expect("diagnostic should be UTF-8");
-        assert!(
-            stderr.contains("Invalid command-line arguments."),
-            "{stderr}"
-        );
+        assert!(stderr.contains(expected), "{args:?}: {stderr}");
     }
+}
+
+#[test]
+fn json_diagnostics_remain_english_across_display_languages() {
+    let fixture = ServerConfigFixture::new("json-diagnostics");
+    for (name, english, japanese, adr) in [
+        ("worker", "The Node Worker", "Node Worker", "ADR 0007"),
+        (
+            "mcp",
+            "The MCP endpoint over standard input and output",
+            "標準入出力",
+            "ADR 0002",
+        ),
+    ] {
+        let run = |language, json| {
+            let mut command = fixture.azami();
+            command.args(["--lang", language]);
+            if json {
+                command.arg("--json");
+            }
+            let output = command.arg(name).output().unwrap();
+            assert_eq!(output.status.code(), Some(69), "{output:?}");
+            assert!(output.stdout.is_empty(), "{output:?}");
+            String::from_utf8(output.stderr).unwrap()
+        };
+
+        let en = run("en", true);
+        assert_eq!(en, run("ja", true));
+        assert!(en.starts_with('{'), "{en}");
+        assert!(en.contains(english), "{en}");
+        assert!(en.contains(adr), "{en}");
+        assert!(en.contains(r#""code":"not_implemented""#), "{en}");
+        assert!(en.contains(r#""exit_code":69"#), "{en}");
+        assert!(en.contains(r#""retry_safe":false"#), "{en}");
+        assert!(
+            en.contains(&format!(r#""next_commands":["azami {name} --help"]"#)),
+            "{en}"
+        );
+        let terminal = run("en", false);
+        assert!(terminal.contains(english), "{terminal}");
+        assert!(terminal.contains(adr), "{terminal}");
+        let terminal = run("ja", false);
+        assert!(terminal.contains(japanese), "{terminal}");
+        assert!(terminal.contains(adr), "{terminal}");
+    }
+}
+
+#[test]
+fn duplicate_language_flag_preserves_json_diagnostics() {
+    let fixture = ServerConfigFixture::new("duplicate-language-json");
+    let output = fixture
+        .azami()
+        .args(["--lang", "ja", "--json", "worker", "--lang=en"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    let diagnostic = String::from_utf8(output.stderr).unwrap();
+    assert!(diagnostic.starts_with('{'), "{diagnostic}");
+    assert!(
+        diagnostic.contains(r#""code":"invalid_arguments""#),
+        "{diagnostic}"
+    );
+    assert!(
+        diagnostic.contains("Invalid command-line arguments."),
+        "{diagnostic}"
+    );
 }
 
 #[test]
@@ -197,6 +284,27 @@ fn executable_reports_argument_and_unavailable_command_failures() {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn failure_exit_status_survives_an_unwritable_stderr() {
+    let fixture = ServerConfigFixture::new("unwritable-stderr");
+    for flags in [&[][..], &["--json"][..]] {
+        let sink = std::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .expect("open the Linux out-of-space device");
+        let output = fixture
+            .azami()
+            .args(flags)
+            .arg("worker")
+            .stderr(sink)
+            .output()
+            .expect("start azami");
+        assert_eq!(output.status.code(), Some(69), "{flags:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{flags:?}: {output:?}");
+    }
+}
+
 #[test]
 fn readiness_probe_failure_is_retry_safe() {
     // Hold an open socket without serving HTTP, so the probe reliably times out.
@@ -282,9 +390,27 @@ fn reference_container_rejects_sqlite_on_startup_and_migration() {
 }
 
 #[test]
+fn json_success_is_reported_after_server_logs() {
+    let fixture = ServerConfigFixture::new("json-migration");
+    let output = fixture
+        .azami()
+        .args(["--lang", "ja", "--json", "server", "migrate"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        stdout.contains("Ledger migrations are complete"),
+        "{stdout}"
+    );
+    assert_eq!(stdout.lines().last(), Some(r#"{"result":null}"#));
+}
+
+#[test]
 fn migration_and_readiness_cannot_be_requested_together() {
     let output = Command::new(env!("CARGO_BIN_EXE_azami"))
-        .args(["server", "--check-ready", "migrate"])
+        .args(["--lang", "en", "server", "--check-ready", "migrate"])
         .env("PORT", "0")
         .output()
         .expect("azami should start");

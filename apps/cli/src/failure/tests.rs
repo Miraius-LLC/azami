@@ -1,6 +1,24 @@
 use super::*;
 
 #[test]
+fn renders_localized_terminal_and_canonical_json_from_the_same_failure() {
+    let failure = Failure::WorkerUnavailable;
+    let english = failure.report();
+    let japanese = failure.terminal_report(Language::Japanese);
+    assert_eq!(japanese.code, english.code);
+    assert_eq!(japanese.exit_code, english.exit_code);
+    assert_eq!(japanese.retry_safe, english.retry_safe);
+    assert_eq!(japanese.next_commands, english.next_commands);
+    assert!(japanese.message.contains("未実装"));
+
+    let mut output = Vec::new();
+    crate::write_json(&mut output, &english).unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(json["message"], english.message);
+    assert_eq!(json["exit_code"], 69);
+}
+
+#[test]
 fn classifies_connection_failures_with_stable_cli_exit_codes() {
     use ClientError::*;
 
@@ -24,6 +42,13 @@ fn classifies_connection_failures_with_stable_cli_exit_codes() {
         assert_eq!(report.next_commands, [next]);
         assert!(!report.retry_safe);
         assert!(!report.message.is_empty());
+        if error == InvalidConfiguration {
+            assert_eq!(report.message, "The client settings are invalid.");
+            assert_eq!(
+                failure.terminal_report(Language::Japanese).message,
+                "クライアント設定が無効です。"
+            );
+        }
     }
 }
 

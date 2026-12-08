@@ -1,41 +1,40 @@
 use std::fmt;
 
 use azami_client::{ClientError, RecoveryAction};
+use azami_i18n::Language;
 use serde::Serialize;
 use thiserror::Error;
 
+use crate::output::product_message;
+
 /// Failure categories shared by CLI commands.
 #[derive(Debug, Error)]
+#[error("{}", self.report().message)]
 pub enum Failure {
-    #[error("{message}")]
-    InvalidArguments {
-        message: &'static str,
-        next_command: &'static str,
+    InvalidArguments,
+    InvalidMigrationOptions,
+    ServerFailed {
+        migration_required: bool,
     },
-    #[error(
-        "The server command failed. Check the server log and reuse the same server settings when following the next command."
-    )]
-    ServerFailed { migration_required: bool },
-    #[error("The readiness probe failed. Check the server log and try again.")]
     ReadinessCheckFailed,
-    #[error("{message}")]
-    NotImplemented {
-        message: &'static str,
-        next_command: &'static str,
-    },
-    #[error("{}", client_message(*error))]
+    WorkerUnavailable,
+    McpUnavailable,
+    OutputFailed(#[source] std::io::Error),
     Client {
         error: ClientError,
         /// A caller-owned command that preserves the original intent and command ID.
         retry_command: Option<String>,
         inspect_command: Option<String>,
     },
-    #[error("The check finished with a failing result.")]
-    CheckFailed { next_command: String },
-    #[error("Work timed out.")]
-    Timeout { retry_command: String },
-    #[error("Work stopped because resources were exhausted.")]
-    ResourceExhausted { retry_command: String },
+    CheckFailed {
+        next_command: String,
+    },
+    Timeout {
+        retry_command: String,
+    },
+    ResourceExhausted {
+        retry_command: String,
+    },
 }
 
 /// The shared diagnostic record for terminal output and serialization.
@@ -49,11 +48,21 @@ pub struct FailureReport<'a> {
 }
 
 impl Failure {
-    /// Classify the failure and attach its next step.
+    /// Classify the failure with the canonical English diagnostic.
     pub fn report(&self) -> FailureReport<'_> {
+        self.terminal_report(Language::English)
+    }
+
+    /// Localize terminal prose without changing the machine-readable classification.
+    pub fn terminal_report(&self, language: Language) -> FailureReport<'_> {
         let (code, retry_safe, next_command, exit_code) = match self {
-            Self::InvalidArguments { next_command, .. } => {
-                ("invalid_arguments", false, *next_command, 2)
+            Self::InvalidArguments | Self::InvalidMigrationOptions => {
+                let next = if matches!(self, Self::InvalidMigrationOptions) {
+                    "azami server migrate --help"
+                } else {
+                    "azami --help"
+                };
+                ("invalid_arguments", false, next, 2)
             }
             Self::ServerFailed { migration_required } => {
                 let next = if *migration_required {
@@ -66,9 +75,15 @@ impl Failure {
             Self::ReadinessCheckFailed => {
                 ("readiness_check_failed", true, "azami server --help", 4)
             }
-            Self::NotImplemented { next_command, .. } => {
-                ("not_implemented", false, *next_command, 69)
+            Self::WorkerUnavailable | Self::McpUnavailable => {
+                let next = if matches!(self, Self::WorkerUnavailable) {
+                    "azami worker --help"
+                } else {
+                    "azami mcp --help"
+                };
+                ("not_implemented", false, next, 69)
             }
+            Self::OutputFailed(_) => ("output_failed", false, "azami --help", 74),
             Self::Client {
                 error,
                 retry_command,
@@ -104,32 +119,23 @@ impl Failure {
 
         FailureReport {
             code,
-            message: self.to_string(),
+            message: self.message(code, language),
             retry_safe,
             next_commands: [next_command],
             exit_code,
         }
     }
-}
 
-fn client_message(error: ClientError) -> &'static str {
-    match error {
-        ClientError::InvalidConfiguration => "The client settings are invalid.",
-        ClientError::DeadlineExceeded => "The server call exceeded its deadline.",
-        ClientError::Unavailable => "The server is temporarily unavailable.",
-        ClientError::OutcomeUnknown => {
-            "The server may have applied the command. Inspect its outcome."
-        }
-        ClientError::EndpointRejected => "The server origin was rejected.",
-        ClientError::TlsFailed => "The server TLS connection could not be verified.",
-        ClientError::AuthenticationFailed => "The server rejected the Client or Worker credential.",
-        ClientError::ProtocolIncompatible => {
-            "The server and client could not negotiate a compatible protocol."
-        }
-        ClientError::ServerErrorUnknown => "The server returned an unrecognized failure.",
-        ClientError::MemberCredentialRejected => {
-            "The server rejected the Member token. Ask the Worker to verify and restore the session binding."
-        }
+    fn message(&self, code: &str, language: Language) -> String {
+        let key = match self {
+            Self::InvalidMigrationOptions => "cli-error-invalid-migrate-arguments".to_owned(),
+            Self::WorkerUnavailable => "cli-error-worker-not-implemented".to_owned(),
+            Self::McpUnavailable => "cli-error-mcp-not-implemented".to_owned(),
+            _ => format!("cli-error-{}", code.replace('_', "-")),
+        };
+        product_message(language, &key)
+            .or_else(|| product_message(Language::English, &key))
+            .unwrap_or_else(|| format!("Command failed ({code})."))
     }
 }
 

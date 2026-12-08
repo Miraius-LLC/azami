@@ -61,8 +61,8 @@ A failure report SHALL provide a readable message and at least one next command
 in addition to the classification. The executable SHALL write its terminal
 failure report to standard error and exit with the reported status. Help and
 version output SHALL remain successful and go to standard output. JSON
-serialization SHALL represent the same message, classification, and next
-commands as the terminal report.
+serialization SHALL represent the same classification and next commands as
+the terminal report. It SHALL use the English message for that failure.
 
 #### Scenario: Correct an invalid invocation
 
@@ -73,3 +73,15 @@ commands as the terminal report.
 
 - **WHEN** the executable recognizes a command that is unavailable
 - **THEN** it writes `not_implemented` with that command's help invocation to standard error and exits with status 69
+
+### Requirement: Report failures writing command results
+
+If writing a completed command's result fails, the CLI SHALL report the
+output failure on standard error and mark retry as unsafe. The command may
+already have taken effect.
+
+#### Scenario: Fail to write a command result
+
+- **WHEN** a command completes and its result cannot be written to standard output
+- **THEN** the CLI reports `output_failed` on standard error and exits with status 74
+- **AND** the diagnostic marks retry as unsafe because the command may already have taken effect

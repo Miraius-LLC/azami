@@ -3,15 +3,15 @@
 use azami_i18n::{Catalog, Language};
 use clap::{Command, CommandFactory};
 
-use crate::{Cli, product_catalog};
+use crate::{Cli, catalog::cached_product_catalog};
 
 pub(super) fn command(language: Language) -> Command {
-    let Ok(catalog) = product_catalog(language) else {
+    let Some(catalog) = cached_product_catalog(language) else {
         return Cli::command();
     };
     let mut command = Cli::command();
     command.build();
-    localize(command, &catalog)
+    localize(command, catalog)
 }
 
 fn localize(mut command: Command, catalog: &Catalog) -> Command {

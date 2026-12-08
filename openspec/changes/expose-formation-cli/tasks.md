@@ -10,7 +10,7 @@
 ## 2. Publish the command surface
 
 - [ ] 2.1 Add the clap commands and generate their help and completion. Verify ordering, one intent per invocation, and the removal of raw observations from user inputs.
-- [ ] 2.2 Render human output through shared i18n and support leading root `--lang`. Share JSON output types, enum codes, exit statuses, retry safety, and next actions with the existing failure contract.
+- [x] 2.2 Render human output through shared i18n and support leading root `--lang`. Share JSON output types, enum codes, exit statuses, retry safety, and next actions with the existing failure contract.
 
 ## 3. Verify behavior and latency
 

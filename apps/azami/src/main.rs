@@ -1,26 +1,46 @@
 //! Assemble the application libraries into the azami executable.
 
-use std::{io, process::ExitCode};
+use std::{
+    io::{self, Write},
+    process::ExitCode,
+};
 
-use azami_cli::{Command, Failure, ServerCommand};
+use azami_cli::{Command, Failure, ServerCommand, SuccessReport, write_json};
 use azami_server::{ListenerConfigError, MigrationRemediation, StorageError};
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    match run().await {
+    let invocation = azami_cli::parse();
+    let result = match invocation.command {
+        Ok(None) => return ExitCode::SUCCESS,
+        Ok(Some(command)) => run(command).await,
+        Err(failure) => Err(failure),
+    };
+    let result = result.and_then(|()| {
+        if invocation.json {
+            let report = SuccessReport { result: () };
+            write_json(io::stdout().lock(), &report).map_err(Failure::OutputFailed)?;
+        }
+        Ok(())
+    });
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(failure) => {
-            let report = failure.report();
-            eprintln!("{report}");
+            let report = if invocation.json {
+                let report = failure.report();
+                let _ = write_json(io::stderr().lock(), &report);
+                report
+            } else {
+                let report = failure.terminal_report(invocation.language);
+                let _ = writeln!(io::stderr().lock(), "{report}");
+                report
+            };
             ExitCode::from(report.exit_code)
         }
     }
 }
 
-async fn run() -> Result<(), Failure> {
-    let Some(command) = azami_cli::parse()?.command else {
-        return Ok(());
-    };
+async fn run(command: Command) -> Result<(), Failure> {
     match command {
         Command::Server {
             config,
@@ -56,14 +76,8 @@ async fn run() -> Result<(), Failure> {
                 .await
                 .map_err(|error| log_server_failure(error, false))
         }
-        Command::Worker => Err(Failure::NotImplemented {
-            message: azami_worker::UNAVAILABLE_MESSAGE,
-            next_command: "azami worker --help",
-        }),
-        Command::Mcp => Err(Failure::NotImplemented {
-            message: azami_mcp::UNAVAILABLE_MESSAGE,
-            next_command: "azami mcp --help",
-        }),
+        Command::Worker => Err(Failure::WorkerUnavailable),
+        Command::Mcp => Err(Failure::McpUnavailable),
     }
 }
 
