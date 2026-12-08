@@ -1,5 +1,9 @@
 //! Node Worker application surface for azami.
 
+mod observations;
+
+pub use observations::WorkerObservations;
+
 /// Shared server failure classification for this surface.
 pub use azami_client::{ClientError as ServerFailure, RecoveryAction};
 
