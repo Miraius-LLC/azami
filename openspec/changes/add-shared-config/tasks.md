@@ -65,9 +65,11 @@
   a replacement Member.
 - [x] 4.7 Test versioned user policy defaults, selector/rules conflicts,
   configured and registered full-suite entry points, and the missing-suite blocker.
-- [ ] 4.8 Extend Formation version 1 with optional `[workflow]` and route
-  validation through the host and shared resolver. Preserve located
-  diagnostics, existing definitions, and package dependency boundaries.
+- [x] 4.8.1 Add the shared config validator for Formation version 1
+  `[workflow]` and test source positions and typed policy resolution.
+- [ ] 4.8.2 Extend the Formation parser to recognize optional `[workflow]`
+  and route the original source through the host to the config validator.
+  Preserve definition diagnostics and dependency boundaries.
 - [ ] 4.9 Exercise browser-language fallback and verify that opting into
   automatic shipping cannot grant push authorization.
 - [ ] 4.10 Implement the version 1 key registry and verify schema acceptance,

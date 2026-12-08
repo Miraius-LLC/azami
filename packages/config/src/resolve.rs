@@ -7,6 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use serde::Deserialize;
 use url::Url;
 
 use crate::{
@@ -54,7 +55,8 @@ pub struct Invocation {
 }
 
 /// Workflow fields permitted in a selected Formation or an invocation.
-#[derive(Default)]
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct WorkflowOptions {
     pub language: LanguagePolicy,
     pub guidance: Guidance,

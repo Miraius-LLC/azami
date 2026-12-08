@@ -65,6 +65,13 @@ neither. Run the lookup on already resolved policy, consume its entry
 point and origin or its blocker, and keep check execution out of the
 timed loop. Full-suite lookup latency has not been measured.
 
+Measure Formation workflow parsing separately from resolution. Use
+the same version 1 definition with no workflow and with representative
+language, guidance, and shipping tables. Pin the TOML digests and time
+only the validator against in-memory source text. Record instructions,
+elapsed time, and equivalent typed output before comparing parser
+changes. Workflow parsing latency has not been measured.
+
 ## Server configuration compatibility
 
 Test absent, legacy server-only, and versioned shared files separately.

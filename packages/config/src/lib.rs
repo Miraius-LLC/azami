@@ -205,6 +205,27 @@ pub fn load_repository_config(
     Ok(Some(ConfigFile { path, settings }))
 }
 
+/// Read the optional workflow of a version 1 Formation definition.
+/// The host supplies the original TOML to retain its line and column positions.
+/// The Formation parser validates the surrounding definition independently.
+pub fn parse_formation_workflow(
+    path: &Path,
+    source: &str,
+) -> Result<Option<ConfigFile<WorkflowOptions>>, ConfigError> {
+    let version = decode::<VersionHeader>(path, source)?.version;
+    check_version(path, source, version)?;
+    let FormationWorkflow { workflow } = decode(path, source)?;
+    Ok(workflow.map(|settings| ConfigFile {
+        path: path.to_owned(),
+        settings,
+    }))
+}
+
+#[derive(Deserialize)]
+struct FormationWorkflow {
+    workflow: Option<WorkflowOptions>,
+}
+
 #[derive(Deserialize)]
 struct VersionHeader {
     version: Option<Spanned<i64>>,
