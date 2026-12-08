@@ -28,18 +28,12 @@
   and expected session to the host service. Test that the policy
   default disables Herdr and that an earlier observation cannot
   substitute for the submission guard.
-- [ ] 2.2 Exercise live Claude Code and Codex handoff for release acceptance. Cover native
-  unavailability, pre-write rejection, stale or busy sessions, and
-  ambiguous timeouts, including a repeated `HAND_OFF` after a crash
-  that leaves no proof of non-submission. Verify that Herdr rejects
-  replacement at submission, defers visibly and alerts the coordinator
-  on hosts without the upstream expected-session precondition, and
-  retains uncertainty without a Receipt or resend after an ambiguous
-  response. Verify the recorded route and reason in status and the
-  coordinator's durable inbox notice without a pushed notice. With
-  `delivery.allow_herdr = true` and no eligible native route, verify
-  visible deferral, a durable coordinator notice, and zero Herdr text
-  or submit calls. Propose the Herdr API precondition upstream.
+- [ ] 2.2 Use the [shared single-host acceptance](../../../docs/roadmap/v0-0-2.md#v002-live-session-checks) for live evidence.
+  In delivery fixtures, cover native unavailability, pre-input rejection,
+  stale or busy sessions, and ambiguous timeouts. Repeat `HAND_OFF` after
+  a crash with no proof of non-submission and verify that it neither
+  resubmits nor fabricates a Receipt. Propose the expected-session
+  precondition to Herdr upstream.
 - [ ] 2.3 Submit evidenced Receipts and reconcile earlier offers without
   sending input. Test lost responses, repeated Receipt command IDs, and
   unrelated or missing evidence. Verify that only a bound agent hook
@@ -88,10 +82,7 @@
 - [ ] 4.2 Record conditions, fixtures, sample counts, percentiles, and
   limitations under `docs/experiments/messaging/`. Link the evidence
   from the decision record.
-- [ ] 4.3 Exercise ADR 0007's delivery and restart acceptance on both native
-  routes. Require supported Receipt stages, prove no duplicate input
-  during evidence-backed recovery, and verify that uncertain delivery
-  remains visible without repeating input.
+- [ ] 4.3 Use the [shared single-host acceptance](../../../docs/roadmap/v0-0-2.md#v002-live-session-checks) evidence for both native routes.
 
 ## Deferred after v0.0.2
 

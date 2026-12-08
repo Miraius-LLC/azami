@@ -13,7 +13,9 @@
 ## 3. Integration and measurement
 
 - [x] 3.1 Verify the boundaries with AgentDefinition, shared configuration, localized messages, and the shared client. Document the observation and delivery integration cases for the dependent changes.
-- [ ] 3.2 With `connect-workers-to-server` and the picker in place, verify that the client reads the server observation projection and that a changed binding revision requires refresh and confirmation. Verify visible deferral and coordinator notification when no native route can hand off and the host lacks the submission guard.
+- [ ] 3.2 Use the [shared single-host acceptance](../../../docs/roadmap/v0-0-2.md#v002-live-session-checks) for live evidence.
+  Test that the binding revision reaches the picker through the server
+  projection and that a changed binding requires refresh and confirmation.
 - [x] 3.3 During implementation, measure snapshot-to-current and bounded submission latency with a fixed fixture. Keep provider timings distinct from Worker-to-server timings and document the conditions, sample counts, and results in `docs/experiments`.
 
 ## Deferred after v0.0.2

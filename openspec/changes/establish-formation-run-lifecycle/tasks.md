@@ -55,13 +55,12 @@
   Compare their views from Run start through closure. Rebuild the SQLite
   projections from the same Events and repeat the comparison after eligible
   report bodies expire.
-- [ ] 4.2 Add ledger-backed Delivery reconciliation. Test a server restart
-  with Delivery or reporting in flight and a Worker restart after pane
-  handoff. Assert stable identities, preserved evidence, and idempotent
-  report retries. Test one handoff when evidence proves no input was
-  submitted, reconciliation of confirmed input without resubmission, and
-  visible uncertainty without additional input when evidence is
-  inconclusive. Include a native submission without a pane Receipt.
+- [ ] 4.2 Add ledger-backed Delivery reconciliation. Use the
+  [shared single-host acceptance](../../../docs/roadmap/v0-0-2.md#v002-live-session-checks) for v0.0.2 evidence.
+  In ledger fixtures, restart a Worker after a native handoff with no pane
+  Receipt and verify that replay preserves the identity and recorded
+  stages. Restart the server with a report in flight and verify an
+  idempotent report retry.
 
 ## 5. Phase 1 acceptance
 
@@ -71,8 +70,6 @@
   against one SQLite server with at least one Member in an existing Herdr
   session on each Node. Capture the Run, seating, cross-Node Delivery, report,
   closure, and repository evidence as seen from two clients. In separate
-  server and Worker restart trials, verify that each in-flight Delivery
-  retains its identity and recorded evidence. Verify completion with one
-  handoff when prior evidence proves no input occurred, reconciliation
-  without resubmission for a confirmed handoff, and visible uncertainty
-  without additional input when the evidence is inconclusive.
+  server and Worker restart trials, apply the
+  [shared single-host acceptance](../../../docs/roadmap/v0-0-2.md#v002-live-session-checks) recovery criteria
+  to in-flight Deliveries across Nodes.

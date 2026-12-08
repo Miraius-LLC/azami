@@ -21,7 +21,10 @@
 - [ ] 3.1 Expose stable typed failures with actionable commands in CLI terminal and JSON output. Update the shared CLI failure classification.
 - [ ] 3.2 Verify configuration and adapter boundaries with provider-neutral session fixtures.
 - [ ] 3.3 Measure command, write-lock, Git verification, and replay latency on a controlled host against the provisional budgets. Publish the record and fixtures in `docs/experiments/formation/`.
-- [ ] 3.4 Run one-host restart acceptance for native Claude Code and Codex with actual panes and record the delivery evidence. Verify visible hold and coordinator notice on an incapable host path, and propose the expected-session condition for Herdr. Track the formal three-Node Run separately for a later release.
+- [ ] 3.4 Use the [shared single-host acceptance](../../../docs/roadmap/v0-0-2.md#v002-live-session-checks) for live evidence.
+  With lifecycle fixtures, replay the Run after an interrupted Delivery and
+  verify that retrying the committed lifecycle command preserves its
+  recorded result without appending another lifecycle Event.
 
 ## Deferred after v0.0.2
 
