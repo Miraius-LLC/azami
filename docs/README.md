@@ -9,6 +9,7 @@
 | Write or migrate a configuration file | [Configuration files](configuration.md) |
 | Make a contribution | [Contributing](../CONTRIBUTING.md) |
 | Write a Formation file | [Formation file guide](formation-file.md) |
+| Plan v0.0.2 work and acceptance | [v0.0.2 roadmap](roadmap/v0-0-2.md) |
 | Look up an azami term | [Context glossary](../CONTEXT.md) |
 | Understand a design decision and its trade-offs | [Architecture decision records](adr/README.md) |
 | Set up development tools and run checks | [Development](development.md) |
@@ -29,6 +30,7 @@
   - [CLI conventions](conventions/cli.md)
   - [Naming conventions](conventions/naming.md)
 - [operations/](operations/) contains the [server deployment guide](operations/server.md).
+- [roadmap/](roadmap/) records release plans, starting with the [v0.0.2 roadmap](roadmap/v0-0-2.md).
 - [research/](research/) records investigations and their sources.
   - [Codex CLI implementation references](research/codex-cli-references.md)
   - [Orchestration references](research/orchestration-references.md)
