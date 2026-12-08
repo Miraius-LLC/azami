@@ -1,6 +1,6 @@
 use azami_formation::{
     AssignmentId, MemberId, ReplayError, RoleId, Run, RunEvent, RunId, RunTransition, SeatBinding,
-    SeatingActor, SeatingChange, SeatingPlanError,
+    SeatingActor, SeatingChange, SeatingPlanError, TransitionError,
 };
 use sqlx::sqlite::SqliteRow;
 use sqlx::{FromRow, Row, Sqlite, SqliteExecutor, SqlitePool, Transaction};
@@ -71,6 +71,9 @@ pub enum LedgerError {
     SeatingPlanStale { current_revision: Vec<usize> },
     InvalidSeatingPlan(SeatingPlanError),
     RunActorRequired,
+    SeatBindingChanged,
+    RunEnded,
+    RunHasOpenAssignments,
     TargetSessionIneligible,
     ContainsSecret,
     Read,
@@ -93,6 +96,9 @@ impl LedgerError {
             Self::SeatingPlanStale { .. } => "seating_plan_stale",
             Self::InvalidSeatingPlan(error) => error.reason.code(),
             Self::RunActorRequired => "run_actor_required",
+            Self::SeatBindingChanged => "seat_binding_changed",
+            Self::RunEnded => "run_ended",
+            Self::RunHasOpenAssignments => "run_has_open_assignments",
             Self::TargetSessionIneligible => "target_session_ineligible",
             Self::ContainsSecret => "ledger_contains_secret",
             Self::Read => "ledger_read",
@@ -129,6 +135,11 @@ impl std::fmt::Display for LedgerError {
             Self::RunActorRequired => {
                 f.write_str("Use the owning Operator or current coordinator.")
             }
+            Self::SeatBindingChanged => {
+                f.write_str("The Member's current seating binding changed.")
+            }
+            Self::RunEnded => f.write_str("The Run has ended."),
+            Self::RunHasOpenAssignments => f.write_str("The Run has open Assignments."),
             Self::TargetSessionIneligible => {
                 f.write_str("Refresh the Worker observation and select an eligible session.")
             }
@@ -179,10 +190,70 @@ impl Storage {
         &self,
         entries: &[NewLedgerEvent],
     ) -> Result<LedgerCommandResult, LedgerError> {
-        match &self.pool {
-            Pool::Sqlite(pool) => append_command(pool, entries, None).await,
-            Pool::Postgres(_) => Err(LedgerError::UnsupportedBackend(Backend::Postgres)),
+        self.write_command(entries, CommandWrite::Regular).await
+    }
+
+    /// Writes an Assignment or report from a Member whose seat was already
+    /// verified by the caller's authorization policy.
+    ///
+    /// An original write requires the same binding in the transaction's Run
+    /// projection. A matching committed retry returns its recorded result.
+    ///
+    /// # Errors
+    ///
+    /// Returns a typed error if the binding changed or the Run ended, or a
+    /// ledger error if the command is invalid or cannot be committed.
+    pub async fn append_bound_member_command(
+        &self,
+        entry: &NewLedgerEvent,
+        expected: &SeatBinding,
+    ) -> Result<LedgerCommandResult, LedgerError> {
+        if !matches!(
+            entry.event.transition,
+            RunTransition::IssueAssignment { .. } | RunTransition::RecordReport { .. }
+        ) {
+            return Err(LedgerError::InvalidCommand);
         }
+        self.write_command(
+            std::slice::from_ref(entry),
+            CommandWrite::BoundMember(expected),
+        )
+        .await
+    }
+
+    /// Records a Run termination authorized by the caller.
+    ///
+    /// A Member must supply its verified seat binding. An Operator has no
+    /// seat prerequisite. The Run's open Assignments are checked in the same
+    /// transaction as the terminal Event. A matching retry returns the original result.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid command, a changed Member binding,
+    /// an ended Run, open Assignments, or a failed ledger write.
+    pub async fn append_run_end(
+        &self,
+        entry: &NewLedgerEvent,
+        actor: &SeatingActor,
+        expected: Option<&SeatBinding>,
+    ) -> Result<LedgerCommandResult, LedgerError> {
+        if entry.event.transition != RunTransition::End
+            || !matches!(
+                (actor, expected),
+                (SeatingActor::Member { .. }, Some(_)) | (SeatingActor::Operator { .. }, None)
+            )
+        {
+            return Err(LedgerError::InvalidCommand);
+        }
+        if matches!(actor, SeatingActor::Operator { operator_id } if operator_id.trim().is_empty())
+        {
+            return Err(LedgerError::InvalidEvent);
+        }
+        self.write_command(
+            std::slice::from_ref(entry),
+            CommandWrite::End { actor, expected },
+        )
+        .await
     }
 
     /// Commits a seating command using its verified actor and observation preconditions.
@@ -205,8 +276,17 @@ impl Storage {
             expected_revision,
             binding_is_current: Box::new(binding_is_current),
         };
+        self.write_command(entries, CommandWrite::Seating(preconditions))
+            .await
+    }
+
+    async fn write_command(
+        &self,
+        entries: &[NewLedgerEvent],
+        write: CommandWrite<'_>,
+    ) -> Result<LedgerCommandResult, LedgerError> {
         match &self.pool {
-            Pool::Sqlite(pool) => append_command(pool, entries, Some(preconditions)).await,
+            Pool::Sqlite(pool) => append_command(pool, entries, write).await,
             Pool::Postgres(_) => Err(LedgerError::UnsupportedBackend(Backend::Postgres)),
         }
     }
@@ -386,10 +466,61 @@ async fn recorded_range(
     Ok(legacy.into_iter().next())
 }
 
+enum CommandWrite<'a> {
+    Regular,
+    Seating(SeatingPreconditions<'a>),
+    BoundMember(&'a SeatBinding),
+    End {
+        actor: &'a SeatingActor,
+        expected: Option<&'a SeatBinding>,
+    },
+}
+
+impl<'a> CommandWrite<'a> {
+    fn actor(&self) -> Option<&'a SeatingActor> {
+        match self {
+            Self::Seating(preconditions) => Some(preconditions.actor),
+            Self::End { actor, .. } => Some(actor),
+            Self::Regular | Self::BoundMember(_) => None,
+        }
+    }
+}
+
+fn require_member_binding(
+    run: &Run,
+    member: Option<&MemberId>,
+    role: Option<&RoleId>,
+    session: Option<&str>,
+    expected: &SeatBinding,
+) -> Result<(), LedgerError> {
+    if run.is_ended() {
+        return Err(LedgerError::RunEnded);
+    }
+    let Some((member, role)) = member.zip(role) else {
+        return Err(LedgerError::SeatBindingChanged);
+    };
+    if run.occupant(role) != Some(member)
+        || run.seat_binding(member) != Some(expected)
+        || session != Some(expected.session_id.as_str())
+    {
+        return Err(LedgerError::SeatBindingChanged);
+    }
+    Ok(())
+}
+
+fn apply_single(mut run: Run, entry: &NewLedgerEvent) -> Result<Run, LedgerError> {
+    run.apply(&entry.event).map_err(|error| match error {
+        TransitionError::RunEnded => LedgerError::RunEnded,
+        TransitionError::RunHasOpenAssignments => LedgerError::RunHasOpenAssignments,
+        _ => LedgerError::InvalidEvent,
+    })?;
+    Ok(run)
+}
+
 async fn append_command(
     pool: &SqlitePool,
     entries: &[NewLedgerEvent],
-    seating: Option<SeatingPreconditions<'_>>,
+    write: CommandWrite<'_>,
 ) -> Result<LedgerCommandResult, LedgerError> {
     let first = entries.first().ok_or(LedgerError::InvalidCommand)?;
     let command = first
@@ -398,7 +529,8 @@ async fn append_command(
         .filter(|id| !id.trim().is_empty())
         .ok_or(LedgerError::InvalidCommand)?;
     let run = &first.event.run;
-    let actor = seating.as_ref().map(|preconditions| preconditions.actor);
+    let actor = write.actor();
+    let formation_order = matches!(write, CommandWrite::Seating(_));
     if entries.iter().any(|entry| {
         entry.command_id.as_deref() != Some(command)
             || &entry.event.run != run
@@ -440,21 +572,9 @@ async fn append_command(
         }
     }
 
-    let mut history: Vec<_> = read(&mut *transaction, run, i64::MAX)
-        .await?
-        .into_iter()
-        .map(|row| row.entry.event)
-        .collect();
-    if let Some(preconditions) = seating {
-        validate_seating(&mut transaction, entries, &history, preconditions).await?;
-    }
-    history.extend(entries.iter().map(|entry| entry.event.clone()));
-    let projection = Run::replay(&history).map_err(|error| match error {
-        ReplayError::InvalidSeatingPlan { source, .. } => LedgerError::InvalidSeatingPlan(source),
-        _ => LedgerError::InvalidEvent,
-    })?;
+    let projection = project_command(&mut transaction, entries, first, write).await?;
 
-    let entries = if actor.is_some() {
+    let entries = if formation_order {
         in_formation_order(entries, &projection)
     } else {
         entries.iter().collect()
@@ -479,6 +599,66 @@ async fn append_command(
         sequences,
         projection,
     })
+}
+
+async fn project_command(
+    transaction: &mut Transaction<'_, Sqlite>,
+    entries: &[NewLedgerEvent],
+    first: &NewLedgerEvent,
+    write: CommandWrite<'_>,
+) -> Result<Run, LedgerError> {
+    let run = &first.event.run;
+    let mut history: Vec<_> = read(&mut **transaction, run, i64::MAX)
+        .await?
+        .into_iter()
+        .map(|row| row.entry.event)
+        .collect();
+    match write {
+        CommandWrite::BoundMember(expected) => {
+            let projection = Run::replay(&history).map_err(|_| LedgerError::InvalidEvent)?;
+            require_member_binding(
+                &projection,
+                first.actor.member.as_ref(),
+                first.actor.role.as_ref(),
+                first.actor.session_id.as_deref(),
+                expected,
+            )?;
+            apply_single(projection, first)
+        }
+        CommandWrite::End { actor, expected } => {
+            let projection = Run::replay(&history).map_err(|_| LedgerError::InvalidEvent)?;
+            if let (
+                SeatingActor::Member {
+                    member,
+                    role,
+                    session_id,
+                },
+                Some(expected),
+            ) = (actor, expected)
+            {
+                require_member_binding(
+                    &projection,
+                    Some(member),
+                    Some(role),
+                    Some(session_id),
+                    expected,
+                )?;
+            }
+            apply_single(projection, first)
+        }
+        other => {
+            if let CommandWrite::Seating(preconditions) = other {
+                validate_seating(transaction, entries, &history, preconditions).await?;
+            }
+            history.extend(entries.iter().map(|entry| entry.event.clone()));
+            Run::replay(&history).map_err(|error| match error {
+                ReplayError::InvalidSeatingPlan { source, .. } => {
+                    LedgerError::InvalidSeatingPlan(source)
+                }
+                _ => LedgerError::InvalidEvent,
+            })
+        }
+    }
 }
 
 async fn replay_result(
@@ -512,7 +692,7 @@ async fn replay_result(
                 || (row.entry.actor.member == entry.actor.member
                     && row.entry.actor.role == entry.actor.role))
     };
-    let matches = if actor.is_some() {
+    let matches = if is_seating_event(&entries[0].event.transition) {
         // Persisted events use Formation order, while the retry supplies request order.
         let by_id: std::collections::HashMap<_, _> = recorded
             .iter()
