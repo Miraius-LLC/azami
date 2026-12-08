@@ -33,7 +33,8 @@ The terms under **Avoid** can have other meanings in their own contexts.
   an existing Run. The picker edits a draft before confirmation. A submitted
   plan carries the expected seating-plan revision and the affected
   pane-to-session binding revisions. The **seating-plan revision** changes
-  after seating changes or changes to an affected Member's open Assignments.
+  when seating changes or the set of open Assignments for an affected
+  Member changes.
 - **Reseat** moves the same Member to another Role within a Run. **Role
   transfer** gives the same Role to a new Member. **Assignment handover**
   moves an open Assignment to the successor while preserving its identity
@@ -80,7 +81,8 @@ The terms under **Avoid** can have other meanings in their own contexts.
   Policy for accepting a Candidate is pinned to its integration base.
 - **Configuration lock** constrains permitted overrides. A server
   deployment lock governs server decisions such as automatic Candidate
-  acceptance. A local lock applies to the user's own client operations.
+  acceptance. A local lock applies to the user's own CLI and picker
+  operations.
 - **Presentation language** is the viewer's language for human-readable
   interface text. Preferences are resolved by the client.
 - **Communication language** governs shared Formation communication.
@@ -156,10 +158,10 @@ The terms under **Avoid** can have other meanings in their own contexts.
   Rust hook contract. The `plugins/` directory contains implementations.
 
   **Avoid** core patch or storage adapter as names for a Plugin.
-- **Plugin host** exposes the scoped services a provider can call across
-  the public plugin boundary. A **provider** implements integration with
-  an external runtime, such as the Herdr provider's observation and
-  guarded submission operations.
+- **Plugin host** is the azami side of the public plugin boundary. The
+  Worker uses the public contract to obtain observations, request guarded
+  submission, and supply resolved non-secret settings. A **provider**
+  implements these services for an external runtime and owns its native I/O.
 - **Storage adapter** connects azami to its chosen database through the common
   storage interface.
 
