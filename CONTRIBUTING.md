@@ -49,13 +49,15 @@ Account for implementation effort and runtime cost. Use the
 claims. Keep versioning, release notes, and compatible migrations in scope
 when the change needs them.
 
-Check correctness and answer these four questions during review.
+Check correctness and answer these five questions during review.
 
 - Does a change to one rule require edits to copies, lists, or records elsewhere?
 - Does each piece support the current workflow? Leave deferred features out
   of the current specification.
 - Can the next contributor find the relevant code and tell where a change belongs?
 - Does each type, function, and crate have a clear and focused responsibility?
+- Does this add steps, things to remember, or settings for Operators, users,
+  or contributors? Is each addition necessary to protect users from harm?
 
 Remove unused code, configuration, and tests unless they serve a documented
 purpose. Verify the affected behavior after a removal with the same care as
