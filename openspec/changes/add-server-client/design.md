@@ -92,7 +92,7 @@ of a command ID field alone does not establish that guarantee. Retry safety
 can remain true when the automatic retry budget is exhausted, provided the
 caller retains and reuses the same command. Keep recovery state with the
 caller. The server owns the ledger and the committed result described in
-[`persist-run-ledger`](../persist-run-ledger/specs/run-ledger/spec.md).
+[`persist-run-ledger`](../../specs/run-ledger/spec.md).
 
 ## Failures and enrollment
 

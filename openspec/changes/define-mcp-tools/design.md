@@ -48,7 +48,7 @@ under the same authorized actor. An explicit failure carries the shared
 `retry_safe` decision and next commands.
 
 The central server authorizes the operation and uses the
-[Run ledger contract](../persist-run-ledger/specs/run-ledger/spec.md) to
+[Run ledger contract](../../specs/run-ledger/spec.md) to
 look up the recorded result or commit a new command. Command identity is
 deployment-wide. The Run, ordered transitions, and each actor's member
 and role determine intent. The original event IDs, times, sessions,
@@ -74,7 +74,7 @@ payload for version 1 transitions and the stored schema version during
 replay. The wire contract can evolve without changing those bytes.
 
 MCP mutations use the
-[shared ledger write boundary](../persist-run-ledger/specs/run-ledger/spec.md#requirement-reject-credentials-at-the-ledger-write-boundary)
+[shared ledger write boundary](../../specs/run-ledger/spec.md#requirement-reject-credentials-at-the-ledger-write-boundary)
 used by the CLI. It covers caller-supplied text in the event envelope
 and encoded payload, including Assignment summaries and acceptance
 conditions, Formation defaults from inline TOML, and event metadata.

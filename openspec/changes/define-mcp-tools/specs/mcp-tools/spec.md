@@ -75,7 +75,7 @@ without writing anything.
 ### Requirement: Use the shared ledger write boundary
 
 MCP mutations SHALL use the
-[Run ledger write boundary](../../../persist-run-ledger/specs/run-ledger/spec.md#requirement-reject-credentials-at-the-ledger-write-boundary)
+[Run ledger write boundary](../../../../specs/run-ledger/spec.md#requirement-reject-credentials-at-the-ledger-write-boundary)
 shared with CLI mutations. The tool SHALL report that boundary's rejection
 through the shared failure report and SHALL omit the submitted text and
 matched value from diagnostics.

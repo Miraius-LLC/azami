@@ -1,6 +1,6 @@
 ## Context
 
-[ADR 0004](../../../docs/adr/0004-delivery-and-state.md#phase-1-ledger-data)
+[ADR 0004](../../../../docs/adr/0004-delivery-and-state.md#phase-1-ledger-data)
 defines the envelope. The Formation domain already applies ordered lifecycle
 events, including Assignment handover, acknowledgment, and closure.
 

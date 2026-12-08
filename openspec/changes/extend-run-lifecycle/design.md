@@ -7,7 +7,7 @@ durable outcomes when seating changes or a Run ends.
 
 - [Formation vocabulary](../../../CONTEXT.md#formation)
 - [Assignment handover and lifecycle history](../establish-formation-run-lifecycle/specs/formation-run-lifecycle/spec.md)
-- [Ledger versions and command retries](../persist-run-ledger/specs/run-ledger/spec.md)
+- [Ledger versions and command retries](../../specs/run-ledger/spec.md)
 - [CLI conventions](../../../docs/conventions/cli.md)
 - [Integration queue states](../../../docs/architecture/nodes-and-checks.md#integration-queue-states)
 
