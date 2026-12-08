@@ -44,18 +44,17 @@ The approval entry point identifies the waiting device and its requested
 scope. The server alone decides and records whether to authorize the
 request.
 
-In a single v0.0.3 deployment, the same [Operator](../../../CONTEXT.md)
-owns Runs and manages deployment enrollment. Bootstrap enrolls the
-first Operator with approval permission for that deployment before
-they start their first Run. The server checks that deployment permission
-through both approval surfaces. Run ownership alone does not grant it.
+A v0.0.3 deployment has one [Operator](../../../CONTEXT.md) who manages
+deployment enrollment and owns the Runs they start. The server checks
+enrollment approval permission through both approval surfaces. Run
+ownership alone does not grant that permission.
 
-For a Client request, the server grants the requested scope only if the
-approving Operator may delegate all of it. For a Worker request, the approving Operator may grant
-only Worker scope. Worker and Member credentials cannot approve either
-kind of request. On success, the original device receives its scoped
-credential and reports completion.
-Use the same interaction on public CA, Tailscale, and LAN paths.
+The Operator approves the same short code to add another Client device
+to their own identity. The server grants only scope the Operator may
+delegate. Workers receive Worker scope under the shared enrollment flow.
+Worker and Member credentials cannot approve either kind of request.
+On success, the original device receives its scoped credential. Use
+the same interaction on public CA, Tailscale, and LAN paths.
 
 Use RFC 8628's separation of the human-entered code and the device secret,
 limited lifetime, and bounded polling. The short code identifies an
@@ -64,21 +63,25 @@ and the recorded authorization. Pairing lifetime and polling cadence
 govern the whole interaction. Each poll is a separate request using
 the existing shared client deadline and retry policy.
 
-### Bootstrap the first Operator
+### Upgrade an existing deployment
 
-When no Operator has been enrolled, the server prints a one-time
-bootstrap code in startup output restricted to the person deploying the
-server. That person uses the code to authorize the first Operator
-enrollment.
-Consume the code and create the first Operator in the same transaction.
-Expire unused bootstrap codes and invalidate them on restart. Stop
-issuing them after the first Operator is enrolled. Treat the
-bootstrap code as a secret. Exclude it from the routine log stream,
-forwarded diagnostics, approval history, and client output. The requested scope and server
-identity still belong to that first pairing attempt. Use a trusted
-server-local approval surface for private bootstrap. The security
-review must verify how that surface establishes trust before it accepts
-the bootstrap secret.
+Keep configured static Client and Worker token hashes valid with their
+v0.0.2 permissions. Treat the existing Client token as the single
+deployment Operator. An existing deployment skips first-Operator
+bootstrap and clients and Workers can continue without re-pairing.
+Preserve existing Run ownership.
+
+### Bootstrap the first Operator on a new deployment
+
+For a new deployment with no Operator, the startup log instructs the
+deployer to run `azami server first-code` on the server host. Only a
+person with access to the server data directory can retrieve the
+one-time secret. For Compose, the equivalent is
+`docker compose exec server azami server first-code`.
+Keep the secret out of startup logs and forwarded diagnostics.
+Use the code to authorize the first Operator enrollment and consume it
+in the same transaction. Expire unused codes and invalidate them on
+restart. Stop issuing them after the first Operator is enrolled.
 
 ### Bind the code to the TLS endpoint
 
@@ -113,8 +116,11 @@ HTTPS connections verify endpoint identity and certificate validity.
 A different certificate for a pinned origin requires explicit
 re-pairing. Ordinary requests fail on a pin mismatch. Only a fresh
 pairing attempt may open the tentative connection, and it replaces
-the saved pin only after successful enrollment. Failed, denied, expired, or mismatched
-pairing leaves prior trust and credentials intact. HTTP stays limited
+the saved pin only after successful enrollment. Re-pairing a Worker
+keeps its authenticated Node identity. Successful re-pairing replaces
+the pin and device credential and revokes the superseded device
+credential. Failed, denied, expired, or mismatched pairing leaves
+prior trust and credentials intact. HTTP stays limited
 to configured loopback IP literals.
 
 ### Keep discovery separate from identity
@@ -126,6 +132,18 @@ authentication. The advertised origin must match the certificate
 identity. Finding an address does not establish trust.
 
 ## Open questions
+
+- How should a deployment eventually retire a shared legacy token and
+  handle outstanding v0.0.2 pairing inputs?
+- How should a Worker prove continuity of its Node identity during
+  re-pairing without sending credentials on the tentative connection?
+- How should a deployer retrieve a new bootstrap code after expiry,
+  and how should a browser establish trust for private Web UI approval?
+- Should installations without usable platform roots have a bundled
+  root fallback, and how should pin mismatch guide users to the
+  appropriate re-pairing command?
+- What authorization model should support multiple Operators in a
+  later release?
 
 - Which reviewed code construction and transcript encoding provide a
   short entry step while binding the server certificate and the attempt?

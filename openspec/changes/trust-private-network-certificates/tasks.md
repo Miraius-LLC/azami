@@ -10,9 +10,10 @@
   approval of Worker scope, a separate device secret, expiry, and bounded
   polling. Enforce Client approval authority and test excessive scope,
   Run ownership alone, and Worker or Member approval attempts.
-- [ ] 1.2a Bootstrap only the first Operator using a one-time code in restricted
-  startup output. Verify expiry, restart invalidation, single use, refusal after
-  enrollment, and secret handling at the trusted approval surface.
+- [ ] 1.2a For new deployments, emit only the bootstrap instruction in
+  startup logs. Implement server-local `azami server first-code` and
+  verify retrieval through Compose, filesystem access, expiry, restart
+  invalidation, and single use.
 - [ ] 1.3 Use platform trust by default. Persist an origin-scoped pin after
   verified private pairing and only on successful enrollment. Keep TLS
   identity and validity checks. Report typed failures for mismatch,
@@ -34,6 +35,12 @@
   with the existing
   [enrollment store](../add-shared-config/specs/shared-config/spec.md#requirement-store-enrolled-credentials-separately)
   once that change is archived.
+- [ ] 1.5 Exercise an upgrade using existing static Client and Worker
+  tokens. Verify unchanged permissions, the existing Operator's approval
+  of an extra Client device, unchanged Run ownership, and no bootstrap.
+- [ ] 1.6 Update ADR 0003 and the CLI conventions when the v0.0.3 flow
+  ships. Describe setup, login, Worker join, and the recovery
+  commands for authentication and certificate failures.
 
 ## 2. Verify the UX and trust boundaries
 
@@ -44,7 +51,9 @@
   scope, changed certificate, and a substituted origin. Confirm failed
   attempts preserve existing trust and send no operational credential.
   Verify that certificate replacement requires explicit re-pairing and
-  that only successfully approved enrollment replaces the stored pin.
+  that only successfully approved enrollment replaces the pin and
+  device credential, revokes the old device credential, and preserves
+  the Worker's Node identity.
 - [ ] 2.3 Test setup address candidates with LAN and overlay addresses,
   manual selection, and no available private interface.
 - [ ] 2.4 Verify pairing and a Run with three Nodes over a

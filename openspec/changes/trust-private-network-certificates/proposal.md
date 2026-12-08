@@ -14,7 +14,7 @@ of the one-time pairing interaction.
 - Give Clients and Workers one enrollment flow, a short code to enter
   at a trusted approval surface, and an explicit completion result.
   Let the server own authorization and bootstrap the first Operator
-  with a one-time startup code.
+  with a one-time code retrieved on the server host.
 - Use OS trust for ordinary HTTPS. For an endpoint outside that trust,
   tie the same pairing approval to a verified server certificate pin
   stored for that origin.
@@ -40,5 +40,5 @@ The shared client owns TLS verification. Setup and server enrollment own
 pairing approval and scoped credential issuance. In v0.0.3 short-code
 approval replaces presentation of a pre-issued pairing input for both
 Clients and Workers. Preserve origin and scope checks, revocation, and
-protected credential storage. See the migration task for the v0.0.2
-requirements this proposal supersedes.
+protected credential storage. An upgrade keeps existing static token
+permissions and Run ownership. Existing deployments skip bootstrap.

@@ -2,18 +2,18 @@
 
 ### Requirement: Bootstrap the first Operator with a one-time code
 
-Before enrolling the first Operator, the server SHALL expose a
-one-time bootstrap code in startup output restricted to the person
-deploying the server. It SHALL exclude the code from routine logs and
-forwarded diagnostics, expire the code, and invalidate it on restart. It SHALL consume the code in the same
-transaction as the first Operator enrollment and disable
-bootstrap enrollment after success.
+Only a new deployment without an Operator SHALL enable bootstrap.
+The startup log SHALL direct the deployer to `azami server first-code`
+without revealing the secret. The server SHALL restrict code retrieval
+to local access to the server data directory. It SHALL expire the code,
+invalidate it on restart, consume it with the first Operator enrollment,
+and disable bootstrap after success.
 
 #### Scenario: Enroll the first Operator without an existing credential
 
-- **WHEN** no Operator exists and the person deploying the server uses the active bootstrap code
-- **THEN** the server enrolls the first Operator with the deployment's enrollment approval permission
-- **AND** the code cannot authorize any later enrollment
+- **WHEN** the deployer retrieves and uses the active code, using `docker compose exec server azami server first-code` on a Compose deployment
+- **THEN** the server enrolls the first Operator with enrollment approval permission
+- **AND** the code cannot authorize later enrollment and does not appear in server logs
 
 ### Requirement: Offer private address candidates without changing TLS policy
 
