@@ -385,9 +385,23 @@ impl Client {
         let deadline = deadline_after(client.unary_budget)?;
         let (transport, config, bearer) = client.prepare()?;
         let handshake = HandshakeServiceClient::new(transport.clone(), config.clone());
-        client
-            .handshake(&handshake, &bearer, deadline, Some(ENROLLMENT_CAPABILITY))
+        let (_, peer) = client
+            .negotiate(
+                &handshake,
+                &bearer,
+                deadline,
+                Some(ENROLLMENT_CAPABILITY),
+                None,
+            )
             .await?;
+        if !peer
+            .peer
+            .capabilities
+            .iter()
+            .any(|id| id == WORKER_CONNECTION_CAPABILITY)
+        {
+            return Err(ClientError::ProtocolIncompatible);
+        }
         let enrollment = EnrollmentServiceClient::new(transport, config);
         let response = timeout_at(
             deadline,
@@ -623,6 +637,13 @@ impl Client {
             .map_err(|_| ClientError::DeadlineExceeded)?
             .map_err(|error| self.classify_rpc_error(error))?;
         let response = response.into_owned();
+        if matches!(
+            &response.outcome,
+            Some(Outcome::Rejection(rejection))
+                if rejection.code == azami_protocol::azami::v1::handshake_rejection::Code::InvalidWorkerHeartbeatInterval
+        ) {
+            return Err(ClientError::InvalidConfiguration);
+        }
         let version = negotiated_version(&response)?;
         if required_capability.is_some_and(|required| {
             !response

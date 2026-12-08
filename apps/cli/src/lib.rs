@@ -69,7 +69,7 @@ pub enum Command {
     /// Run the enrolled Node Worker.
     Worker {
         /// Read Worker deployment settings from this TOML file.
-        #[arg(long)]
+        #[arg(long = "config", id = "worker_config")]
         config: Option<PathBuf>,
         #[command(subcommand)]
         action: Option<WorkerCommand>,

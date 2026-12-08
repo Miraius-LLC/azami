@@ -129,28 +129,12 @@ async fn run_worker(
     let unary_deadline_ms = settings.unary_deadline_ms.value.get();
     match action {
         Some(WorkerCommand::Join { server }) => {
-            let timing = worker_deployment(deployment)?;
+            worker_deployment(deployment)?;
             let origin = canonical_worker_origin(&server)
                 .ok_or_else(|| worker_failure(ClientError::EndpointRejected))?;
             let issued = Client::enroll_worker(&origin, unary_deadline_ms, input_credential()?)
                 .await
                 .map_err(worker_failure)?;
-            let client = Client::new(
-                &origin,
-                unary_deadline_ms,
-                Credential::Worker(issued.credential.clone()),
-            )
-            .map_err(worker_failure)?;
-            let connected = client
-                .connect_worker(azami_client::WorkerHandshake {
-                    heartbeat_interval_ms: timing.heartbeat_interval_ms.get(),
-                    ..Default::default()
-                })
-                .await
-                .map_err(worker_failure)?;
-            if connected.node_id() != issued.node_id {
-                return Err(worker_failure(ClientError::ProtocolIncompatible));
-            }
             WorkerIdentity {
                 origin,
                 credential: issued.credential.expose_secret().to_owned(),

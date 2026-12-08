@@ -546,6 +546,7 @@ async fn revoke_worker(
     axum::extract::Path(node): axum::extract::Path<String>,
 ) -> Result<axum::http::StatusCode, ConnectError> {
     let manager = worker_manager(&principal)?;
+    // Revocation is idempotent for a Node that has already been revoked or removed.
     transport.revoke(&manager, &node).await?;
     Ok(axum::http::StatusCode::NO_CONTENT)
 }

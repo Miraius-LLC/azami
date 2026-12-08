@@ -12,7 +12,9 @@ connect without a new pairing input? The Worker connection budget is p95 below
 The tests use an enrolled Worker, SQLite on a local filesystem, and a real
 loopback server. The standard tests exercise one-time registration, Operator
 authorization, durable restart, lifetime fencing, and automatic connection on
-the next Worker start. The server registry test offers messages directly to
+the next Worker start. An incompatible heartbeat is rejected after enrollment
+and the Worker retains its saved credential for the next start. The server
+registry test offers messages directly to
 the active stream and checks that replacement, expiration, and stream closure
 fence the old generation. Message execution and receipt reconciliation use
 their own acceptance fixtures.

@@ -13,6 +13,7 @@ cli-command-migrate = サーバーのデータベース設定を使い、未適�
 cli-command-help = コマンドのヘルプを表示します。
 cli-option-lang = 表示言語を指定します。このオプションは azami の直後に置いてください。
 cli-option-config = この TOML ファイルからサーバー設定を読み込みます。
+cli-option-worker-config = この TOML ファイルから Worker のデプロイ設定を読み込みます。
 cli-option-listen = 設定済みの API 待ち受けアドレスを上書きします。
 cli-option-bind-address = 設定済みのポートを維持したまま API のバインドアドレスを上書きします。
 cli-option-check-ready = ループバックの準備状態を確認して終了します。

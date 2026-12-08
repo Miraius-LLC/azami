@@ -45,6 +45,16 @@ fn executable_localizes_root_and_nested_help_using_display_precedence() {
 
     for (args, environment, expected) in [
         (
+            &["--lang", "ja", "worker", "--help"][..],
+            "en",
+            &["Worker のデプロイ設定", "--config"][..],
+        ),
+        (
+            &["--lang", "en", "worker", "--help"][..],
+            "ja",
+            &["Read Worker deployment settings", "--config"][..],
+        ),
+        (
             &["--lang", "ja", "--help"][..],
             "en",
             &["使い方:", "フォーメーションを調整", "--lang", "使用例:"][..],
@@ -913,8 +923,18 @@ mod worker_connection {
             .output()
             .unwrap();
         assert_eq!(invalid.status.code(), Some(78), "{invalid:?}");
+        fixture.directory.write(
+            "long-heartbeat.toml",
+            "[worker]\nheartbeat_interval_ms = 20000\n",
+        );
         let mut join = fixture.directory.azami();
-        join.args(["worker", "join", &fixture.origin]);
+        join.args([
+            "worker",
+            "--config",
+            "long-heartbeat.toml",
+            "join",
+            &fixture.origin,
+        ]);
         let input = link.pairing_input.clone();
         let joined = tokio::task::spawn_blocking(move || {
             use secrecy::ExposeSecret as _;
@@ -933,6 +953,18 @@ mod worker_connection {
         assert!(joined.status.success(), "{joined:?}");
         assert!(joined.stdout.is_empty(), "{joined:?}");
         assert!(joined.stderr.is_empty(), "{joined:?}");
+        let mut start = fixture.directory.azami();
+        start.args(["worker", "--config", "long-heartbeat.toml"]);
+        let rejected = tokio::task::spawn_blocking(move || start.output().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(rejected.status.code(), Some(78), "{rejected:?}");
+        super::assert_failure(
+            &rejected.stderr,
+            "invalid_configuration",
+            false,
+            "azami worker --help",
+        );
         let identity = azami_config::WorkerIdentity::load(
             &fixture.directory.0.join("xdg/azami/worker-enrollment"),
         )
@@ -1033,6 +1065,7 @@ mod worker_connection {
         assert_ne!(first_generation, second_generation);
         let current = client.connect_worker(report()).await.unwrap();
         let mut reconnected_stream = current.subscribe_deliveries().await.unwrap();
+        operator.revoke_worker(&link.node_id).await.unwrap();
         operator.revoke_worker(&link.node_id).await.unwrap();
         assert!(
             timeout(Duration::from_secs(1), reconnected_stream.receive())

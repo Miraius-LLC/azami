@@ -1,9 +1,7 @@
 use std::time::{Duration, Instant};
 
 use azami_config::ServerCredentialLifetimes;
-use azami_server::worker_access::{
-    EnrollmentScope, PairingOutcome, WorkerManagement, WorkerPrincipal,
-};
+use azami_server::worker_access::{WorkerManagement, WorkerPrincipal};
 
 #[test]
 fn only_the_operator_can_manage_workers() {
@@ -11,101 +9,6 @@ fn only_the_operator_can_manage_workers() {
     assert!(WorkerManagement::authorize(WorkerPrincipal::CoordinatorMember).is_none());
     assert!(WorkerManagement::authorize(WorkerPrincipal::Member).is_none());
     assert!(WorkerManagement::authorize(WorkerPrincipal::Worker).is_none());
-}
-
-#[tokio::test]
-async fn a_pairing_link_is_bound_to_its_origin_and_scope_and_consumed_once() {
-    let now = Instant::now();
-    let lifetimes = ServerCredentialLifetimes::resolve(None, Some(10)).unwrap();
-    let management = WorkerManagement::authorize(WorkerPrincipal::Operator).unwrap();
-    let mut link = management.pairing_link("https://example.com", "node-1", now, lifetimes);
-
-    let register = async |_: &str| Ok::<(), &str>(());
-    assert_eq!(
-        link.redeem(
-            "https://example.org",
-            EnrollmentScope::Worker,
-            now,
-            register
-        )
-        .await,
-        Ok(PairingOutcome::OriginMismatch)
-    );
-    assert_eq!(
-        link.redeem(
-            "https://example.com",
-            EnrollmentScope::Client,
-            now,
-            register
-        )
-        .await,
-        Ok(PairingOutcome::ScopeMismatch)
-    );
-    assert_eq!(
-        link.redeem(
-            "https://example.com",
-            EnrollmentScope::Worker,
-            now,
-            async |_| Err("registration failed")
-        )
-        .await,
-        Err("registration failed")
-    );
-    let mut registrations = 0;
-    assert_eq!(
-        link.redeem(
-            "https://example.com",
-            EnrollmentScope::Worker,
-            now,
-            async |node| {
-                assert_eq!(node, "node-1");
-                registrations += 1;
-                Ok::<(), &str>(())
-            }
-        )
-        .await,
-        Ok(PairingOutcome::Enrolled("node-1"))
-    );
-    assert_eq!(
-        link.redeem(
-            "https://example.com",
-            EnrollmentScope::Worker,
-            now,
-            async |_| {
-                registrations += 1;
-                Ok::<(), &str>(())
-            }
-        )
-        .await,
-        Ok(PairingOutcome::RequestNewLink)
-    );
-    assert_eq!(registrations, 1);
-
-    let mut expired = management.pairing_link("https://example.com", "node-1", now, lifetimes);
-    assert_eq!(
-        expired
-            .redeem(
-                "https://example.com",
-                EnrollmentScope::Worker,
-                now + Duration::from_millis(10),
-                register,
-            )
-            .await,
-        Ok(PairingOutcome::RequestNewLink)
-    );
-    let mut revoked = management.pairing_link("https://example.com", "node-1", now, lifetimes);
-    management.revoke_pairing_link(&mut revoked);
-    assert_eq!(
-        revoked
-            .redeem(
-                "https://example.com",
-                EnrollmentScope::Worker,
-                now,
-                register
-            )
-            .await,
-        Ok(PairingOutcome::RequestNewLink)
-    );
 }
 
 #[test]
@@ -379,27 +282,29 @@ async fn issued_member_credentials_can_apply_seating_within_the_repository_scope
         .unwrap()
         .unwrap();
 
-    let management = WorkerManagement::authorize(WorkerPrincipal::Operator).unwrap();
+    // A registered Worker's credential is still outside the Member bearer store.
     let origin = "https://example.com";
-    let mut pairing = management.pairing_link(origin, node, now, lifetimes);
-    let mut worker_credential = None;
-    assert_eq!(
-        pairing
-            .redeem(
-                origin,
-                EnrollmentScope::Worker,
-                now,
-                async |enrolled_node| {
-                    assert_eq!(enrolled_node, node);
-                    worker_credential = Some(SecretString::from("worker-enrollment-fixture"));
-                    Ok::<_, std::convert::Infallible>(())
-                }
-            )
+    let worker_credential = SecretString::from("worker-enrollment-fixture");
+    let worker_digest = {
+        use secrecy::ExposeSecret as _;
+        use sha2::{Digest as _, Sha256};
+        Sha256::digest(worker_credential.expose_secret().as_bytes()).into()
+    };
+    let pairing_digest = [1; 32];
+    assert!(
+        storage
+            .create_worker_pairing(node, origin, &pairing_digest, 20)
             .await
-            .unwrap(),
-        PairingOutcome::Enrolled(node),
+            .unwrap()
     );
-    let worker_credential = worker_credential.unwrap();
+    assert_eq!(
+        storage
+            .redeem_worker_pairing(origin, &pairing_digest, &worker_digest, 10)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some(node)
+    );
     let changes = [SeatingChange::Add {
         role: reviewer.clone(),
         member: reviewer_member.clone(),

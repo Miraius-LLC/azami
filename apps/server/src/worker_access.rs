@@ -4,10 +4,7 @@ mod member_tokens;
 
 pub use member_tokens::MemberCredentials;
 
-use std::{
-    collections::HashSet,
-    time::{Duration, Instant},
-};
+use std::{collections::HashSet, time::Instant};
 
 use azami_config::ServerCredentialLifetimes;
 use azami_formation::{MemberId, Run};
@@ -29,80 +26,6 @@ pub struct WorkerManagement(());
 impl WorkerManagement {
     pub fn authorize(principal: WorkerPrincipal) -> Option<Self> {
         (principal == WorkerPrincipal::Operator).then_some(Self(()))
-    }
-
-    /// Create the state behind a Worker pairing link.
-    ///
-    /// Use the canonical server origin. In the transport adapter, associate
-    /// the link token with this state without retaining the bearer value.
-    pub fn pairing_link(
-        &self,
-        origin: &str,
-        node_id: &str,
-        now: Instant,
-        lifetimes: ServerCredentialLifetimes,
-    ) -> PairingLink {
-        PairingLink {
-            origin: origin.to_owned(),
-            node_id: node_id.to_owned(),
-            issued_at: now,
-            lifetime: lifetimes.worker_pairing_link(),
-            active: true,
-        }
-    }
-
-    pub fn revoke_pairing_link(&self, link: &mut PairingLink) {
-        link.active = false;
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum EnrollmentScope {
-    Client,
-    Worker,
-}
-
-#[derive(Debug, Eq, PartialEq)]
-pub enum PairingOutcome<'a> {
-    Enrolled(&'a str),
-    OriginMismatch,
-    ScopeMismatch,
-    RequestNewLink,
-}
-
-/// State associated with one authenticated presentation of a pairing link.
-pub struct PairingLink {
-    origin: String,
-    node_id: String,
-    issued_at: Instant,
-    lifetime: Duration,
-    active: bool,
-}
-
-impl PairingLink {
-    /// Redeem a recognized link for its assigned Node.
-    ///
-    /// Consume the link after the registration transaction succeeds. The
-    /// origin comes from the server's canonical origin.
-    pub async fn redeem<E>(
-        &mut self,
-        origin: &str,
-        scope: EnrollmentScope,
-        now: Instant,
-        register: impl AsyncFnOnce(&str) -> Result<(), E>,
-    ) -> Result<PairingOutcome<'_>, E> {
-        if !self.active || now.duration_since(self.issued_at) >= self.lifetime {
-            return Ok(PairingOutcome::RequestNewLink);
-        }
-        if origin != self.origin {
-            return Ok(PairingOutcome::OriginMismatch);
-        }
-        if scope != EnrollmentScope::Worker {
-            return Ok(PairingOutcome::ScopeMismatch);
-        }
-        register(&self.node_id).await?;
-        self.active = false;
-        Ok(PairingOutcome::Enrolled(&self.node_id))
     }
 }
 
