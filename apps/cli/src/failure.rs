@@ -23,7 +23,9 @@ pub enum Failure {
     WorkerUnavailable,
     Worker {
         error: ClientError,
+        retry_command: Option<&'static str>,
     },
+    WorkerCredentialStore,
     McpUnavailable,
     OutputFailed(#[source] std::io::Error),
     Client {
@@ -92,41 +94,37 @@ impl Failure {
                 };
                 ("not_implemented", false, next, 69)
             }
-            Self::Worker { error } => {
-                let next = match error.next_action() {
-                    RecoveryAction::RestoreEnrollment => "azami worker join --help",
-                    RecoveryAction::UpdateClient => "azami --version",
-                    _ => "azami worker --help",
-                };
-                (error.code(), false, next, error.exit_code())
-            }
+            Self::Worker {
+                error,
+                retry_command,
+            } => client_classification(
+                *error,
+                *retry_command,
+                "azami worker --help",
+                "azami worker join --help",
+                "azami worker --help",
+            ),
+            Self::WorkerCredentialStore => (
+                "invalid_configuration",
+                false,
+                "azami worker join --help",
+                78,
+            ),
             Self::OutputFailed(_) => ("output_failed", false, "azami --help", 74),
             Self::Client {
                 error,
                 retry_command,
                 inspect_command,
-            } => {
-                let inspect = inspect_command
+            } => client_classification(
+                *error,
+                retry_command.as_deref(),
+                inspect_command
                     .as_deref()
                     .filter(|command| !command.trim().is_empty())
-                    .unwrap_or("azami status");
-                let (retry_safe, next) = match error.next_action() {
-                    RecoveryAction::RetrySameOperation => match retry_command
-                        .as_deref()
-                        .filter(|command| !command.trim().is_empty())
-                    {
-                        Some(command) => (error.retry_safe(), command),
-                        None => (false, inspect),
-                    },
-                    RecoveryAction::InspectOutcome => (false, inspect),
-                    RecoveryAction::InspectConfiguration => (false, "azami config explain"),
-                    RecoveryAction::RestoreEnrollment => (false, "azami setup"),
-                    RecoveryAction::RestoreMember => (false, "azami status"),
-                    RecoveryAction::UpdateClient => (false, "azami update"),
-                    RecoveryAction::CheckVersion => (false, "azami --version"),
-                };
-                (error.code(), retry_safe, next, error.exit_code())
-            }
+                    .unwrap_or("azami status"),
+                "azami setup",
+                "azami config explain",
+            ),
             Self::CheckFailed { next_command } => ("check_failed", false, next_command.as_str(), 3),
             Self::Timeout { retry_command } => ("timeout", true, retry_command.as_str(), 124),
             Self::ResourceExhausted { retry_command } => {
@@ -147,6 +145,7 @@ impl Failure {
         let key = match self {
             Self::InvalidMigrationOptions => "cli-error-invalid-migrate-arguments".to_owned(),
             Self::WorkerUnavailable => "cli-error-worker-not-implemented".to_owned(),
+            Self::WorkerCredentialStore => "cli-error-worker-credential-store".to_owned(),
             Self::McpUnavailable => "cli-error-mcp-not-implemented".to_owned(),
             _ => format!("cli-error-{}", code.replace('_', "-")),
         };
@@ -158,6 +157,30 @@ impl Failure {
             _ => message,
         }
     }
+}
+
+fn client_classification<'a>(
+    error: ClientError,
+    retry_command: Option<&'a str>,
+    inspect: &'a str,
+    enrollment: &'static str,
+    configuration: &'static str,
+) -> (&'static str, bool, &'a str, u8) {
+    let next = match error.next_action() {
+        RecoveryAction::RetrySameOperation => {
+            if let Some(command) = retry_command.filter(|command| !command.trim().is_empty()) {
+                return (error.code(), error.retry_safe(), command, error.exit_code());
+            }
+            inspect
+        }
+        RecoveryAction::InspectOutcome => inspect,
+        RecoveryAction::InspectConfiguration => configuration,
+        RecoveryAction::RestoreEnrollment => enrollment,
+        RecoveryAction::RestoreMember => "azami status",
+        RecoveryAction::UpdateClient => "azami update",
+        RecoveryAction::CheckVersion => "azami --version",
+    };
+    (error.code(), false, next, error.exit_code())
 }
 
 impl fmt::Display for FailureReport<'_> {
@@ -176,3 +199,45 @@ impl fmt::Display for FailureReport<'_> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod worker_diagnostics {
+    use super::*;
+
+    #[test]
+    fn worker_failures_use_the_shared_client_classification() {
+        for (error, code, exit, retry, next) in [
+            (
+                ClientError::Unavailable,
+                "client_unavailable",
+                8,
+                true,
+                "azami worker",
+            ),
+            (
+                ClientError::ProtocolIncompatible,
+                "client_protocol_incompatible",
+                13,
+                false,
+                "azami update",
+            ),
+            (
+                ClientError::ServerErrorUnknown,
+                "client_server_error_unknown",
+                14,
+                false,
+                "azami --version",
+            ),
+        ] {
+            let failure = Failure::Worker {
+                error,
+                retry_command: Some("azami worker"),
+            };
+            let report = failure.report();
+            assert_eq!(report.code, code);
+            assert_eq!(report.exit_code, exit);
+            assert_eq!(report.retry_safe, retry);
+            assert_eq!(report.next_commands, [next]);
+        }
+    }
+}

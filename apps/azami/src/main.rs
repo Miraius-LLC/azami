@@ -140,7 +140,7 @@ async fn run_worker(
                 credential: issued.credential.expose_secret().to_owned(),
             }
             .save(&identity_path)
-            .map_err(worker_config_failure)
+            .map_err(|_| Failure::WorkerCredentialStore)
         }
         Some(WorkerCommand::Pairing { server }) => {
             // This command intentionally writes the one-use secret to the terminal.
@@ -182,7 +182,7 @@ async fn run_worker(
                 if error.kind() == io::ErrorKind::NotFound {
                     worker_failure(ClientError::AuthenticationFailed)
                 } else {
-                    worker_config_failure(error)
+                    Failure::WorkerCredentialStore
                 }
             })?;
             let origin = settings
@@ -207,7 +207,10 @@ async fn run_worker(
                 async |_| Err(ClientError::ProtocolIncompatible),
             )
             .await
-            .map_err(worker_failure)
+            .map_err(|error| Failure::Worker {
+                error,
+                retry_command: deployment.is_none().then_some("azami worker"),
+            })
         }
     }
 }
@@ -252,7 +255,10 @@ fn worker_shutdown() -> Result<impl Future<Output = ()>, Failure> {
 }
 
 fn worker_failure(error: ClientError) -> Failure {
-    Failure::Worker { error }
+    Failure::Worker {
+        error,
+        retry_command: None,
+    }
 }
 
 fn worker_config_failure(_: impl std::error::Error) -> Failure {
