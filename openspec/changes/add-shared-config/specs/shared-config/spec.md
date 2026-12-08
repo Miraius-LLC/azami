@@ -211,9 +211,10 @@ origin. The value does not activate automatic acceptance.
 ### Requirement: Require a guaranteed Message Delivery route
 
 The Worker SHALL support verified native routes for Claude Code and
-Codex. Herdr text handoff is deferred until after v0.0.2 and SHALL
-require a host-enforced expected-session precondition. A Message with no guaranteed route SHALL stay visibly
-deferred and SHALL notify the coordinator.
+Codex. The guarded host route through Herdr is deferred until after
+v0.0.2 and SHALL require a host-enforced expected-session precondition.
+A Message with no guaranteed route SHALL stay visibly deferred and SHALL
+notify the coordinator.
 
 #### Scenario: Show a Delivery with no guaranteed route
 
@@ -224,9 +225,10 @@ deferred and SHALL notify the coordinator.
 
 The authorized operator of a Run and its current coordinator Member
 SHALL be able to perform seating, Run start, and Run end. The operator
-uses their Client credential. The Member uses a short-lived token issued
-by the Worker following pane and session verification. The resulting
-Event SHALL record the acting identity and kind.
+uses their Client credential. The Member uses a short-lived Member token
+issued by the server after the Worker verifies the pane-to-session
+binding locally. The resulting Event SHALL record the acting identity
+and kind.
 
 #### Scenario: Distinguish an operator action from a Member action
 
@@ -245,7 +247,7 @@ language field. Both repository values SHALL be language tags such as
 
 #### Scenario: Use two presentations with the same repository policy
 
-- **WHEN** two users select different display languages for the same repository
+- **WHEN** two users select different presentation languages for the same repository
 - **THEN** their interfaces use their respective language preferences
 - **AND** the Formation applies the same repository communication and artifact rules for both
 

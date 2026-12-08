@@ -27,7 +27,7 @@ client. The Worker collects Herdr observations and reports them to the
 server. The picker does not open its own Herdr observation stream or read
 observations through a parallel Worker host operation. The picker carries
 the affected pane-to-session binding revisions from that view in its
-seating proposal. The picker and Run lifecycle contracts own those
+seating plan. The picker and Run lifecycle contracts own those
 preconditions and the server's freshness check. The binding revision is
 distinct from the command ID and the server's ledger sequence.
 
@@ -122,8 +122,9 @@ policy and TLS verification failures direct the caller to inspect the
 resolved origin with `azami config explain`. For a rejected Client or
 Worker credential, direct the caller to restore enrollment with
 `azami setup`. For a rejected Member token, direct the caller to the
-Worker to verify the intended pane and session and issue a fresh token.
-Once the binding is restored, `azami status` from that Member session
+Worker to verify the intended pane and session locally. The server
+issues a fresh Member token after that verification. Once the binding
+is restored, `azami status` from that Member session
 checks the current Run state. This recovery does not replay the failed
 command or switch actors. An incompatible protocol directs the caller
 to `azami update`. For retry-safe calls, offer the caller's retry

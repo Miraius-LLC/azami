@@ -133,11 +133,11 @@ caller to inspect recorded state.
 Failure output SHALL include the registered enum code, retry safety,
 next commands, and the registered process exit status. The CLI SHALL
 offer JSON for success and failure. It SHALL render terminal prose in the
-selected display language and JSON diagnostic text in English through
+selected presentation language and JSON diagnostic text in English through
 shared i18n. An explicit `--lang` SHALL appear immediately after the
 executable.
 
-#### Scenario: Keep JSON diagnostics independent of display language
+#### Scenario: Keep JSON diagnostics independent of presentation language
 
 - **WHEN** a caller repeats the same failing invocation against the same server state with a leading `--lang ja` and then `--lang en`
 - **THEN** the terminal diagnostics use the selected language

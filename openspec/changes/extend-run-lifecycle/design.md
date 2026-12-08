@@ -342,7 +342,7 @@ command target remains part of the intent.
 Map stable typed outcomes to CLI failure reports with the same values in
 human-readable and JSON modes. Distinguish lifecycle conflicts from
 permission failures, invalid arguments, and runtime failures. The
-shared client retains exit 15 for rejected Member credentials and its
+shared client retains exit 15 for rejected Member tokens and its
 transport exit mappings. The operation contract leaves CLI command spelling to the implementation,
 which supplies concrete next commands in each report.
 

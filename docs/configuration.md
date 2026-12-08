@@ -24,9 +24,10 @@ listen = "127.0.0.1:7420"
 health_port = 7421
 ```
 
-The server uses `[server]`. The display preference `lang` belongs in the
-user file, and its CLI and picker integration is planned. To supply API
-connection settings to a client that uses the shared resolver, set
+The server uses `[server]`. The presentation language preference
+`lang` belongs in the user file, and its CLI and picker integration is
+planned. To supply API connection settings to a client that uses the
+shared resolver, set
 `server_url` to a credential-free HTTP or HTTPS origin. The
 [key registry](../openspec/changes/add-shared-config/keys.md) lists
 the keys each layer accepts. For invalid shared TOML, correct the version,
@@ -66,8 +67,8 @@ configuration sources in effect.
 
 The file declares `version = 1` and can hold versioned workflow
 settings, such as the communication and artifact language for a Run.
-Display preferences remain personal. Server startup and migration use
-their deployment settings without loading repository policy.
+Presentation language preferences remain personal. Server startup and
+migration use their deployment settings without loading repository policy.
 
 ### Verification settings
 

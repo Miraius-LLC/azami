@@ -17,17 +17,17 @@ text and identifiers SHALL retain their original values.
 - **THEN** CLI help, diagnostics, and status text and the picker's labels, prompts, and feedback use Japanese messages
 - **AND** Formation names and CLI command syntax retain their original values
 
-### Requirement: Keep display language independent of repository policies
+### Requirement: Keep presentation language independent of repository policies
 
-Display language SHALL be a per-user or per-request preference with
+Presentation language SHALL be a per-user or per-request preference with
 no repository configuration key. Client renderers SHALL resolve it
 independently of repository communication and artifact policies and
 preserve Message, Assignment, and report text.
 
 #### Scenario: View one repository in different languages
 
-- **WHEN** two users choose English and Japanese display languages for the same repository, which sets communication and artifact languages
-- **THEN** each user sees Azami controls in the selected display language
+- **WHEN** two users choose English and Japanese presentation languages for the same repository, which sets communication and artifact languages
+- **THEN** each user sees Azami controls in the selected presentation language
 - **AND** both see the same Message, Assignment, and report text and share the same repository policies
 
 ### Requirement: Localize CLI help before parsing the command
@@ -179,21 +179,21 @@ An incompatible argument contract SHALL use a new key.
 
 #### Scenario: Display a deferred Delivery in the viewer's language
 
-- **WHEN** a client reads a Delivery deferred because no eligible native route or session-guarded host route was available
+- **WHEN** a client reads a Delivery deferred because no eligible native route or guarded host route was available
 - **THEN** it renders the recorded pending outcome in the viewer's language
-- **AND** the recorded facts are the same across display languages
+- **AND** the recorded facts are the same across presentation languages
 
 ### Requirement: Localize labels for recorded lifecycle actors
 
 A human-facing client SHALL render the label for the recorded lifecycle
-actor in its display language and preserve the recorded actor kind and
+actor in its presentation language and preserve the recorded actor kind and
 identity.
 
 #### Scenario: Compare labels for an operator and a coordinator Member
 
 - **WHEN** a client displays lifecycle Events attributed to an operator and to a coordinator Member
 - **THEN** each event displays the localized label for its recorded actor kind
-- **AND** changing the display language preserves the recorded actor kind and identity
+- **AND** changing the presentation language preserves the recorded actor kind and identity
 
 ### Requirement: Expose reusable localization and message values
 
@@ -248,7 +248,7 @@ server error facts with the request's selected language.
 - **THEN** the Web presentation layer renders Japanese HTML even if the API server runs with an English locale
 - **AND** an English request can receive English HTML from the same deployment
 
-#### Scenario: Prefer an explicit Web display language
+#### Scenario: Prefer an explicit Web presentation language
 
 - **WHEN** a viewer explicitly selects English and the browser prefers Japanese
 - **THEN** the Web presentation layer renders English for that viewer

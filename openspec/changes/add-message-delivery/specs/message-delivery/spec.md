@@ -43,18 +43,19 @@ IDs and route candidates.
 For `HAND_OFF`, the Worker SHALL verify the destination session and
 support Claude Code and Codex native input. It SHALL try verified
 `AgentDefinition.native_routes` in order, advancing only on evidence
-of no input. After v0.0.2, Herdr MAY follow exhausted native routes only under
-`delivery.allow_herdr` and a host-enforced expected-session guard.
+of no input. After v0.0.2, the Worker MAY use the guarded host route
+through Herdr after exhausting native routes, and only under
+`delivery.allow_herdr` and a host-enforced expected-session precondition.
 
 #### Scenario: Use an applicable native route
 
 - **WHEN** the target is an existing Claude Code or Codex session with verified native availability
 - **THEN** the Worker uses that runtime's native route for the offered Delivery
 
-#### Scenario: Use Herdr after a known native non-submission
+#### Scenario: Use the guarded host route after a known native non-submission
 
 - **WHEN** Herdr text handoff is available after v0.0.2, native input was unavailable or rejected before any input, and the Herdr host can guarantee submission to the same live session
-- **THEN** the Worker may use the Herdr route if the native candidates are exhausted and server deployment policy enables it
+- **THEN** the Worker may use the guarded host route through Herdr if the native candidates are exhausted and server deployment policy enables it
 - **AND** the handoff stays associated with the same Delivery
 
 #### Scenario: Defer after an ambiguous submission
@@ -279,7 +280,7 @@ CLI send requests SHALL use the central API's authorized Run
 recipient and command identity. They SHALL expose Message identity and
 the Delivery outcome recorded for that command. The Message body,
 stage identifiers, and structured error facts SHALL remain independent
-of the caller's presentation locale.
+of the caller's presentation language.
 
 Formation sends through MCP follow after v0.0.2 and use the same intent.
 
@@ -293,10 +294,11 @@ Formation sends through MCP follow after v0.0.2 and use the same intent.
 
 The Message delivery path SHALL preserve the text submitted by agents.
 Both `[language].communication` and `[language].artifact` SHALL be
-language tags in `azami.toml`. Presentation language SHALL resolve
-independently through personal settings.
+language tags in the
+[repository policy](../../../../../docs/configuration.md#repository-policy).
+Presentation language SHALL resolve independently through personal settings.
 
-#### Scenario: View one Formation in different display languages
+#### Scenario: View one Formation in different presentation languages
 
 - **WHEN** two users choose different presentation languages for the same repository
 - **THEN** each surface renders its own interface language

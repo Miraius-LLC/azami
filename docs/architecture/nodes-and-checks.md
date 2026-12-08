@@ -22,9 +22,9 @@ what the process does and how to interpret its results.
 
 ## How checks are selected and run
 
-The repository defines check selection in the checks section of
-`azami.toml`. The policy can select a repository tool that receives
-the Candidate's fixed `base..head` range or map changed paths to check
+The repository defines check selection in the checks section of the
+[repository policy](../configuration.md#repository-policy). The policy
+can select a repository tool that receives the Candidate's fixed `base..head` range or map changed paths to check
 commands. The full repository check suite
 is the fallback when selection is unconfigured or any changed file falls
 outside the classification. An unclassified change continues through

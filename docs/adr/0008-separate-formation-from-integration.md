@@ -40,9 +40,11 @@ the identity of the Member and the rationale for the Assignment.
 
 ### Candidate acceptance and roles
 
-azami evaluates the repository policy in `azami.toml` for required checks,
-CI, and independent review. This policy also defines check selection and
-supersedes the separate verification file in the original ADR 0007 design.
+azami evaluates the
+[repository policy](../configuration.md#repository-policy) for required
+checks, CI, and independent review. This policy also defines check
+selection and supersedes the separate verification file in the original
+ADR 0007 design.
 Formation applies the policy as follows.
 
 - In v0.0.2, the coordinator decides whether to accept each eligible

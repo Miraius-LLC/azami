@@ -19,15 +19,15 @@ deferred until after v0.0.2 and will use the same client.
 The CLI-hosted Herdr picker SHALL read the server's view of Worker
 observations through `azami-client`. It SHALL use that view as its
 observation source and forward the affected pane-to-session binding
-revisions in seating proposals, as defined by the picker and Run lifecycle
+revisions in seating plans, as defined by the picker and Run lifecycle
 contracts. A binding revision is an observation precondition supplied by
 the server. The client SHALL leave ledger sequencing to the server.
 
-#### Scenario: Reject a seating proposal based on stale observations
+#### Scenario: Reject a seating plan based on stale observations
 
-- **WHEN** the picker submits a seating proposal with a binding revision from the displayed observation
+- **WHEN** the picker submits a seating plan with a binding revision from the displayed observation
 - **AND** the affected binding has changed on the server
-- **THEN** the server rejects the stale proposal without applying it
+- **THEN** the server rejects the stale plan without applying it
 - **AND** the picker can refresh the server view through the same client
 
 ### Requirement: Connect with protected configuration
@@ -83,11 +83,11 @@ token. The Worker connection contract owns issuance and verification of
 Member tokens. The Run lifecycle contract owns authorization for each
 operation and attribution in the resulting Event.
 
-#### Scenario: Submit a seating proposal as the Run operator
+#### Scenario: Submit a seating plan as the Run operator
 
-- **WHEN** the operator submits a seating proposal in the picker with their own Client credential
+- **WHEN** the operator submits a seating plan in the picker with their own Client credential
 - **THEN** the client sends that credential
-- **AND** the server records the operator as the actor when it applies the proposal
+- **AND** the server records the operator as the actor when it applies the plan
 
 #### Scenario: End a Run as its current coordinator
 
@@ -98,7 +98,7 @@ operation and attribution in the resulting Event.
 #### Scenario: Refuse a Member action after the session binding changes
 
 - **WHEN** a Worker cannot verify the pane-to-session binding for a Member requesting a token
-- **THEN** the Worker does not issue the token
+- **THEN** the server does not issue a Member token for that unverified binding
 - **AND** the calling surface does not submit the command with another actor's credential
 
 ### Requirement: Negotiate a compatible protocol
@@ -219,7 +219,7 @@ rejected authentication as follows.
 - **THEN** the client reports `client_authentication_failed` without echoing the credential
 - **AND** the CLI exits with status 12 and directs the caller to restore enrollment with `azami setup`
 
-### Requirement: Recover a rejected Member credential through the Worker
+### Requirement: Recover a rejected Member token through the Worker
 
 The client SHALL classify rejected Member tokens separately from rejected
 enrollment credentials.
@@ -232,7 +232,7 @@ enrollment credentials.
 
 - **WHEN** the server rejects the supplied Member token as invalid or expired
 - **THEN** the client reports `client_member_credential_rejected` without exposing the token or replaying the command
-- **AND** the CLI exits with status 15 and directs the caller to the Worker for a fresh token after binding verification
+- **AND** the CLI exits with status 15 and directs the caller to the Worker for binding verification before the server issues a fresh Member token
 - **AND** the caller uses no other actor's credential to recover the Member operation
 
 ### Requirement: Classify compatibility and unknown server failures
