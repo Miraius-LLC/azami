@@ -249,7 +249,9 @@ guards. The caller owns authorization, persistence, and retry policy.
 The interface exercise uses a mailbox fixture with independent keys and
 verbatim text. Dependency checks cover the Worker edge and keep the
 message crate free of workspace dependencies. The Worker exercises both
-bundled native route definitions separately. This work introduces no live
+bundled native route definitions separately. The v0.0.2 Worker route
+selector defers when neither native route can submit. Herdr text
+submission is deferred to a later release. This work introduces no live
 transport or latency result.
 
 ## v0.0.2 scope

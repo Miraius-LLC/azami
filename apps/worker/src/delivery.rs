@@ -1,8 +1,7 @@
 use azami_agent_runtime::{AgentDefinition, NativeRoute};
-use azami_config::ResolvedSettings;
 use azami_message::HandoffOutcome;
 use azami_plugin::{
-    HandoffEvidence, HostFuture, NonSubmissionReason, Submission, SubmissionOutcome, WorkerHost,
+    HandoffEvidence, HostFuture, NonSubmissionReason, Submission, SubmissionOutcome,
 };
 
 /// The live session adapter for a route declared in an agent definition.
@@ -16,13 +15,6 @@ pub trait NativeDelivery: Send + Sync {
     ) -> HostFuture<'a, SubmissionOutcome>;
 }
 
-/// Identifies the attempted route for receipt storage or reconciliation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum DeliveryRoute {
-    Native(NativeRoute),
-    Herdr,
-}
-
 /// The reason to publish a pending Delivery and notify its coordinator.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DeferralReason {
@@ -34,24 +26,21 @@ pub enum DeferralReason {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DeliveryDisposition {
     Confirmed {
-        route: DeliveryRoute,
+        route: NativeRoute,
         evidence: HandoffEvidence,
     },
     /// Publish a visible deferral and notify the coordinator.
     Deferred(DeferralReason),
     /// Reconcile the original attempt. Do not try another route.
-    Reconcile(DeliveryRoute),
+    Reconcile(NativeRoute),
 }
 
-/// Evaluate native routes in declaration order, then an eligible Herdr route.
+/// Evaluate native routes in declaration order.
 ///
-/// The supplied settings must carry the server deployment's resolved policy.
 /// Route adapters enforce the live-session precondition and the absolute deadline.
 pub async fn route_delivery(
     agent: &AgentDefinition,
     native: &dyn NativeDelivery,
-    herdr: Option<&dyn WorkerHost>,
-    policy: &ResolvedSettings<'_>,
     request: Submission<'_>,
 ) -> DeliveryDisposition {
     for &route in &agent.native_routes {
@@ -60,22 +49,17 @@ pub async fn route_delivery(
         }
         let attempt = Submission { ..request };
         let outcome = native.submit(route, attempt).await;
-        if let Some(disposition) = classify(DeliveryRoute::Native(route), outcome) {
+        if let Some(disposition) = classify(route, outcome) {
             return disposition;
         }
     }
     if request.deadline <= std::time::Instant::now() {
         return DeliveryDisposition::Deferred(DeferralReason::DeadlineExpired);
     }
-    if let Some(herdr) = herdr.filter(|_| policy.allow_herdr.value)
-        && let Some(disposition) = classify(DeliveryRoute::Herdr, herdr.submit(request).await)
-    {
-        return disposition;
-    }
     DeliveryDisposition::Deferred(DeferralReason::NoEligibleRoute)
 }
 
-fn classify(route: DeliveryRoute, outcome: SubmissionOutcome) -> Option<DeliveryDisposition> {
+fn classify(route: NativeRoute, outcome: SubmissionOutcome) -> Option<DeliveryDisposition> {
     let outcome = match outcome {
         SubmissionOutcome::ConfirmedHandoff(evidence) => HandoffOutcome::Confirmed(evidence),
         SubmissionOutcome::DefinitiveNonSubmission(reason) => {
@@ -105,16 +89,13 @@ mod tests {
         time::{Duration, Instant},
     };
 
-    use azami_config::{
-        ConfigFile, Environment, Execution, Invocation, ResolveInputs, ServerDefaults,
-    };
-    use azami_plugin::{HostUnavailable, ObservationSubscription, SessionId, TargetId};
+    use azami_plugin::{SessionId, TargetId};
 
     use super::*;
 
     struct FakeRoute {
         outcomes: Mutex<VecDeque<SubmissionOutcome>>,
-        calls: Mutex<Vec<DeliveryRoute>>,
+        calls: Mutex<Vec<NativeRoute>>,
     }
 
     impl FakeRoute {
@@ -125,7 +106,7 @@ mod tests {
             }
         }
 
-        fn attempt(&self, route: DeliveryRoute) -> SubmissionOutcome {
+        fn attempt(&self, route: NativeRoute) -> SubmissionOutcome {
             self.calls.lock().unwrap().push(route);
             self.outcomes
                 .lock()
@@ -134,7 +115,7 @@ mod tests {
                 .expect("unexpected attempt")
         }
 
-        fn calls(&self) -> Vec<DeliveryRoute> {
+        fn calls(&self) -> Vec<NativeRoute> {
             self.calls.lock().unwrap().clone()
         }
     }
@@ -145,17 +126,7 @@ mod tests {
             route: NativeRoute,
             _: Submission<'a>,
         ) -> HostFuture<'a, SubmissionOutcome> {
-            Box::pin(async move { self.attempt(DeliveryRoute::Native(route)) })
-        }
-    }
-
-    impl WorkerHost for FakeRoute {
-        fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
-            Box::pin(async { Err(HostUnavailable) })
-        }
-
-        fn submit<'a>(&'a self, _: Submission<'a>) -> HostFuture<'a, SubmissionOutcome> {
-            Box::pin(async { self.attempt(DeliveryRoute::Herdr) })
+            Box::pin(async move { self.attempt(route) })
         }
     }
 
@@ -170,33 +141,10 @@ native_routes = ["session-queue", "session-socket"]
         .unwrap()
     }
 
-    async fn deliver(
-        agent: &AgentDefinition,
-        native: &FakeRoute,
-        herdr: &FakeRoute,
-        allow_herdr: bool,
-    ) -> DeliveryDisposition {
-        let deployment = ConfigFile {
-            path: "deployment.toml".into(),
-            settings: ServerDefaults {
-                allow_herdr: allow_herdr.then_some(true),
-                ..ServerDefaults::default()
-            },
-        };
-        let policy = azami_config::resolve(
-            ResolveInputs {
-                execution: Execution::Server(Some(&deployment)),
-                ..ResolveInputs::default()
-            },
-            &Environment::default(),
-            &Invocation::default(),
-        )
-        .unwrap();
+    async fn deliver(agent: &AgentDefinition, native: &FakeRoute) -> DeliveryDisposition {
         route_delivery(
             agent,
             native,
-            Some(herdr),
-            &policy,
             Submission {
                 target: &TargetId("pane".into()),
                 expected_session: &SessionId("session".into()),
@@ -205,35 +153,6 @@ native_routes = ["session-queue", "session-socket"]
             },
         )
         .await
-    }
-
-    #[tokio::test]
-    async fn deployment_permission_only_enables_fallback_after_native_routes() {
-        let native = FakeRoute::new([
-            SubmissionOutcome::DefinitiveNonSubmission(NonSubmissionReason::RejectedBeforeInput),
-            SubmissionOutcome::Unavailable,
-        ]);
-        let evidence = HandoffEvidence {
-            receipt_id: Some("receipt".into()),
-            observed_at: None,
-        };
-        let herdr = FakeRoute::new([SubmissionOutcome::ConfirmedHandoff(evidence.clone())]);
-
-        assert_eq!(
-            deliver(&agent(), &native, &herdr, true).await,
-            DeliveryDisposition::Confirmed {
-                route: DeliveryRoute::Herdr,
-                evidence,
-            }
-        );
-        assert_eq!(
-            native.calls(),
-            [
-                DeliveryRoute::Native(NativeRoute::SessionQueue),
-                DeliveryRoute::Native(NativeRoute::SessionSocket),
-            ]
-        );
-        assert_eq!(herdr.calls(), [DeliveryRoute::Herdr]);
     }
 
     #[tokio::test]
@@ -252,50 +171,40 @@ native_routes = ["session-queue", "session-socket"]
                 observed_at: None,
             };
             let native = FakeRoute::new([SubmissionOutcome::ConfirmedHandoff(evidence.clone())]);
-            let herdr = FakeRoute::new([]);
 
             assert_eq!(
-                deliver(agent, &native, &herdr, true).await,
-                DeliveryDisposition::Confirmed {
-                    route: DeliveryRoute::Native(route),
-                    evidence,
-                },
+                deliver(agent, &native).await,
+                DeliveryDisposition::Confirmed { route, evidence },
             );
-            assert_eq!(native.calls(), [DeliveryRoute::Native(route)]);
-            assert!(herdr.calls().is_empty());
+            assert_eq!(native.calls(), [route]);
         }
     }
 
     #[tokio::test]
-    async fn missing_permission_or_host_guard_defers_for_the_coordinator() {
-        for allowed in [false, true] {
-            let native = FakeRoute::new([
-                SubmissionOutcome::Unavailable,
-                SubmissionOutcome::Unavailable,
-            ]);
-            let herdr = FakeRoute::new([SubmissionOutcome::Unavailable]);
+    async fn exhaustive_native_non_submission_defers_for_the_coordinator() {
+        let native = FakeRoute::new([
+            SubmissionOutcome::DefinitiveNonSubmission(NonSubmissionReason::RejectedBeforeInput),
+            SubmissionOutcome::Unavailable,
+        ]);
 
-            assert_eq!(
-                deliver(&agent(), &native, &herdr, allowed).await,
-                DeliveryDisposition::Deferred(DeferralReason::NoEligibleRoute)
-            );
-            assert_eq!(herdr.calls().len(), usize::from(allowed));
-        }
+        assert_eq!(
+            deliver(&agent(), &native).await,
+            DeliveryDisposition::Deferred(DeferralReason::NoEligibleRoute)
+        );
+        assert_eq!(
+            native.calls(),
+            [NativeRoute::SessionQueue, NativeRoute::SessionSocket]
+        );
     }
 
     #[tokio::test]
     async fn possible_input_requires_reconciliation_without_fallback() {
         let native = FakeRoute::new([SubmissionOutcome::Uncertain]);
-        let herdr = FakeRoute::new([]);
 
         assert_eq!(
-            deliver(&agent(), &native, &herdr, true).await,
-            DeliveryDisposition::Reconcile(DeliveryRoute::Native(NativeRoute::SessionQueue))
+            deliver(&agent(), &native).await,
+            DeliveryDisposition::Reconcile(NativeRoute::SessionQueue)
         );
-        assert_eq!(
-            native.calls(),
-            [DeliveryRoute::Native(NativeRoute::SessionQueue)]
-        );
-        assert!(herdr.calls().is_empty());
+        assert_eq!(native.calls(), [NativeRoute::SessionQueue]);
     }
 }
