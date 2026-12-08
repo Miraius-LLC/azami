@@ -19,6 +19,8 @@ use clap::{FromArgMatches, Parser, Subcommand};
 pub use failure::{Failure, FailureReport};
 pub use output::{SuccessReport, write_json};
 
+const JSON_OPTION: &str = "json";
+
 #[derive(Parser)]
 #[command(
     name = "azami",
@@ -30,7 +32,7 @@ struct Cli {
     #[arg(long, value_name = "LANGUAGE")]
     lang: Option<OsString>,
     /// Write command results and diagnostics as JSON.
-    #[arg(long)]
+    #[arg(long = JSON_OPTION, global = true)]
     json: bool,
     #[command(subcommand)]
     command: Command,
@@ -84,15 +86,28 @@ pub fn parse() -> ParsedInvocation {
 fn parse_invocation(args: Vec<OsString>) -> ParsedInvocation {
     let (flag, remaining) = leading_language(args.get(1..).unwrap_or_default());
     let language = presentation::language(flag.as_ref().ok().copied().flatten());
-    let json = remaining.first().is_some_and(|arg| arg == "--json");
-    let misplaced = remaining
-        .iter()
-        .take_while(|arg| *arg != "--")
+    let mut options = remaining.iter().take_while(|arg| *arg != "--");
+    let misplaced = options
+        .clone()
         .any(|arg| arg == "--lang" || arg.as_encoded_bytes().starts_with(b"--lang="));
-    let command = if flag.is_err() || misplaced {
-        Err(Failure::InvalidArguments)
-    } else {
-        parse_command(args, language)
+    let parsed = (flag.is_ok() && !misplaced).then(|| {
+        help::command(language)
+            .try_get_matches_from(&args)
+            .and_then(|matches| Cli::from_arg_matches(&matches))
+    });
+    let (json, command) = match parsed {
+        Some(Ok(cli)) => (cli.json, validate_command(cli.command).map(Some)),
+        Some(Err(output)) if !output.use_stderr() => {
+            let _ = output.print();
+            (false, Ok(None))
+        }
+        _ => {
+            // clap cannot return matches for an invalid command. Recover only the output mode.
+            let json = options.any(|arg| {
+                arg.as_encoded_bytes().strip_prefix(b"--") == Some(JSON_OPTION.as_bytes())
+            });
+            (json, Err(Failure::InvalidArguments))
+        }
     };
     ParsedInvocation {
         language,
@@ -120,27 +135,18 @@ fn leading_language(args: &[OsString]) -> (Result<Option<&OsStr>, Failure>, &[Os
     }
 }
 
-fn parse_command(args: Vec<OsString>, language: Language) -> Result<Option<Command>, Failure> {
-    let result = help::command(language)
-        .try_get_matches_from(args)
-        .and_then(|matches| Cli::from_arg_matches(&matches));
-    match result {
-        Ok(Cli {
-            command:
-                Command::Server {
-                    check_ready: true,
-                    action: Some(ServerCommand::Migrate),
-                    ..
-                },
+fn validate_command(command: Command) -> Result<Command, Failure> {
+    if matches!(
+        command,
+        Command::Server {
+            check_ready: true,
+            action: Some(ServerCommand::Migrate),
             ..
-        }) => Err(Failure::InvalidMigrationOptions),
-        Ok(cli) => Ok(Some(cli.command)),
-        Err(output) if !output.use_stderr() => {
-            let _ = output.print();
-            Ok(None)
         }
-        Err(_) => Err(Failure::InvalidArguments),
+    ) {
+        return Err(Failure::InvalidMigrationOptions);
     }
+    Ok(command)
 }
 
 #[cfg(test)]
@@ -151,7 +157,7 @@ mod tests {
     fn json_output_survives_a_command_parse_failure() {
         for args in [
             &["azami", "--lang", "ja", "--json", "unknown"][..],
-            &["azami", "--lang=ja", "--json", "unknown"][..],
+            &["azami", "--lang=ja", "unknown", "--json"][..],
         ] {
             let invocation = parse_invocation(args.iter().map(OsString::from).collect());
             assert_eq!(invocation.language, Language::Japanese);

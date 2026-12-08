@@ -178,23 +178,49 @@ fn json_diagnostics_remain_english_across_display_languages() {
 #[test]
 fn duplicate_language_flag_preserves_json_diagnostics() {
     let fixture = ServerConfigFixture::new("duplicate-language-json");
-    let output = fixture
-        .azami()
-        .args(["--lang", "ja", "--json", "worker", "--lang=en"])
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(2), "{output:?}");
-    assert!(output.stdout.is_empty(), "{output:?}");
-    let diagnostic = String::from_utf8(output.stderr).unwrap();
-    assert!(diagnostic.starts_with('{'), "{diagnostic}");
+    let invalid = |args: &[&str]| {
+        let output = fixture.azami().args(args).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
+        String::from_utf8(output.stderr).unwrap()
+    };
+    let first = invalid(&["--lang", "ja", "--json", "worker", "--lang=en"]);
+    let last = invalid(&["--lang", "ja", "worker", "--lang=en", "--json"]);
+    assert_eq!(first, last);
+    assert!(first.starts_with('{'), "{first}");
+    assert!(first.contains(r#""code":"invalid_arguments""#), "{first}");
+    assert!(first.contains("Invalid command-line arguments."), "{first}");
+
+    let terminated = invalid(&["--lang", "en", "worker", "--", "--json"]);
     assert!(
-        diagnostic.contains(r#""code":"invalid_arguments""#),
-        "{diagnostic}"
+        terminated.starts_with("invalid_arguments: "),
+        "{terminated}"
     );
-    assert!(
-        diagnostic.contains("Invalid command-line arguments."),
-        "{diagnostic}"
-    );
+}
+
+#[test]
+fn json_before_and_after_the_subcommand_returns_the_same_diagnostic() {
+    let fixture = ServerConfigFixture::new("json-position");
+    let run = |args: &[&str], status| {
+        let output = fixture
+            .azami()
+            .args(["--lang", "ja"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(status), "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
+        let diagnostic = String::from_utf8(output.stderr).unwrap();
+        assert!(diagnostic.starts_with('{'), "{args:?}: {diagnostic}");
+        diagnostic
+    };
+
+    for (name, status) in [("worker", 69), ("unknown", 2)] {
+        assert_eq!(
+            run(&["--json", name], status),
+            run(&[name, "--json"], status)
+        );
+    }
 }
 
 #[test]

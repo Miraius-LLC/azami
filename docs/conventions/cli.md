@@ -56,7 +56,8 @@ are the same in both languages.
 
 ### JSON output
 
-Place `--json` before the command, after `--lang` if present. A command
+Use `--json` before or after a command, up to the argument terminator `--`.
+If you specify `--lang`, place it immediately after `azami`. A command
 returns its success value under `result` on standard output. A failure
 writes a JSON diagnostic to standard error with the same code, retry
 safety, next commands, and exit status as the terminal diagnostic.

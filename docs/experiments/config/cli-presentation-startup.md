@@ -13,7 +13,8 @@ Build the baseline at `48e6546` and the presentation implementation at
 `b5dd768` with `CARGO_BUILD_JOBS=8 cargo build --locked -p azami`. The candidate
 was built before the documentation-only base update to `79a97fd` and the
 OpenSpec checklist update. The measured application sources, catalog and
-dependency files match the implementation commit.
+dependency files match `b5dd768`. Later changes to CLI parsing and
+dependencies fall outside this comparison.
 
 Use each debug executable with `azami --lang ja --version`. Give both a
 fresh empty directory for `HOME` and `XDG_CONFIG_HOME` and set `LC_ALL=C`
