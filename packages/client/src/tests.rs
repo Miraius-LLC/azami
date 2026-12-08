@@ -188,6 +188,64 @@ async fn classifies_rejected_members_and_redacts_unknown_server_errors() {
     assert!(!format!("{failure:?}").contains("fixture-credential"));
 }
 
+#[tokio::test]
+async fn rejects_a_tls_alert_without_sending_http_authorization() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("https://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut record = [0_u8; 5];
+        socket.read_exact(&mut record).await.unwrap();
+        assert_eq!(record[0], 0x16, "the first record must be a TLS handshake");
+        let length = usize::from(u16::from_be_bytes([record[3], record[4]]));
+        let mut hello = vec![0; length];
+        socket.read_exact(&mut hello).await.unwrap();
+        assert_eq!(
+            hello.first(),
+            Some(&0x01),
+            "the handshake must be a ClientHello"
+        );
+        // Send a fatal handshake_failure alert before any HTTP data is accepted.
+        socket
+            .write_all(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28])
+            .await
+            .unwrap();
+        let mut after_alert = Vec::new();
+        socket.read_to_end(&mut after_alert).await.unwrap();
+        assert!(
+            !after_alert
+                .windows(b"Bearer fixture-credential".len())
+                .any(|bytes| bytes == b"Bearer fixture-credential")
+        );
+        listener
+    });
+
+    let error = client(&origin).connect().await.unwrap_err();
+    assert_eq!(error, ClientError::TlsFailed);
+    assert!(!error.retry_safe());
+    let listener = tokio::time::timeout(std::time::Duration::from_secs(5), server)
+        .await
+        .unwrap()
+        .unwrap()
+        .into_std()
+        .unwrap();
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock,
+        "TLS rejection must not open a fallback connection",
+    );
+}
+
+#[test]
+fn marks_the_authorization_header_sensitive() {
+    let credential = Credential::Client(SecretString::from("fixture-credential"));
+    let header = credential.bearer_header().unwrap();
+    assert!(header.is_sensitive());
+    assert!(!format!("{header:?}").contains("fixture-credential"));
+}
+
 #[test]
 fn reports_tls_verification_failure_without_the_transport_message() {
     let client = client("https://example.com");
