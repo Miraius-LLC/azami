@@ -6,11 +6,11 @@
   observed certificate, origin, requested scope, and fresh attempt.
 - [ ] 1.2 Share the pairing flow between `azami login <server>` and
   `azami worker join <server>`. Implement server-owned approval from
-  Web UI or authenticated `azami approve <code>`, with Operator-only
+  Web UI or authenticated `azami approve <code>`, with server Operator
   approval of Worker scope, a separate device secret, expiry, and bounded
   polling. Enforce Client approval authority and test excessive scope and
   Worker or Member approval attempts.
-- [ ] 1.2a Bootstrap only the first Operator using a one-time startup log
+- [ ] 1.2a Bootstrap only the first server Operator using a one-time startup log
   code. Verify expiry, restart invalidation, single use, refusal after
   enrollment, and secret handling at the trusted approval surface.
 - [ ] 1.3 Use platform trust by default. Persist an origin-scoped pin after
@@ -26,7 +26,14 @@
   [enrollment and reconnect requirement](../connect-workers-to-server/specs/worker-connection/spec.md#requirement-enroll-and-reconnect-a-worker-to-one-node)
   to reference shared enrollment. Replace the pairing input scenarios
   with the server approval scenarios while preserving revocation,
-  protected storage, and Worker reconnect behavior.
+  protected storage, and Worker reconnect behavior. Fold the pairing-only
+  exception into
+  [protected connection and rejection](../add-server-client/specs/server-client/spec.md#requirement-connect-with-protected-configuration).
+  Keep `client_tls_failed` and credential withholding for failed
+  verification on ordinary connections. Reconcile the storage delta
+  with the existing
+  [enrollment store](../add-shared-config/specs/shared-config/spec.md#requirement-store-enrolled-credentials-separately)
+  once that change is archived.
 
 ## 2. Verify the UX and trust boundaries
 

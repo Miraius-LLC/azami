@@ -60,12 +60,12 @@ and the recorded authorization. Pairing lifetime and polling cadence
 govern the whole interaction. Each poll is a separate request using
 the existing shared client deadline and retry policy.
 
-### Bootstrap the first Operator
+### Bootstrap the first server Operator
 
 When no server Operator has been enrolled, the server prints a one-time
-bootstrap code in its startup log. An operator with trusted access to the
-server log uses that code to authorize the first Operator enrollment.
-Consume the code and create the first Operator in the same transaction.
+bootstrap code in its startup log. A person with trusted access to the
+server log uses that code to authorize the first server Operator enrollment.
+Consume the code and create the first server Operator in the same transaction.
 Expire unused bootstrap codes and invalidate them on restart. Stop
 issuing them after the first server Operator is enrolled. Treat the
 bootstrap code as a secret and keep it out of routine diagnostics,
@@ -103,8 +103,9 @@ The enrollment store persists the full certificate fingerprint with the
 credential after successful enrollment. The resolver reads it for the
 exact origin and hands the scoped trust to the shared client. Config
 explain can name the trust source without exposing either credential
-material or the bootstrap code. Later HTTPS connections verify the
-endpoint identity and certificate validity. A different certificate for a pinned origin
+material or the bootstrap code. An enrolled pin takes precedence over OS trust for its origin. Later
+HTTPS connections verify endpoint identity and certificate validity.
+A different certificate for a pinned origin
 requires a new approval. Failed, denied, expired, or mismatched
 pairing leaves prior trust and credentials intact. HTTP stays limited
 to configured loopback IP literals.
@@ -122,5 +123,5 @@ identity. Finding an address does not establish trust.
 - Which reviewed code construction and transcript encoding provide a
   short entry step while binding the server certificate and the attempt?
 - Should a later release support pre-issued join keys for batches of
-  unattended Workers? The initial flow requires Operator approval for
+  unattended Workers? The initial flow requires server Operator approval for
   each Worker.
