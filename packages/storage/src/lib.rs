@@ -8,7 +8,6 @@
 mod compatibility;
 mod ledger;
 #[cfg(test)]
-#[path = "migration-tests.rs"]
 mod migration_tests;
 mod postgres;
 mod sqlite;
