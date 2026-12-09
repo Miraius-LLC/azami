@@ -78,6 +78,14 @@ Member identity for lifecycle authorization. Worker scope alone carries
 no Member authority. Keep credential values out of Events, plugin
 settings and logs.
 
+In the v0.0.2 single-host deployment, the Worker and the Member CLI run
+under the same OS user and can read the same owner-only credential store.
+The CLI performs the exchange in-process with the Worker credential held
+in memory. An IPC call to a Worker running as that same user would leave
+access to the shared store unchanged. If a deployment runs the Worker
+under a separate OS user, consider authenticated local IPC with the Worker
+credential kept exclusively in the Worker's account.
+
 The Worker renews credentials for the same binding automatically. After a
 Member token is rejected, the Worker verifies the intended pane and
 session again before requesting a replacement. The server rechecks the
