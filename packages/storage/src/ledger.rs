@@ -445,48 +445,65 @@ impl Storage {
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(|_| LedgerError::Write)?;
-        let Some(run) = delivery_run_for_node(&mut *transaction, delivery, node).await? else {
-            return Ok(None);
-        };
-        let event_id = format!("worker-delivery-deferral:{}", delivery.0);
-        let entry = NewLedgerEvent {
-            event_id: event_id.clone(),
-            occurred_at,
-            source_at: None,
-            actor: LedgerActor::default(),
-            node_id: Some(node.to_owned()),
-            command_id: None,
-            causation_id: Some(delivery.0.clone()),
-            event: RunEvent {
-                run: run.clone(),
-                transition: RunTransition::DeferDelivery {
-                    delivery: delivery.clone(),
-                    generation: Some(generation.to_owned()),
-                    reason,
+        let outcome = async {
+            let Some(run) = delivery_run_for_node(&mut *transaction, delivery, node).await? else {
+                return Ok(None);
+            };
+            let event_id = format!("worker-delivery-deferral:{}", delivery.0);
+            let entry = NewLedgerEvent {
+                event_id: event_id.clone(),
+                occurred_at,
+                source_at: None,
+                actor: LedgerActor::default(),
+                node_id: Some(node.to_owned()),
+                command_id: None,
+                causation_id: Some(delivery.0.clone()),
+                event: RunEvent {
+                    run: run.clone(),
+                    transition: RunTransition::DeferDelivery {
+                        delivery: delivery.clone(),
+                        generation: Some(generation.to_owned()),
+                        reason,
+                    },
                 },
-            },
-        };
-        let history = read(&mut *transaction, &run, i64::MAX).await?;
-        if let Some(prior) = history.iter().find(|row| row.entry.event_id == event_id) {
-            if !matching_delivery_retry(&prior.entry, &entry) {
-                return Err(LedgerError::CommandConflict);
+            };
+            let history = read(&mut *transaction, &run, i64::MAX).await?;
+            if let Some(prior) = history.iter().find(|row| row.entry.event_id == event_id) {
+                if !matching_delivery_retry(&prior.entry, &entry) {
+                    return Err(LedgerError::CommandConflict);
+                }
+            } else {
+                require_active(
+                    &mut transaction,
+                    GatedEventKind::DeliveryDeferred.name(),
+                    SCHEMA_VERSION,
+                )
+                .await?;
+                let events: Vec<_> = history.into_iter().map(|row| row.entry.event).collect();
+                let mut projection = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
+                projection
+                    .apply(&entry.event)
+                    .map_err(LedgerError::DeliveryTransition)?;
+                append(&mut *transaction, &entry, None, None).await?;
             }
-        } else {
-            require_active(
-                &mut transaction,
-                GatedEventKind::DeliveryDeferred.name(),
-                SCHEMA_VERSION,
-            )
-            .await?;
-            let events: Vec<_> = history.into_iter().map(|row| row.entry.event).collect();
-            let mut projection = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
-            projection
-                .apply(&entry.event)
-                .map_err(LedgerError::DeliveryTransition)?;
-            append(&mut *transaction, &entry, None, None).await?;
+            Ok(Some(event_id))
         }
-        transaction.commit().await.map_err(|_| LedgerError::Write)?;
-        Ok(Some(event_id))
+        .await;
+        match outcome {
+            Ok(event_id) => {
+                transaction.commit().await.map_err(|_| LedgerError::Write)?;
+                Ok(event_id)
+            }
+            Err(rejected) => {
+                // The next writer may get a different pooled connection. Wait
+                // for SQLite to release the write transaction before returning.
+                transaction
+                    .rollback()
+                    .await
+                    .map_err(|_| LedgerError::Write)?;
+                Err(rejected)
+            }
+        }
     }
 
     /// Finds an existing Delivery in the authenticated Worker's Node.
@@ -1425,6 +1442,194 @@ async fn only_the_sqlite_ledger_supports_member_credentials() {
         pool: Pool::Postgres(pool),
     };
     assert!(!postgres.supports_member_credentials());
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn rejected_worker_deferral_waits_for_writer_rollback() {
+    use azami_formation::Assignment;
+    use std::future::{Future, poll_fn};
+    use std::sync::{Arc, mpsc};
+    use std::task::Poll;
+    use tokio::sync::Notify;
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("deferral.sqlite");
+    let mut early_rejections = Vec::new();
+    for url in [
+        "sqlite://:memory:".to_owned(),
+        format!("sqlite://{}?mode=rwc", path.display()),
+    ] {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "This storage test pins one connection to control its rollback hook."
+        )]
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect(&url)
+            .await
+            .unwrap();
+        let storage = Storage {
+            pool: Pool::Sqlite(pool.clone()),
+        };
+        storage
+            .migrate(crate::MigrationMode::Explicit)
+            .await
+            .unwrap();
+        let _reader = storage.register_ledger_reader().await.unwrap().unwrap();
+        let run = RunId("run".into());
+        let member = MemberId("lead-member".into());
+        let role = RoleId("lead".into());
+        let binding = SeatBinding {
+            node_id: "node".into(),
+            pane_id: "pane".into(),
+            session_id: "session".into(),
+        };
+        let actor = LedgerActor {
+            member: Some(member.clone()),
+            role: Some(role.clone()),
+            session_id: Some(binding.session_id.clone()),
+        };
+        let event = |id: &str, command: &str, actor, transition| NewLedgerEvent {
+            event_id: id.into(),
+            occurred_at: 1,
+            source_at: None,
+            node_id: None,
+            command_id: Some(command.into()),
+            causation_id: None,
+            actor,
+            event: RunEvent {
+                run: run.clone(),
+                transition,
+            },
+        };
+        let payload = include_str!("../tests/fixtures/ledger-v1.jsonl")
+            .lines()
+            .next()
+            .unwrap();
+        let RunTransition::Start(start) = v1::decode(payload).unwrap() else {
+            panic!("the fixture starts a Run");
+        };
+        storage
+            .append_seating_command(
+                &[
+                    event(
+                        "start",
+                        "start",
+                        LedgerActor::default(),
+                        RunTransition::StartWithSeating {
+                            start,
+                            operator_id: "operator".into(),
+                            communication_tag: None,
+                            source_run: None,
+                            seats: 1,
+                        },
+                    ),
+                    event(
+                        "seat",
+                        "start",
+                        LedgerActor::default(),
+                        RunTransition::ChangeSeat(SeatingChange::Add {
+                            role,
+                            member: member.clone(),
+                            binding: binding.clone(),
+                        }),
+                    ),
+                ],
+                &SeatingActor::Operator {
+                    operator_id: "operator".into(),
+                },
+                None,
+                |_| true,
+            )
+            .await
+            .unwrap();
+        storage
+            .append_assignment_delivery(
+                &event(
+                    "assign",
+                    "assign",
+                    actor,
+                    RunTransition::IssueAssignment {
+                        by: member.clone(),
+                        assignment: Assignment {
+                            id: AssignmentId("task".into()),
+                            member,
+                            summary: "Check the fixture".into(),
+                            touching: vec![],
+                            acceptance: vec!["Pass the check".into()],
+                        },
+                    },
+                ),
+                &binding,
+                |_| Ok("original-generation".into()),
+            )
+            .await
+            .unwrap();
+
+        let rollback_entered = Arc::new(Notify::new());
+        let (finish_rollback, release) = mpsc::channel();
+        let mut connection = pool.acquire().await.unwrap();
+        connection.lock_handle().await.unwrap().set_rollback_hook({
+            let entered = Arc::clone(&rollback_entered);
+            move || {
+                entered.notify_one();
+                let _ = release.recv();
+            }
+        });
+        drop(connection);
+
+        let delivery = DeliveryId("delivery:assign".into());
+        let reason = DeliveryDeferralReason::NoEligibleNativeRoute;
+        let rejected = storage.append_worker_delivery_deferral(
+            &delivery,
+            "node",
+            "wrong-generation",
+            reason,
+            2,
+        );
+        tokio::pin!(rejected);
+        let returned_early = tokio::select! {
+            biased;
+            value = &mut rejected => Some(value),
+            () = rollback_entered.notified() => {
+                poll_fn(|cx| Poll::Ready(match rejected.as_mut().poll(cx) {
+                    Poll::Ready(value) => Some(value),
+                    Poll::Pending => None,
+                })).await
+            }
+        };
+        finish_rollback.send(()).unwrap();
+        let rejection = if let Some(result) = returned_early {
+            early_rejections.push(url);
+            result
+        } else {
+            rejected.await
+        };
+        assert_eq!(
+            rejection,
+            Err(LedgerError::DeliveryTransition(
+                TransitionError::DeliveryOfferGenerationMismatch
+            ))
+        );
+        assert_eq!(
+            storage
+                .append_worker_delivery_deferral(
+                    &delivery,
+                    "node",
+                    "original-generation",
+                    reason,
+                    3
+                )
+                .await
+                .unwrap(),
+            Some("worker-delivery-deferral:delivery:assign".into())
+        );
+    }
+    assert!(
+        early_rejections.is_empty(),
+        "rejection preceded rollback completion: {early_rejections:?}"
+    );
 }
 
 #[cfg(test)]
