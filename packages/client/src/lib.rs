@@ -5,18 +5,20 @@
 use std::{error::Error, fmt, io, net::IpAddr, sync::Arc, time::Duration};
 
 pub use azami_protocol::azami::v1::{
-    ApplySeatingPlanRequest, ApplySeatingPlanResponse, Delivery, EndRunRequest, EndRunResponse,
-    MemberCredentialBinding, MemberCredentialRevision, ObservationFreshness, ObservedPane,
-    ObservedSession, PickerPaneObservation, PickerSeat, PickerSeating, ReadPickerViewRequest,
-    ReadPickerViewResponse, SeatAdd, SeatReseat, SeatTarget, SeatTransfer, SeatVacate,
-    SeatingChange, WorkerHandshake, WorkerResources, seating_change,
+    ApplySeatingPlanRequest, ApplySeatingPlanResponse, CreateAssignmentRequest,
+    CreateAssignmentResponse, Delivery, EndRunRequest, EndRunResponse, MemberCredentialBinding,
+    MemberCredentialRevision, ObservationFreshness, ObservedPane, ObservedSession,
+    PickerPaneObservation, PickerSeat, PickerSeating, ReadPickerViewRequest,
+    ReadPickerViewResponse, ReportKind, SeatAdd, SeatReseat, SeatTarget, SeatTransfer, SeatVacate,
+    SeatingChange, StartRunRequest, StartRunResponse, SubmitReportRequest, SubmitReportResponse,
+    WorkerHandshake, WorkerResources, seating_change,
 };
 use azami_protocol::azami::v1::{
     EnrollRequest, EnrollmentScope, EnrollmentServiceClient, ExchangeMemberCredentialRequest,
     FormationServiceClient, HandshakeRequest, HandshakeResponse, HandshakeServiceClient,
     ListAssignmentReportsRequest, ListAssignmentReportsResponse, PeerCompatibility,
-    StartRunRequest, StartRunResponse, SubscribeDeliveriesRequest, WorkerHeartbeatRequest,
-    WorkerServiceClient, enroll_response, handshake_response::Outcome,
+    SubscribeDeliveriesRequest, WorkerHeartbeatRequest, WorkerServiceClient, enroll_response,
+    handshake_response::Outcome,
 };
 use azami_protocol::{
     ENROLLMENT_CAPABILITY, ENROLLMENT_CREDENTIAL_HEADER, MEMBER_CREDENTIAL_CAPABILITY,
@@ -748,6 +750,44 @@ impl Client {
             async |client, options| {
                 client
                     .end_run_with_options(request.clone(), options)
+                    .await
+                    .map(|response| response.into_owned())
+            },
+        )
+        .await
+    }
+
+    /// Record work for an assignee through the authenticated coordinator's session.
+    pub async fn create_assignment(
+        &self,
+        request: CreateAssignmentRequest,
+    ) -> Result<CreateAssignmentResponse, ClientError> {
+        self.formation_unary(
+            ReplayPolicy::Mutation,
+            None,
+            |error| self.classify_run_rpc_error(error),
+            async |client, options| {
+                client
+                    .create_assignment_with_options(request.clone(), options)
+                    .await
+                    .map(|response| response.into_owned())
+            },
+        )
+        .await
+    }
+
+    /// Record the assignee's report through the authenticated Member session.
+    pub async fn submit_report(
+        &self,
+        request: SubmitReportRequest,
+    ) -> Result<SubmitReportResponse, ClientError> {
+        self.formation_unary(
+            ReplayPolicy::Mutation,
+            None,
+            |error| self.classify_run_rpc_error(error),
+            async |client, options| {
+                client
+                    .submit_report_with_options(request.clone(), options)
                     .await
                     .map(|response| response.into_owned())
             },

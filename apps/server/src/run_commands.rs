@@ -6,12 +6,20 @@ use std::{
 };
 
 use axum::Router;
-use azami_application::{RunAuthorizationError, RunCommand, RunCommandError, RunLifecycle};
-use azami_formation::{AssignmentId, MemberId, RoleId, RunId, SeatBinding, SeatingChange};
+use azami_application::{
+    RunAuthorizationError, RunCommand, RunCommandError, RunLifecycle, RunPrincipal,
+};
+use azami_formation::{
+    Assignment, AssignmentId, MemberId, ReportId, ReportKind, RoleId, RunId, SeatBinding,
+    SeatingChange,
+};
 use azami_protocol::azami::v1::{
-    ApplySeatingPlanRequest, ApplySeatingPlanResponse, EndRunRequest, EndRunResponse,
-    FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC, FORMATION_SERVICE_END_RUN_SPEC, SeatTarget,
-    SeatingChange as WireSeatingChange, seating_change::Action,
+    ApplySeatingPlanRequest, ApplySeatingPlanResponse, CreateAssignmentRequest,
+    CreateAssignmentResponse, EndRunRequest, EndRunResponse,
+    FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC, FORMATION_SERVICE_CREATE_ASSIGNMENT_SPEC,
+    FORMATION_SERVICE_END_RUN_SPEC, FORMATION_SERVICE_SUBMIT_REPORT_SPEC,
+    ReportKind as WireReportKind, SeatTarget, SeatingChange as WireSeatingChange,
+    SubmitReportRequest, SubmitReportResponse, seating_change::Action,
 };
 use azami_storage::LedgerError;
 use connectrpc::{ConnectError, RequestContext, Response, ServiceResult, handler::FnHandler};
@@ -25,6 +33,8 @@ pub(crate) fn router(
 ) -> Router {
     let end = FORMATION_SERVICE_END_RUN_SPEC;
     let seat = FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC;
+    let assign = FORMATION_SERVICE_CREATE_ASSIGNMENT_SPEC;
+    let report = FORMATION_SERVICE_SUBMIT_REPORT_SPEC;
     let service =
         connectrpc::Router::new()
             .route(
@@ -35,6 +45,28 @@ pub(crate) fn router(
                     move |context, request| {
                         let lifecycle = Arc::clone(&lifecycle);
                         async move { end_run(&lifecycle, hashes, context, request).await }
+                    }
+                }),
+            )
+            .route(
+                assign.service(),
+                assign.method(),
+                FnHandler::new({
+                    let lifecycle = Arc::clone(&lifecycle);
+                    move |context, request| {
+                        let lifecycle = Arc::clone(&lifecycle);
+                        async move { create_assignment(&lifecycle, hashes, context, request).await }
+                    }
+                }),
+            )
+            .route(
+                report.service(),
+                report.method(),
+                FnHandler::new({
+                    let lifecycle = Arc::clone(&lifecycle);
+                    move |context, request| {
+                        let lifecycle = Arc::clone(&lifecycle);
+                        async move { submit_report(&lifecycle, hashes, context, request).await }
                     }
                 }),
             )
@@ -52,7 +84,83 @@ pub(crate) fn router(
             .into_axum_service();
     Router::new()
         .route_service(end.procedure, service.clone())
+        .route_service(assign.procedure, service.clone())
+        .route_service(report.procedure, service.clone())
         .route_service(seat.procedure, service)
+}
+
+async fn create_assignment(
+    lifecycle: &RunLifecycle,
+    hashes: TokenHashes,
+    context: RequestContext,
+    request: CreateAssignmentRequest,
+) -> ServiceResult<CreateAssignmentResponse> {
+    let principal = principal(hashes, &context).await?;
+    let run = RunId(request.run_id);
+    let assignment = Assignment {
+        id: AssignmentId(format!("assignment:{}", request.command_id)),
+        member: MemberId(request.member_id),
+        summary: request.summary,
+        touching: request.editable_paths,
+        acceptance: request.acceptance_criteria,
+    };
+    if !assignment.is_well_formed() {
+        return Err(ConnectError::invalid_argument("invalid_arguments"));
+    }
+    let id = assignment.id.0.clone();
+    lifecycle
+        .assign(
+            &RunCommand {
+                run: &run,
+                command_id: &request.command_id,
+                occurred_at: now()?,
+            },
+            &principal,
+            assignment,
+        )
+        .await
+        .map_err(command_error)?;
+    Ok(Response::new(CreateAssignmentResponse {
+        assignment_id: id,
+        ..Default::default()
+    }))
+}
+
+async fn submit_report(
+    lifecycle: &RunLifecycle,
+    hashes: TokenHashes,
+    context: RequestContext,
+    request: SubmitReportRequest,
+) -> ServiceResult<SubmitReportResponse> {
+    let principal = principal(hashes, &context).await?;
+    let RunPrincipal::Member { run, .. } = &principal else {
+        return Err(authorization_error(RunAuthorizationError::Denied));
+    };
+    let kind = match request.kind.as_known() {
+        Some(WireReportKind::Progress) => ReportKind::Progress,
+        Some(WireReportKind::Result) => ReportKind::Result,
+        _ => return Err(ConnectError::invalid_argument("Invalid report kind")),
+    };
+    let id = ReportId(format!("report:{}", request.command_id));
+    lifecycle
+        .report_with_body(
+            &RunCommand {
+                run,
+                command_id: &request.command_id,
+                occurred_at: now()?,
+            },
+            &principal,
+            &AssignmentId(request.assignment_id),
+            id.clone(),
+            kind,
+            &request.body,
+        )
+        .await
+        .map_err(command_error)?;
+    Ok(Response::new(SubmitReportResponse {
+        report_id: id.0,
+        ..Default::default()
+    }))
 }
 
 async fn apply_seating_plan(
@@ -230,7 +338,9 @@ pub(crate) fn seating_revision_token(revision: &[usize]) -> String {
 
 fn ledger_error(error: LedgerError) -> ConnectError {
     match error {
-        LedgerError::InvalidCommand => ConnectError::invalid_argument(error.code()),
+        LedgerError::InvalidCommand
+        | LedgerError::ReportBodyTooLarge
+        | LedgerError::ContainsSecret => ConnectError::invalid_argument(error.code()),
         LedgerError::InvalidSeatingPlan(_) if error.code() == "invalid_arguments" => {
             ConnectError::invalid_argument(error.code())
         }
@@ -258,17 +368,165 @@ fn ledger_error(error: LedgerError) -> ConnectError {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    use axum::http::StatusCode;
     use azami_application::{InitialSeating, SeatingCommand};
     use azami_formation::{
-        FormationDefinition, MemberId, RoleId, RunStart, RunTransition, SeatBinding, SeatingActor,
-        SeatingChange,
+        FormationDefinition, MemberId, RoleId, RunEvent, RunStart, RunTransition, SeatBinding,
+        SeatingActor, SeatingChange,
     };
     use azami_protocol::azami::v1::{SeatAdd, SeatVacate};
-    use azami_storage::{MigrationMode, Storage};
+    use azami_storage::{LedgerActor, MigrationMode, NewLedgerEvent, Storage};
     use sha2::{Digest as _, Sha256};
 
     use super::*;
+
+    pub(crate) async fn assert_assignment_and_report_rpcs(
+        storage: &Storage,
+        http: &reqwest::Client,
+        origin: &str,
+        coordinator_token: &str,
+        assignee_token: &str,
+    ) {
+        let unary = |rpc: &str, token: &str| {
+            http.post(format!("{origin}/azami.v1.{rpc}"))
+                .bearer_auth(token)
+                .header("content-type", "application/proto")
+                .header("connect-protocol-version", "1")
+        };
+        let assign_procedure = "FormationService/CreateAssignment";
+        let assign_body = connectrpc::codec::encode_proto(&CreateAssignmentRequest {
+            command_id: "assign-fixture".into(),
+            run_id: "run".into(),
+            member_id: "other-member".into(),
+            summary: "Review the fixture".into(),
+            acceptance_criteria: vec!["Confirm the fixture".into()],
+            ..Default::default()
+        })
+        .unwrap();
+        let denied = unary(assign_procedure, assignee_token)
+            .body(assign_body.clone())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+        let assigned = unary(assign_procedure, coordinator_token)
+            .body(assign_body.clone())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(assigned.status(), StatusCode::OK);
+        let assigned: CreateAssignmentResponse =
+            connectrpc::codec::decode_proto(&assigned.bytes().await.unwrap()).unwrap();
+        let already_assigned = unary(assign_procedure, coordinator_token)
+            .body(assign_body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(already_assigned.status(), StatusCode::OK);
+        let already_assigned: CreateAssignmentResponse =
+            connectrpc::codec::decode_proto(&already_assigned.bytes().await.unwrap()).unwrap();
+        assert_eq!(assigned.assignment_id, already_assigned.assignment_id);
+
+        let report_procedure = "FormationService/SubmitReport";
+        let report_body = "The fixture is verified.";
+        let report_request = connectrpc::codec::encode_proto(&SubmitReportRequest {
+            command_id: "report-fixture".into(),
+            assignment_id: assigned.assignment_id.clone(),
+            kind: WireReportKind::Result.into(),
+            body: report_body.into(),
+            ..Default::default()
+        })
+        .unwrap();
+        let denied = unary(report_procedure, coordinator_token)
+            .body(report_request.clone())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+        let reported = unary(report_procedure, assignee_token)
+            .body(report_request.clone())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reported.status(), StatusCode::OK);
+        let reported: SubmitReportResponse =
+            connectrpc::codec::decode_proto(&reported.bytes().await.unwrap()).unwrap();
+        let already_reported = unary(report_procedure, assignee_token)
+            .body(report_request)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(already_reported.status(), StatusCode::OK);
+        let already_reported: SubmitReportResponse =
+            connectrpc::codec::decode_proto(&already_reported.bytes().await.unwrap()).unwrap();
+        assert_eq!(reported.report_id, already_reported.report_id);
+
+        let run_id = RunId("run".into());
+        let events = storage.read_run_events(&run_id).await.unwrap();
+        let assignments = events
+            .iter()
+            .filter(|row| {
+                matches!(
+                    row.entry.event.transition,
+                    RunTransition::IssueAssignment { .. }
+                )
+            })
+            .collect::<Vec<_>>();
+        let reports = events
+            .iter()
+            .filter(|row| {
+                matches!(
+                    row.entry.event.transition,
+                    RunTransition::RecordReport { .. }
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(assignments.len(), 1);
+        assert_eq!(reports.len(), 1);
+        assert_eq!(
+            assignments[0].entry.actor.member,
+            Some(MemberId("member".into()))
+        );
+        assert_eq!(
+            reports[0].entry.actor.member,
+            Some(MemberId("other-member".into()))
+        );
+        let bodies = storage
+            .read_report_bodies(&run_id, &[reports[0].sequence])
+            .await
+            .unwrap();
+        assert_eq!(
+            bodies.get(&reports[0].sequence).map(String::as_str),
+            Some(report_body)
+        );
+
+        // Settle the fixture Assignment before exercising Run end below.
+        let coordinator = MemberId("member".into());
+        storage
+            .append_run_command(&[NewLedgerEvent {
+                event_id: "close-assignment-fixture".into(),
+                occurred_at: 2,
+                source_at: None,
+                actor: LedgerActor {
+                    member: Some(coordinator.clone()),
+                    role: Some(RoleId("coordinator".into())),
+                    session_id: Some("session".into()),
+                },
+                node_id: Some("node".into()),
+                command_id: Some("close-assignment-fixture".into()),
+                causation_id: None,
+                event: RunEvent {
+                    run: run_id,
+                    transition: RunTransition::CloseAssignment {
+                        by: coordinator,
+                        assignment: AssignmentId(assigned.assignment_id),
+                    },
+                },
+            }])
+            .await
+            .unwrap();
+    }
 
     #[tokio::test]
     async fn run_rpcs_validate_seating_and_record_one_end_for_the_operator() {

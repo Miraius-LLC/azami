@@ -1303,6 +1303,17 @@ mod tests {
             .unwrap();
         assert_eq!(other_issued.status(), StatusCode::OK);
         let token = issued.headers()[MEMBER_CREDENTIAL_HEADER].to_str().unwrap();
+        let assignee_token = other_issued.headers()[MEMBER_CREDENTIAL_HEADER]
+            .to_str()
+            .unwrap();
+        crate::run_commands::tests::assert_assignment_and_report_rpcs(
+            &transport.storage,
+            &http,
+            &origin,
+            token,
+            assignee_token,
+        )
+        .await;
         let handshake = HandshakeRequestOwnedView::from_owned(&HandshakeRequest {
             peer: PeerCompatibility {
                 version: 1,

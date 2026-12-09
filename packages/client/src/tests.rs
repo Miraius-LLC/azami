@@ -699,6 +699,94 @@ async fn classifies_only_known_run_rejections_as_actionable() {
 }
 
 #[tokio::test]
+async fn writes_assignments_and_reports_with_the_original_member_credential() {
+    use azami_protocol::azami::v1::{
+        CreateAssignmentRequest, CreateAssignmentResponse,
+        FORMATION_SERVICE_CREATE_ASSIGNMENT_SPEC, FORMATION_SERVICE_SUBMIT_REPORT_SPEC, ReportKind,
+        SubmitReportRequest, SubmitReportResponse,
+    };
+
+    let assignment = CreateAssignmentRequest {
+        command_id: "assign-fixture".into(),
+        run_id: "run-fixture".into(),
+        member_id: "assignee".into(),
+        summary: "Review the change".into(),
+        editable_paths: vec!["README.md".into()],
+        acceptance_criteria: vec!["Verify the outcome".into()],
+        ..Default::default()
+    };
+    let report = SubmitReportRequest {
+        command_id: "report-fixture".into(),
+        assignment_id: "assignment-fixture".into(),
+        kind: ReportKind::Result.into(),
+        body: "The outcome is verified.".into(),
+        ..Default::default()
+    };
+    let router = Router::new()
+        .route(
+            HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure,
+            post(|headers: HeaderMap| async move {
+                assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture-member");
+                handshake_response(1, 1, 1)
+            }),
+        )
+        .route(
+            FORMATION_SERVICE_CREATE_ASSIGNMENT_SPEC.procedure,
+            post({
+                let expected = assignment.clone();
+                move |headers: HeaderMap, body: Bytes| async move {
+                    assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture-member");
+                    assert_eq!(
+                        CreateAssignmentRequest::decode(&mut body.as_ref()).unwrap(),
+                        expected
+                    );
+                    protobuf(&CreateAssignmentResponse {
+                        assignment_id: "assignment-fixture".into(),
+                        ..Default::default()
+                    })
+                }
+            }),
+        )
+        .route(
+            FORMATION_SERVICE_SUBMIT_REPORT_SPEC.procedure,
+            post({
+                let expected = report.clone();
+                move |headers: HeaderMap, body: Bytes| async move {
+                    assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture-member");
+                    assert_eq!(
+                        SubmitReportRequest::decode(&mut body.as_ref()).unwrap(),
+                        expected
+                    );
+                    protobuf(&SubmitReportResponse {
+                        report_id: "report-fixture".into(),
+                        ..Default::default()
+                    })
+                }
+            }),
+        );
+    let server = TestServer::start(router).await;
+    let client = Client::new(
+        &server.origin,
+        1_000,
+        Credential::Member(SecretString::from("fixture-member")),
+    )
+    .unwrap();
+
+    assert_eq!(
+        client
+            .create_assignment(assignment)
+            .await
+            .unwrap()
+            .assignment_id,
+        "assignment-fixture"
+    );
+    assert_eq!(
+        client.submit_report(report).await.unwrap().report_id,
+        "report-fixture"
+    );
+}
+
+#[tokio::test]
 async fn ends_the_requested_run_with_the_same_member_credential() {
     use azami_protocol::azami::v1::FORMATION_SERVICE_END_RUN_SPEC;
 
