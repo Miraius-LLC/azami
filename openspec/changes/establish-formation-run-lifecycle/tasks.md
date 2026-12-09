@@ -46,7 +46,7 @@
   and rejects a caller without the coordinator's authority.
   - [x] 3.4.1 Expose result acceptance through the server and shared client.
     Verify coordinator authority, matching retries, and Run end ordering.
-  - [ ] 3.4.2 Expose closure in the CLI and verify the coordinator workflow.
+  - [x] 3.4.2 Expose closure in the CLI and verify the coordinator workflow.
 - [ ] 3.5 Record candidate commits and review evidence. Verify that a second
   authorized client can retrieve the repository, base, head, reviewer,
   verdict, and typed references and that the relevant repository refs
