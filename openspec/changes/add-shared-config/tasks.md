@@ -45,7 +45,7 @@
   compatibility, and the human and JSON output contracts.
 - [x] 3.4 Implement the protected credential store and verify priority,
   file permissions, origin and scope binding, and failed enrollment.
-- [ ] 3.5 Register the latency protocol before measuring, then record the
+- [x] 3.5 Register the latency protocol before measuring, then record the
   A/A and AB/BA startup and resolver results in `docs/experiments/config`.
 
 ## 4. Repository policy
