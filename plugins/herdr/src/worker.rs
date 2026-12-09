@@ -1,4 +1,9 @@
-use std::{path::PathBuf, sync::Arc, time::Instant};
+use std::{
+    env,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Instant,
+};
 
 use azami_plugin::{
     HostFuture, HostUnavailable, NonSubmissionReason, ObservationSubscription, ProviderSettings,
@@ -6,25 +11,59 @@ use azami_plugin::{
 };
 
 /// The bundled Worker provider for a configured local Herdr socket.
+#[derive(Default)]
 pub struct HerdrWorkerProvider {
-    socket: Arc<PathBuf>,
+    socket: Option<Arc<PathBuf>>,
 }
 
 impl HerdrWorkerProvider {
     /// Use the socket selected by the Worker for its local Herdr session.
     pub fn new(socket: PathBuf) -> Self {
         Self {
-            socket: Arc::new(socket),
+            socket: Some(Arc::new(socket)),
         }
     }
 }
 
 impl WorkerProvider for HerdrWorkerProvider {
-    fn activate(&self, _: ProviderSettings) -> Result<Box<dyn WorkerHost>, HostUnavailable> {
-        Ok(Box::new(HerdrWorkerHost {
-            socket: Arc::clone(&self.socket),
-        }))
+    fn activate(&self, settings: ProviderSettings) -> Result<Box<dyn WorkerHost>, HostUnavailable> {
+        let socket = settings
+            .socket_path()
+            .map(|path| Arc::new(path.to_owned()))
+            .or_else(|| self.socket.clone())
+            .or_else(|| {
+                let explicit = env::var_os("HERDR_SOCKET_PATH");
+                let xdg = env::var_os("XDG_CONFIG_HOME");
+                let home = env::var_os("HOME");
+                herdr_socket_path(
+                    explicit.as_deref().map(Path::new),
+                    xdg.as_deref().map(Path::new),
+                    home.as_deref().map(Path::new),
+                )
+                .map(Arc::new)
+            })
+            .ok_or(HostUnavailable)?;
+        Ok(Box::new(HerdrWorkerHost { socket }))
     }
+}
+
+fn herdr_socket_path(
+    explicit: Option<&Path>,
+    xdg: Option<&Path>,
+    home: Option<&Path>,
+) -> Option<PathBuf> {
+    explicit
+        .filter(|path| !path.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .or_else(|| {
+            xdg.filter(|path| path.is_absolute())
+                .map(Path::to_path_buf)
+                .or_else(|| {
+                    home.filter(|path| path.is_absolute())
+                        .map(|path| path.join(".config"))
+                })
+                .map(|base| base.join("herdr/herdr.sock"))
+        })
 }
 
 struct HerdrWorkerHost {
@@ -72,6 +111,26 @@ mod tests {
     use azami_plugin::{HandoffEvidence, SessionId, TargetId};
 
     use super::*;
+
+    #[test]
+    fn socket_discovery_prefers_the_herdr_environment_and_falls_back_to_config_home() {
+        let explicit = Path::new("/runtime/session.sock");
+        let xdg = Path::new("/settings");
+        let home = Path::new("/home/worker");
+        assert_eq!(
+            herdr_socket_path(Some(explicit), Some(xdg), Some(home)),
+            Some(explicit.into())
+        );
+        assert_eq!(
+            herdr_socket_path(None, Some(xdg), Some(home)),
+            Some(xdg.join("herdr/herdr.sock"))
+        );
+        assert_eq!(
+            herdr_socket_path(None, Some(Path::new("relative")), Some(home)),
+            Some(home.join(".config/herdr/herdr.sock"))
+        );
+        assert_eq!(herdr_socket_path(None, None, None), None);
+    }
 
     struct FakeGuard {
         live_session: SessionId,

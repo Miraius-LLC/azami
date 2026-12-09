@@ -771,6 +771,39 @@ fn config_explain_reports_safe_failures_before_writing_stdout() {
     assert!(diagnostic.contains(r#""exit_code":2"#), "{diagnostic}");
 }
 
+#[test]
+fn worker_resolves_provider_socket_before_contacting_the_server() {
+    let fixture = ServerConfigFixture::new("worker-provider-socket");
+    fixture.write("worker.toml", "[worker]\nprovider_socket = ''\n");
+
+    let run = |socket_override: Option<&str>| {
+        let mut worker = fixture.azami();
+        worker.args(["--json", "worker", "--config", "worker.toml"]);
+        if let Some(path) = socket_override {
+            worker.env("AZAMI_WORKER_PROVIDER_SOCKET", path);
+        }
+        worker.output().unwrap()
+    };
+
+    let invalid = run(None);
+    assert_eq!(invalid.status.code(), Some(78), "{invalid:?}");
+    assert!(invalid.stdout.is_empty(), "{invalid:?}");
+    let diagnostic = String::from_utf8(invalid.stderr).unwrap();
+    assert!(
+        diagnostic.contains(r#""code":"invalid_configuration""#),
+        "{diagnostic}"
+    );
+
+    let valid = run(Some("provider.sock"));
+    assert_eq!(valid.status.code(), Some(12), "{valid:?}");
+    assert!(valid.stdout.is_empty(), "{valid:?}");
+    let diagnostic = String::from_utf8(valid.stderr).unwrap();
+    assert!(
+        diagnostic.contains(r#""code":"client_authentication_failed""#),
+        "{diagnostic}"
+    );
+}
+
 struct ServerConfigFixture(std::path::PathBuf);
 
 impl ServerConfigFixture {

@@ -13,12 +13,15 @@ use url::Url;
 use crate::{
     CheckMode, CheckSelection, ClientConfig, ConfigFile, DeliveryConfig, FormationSelection,
     Guidance, LanguagePolicy, RepositoryConfig, ShippingDefaults, SystemConfig, UserConfig,
-    load_user_config, schema::parse_origin,
+    WorkerDeployment, load_user_config, schema::parse_origin,
 };
 
 /// The environment input for native presentation language.
 pub const DISPLAY_LANGUAGE_ENV: &str = "AZAMI_LANG";
 const SERVER_URL_ENV: &str = "AZAMI_SERVER_URL";
+/// The Worker provider socket environment override.
+pub const WORKER_PROVIDER_SOCKET_ENV: &str = "AZAMI_WORKER_PROVIDER_SOCKET";
+const WORKER_PROVIDER_SOCKET: &str = "worker.provider_socket";
 const LANG_OPTION: &str = "--lang";
 pub(crate) const GUIDANCE_ROLES: &str = "guidance.roles";
 const SERVER_URL_OPTION: &str = "--server-url";
@@ -51,6 +54,7 @@ pub struct Invocation {
     pub server_url: Option<String>,
     pub unary_deadline_ms: Option<NonZeroU64>,
     pub delivery_deadline_ms: Option<NonZeroU64>,
+    pub worker_provider_socket: Option<PathBuf>,
     pub definition: Option<PathBuf>,
     pub workflow: WorkflowOptions,
 }
@@ -123,6 +127,8 @@ pub struct ResolvedSettings<'a> {
     pub server_url: Option<Resolved<'a, Url>>,
     pub unary_deadline_ms: Resolved<'a, NonZeroU64>,
     pub delivery_deadline_ms: Resolved<'a, NonZeroU64>,
+    /// Worker-selected socket. An unset value leaves discovery to the provider.
+    pub worker_provider_socket: Option<Resolved<'a, PathBuf>>,
     /// The host's eligibility input. Message Delivery checks the route guarantee.
     pub allow_herdr: Resolved<'a, bool>,
     pub workflow: WorkflowValues<'a>,
@@ -271,9 +277,56 @@ pub fn resolve<'a>(
         server_url: client.server_url,
         unary_deadline_ms: client.unary_deadline_ms,
         delivery_deadline_ms: client.delivery_deadline_ms,
+        worker_provider_socket: None,
         allow_herdr,
         workflow,
     })
+}
+
+/// Resolve ordinary client settings and the local Worker provider selection.
+/// Socket selection is invocation, environment, then explicit deployment file.
+///
+/// # Errors
+/// Returns the source of an invalid winning value.
+pub fn resolve_worker<'a>(
+    inputs: ResolveInputs<'a>,
+    environment: &Environment,
+    invocation: &Invocation,
+    deployment: Option<(&'a Path, &'a WorkerDeployment)>,
+    socket_environment: Option<&Path>,
+) -> Result<ResolvedSettings<'a>, ResolveError<'a>> {
+    let mut settings = resolve(inputs, environment, invocation)?;
+    let configured = invocation
+        .worker_provider_socket
+        .as_deref()
+        .map(|path| (path, Origin::Option(WORKER_PROVIDER_SOCKET)))
+        .or_else(|| {
+            socket_environment
+                .filter(|path| !path.as_os_str().is_empty())
+                .map(|path| (path, Origin::Environment(WORKER_PROVIDER_SOCKET_ENV)))
+        })
+        .or_else(|| {
+            let (file, deployment) = deployment?;
+            deployment
+                .provider_socket
+                .as_deref()
+                .map(|socket| (socket, Origin::File(FileLayer::Deployment, file)))
+        });
+
+    if let Some((socket, origin)) = configured {
+        if socket.as_os_str().is_empty() {
+            return Err(ResolveError {
+                origin,
+                message: "Provide a non-empty local provider socket path.",
+            });
+        }
+        let value = match origin {
+            Origin::File(_, file) => file.parent().unwrap_or_else(|| Path::new("")).join(socket),
+            _ => socket.to_owned(),
+        };
+        settings.worker_provider_socket = Some(Resolved { value, origin });
+    }
+    Ok(settings)
 }
 
 struct ClientValues<'a> {
@@ -576,4 +629,56 @@ fn choose_text<'a>(
         message: "Use valid UTF-8.",
     })?;
     Ok(Some((value, origin)))
+}
+
+#[cfg(test)]
+mod provider_tests {
+    use super::*;
+
+    #[test]
+    fn worker_provider_socket_uses_invocation_environment_and_deployment_in_order() {
+        let file = Path::new("/settings/worker.toml");
+        let deployment = WorkerDeployment {
+            provider_socket: Some("provider.sock".into()),
+            ..WorkerDeployment::default()
+        };
+        let resolve_socket = |invocation, environment| {
+            resolve_worker(
+                ResolveInputs::default(),
+                &Environment::default(),
+                invocation,
+                Some((file, &deployment)),
+                environment,
+            )
+            .unwrap()
+            .worker_provider_socket
+            .unwrap()
+        };
+
+        let option = Invocation {
+            worker_provider_socket: Some("/explicit/provider.sock".into()),
+            ..Invocation::default()
+        };
+        let from_option = resolve_socket(&option, Some(Path::new("/environment/provider.sock")));
+        assert_eq!(from_option.value, Path::new("/explicit/provider.sock"));
+        assert_eq!(from_option.origin, Origin::Option(WORKER_PROVIDER_SOCKET));
+
+        let default_invocation = Invocation::default();
+        let from_environment = resolve_socket(
+            &default_invocation,
+            Some(Path::new("/environment/provider.sock")),
+        );
+        assert_eq!(
+            from_environment.value,
+            Path::new("/environment/provider.sock")
+        );
+        assert_eq!(
+            from_environment.origin,
+            Origin::Environment(WORKER_PROVIDER_SOCKET_ENV)
+        );
+
+        let from_file = resolve_socket(&default_invocation, Some(Path::new("")));
+        assert_eq!(from_file.value, Path::new("/settings/provider.sock"));
+        assert_eq!(from_file.origin, Origin::File(FileLayer::Deployment, file));
+    }
 }

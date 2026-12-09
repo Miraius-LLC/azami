@@ -14,9 +14,9 @@ use azami_cli::{
 use azami_client::{Client, ClientError, Credential};
 use azami_config::{
     CredentialScope, CredentialStore, CredentialTarget, Environment, Execution, Invocation,
-    ResolveInputs, SYSTEM_CONFIG_PATH, WorkerDeployment, canonical_worker_origin,
-    load_system_config, load_user_config, load_worker_deployment, load_worker_origin, resolve,
-    save_worker_origin, user_config_path,
+    ResolveInputs, SYSTEM_CONFIG_PATH, WORKER_PROVIDER_SOCKET_ENV, WorkerDeployment,
+    canonical_worker_origin, load_system_config, load_user_config, load_worker_deployment,
+    load_worker_origin, resolve_worker, save_worker_origin, user_config_path,
 };
 use azami_server::{ListenerConfigError, MigrationRemediation, StorageError};
 use secrecy::{ExposeSecret as _, SecretString};
@@ -117,7 +117,16 @@ async fn run_worker(
     let system =
         load_system_config(Path::new(SYSTEM_CONFIG_PATH)).map_err(worker_config_failure)?;
     let user = load_user_config(xdg.as_deref(), home.as_deref()).map_err(worker_config_failure)?;
-    let settings = resolve(
+    let loaded_deployment = if action.is_none() {
+        deployment
+            .map(load_worker_deployment)
+            .transpose()
+            .map_err(worker_config_failure)?
+    } else {
+        None
+    };
+    let socket_environment = std::env::var_os(WORKER_PROVIDER_SOCKET_ENV);
+    let settings = resolve_worker(
         ResolveInputs {
             system: system.as_ref(),
             execution: Execution::Local(user.as_ref()),
@@ -125,6 +134,8 @@ async fn run_worker(
         },
         &environment,
         &Invocation::default(),
+        deployment.zip(loaded_deployment.as_ref()),
+        socket_environment.as_deref().map(Path::new),
     )
     .map_err(worker_config_failure)?;
     let unary_deadline_ms = settings.unary_deadline_ms.value.get();
@@ -204,7 +215,10 @@ async fn run_worker(
             let shutdown = worker_shutdown()?;
             azami_worker::run_connection(
                 &client,
-                worker_deployment(deployment)?,
+                loaded_deployment
+                    .unwrap_or_default()
+                    .resolve()
+                    .ok_or_else(|| worker_failure(ClientError::InvalidConfiguration))?,
                 shutdown,
                 |_| {},
                 async |_| Err(ClientError::ProtocolIncompatible),

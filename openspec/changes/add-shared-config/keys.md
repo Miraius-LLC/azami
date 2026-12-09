@@ -59,12 +59,13 @@ that user's operations.
 
 ## Worker connection deployment settings
 
-These settings belong to the respective deployment operator. They do
-not accept overrides from repository policy, a Formation, or per-command
-invocation options. Deployment-only keys need no separate lock entry.
+These settings belong to the respective deployment operator. The table
+lists the inputs each key accepts. Timing and server limits are
+deployment-only. Deployment-only keys need no separate lock entry.
 
 | Key | Type | Provisional default | Allowed sources | Lockable | Owner |
 | --- | --- | --- | --- | --- | --- |
+| `worker.provider_socket` | Local socket path | Provider discovery | Worker deployment file, `AZAMI_WORKER_PROVIDER_SOCKET`, typed invocation `worker.provider_socket` | No | Worker provider |
 | `worker.heartbeat_interval_ms` | Positive integer, milliseconds | 5,000 | Worker deployment settings only | No | Worker transport |
 | `server.worker_lease_timeout_ms` | Positive integer, milliseconds | 20,000 | Server deployment settings only | No | Server liveness |
 | `worker.reconnect_initial_delay_ms` | Positive integer, milliseconds | 100 | Worker deployment settings only | No | Worker transport |
@@ -72,6 +73,12 @@ invocation options. Deployment-only keys need no separate lock entry.
 | `server.repository_read_max_bytes` | Positive integer, bytes | 1,048,576 per response | Server deployment settings only | No | Repository read service |
 | `server.member_credential_ttl_ms` | Integer from 1 to 7,200,000, milliseconds | 1,800,000 | Server deployment settings only | No | Member credential issuance |
 | `server.worker_pairing_link_ttl_ms` | Integer from 1 to 7,200,000, milliseconds | 1,200,000 | Server deployment settings only | No | Worker enrollment |
+
+The typed invocation takes precedence over the environment and the
+deployment file. A relative socket in the deployment file is resolved
+from that file's directory. Relative environment and invocation paths
+use the Worker working directory. With no override, the selected
+provider handles discovery.
 
 The Worker rejects a reconnect range whose initial delay exceeds the
 maximum. It declares its effective heartbeat interval during connection

@@ -23,8 +23,9 @@ pub use explain::{
 };
 pub use resolve::{
     DISPLAY_LANGUAGE_ENV, DisplayPreference, Environment, Execution, FileLayer, Invocation, Origin,
-    ResolveError, ResolveInputs, Resolved, ResolvedSettings, ServerDefaults, WorkflowOptions,
-    WorkflowValues, resolve, resolve_display_preference,
+    ResolveError, ResolveInputs, Resolved, ResolvedSettings, ServerDefaults,
+    WORKER_PROVIDER_SOCKET_ENV, WorkflowOptions, WorkflowValues, resolve,
+    resolve_display_preference, resolve_worker,
 };
 use schema::LegacyServerFile;
 pub use schema::{

@@ -1,4 +1,4 @@
-//! Timing policy for Worker connections and server-side Worker leases.
+//! Worker deployment settings and timing policy for Worker connections and leases.
 
 use std::{num::NonZeroU64, time::Duration};
 
@@ -11,6 +11,7 @@ pub struct WorkerDeployment {
     pub heartbeat_interval_ms: Option<NonZeroU64>,
     pub reconnect_initial_delay_ms: Option<NonZeroU64>,
     pub reconnect_max_delay_ms: Option<NonZeroU64>,
+    pub provider_socket: Option<std::path::PathBuf>,
 }
 
 /// Values used by a Worker throughout the lifetime of its connection loop.

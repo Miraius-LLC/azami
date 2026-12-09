@@ -22,7 +22,7 @@ pub use azami_client::{ClientError as ServerFailure, RecoveryAction};
 use azami_config::ResolvedSettings;
 use azami_plugin::{HostUnavailable, ProviderSettings, WorkerHost, WorkerProvider};
 
-/// Activate a provider selected by the Worker with its resolved delivery deadline.
+/// Activate a provider with the Worker's resolved deadline and local socket.
 ///
 /// A disabled provider is represented by `None` and receives no settings.
 pub fn activate_provider(
@@ -31,7 +31,11 @@ pub fn activate_provider(
 ) -> Result<Option<Box<dyn WorkerHost>>, HostUnavailable> {
     enabled
         .map(|provider| {
-            provider.activate(ProviderSettings::new(settings.delivery_deadline_ms.value))
+            let mut provider_settings = ProviderSettings::new(settings.delivery_deadline_ms.value);
+            if let Some(socket) = &settings.worker_provider_socket {
+                provider_settings = provider_settings.with_socket_path(socket.value.clone());
+            }
+            provider.activate(provider_settings)
         })
         .transpose()
 }
@@ -39,34 +43,34 @@ pub fn activate_provider(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use azami_config::{Environment, Invocation, ResolveInputs, resolve};
-    use std::num::NonZeroU64;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use azami_config::{Environment, Invocation, ResolveInputs, resolve, resolve_worker};
+    use std::{num::NonZeroU64, path::Path, sync::Mutex};
 
     #[derive(Default)]
-    struct RecordingProvider(AtomicU64);
+    struct RecordingProvider(Mutex<Option<ProviderSettings>>);
 
     impl WorkerProvider for RecordingProvider {
         fn activate(
             &self,
             settings: ProviderSettings,
         ) -> Result<Box<dyn WorkerHost>, HostUnavailable> {
-            self.0
-                .store(settings.delivery_deadline_ms().get(), Ordering::Relaxed);
+            *self.0.lock().unwrap() = Some(settings);
             Err(HostUnavailable)
         }
     }
 
     #[test]
-    fn enabled_provider_receives_the_resolved_deadline() {
+    fn enabled_provider_receives_the_resolved_deadline_and_socket() {
         let provider = RecordingProvider::default();
-        let settings = resolve(
+        let settings = resolve_worker(
             ResolveInputs::default(),
             &Environment::default(),
             &Invocation {
                 delivery_deadline_ms: NonZeroU64::new(75),
                 ..Invocation::default()
             },
+            None,
+            Some(Path::new("/fixture/provider.sock")),
         )
         .unwrap();
 
@@ -74,7 +78,12 @@ mod tests {
             activate_provider(Some(&provider), &settings),
             Err(HostUnavailable)
         ));
-        assert_eq!(provider.0.load(Ordering::Relaxed), 75);
+        let provider_settings = provider.0.lock().unwrap().take().unwrap();
+        assert_eq!(provider_settings.delivery_deadline_ms().get(), 75);
+        assert_eq!(
+            provider_settings.socket_path(),
+            Some(Path::new("/fixture/provider.sock"))
+        );
     }
 
     #[test]

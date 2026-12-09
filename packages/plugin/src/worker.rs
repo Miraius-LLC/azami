@@ -4,6 +4,7 @@ use std::{
     fmt,
     future::Future,
     num::NonZeroU64,
+    path::{Path, PathBuf},
     pin::Pin,
     time::{Instant, SystemTime},
 };
@@ -12,9 +13,10 @@ use std::{
 pub type HostFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Resolved non-secret settings passed to an enabled Worker provider.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProviderSettings {
     delivery_deadline_ms: NonZeroU64,
+    socket_path: Option<PathBuf>,
 }
 
 impl ProviderSettings {
@@ -22,12 +24,25 @@ impl ProviderSettings {
     pub fn new(delivery_deadline_ms: NonZeroU64) -> Self {
         Self {
             delivery_deadline_ms,
+            socket_path: None,
         }
     }
 
+    /// Attach the Worker-selected local socket to the provider settings.
+    #[must_use]
+    pub fn with_socket_path(mut self, socket_path: PathBuf) -> Self {
+        self.socket_path = Some(socket_path);
+        self
+    }
+
     /// The resolved delivery deadline in milliseconds.
-    pub fn delivery_deadline_ms(self) -> NonZeroU64 {
+    pub fn delivery_deadline_ms(&self) -> NonZeroU64 {
         self.delivery_deadline_ms
+    }
+
+    /// The local socket selected by the Worker, if available.
+    pub fn socket_path(&self) -> Option<&Path> {
+        self.socket_path.as_deref()
     }
 }
 
