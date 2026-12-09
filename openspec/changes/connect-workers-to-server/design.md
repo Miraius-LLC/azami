@@ -124,9 +124,9 @@ With continuity intact, activity or label changes preserve the revision
 when the pane still binds to the same session. Session replacement or
 restoration after loss of continuity supplies a new revision. The shared
 client's `ReadPickerView` contract exposes a revision only for current
-bindings, with Node-scoped pane identity and freshness. The projection and
-shared client call exist. Connecting the Worker observation stream to the
-projection and serving the picker view from the live server remain pending.
+bindings, with Node-scoped pane identity and freshness. Workers send
+observation reports to the server projection. Serving the picker view from
+the live server remains pending.
 The picker and Run lifecycle contracts own command preconditions. The
 provider checks the live binding again at input submission under the
 host services contract.
