@@ -71,7 +71,7 @@ fn main() -> ExitCode {
         args.next(),
     ) {
         (Some("check"), postgres @ (None | Some("--postgres")), None, None) => {
-            let ok = check_workspace_dependencies()
+            let ok = check_workspace()
                 && validate_openspec()
                 && run(&["fmt", "--all", "--check"])
                 && run(&[
@@ -426,20 +426,20 @@ impl WorkspaceMetadata {
     }
 }
 
-fn check_workspace_dependencies() -> bool {
+fn workspace_metadata(root: &Path) -> Option<WorkspaceMetadata> {
     // Read declared edges, including dev, build, optional, and target-specific dependencies.
     let output = Command::new("cargo")
-        .current_dir(workspace_root())
+        .current_dir(root)
         .args(["metadata", "--format-version=1", "--no-deps", "--locked"])
         .stderr(std::process::Stdio::inherit())
         .output();
-    let metadata = match output {
+    match output {
         Ok(output) if output.status.success() => {
             match serde_json::from_slice::<WorkspaceMetadata>(&output.stdout) {
-                Ok(metadata) => metadata,
+                Ok(metadata) => Some(metadata),
                 Err(error) => {
                     eprintln!("Could not read Cargo workspace metadata ({error}).");
-                    return false;
+                    None
                 }
             }
         }
@@ -448,14 +448,49 @@ fn check_workspace_dependencies() -> bool {
                 "Could not read Cargo workspace metadata ({}).",
                 output.status
             );
-            return false;
+            None
         }
         Err(error) => {
             eprintln!("Could not run cargo metadata ({error}).");
-            return false;
+            None
+        }
+    }
+}
+
+fn lint_inheritance_violation(package: &WorkspacePackage) -> Option<String> {
+    let manifest = match std::fs::read_to_string(&package.manifest_path) {
+        Ok(manifest) => manifest,
+        Err(error) => {
+            return Some(format!(
+                "Could not read the manifest for workspace crate {} ({}): {error}",
+                package.name,
+                package.manifest_path.display()
+            ));
         }
     };
+    match manifest.parse::<toml::Table>() {
+        Ok(manifest)
+            if manifest
+                .get("lints")
+                .and_then(|lints| lints.get("workspace"))
+                .and_then(toml::Value::as_bool)
+                == Some(true) =>
+        {
+            None
+        }
+        Ok(_) => Some(format!(
+            "Workspace crate {} must inherit workspace lints with `[lints] workspace = true`.",
+            package.name
+        )),
+        Err(error) => Some(format!(
+            "Could not parse the manifest for workspace crate {} ({}): {error}",
+            package.name,
+            package.manifest_path.display()
+        )),
+    }
+}
 
+fn workspace_violations(metadata: &WorkspaceMetadata) -> Vec<String> {
     let mut violations = dependency_violations(&metadata.dependency_edges());
     for package in &metadata.packages {
         if dependency_rule(&package.name).is_none() {
@@ -464,7 +499,16 @@ fn check_workspace_dependencies() -> bool {
                 package.name
             ));
         }
+        violations.extend(lint_inheritance_violation(package));
     }
+    violations
+}
+
+fn check_workspace() -> bool {
+    let Some(metadata) = workspace_metadata(workspace_root()) else {
+        return false;
+    };
+    let violations = workspace_violations(&metadata);
     for violation in &violations {
         eprintln!("{violation}");
     }
@@ -678,6 +722,53 @@ mod tests {
                 "Client surface azami-worker must not depend on azami-storage transitively.",
             ]
         );
+    }
+
+    #[test]
+    fn workspace_check_rejects_a_member_missing_lint_inheritance() {
+        let fixture = tempfile::Builder::new().prefix("azami-").tempdir().unwrap();
+        let root = fixture.path();
+        std::fs::write(
+            root.join("Cargo.toml"),
+            r#"[workspace]
+members = ["crates/*"]
+resolver = "3"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+"#,
+        )
+        .unwrap();
+
+        let member = root.join("crates/core");
+        let manifest = member.join("Cargo.toml");
+        std::fs::create_dir_all(member.join("src")).unwrap();
+        std::fs::write(member.join("src/lib.rs"), "").unwrap();
+        let package = r#"[package]
+name = "azami-core"
+version = "0.0.0"
+edition = "2024"
+"#;
+
+        std::fs::write(&manifest, package).unwrap();
+        let metadata = workspace_metadata(root).unwrap();
+        assert_eq!(
+            workspace_violations(&metadata),
+            [
+                "Workspace crate azami-core must inherit workspace lints with `[lints] workspace = true`."
+            ]
+        );
+
+        std::fs::write(&manifest, format!("{package}\n[lints]\nworkspace = true\n")).unwrap();
+        let metadata = workspace_metadata(root).unwrap();
+        assert!(workspace_violations(&metadata).is_empty());
+    }
+
+    #[test]
+    fn workspace_check_accepts_the_current_workspace() {
+        let metadata = workspace_metadata(workspace_root()).unwrap();
+
+        assert_eq!(workspace_violations(&metadata), Vec::<String>::new());
     }
 
     #[test]
