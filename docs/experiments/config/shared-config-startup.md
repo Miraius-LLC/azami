@@ -1,91 +1,98 @@
 # Shared configuration startup latency
 
-## Question
+## Registered protocol
 
-Does connecting the shared config loader add measurable overhead to
-native CLI startup or prevent help and version output when a file is
-invalid? This record applies to the CLI integration. The standalone
-loader has no CLI call sites yet. Startup and resolver performance are
-not measured in the file-loading or shared-resolver changes.
+Measure two boundaries on one Linux host with warmed caches and one sample
+running at a time. Build with the same Rust toolchain and the Cargo release
+profile. Keep the measuring process and its children on logical CPU 4.
+Hold the shared heavy-check slot for the measurement and record the host
+load before and after it. Emit the CPU model, kernel, compiler, binary and
+fixture SHA-256 digests, and unfiltered sample rows.
 
-## Protocol
+### Native CLI startup
 
-Compare CLI binaries built from the revisions immediately before and
-after connecting the loader. Use the same release profile, toolchain,
-Linux host, and resource limits. Run one process at a time with an
-isolated HOME and an absolute XDG_CONFIG_HOME. Keep the toolchain,
-environment, file contents, working directory, and output capture the
-same between revisions. Measure with warmed filesystem caches and
-report that condition.
+Use the `azami` binary from
+`8171cd5f57a64f57d6a1ba06cbe0ac06d5256d04` for both arms. Compare the
+English preference override with config discovery in that executable.
+The only arm-specific input is the environment variable `AZAMI_LANG`.
+Arm A sets it to `en` and bypasses the user file. Arm B leaves it unset.
+Compare `azami --help` and `azami --version` separately under each fixture.
 
-Run `azami --help` and `azami --version` with an absent user file, a file
-containing `version = 1` and `lang = "en"`, and a malformed versioned
-file. Fix presentation to English and compare stdout, stderr, and exit
-status. Record fixture digests and exact binary commands. Report
-`azami config explain --json` separately once available, using the same
-three fixtures. That command has no baseline before implementation.
-Record its JSON and exit code for each fixture. The malformed input
-must return exit 78 without echoing file contents.
+Use an empty working directory with its own Git marker, an isolated
+`HOME`, an absolute `XDG_CONFIG_HOME`, and `LANG=C` and `LC_ALL=C`. Keep
+all other environment inputs absent for the executable. Create each
+fixture before warming the caches. The user path is
+`XDG_CONFIG_HOME/azami/config.toml`. The fixtures are an absent file, the
+UTF-8 bytes `version = 1\nlang = 'en'\n`, and the malformed UTF-8 bytes
+`version = 1\nlang = ['private-fixture'\n`, where `\n` denotes LF.
 
-Collect 30 A/A pairs for each startup command and fixture. Record the
-95th percentile of absolute paired variation before running 30 A/B
-pairs in alternating order. Use retired user-space instructions
-(`instructions:u`) as the primary metric and report wall-clock p50 and
-p95. Treat a consistent increase beyond A/A variation as a measurable
-cost. Investigate a startup p95 increase above both A/A variation and
-1 ms before accepting the integration. Stop the comparison if the
-outputs differ unexpectedly or the measurement host is unstable.
+Require identical stdout and stderr bytes between arms, an exit
+status of zero, and empty stderr. Compare one untimed
+`azami config explain --json` response per fixture with the override
+absent. Require success with a JSON result and empty stderr for the
+first two and exit 78 with `invalid_configuration`, empty stdout, and
+no fixture value in the diagnostic for the malformed file. Run on a
+host without `/etc/azami/config.toml` so this verification uses the
+intended fixtures. Report the probe outcomes separately.
 
-Once the CLI uses the display preference lookup, record an explicit
-language override in a separate startup series. Use a file that would
-fail validation without the override. The override must preserve
-successful help and version output. Compare this series separately
-from the user-file lookup series because it skips file reads. Startup
-overhead remains unmeasured until the CLI calls the lookup.
+The process measurement includes argument parsing and captured output,
+and the paired difference includes the work of selecting English through
+each path. Both arms use the current executable, so the comparison
+estimates the cost of discovery relative to an explicit language
+override. It does not compare release binaries.
 
-## Isolate source resolution
+### In-process resolver
 
-Measure an in-process batch separately from process startup. Load the
-fixtures outside the timed batch. Use two cases for 10,000 resolutions
-per sample. The first uses built-in operational defaults. The second
-uses a versioned system file, a user file with a presentation preference,
-and repository and Formation workflow settings. Include overlapping
-Role guidance and a check selection replaced by an invocation. Consume
-both the resolved values and their origins in the harness.
+Compare A at `d51c2b1d6856d1c0e2fef5784323f935c5202b55` (the first
+resolver with Formation workflow parsing) with B at
+`8171cd5f57a64f57d6a1ba06cbe0ac06d5256d04`. Build `azami-config` with
+`cargo build --locked --release -p azami-config --lib` at each revision.
+Link the same Rust harness with `rustc --edition=2024 -C opt-level=3`,
+passing each release library via `--extern azami_config=<rlib>` and its
+dependency directory via `-L dependency=<deps>`.
 
-Pin the harness and fixture digests. Record retired instructions per
-resolution and elapsed time per batch under the same A/A and alternating
-A/B protocol. Use the first integrated resolver as the baseline for
-future resolver changes. Keep this result separate from CLI startup
-because it excludes process startup, file reads, and TOML parsing.
+The harness takes the fixture directory and `defaults` or `layered` as
+arguments. Use one fixture directory for both arms. For the default case
+use empty resolver inputs and no overrides. For the layered case load the
+files in the following fixture and replace the check selection with a
+typed invocation for `check-invocation`. Require byte-identical debug
+output for the complete resolved values and origins. Black-box the input
+and each resolved value in the timed loop. Run 100 untimed resolutions
+inside each harness process, then 10,000 resolutions timed with
+`Instant`. Keep the fixture loads, one-time output comparison, and
+serialization outside the timed interval. Retired instructions for this
+series include the whole harness process, including setup and warm-up.
+Report that count per sample and use the in-process wall time per batch
+for the resolver interval.
 
-For verification preflight, exercise full-suite lookup in the resolver
-harness with a configured entry point, a repository registration, and
-neither. Run the lookup on already resolved policy, consume its entry
-point and origin or its blocker, and keep check execution out of the
-timed loop. Full-suite lookup latency has not been measured.
+| Fixture file | Contents, with LF after each displayed line |
+| --- | --- |
+| `system.toml` | `version = 1`, `[client]`, `unary_deadline_ms = 1200`, `[guidance.roles]`, `operator = 'system.md'` |
+| `azami/config.toml` | `version = 1`, `lang = 'en'` |
+| `.config/azami.toml` | `version = 1`, `[guidance.roles]`, `operator = 'repository.md'`, `[shipping.checks]`, `full_suite = 'check-repository'` |
+| `formation.toml` | `version = 1`, `[workflow.guidance.roles]`, `operator = 'formation.md'`, `[workflow.shipping.checks]`, `full_suite = 'check-formation'` |
 
-Measure Formation workflow parsing separately from resolution. Use
-the same version 1 definition with no workflow and with representative
-language, guidance, and shipping tables. Pin the TOML digests and time
-only the validator against in-memory source text. Record instructions,
-elapsed time, and equivalent typed output before comparing parser
-changes. Workflow parsing latency has not been measured.
+The harness uses the public resolver and its typed invocation. It does not
+execute checks, use a network, or resolve credential storage. Explanation
+serialization, standalone verification preflight, Formation parsing, and
+server setup are outside the measured intervals.
 
-Measure explanation separately from resolution by reusing an already
-resolved snapshot with system, user, repository, and Formation origins.
-Include declared locks and compare the serialized public values and
-source identifiers before comparing timings. Exclude argument parsing
-and output streams from this measurement. Explanation serialization
-latency has not been measured.
+### Sampling and interpretation
 
-## Server configuration compatibility
+For each boundary and case, use five untimed pairs before each series.
+Collect 30 A/A pairs, then 30 A/B pairs, in the order AB, BA, repeated
+15 times. Record pairs by arm so the difference is always second arm
+minus baseline, regardless of execution order. Run
+`perf stat --no-big-num -e instructions:u -o <record> -- <argv>` for each
+timed sample. Use its command elapsed time for native CLI startup and
+the harness interval for resolver wall time. Check the effective output
+and exit status on every sample. Stop on output drift, failed commands,
+missing counters, multiplexing, or a sample timeout of five seconds.
 
-Test absent, legacy server-only, and versioned shared files separately.
-The legacy and versioned fixtures set the same effective listener
-values. For a file-loading comparison, measure the server loader with
-each fixture on warmed filesystem caches and consume the resulting
-listener settings. Record retired instructions and elapsed time under
-the A/A and alternating A/B protocol. Keep socket binding, database
-migration, and readiness requests out of the timed loader comparison.
-Server configuration load time has not been measured.
+Use nearest-rank p50 and p95, plus p95 of the absolute paired A/A
+difference and the median signed A/B difference. Report instruction
+counts separately from time. Compare the paired median magnitude against
+the A/A p95 spread. A CLI p95 increase over both 1 ms and the A/A p95
+spread warrants investigation. Time effects inside the A/A spread are
+inconclusive. Keep outliers, report any uncontrolled host load, and
+limit conclusions to the chosen fixtures and build profile.
