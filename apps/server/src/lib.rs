@@ -50,18 +50,26 @@ async fn authorize(
     mut request: Request,
     next: Next,
 ) -> Result<Response, StatusCode> {
-    let principal = match bearer_principal(hashes, request.headers()) {
-        Ok(principal) => principal,
-        Err(_) => {
-            let workers = request
-                .extensions()
-                .get::<Arc<workers::WorkerTransport>>()
-                .ok_or(StatusCode::UNAUTHORIZED)?;
-            workers.authenticate_member(request.headers()).await?
-        }
-    };
+    let principal =
+        authenticated_principal(hashes, request.headers(), request.extensions()).await?;
     request.extensions_mut().insert(principal);
     Ok(next.run(request).await)
+}
+
+async fn authenticated_principal(
+    hashes: TokenHashes,
+    headers: &axum::http::HeaderMap,
+    extensions: &axum::http::Extensions,
+) -> Result<RunPrincipal, StatusCode> {
+    match bearer_principal(hashes, headers) {
+        Ok(principal) => Ok(principal),
+        Err(_) => {
+            let workers = extensions
+                .get::<Arc<workers::WorkerTransport>>()
+                .ok_or(StatusCode::UNAUTHORIZED)?;
+            workers.authenticate_member(headers).await
+        }
+    }
 }
 
 fn bearer_principal(

@@ -957,9 +957,10 @@ mod tests {
             FormationDefinition, RoleId, RunStart, SeatBinding, SeatingActor, SeatingChange,
         };
         use azami_protocol::azami::v1::{
-            ExchangeMemberCredentialRequestOwnedView, HandshakeRequestOwnedView,
-            HandshakeResponseOwnedView, MemberCredentialBindingOwnedView,
-            MemberCredentialRevisionOwnedView,
+            ApplySeatingPlanRequest, EndRunRequest, ExchangeMemberCredentialRequestOwnedView,
+            HandshakeRequestOwnedView, HandshakeResponseOwnedView,
+            MemberCredentialBindingOwnedView, MemberCredentialRevisionOwnedView, SeatVacate,
+            SeatingChange as WireSeatingChange,
         };
 
         let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
@@ -1085,6 +1086,11 @@ mod tests {
         let router = Arc::clone(&transport)
             .router(false)
             .merge(probe)
+            .merge(crate::run_commands::router(
+                Arc::clone(&transport.lifecycle),
+                Arc::clone(&transport.connections),
+                hashes,
+            ))
             .layer(axum::Extension(Arc::clone(&transport)));
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         let http = reqwest::Client::builder()
@@ -1248,7 +1254,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(replayed.status(), StatusCode::FORBIDDEN);
-        let other_issued = exchange(worker, &other_preparation, other_binding)
+        let other_issued = exchange(worker, &other_preparation, other_binding.clone())
             .send()
             .await
             .unwrap();
@@ -1372,20 +1378,76 @@ mod tests {
             .current_member_seat("node", verified_binding("session"))
             .await
             .unwrap();
-        transport
-            .lifecycle
-            .end(
-                &azami_application::RunCommand {
-                    run: &RunId(snapshot.0.run_id.clone()),
-                    command_id: "end",
-                    occurred_at: 2,
-                },
-                &RunPrincipal::Operator {
-                    operator_id: "operator".into(),
-                },
-            )
+        let coordinator = exchange(worker, &preparation, verified_binding("session"))
+            .send()
             .await
             .unwrap();
+        assert_eq!(coordinator.status(), StatusCode::OK);
+        let coordinator = coordinator.headers()[MEMBER_CREDENTIAL_HEADER]
+            .to_str()
+            .unwrap();
+
+        let reviewer_preparation = prepare(other_binding.clone()).await;
+        let reviewer = exchange(worker, &reviewer_preparation, other_binding)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reviewer.status(), StatusCode::OK);
+        let reviewer = reviewer.headers()[MEMBER_CREDENTIAL_HEADER]
+            .to_str()
+            .unwrap();
+
+        let preparation = prepare(verified_binding("session")).await;
+        let run_id = RunId(snapshot.0.run_id.clone());
+        let vacate = SeatingChange::Vacate {
+            role: RoleId("reviewer".into()),
+            member: MemberId("other-member".into()),
+        };
+        let current = transport
+            .lifecycle
+            .load_run(&run_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let seat = connectrpc::codec::encode_proto(&ApplySeatingPlanRequest {
+            run_id: run_id.0.clone(),
+            command_id: "seat".into(),
+            seating_plan_revision: crate::run_commands::seating_revision_token(
+                &current.seating_revision(&[vacate]),
+            ),
+            changes: vec![WireSeatingChange {
+                action: SeatVacate {
+                    role_id: "reviewer".into(),
+                    member_id: "other-member".into(),
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+        let end = connectrpc::codec::encode_proto(&EndRunRequest {
+            run_id: run_id.0.clone(),
+            command_id: "end".into(),
+            ..Default::default()
+        })
+        .unwrap();
+
+        for (rpc, body) in [
+            ("FormationService/EndRun", end.clone()),
+            ("FormationService/ApplySeatingPlan", seat.clone()),
+        ] {
+            let rejected = unary(rpc, reviewer).body(body).send().await.unwrap();
+            assert_eq!(rejected.status(), StatusCode::FORBIDDEN, "{rpc}");
+        }
+        for (rpc, body) in [
+            ("FormationService/ApplySeatingPlan", seat),
+            ("FormationService/EndRun", end),
+        ] {
+            let accepted = unary(rpc, coordinator).body(body).send().await.unwrap();
+            assert_eq!(accepted.status(), StatusCode::OK, "{rpc}: {accepted:?}");
+        }
         let stale_seat: Result<(), _> = transport
             .with_current_member_seat((&origin, digest(worker)), &snapshot, |_, _| {
                 panic!("an expired seat must never reach credential issuance")

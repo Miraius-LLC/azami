@@ -62,7 +62,7 @@ async fn apply_seating_plan(
     context: RequestContext,
     request: ApplySeatingPlanRequest,
 ) -> ServiceResult<ApplySeatingPlanResponse> {
-    let principal = principal(hashes, &context)?;
+    let principal = principal(hashes, &context).await?;
     let run = RunId(request.run_id);
     let revision = request
         .seating_plan_revision
@@ -160,7 +160,7 @@ async fn end_run(
     context: RequestContext,
     request: EndRunRequest,
 ) -> ServiceResult<EndRunResponse> {
-    let principal = principal(hashes, &context)?;
+    let principal = principal(hashes, &context).await?;
     let run = RunId(request.run_id);
     lifecycle
         .end(
@@ -179,12 +179,19 @@ async fn end_run(
     }))
 }
 
-fn principal(
+async fn principal(
     hashes: TokenHashes,
     context: &RequestContext,
 ) -> Result<azami_application::RunPrincipal, ConnectError> {
-    crate::bearer_principal(hashes, context.headers())
-        .map_err(|_| ConnectError::unauthenticated("Caller credential rejected"))
+    crate::authenticated_principal(hashes, context.headers(), context.extensions())
+        .await
+        .map_err(|status| {
+            if status == axum::http::StatusCode::SERVICE_UNAVAILABLE {
+                ConnectError::unavailable("Member authorization state unavailable")
+            } else {
+                ConnectError::unauthenticated("Caller credential rejected")
+            }
+        })
 }
 
 fn now() -> Result<i64, ConnectError> {
