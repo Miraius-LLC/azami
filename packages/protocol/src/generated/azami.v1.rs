@@ -669,8 +669,10 @@ impl ::buffa::ExtensionSet for MemberCredentialBinding {
 pub struct MemberCredentialRevision {
     /// Field 1: `connection_generation`
     pub connection_generation: ::buffa::alloc::string::String,
-    /// Field 2: `binding_sequence`
-    pub binding_sequence: ::core::option::Option<u64>,
+    /// Opaque binding revision, compared only for equality.
+    ///
+    /// Field 2: `binding_token`
+    pub binding_token: ::buffa::alloc::string::String,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -678,7 +680,7 @@ impl ::core::fmt::Debug for MemberCredentialRevision {
     fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
         f.debug_struct("MemberCredentialRevision")
             .field("connection_generation", &self.connection_generation)
-            .field("binding_sequence", &self.binding_sequence)
+            .field("binding_token", &self.binding_token)
             .finish()
     }
 }
@@ -688,15 +690,6 @@ impl MemberCredentialRevision {
     ///
     /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
     pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.MemberCredentialRevision";
-}
-impl MemberCredentialRevision {
-    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
-    #[inline]
-    ///Sets [`Self::binding_sequence`] to `Some(value)`, consuming and returning `self`.
-    pub fn with_binding_sequence(mut self, value: u64) -> Self {
-        self.binding_sequence = Some(value);
-        self
-    }
 }
 ::buffa::impl_default_instance!(MemberCredentialRevision);
 impl ::buffa::MessageName for MemberCredentialRevision {
@@ -724,8 +717,9 @@ impl ::buffa::Message for MemberCredentialRevision {
                     + ::buffa::types::string_encoded_len(&self.connection_generation)
                         as u64;
         }
-        if let Some(v) = self.binding_sequence {
-            size += 1u64 + ::buffa::types::uint64_encoded_len(v) as u64;
+        if !self.binding_token.is_empty() {
+            size
+                += 1u64 + ::buffa::types::string_encoded_len(&self.binding_token) as u64;
         }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
@@ -740,8 +734,8 @@ impl ::buffa::Message for MemberCredentialRevision {
         if !self.connection_generation.is_empty() {
             ::buffa::types::put_string_field(1u32, &self.connection_generation, buf);
         }
-        if let Some(v) = self.binding_sequence {
-            ::buffa::types::put_uint64_field(2u32, v, buf);
+        if !self.binding_token.is_empty() {
+            ::buffa::types::put_string_field(2u32, &self.binding_token, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -766,11 +760,9 @@ impl ::buffa::Message for MemberCredentialRevision {
             2u32 => {
                 ::buffa::encoding::check_wire_type(
                     tag,
-                    ::buffa::encoding::WireType::Varint,
+                    ::buffa::encoding::WireType::LengthDelimited,
                 )?;
-                self.binding_sequence = ::core::option::Option::Some(
-                    ::buffa::types::decode_uint64(buf)?,
-                );
+                ::buffa::types::merge_string(&mut self.binding_token, buf)?;
             }
             _ => {
                 self.__buffa_unknown_fields
@@ -781,7 +773,7 @@ impl ::buffa::Message for MemberCredentialRevision {
     }
     fn clear(&mut self) {
         self.connection_generation.clear();
-        self.binding_sequence = ::core::option::Option::None;
+        self.binding_token.clear();
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -7611,8 +7603,10 @@ pub mod __buffa {
         pub struct MemberCredentialRevisionView<'a> {
             /// Field 1: `connection_generation`
             pub connection_generation: &'a str,
-            /// Field 2: `binding_sequence`
-            pub binding_sequence: ::core::option::Option<u64>,
+            /// Opaque binding revision, compared only for equality.
+            ///
+            /// Field 2: `binding_token`
+            pub binding_token: &'a str,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for MemberCredentialRevisionView<'a> {
@@ -7663,11 +7657,9 @@ pub mod __buffa {
                     2u32 => {
                         ::buffa::encoding::check_wire_type(
                             tag,
-                            ::buffa::encoding::WireType::Varint,
+                            ::buffa::encoding::WireType::LengthDelimited,
                         )?;
-                        view.binding_sequence = Some(
-                            ::buffa::types::decode_uint64(&mut cur)?,
-                        );
+                        view.binding_token = ::buffa::types::borrow_str(&mut cur)?;
                     }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
@@ -7699,7 +7691,7 @@ pub mod __buffa {
                 let _ = __buffa_src;
                 ::core::result::Result::Ok(super::super::MemberCredentialRevision {
                     connection_generation: self.connection_generation.to_string(),
-                    binding_sequence: self.binding_sequence,
+                    binding_token: self.binding_token.to_string(),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -7721,8 +7713,11 @@ pub mod __buffa {
                                 &self.connection_generation,
                             ) as u64;
                 }
-                if let Some(v) = self.binding_sequence {
-                    size += 1u64 + ::buffa::types::uint64_encoded_len(v) as u64;
+                if !self.binding_token.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(&self.binding_token)
+                                as u64;
                 }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
@@ -7742,8 +7737,8 @@ pub mod __buffa {
                         buf,
                     );
                 }
-                if let Some(v) = self.binding_sequence {
-                    ::buffa::types::put_uint64_field(2u32, v, buf);
+                if !self.binding_token.is_empty() {
+                    ::buffa::types::put_string_field(2u32, &self.binding_token, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -7847,10 +7842,12 @@ pub mod __buffa {
             pub fn connection_generation(&self) -> &'_ str {
                 self.0.reborrow().connection_generation
             }
-            /// Field 2: `binding_sequence`
+            /// Opaque binding revision, compared only for equality.
+            ///
+            /// Field 2: `binding_token`
             #[must_use]
-            pub fn binding_sequence(&self) -> ::core::option::Option<u64> {
-                self.0.reborrow().binding_sequence
+            pub fn binding_token(&self) -> &'_ str {
+                self.0.reborrow().binding_token
             }
         }
         impl ::core::convert::From<

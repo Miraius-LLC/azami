@@ -487,7 +487,7 @@ impl Client {
                     .map(|response| response.into_owned())
             })
             .await?;
-        if response.connection_generation.is_empty() || response.binding_sequence.is_none() {
+        if response.connection_generation.is_empty() || response.binding_token.is_empty() {
             return Err(ClientError::ProtocolIncompatible);
         }
         Ok(response)

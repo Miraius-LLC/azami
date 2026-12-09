@@ -74,9 +74,14 @@ pub struct BindingRevision {
 }
 
 impl BindingRevision {
-    /// The per-binding sequence to compare together with the connection generation.
-    pub(crate) fn sequence(&self) -> u64 {
-        self.sequence
+    /// Return an opaque value that can be compared with a confirmed observation.
+    pub fn opaque_token(&self) -> String {
+        use sha2::{Digest as _, Sha256};
+
+        let mut digest = Sha256::new();
+        digest.update(self.generation.as_bytes());
+        digest.update(self.sequence.to_be_bytes());
+        hex::encode(digest.finalize())
     }
 }
 

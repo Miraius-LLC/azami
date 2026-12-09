@@ -631,7 +631,7 @@ impl WorkerService for WorkerTransport {
                 PendingMemberCredential::prepare(&node, &seat, projection).map(|pending| {
                     MemberCredentialRevision {
                         connection_generation: generation.to_owned(),
-                        binding_sequence: Some(pending.revision().sequence()),
+                        binding_token: pending.revision().opaque_token(),
                         ..Default::default()
                     }
                 })
@@ -666,9 +666,7 @@ impl WorkerService for WorkerTransport {
                 }
                 let now = std::time::Instant::now();
                 let authorization = PendingMemberCredential::prepare(&node, &seat, projection)
-                    .filter(|pending| {
-                        revision.binding_sequence == Some(pending.revision().sequence())
-                    })
+                    .filter(|pending| revision.binding_token == pending.revision().opaque_token())
                     .and_then(|pending| {
                         pending.confirm(&node, &seat, &seat, projection, now, self.lifetimes)
                     })
@@ -1076,7 +1074,7 @@ mod tests {
             refreshed.connection_generation,
             current.connection_generation
         );
-        assert_ne!(refreshed.binding_sequence, current.binding_sequence);
+        assert_ne!(refreshed.binding_token, current.binding_token);
         let renewed = exchange(worker, &refreshed, "session")
             .send()
             .await
