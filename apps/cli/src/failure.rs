@@ -222,7 +222,15 @@ impl Failure {
             retry_safe,
             next_commands: [next_command],
             exit_code,
-            recovery_action: (code == "seat_identity_pending").then_some("interact_with_agent"),
+            recovery_action: match self {
+                Self::SeatingIdentityPending { .. } => Some("interact_with_agent"),
+                Self::RunWrite { error, .. }
+                    if error.next_action() == RecoveryAction::InteractWithAgent =>
+                {
+                    Some("interact_with_agent")
+                }
+                _ => None,
+            },
         }
     }
 

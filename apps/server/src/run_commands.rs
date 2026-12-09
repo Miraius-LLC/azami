@@ -603,7 +603,7 @@ fn seating_ledger_error(
     if matches!(error, LedgerError::TargetSessionIneligible)
         && let Some(Err(rejection)) = confirmed
     {
-        return ConnectError::failed_precondition(rejection.code());
+        return rejection.into_rpc_error();
     }
     ledger_error(error)
 }

@@ -426,6 +426,7 @@ version = "0.0.1"
 dependencies = [
  "axum",
  "azami-protocol",
+ "base64 0.22.1",
  "buffa",
  "connectrpc",
  "http",

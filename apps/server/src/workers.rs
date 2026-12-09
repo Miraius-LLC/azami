@@ -7,7 +7,7 @@ use std::{
 };
 
 use azami_protocol::azami::v1::{Delivery, WorkerResources};
-use connectrpc::{ConnectError, ServiceStream};
+use connectrpc::{ConnectError, ErrorDetail, ServiceStream};
 use tokio::{
     sync::{mpsc, watch},
     time::{Instant, sleep_until},
@@ -73,11 +73,23 @@ pub(crate) enum SeatingBindingRejection {
 }
 
 impl SeatingBindingRejection {
-    pub(crate) fn code(self) -> &'static str {
+    pub(crate) fn into_rpc_error(self) -> ConnectError {
         match self {
-            Self::IdentityPending => "seat_identity_pending",
-            Self::Ineligible => "target_session_ineligible",
+            Self::IdentityPending => {
+                ConnectError::failed_precondition("seat_identity_pending").with_detail(
+                    ErrorDetail::from_message("azami.v1.SeatingIssue", &identity_pending_issue()),
+                )
+            }
+            Self::Ineligible => ConnectError::failed_precondition("target_session_ineligible"),
         }
+    }
+}
+
+fn identity_pending_issue() -> SeatingIssue {
+    SeatingIssue {
+        reason: SeatingIssueReason::IdentityPending.into(),
+        recovery_action: SeatingRecoveryAction::InteractWithAgent.into(),
+        ..Default::default()
     }
 }
 
@@ -362,11 +374,7 @@ impl WorkerConnections {
                     binding_revision: (current && observation.session.is_some())
                         .then(|| pane.revision.opaque_token()),
                     seating_issue: (current && observation.session.is_none())
-                        .then(|| SeatingIssue {
-                            reason: SeatingIssueReason::IdentityPending.into(),
-                            recovery_action: SeatingRecoveryAction::InteractWithAgent.into(),
-                            ..Default::default()
-                        })
+                        .then(identity_pending_issue)
                         .into(),
                     ..Default::default()
                 }
@@ -1927,15 +1935,19 @@ id = 'worker'
                     ..Default::default()
                 }).unwrap())
         };
+        let pending_error_json = ConnectError::failed_precondition("seat_identity_pending")
+            .with_detail(ErrorDetail::from_message(
+                "azami.v1.SeatingIssue",
+                &SeatingIssue {
+                    reason: SeatingIssueReason::IdentityPending.into(),
+                    recovery_action: SeatingRecoveryAction::InteractWithAgent.into(),
+                    ..Default::default()
+                },
+            ))
+            .to_json();
         let pending_start = start(vec![pending_seat.clone()]).send().await.unwrap();
         assert_eq!(pending_start.status(), StatusCode::BAD_REQUEST);
-        assert!(
-            pending_start
-                .text()
-                .await
-                .unwrap()
-                .contains("seat_identity_pending")
-        );
+        assert_eq!(pending_start.bytes().await.unwrap(), pending_error_json);
         report(
             2,
             Report::PaneUpdated(Box::new(pane("reviewer", "new-session"))),
@@ -2077,13 +2089,7 @@ id = 'worker'
         .await
         .unwrap();
         assert_eq!(pending_apply.status(), StatusCode::BAD_REQUEST);
-        assert!(
-            pending_apply
-                .text()
-                .await
-                .unwrap()
-                .contains("seat_identity_pending")
-        );
+        assert_eq!(pending_apply.bytes().await.unwrap(), pending_error_json);
         assert_eq!(
             storage.read_run_events(&run).await.unwrap().len(),
             event_count

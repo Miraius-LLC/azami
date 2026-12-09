@@ -210,9 +210,12 @@ fn explains_a_pending_session_in_both_languages() {
     for (language, guidance) in [
         (
             Language::English,
-            "Interact with the agent once in that pane",
+            "Start the intended agent in that pane if needed",
         ),
-        (Language::Japanese, "そのペインでエージェントと一度やり取り"),
+        (
+            Language::Japanese,
+            "対象のエージェントが起動していなければ、そのペインで起動",
+        ),
     ] {
         let text = PickerText::new(language).unwrap().render(&picker).unwrap();
         assert!(text.contains(guidance));

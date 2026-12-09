@@ -34,6 +34,11 @@ use azami_protocol::{
     WORKER_CONNECTION_CAPABILITY, WORKER_DELIVERY_OFFERS_CAPABILITY,
     WORKER_DELIVERY_RECEIPTS_CAPABILITY, WORKER_OBSERVATIONS_CAPABILITY,
 };
+use base64::{
+    Engine as _,
+    engine::general_purpose::{STANDARD, STANDARD_NO_PAD},
+};
+use buffa::{Message as _, MessageName as _};
 use connectrpc::{
     ConnectError, ErrorCode,
     client::{BoxFuture, CallOptions, ClientBody, ClientConfig, ClientTransport, ServerStream},
@@ -112,6 +117,7 @@ pub enum ClientError {
 pub struct RunRejection {
     code: &'static str,
     exit_code: u8,
+    recovery: RecoveryAction,
 }
 
 impl RunRejection {
@@ -147,8 +153,37 @@ impl RunRejection {
             }
             _ => return None,
         };
-        Some(Self { code, exit_code })
+        let recovery = if code == "seat_identity_pending" && has_identity_pending_detail(error) {
+            RecoveryAction::InteractWithAgent
+        } else {
+            RecoveryAction::InspectOutcome
+        };
+        Some(Self {
+            code,
+            exit_code,
+            recovery,
+        })
     }
+}
+
+fn has_identity_pending_detail(error: &ConnectError) -> bool {
+    error.details.iter().any(|detail| {
+        if detail.type_url != SeatingIssue::FULL_NAME && detail.type_url != SeatingIssue::TYPE_URL {
+            return false;
+        }
+        let Some(value) = &detail.value else {
+            return false;
+        };
+        let issue = STANDARD_NO_PAD
+            .decode(value)
+            .or_else(|_| STANDARD.decode(value))
+            .ok()
+            .and_then(|bytes| SeatingIssue::decode_from_slice(&bytes).ok());
+        issue.is_some_and(|issue| {
+            issue.reason == SeatingIssueReason::IdentityPending.into()
+                && issue.recovery_action == SeatingRecoveryAction::InteractWithAgent.into()
+        })
+    })
 }
 
 /// Recovery guidance independent of CLI commands and display language.
@@ -225,10 +260,8 @@ impl ClientError {
             Self::ProtocolIncompatible => RecoveryAction::UpdateClient,
             Self::ServerErrorUnknown => RecoveryAction::CheckVersion,
             Self::DeadlineExceeded | Self::Unavailable => RecoveryAction::RetrySameOperation,
-            Self::RunRejected(rejection) if rejection.code == "seat_identity_pending" => {
-                RecoveryAction::InteractWithAgent
-            }
-            Self::OutcomeUnknown | Self::RunRejected(_) => RecoveryAction::InspectOutcome,
+            Self::RunRejected(rejection) => rejection.recovery,
+            Self::OutcomeUnknown => RecoveryAction::InspectOutcome,
         }
     }
 }

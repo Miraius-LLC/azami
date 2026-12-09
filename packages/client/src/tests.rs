@@ -752,11 +752,72 @@ async fn classifies_only_known_run_rejections_as_actionable() {
         assert_eq!(error.exit_code(), exit);
         assert!(!error.retry_safe());
         if code == "seat_identity_pending" {
-            assert_eq!(
-                error.next_action(),
-                super::RecoveryAction::InteractWithAgent
-            );
+            assert_eq!(error.next_action(), super::RecoveryAction::InspectOutcome);
         }
+    }
+}
+
+#[test]
+fn run_rejection_reads_recovery_from_a_known_seating_detail() {
+    use super::{
+        ClientError, RecoveryAction, RunRejection, SeatingIssue, SeatingIssueReason,
+        SeatingRecoveryAction,
+    };
+    use connectrpc::{ConnectError, ErrorDetail};
+
+    let issue = SeatingIssue {
+        reason: SeatingIssueReason::IdentityPending.into(),
+        recovery_action: SeatingRecoveryAction::InteractWithAgent.into(),
+        ..Default::default()
+    };
+    let valid = ErrorDetail::from_message("azami.v1.SeatingIssue", &issue);
+    let unknown = ErrorDetail::from_message(
+        "azami.v1.SeatingIssue",
+        &SeatingIssue {
+            recovery_action: SeatingRecoveryAction::Unspecified.into(),
+            ..issue
+        },
+    );
+    let invalid = ErrorDetail {
+        value: Some("!".into()),
+        ..valid.clone()
+    };
+    let wrong_type = ErrorDetail {
+        type_url: "azami.v1.OtherIssue".into(),
+        ..valid.clone()
+    };
+    for (code, detail, expected) in [
+        (
+            "seat_identity_pending",
+            valid.clone(),
+            RecoveryAction::InteractWithAgent,
+        ),
+        (
+            "seat_identity_pending",
+            unknown,
+            RecoveryAction::InspectOutcome,
+        ),
+        (
+            "seat_identity_pending",
+            invalid,
+            RecoveryAction::InspectOutcome,
+        ),
+        (
+            "seat_identity_pending",
+            wrong_type,
+            RecoveryAction::InspectOutcome,
+        ),
+        (
+            "target_session_ineligible",
+            valid,
+            RecoveryAction::InspectOutcome,
+        ),
+    ] {
+        let error = ConnectError::failed_precondition(code).with_detail(detail);
+        let rejection = ClientError::RunRejected(RunRejection::from_rpc(&error).unwrap());
+        assert_eq!(rejection.code(), code);
+        assert_eq!(rejection.next_action(), expected);
+        assert!(!rejection.retry_safe());
     }
 }
 

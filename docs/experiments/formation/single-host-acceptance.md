@@ -190,9 +190,40 @@ for atomic seating and binding checks and the Run and seating command
 portions of
 [`expose-formation-cli` 1.3 and 2.1](../../../openspec/changes/expose-formation-cli/tasks.md#1-wire-formation-operations).
 
-**CLI availability.** The Operator CLI commands for starting a Run,
-confirming its seating, and reading back the recorded seating are
-unimplemented.
+**Commands.** Run these commands from the fixture's Operator terminal.
+Set `formation_file` to the fixture Formation TOML and `coordinator_seat`
+and `member_seat` to the two selections in `ROLE=MEMBER@LABEL` form.
+Use each pane's unique label.
+
+```sh
+fixture_operator() {
+  fixture_exec sh -c '
+    export AZAMI_SERVER_URL=http://127.0.0.1:7420
+    AZAMI_TOKEN=$(cat "$1") || exit 1
+    export AZAMI_TOKEN
+    shift
+    exec target/debug/azami "$@"
+  ' sh "$fixture/operator-token" "$@"
+}
+
+fixture_operator --json run start --formation "$formation_file" \
+  --seat "$coordinator_seat" --seat "$member_seat" --command-id acceptance-start
+```
+
+To exercise identity recovery, use a fresh Codex pane whose first turn
+is still pending and a unique label for that pane. Run the command above
+with its label and record the `seat_identity_pending` rejection and
+`interact_with_agent` recovery action. Complete one harmless turn in that
+pane, wait for the Worker to report the binding, and repeat the same
+command. Set `run_id` to the ID from the successful output and check the Run.
+
+```sh
+fixture_operator status --run "$run_id"
+```
+
+For a separate seating edit, use `azami run seat` with the existing Run
+ID and a new command ID. Exercise the same recovery with a fresh Codex
+pane when it is the target of a seating addition.
 
 **Evidence and criterion.** Keep the CLI result, Run ID, tagged
 `run_started_with_communication` and `member_seated_with_actor` Events,
