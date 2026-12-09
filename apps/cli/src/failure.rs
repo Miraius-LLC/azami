@@ -56,7 +56,9 @@ pub enum Failure {
 pub struct FailureReport<'a> {
     pub code: &'static str,
     pub message: String,
+    /// Whether the failed operation is eligible for automatic retry.
     pub retry_safe: bool,
+    /// Suggested recovery commands. Their presence does not authorize automatic retry.
     pub next_commands: [&'a str; 1],
     pub exit_code: u8,
 }
@@ -149,13 +151,16 @@ impl Failure {
                     RecoveryAction::InspectConfiguration => "azami config explain",
                 })
             }
+            // Without a negotiated resend guarantee, the original command ID
+            // is for manual recovery on the same deployment.
+            Self::RunEnd {
+                error: ClientError::OutcomeUnknown,
+                retry_command,
+            } => client_classification(ClientError::OutcomeUnknown, None, |_| retry_command),
             Self::RunEnd {
                 error,
                 retry_command,
             } => client_classification(*error, Some(retry_command), |action| match action {
-                RecoveryAction::InspectOutcome if *error == ClientError::OutcomeUnknown => {
-                    retry_command
-                }
                 RecoveryAction::InspectConfiguration
                 | RecoveryAction::RestoreEnrollment
                 | RecoveryAction::RestoreMember => "azami config explain",

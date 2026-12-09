@@ -155,7 +155,7 @@ fn parses_run_end_and_derives_its_help() {
 }
 
 #[test]
-fn uncertain_run_end_keeps_the_original_retry_identity() {
+fn uncertain_run_end_offers_manual_recovery_without_automatic_retry() {
     let command = "azami run end --run='run-1' --command-id='end-1'";
     let failure = Failure::RunEnd {
         error: ClientError::OutcomeUnknown,
@@ -174,6 +174,33 @@ fn uncertain_run_end_keeps_the_original_retry_identity() {
     assert_eq!(japanese.retry_safe, report.retry_safe);
     assert_eq!(japanese.next_commands, report.next_commands);
 
+    let json = serde_json::to_value(failure.report()).unwrap();
+    assert_eq!(json["code"], "client_outcome_unknown");
+    assert_eq!(json["exit_code"], 9);
+    assert_eq!(json["retry_safe"], false);
+    assert_eq!(json["next_commands"], serde_json::json!([command]));
+}
+
+#[test]
+fn safe_run_end_retries_preserve_the_original_command_id() {
+    let command = "azami run end --run='run-1' --command-id='end-1'";
+    for (error, exit_code) in [
+        (ClientError::DeadlineExceeded, 7),
+        (ClientError::Unavailable, 8),
+    ] {
+        let failure = Failure::RunEnd {
+            error,
+            retry_command: command.into(),
+        };
+        let report = failure.report();
+        assert!(report.retry_safe);
+        assert_eq!(report.exit_code, exit_code);
+        assert_eq!(report.next_commands, [command]);
+    }
+}
+
+#[test]
+fn operator_connection_failure_suggests_configuration_without_retrying() {
     let failure = Failure::OperatorConnection(ClientError::AuthenticationFailed);
     assert_eq!(failure.report().next_commands, ["azami config explain"]);
     assert!(!failure.report().retry_safe);
