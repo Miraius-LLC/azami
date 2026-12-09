@@ -1016,12 +1016,15 @@ async fn only_the_sqlite_ledger_supports_member_credentials() {
     let sqlite = Storage::connect("sqlite://:memory:").await.unwrap();
     assert!(sqlite.supports_member_credentials());
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "This storage test constructs a pool without opening a database connection."
+    )]
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .connect_lazy("postgresql://localhost/azami")
+        .unwrap();
     let postgres = Storage {
-        pool: Pool::Postgres(
-            sqlx::postgres::PgPoolOptions::new()
-                .connect_lazy("postgresql://localhost/azami")
-                .unwrap(),
-        ),
+        pool: Pool::Postgres(pool),
     };
     assert!(!postgres.supports_member_credentials());
 }
