@@ -24,7 +24,7 @@ use azami_config::ServerCredentialLifetimes;
 use azami_formation::{MemberId, RunId};
 use azami_protocol::{
     ENROLLMENT_CAPABILITY, ENROLLMENT_CREDENTIAL_HEADER, MEMBER_CREDENTIAL_CAPABILITY,
-    MEMBER_CREDENTIAL_HEADER, WORKER_CONNECTION_CAPABILITY,
+    MEMBER_CREDENTIAL_HEADER, MEMBER_PREPARATION_HEADER, WORKER_CONNECTION_CAPABILITY,
     azami::v1::{
         EnrollRequest, EnrollResponse, Enrollment, EnrollmentRejection, EnrollmentScope,
         EnrollmentService, EnrollmentServiceExt, ExchangeMemberCredentialRequest,
@@ -640,20 +640,37 @@ impl WorkerService for WorkerTransport {
         let seat = self
             .current_member_seat(&node, request.to_owned_message())
             .await?;
-        let revision = self
+        let (revision, proof) = self
             .connections
             .with_active_projection(&node, |generation, projection| {
-                PendingMemberCredential::prepare(&node, &seat, projection).map(|pending| {
-                    MemberCredentialRevision {
-                        connection_generation: generation.to_owned(),
-                        binding_token: pending.revision().opaque_token(),
-                        ..Default::default()
-                    }
-                })
+                let pending = PendingMemberCredential::prepare(&node, &seat, projection)
+                    .ok_or_else(member_binding_rejected)?;
+                let revision = MemberCredentialRevision {
+                    connection_generation: generation.to_owned(),
+                    binding_token: pending.revision().opaque_token(),
+                    ..Default::default()
+                };
+                let proof = self
+                    .members
+                    .lock()
+                    .expect("Member credentials mutex")
+                    .prepare_exchange(
+                        &seat,
+                        pending,
+                        std::time::Instant::now(),
+                        self.lifetimes.member_credential(),
+                    )
+                    .map_err(|_| registry_unavailable())?
+                    .ok_or_else(member_binding_rejected)?;
+                Ok::<_, ConnectError>((revision, proof))
             })
-            .flatten()
-            .ok_or_else(member_binding_rejected)?;
-        Response::ok(revision)
+            .ok_or_else(member_binding_rejected)??;
+        let mut header =
+            HeaderValue::from_str(proof.expose_secret()).map_err(|_| registry_unavailable())?;
+        header.set_sensitive(true);
+        Ok(Response::new(revision)
+            .with_header(MEMBER_PREPARATION_HEADER, header)
+            .with_header(header::CACHE_CONTROL, HeaderValue::from_static("no-store")))
     }
 
     async fn exchange_member_credential<'a>(
@@ -664,6 +681,10 @@ impl WorkerService for WorkerTransport {
         let request = request.to_owned_message();
         let _admission = self.admission.lock().await;
         let node = self.authenticate(&ctx).await?;
+        let proof = ctx
+            .header(MEMBER_PREPARATION_HEADER)
+            .and_then(|header| header.to_str().ok())
+            .ok_or_else(member_binding_rejected)?;
         let binding = request
             .binding
             .into_option()
@@ -680,15 +701,15 @@ impl WorkerService for WorkerTransport {
                     return Err(member_binding_rejected());
                 }
                 let now = std::time::Instant::now();
-                let authorization = PendingMemberCredential::prepare(&node, &seat, projection)
+                let mut members = self.members.lock().expect("Member credentials mutex");
+                let authorization = members
+                    .take_preparation(&seat, proof, now)
                     .filter(|pending| revision.binding_token == pending.revision().opaque_token())
                     .and_then(|pending| {
                         pending.confirm(&node, &seat, &seat, projection, now, self.lifetimes)
                     })
                     .ok_or_else(member_binding_rejected)?;
-                self.members
-                    .lock()
-                    .expect("Member credentials mutex")
+                members
                     .issue(authorization, &seat, projection, now)
                     .map_err(|_| registry_unavailable())?
                     .ok_or_else(member_binding_rejected)
@@ -874,7 +895,7 @@ mod tests {
             InitialSeating {
                 start: RunStart {
                     definition: FormationDefinition::from_toml(
-                        "version = 1\nid = 'team'\ncoordinator = 'coordinator'\n[[roles]]\nid = 'coordinator'\n",
+                        "version = 1\nid = 'team'\ncoordinator = 'coordinator'\n[[roles]]\nid = 'coordinator'\n[[roles]]\nid = 'reviewer'\n",
                     ).unwrap(),
                     definition_digest: "fixture-digest".into(),
                     azami_version: "0.0.2".into(),
@@ -887,6 +908,14 @@ mod tests {
                     role: role.clone(),
                     member: member.clone(),
                     binding: binding.clone(),
+                }, SeatingChange::Add {
+                    role: RoleId("reviewer".into()),
+                    member: MemberId("other-member".into()),
+                    binding: SeatBinding {
+                        node_id: "node".into(),
+                        pane_id: "other-pane".into(),
+                        session_id: "other-session".into(),
+                    },
                 }],
             },
             |_| true,
@@ -902,15 +931,20 @@ mod tests {
                     "node",
                     generation,
                     sequence,
-                    ObservationReport::Snapshot(vec![PaneObservation {
-                        pane_id: "pane".into(),
-                        label: None,
-                        session: Some(SessionObservation {
-                            session_id: session.into(),
-                            agent_runtime_id: None,
-                            activity: None,
-                        }),
-                    },])
+                    ObservationReport::Snapshot(
+                        [("pane", session), ("other-pane", "other-session")]
+                            .into_iter()
+                            .map(|(pane, session)| PaneObservation {
+                                pane_id: pane.into(),
+                                label: None,
+                                session: Some(SessionObservation {
+                                    session_id: session.into(),
+                                    agent_runtime_id: None,
+                                    activity: None,
+                                }),
+                            })
+                            .collect()
+                    )
                 ),
                 ReportOutcome::Accepted,
             );
@@ -1007,34 +1041,60 @@ mod tests {
             session_id: session.into(),
             ..Default::default()
         };
-        let prepare = async || {
-            let binding =
-                MemberCredentialBindingOwnedView::from_owned(&verified_binding("session")).unwrap();
+        let prepare = async |binding: MemberCredentialBinding| {
+            let binding = MemberCredentialBindingOwnedView::from_owned(&binding).unwrap();
             let response = unary("WorkerService/PrepareMemberCredential", worker)
                 .body(binding.into_bytes())
                 .send()
                 .await
                 .unwrap();
             assert_eq!(response.status(), StatusCode::OK);
-            MemberCredentialRevisionOwnedView::decode(response.bytes().await.unwrap())
-                .unwrap()
-                .to_owned_message()
+            let proof = response.headers()[MEMBER_PREPARATION_HEADER].clone();
+            let revision =
+                MemberCredentialRevisionOwnedView::decode(response.bytes().await.unwrap())
+                    .unwrap()
+                    .to_owned_message();
+            (revision, proof)
         };
-        let exchange = |bearer: &str, revision: &MemberCredentialRevision, session: &str| {
+        let exchange = |bearer: &str,
+                        preparation: &(MemberCredentialRevision, HeaderValue),
+                        binding: MemberCredentialBinding| {
             let request = ExchangeMemberCredentialRequestOwnedView::from_owned(
                 &ExchangeMemberCredentialRequest {
-                    binding: verified_binding(session).into(),
-                    revision: revision.clone().into(),
+                    binding: binding.into(),
+                    revision: preparation.0.clone().into(),
                     ..Default::default()
                 },
             )
             .unwrap();
-            unary("WorkerService/ExchangeMemberCredential", bearer).body(request.into_bytes())
+            unary("WorkerService/ExchangeMemberCredential", bearer)
+                .header(MEMBER_PREPARATION_HEADER, preparation.1.clone())
+                .body(request.into_bytes())
         };
-        let generation = prepare().await;
-        assert_eq!(generation.connection_generation, "generation");
+        let other_binding = MemberCredentialBinding {
+            member_id: "other-member".into(),
+            pane_id: "other-pane".into(),
+            ..verified_binding("other-session")
+        };
+        let generation = prepare(verified_binding("session")).await;
+        let other_preparation = prepare(other_binding.clone()).await;
+        assert_eq!(generation.0.connection_generation, "generation");
         assert_eq!(
-            exchange("unknown", &generation, "session")
+            generation.0.binding_token,
+            other_preparation.0.binding_token
+        );
+        let borrowed_proof = exchange(worker, &generation, other_binding.clone())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(borrowed_proof.status(), StatusCode::FORBIDDEN);
+        assert!(
+            !borrowed_proof
+                .headers()
+                .contains_key(MEMBER_CREDENTIAL_HEADER)
+        );
+        assert_eq!(
+            exchange("unknown", &generation, verified_binding("session"))
                 .send()
                 .await
                 .unwrap()
@@ -1042,18 +1102,28 @@ mod tests {
             StatusCode::UNAUTHORIZED
         );
         assert_eq!(
-            exchange(worker, &generation, "wrong-session")
+            exchange(worker, &generation, verified_binding("wrong-session"))
                 .send()
                 .await
                 .unwrap()
                 .status(),
             StatusCode::FORBIDDEN
         );
-        let issued = exchange(worker, &generation, "session")
+        let issued = exchange(worker, &generation, verified_binding("session"))
             .send()
             .await
             .unwrap();
         assert_eq!(issued.status(), StatusCode::OK);
+        let replayed = exchange(worker, &generation, verified_binding("session"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(replayed.status(), StatusCode::FORBIDDEN);
+        let other_issued = exchange(worker, &other_preparation, other_binding)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(other_issued.status(), StatusCode::OK);
         let token = issued.headers()[MEMBER_CREDENTIAL_HEADER].to_str().unwrap();
         let handshake = HandshakeRequestOwnedView::from_owned(&HandshakeRequest {
             peer: PeerCompatibility {
@@ -1085,7 +1155,7 @@ mod tests {
         );
         // Keep the seat identical across replacement so the generation is
         // the only reason for rejecting the delayed exchange.
-        let before_reconnect = prepare().await;
+        let before_reconnect = prepare(verified_binding("session")).await;
         transport.connections.connect(
             "node",
             "next-generation",
@@ -1093,7 +1163,7 @@ mod tests {
             Vec::new(),
         );
         observe("next-generation", 1, "session");
-        let delayed = exchange(worker, &before_reconnect, "session")
+        let delayed = exchange(worker, &before_reconnect, verified_binding("session"))
             .send()
             .await
             .unwrap();
@@ -1103,9 +1173,9 @@ mod tests {
             member_route().send().await.unwrap().status(),
             StatusCode::UNAUTHORIZED
         );
-        let current = prepare().await;
-        assert_eq!(current.connection_generation, "next-generation");
-        let stale = exchange(worker, &generation, "session")
+        let current = prepare(verified_binding("session")).await;
+        assert_eq!(current.0.connection_generation, "next-generation");
+        let stale = exchange(worker, &generation, verified_binding("session"))
             .send()
             .await
             .unwrap();
@@ -1127,16 +1197,19 @@ mod tests {
             );
         }
         observe("next-generation", 3, "session");
-        let delayed = exchange(worker, &current, "session").send().await.unwrap();
+        let delayed = exchange(worker, &current, verified_binding("session"))
+            .send()
+            .await
+            .unwrap();
         assert_eq!(delayed.status(), StatusCode::FORBIDDEN);
         assert!(!delayed.headers().contains_key(MEMBER_CREDENTIAL_HEADER));
-        let refreshed = prepare().await;
+        let refreshed = prepare(verified_binding("session")).await;
         assert_eq!(
-            refreshed.connection_generation,
-            current.connection_generation
+            refreshed.0.connection_generation,
+            current.0.connection_generation
         );
-        assert_ne!(refreshed.binding_token, current.binding_token);
-        let renewed = exchange(worker, &refreshed, "session")
+        assert_ne!(refreshed.0.binding_token, current.0.binding_token);
+        let renewed = exchange(worker, &refreshed, verified_binding("session"))
             .send()
             .await
             .unwrap();
@@ -1144,7 +1217,7 @@ mod tests {
         let renewed_token = renewed.headers()[MEMBER_CREDENTIAL_HEADER]
             .to_str()
             .unwrap();
-        observe(&refreshed.connection_generation, 4, "replacement");
+        observe(&refreshed.0.connection_generation, 4, "replacement");
         assert_eq!(
             http.get(format!("{origin}/principal"))
                 .bearer_auth(renewed_token)
@@ -1155,7 +1228,7 @@ mod tests {
             StatusCode::UNAUTHORIZED
         );
         assert_eq!(
-            exchange(worker, &refreshed, "session")
+            exchange(worker, &refreshed, verified_binding("session"))
                 .send()
                 .await
                 .unwrap()

@@ -83,7 +83,8 @@ under the same OS user and can read the same owner-only credential store.
 The CLI performs the exchange in-process with the Worker credential held
 in memory. It reads the active connection generation and opaque binding revision
 before rechecking the local binding. The server rejects the exchange if
-either value changes before issuance. An IPC call to a Worker running as the
+either value changes before issuance. A short-lived, single-use proof
+ties the preparation to the exact Member binding. An IPC call to a Worker running as the
 same user would leave access to the shared store unchanged. If a deployment runs
 the Worker under a separate OS user, consider authenticated local IPC with
 the Worker credential kept exclusively in the Worker's account.

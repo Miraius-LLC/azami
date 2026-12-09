@@ -136,6 +136,65 @@ async fn authenticates_and_negotiates_each_logical_connection() {
 }
 
 #[tokio::test]
+async fn distinguishes_legacy_member_exchange_peers_from_rejected_worker_credentials() {
+    use azami_protocol::{ENROLLMENT_CAPABILITY, MEMBER_CREDENTIAL_CAPABILITY};
+
+    for (supports_exchange, expected) in [
+        (false, ClientError::ProtocolIncompatible),
+        (true, ClientError::AuthenticationFailed),
+    ] {
+        let handshakes = Arc::new(AtomicUsize::new(0));
+        let calls = Arc::clone(&handshakes);
+        let router = Router::new()
+            .route(
+                HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure,
+                post(move |body: Bytes| {
+                    let calls = Arc::clone(&calls);
+                    async move {
+                        let request = HandshakeRequest::decode(&mut body.as_ref()).unwrap();
+                        assert!(request.worker.as_option().is_none());
+                        let capabilities = &request.peer.as_option().unwrap().capabilities;
+                        if calls.fetch_add(1, Ordering::Relaxed) == 0 {
+                            assert_eq!(capabilities, &[MEMBER_CREDENTIAL_CAPABILITY]);
+                            return StatusCode::UNAUTHORIZED.into_response();
+                        }
+                        assert_eq!(capabilities, &[ENROLLMENT_CAPABILITY]);
+                        let mut supported = vec![ENROLLMENT_CAPABILITY.to_owned()];
+                        if supports_exchange {
+                            supported.push(MEMBER_CREDENTIAL_CAPABILITY.to_owned());
+                        }
+                        protobuf(&HandshakeResponse {
+                            peer: PeerCompatibility {
+                                minimum_supported_version: 1,
+                                version: 1,
+                                capabilities: supported,
+                                ..Default::default()
+                            }
+                            .into(),
+                            outcome: Some(Outcome::NegotiatedVersion(1)),
+                            ..Default::default()
+                        })
+                    }
+                }),
+            )
+            .fallback(|| async { panic!("the client sent a Member credential RPC") });
+        let server = TestServer::start(router).await;
+        let client = Client::new(
+            &server.origin,
+            5_000,
+            Credential::Worker(SecretString::from("fixture-worker")),
+        )
+        .unwrap();
+
+        assert_eq!(
+            client.member_credential_exchange().await.err(),
+            Some(expected)
+        );
+        assert_eq!(handshakes.load(Ordering::Relaxed), 2);
+    }
+}
+
+#[tokio::test]
 async fn rejects_redirects_without_a_second_request() {
     let forwarded = Arc::new(AtomicUsize::default());
     let destination = TestServer::start(

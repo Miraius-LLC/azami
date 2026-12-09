@@ -18,7 +18,8 @@ use azami_protocol::azami::v1::{
 };
 use azami_protocol::{
     ENROLLMENT_CAPABILITY, ENROLLMENT_CREDENTIAL_HEADER, MEMBER_CREDENTIAL_CAPABILITY,
-    MEMBER_CREDENTIAL_HEADER, PICKER_VIEW_CAPABILITY, WORKER_CONNECTION_CAPABILITY,
+    MEMBER_CREDENTIAL_HEADER, MEMBER_PREPARATION_HEADER, PICKER_VIEW_CAPABILITY,
+    WORKER_CONNECTION_CAPABILITY,
 };
 use connectrpc::{
     ConnectError, ErrorCode,
@@ -211,24 +212,36 @@ pub struct MemberCredentialExchange {
     unary_budget: Duration,
 }
 
+/// The observed revision and single-use proof returned before local verification.
+pub struct PreparedMemberCredential {
+    revision: MemberCredentialRevision,
+    proof: HeaderValue,
+}
+
 impl MemberCredentialExchange {
     /// Read the current Member binding revision before verifying it locally.
     pub async fn prepare_member_credential(
         &self,
         binding: MemberCredentialBinding,
-    ) -> Result<MemberCredentialRevision, ClientError> {
+    ) -> Result<PreparedMemberCredential, ClientError> {
         let response = self
             .member_credential_unary(async |client, options| {
                 client
                     .prepare_member_credential_with_options(binding, options)
                     .await
-                    .map(|response| response.into_owned())
             })
             .await?;
-        if response.connection_generation.is_empty() || response.binding_token.is_empty() {
+        let (headers, revision, _) = response.into_owned_parts();
+        if revision.connection_generation.is_empty() || revision.binding_token.is_empty() {
             return Err(ClientError::ProtocolIncompatible);
         }
-        Ok(response)
+        let mut proof = headers
+            .get(MEMBER_PREPARATION_HEADER)
+            .filter(|proof| !proof.is_empty())
+            .cloned()
+            .ok_or(ClientError::ProtocolIncompatible)?;
+        proof.set_sensitive(true);
+        Ok(PreparedMemberCredential { revision, proof })
     }
 
     /// Exchange a locally verified binding using this client's Worker credential.
@@ -238,7 +251,7 @@ impl MemberCredentialExchange {
     pub async fn exchange_member_credential(
         &self,
         binding: MemberCredentialBinding,
-        revision: MemberCredentialRevision,
+        preparation: PreparedMemberCredential,
     ) -> Result<Credential, ClientError> {
         let response = self
             .member_credential_unary(async |client, options| {
@@ -246,10 +259,10 @@ impl MemberCredentialExchange {
                     .exchange_member_credential_with_options(
                         ExchangeMemberCredentialRequest {
                             binding: binding.into(),
-                            revision: revision.into(),
+                            revision: preparation.revision.into(),
                             ..Default::default()
                         },
-                        options,
+                        options.with_header(MEMBER_PREPARATION_HEADER, preparation.proof),
                     )
                     .await
             })
@@ -564,13 +577,38 @@ impl Client {
         }
         let deadline = deadline_after(self.unary_budget)?;
         let (transport, config, bearer) = self.prepare()?;
-        self.handshake(
-            &HandshakeServiceClient::new(transport.clone(), config.clone()),
-            &bearer,
-            deadline,
-            Some(MEMBER_CREDENTIAL_CAPABILITY),
-        )
-        .await?;
+        let handshake = HandshakeServiceClient::new(transport.clone(), config.clone());
+        let negotiated = self
+            .handshake(
+                &handshake,
+                &bearer,
+                deadline,
+                Some(MEMBER_CREDENTIAL_CAPABILITY),
+            )
+            .await;
+        if negotiated == Err(ClientError::AuthenticationFailed) {
+            // Older peers verify enrolled Workers only when opening a
+            // generation. Use their enrollment discovery to tell unsupported
+            // peers apart from a rejected credential on a supporting peer.
+            let (_, peer) = self
+                .negotiate(
+                    &handshake,
+                    &bearer,
+                    deadline,
+                    Some(ENROLLMENT_CAPABILITY),
+                    None,
+                )
+                .await?;
+            if !peer
+                .peer
+                .capabilities
+                .iter()
+                .any(|id| id == MEMBER_CREDENTIAL_CAPABILITY)
+            {
+                return Err(ClientError::ProtocolIncompatible);
+            }
+        }
+        negotiated?;
         Ok(MemberCredentialExchange {
             client: WorkerServiceClient::new(transport, config),
             bearer,

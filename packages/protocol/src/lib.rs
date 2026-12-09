@@ -35,3 +35,6 @@ pub const ENROLLMENT_CREDENTIAL_HEADER: &str = "azami-enrollment-credential";
 
 /// Sensitive response header carrying a Member credential issued to a Worker.
 pub const MEMBER_CREDENTIAL_HEADER: &str = "azami-member-credential";
+
+/// Sensitive single-use proof binding a credential preparation to its exchange.
+pub const MEMBER_PREPARATION_HEADER: &str = "azami-member-preparation";
