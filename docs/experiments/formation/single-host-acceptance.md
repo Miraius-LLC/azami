@@ -129,16 +129,22 @@ no Formation Event or pane observation.
 
 ## Connect the Operator and Worker
 
-**Prerequisites.** Keep the loopback server running with the fixture
-token configured during startup. Use a separate Herdr session for the
-fixture workspace and record its socket path from `herdr status server
---json` in that session. The Operator enrollment CLI is unimplemented.
+**Operator authentication.** In v0.0.2, the Operator authenticates with
+a Client token. The [server setup](#build-and-start-the-server) generates
+one token and puts its SHA-256 digest in `client_token_sha256`. Keep the
+server running with that configuration and supply the same token from
+the fixture's `operator-token` file to the CLI. Operator Run commands
+such as `azami run end` read the token from `AZAMI_TOKEN` and can take the
+server URL from `AZAMI_SERVER_URL`. Keep the token out of command
+arguments and recorded evidence.
 
-**Commands.** In the Operator terminal, run the pairing command with
-the fixture token on standard input. Leave standard output attached to
-the terminal. The first output line contains the Node ID. Use the one-use
-credential on the second line as input to the join command. Omit the
-Operator token and pairing credential from the record.
+**Worker enrollment.** Use a separate Herdr session for the fixture
+workspace and record its socket path from `herdr status server --json`
+in that session. In the Operator terminal, run the Worker pairing
+command with the Operator token on standard input. Leave standard
+output attached to the terminal. The first output line contains the
+Node ID. Use the one-use Worker credential on the second line as input
+to the join command. Omit it from the record.
 
 ```sh
 fixture_exec target/debug/azami worker pairing http://127.0.0.1:7420 \
@@ -166,7 +172,7 @@ that view is unimplemented.
 **Evidence and criterion.** Keep enrollment and connection results with
 credentials omitted, the server's Node and connection generation, and
 the two current binding revisions linked to the observed local panes.
-Pass when the enrolled Operator can read the expected scope and both
+Pass when the authenticated Operator can read the expected scope and both
 live bindings match the paired Worker's current observations on the
 server. No Formation Event is required before the Run starts. A
 fixture-only projection or a Worker heartbeat without bindings leaves
