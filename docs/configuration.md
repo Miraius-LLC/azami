@@ -1,94 +1,118 @@
 # Configuration files
 
-The server reads shared global settings and an explicitly selected
-[deployment file](operations/server.md#configuration-files). The
-[shared configuration requirements](../openspec/changes/add-shared-config/specs/shared-config/spec.md)
-define the layers and their precedence.
+Use the user file for personal settings and the repository file for
+settings shared with contributors. Run `azami config explain` to see
+which settings the CLI resolved and where they came from.
 
 ## User settings
 
-On Linux and macOS, the user file is `$XDG_CONFIG_HOME/azami/config.toml`
-when `XDG_CONFIG_HOME` is absolute. If it is unset, empty, or relative,
-azami uses `$HOME/.config/azami/config.toml`. The server also reads
+On Linux and macOS, save the user file at
+`$XDG_CONFIG_HOME/azami/config.toml` when `XDG_CONFIG_HOME` is an
+absolute path. Otherwise, use `$HOME/.config/azami/config.toml`. Create
+the parent directory if needed. The server also reads the system file
 `/etc/azami/config.toml` before the user file.
 
-A shared file declares the integer `version = 1` at the root. This
-example combines a presentation preference and loopback listener settings:
+Start the file with the integer `version = 1`. Put `lang` and
+`server_url` at the root, above any tables. This example chooses Japanese
+for CLI presentation and points the client at a local server. The
+optional `[server]` table configures the local server itself.
 
 ```toml
 version = 1
 lang = "ja"
+server_url = "http://127.0.0.1:7420"
 
 [server]
 listen = "127.0.0.1:7420"
 health_port = 7421
 ```
 
-The server uses `[server]`. The presentation language preference
-`lang` belongs in the user file, and its CLI and picker integration is
-planned. To supply API connection settings to a client that uses the
-shared resolver, set
-`server_url` to a credential-free HTTP or HTTPS origin. The
-[key registry](../openspec/changes/add-shared-config/keys.md) lists
-the keys each layer accepts. For invalid shared TOML, correct the version,
-key, or value at the reported file position.
+Inspect the settings with either form:
+
+```sh
+azami config explain
+azami config explain --json
+```
+
+The CLI displays the selected value and its source. For the example,
+`lang` comes from the user file unless a higher-priority input, such as
+`AZAMI_LANG`, overrides it. The JSON form places settings under
+`result.settings`. The command resolves the settings locally. It does
+not connect to the server.
+
+Use a credential-free HTTP or HTTPS origin for `server_url`. The
+[key registry](../openspec/changes/add-shared-config/keys.md) lists which
+keys each layer accepts. If a shared file is invalid, correct the version,
+key, or value at the reported position and rerun `azami config explain`.
 
 ### Migrate an unversioned server-only user file
 
-The server still accepts the unversioned format. To share the file with
-client settings:
+The server still accepts the unversioned user file format from v0.0.1. A local
+server may have these settings at the root:
 
-1. Preserve the existing settings. Move `listen`, `health_port`,
-   `tls_cert`, and `tls_key` into `[server]`.
-2. Move any `database_url`, `client_token_sha256`, or
-   `worker_token_sha256` into a protected deployment file or supply the
-   server environment variables `AZAMI_DATABASE_URL`,
-   `AZAMI_CLIENT_TOKEN_SHA256`, and `AZAMI_WORKER_TOKEN_SHA256` as
-   applicable. Keep credential values out of shared files and
-   repository policy.
-3. Add `version = 1` and any supported user settings at the root,
-   before `[server]`.
-4. If you created a deployment file, select it with `--config` or
-   `AZAMI_CONFIG` for startup and migration. Use the same settings
-   to [check server readiness](operations/server.md#database-and-startup).
+```toml
+listen = "127.0.0.1:7420"
+health_port = 7421
+```
+
+To use the same file for personal and server settings:
+
+1. Move any `listen`, `health_port`, `tls_cert`, and `tls_key` entries
+   into `[server]`, preserving their values.
+2. Move any `database_url`, `client_token_sha256`, and
+   `worker_token_sha256` entries to a protected deployment file or use
+   the corresponding server environment variables `AZAMI_DATABASE_URL`,
+   `AZAMI_CLIENT_TOKEN_SHA256`, and `AZAMI_WORKER_TOKEN_SHA256`.
+3. Add `version = 1` at the root. Add personal settings there as needed,
+   following the versioned example above.
+4. If you moved settings to a deployment file, select it with `--config`
+   or `AZAMI_CONFIG` for server startup and migration. Keep the same
+   settings when [checking server readiness](operations/server.md#database-and-startup).
 
 See [Server deployment](operations/server.md#configuration-files) for
 moving the separate v0.0.1 working-directory deployment file.
 
+### Keep credentials separate
+
+Keep Client and Worker token values out of both configuration files.
+Saved Client credentials use the operating system keyring when available.
+Workers and machines without a usable keyring use owner-only files under
+`$XDG_DATA_HOME/azami/credentials` when `XDG_DATA_HOME` is absolute,
+or `$HOME/.local/share/azami/credentials` otherwise. There is no
+credential path to configure. The protected store binds saved credentials
+to the server origin and the Client or Worker scope.
+
+When the CLI can select a credential for the configured server, the JSON
+explanation reports its kind in `result.credential_source`. For example,
+`environment` indicates a Client credential supplied by `AZAMI_TOKEN`.
+The explanation omits the token, storage path, and credential identifier.
+
 ## Repository policy
 
-[ADR 0008](adr/0008-separate-formation-from-integration.md#candidate-acceptance-and-roles)
-defines how Formation and integration use repository policy. The shared
-loader looks for the file at the selected Git root in either
-`.config/azami.toml` or `.azami.toml`. Keep exactly one of these paths
-when configuring a repository. If both exist, the loader reports both
-paths and stops policy resolution. An absent file leaves the remaining
-configuration sources in effect.
+Put a repository file in one of these locations at the Git root:
 
-The file declares `version = 1` and can hold versioned workflow
-settings, such as the communication and artifact language for a Run.
-Presentation language preferences remain personal. Server startup and
-migration use their deployment settings without loading repository policy.
+- `.config/azami.toml`
+- `.azami.toml`
+
+Use only one. If both exist, `azami config explain` reports the two
+paths and exits with status 78. An absent file leaves the other
+configuration sources in effect. Keep personal `lang` in the user file.
 
 ### Verification settings
 
-The checks section referred to by ADR 0008 is `[shipping.checks]`.
-The policy can select a registered `selector` or provide `rules`
-that map changed paths to checks. Choose one. Set `full_suite` to
-specify a full verification entry point for missing selection or
-unclassified paths:
+[ADR 0008](adr/0008-separate-formation-from-integration.md#candidate-acceptance-and-roles)
+defines the boundary between Formation and integration. The repository
+file declares `version = 1` and uses `[shipping.checks]` for verification
+settings. The following example names a full verification entry point:
 
 ```toml
 version = 1
 
 [shipping.checks]
-selector = "select-checks"
-full_suite = "full-checks"
+full_suite = "check"
 ```
 
-The identifiers above illustrate the schema. Use entry points registered
-by the repository. If a full suite is required and the policy omits
-`full_suite`, use the repository's registered full suite. In the planned workflow, verification
-preflight stops if neither provides a full-suite entry point. See
-[check selection and execution](architecture/nodes-and-checks.md#how-checks-are-selected-and-run)
-for the workflow design.
+Replace `check` with the full-suite entry point registered by your
+repository. From the repository, run `azami config explain` to see the
+resolved `shipping.checks.full_suite` value and its source. This command
+shows the policy without running any checks.

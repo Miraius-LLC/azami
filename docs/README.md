@@ -6,7 +6,7 @@
 | --- | --- |
 | Build azami and start a local server | [Getting started](getting-started.md) |
 | Deploy and operate a server | [Server deployment](operations/server.md) |
-| Write or migrate a configuration file | [Configuration files](configuration.md) |
+| Set up, inspect, or migrate configuration files | [Configuration files](configuration.md) |
 | Make a contribution | [Contributing](../CONTRIBUTING.md) |
 | Write a Formation file | [Formation file guide](formation-file.md) |
 | Plan v0.0.2 work and acceptance | [v0.0.2 roadmap](roadmap/v0-0-2.md) |
