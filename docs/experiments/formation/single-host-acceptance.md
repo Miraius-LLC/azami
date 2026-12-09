@@ -5,8 +5,15 @@ It defines what to collect before the live exercise is executed.
 
 The command preflight at revision `8171cd5` verified the source build,
 version output, SQLite Ledger creation, and readiness with exit 0 on
-startup and after restarting with the same Ledger. Steps that require
-live Formation operations remain unconfirmed.
+startup and after restarting with the same Ledger.
+
+A rehearsal at revision `eb9893a` passed startup and readiness with a
+disposable SQLite Ledger. Worker pairing and enrollment completed, and
+the server's `ReadPickerView` RPC returned two current observations from
+a paired Worker attached to an isolated Herdr workspace. The fixture
+used shell panes, so agent session bindings and Member credential
+issuance remain unconfirmed. Starting and seating a Run through the CLI
+also remains unconfirmed.
 
 ## Fixture and recording
 
@@ -93,16 +100,34 @@ no Formation Event or pane observation.
 
 ## Connect the Operator and Worker
 
-**Prerequisites.** Use the implemented portions of
-[`add-server-client` 1.3](../../../openspec/changes/add-server-client/tasks.md#1-implement-the-shared-client)
-for Operator enrollment and
-[`connect-workers-to-server` 2.1 and 2.2.6](../../../openspec/changes/connect-workers-to-server/tasks.md#2-connect-and-project)
-for live Worker enrollment, connection, and observation transport. The
-read path must expose the current bindings to the CLI used for seating.
+**Prerequisites.** Keep the loopback server running and use an isolated
+Worker profile on the same host. Start Herdr with the fixture workspace
+before starting the Worker. The Operator enrollment CLI is unimplemented.
+To exercise Worker enrollment independently, configure the disposable
+server with the SHA-256 hash of a fixture Operator token in
+`client_token_sha256` before startup. Keep the token out of command
+arguments and recorded evidence.
 
-**Commands. Planned.** Enroll the Operator and Worker, start the Worker,
-and read the server's current observation view. Record the invocation
-only once the shipped CLI exposes it.
+**Commands.** In the Operator terminal, run the pairing command and
+provide the fixture Operator token on standard input. The command
+requires a terminal on standard output and prints the Node ID and a
+one-use pairing credential. Omit both credentials from the record.
+
+```sh
+target/debug/azami worker pairing http://127.0.0.1:7420
+```
+
+In the Worker terminal, run the join command and provide the one-use
+pairing credential on standard input. Then start the registered Worker
+using the same local profile and the fixture Herdr session.
+
+```sh
+target/debug/azami worker join http://127.0.0.1:7420
+target/debug/azami worker
+```
+
+The server exposes `ReadPickerView`. The Operator CLI command for reading
+that view is unimplemented.
 
 **Evidence and criterion.** Keep enrollment and connection results with
 credentials omitted, the server's Node and connection generation, and
@@ -121,9 +146,9 @@ for atomic seating and binding checks and the Run and seating command
 portions of
 [`expose-formation-cli` 1.3 and 2.1](../../../openspec/changes/expose-formation-cli/tasks.md#1-wire-formation-operations).
 
-**Commands. Planned.** Start the Run from the Operator CLI with the
-fixture definition and seat the two observed sessions. Read back the
-recorded seating using the supported CLI.
+**CLI availability.** The Operator CLI commands for starting a Run,
+confirming its seating, and reading back the recorded seating are
+unimplemented.
 
 **Evidence and criterion.** Keep the CLI result, Run ID, tagged
 `run_started_with_communication` and `member_seated_with_actor` Events,
