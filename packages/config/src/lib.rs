@@ -36,7 +36,8 @@ use serde::{Deserialize, de::DeserializeOwned};
 use toml::Spanned;
 pub use verification::{FullSuite, FullSuiteError, FullSuiteOrigin};
 pub use worker_deployment::{
-    WorkerDeployment, WorkerIdentity, WorkerTiming, canonical_worker_origin, worker_lease_timeout,
+    WorkerDeployment, WorkerTiming, canonical_worker_origin, load_worker_origin,
+    save_worker_origin, worker_lease_timeout,
 };
 
 const SCHEMA_VERSION: i64 = 1;

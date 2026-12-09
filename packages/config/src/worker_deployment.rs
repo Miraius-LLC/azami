@@ -49,94 +49,46 @@ pub fn canonical_worker_origin(input: &str) -> Option<String> {
     Some(origin.origin().ascii_serialization())
 }
 
-/// Local enrollment state stored separately from configuration and its explanation.
-pub struct WorkerIdentity {
-    pub origin: String,
-    pub credential: String,
+/// Read the non-secret server origin selected by the last successful Worker enrollment.
+pub fn load_worker_origin(path: &std::path::Path) -> std::io::Result<String> {
+    use std::io::{Error, ErrorKind, Read as _};
+
+    let mut value = String::new();
+    std::fs::File::open(path)?
+        .take(4_097)
+        .read_to_string(&mut value)?;
+    canonical_worker_origin(value.trim_end_matches('\n'))
+        .filter(|_| value.len() <= 4_096)
+        .ok_or_else(|| Error::new(ErrorKind::InvalidData, "Invalid saved Worker origin"))
 }
 
-impl WorkerIdentity {
-    /// Read an existing owner-only enrollment.
-    ///
-    /// # Errors
-    /// Returns an error for missing, unreadable or invalid saved enrollment.
-    pub fn load(path: &std::path::Path) -> std::io::Result<Self> {
-        use std::io::{Error, ErrorKind, Read as _};
-        let file = std::fs::File::open(path)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            if file.metadata()?.permissions().mode() & 0o077 != 0 {
-                return Err(Error::new(
-                    ErrorKind::PermissionDenied,
-                    "Worker enrollment must be owner-only",
-                ));
-            }
-        }
-        let mut contents = String::new();
-        file.take(4_097).read_to_string(&mut contents)?;
-        let invalid = || Error::new(ErrorKind::InvalidData, "Invalid saved Worker enrollment");
-        let (server, credential) = contents
-            .trim_end_matches('\n')
-            .split_once('\n')
-            .ok_or_else(invalid)?;
-        let origin = canonical_worker_origin(server).ok_or_else(invalid)?;
-        if contents.len() > 4_096 || !valid_credential(credential) {
-            return Err(invalid());
-        }
-        Ok(Self {
-            origin,
-            credential: credential.to_owned(),
-        })
-    }
+/// Remember the selected origin atomically. Credential material belongs to CredentialStore.
+pub fn save_worker_origin(path: &std::path::Path, origin: &str) -> std::io::Result<()> {
+    use std::{
+        fs,
+        io::{Error, ErrorKind, Write as _},
+    };
 
-    /// Save validated enrollment using a private file and an atomic replacement.
-    ///
-    /// # Errors
-    /// Returns an error if enrollment cannot be saved privately.
-    #[cfg(unix)]
-    pub fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
-        use std::{
-            fs,
-            io::{Error, ErrorKind, Write as _},
-            os::unix::fs::OpenOptionsExt as _,
-        };
-        let invalid = || Error::new(ErrorKind::InvalidInput, "Invalid Worker enrollment");
-        let origin = canonical_worker_origin(&self.origin).ok_or_else(invalid)?;
-        if !valid_credential(&self.credential) {
-            return Err(invalid());
-        }
-        let parent = path.parent().ok_or_else(invalid)?;
-        fs::create_dir_all(parent)?;
-        let staged = path.with_extension(format!("new-{}", std::process::id()));
-        let mut file = fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .mode(0o600)
-            .open(&staged)?;
-        let write = (|| {
-            writeln!(file, "{origin}\n{}", self.credential)?;
-            file.sync_all()?;
-            fs::rename(&staged, path)
-        })();
-        if write.is_err() {
-            let _ = fs::remove_file(staged);
-        }
-        write
+    let invalid = || {
+        Error::new(
+            ErrorKind::InvalidInput,
+            "Invalid Worker origin path or value",
+        )
+    };
+    let origin = canonical_worker_origin(origin).ok_or_else(invalid)?;
+    fs::create_dir_all(path.parent().ok_or_else(invalid)?)?;
+    let staged = path.with_extension(format!("new-{}", std::process::id()));
+    let mut file = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&staged)?;
+    let write = (|| {
+        writeln!(file, "{origin}")?;
+        file.sync_all()?;
+        fs::rename(&staged, path)
+    })();
+    if write.is_err() {
+        let _ = fs::remove_file(staged);
     }
-
-    #[cfg(not(unix))]
-    pub fn save(&self, _path: &std::path::Path) -> std::io::Result<()> {
-        Err(std::io::Error::new(
-            std::io::ErrorKind::Unsupported,
-            "Protected Worker enrollment is unavailable on this platform",
-        ))
-    }
-}
-
-fn valid_credential(value: &str) -> bool {
-    !value.is_empty()
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"-._~+/=".contains(&byte))
+    write
 }

@@ -793,6 +793,7 @@ impl ServerConfigFixture {
             .env_clear()
             .current_dir(&self.0)
             .env("XDG_CONFIG_HOME", self.0.join("xdg"))
+            .env("XDG_DATA_HOME", self.0.join("data"))
             .env("AZAMI_DATABASE_URL", "sqlite://:memory:");
         command
     }
@@ -987,11 +988,18 @@ mod worker_connection {
             false,
             "azami worker --help",
         );
-        let identity = azami_config::WorkerIdentity::load(
-            &fixture.directory.0.join("xdg/azami/worker-enrollment"),
-        )
-        .unwrap();
-        assert_eq!(identity.origin, fixture.origin);
+        let origin =
+            azami_config::load_worker_origin(&fixture.directory.0.join("xdg/azami/worker-origin"))
+                .unwrap();
+        assert_eq!(origin, fixture.origin);
+        let store = azami_config::CredentialStore::new(
+            Some(fixture.directory.0.join("data/azami/credentials")),
+            azami_config::OsKeyring,
+        );
+        let target =
+            azami_config::CredentialTarget::new(&origin, azami_config::CredentialScope::Worker)
+                .unwrap();
+        let credential = store.resolve(&target, None, None, false).unwrap().unwrap();
         assert_eq!(
             Client::enroll_worker(&fixture.origin, 1_000, link.pairing_input)
                 .await
@@ -1002,7 +1010,7 @@ mod worker_connection {
         let client = Client::new(
             &fixture.origin,
             1_000,
-            Credential::Worker(SecretString::from(identity.credential)),
+            Credential::Worker(credential.secret),
         )
         .unwrap();
         let first = client.connect_worker(report()).await.unwrap();
@@ -1100,6 +1108,31 @@ mod worker_connection {
             client.connect_worker(report()).await.err(),
             Some(ClientError::AuthenticationFailed)
         );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let directory = fixture.directory.0.join("data/azami/credentials");
+            let file = std::fs::read_dir(directory)
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap()
+                .path();
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o644)).unwrap();
+            let unsafe_store = fixture.directory.azami().arg("worker").output().unwrap();
+            assert_eq!(unsafe_store.status.code(), Some(78), "{unsafe_store:?}");
+            super::assert_failure(
+                &unsafe_store.stderr,
+                "invalid_configuration",
+                false,
+                "azami worker join --help",
+            );
+            assert!(
+                String::from_utf8(unsafe_store.stderr)
+                    .unwrap()
+                    .contains("owner-only")
+            );
+        }
         second_server.abort();
     }
     #[tokio::test]

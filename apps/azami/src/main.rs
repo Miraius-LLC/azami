@@ -13,9 +13,10 @@ use azami_cli::{
 };
 use azami_client::{Client, ClientError, Credential};
 use azami_config::{
-    Environment, Execution, Invocation, ResolveInputs, SYSTEM_CONFIG_PATH, WorkerDeployment,
-    WorkerIdentity, canonical_worker_origin, load_system_config, load_user_config,
-    load_worker_deployment, resolve, user_config_path,
+    CredentialScope, CredentialStore, CredentialTarget, Environment, Execution, Invocation,
+    ResolveInputs, SYSTEM_CONFIG_PATH, WorkerDeployment, canonical_worker_origin,
+    load_system_config, load_user_config, load_worker_deployment, load_worker_origin, resolve,
+    save_worker_origin, user_config_path,
 };
 use azami_server::{ListenerConfigError, MigrationRemediation, StorageError};
 use secrecy::{ExposeSecret as _, SecretString};
@@ -111,7 +112,7 @@ async fn run_worker(
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let config_path = user_config_path(xdg.as_deref(), home.as_deref())
         .ok_or_else(|| worker_failure(ClientError::InvalidConfiguration))?;
-    let identity_path = config_path.with_file_name("worker-enrollment");
+    let origin_path = config_path.with_file_name("worker-origin");
     let environment = Environment::capture(|name| std::env::var_os(name));
     let system =
         load_system_config(Path::new(SYSTEM_CONFIG_PATH)).map_err(worker_config_failure)?;
@@ -132,15 +133,15 @@ async fn run_worker(
             worker_deployment(deployment)?;
             let origin = canonical_worker_origin(&server)
                 .ok_or_else(|| worker_failure(ClientError::EndpointRejected))?;
+            let target = CredentialTarget::new(&origin, CredentialScope::Worker)
+                .map_err(worker_config_failure)?;
             let issued = Client::enroll_worker(&origin, unary_deadline_ms, input_credential()?)
                 .await
                 .map_err(worker_failure)?;
-            WorkerIdentity {
-                origin,
-                credential: issued.credential.expose_secret().to_owned(),
-            }
-            .save(&identity_path)
-            .map_err(|_| Failure::WorkerCredentialStore)
+            CredentialStore::from_environment()
+                .save_enrollment(&target, Ok(issued.credential))
+                .map_err(|_| Failure::WorkerCredentialStore)?;
+            save_worker_origin(&origin_path, &origin).map_err(worker_config_failure)
         }
         Some(WorkerCommand::Pairing { server }) => {
             // This command intentionally writes the one-use secret to the terminal.
@@ -178,24 +179,26 @@ async fn run_worker(
             client.revoke_worker(&node).await.map_err(worker_failure)
         }
         None => {
-            let identity = WorkerIdentity::load(&identity_path).map_err(|error| {
-                if error.kind() == io::ErrorKind::NotFound {
-                    worker_failure(ClientError::AuthenticationFailed)
-                } else {
-                    Failure::WorkerCredentialStore
-                }
-            })?;
-            let origin = settings
-                .server_url
-                .as_ref()
-                .map_or(identity.origin.as_str(), |value| value.value.as_str());
-            if canonical_worker_origin(origin).as_deref() != Some(identity.origin.as_str()) {
-                return Err(worker_failure(ClientError::EndpointRejected));
-            }
+            let origin = match settings.server_url {
+                Some(configured) => configured.value.to_string(),
+                None => load_worker_origin(&origin_path).map_err(|error| {
+                    if error.kind() == io::ErrorKind::NotFound {
+                        worker_failure(ClientError::AuthenticationFailed)
+                    } else {
+                        worker_config_failure(error)
+                    }
+                })?,
+            };
+            let target = CredentialTarget::new(&origin, CredentialScope::Worker)
+                .map_err(worker_config_failure)?;
+            let credential = CredentialStore::from_environment()
+                .resolve(&target, None, None, false)
+                .map_err(|_| Failure::WorkerCredentialStore)?
+                .ok_or_else(|| worker_failure(ClientError::AuthenticationFailed))?;
             let client = Client::new(
-                origin,
+                target.origin().as_str(),
                 unary_deadline_ms,
-                Credential::Worker(SecretString::from(identity.credential)),
+                Credential::Worker(credential.secret),
             )
             .map_err(worker_failure)?;
             let shutdown = worker_shutdown()?;
