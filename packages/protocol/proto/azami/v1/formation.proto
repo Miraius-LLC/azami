@@ -445,6 +445,12 @@ message StartRunRequest {
 
   // TOML text of the Formation to validate and run.
   string formation_toml = 2;
+
+  // Confirmed initial seats, including the coordinator.
+  repeated SeatAdd initial_seats = 3;
+
+  // The same Formation's current Run when a coordinator starts a follow-on.
+  optional string source_run_id = 4;
 }
 
 // Identifies the new Run and its recorded start facts.

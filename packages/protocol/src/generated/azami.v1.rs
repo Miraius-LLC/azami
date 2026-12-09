@@ -5157,6 +5157,14 @@ pub struct StartRunRequest {
     ///
     /// Field 2: `formation_toml`
     pub formation_toml: ::buffa::alloc::string::String,
+    /// Confirmed initial seats, including the coordinator.
+    ///
+    /// Field 3: `initial_seats`
+    pub initial_seats: ::buffa::alloc::vec::Vec<SeatAdd>,
+    /// The same Formation's current Run when a coordinator starts a follow-on.
+    ///
+    /// Field 4: `source_run_id`
+    pub source_run_id: ::core::option::Option<::buffa::alloc::string::String>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -5165,6 +5173,8 @@ impl ::core::fmt::Debug for StartRunRequest {
         f.debug_struct("StartRunRequest")
             .field("command_id", &self.command_id)
             .field("formation_toml", &self.formation_toml)
+            .field("initial_seats", &self.initial_seats)
+            .field("source_run_id", &self.source_run_id)
             .finish()
     }
 }
@@ -5174,6 +5184,18 @@ impl StartRunRequest {
     ///
     /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
     pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.StartRunRequest";
+}
+impl StartRunRequest {
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::source_run_id`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_source_run_id(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.source_run_id = Some(value.into());
+        self
+    }
 }
 ::buffa::impl_default_instance!(StartRunRequest);
 impl ::buffa::MessageName for StartRunRequest {
@@ -5191,7 +5213,7 @@ impl ::buffa::Message for StartRunRequest {
     /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
     /// points reject, never a silently wrapped size.
     #[allow(clippy::let_and_return)]
-    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+    fn compute_size(&self, __cache: &mut ::buffa::SizeCache) -> u32 {
         #[allow(unused_imports)]
         use ::buffa::Enumeration as _;
         let mut size = 0u64;
@@ -5203,12 +5225,23 @@ impl ::buffa::Message for StartRunRequest {
                 += 1u64
                     + ::buffa::types::string_encoded_len(&self.formation_toml) as u64;
         }
+        for v in &self.initial_seats {
+            let __slot = __cache.reserve();
+            let inner_size = v.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
+        if let Some(ref v) = self.source_run_id {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
     fn write_to(
         &self,
-        _cache: &mut ::buffa::SizeCache,
+        __cache: &mut ::buffa::SizeCache,
         buf: &mut impl ::buffa::EncodeSink,
     ) {
         #[allow(unused_imports)]
@@ -5218,6 +5251,17 @@ impl ::buffa::Message for StartRunRequest {
         }
         if !self.formation_toml.is_empty() {
             ::buffa::types::put_string_field(2u32, &self.formation_toml, buf);
+        }
+        for v in &self.initial_seats {
+            ::buffa::types::put_len_delimited_header(
+                3u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            v.write_to(__cache, buf);
+        }
+        if let Some(ref v) = self.source_run_id {
+            ::buffa::types::put_string_field(4u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -5246,6 +5290,30 @@ impl ::buffa::Message for StartRunRequest {
                 )?;
                 ::buffa::types::merge_string(&mut self.formation_toml, buf)?;
             }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                let mut elem = ::core::default::Default::default();
+                ctx.register_element_memory(
+                    ::buffa::__private::element_footprint(&elem),
+                )?;
+                ::buffa::Message::merge_length_delimited(&mut elem, buf, ctx)?;
+                self.initial_seats.push(elem);
+            }
+            4u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .source_run_id
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -5256,6 +5324,8 @@ impl ::buffa::Message for StartRunRequest {
     fn clear(&mut self) {
         self.command_id.clear();
         self.formation_toml.clear();
+        self.initial_seats.clear();
+        self.source_run_id = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -18952,6 +19022,17 @@ pub mod __buffa {
             ///
             /// Field 2: `formation_toml`
             pub formation_toml: &'a str,
+            /// Confirmed initial seats, including the coordinator.
+            ///
+            /// Field 3: `initial_seats`
+            pub initial_seats: ::buffa::RepeatedView<
+                'a,
+                super::super::__buffa::view::SeatAddView<'a>,
+            >,
+            /// The same Formation's current Run when a coordinator starts a follow-on.
+            ///
+            /// Field 4: `source_run_id`
+            pub source_run_id: ::core::option::Option<&'a str>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for StartRunRequestView<'a> {
@@ -19004,6 +19085,33 @@ pub mod __buffa {
                         )?;
                         view.formation_toml = ::buffa::types::borrow_str(&mut cur)?;
                     }
+                    4u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.source_run_id = Some(::buffa::types::borrow_str(&mut cur)?);
+                    }
+                    3u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __sub_ctx = ctx.descend()?;
+                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                        ctx.register_element_memory(
+                            ::core::mem::size_of::<
+                                super::super::__buffa::view::SeatAddView,
+                            >(),
+                        )?;
+                        view.initial_seats
+                            .push(
+                                <super::super::__buffa::view::SeatAddView as ::buffa::MessageView>::decode_view_ctx(
+                                    sub,
+                                    __sub_ctx,
+                                )?,
+                            );
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -19035,6 +19143,12 @@ pub mod __buffa {
                 ::core::result::Result::Ok(super::super::StartRunRequest {
                     command_id: self.command_id.to_string(),
                     formation_toml: self.formation_toml.to_string(),
+                    initial_seats: self
+                        .initial_seats
+                        .iter()
+                        .map(|v| v.to_owned_from_source(__buffa_src))
+                        .collect::<::core::result::Result<_, ::buffa::DecodeError>>()?,
+                    source_run_id: self.source_run_id.map(|s| s.to_string()),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -19045,7 +19159,7 @@ pub mod __buffa {
         }
         impl<'a> ::buffa::ViewEncode<'a> for StartRunRequestView<'a> {
             #[allow(clippy::needless_borrow, clippy::let_and_return)]
-            fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+            fn compute_size(&self, __cache: &mut ::buffa::SizeCache) -> u32 {
                 #[allow(unused_imports)]
                 use ::buffa::Enumeration as _;
                 let mut size = 0u64;
@@ -19061,13 +19175,24 @@ pub mod __buffa {
                             + ::buffa::types::string_encoded_len(&self.formation_toml)
                                 as u64;
                 }
+                for v in &self.initial_seats {
+                    let __slot = __cache.reserve();
+                    let inner_size = v.compute_size(__cache);
+                    __cache.set(__slot, inner_size);
+                    size
+                        += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                            + inner_size as u64;
+                }
+                if let Some(ref v) = self.source_run_id {
+                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
             #[allow(clippy::needless_borrow)]
             fn write_to(
                 &self,
-                _cache: &mut ::buffa::SizeCache,
+                __cache: &mut ::buffa::SizeCache,
                 buf: &mut impl ::buffa::EncodeSink,
             ) {
                 #[allow(unused_imports)]
@@ -19077,6 +19202,17 @@ pub mod __buffa {
                 }
                 if !self.formation_toml.is_empty() {
                     ::buffa::types::put_string_field(2u32, &self.formation_toml, buf);
+                }
+                for v in &self.initial_seats {
+                    ::buffa::types::put_len_delimited_header(
+                        3u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    v.write_to(__cache, buf);
+                }
+                if let Some(ref v) = self.source_run_id {
+                    ::buffa::types::put_string_field(4u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -19186,6 +19322,25 @@ pub mod __buffa {
             #[must_use]
             pub fn formation_toml(&self) -> &'_ str {
                 self.0.reborrow().formation_toml
+            }
+            /// Confirmed initial seats, including the coordinator.
+            ///
+            /// Field 3: `initial_seats`
+            #[must_use]
+            pub fn initial_seats(
+                &self,
+            ) -> &::buffa::RepeatedView<
+                '_,
+                super::super::__buffa::view::SeatAddView<'_>,
+            > {
+                &self.0.reborrow().initial_seats
+            }
+            /// The same Formation's current Run when a coordinator starts a follow-on.
+            ///
+            /// Field 4: `source_run_id`
+            #[must_use]
+            pub fn source_run_id(&self) -> ::core::option::Option<&'_ str> {
+                self.0.reborrow().source_run_id
             }
         }
         impl ::core::convert::From<::buffa::OwnedView<StartRunRequestView<'static>>>

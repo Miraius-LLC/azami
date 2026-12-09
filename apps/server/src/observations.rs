@@ -154,6 +154,14 @@ impl ObservationProjection {
         }
     }
 
+    pub(crate) fn panes(&self) -> impl Iterator<Item = &ProjectedPane> {
+        self.panes.values()
+    }
+
+    pub(crate) fn is_current(&self) -> bool {
+        self.current
+    }
+
     /// Resolve a fresh binding for the expected Node, pane and session.
     pub(crate) fn current_binding_revision(
         &self,

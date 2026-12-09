@@ -19,6 +19,7 @@
 - [ ] 2.1.2 Connect seating to the authorized observation view, expose the remaining
   clap commands, and generate completion. Verify ordering, one intent per
   invocation, and the removal of raw observations from user inputs.
+  The server and shared client support the authorized picker view and atomic Run start with confirmed seating.
 - [x] 2.2 Render human output through shared i18n and support leading root `--lang`. Share JSON output types, enum codes, exit statuses, retry safety, and next actions with the existing failure contract.
 
 ## 3. Verify behavior and latency

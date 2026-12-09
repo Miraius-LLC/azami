@@ -1,28 +1,33 @@
-//! Connect entry points for authorized Formation write operations.
+//! Connect entry points for authorized Formation operations.
 
 use std::{
+    collections::BTreeMap,
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use axum::Router;
 use azami_application::{
-    RunAuthorizationError, RunCommand, RunCommandError, RunLifecycle, RunPrincipal,
+    InitialSeating, LoadRunError, RunAuthorizationError, RunCommand, RunCommandError, RunIntent,
+    RunLifecycle, RunPrincipal, SeatingCommand,
 };
 use azami_formation::{
-    Assignment, AssignmentId, MemberId, ReportId, ReportKind, RoleId, RunId, SeatBinding,
-    SeatingChange,
+    Assignment, AssignmentId, FormationDefinition, MemberId, ReportId, ReportKind, RoleId, Run,
+    RunId, RunStart, SeatBinding, SeatingChange,
 };
 use azami_protocol::azami::v1::{
     ApplySeatingPlanRequest, ApplySeatingPlanResponse, CreateAssignmentRequest,
     CreateAssignmentResponse, EndRunRequest, EndRunResponse,
     FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC, FORMATION_SERVICE_CREATE_ASSIGNMENT_SPEC,
-    FORMATION_SERVICE_END_RUN_SPEC, FORMATION_SERVICE_SUBMIT_REPORT_SPEC,
-    ReportKind as WireReportKind, SeatTarget, SeatingChange as WireSeatingChange,
+    FORMATION_SERVICE_END_RUN_SPEC, FORMATION_SERVICE_READ_PICKER_VIEW_SPEC,
+    FORMATION_SERVICE_START_RUN_SPEC, FORMATION_SERVICE_SUBMIT_REPORT_SPEC, PickerSeat,
+    PickerSeating, ReadPickerViewRequest, ReadPickerViewResponse, ReportKind as WireReportKind,
+    SeatTarget, SeatingChange as WireSeatingChange, StartRunRequest, StartRunResponse,
     SubmitReportRequest, SubmitReportResponse, seating_change::Action,
 };
 use azami_storage::LedgerError;
 use connectrpc::{ConnectError, RequestContext, Response, ServiceResult, handler::FnHandler};
+use sha2::{Digest as _, Sha256};
 
 use crate::{WorkerConnections, config::TokenHashes};
 
@@ -31,12 +36,40 @@ pub(crate) fn router(
     workers: Arc<WorkerConnections>,
     hashes: TokenHashes,
 ) -> Router {
+    let start = FORMATION_SERVICE_START_RUN_SPEC;
+    let view = FORMATION_SERVICE_READ_PICKER_VIEW_SPEC;
     let end = FORMATION_SERVICE_END_RUN_SPEC;
     let seat = FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC;
     let assign = FORMATION_SERVICE_CREATE_ASSIGNMENT_SPEC;
     let report = FORMATION_SERVICE_SUBMIT_REPORT_SPEC;
     let service =
         connectrpc::Router::new()
+            .route(
+                start.service(),
+                start.method(),
+                FnHandler::new({
+                    let lifecycle = Arc::clone(&lifecycle);
+                    let workers = Arc::clone(&workers);
+                    move |context, request| {
+                        let lifecycle = Arc::clone(&lifecycle);
+                        let workers = Arc::clone(&workers);
+                        async move { start_run(&lifecycle, &workers, hashes, context, request).await }
+                    }
+                }),
+            )
+            .route(
+                view.service(),
+                view.method(),
+                FnHandler::new({
+                    let lifecycle = Arc::clone(&lifecycle);
+                    let workers = Arc::clone(&workers);
+                    move |context, request| {
+                        let lifecycle = Arc::clone(&lifecycle);
+                        let workers = Arc::clone(&workers);
+                        async move { read_picker_view(&lifecycle, &workers, hashes, context, request).await }
+                    }
+                }),
+            )
             .route(
                 end.service(),
                 end.method(),
@@ -83,10 +116,217 @@ pub(crate) fn router(
             )
             .into_axum_service();
     Router::new()
+        .route_service(start.procedure, service.clone())
+        .route_service(view.procedure, service.clone())
         .route_service(end.procedure, service.clone())
         .route_service(assign.procedure, service.clone())
         .route_service(report.procedure, service.clone())
         .route_service(seat.procedure, service)
+}
+
+async fn start_run(
+    lifecycle: &RunLifecycle,
+    workers: &WorkerConnections,
+    hashes: TokenHashes,
+    context: RequestContext,
+    request: StartRunRequest,
+) -> ServiceResult<StartRunResponse> {
+    let principal = principal(hashes, &context).await?;
+    let definition = FormationDefinition::from_toml(&request.formation_toml)
+        .map_err(|_| ConnectError::invalid_argument("invalid_arguments"))?;
+    let source_id = request.source_run_id.map(RunId);
+    let source = if let Some(source) = &source_id {
+        Some(
+            lifecycle
+                .load_authorized_run(&principal, source, RunIntent::Seat)
+                .await
+                .map_err(load_error)?
+                .ok_or_else(run_not_found)?,
+        )
+    } else {
+        None
+    };
+    let authority = principal
+        .authorize_start(&definition.id, source.as_ref())
+        .map_err(authorization_error)?;
+    let plan = seating_changes(
+        request
+            .initial_seats
+            .into_iter()
+            .map(|seat| WireSeatingChange {
+                action: seat.into(),
+                ..Default::default()
+            })
+            .collect(),
+    )?;
+    let run = RunId(format!("run:{}", request.command_id));
+    // Preserve the recorded start metadata when a caller retries after an upgrade.
+    let recorded = lifecycle.load_run(&run).await.map_err(load_error)?;
+    let start = RunStart {
+        definition,
+        definition_digest: hex::encode(Sha256::digest(request.formation_toml.as_bytes())),
+        azami_version: recorded.as_ref().map_or_else(
+            || env!("CARGO_PKG_VERSION").into(),
+            |run| run.start_facts().azami_version.clone(),
+        ),
+        policy_version: recorded.as_ref().map_or_else(
+            || "1".into(),
+            |run| run.start_facts().policy_version.clone(),
+        ),
+    };
+    let mut confirmed = None;
+    let outcome = lifecycle
+        .start_with_seating(
+            &SeatingCommand {
+                run: &run,
+                command_id: &request.command_id,
+                occurred_at: now()?,
+                actor: &authority.actor,
+            },
+            InitialSeating {
+                start,
+                operator_id: authority.operator_id,
+                communication_tag: None,
+                source_run: source_id,
+                seats: plan.changes,
+            },
+            |_| *confirmed.get_or_insert_with(|| workers.confirms_bindings(&plan.targets)),
+        )
+        .await
+        .map_err(ledger_error)?;
+    let recorded = outcome.projection.start_facts();
+    Ok(Response::new(StartRunResponse {
+        run_id: run.0,
+        formation_definition_digest: recorded.definition_digest.clone(),
+        azami_version: recorded.azami_version.clone(),
+        policy_version: recorded.policy_version.clone(),
+        ..Default::default()
+    }))
+}
+
+async fn read_picker_view(
+    lifecycle: &RunLifecycle,
+    workers: &WorkerConnections,
+    hashes: TokenHashes,
+    context: RequestContext,
+    request: ReadPickerViewRequest,
+) -> ServiceResult<ReadPickerViewResponse> {
+    let principal = principal(hashes, &context).await?;
+    let seating = if let Some(run_id) = request.run_id {
+        let run = lifecycle
+            .load_authorized_run(&principal, &RunId(run_id), RunIntent::Seat)
+            .await
+            .map_err(load_error)?
+            .ok_or_else(run_not_found)?;
+        Some(picker_seating(&run))
+    } else {
+        if !matches!(principal, RunPrincipal::Operator { .. }) {
+            return Err(authorization_error(RunAuthorizationError::Denied));
+        }
+        None
+    };
+    Ok(Response::new(ReadPickerViewResponse {
+        panes: workers.picker_observations(),
+        seating: seating.into(),
+        ..Default::default()
+    }))
+}
+
+fn picker_seating(run: &Run) -> PickerSeating {
+    let roles = &run.start_facts().definition.roles;
+    let seats = roles
+        .iter()
+        .filter_map(|role| {
+            let member = run.occupant(&role.id)?;
+            let binding = run.seat_binding(member);
+            Some(PickerSeat {
+                role_id: role.id.0.clone(),
+                member_id: member.0.clone(),
+                node_id: binding.map_or_else(String::new, |binding| binding.node_id.clone()),
+                pane_id: binding.map_or_else(String::new, |binding| binding.pane_id.clone()),
+                session_id: binding.map_or_else(String::new, |binding| binding.session_id.clone()),
+                ..Default::default()
+            })
+        })
+        .collect();
+    PickerSeating {
+        run_id: run.id().0.clone(),
+        seating_plan_revision: picker_revision(run),
+        role_ids: roles.iter().map(|role| role.id.0.clone()).collect(),
+        seats,
+        ..Default::default()
+    }
+}
+
+fn picker_revision(run: &Run) -> String {
+    // Read before any changes are selected. Keep each occupied Member's
+    // revision so confirmation can select only affected Members.
+    let mut token = format!(
+        "view:{},{}",
+        hex::encode(&run.id().0),
+        seating_revision_token(&run.seating_revision(&[])),
+    );
+    for role in &run.start_facts().definition.roles {
+        if let Some(member) = run.occupant(&role.id) {
+            let revision = run.seating_revision(&[SeatingChange::Vacate {
+                role: role.id.clone(),
+                member: member.clone(),
+            }]);
+            use std::fmt::Write as _;
+            write!(token, ",{}={}", hex::encode(&member.0), revision[1])
+                .expect("writing to a string cannot fail");
+        }
+    }
+    token
+}
+
+fn expected_seating_revision(
+    run: &RunId,
+    token: &str,
+    changes: &[SeatingChange],
+) -> Result<Vec<usize>, ConnectError> {
+    let invalid = || ConnectError::invalid_argument("Invalid seating plan revision");
+    let Some(view) = token.strip_prefix("view:") else {
+        return token
+            .split(',')
+            .map(|part| part.parse().map_err(|_| invalid()))
+            .collect();
+    };
+    let mut fields = view.split(',');
+    if fields.next() != Some(hex::encode(&run.0).as_str()) {
+        return Err(invalid());
+    }
+    let seating = fields
+        .next()
+        .ok_or_else(invalid)?
+        .parse()
+        .map_err(|_| invalid())?;
+    let members = fields
+        .map(|field| {
+            let (member, revision) = field.split_once('=').ok_or_else(invalid)?;
+            Ok((member, revision.parse::<usize>().map_err(|_| invalid())?))
+        })
+        .collect::<Result<BTreeMap<_, _>, ConnectError>>()?;
+    let mut affected: Vec<_> = changes
+        .iter()
+        .filter_map(|change| match change {
+            SeatingChange::Add { .. } => None,
+            SeatingChange::Vacate { member, .. } | SeatingChange::Reseat { member, .. } => {
+                Some(member)
+            }
+            SeatingChange::Transfer { outgoing, .. } => Some(outgoing),
+        })
+        .collect();
+    affected.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+    affected.dedup();
+    Ok(std::iter::once(seating)
+        .chain(affected.into_iter().map(|member| {
+            members
+                .get(hex::encode(&member.0).as_str())
+                .copied()
+                .unwrap_or_default()
+        }))
+        .collect())
 }
 
 async fn create_assignment(
@@ -172,13 +412,9 @@ async fn apply_seating_plan(
 ) -> ServiceResult<ApplySeatingPlanResponse> {
     let principal = principal(hashes, &context).await?;
     let run = RunId(request.run_id);
-    let revision = request
-        .seating_plan_revision
-        .split(',')
-        .map(str::parse)
-        .collect::<Result<Vec<usize>, _>>()
-        .map_err(|_| ConnectError::invalid_argument("Invalid seating plan revision"))?;
     let plan = seating_changes(request.changes)?;
+    let revision = expected_seating_revision(&run, &request.seating_plan_revision, &plan.changes)?;
+    let mut confirmed = None;
     lifecycle
         .seat(
             &RunCommand {
@@ -189,16 +425,7 @@ async fn apply_seating_plan(
             &principal,
             &revision,
             &plan.changes,
-            |binding| {
-                workers
-                    .current_binding_revision(binding)
-                    .is_some_and(|current| {
-                        let token = current.opaque_token();
-                        plan.targets
-                            .iter()
-                            .any(|(confirmed, expected)| confirmed == binding && expected == &token)
-                    })
-            },
+            |_| *confirmed.get_or_insert_with(|| workers.confirms_bindings(&plan.targets)),
         )
         .await
         .map_err(command_error)?;
@@ -319,10 +546,22 @@ fn authorization_error(error: RunAuthorizationError) -> ConnectError {
     }
 }
 
+fn run_not_found() -> ConnectError {
+    ConnectError::not_found("The Run does not exist")
+}
+
+fn load_error(error: LoadRunError) -> ConnectError {
+    match error {
+        LoadRunError::Authorization(error) => authorization_error(error),
+        LoadRunError::Ledger(error) => ledger_error(error),
+        LoadRunError::InvalidHistory(_) => ConnectError::internal("The Run could not be loaded"),
+    }
+}
+
 fn command_error(error: RunCommandError) -> ConnectError {
     match error {
         RunCommandError::Authorization(error) => authorization_error(error),
-        RunCommandError::MissingRun => ConnectError::not_found("The Run does not exist"),
+        RunCommandError::MissingRun => run_not_found(),
         RunCommandError::Ledger(error) => ledger_error(error),
         _ => ConnectError::internal("The Run operation could not be recorded"),
     }
@@ -377,7 +616,6 @@ pub(crate) mod tests {
     };
     use azami_protocol::azami::v1::{SeatAdd, SeatVacate};
     use azami_storage::{LedgerActor, MigrationMode, NewLedgerEvent, Storage};
-    use sha2::{Digest as _, Sha256};
 
     use super::*;
 

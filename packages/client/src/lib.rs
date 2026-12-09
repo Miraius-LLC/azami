@@ -794,7 +794,7 @@ impl Client {
         })
     }
 
-    /// Start a Run using the caller's command identity and Formation payload.
+    /// Start a Run with confirmed initial seats and the caller's command identity.
     ///
     /// Wire v1 guarantees a stable result for the same command. Replays retain
     /// the original request, authenticated credential, and configured origin.
@@ -806,7 +806,7 @@ impl Client {
         self.formation_unary(
             ReplayPolicy::RunStart { has_command_id },
             None,
-            |error| self.classify_rpc_error(error),
+            |error| self.classify_run_rpc_error(error),
             async |client, options| {
                 client
                     .start_run_with_options(request.clone(), options)
@@ -956,7 +956,7 @@ impl Client {
             .formation_unary(
                 ReplayPolicy::ReadOnly,
                 Some(PICKER_VIEW_CAPABILITY),
-                |error| self.classify_rpc_error(error),
+                |error| self.classify_run_rpc_error(error),
                 async |client, options| {
                     client
                         .read_picker_view_with_options(request.clone(), options)

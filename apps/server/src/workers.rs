@@ -24,14 +24,15 @@ use azami_config::ServerCredentialLifetimes;
 use azami_formation::{MemberId, RunId};
 use azami_protocol::{
     ENROLLMENT_CAPABILITY, ENROLLMENT_CREDENTIAL_HEADER, MEMBER_CREDENTIAL_CAPABILITY,
-    MEMBER_CREDENTIAL_HEADER, MEMBER_PREPARATION_HEADER, WORKER_CONNECTION_CAPABILITY,
-    WORKER_OBSERVATIONS_CAPABILITY,
+    MEMBER_CREDENTIAL_HEADER, MEMBER_PREPARATION_HEADER, PICKER_VIEW_CAPABILITY,
+    WORKER_CONNECTION_CAPABILITY, WORKER_OBSERVATIONS_CAPABILITY,
     azami::v1::{
         EnrollRequest, EnrollResponse, Enrollment, EnrollmentRejection, EnrollmentScope,
         EnrollmentService, EnrollmentServiceExt, ExchangeMemberCredentialRequest,
         ExchangeMemberCredentialResponse, HandshakeRejection, HandshakeRequest, HandshakeResponse,
         HandshakeService, HandshakeServiceExt, MemberCredentialBinding, MemberCredentialRevision,
-        ObservationContinuityReason, ObservedPane, PeerCompatibility, RecordDeliveryReceiptRequest,
+        ObservationContinuityReason, ObservationFreshness, ObservedPane, ObservedSession,
+        PeerCompatibility, PickerPaneObservation, RecordDeliveryReceiptRequest,
         RecordDeliveryReceiptResponse, ReportObservationsRequest, ReportObservationsResponse,
         SubscribeDeliveriesRequest, WorkerConnection, WorkerHeartbeatRequest,
         WorkerHeartbeatResponse, WorkerService, WorkerServiceExt, enroll_response,
@@ -61,6 +62,14 @@ pub struct WorkerConnections {
 struct Node {
     projection: ObservationProjection,
     connection: Option<Connection>,
+}
+
+impl Node {
+    fn has_live_connection(&self, now: Instant) -> bool {
+        self.connection
+            .as_ref()
+            .is_some_and(|connection| *connection.deadline.borrow() > now)
+    }
 }
 
 struct Connection {
@@ -184,17 +193,69 @@ impl WorkerConnections {
             .then(|| read(&connection.generation, &node.projection))
     }
 
-    /// Read the revision for a current session on a live Worker connection.
-    pub(crate) fn current_binding_revision(
+    pub(crate) fn picker_observations(&self) -> Vec<PickerPaneObservation> {
+        let nodes = self.nodes();
+        let now = Instant::now();
+        let mut observations = Vec::new();
+        for (node_id, node) in nodes.iter() {
+            let current = node.projection.is_current() && node.has_live_connection(now);
+            let freshness = if current {
+                ObservationFreshness::Current
+            } else {
+                ObservationFreshness::Stale
+            };
+            observations.extend(node.projection.panes().map(|pane| {
+                let observation = &pane.observation;
+                PickerPaneObservation {
+                    node_id: node_id.clone(),
+                    pane: ObservedPane {
+                        pane_id: observation.pane_id.clone(),
+                        label: observation.label.clone(),
+                        session: observation
+                            .session
+                            .as_ref()
+                            .map(|session| ObservedSession {
+                                session_id: session.session_id.clone(),
+                                agent_runtime_id: session.agent_runtime_id.clone(),
+                                activity: session.activity.clone(),
+                                ..Default::default()
+                            })
+                            .into(),
+                        ..Default::default()
+                    }
+                    .into(),
+                    freshness: freshness.into(),
+                    binding_revision: (current && observation.session.is_some())
+                        .then(|| pane.revision.opaque_token()),
+                    ..Default::default()
+                }
+            }));
+        }
+        observations.sort_unstable_by(|left, right| {
+            (&left.node_id, &left.pane.pane_id).cmp(&(&right.node_id, &right.pane.pane_id))
+        });
+        observations
+    }
+
+    pub(crate) fn confirms_bindings(
         &self,
-        binding: &azami_formation::SeatBinding,
-    ) -> Option<crate::observations::BindingRevision> {
-        self.with_active_projection(&binding.node_id, |_, projection| {
-            projection
-                .current_binding_revision(&binding.node_id, &binding.pane_id, &binding.session_id)
-                .cloned()
+        targets: &[(azami_formation::SeatBinding, String)],
+    ) -> bool {
+        let nodes = self.nodes();
+        let now = Instant::now();
+        targets.iter().all(|(binding, expected)| {
+            nodes
+                .get(&binding.node_id)
+                .filter(|node| node.has_live_connection(now))
+                .and_then(|node| {
+                    node.projection.current_binding_revision(
+                        &binding.node_id,
+                        &binding.pane_id,
+                        &binding.session_id,
+                    )
+                })
+                .is_some_and(|revision| revision.opaque_token() == *expected)
         })
-        .flatten()
     }
 
     fn report_observations(
@@ -588,6 +649,7 @@ fn worker_peer(member_credentials_supported: bool) -> PeerCompatibility {
         ENROLLMENT_CAPABILITY.to_owned(),
         WORKER_CONNECTION_CAPABILITY.to_owned(),
         WORKER_OBSERVATIONS_CAPABILITY.to_owned(),
+        PICKER_VIEW_CAPABILITY.to_owned(),
     ];
     if member_credentials_supported {
         capabilities.push(MEMBER_CREDENTIAL_CAPABILITY.to_owned());
@@ -1029,14 +1091,249 @@ mod tests {
             .projection
             .report("node", "generation", 1, report);
 
-        assert!(connections.current_binding_revision(&binding).is_some());
+        let revision = connections.picker_observations()[0]
+            .binding_revision
+            .clone()
+            .unwrap();
+        let targets = [(binding, revision)];
+        assert!(connections.confirms_bindings(&targets));
         connections.nodes()["node"]
             .connection
             .as_ref()
             .unwrap()
             .deadline
             .send_replace(Instant::now());
-        assert!(connections.current_binding_revision(&binding).is_none());
+        assert!(!connections.confirms_bindings(&targets));
+        let retained = connections.picker_observations();
+        assert_eq!(
+            retained[0].freshness.as_known(),
+            Some(ObservationFreshness::Stale)
+        );
+        assert_eq!(retained[0].binding_revision, None);
+    }
+
+    #[tokio::test]
+    async fn picker_observations_confirm_an_atomic_start_and_seating() {
+        use azami_protocol::azami::v1::{
+            ApplySeatingPlanRequest, FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC,
+            FORMATION_SERVICE_READ_PICKER_VIEW_SPEC, FORMATION_SERVICE_START_RUN_SPEC,
+            ObservationSnapshot, ReadPickerViewRequest, ReadPickerViewResponse, SeatAdd,
+            SeatTarget, SeatVacate, SeatingChange, StartRunRequest, StartRunResponse,
+        };
+        use azami_storage::MigrationMode;
+
+        let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
+        storage.migrate(MigrationMode::Explicit).await.unwrap();
+        let _reader = storage.register_ledger_reader().await.unwrap().unwrap();
+        let lifecycle = Arc::new(RunLifecycle::new(Arc::clone(&storage)));
+        let connections = Arc::new(WorkerConnections::new(Duration::from_secs(30)));
+        connections.connect(
+            "node",
+            "generation",
+            WorkerResources::default(),
+            vec![WORKER_OBSERVATIONS_CAPABILITY.into()],
+        );
+        let pane = |role: &str, session: &str| ObservedPane {
+            pane_id: role.into(),
+            session: ObservedSession {
+                session_id: session.into(),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        };
+        let report = |sequence, kind| {
+            connections
+                .report_observations(
+                    "node",
+                    ReportObservationsRequest {
+                        connection_generation: "generation".into(),
+                        sequence,
+                        report: Some(kind),
+                        ..Default::default()
+                    },
+                )
+                .unwrap()
+        };
+        use report_observations_request::Report;
+        report(
+            1,
+            Report::Snapshot(Box::new(ObservationSnapshot {
+                panes: vec![
+                    pane("reviewer", "old-session"),
+                    pane("coordinator", "coordinator-session"),
+                ],
+                ..Default::default()
+            })),
+        );
+
+        let hashes = crate::config::TokenHashes {
+            client: Some(Sha256::digest("fixture-operator").into()),
+            worker: Some(Sha256::digest("fixture-worker").into()),
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let router =
+            crate::run_commands::router(Arc::clone(&lifecycle), Arc::clone(&connections), hashes);
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let unary = |path: &str, token: &str| {
+            http.post(format!("{origin}{path}"))
+                .bearer_auth(token)
+                .header("content-type", "application/proto")
+                .header("connect-protocol-version", "1")
+        };
+        let read = |run_id: Option<String>, token: &'static str| async {
+            let response = unary(FORMATION_SERVICE_READ_PICKER_VIEW_SPEC.procedure, token)
+                .body(
+                    connectrpc::codec::encode_proto(&ReadPickerViewRequest {
+                        run_id,
+                        ..Default::default()
+                    })
+                    .unwrap(),
+                )
+                .send()
+                .await
+                .unwrap();
+            response
+        };
+        assert_eq!(
+            read(None, "fixture-worker").await.status(),
+            StatusCode::FORBIDDEN
+        );
+        let response = read(None, "fixture-operator")
+            .await
+            .error_for_status()
+            .unwrap();
+        let initial: ReadPickerViewResponse =
+            connectrpc::codec::decode_proto(&response.bytes().await.unwrap()).unwrap();
+        assert!(initial.seating.as_option().is_none());
+        let confirm_seats = |view: &ReadPickerViewResponse| -> Vec<_> {
+            view.panes
+                .iter()
+                .map(|entry| SeatAdd {
+                    role_id: entry.pane.pane_id.clone(),
+                    member_id: format!("{}-member", entry.pane.pane_id),
+                    target: SeatTarget {
+                        node_id: entry.node_id.clone(),
+                        pane_id: entry.pane.pane_id.clone(),
+                        session_id: entry.pane.session.session_id.clone(),
+                        binding_revision: entry.binding_revision.clone().unwrap(),
+                        ..Default::default()
+                    }
+                    .into(),
+                    ..Default::default()
+                })
+                .collect()
+        };
+        let seats = confirm_seats(&initial);
+        assert_eq!(seats[0].role_id, "coordinator");
+
+        let start = |initial_seats| {
+            unary(FORMATION_SERVICE_START_RUN_SPEC.procedure, "fixture-operator")
+                .body(connectrpc::codec::encode_proto(&StartRunRequest {
+                    command_id: "start-picker-fixture".into(),
+                    formation_toml: "version = 1\nid = 'team'\ncoordinator = 'coordinator'\n[[roles]]\nid = 'reviewer'\n[[roles]]\nid = 'coordinator'\n".into(),
+                    initial_seats,
+                    ..Default::default()
+                }).unwrap())
+        };
+        report(
+            2,
+            Report::PaneUpdated(Box::new(pane("reviewer", "new-session"))),
+        );
+        let rejected = start(seats.clone()).send().await.unwrap();
+        assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+        assert!(
+            rejected
+                .text()
+                .await
+                .unwrap()
+                .contains("target_session_ineligible")
+        );
+        let run = RunId("run:start-picker-fixture".into());
+        assert!(storage.read_run_events(&run).await.unwrap().is_empty());
+
+        let response = read(None, "fixture-operator")
+            .await
+            .error_for_status()
+            .unwrap();
+        let refreshed: ReadPickerViewResponse =
+            connectrpc::codec::decode_proto(&response.bytes().await.unwrap()).unwrap();
+        assert_eq!(
+            initial.panes[0].binding_revision,
+            refreshed.panes[0].binding_revision
+        );
+        assert_ne!(
+            initial.panes[1].binding_revision,
+            refreshed.panes[1].binding_revision
+        );
+        let seats = confirm_seats(&refreshed);
+        let accepted = start(seats.clone())
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let accepted: StartRunResponse =
+            connectrpc::codec::decode_proto(&accepted.bytes().await.unwrap()).unwrap();
+        assert_eq!(accepted.run_id, run.0);
+        assert_eq!(storage.read_run_events(&run).await.unwrap().len(), 3);
+
+        report(3, Report::PaneRemovedId("reviewer".into()));
+        let replayed = start(seats)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let replayed: StartRunResponse =
+            connectrpc::codec::decode_proto(&replayed.bytes().await.unwrap()).unwrap();
+        assert_eq!(accepted, replayed);
+        assert_eq!(storage.read_run_events(&run).await.unwrap().len(), 3);
+
+        let response = read(Some(run.0.clone()), "fixture-operator")
+            .await
+            .error_for_status()
+            .unwrap();
+        let view: ReadPickerViewResponse =
+            connectrpc::codec::decode_proto(&response.bytes().await.unwrap()).unwrap();
+        assert_eq!(view.seating.role_ids, ["reviewer", "coordinator"]);
+        assert_eq!(view.seating.seats[0].session_id, "new-session");
+        let response = unary(
+            FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC.procedure,
+            "fixture-operator",
+        )
+        .body(
+            connectrpc::codec::encode_proto(&ApplySeatingPlanRequest {
+                command_id: "vacate-picker-fixture".into(),
+                run_id: run.0.clone(),
+                seating_plan_revision: view.seating.seating_plan_revision.clone(),
+                changes: vec![SeatingChange {
+                    action: SeatVacate {
+                        role_id: "reviewer".into(),
+                        member_id: "reviewer-member".into(),
+                        ..Default::default()
+                    }
+                    .into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let projected = lifecycle.load_run(&run).await.unwrap().unwrap();
+        assert!(
+            projected
+                .occupant(&azami_formation::RoleId("reviewer".into()))
+                .is_none()
+        );
+        server.abort();
+        assert!(server.await.unwrap_err().is_cancelled());
     }
 
     #[test]
@@ -1048,6 +1345,7 @@ mod tests {
                 ENROLLMENT_CAPABILITY,
                 WORKER_CONNECTION_CAPABILITY,
                 WORKER_OBSERVATIONS_CAPABILITY,
+                PICKER_VIEW_CAPABILITY,
             ]
         );
     }

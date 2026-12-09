@@ -487,6 +487,20 @@ async fn replays_the_same_v1_run_start_with_the_remaining_budget() {
     let request = StartRunRequest {
         command_id: "fixture-command".to_owned(),
         formation_toml: "version = 1".to_owned(),
+        source_run_id: Some("source-run".into()),
+        initial_seats: vec![super::SeatAdd {
+            role_id: "coordinator".into(),
+            member_id: "coordinator-member".into(),
+            target: super::SeatTarget {
+                node_id: "node-1".into(),
+                pane_id: "pane-1".into(),
+                session_id: "session-1".into(),
+                binding_revision: "binding-revision".into(),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        }],
         ..Default::default()
     };
     let reply = client.start_run(request.clone()).await.unwrap();
