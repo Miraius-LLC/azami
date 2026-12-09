@@ -34,6 +34,7 @@ sequenceDiagram
     participant W as Worker
     participant M as Member in a Herdr pane
 
+    Note over C,M: One Run of a Formation
     C->>S: Issue an Assignment through the CLI
     S->>W: Offer the Delivery
     W->>M: Deliver the Assignment Message through the native route
