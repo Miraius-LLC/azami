@@ -75,9 +75,9 @@ fixture_exec() {
 }
 ```
 
-In the server terminal, build the executable, create the private fixture,
-and configure the Operator token before starting the server. The hash is
-64 hexadecimal digits computed over the token without its trailing newline.
+In the server terminal, build the executable and prepare the private fixture
+once. The Operator token hash is 64 hexadecimal digits computed over the
+token without its trailing newline.
 
 ```sh
 cargo build --locked --package azami
@@ -87,7 +87,7 @@ target/debug/azami --version
   mkdir "$fixture" || exit 1
   mkdir "$fixture/home" "$fixture/config" "$fixture/data" || exit 1
   token=$(openssl rand -hex 32) || exit 1
-  printf '%s\n' "$token" > "$fixture/operator-token"
+  printf '%s\n' "$token" > "$fixture/operator-token" || exit 1
   hash=$(printf '%s' "$token" | openssl dgst -sha256 -r) || exit 1
   cat > "$fixture/server.toml" <<TOML
 listen = "127.0.0.1:7420"
@@ -95,7 +95,14 @@ health_port = 7421
 database_url = "sqlite://target/azami-acceptance/azami.db?mode=rwc"
 client_token_sha256 = "${hash%% *}"
 TOML
-) && fixture_exec target/debug/azami server --config "$fixture/server.toml"
+)
+```
+
+Start the server with the prepared configuration. Use this same command
+when restarting the server with the existing Ledger.
+
+```sh
+fixture_exec target/debug/azami server --config "$fixture/server.toml"
 ```
 
 **Evidence and criterion.** Capture the build result, version output,
@@ -129,8 +136,9 @@ fixture workspace and record its socket path from `herdr status server
 
 **Commands.** In the Operator terminal, run the pairing command with
 the fixture token on standard input. Leave standard output attached to
-the terminal. The command prints the Node ID and a one-use pairing
-credential. Omit both credentials from the record.
+the terminal. The first output line contains the Node ID. Use the one-use
+credential on the second line as input to the join command. Omit the
+Operator token and pairing credential from the record.
 
 ```sh
 fixture_exec target/debug/azami worker pairing http://127.0.0.1:7420 \
@@ -138,12 +146,17 @@ fixture_exec target/debug/azami worker pairing http://127.0.0.1:7420 \
 ```
 
 In the Worker terminal, run the join command and provide the one-use
-pairing credential on standard input. Set `fixture_herdr_socket` to the
-socket path recorded for the fixture session. Start the registered Worker
-with that socket and the same isolated profile.
+pairing credential on standard input, followed by Enter.
 
 ```sh
 fixture_exec target/debug/azami worker join http://127.0.0.1:7420
+```
+
+After join succeeds, set `fixture_herdr_socket` to the socket path recorded
+for the fixture session. Start the registered Worker with that socket and
+the same isolated profile.
+
+```sh
 fixture_exec env HERDR_SOCKET_PATH="$fixture_herdr_socket" target/debug/azami worker
 ```
 
@@ -222,11 +235,10 @@ and the Run end and Delivery fencing work in
 The CLI must expose status, inbox, and the end operation under
 [`expose-formation-cli` 1.4.2 and 2.1](../../../openspec/changes/expose-formation-cli/tasks.md).
 
-**Commands.** Stop the server and repeat the documented
-[server start command](#build-and-start-the-server) and
-[readiness probe](#check-readiness) using the existing configuration and
-Ledger. Do this after a handoff and before
-the final Receipt is stored. **Planned.** Use the delivered CLI to inspect
+**Commands.** Stop the server after a handoff and before the final Receipt
+is stored. Reuse the fixture, configuration, and Ledger with the
+[server start command](#build-and-start-the-server), then run the
+[readiness probe](#check-readiness). **Planned.** Use the delivered CLI to inspect
 the original work, exercise a target with no eligible route, settle
 Assignments, and end the Run as the Operator or current coordinator.
 
