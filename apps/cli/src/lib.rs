@@ -3,6 +3,7 @@
 mod catalog;
 mod config;
 mod failure;
+mod formation;
 pub mod formation_picker;
 mod help;
 mod output;
@@ -19,6 +20,7 @@ pub use catalog::product_catalog;
 use clap::{FromArgMatches, Parser, Subcommand};
 pub use config::{ConfigCommand, explain_config};
 pub use failure::{Failure, FailureReport};
+pub use formation::operator_client;
 pub use output::{SuccessReport, write_json};
 
 const JSON_OPTION: &str = "json";
