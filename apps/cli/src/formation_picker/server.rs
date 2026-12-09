@@ -1,4 +1,7 @@
-use azami_client::{Client, ObservationFreshness, ReadPickerViewRequest, ReadPickerViewResponse};
+use azami_client::{
+    Client, ObservationFreshness, PickerPaneObservation, ReadPickerViewRequest,
+    ReadPickerViewResponse,
+};
 
 use super::{OpenError, Pane, PaneTarget, Picker, PickerClient, Run, View};
 
@@ -57,17 +60,8 @@ fn server_view(run: Run, definition_roles: Vec<String>, response: ReadPickerView
                 status if status == ObservationFreshness::Stale => ObservationFreshness::Stale,
                 _ => ObservationFreshness::Unspecified,
             };
-            let current_binding = session.is_some() && freshness == ObservationFreshness::Current;
             Some(Pane {
-                target: PaneTarget {
-                    node_id: observation.node_id.clone(),
-                    pane_id: pane.pane_id.clone(),
-                    session_id: session.map(|session| session.session_id.clone()),
-                    binding_revision: observation
-                        .binding_revision
-                        .clone()
-                        .filter(|_| current_binding),
-                },
+                target: observed_target(observation)?,
                 label: pane.label.clone().unwrap_or_default(),
                 freshness,
                 agent_runtime_id: session.and_then(|session| session.agent_runtime_id.clone()),
@@ -83,6 +77,31 @@ fn server_view(run: Run, definition_roles: Vec<String>, response: ReadPickerView
         panes,
         seating_plan_revision,
     }
+}
+
+fn observed_target(observation: &PickerPaneObservation) -> Option<PaneTarget> {
+    let pane = observation.pane.as_option()?;
+    let session = pane.session.as_option();
+    let current = session.is_some() && observation.freshness == ObservationFreshness::Current;
+    Some(PaneTarget {
+        node_id: observation.node_id.clone(),
+        pane_id: pane.pane_id.clone(),
+        session_id: session.map(|session| session.session_id.clone()),
+        binding_revision: observation.binding_revision.clone().filter(|_| current),
+    })
+}
+
+/// Resolve an exact label against the same observed targets the picker uses.
+pub(crate) fn target_by_label(view: &ReadPickerViewResponse, label: &str) -> Option<PaneTarget> {
+    let mut matches = view.panes.iter().filter(|observation| {
+        observation
+            .pane
+            .as_option()
+            .and_then(|pane| pane.label.as_deref())
+            == Some(label)
+    });
+    let target = observed_target(matches.next()?)?;
+    (matches.next().is_none() && target.binding_revision.is_some()).then_some(target)
 }
 
 #[cfg(test)]

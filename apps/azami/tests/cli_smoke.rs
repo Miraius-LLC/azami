@@ -149,6 +149,49 @@ fn executable_localizes_config_explain_help() {
 }
 
 #[test]
+fn executable_localizes_run_help_from_the_command_tree() {
+    let fixture = ServerConfigFixture::new("run-help");
+    for (language, start, seat, end) in [
+        ("en", "Start a Run", "Apply one seating plan", "End a Run"),
+        (
+            "ja",
+            "Run を初期配席とともに開始",
+            "配席計画をまとめて適用",
+            "終了条件を満たした Run",
+        ),
+    ] {
+        let help = |args: &[&str]| {
+            let output = fixture
+                .azami()
+                .args(["--lang", language, "run"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stdout).unwrap()
+        };
+        let group = help(&["--help"]);
+        let labels = [start, seat, end].map(|label| group.find(label).unwrap());
+        assert!(labels[0] < labels[1] && labels[1] < labels[2], "{group}");
+        let start_help = help(&["start", "--help"]);
+        assert!(start_help.contains(start) && start_help.contains("ROLE=MEMBER@LABEL"));
+        let seat_help = help(&["seat", "--help"]);
+        assert!(seat_help.contains(seat) && seat_help.contains("--vacate"));
+        assert!(help(&["end", "--help"]).contains(end));
+        for help in [start_help, seat_help] {
+            for raw in [
+                "--node-id",
+                "--pane-id",
+                "--session-id",
+                "--binding-revision",
+            ] {
+                assert!(!help.contains(raw), "{help}");
+            }
+        }
+    }
+}
+
+#[test]
 fn executable_rejects_missing_repeated_and_misplaced_language_flags() {
     let fixture = ServerConfigFixture::new("invalid-language-flag");
     for (args, expected) in [
@@ -1156,6 +1199,170 @@ mod worker_connection {
             observing.report_observations(3, snapshot("fresh")).await,
             Ok(WorkerObservationOutcome::Accepted),
         );
+        server.abort();
+        assert!(server.await.unwrap_err().is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn operator_starts_seats_and_ends_a_run_using_observed_labels() {
+        use azami_client::{
+            ObservationSnapshot, ObservedPane, ObservedSession, ReadPickerViewRequest,
+            WorkerObservationOutcome, WorkerObservationReport,
+        };
+
+        let fixture = ServerFixture::new("operator-run-lifecycle");
+        fixture.directory.write(
+            "xdg/azami/config.toml",
+            &format!(
+                "version = 1\nserver_url = '{}'\n[client]\nunary_deadline_ms = 4000\n",
+                fixture.origin
+            ),
+        );
+        fixture.directory.write(
+            "formation.toml",
+            "version = 1\nid = 'team'\ncoordinator = 'coordinator'\n[[roles]]\nid = 'reviewer'\n[[roles]]\nid = 'coordinator'\n[[roles]]\nid = 'tester'\n",
+        );
+        let server = fixture.start().await;
+        let operator = Client::new(
+            &fixture.origin,
+            4_000,
+            Credential::Client(SecretString::from(OPERATOR)),
+        )
+        .unwrap();
+        let grant = operator.grant_worker_pairing().await.unwrap();
+        let enrollment = Client::enroll_worker(&fixture.origin, 4_000, grant.pairing_input)
+            .await
+            .unwrap();
+        let worker = Client::new(
+            &fixture.origin,
+            4_000,
+            Credential::Worker(enrollment.credential),
+        )
+        .unwrap();
+        let worker = worker.connect_observing_worker(report()).await.unwrap();
+        let _deliveries = worker.subscribe_deliveries().await.unwrap();
+        let panes = [
+            "coordinator desk",
+            "review desk",
+            "test desk",
+            "duplicate",
+            "duplicate",
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, label)| ObservedPane {
+            pane_id: format!("pane-{index}"),
+            label: Some(label.into()),
+            session: ObservedSession {
+                session_id: format!("session-{index}"),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        })
+        .collect();
+        assert_eq!(
+            worker
+                .report_observations(
+                    1,
+                    WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
+                        panes,
+                        ..Default::default()
+                    }))
+                )
+                .await
+                .unwrap(),
+            WorkerObservationOutcome::Accepted,
+        );
+
+        let invoke = |args: &[&str]| {
+            let mut command = fixture.directory.azami();
+            command
+                .env(azami_config::CLIENT_TOKEN_ENV, OPERATOR)
+                .args(["--json", "run"])
+                .args(args);
+            tokio::task::spawn_blocking(move || command.output().unwrap())
+        };
+        // Reuse this ID after a rejected selection to show no write was sent.
+        let attempt = |label: &str| {
+            let assigned = format!("coordinator=owner@{label}");
+            invoke(&[
+                "start",
+                "--formation",
+                "formation.toml",
+                "--command-id",
+                "start-fixture",
+                "--seat",
+                &assigned,
+                "--seat",
+                "reviewer=reviewer-member@review desk",
+            ])
+        };
+        let rejected = attempt("duplicate").await.unwrap();
+        assert_eq!(rejected.status.code(), Some(2), "{rejected:?}");
+        assert!(String::from_utf8_lossy(&rejected.stderr).contains("invalid_arguments"));
+        let started = attempt("coordinator desk").await.unwrap();
+        assert!(started.status.success(), "{started:?}");
+        let result = String::from_utf8(started.stdout).unwrap();
+        let run = result
+            .split_once("\"run_id\":\"")
+            .unwrap()
+            .1
+            .split_once('"')
+            .unwrap()
+            .0;
+        assert!(result.contains("start-fixture"));
+        let view = operator
+            .read_picker_view(ReadPickerViewRequest {
+                run_id: Some(run.into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(view.seating.role_ids, ["reviewer", "coordinator", "tester"]);
+        assert_eq!(
+            view.seating
+                .seats
+                .iter()
+                .map(|seat| seat.session_id.as_str())
+                .collect::<Vec<_>>(),
+            ["session-1", "session-0"]
+        );
+
+        let seated = invoke(&[
+            "seat",
+            "--run",
+            run,
+            "--command-id",
+            "seat-fixture",
+            "--vacate",
+            "reviewer",
+            "--seat",
+            "tester=tester-member@test desk",
+        ])
+        .await
+        .unwrap();
+        assert!(seated.status.success(), "{seated:?}");
+        let view = operator
+            .read_picker_view(ReadPickerViewRequest {
+                run_id: Some(run.into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            view.seating
+                .seats
+                .iter()
+                .map(|seat| seat.role_id.as_str())
+                .collect::<Vec<_>>(),
+            ["coordinator", "tester"]
+        );
+        let ended = invoke(&["end", "--run", run, "--command-id", "end-fixture"])
+            .await
+            .unwrap();
+        assert!(ended.status.success(), "{ended:?}");
+        assert!(String::from_utf8_lossy(&ended.stdout).contains("end-fixture"));
         server.abort();
         assert!(server.await.unwrap_err().is_cancelled());
     }

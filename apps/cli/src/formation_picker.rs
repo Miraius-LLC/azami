@@ -3,6 +3,7 @@
 mod server;
 mod text;
 
+pub(crate) use server::target_by_label;
 pub use text::PickerText;
 
 use std::collections::HashSet;

@@ -2,7 +2,6 @@
 
 use std::{
     ffi::OsString,
-    hash::{BuildHasher, RandomState},
     io::{self, BufRead as _, Read as _, Write},
     path::{Path, PathBuf},
     process::ExitCode,
@@ -10,8 +9,7 @@ use std::{
 
 use azami_cli::{
     Command, ConfigCommand, Failure, Language, LocalConfig, RunSubcommand, ServerCommand,
-    SuccessReport, WorkerCommand, end_run, explain_config, member_client, operator_client,
-    write_json, write_run_end_result,
+    SuccessReport, WorkerCommand, explain_config, member_client, operator_client, write_json,
 };
 use azami_client::{Client, ClientError, Credential};
 use azami_config::{
@@ -113,17 +111,14 @@ async fn run(
         Command::Config {
             action: ConfigCommand::Explain,
         } => explain_config(json, language_option, io::stdout().lock()),
-        Command::Run {
-            action: RunSubcommand::End { run, command_id },
-        } => run_operator_end(run, command_id, json, language).await,
+        Command::Run { action } => run_operator_command(action, json, language).await,
         Command::Worker { config, action } => run_worker(config.as_deref(), action, json).await,
         Command::Mcp => Err(Failure::McpUnavailable),
     }
 }
 
-async fn run_operator_end(
-    run: String,
-    command_id: Option<String>,
+async fn run_operator_command(
+    action: RunSubcommand,
     json: bool,
     language: Language,
 ) -> Result<(), Failure> {
@@ -147,16 +142,9 @@ async fn run_operator_end(
         std::env::var_os(CLIENT_TOKEN_ENV),
         io::stdin().is_terminal(),
     )?;
-    let command_id = command_id.unwrap_or_else(|| {
-        let generator = RandomState::new();
-        format!(
-            "end-{:016x}{:016x}",
-            generator.hash_one((0_u8, std::process::id())),
-            generator.hash_one((1_u8, std::time::SystemTime::now()))
-        )
-    });
-    let run = end_run(&client, run, &command_id).await?;
-    write_run_end_result(io::stdout().lock(), &run, &command_id, json, language)
+    action
+        .execute(&client, io::stdout().lock(), json, language)
+        .await
 }
 
 async fn run_worker(

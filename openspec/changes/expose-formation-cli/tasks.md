@@ -8,6 +8,7 @@
 - [ ] 1.2.2 Use Worker-issued Member tokens for the verified local binding. Check current Run, Role, and Assignment authority and preserve Member actor provenance.
   The executable connects Worker token exchange to the shared Member client. The commands in 2.1 still need to call it. Save successful enrollment results through `CredentialStore::save_enrollment` when the shared client enrollment API is available.
 - [ ] 1.3 Reuse picker observation resolution for start and seating. Submit all seating in one operation under the Run lifecycle preconditions.
+  Operator start and seating use the picker observation view and submit one write with its preconditions.
 - [x] 1.4.1 Project authorized Ledger-backed Run status and bounded Member inbox pages in the application layer.
 - [ ] 1.4.2 Connect the protocol, server, and shared client to the projections. Include stored report bodies and available Delivery evidence, preserve command identity, and recover through the shared client retry rules.
   HTTP tests cover Run status, inbox, and stored report bodies with Member credentials issued after Worker observation reports. Wiring persisted Delivery receipts into inbox reads is pending.
@@ -19,7 +20,7 @@
 - [ ] 2.1.2 Connect seating to the authorized observation view, expose the remaining
   clap commands, and generate completion. Verify ordering, one intent per
   invocation, and the removal of raw observations from user inputs.
-  The server and shared client support the authorized picker view and atomic Run start with confirmed seating.
+  Operator start, seating, and end with English and Japanese clap help are available. Completion generation and checks are deferred to v0.0.3.
 - [x] 2.2 Render human output through shared i18n and support leading root `--lang`. Share JSON output types, enum codes, exit statuses, retry safety, and next actions with the existing failure contract.
 
 ## 3. Verify behavior and latency

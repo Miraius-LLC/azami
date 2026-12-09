@@ -13,6 +13,10 @@ use crate::output::product_message;
 pub enum Failure {
     InvalidArguments,
     InvalidMigrationOptions,
+    FormationFile(#[source] std::io::Error),
+    InvalidSeatingSelection {
+        subcommand: &'static str,
+    },
     InvalidConfiguration {
         diagnostic: String,
     },
@@ -36,6 +40,11 @@ pub enum Failure {
     },
     OperatorConnection(ClientError),
     MemberConnection(ClientError),
+    RunWrite {
+        error: ClientError,
+        subcommand: &'static str,
+        command_id: Option<String>,
+    },
     RunEnd {
         error: ClientError,
         retry_command: String,
@@ -79,6 +88,10 @@ impl Failure {
                     "azami --help"
                 };
                 ("invalid_arguments", false, next, 2)
+            }
+            Self::FormationFile(_) => ("invalid_arguments", false, "azami run start --help", 2),
+            Self::InvalidSeatingSelection { subcommand } => {
+                ("invalid_arguments", false, seating_help(subcommand), 2)
             }
             Self::InvalidConfiguration { .. } => {
                 ("invalid_configuration", false, "azami config explain", 78)
@@ -151,6 +164,19 @@ impl Failure {
                     RecoveryAction::InspectConfiguration => "azami config explain",
                 })
             }
+            Self::RunWrite {
+                error, subcommand, ..
+            } => client_classification(*error, None, |action| match action {
+                RecoveryAction::InspectConfiguration
+                | RecoveryAction::RestoreEnrollment
+                | RecoveryAction::RestoreMember => "azami config explain",
+                RecoveryAction::UpdateClient | RecoveryAction::CheckVersion => "azami --version",
+                _ => match error.code() {
+                    "run_actor_required" | "run_not_found" => "azami config explain",
+                    "ledger_event_kind_unavailable" => "azami server --check-ready",
+                    _ => seating_help(subcommand),
+                },
+            }),
             // Without a negotiated resend guarantee, the original command ID
             // is for manual recovery on the same deployment.
             Self::RunEnd {
@@ -190,6 +216,10 @@ impl Failure {
     fn message(&self, code: &str, language: Language) -> String {
         let key = match self {
             Self::InvalidMigrationOptions => "cli-error-invalid-migrate-arguments".to_owned(),
+            Self::FormationFile(_) => "cli-error-formation-file".to_owned(),
+            Self::InvalidSeatingSelection { .. } => {
+                "cli-error-invalid-seating-selection".to_owned()
+            }
             Self::WorkerUnavailable => "cli-error-worker-not-implemented".to_owned(),
             Self::WorkerCredentialStore => "cli-error-worker-credential-store".to_owned(),
             Self::McpUnavailable => "cli-error-mcp-not-implemented".to_owned(),
@@ -199,6 +229,24 @@ impl Failure {
             } => "cli-error-run-end-outcome-unknown".to_owned(),
             _ => format!("cli-error-{}", code.replace('_', "-")),
         };
+        if let Self::RunWrite {
+            error: ClientError::OutcomeUnknown | ClientError::DeadlineExceeded,
+            command_id: Some(id),
+            ..
+        } = self
+        {
+            use crate::catalog::cached_product_catalog;
+            use azami_i18n::MessageValue;
+            let values = [("command", MessageValue::Text(id))];
+            let render = |language| {
+                cached_product_catalog(language)?
+                    .render("cli-error-run-write-outcome-unknown", &values)
+                    .ok()
+            };
+            if let Some(message) = render(language).or_else(|| render(Language::English)) {
+                return message;
+            }
+        }
         let message = product_message(language, &key)
             .or_else(|| product_message(Language::English, &key))
             .unwrap_or_else(|| format!("Command failed ({code})."));
@@ -206,6 +254,13 @@ impl Failure {
             Self::InvalidConfiguration { diagnostic } => format!("{message} {diagnostic}"),
             _ => message,
         }
+    }
+}
+
+fn seating_help(subcommand: &str) -> &'static str {
+    match subcommand {
+        "start" => "azami run start --help",
+        _ => "azami run seat --help",
     }
 }
 

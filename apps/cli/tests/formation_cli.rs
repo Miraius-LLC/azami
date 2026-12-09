@@ -155,6 +155,46 @@ fn parses_run_end_and_derives_its_help() {
 }
 
 #[test]
+fn parses_a_single_run_seating_intent_without_raw_observation_arguments() {
+    let start = FormationCli::try_parse_from([
+        "azami run",
+        "start",
+        "--formation",
+        "team.toml",
+        "--seat",
+        "lead=member@Editor",
+        "--seat",
+        "review=reviewer@Review",
+    ])
+    .unwrap();
+    assert!(matches!(start.command, RunSubcommand::Start { seats, .. } if seats.len() == 2));
+    let seat =
+        FormationCli::try_parse_from(["azami run", "seat", "--run", "run-1", "--vacate", "review"])
+            .unwrap();
+    assert!(
+        matches!(seat.command, RunSubcommand::Seat { seats, vacate, .. } if seats.is_empty() && vacate == ["review"])
+    );
+    for args in [
+        &["azami run", "start", "--formation", "team.toml"][..],
+        &[
+            "azami run",
+            "seat",
+            "--run",
+            "run-1",
+            "--seat",
+            "review=member",
+        ],
+        &["azami run", "seat", "--run", "run-1", "--pane-id", "pane"],
+        &["azami run", "seat", "--run", "run-1", "end"],
+    ] {
+        assert!(
+            FormationCli::try_parse_from(args.iter().copied()).is_err(),
+            "{args:?}"
+        );
+    }
+}
+
+#[test]
 fn uncertain_run_end_offers_manual_recovery_without_automatic_retry() {
     let command = "azami run end --run='run-1' --command-id='end-1'";
     let failure = Failure::RunEnd {
