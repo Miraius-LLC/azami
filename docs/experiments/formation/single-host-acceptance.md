@@ -1,0 +1,205 @@
+# Single-host Formation acceptance protocol
+
+Use this protocol for the [v0.0.2 live-session checks](../../roadmap/v0-0-2.md#v002-live-session-checks).
+It defines what to collect before the live exercise is executed.
+
+The command preflight at revision `8171cd5` verified the source build,
+version output, SQLite Ledger creation, and readiness with exit 0 on
+startup and after restarting with the same Ledger. Steps that require
+live Formation operations remain unconfirmed.
+
+## Fixture and recording
+
+Use one host, one loopback server with a fresh SQLite Ledger, one paired
+Worker, and one Herdr workspace. Open one idle Claude Code session and one
+idle Codex session in separate panes. Use a separate Operator terminal.
+Use a [Formation definition](../../formation-file.md) with a coordinator
+Role and one Member Role. Keep the same server configuration and Ledger
+when restarting. Use a distinct, harmless Assignment body per case and
+preserve its Message and Delivery references.
+
+Before the Run, record the Git revision, OS and architecture, azami
+version and build profile, Herdr and agent runtime versions, and the
+fixture definition and starting pane-to-session bindings. Use neutral
+pane aliases in the published record. Keep protected credentials, raw
+Member tokens, and identifying pane contents out of the evidence.
+
+For steps with a CLI operation, keep the actual command with secrets
+omitted, its exit status, and the relevant output. When an Event is
+available, retain its kind, sequence, actor, and related Run, Assignment,
+or Delivery identifiers. Record pane observations separately, including
+the expected and observed pane and session, the native route, and
+submission counts. Use the application's supported read surfaces and
+correlated evidence. A CLI success alone establishes neither a Receipt
+nor a pane observation.
+
+Use one row per step or separate subcase:
+
+| Step or subcase | Status | Command and exit | Ledger or CLI observation | Pane observation | Missing evidence or reason |
+| --- | --- | --- | --- | --- | --- |
+| Step name | pass, fail, or unconfirmed | Exact invocation or pending | Event references or output excerpt | Pane alias, route, and count where applicable | Missing prerequisite or evidence |
+
+Mark a step **pass** when its required evidence meets its criterion and
+**fail** when an observation contradicts it. Mark it **unconfirmed**
+when its operation or required evidence is unavailable, and name the
+missing prerequisite or observation. Use **not applicable** for an
+evidence column outside that step's scope. Keep an unsupported Receipt
+stage unconfirmed even if the observed Delivery passes its verified
+checks. The Run passes acceptance when all six steps pass. Put any
+observed route and stage times beside their source and units. Controlled
+latency comparisons belong to the [v0.0.3 roadmap](../../roadmap/v0-0-3.md#measurements).
+
+## Build and start the server
+
+**Prerequisites.** Use the [source build prerequisites](../../getting-started.md#build-from-source).
+The checkout root must be writable under `target/`. Use an unused
+`target/azami-acceptance` directory and free loopback ports 7420 and 7421.
+
+**Commands.** From the checkout root in the server terminal:
+
+```sh
+cargo build --locked --package azami
+target/debug/azami --version
+mkdir -p target/azami-acceptance
+cat > target/azami-acceptance/server.toml <<'TOML'
+listen = "127.0.0.1:7420"
+health_port = 7421
+database_url = "sqlite://target/azami-acceptance/azami.db?mode=rwc"
+TOML
+target/debug/azami server --config target/azami-acceptance/server.toml
+```
+
+**Evidence and criterion.** Capture the build result, version output,
+server startup output, and observed SQLite Ledger creation. Pass when
+the build exits 0, the binary prints its version, and the server stays
+running with the expected Ledger. A Formation Event and pane
+observation are not applicable here.
+
+## Check readiness
+
+**Prerequisites.** Keep the server from the previous step running and
+use the same checkout and configuration.
+
+**Command.** From a second terminal at the checkout root:
+
+```sh
+target/debug/azami server --config target/azami-acceptance/server.toml --check-ready
+```
+
+**Evidence and criterion.** Record the probe's output and exit status.
+Pass on exit 0 while the server started in the first step is running.
+This checks Ledger reachability at the time of the probe. It produces
+no Formation Event or pane observation.
+
+## Connect the Operator and Worker
+
+**Prerequisites.** Use the implemented portions of
+[`add-server-client` 1.3](../../../openspec/changes/add-server-client/tasks.md#1-implement-the-shared-client)
+for Operator enrollment and
+[`connect-workers-to-server` 2.1 and 2.2.6](../../../openspec/changes/connect-workers-to-server/tasks.md#2-connect-and-project)
+for live Worker enrollment, connection, and observation transport. The
+read path must expose the current bindings to the CLI used for seating.
+
+**Commands. Planned.** Enroll the Operator and Worker, start the Worker,
+and read the server's current observation view. Record the invocation
+only once the shipped CLI exposes it.
+
+**Evidence and criterion.** Keep enrollment and connection results with
+credentials omitted, the server's Node and connection generation, and
+the two current binding revisions linked to the observed local panes.
+Pass when the enrolled Operator can read the expected scope and both
+live bindings match the paired Worker's current observations on the
+server. No Formation Event is required before the Run starts. A
+fixture-only projection or a Worker heartbeat without bindings leaves
+the live observation check unconfirmed.
+
+## Start and seat the Run
+
+**Prerequisites.** The connection step must pass. Use
+[`extend-run-lifecycle` 1.2 and 1.2.1](../../../openspec/changes/extend-run-lifecycle/tasks.md#1-shared-application-and-seating)
+for atomic seating and binding checks and the Run and seating command
+portions of
+[`expose-formation-cli` 1.3 and 2.1](../../../openspec/changes/expose-formation-cli/tasks.md#1-wire-formation-operations).
+
+**Commands. Planned.** Start the Run from the Operator CLI with the
+fixture definition and seat the two observed sessions. Read back the
+recorded seating using the supported CLI.
+
+**Evidence and criterion.** Keep the CLI result, Run ID, tagged
+`run_started_with_communication` and `member_seated_with_actor` Events,
+and the recorded Member-to-Role and pane-to-session bindings. For a
+separate seating edit, also retain its `seating_plan_applied` Event. Pass when
+the Operator is attributed correctly, seating is applied as a unit, and
+the intended sessions occupy the two Roles. Verify that the server
+issues the short-lived Member token only after local Worker binding
+verification, using the resulting Member identity or credential
+acceptance as evidence. Keep token values out of the record.
+
+## Assign, observe delivery, and report
+
+**Prerequisites.** Use the write, Member identity, and status or inbox
+portions of
+[`expose-formation-cli` 1.1.2, 1.2.2, 1.4.2, and 2.1](../../../openspec/changes/expose-formation-cli/tasks.md#1-wire-formation-operations).
+Use [`establish-formation-run-lifecycle` 3.1, 3.3, and 3.4](../../../openspec/changes/establish-formation-run-lifecycle/tasks.md#3-assignment-delivery-reporting-and-closure)
+for dispatch, reporting, and coordinator closure. The live server must
+dispatch Assignments to the Worker and the
+[`add-message-delivery` 2.1 and 2.3](../../../openspec/changes/add-message-delivery/tasks.md#2-worker-handoff-and-reconciliation)
+native handoff and Receipt paths must be reachable. Task 2.4 is needed
+to verify turn start from matching agent-side hook evidence.
+
+**Commands. Planned.** As the coordinator, assign a distinguishable task
+and read its recorded outcome. As the receiving Member, report a result.
+After settling the Assignment, swap the Roles with the Operator CLI
+and repeat with the other runtime as target. Use result-only Assignments
+so coordinator closure does not depend on code Integration.
+
+**Evidence and criterion.** For both routes, capture the Assignment and
+report CLI results, the `assignment_issued` and `assignment_reported`
+Events, their actors and references, the Delivery ID, and what appeared
+in each pane. Pass when the intended session receives the fixture once
+via its verified native route, other panes receive no input, and the
+report refers to the same Assignment and Member. Record `sent` from
+server dispatch acceptance, `received` from independently verified
+Worker handoff, and `turn_started` from matching agent-side evidence.
+Record any unsupported Receipt stage as unconfirmed. Do not infer it
+from another stage.
+
+## Verify recovery and end the Run
+
+**Prerequisites.** Use the working dispatch, native handoff, Receipt
+reconciliation and visible deferral paths in
+[`add-message-delivery` 2.1–2.3](../../../openspec/changes/add-message-delivery/tasks.md#2-worker-handoff-and-reconciliation).
+Use the reconnect path in
+[`connect-workers-to-server` 2.1](../../../openspec/changes/connect-workers-to-server/tasks.md#2-connect-and-project)
+and the Run end and Delivery fencing work in
+[`extend-run-lifecycle` 2.3 and 2.3.2](../../../openspec/changes/extend-run-lifecycle/tasks.md#2-candidate-and-run-completion).
+The CLI must expose status, inbox, and the end operation under
+[`expose-formation-cli` 1.4.2 and 2.1](../../../openspec/changes/expose-formation-cli/tasks.md).
+
+**Commands.** Stop the server and repeat the documented
+[server start command](#build-and-start-the-server) and
+[readiness probe](#check-readiness) using the existing configuration and
+Ledger. Do this after a handoff and before
+the final Receipt is stored. **Planned.** Use the delivered CLI to inspect
+the original work, exercise a target with no eligible route, settle
+Assignments, and end the Run as the Operator or current coordinator.
+
+**Evidence and criterion.** Record restart timing relative to handoff and
+Receipt persistence, the original and recovered identifiers, Events and
+Receipt sources, and pane submission counts before and after reconnect.
+Use separate Deliveries for the following cases:
+
+| Case | Required observation |
+| --- | --- |
+| Definitive non-submission before restart | The original Delivery can proceed with one submission. |
+| Confirmed handoff before restart | The original evidence is reconciled with zero additional submissions. |
+| Possible input with inconclusive evidence | The original outcome remains visibly unconfirmed with zero additional submissions. |
+| No eligible native route | The coordinator can read the deferral reason and durable notice, with zero terminal input. |
+
+Pass when the tested restart preserves the Run, Assignment, and Delivery
+identities, all four outcomes meet their criteria, and the authorized end
+operation records `run_ended` with the correct actor after work settles.
+If the restart window cannot be observed, record the recovery subcase as
+unconfirmed. A successful readiness probe or the
+[SQLite replay fixture](run-lifecycle-replay.md) does not establish live
+Delivery or reconciliation evidence.
