@@ -25,6 +25,7 @@
 - [x] 2.3 Check snapshot continuity, wrong Node attribution, duplicate updates, stale seating, and replacement after observation.
   Verify that projected binding evidence remains valid only for the
   current Node, pane, and session.
+- [x] 2.3.1 Expose a pending session and its recovery action in the picker and seating rejections. Verify that a pane becomes eligible when its host reports the native session ID.
 - [ ] 2.4 Implement authorized immutable repository reads, correlated evidence and content provenance. Cover traversal, oversized responses, missing history, digest mismatch and conflicting retries.
 
 ## 3. Verify recovery and latency

@@ -3,7 +3,7 @@ use azami_client::{
     ReadPickerViewResponse,
 };
 
-use super::{OpenError, Pane, PaneTarget, Picker, PickerClient, Run, View};
+use super::{OpenError, Pane, PaneTarget, Picker, PickerClient, Run, View, identity_pending};
 
 impl<'a, C: PickerClient> Picker<'a, C> {
     /// Open a draft using the server view for the selected Run or Formation.
@@ -66,6 +66,7 @@ fn server_view(run: Run, definition_roles: Vec<String>, response: ReadPickerView
                 freshness,
                 agent_runtime_id: session.and_then(|session| session.agent_runtime_id.clone()),
                 activity: session.and_then(|session| session.activity.clone()),
+                seating_issue: observation.seating_issue.as_option().cloned(),
                 role: seat.and_then(|seat| roles.iter().position(|role| *role == seat.role_id)),
             })
         })
@@ -91,8 +92,19 @@ fn observed_target(observation: &PickerPaneObservation) -> Option<PaneTarget> {
     })
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum TargetSelectionError {
+    #[error("the label does not identify one verified seating target")]
+    Invalid,
+    #[error("the agent session has not been reported")]
+    IdentityPending,
+}
+
 /// Resolve an exact label against the same observed targets the picker uses.
-pub(crate) fn target_by_label(view: &ReadPickerViewResponse, label: &str) -> Option<PaneTarget> {
+pub(crate) fn target_by_label(
+    view: &ReadPickerViewResponse,
+    label: &str,
+) -> Result<PaneTarget, TargetSelectionError> {
     let mut matches = view.panes.iter().filter(|observation| {
         observation
             .pane
@@ -100,8 +112,25 @@ pub(crate) fn target_by_label(view: &ReadPickerViewResponse, label: &str) -> Opt
             .and_then(|pane| pane.label.as_deref())
             == Some(label)
     });
-    let target = observed_target(matches.next()?)?;
-    (matches.next().is_none() && target.binding_revision.is_some()).then_some(target)
+    let observation = matches.next().ok_or(TargetSelectionError::Invalid)?;
+    if matches.next().is_some() {
+        return Err(TargetSelectionError::Invalid);
+    }
+    let target = observed_target(observation).ok_or(TargetSelectionError::Invalid)?;
+    if observation.freshness == ObservationFreshness::Current
+        && target.session_id.is_none()
+        && observation
+            .seating_issue
+            .as_option()
+            .is_some_and(identity_pending)
+    {
+        return Err(TargetSelectionError::IdentityPending);
+    }
+    target
+        .binding_revision
+        .is_some()
+        .then_some(target)
+        .ok_or(TargetSelectionError::Invalid)
 }
 
 #[cfg(test)]

@@ -675,6 +675,132 @@ impl ::buffa::Enumeration for InboxEntryKind {
 #[allow(non_camel_case_types)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[repr(i32)]
+pub enum SeatingIssueReason {
+    SEATING_ISSUE_REASON_UNSPECIFIED = 0i32,
+    SEATING_ISSUE_REASON_IDENTITY_PENDING = 1i32,
+}
+impl SeatingIssueReason {
+    ///Idiomatic alias for [`Self::SEATING_ISSUE_REASON_UNSPECIFIED`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const Unspecified: Self = Self::SEATING_ISSUE_REASON_UNSPECIFIED;
+    ///Idiomatic alias for [`Self::SEATING_ISSUE_REASON_IDENTITY_PENDING`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const IdentityPending: Self = Self::SEATING_ISSUE_REASON_IDENTITY_PENDING;
+}
+impl ::core::default::Default for SeatingIssueReason {
+    fn default() -> Self {
+        Self::SEATING_ISSUE_REASON_UNSPECIFIED
+    }
+}
+impl ::buffa::Enumeration for SeatingIssueReason {
+    fn from_i32(value: i32) -> ::core::option::Option<Self> {
+        match value {
+            0i32 => ::core::option::Option::Some(Self::SEATING_ISSUE_REASON_UNSPECIFIED),
+            1i32 => {
+                ::core::option::Option::Some(Self::SEATING_ISSUE_REASON_IDENTITY_PENDING)
+            }
+            _ => ::core::option::Option::None,
+        }
+    }
+    fn to_i32(&self) -> i32 {
+        *self as i32
+    }
+    fn proto_name(&self) -> &'static str {
+        match self {
+            Self::SEATING_ISSUE_REASON_UNSPECIFIED => "SEATING_ISSUE_REASON_UNSPECIFIED",
+            Self::SEATING_ISSUE_REASON_IDENTITY_PENDING => {
+                "SEATING_ISSUE_REASON_IDENTITY_PENDING"
+            }
+        }
+    }
+    fn from_proto_name(name: &str) -> ::core::option::Option<Self> {
+        match name {
+            "SEATING_ISSUE_REASON_UNSPECIFIED" => {
+                ::core::option::Option::Some(Self::SEATING_ISSUE_REASON_UNSPECIFIED)
+            }
+            "SEATING_ISSUE_REASON_IDENTITY_PENDING" => {
+                ::core::option::Option::Some(Self::SEATING_ISSUE_REASON_IDENTITY_PENDING)
+            }
+            _ => ::core::option::Option::None,
+        }
+    }
+    fn values() -> &'static [Self] {
+        &[
+            Self::SEATING_ISSUE_REASON_UNSPECIFIED,
+            Self::SEATING_ISSUE_REASON_IDENTITY_PENDING,
+        ]
+    }
+}
+#[allow(non_camel_case_types)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[repr(i32)]
+pub enum SeatingRecoveryAction {
+    SEATING_RECOVERY_ACTION_UNSPECIFIED = 0i32,
+    SEATING_RECOVERY_ACTION_INTERACT_WITH_AGENT = 1i32,
+}
+impl SeatingRecoveryAction {
+    ///Idiomatic alias for [`Self::SEATING_RECOVERY_ACTION_UNSPECIFIED`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const Unspecified: Self = Self::SEATING_RECOVERY_ACTION_UNSPECIFIED;
+    ///Idiomatic alias for [`Self::SEATING_RECOVERY_ACTION_INTERACT_WITH_AGENT`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const InteractWithAgent: Self = Self::SEATING_RECOVERY_ACTION_INTERACT_WITH_AGENT;
+}
+impl ::core::default::Default for SeatingRecoveryAction {
+    fn default() -> Self {
+        Self::SEATING_RECOVERY_ACTION_UNSPECIFIED
+    }
+}
+impl ::buffa::Enumeration for SeatingRecoveryAction {
+    fn from_i32(value: i32) -> ::core::option::Option<Self> {
+        match value {
+            0i32 => {
+                ::core::option::Option::Some(Self::SEATING_RECOVERY_ACTION_UNSPECIFIED)
+            }
+            1i32 => {
+                ::core::option::Option::Some(
+                    Self::SEATING_RECOVERY_ACTION_INTERACT_WITH_AGENT,
+                )
+            }
+            _ => ::core::option::Option::None,
+        }
+    }
+    fn to_i32(&self) -> i32 {
+        *self as i32
+    }
+    fn proto_name(&self) -> &'static str {
+        match self {
+            Self::SEATING_RECOVERY_ACTION_UNSPECIFIED => {
+                "SEATING_RECOVERY_ACTION_UNSPECIFIED"
+            }
+            Self::SEATING_RECOVERY_ACTION_INTERACT_WITH_AGENT => {
+                "SEATING_RECOVERY_ACTION_INTERACT_WITH_AGENT"
+            }
+        }
+    }
+    fn from_proto_name(name: &str) -> ::core::option::Option<Self> {
+        match name {
+            "SEATING_RECOVERY_ACTION_UNSPECIFIED" => {
+                ::core::option::Option::Some(Self::SEATING_RECOVERY_ACTION_UNSPECIFIED)
+            }
+            "SEATING_RECOVERY_ACTION_INTERACT_WITH_AGENT" => {
+                ::core::option::Option::Some(
+                    Self::SEATING_RECOVERY_ACTION_INTERACT_WITH_AGENT,
+                )
+            }
+            _ => ::core::option::Option::None,
+        }
+    }
+    fn values() -> &'static [Self] {
+        &[
+            Self::SEATING_RECOVERY_ACTION_UNSPECIFIED,
+            Self::SEATING_RECOVERY_ACTION_INTERACT_WITH_AGENT,
+        ]
+    }
+}
+#[allow(non_camel_case_types)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[repr(i32)]
 pub enum ObservationFreshness {
     /// Treat unspecified and unrecognized values as unavailable.
     OBSERVATION_FRESHNESS_UNSPECIFIED = 0i32,
@@ -10612,6 +10738,14 @@ pub struct PickerPaneObservation {
     ///
     /// Field 4: `binding_revision`
     pub binding_revision: ::core::option::Option<::buffa::alloc::string::String>,
+    /// A current pane may be visible before its agent reports a session.
+    /// Absent when this server has no specific seating issue to report.
+    ///
+    /// Field 5: `seating_issue`
+    pub seating_issue: ::buffa::MessageField<
+        SeatingIssue,
+        ::buffa::Inline<SeatingIssue>,
+    >,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -10622,6 +10756,7 @@ impl ::core::fmt::Debug for PickerPaneObservation {
             .field("pane", &self.pane)
             .field("freshness", &self.freshness)
             .field("binding_revision", &self.binding_revision)
+            .field("seating_issue", &self.seating_issue)
             .finish()
     }
 }
@@ -10684,6 +10819,14 @@ impl ::buffa::Message for PickerPaneObservation {
         if let Some(ref v) = self.binding_revision {
             size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
         }
+        if self.seating_issue.is_set() {
+            let __slot = __cache.reserve();
+            let inner_size = self.seating_issue.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -10713,6 +10856,14 @@ impl ::buffa::Message for PickerPaneObservation {
         }
         if let Some(ref v) = self.binding_revision {
             ::buffa::types::put_string_field(4u32, v, buf);
+        }
+        if self.seating_issue.is_set() {
+            ::buffa::types::put_len_delimited_header(
+                5u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            self.seating_issue.write_to(__cache, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -10766,6 +10917,17 @@ impl ::buffa::Message for PickerPaneObservation {
                     buf,
                 )?;
             }
+            5u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::Message::merge_length_delimited(
+                    self.seating_issue.get_or_insert_default(),
+                    buf,
+                    ctx,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -10778,11 +10940,143 @@ impl ::buffa::Message for PickerPaneObservation {
         self.pane = ::buffa::MessageField::none();
         self.freshness = ::buffa::EnumValue::from(0);
         self.binding_revision = ::core::option::Option::None;
+        self.seating_issue = ::buffa::MessageField::none();
         self.__buffa_unknown_fields.clear();
     }
 }
 impl ::buffa::ExtensionSet for PickerPaneObservation {
     const PROTO_FQN: &'static str = "azami.v1.PickerPaneObservation";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+#[derive(Clone, PartialEq, Default)]
+pub struct SeatingIssue {
+    /// Field 1: `reason`
+    pub reason: ::buffa::EnumValue<SeatingIssueReason>,
+    /// Field 2: `recovery_action`
+    pub recovery_action: ::buffa::EnumValue<SeatingRecoveryAction>,
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for SeatingIssue {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("SeatingIssue")
+            .field("reason", &self.reason)
+            .field("recovery_action", &self.recovery_action)
+            .finish()
+    }
+}
+impl SeatingIssue {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.SeatingIssue";
+}
+::buffa::impl_default_instance!(SeatingIssue);
+impl ::buffa::MessageName for SeatingIssue {
+    const PACKAGE: &'static str = "azami.v1";
+    const NAME: &'static str = "SeatingIssue";
+    const FULL_NAME: &'static str = "azami.v1.SeatingIssue";
+    const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.SeatingIssue";
+}
+impl ::buffa::Message for SeatingIssue {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        {
+            let val = self.reason.to_i32();
+            if val != 0 {
+                size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+            }
+        }
+        {
+            let val = self.recovery_action.to_i32();
+            if val != 0 {
+                size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+            }
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        _cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        {
+            let val = self.reason.to_i32();
+            if val != 0 {
+                ::buffa::types::put_int32_field(1u32, val, buf);
+            }
+        }
+        {
+            let val = self.recovery_action.to_i32();
+            if val != 0 {
+                ::buffa::types::put_int32_field(2u32, val, buf);
+            }
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.reason = ::buffa::EnumValue::from(
+                    ::buffa::types::decode_int32(buf)?,
+                );
+            }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.recovery_action = ::buffa::EnumValue::from(
+                    ::buffa::types::decode_int32(buf)?,
+                );
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.reason = ::buffa::EnumValue::from(0);
+        self.recovery_action = ::buffa::EnumValue::from(0);
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for SeatingIssue {
+    const PROTO_FQN: &'static str = "azami.v1.SeatingIssue";
     fn unknown_fields(&self) -> &::buffa::UnknownFields {
         &self.__buffa_unknown_fields
     }
@@ -31362,6 +31656,13 @@ pub mod __buffa {
             ///
             /// Field 4: `binding_revision`
             pub binding_revision: ::core::option::Option<&'a str>,
+            /// A current pane may be visible before its agent reports a session.
+            /// Absent when this server has no specific seating issue to report.
+            ///
+            /// Field 5: `seating_issue`
+            pub seating_issue: ::buffa::MessageFieldView<
+                super::super::__buffa::view::SeatingIssueView<'a>,
+            >,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for PickerPaneObservationView<'a> {
@@ -31450,6 +31751,31 @@ pub mod __buffa {
                             ::buffa::types::borrow_str(&mut cur)?,
                         );
                     }
+                    5u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __sub_ctx = ctx.descend()?;
+                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                        match view.seating_issue.as_mut() {
+                            Some(existing) => {
+                                ::buffa::MessageView::merge_into_view(
+                                    existing,
+                                    sub,
+                                    __sub_ctx,
+                                )?
+                            }
+                            None => {
+                                view.seating_issue = ::buffa::MessageFieldView::set(
+                                    <super::super::__buffa::view::SeatingIssueView as ::buffa::MessageView>::decode_view_ctx(
+                                        sub,
+                                        __sub_ctx,
+                                    )?,
+                                );
+                            }
+                        }
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -31491,6 +31817,15 @@ pub mod __buffa {
                     },
                     freshness: self.freshness,
                     binding_revision: self.binding_revision.map(|s| s.to_string()),
+                    seating_issue: match self.seating_issue.as_option() {
+                        Some(v) => {
+                            ::buffa::MessageField::<
+                                super::super::SeatingIssue,
+                                ::buffa::Inline<super::super::SeatingIssue>,
+                            >::some(v.to_owned_from_source(__buffa_src)?)
+                        }
+                        None => ::buffa::MessageField::none(),
+                    },
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -31527,6 +31862,14 @@ pub mod __buffa {
                 if let Some(ref v) = self.binding_revision {
                     size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
                 }
+                if self.seating_issue.is_set() {
+                    let __slot = __cache.reserve();
+                    let inner_size = self.seating_issue.compute_size(__cache);
+                    __cache.set(__slot, inner_size);
+                    size
+                        += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                            + inner_size as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -31557,6 +31900,14 @@ pub mod __buffa {
                 }
                 if let Some(ref v) = self.binding_revision {
                     ::buffa::types::put_string_field(4u32, v, buf);
+                }
+                if self.seating_issue.is_set() {
+                    ::buffa::types::put_len_delimited_header(
+                        5u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    self.seating_issue.write_to(__cache, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -31686,6 +32037,18 @@ pub mod __buffa {
             pub fn binding_revision(&self) -> ::core::option::Option<&'_ str> {
                 self.0.reborrow().binding_revision
             }
+            /// A current pane may be visible before its agent reports a session.
+            /// Absent when this server has no specific seating issue to report.
+            ///
+            /// Field 5: `seating_issue`
+            #[must_use]
+            pub fn seating_issue(
+                &self,
+            ) -> &::buffa::MessageFieldView<
+                super::super::__buffa::view::SeatingIssueView<'_>,
+            > {
+                &self.0.reborrow().seating_issue
+            }
         }
         impl ::core::convert::From<
             ::buffa::OwnedView<PickerPaneObservationView<'static>>,
@@ -31712,6 +32075,278 @@ pub mod __buffa {
         impl ::buffa::HasMessageView for super::super::PickerPaneObservation {
             type View<'a> = PickerPaneObservationView<'a>;
             type ViewHandle = PickerPaneObservationOwnedView;
+        }
+        #[derive(Clone, Debug, Default)]
+        pub struct SeatingIssueView<'a> {
+            /// Field 1: `reason`
+            pub reason: ::buffa::EnumValue<super::super::SeatingIssueReason>,
+            /// Field 2: `recovery_action`
+            pub recovery_action: ::buffa::EnumValue<super::super::SeatingRecoveryAction>,
+            pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
+        }
+        impl<'a> ::buffa::MessageView<'a> for SeatingIssueView<'a> {
+            type Owned = super::super::SeatingIssue;
+            fn decode_view(
+                buf: &'a [u8],
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                let __limit = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_UNKNOWN_FIELD_LIMIT,
+                );
+                let __elem = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_ELEMENT_MEMORY_LIMIT,
+                );
+                <Self as ::buffa::MessageView>::decode_view_ctx(
+                    buf,
+                    ::buffa::DecodeContext::new(::buffa::RECURSION_LIMIT, &__limit)
+                        .with_element_memory(&__elem),
+                )
+            }
+            fn decode_view_with_ctx(
+                buf: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                <Self as ::buffa::MessageView>::decode_view_ctx(buf, ctx)
+            }
+            #[inline]
+            fn merge_view_field(
+                &mut self,
+                tag: ::buffa::encoding::Tag,
+                cur: &'a [u8],
+                before_tag: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<&'a [u8], ::buffa::DecodeError> {
+                let _ = ctx;
+                #[allow(unused_variables)]
+                let view = self;
+                let mut cur = cur;
+                match tag.field_number() {
+                    1u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.reason = ::buffa::EnumValue::from(
+                            ::buffa::types::decode_int32(&mut cur)?,
+                        );
+                    }
+                    2u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.recovery_action = ::buffa::EnumValue::from(
+                            ::buffa::types::decode_int32(&mut cur)?,
+                        );
+                    }
+                    _ => {
+                        ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
+                        let span_len = before_tag.len() - cur.len();
+                        view.__buffa_unknown_fields
+                            .push_record(before_tag, span_len, ctx)?;
+                    }
+                }
+                ::core::result::Result::Ok(cur)
+            }
+            fn to_owned_message(
+                &self,
+            ) -> ::core::result::Result<
+                super::super::SeatingIssue,
+                ::buffa::DecodeError,
+            > {
+                self.to_owned_from_source(None)
+            }
+            #[allow(clippy::useless_conversion, clippy::needless_update)]
+            fn to_owned_from_source(
+                &self,
+                __buffa_src: ::core::option::Option<&::buffa::bytes::Bytes>,
+            ) -> ::core::result::Result<
+                super::super::SeatingIssue,
+                ::buffa::DecodeError,
+            > {
+                #[allow(unused_imports)]
+                use ::buffa::alloc::string::ToString as _;
+                let _ = __buffa_src;
+                ::core::result::Result::Ok(super::super::SeatingIssue {
+                    reason: self.reason,
+                    recovery_action: self.recovery_action,
+                    __buffa_unknown_fields: self
+                        .__buffa_unknown_fields
+                        .to_owned()?
+                        .into(),
+                    ..::core::default::Default::default()
+                })
+            }
+        }
+        impl<'a> ::buffa::ViewEncode<'a> for SeatingIssueView<'a> {
+            #[allow(clippy::needless_borrow, clippy::let_and_return)]
+            fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                let mut size = 0u64;
+                {
+                    let val = self.reason.to_i32();
+                    if val != 0 {
+                        size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+                    }
+                }
+                {
+                    let val = self.recovery_action.to_i32();
+                    if val != 0 {
+                        size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+                    }
+                }
+                size += self.__buffa_unknown_fields.encoded_len() as u64;
+                ::buffa::saturate_size(size)
+            }
+            #[allow(clippy::needless_borrow)]
+            fn write_to(
+                &self,
+                _cache: &mut ::buffa::SizeCache,
+                buf: &mut impl ::buffa::EncodeSink,
+            ) {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                {
+                    let val = self.reason.to_i32();
+                    if val != 0 {
+                        ::buffa::types::put_int32_field(1u32, val, buf);
+                    }
+                }
+                {
+                    let val = self.recovery_action.to_i32();
+                    if val != 0 {
+                        ::buffa::types::put_int32_field(2u32, val, buf);
+                    }
+                }
+                self.__buffa_unknown_fields.write_to(buf);
+            }
+        }
+        impl<'a> ::buffa::MessageName for SeatingIssueView<'a> {
+            const PACKAGE: &'static str = "azami.v1";
+            const NAME: &'static str = "SeatingIssue";
+            const FULL_NAME: &'static str = "azami.v1.SeatingIssue";
+            const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.SeatingIssue";
+        }
+        ::buffa::impl_default_view_instance!(SeatingIssueView);
+        ::buffa::impl_view_reborrow!(SeatingIssueView);
+        /** Self-contained, `'static` owned view of a `SeatingIssue` message.
+
+ Wraps [`::buffa::OwnedView`]`<`[`SeatingIssueView`]`<'static>>`: the decoded view and the [`::buffa::bytes::Bytes`] buffer it borrows from travel together, so the handle is `'static` and `Send + Sync` — suitable for async handlers, spawned tasks, and anywhere a `'static` bound is required.
+
+ Field accessors return borrows tied to `&self`. Use [`Self::view`] to get the full [`SeatingIssueView`] when you need struct patterns, iteration helpers, or to pass the view to lifetime-parameterised code.*/
+        #[derive(Clone, Debug)]
+        pub struct SeatingIssueOwnedView(::buffa::OwnedView<SeatingIssueView<'static>>);
+        impl SeatingIssueOwnedView {
+            /// Decode an owned view from a [`::buffa::bytes::Bytes`] buffer.
+            ///
+            /// The view borrows directly from the buffer's data; the buffer is
+            /// retained inside the returned handle.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer contains invalid
+            /// protobuf data.
+            pub fn decode(
+                bytes: ::buffa::bytes::Bytes,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    SeatingIssueOwnedView(::buffa::OwnedView::decode(bytes)?),
+                )
+            }
+            /// Decode with custom [`::buffa::DecodeOptions`] (recursion limit,
+            /// max message size).
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer is invalid or
+            /// exceeds the configured limits.
+            pub fn decode_with_options(
+                bytes: ::buffa::bytes::Bytes,
+                opts: &::buffa::DecodeOptions,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    SeatingIssueOwnedView(
+                        ::buffa::OwnedView::decode_with_options(bytes, opts)?,
+                    ),
+                )
+            }
+            /// Build from an owned message via an encode → decode round-trip.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError::MessageTooLarge`] if the
+            /// message's encoded size exceeds the 2 GiB protobuf limit, or
+            /// another [`::buffa::DecodeError`] if the re-encoded bytes are
+            /// somehow invalid (should not happen for well-formed messages).
+            pub fn from_owned(
+                msg: &super::super::SeatingIssue,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    SeatingIssueOwnedView(::buffa::OwnedView::from_owned(msg)?),
+                )
+            }
+            /// Borrow the full [`SeatingIssueView`] with its lifetime tied to `&self`.
+            #[must_use]
+            pub fn view(&self) -> &SeatingIssueView<'_> {
+                self.0.reborrow()
+            }
+            /// Convert to the owned message type.
+            ///
+            /// Infallible: this type's constructors wire-decode their
+            /// buffer, and a view produced by wire decoding always
+            /// converts. Delegates to [`::buffa::OwnedView::to_owned_message`],
+            /// whose contract also governs handles converted from a raw
+            /// [`::buffa::OwnedView`].
+            #[must_use]
+            pub fn to_owned_message(&self) -> super::super::SeatingIssue {
+                self.0.to_owned_message()
+            }
+            /// The underlying bytes buffer.
+            #[must_use]
+            pub fn bytes(&self) -> &::buffa::bytes::Bytes {
+                self.0.bytes()
+            }
+            /// Consume the handle, returning the underlying bytes buffer.
+            #[must_use]
+            pub fn into_bytes(self) -> ::buffa::bytes::Bytes {
+                self.0.into_bytes()
+            }
+            /// Field 1: `reason`
+            #[must_use]
+            pub fn reason(
+                &self,
+            ) -> ::buffa::EnumValue<super::super::SeatingIssueReason> {
+                self.0.reborrow().reason
+            }
+            /// Field 2: `recovery_action`
+            #[must_use]
+            pub fn recovery_action(
+                &self,
+            ) -> ::buffa::EnumValue<super::super::SeatingRecoveryAction> {
+                self.0.reborrow().recovery_action
+            }
+        }
+        impl ::core::convert::From<::buffa::OwnedView<SeatingIssueView<'static>>>
+        for SeatingIssueOwnedView {
+            fn from(inner: ::buffa::OwnedView<SeatingIssueView<'static>>) -> Self {
+                SeatingIssueOwnedView(inner)
+            }
+        }
+        impl ::core::convert::From<SeatingIssueOwnedView>
+        for ::buffa::OwnedView<SeatingIssueView<'static>> {
+            fn from(wrapper: SeatingIssueOwnedView) -> Self {
+                wrapper.0
+            }
+        }
+        impl ::core::convert::AsRef<::buffa::OwnedView<SeatingIssueView<'static>>>
+        for SeatingIssueOwnedView {
+            fn as_ref(&self) -> &::buffa::OwnedView<SeatingIssueView<'static>> {
+                &self.0
+            }
+        }
+        impl ::buffa::HasMessageView for super::super::SeatingIssue {
+            type View<'a> = SeatingIssueView<'a>;
+            type ViewHandle = SeatingIssueOwnedView;
         }
         #[derive(Clone, Debug, Default)]
         pub struct PickerSeatingView<'a> {
@@ -32957,6 +33592,10 @@ pub use self::__buffa::view::ReadPickerViewResponseOwnedView;
 pub use self::__buffa::view::PickerPaneObservationView;
 #[doc(inline)]
 pub use self::__buffa::view::PickerPaneObservationOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::SeatingIssueView;
+#[doc(inline)]
+pub use self::__buffa::view::SeatingIssueOwnedView;
 #[doc(inline)]
 pub use self::__buffa::view::PickerSeatingView;
 #[doc(inline)]

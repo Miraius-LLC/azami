@@ -41,10 +41,10 @@ use azami_protocol::{
         PickerPaneObservation, ReceiptSource, ReceiptStage, RecordDeliveryReceiptRequest,
         RecordDeliveryReceiptResponse, ReportDeliveryDeferralRequest,
         ReportDeliveryDeferralResponse, ReportObservationsRequest, ReportObservationsResponse,
-        SubscribeDeliveriesRequest, WorkerConnection, WorkerHeartbeatRequest,
-        WorkerHeartbeatResponse, WorkerService, WorkerServiceExt, enroll_response,
-        enrollment_rejection, handshake_rejection, handshake_response, report_observations_request,
-        report_observations_response,
+        SeatingIssue, SeatingIssueReason, SeatingRecoveryAction, SubscribeDeliveriesRequest,
+        WorkerConnection, WorkerHeartbeatRequest, WorkerHeartbeatResponse, WorkerService,
+        WorkerServiceExt, enroll_response, enrollment_rejection, handshake_rejection,
+        handshake_response, report_observations_request, report_observations_response,
     },
 };
 use azami_storage::{LedgerError, Storage, WorkerPairingOutcome};
@@ -54,8 +54,8 @@ use sha2::{Digest as _, Sha256};
 
 use crate::{
     observations::{
-        BindingRevision, ObservationProjection, ObservationReport, PaneObservation, ReportOutcome,
-        SessionObservation,
+        BindingRevision, ObservationProjection, ObservationReport, PaneObservation, PaneView,
+        ReportOutcome, SessionObservation,
     },
     worker_access::{MemberBinding, MemberCredentials, PendingMemberCredential, WorkerManagement},
 };
@@ -64,6 +64,21 @@ use crate::{
 pub struct WorkerConnections {
     nodes: Mutex<HashMap<String, Node>>,
     lease_timeout: Duration,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SeatingBindingRejection {
+    IdentityPending,
+    Ineligible,
+}
+
+impl SeatingBindingRejection {
+    pub(crate) fn code(self) -> &'static str {
+        match self {
+            Self::IdentityPending => "seat_identity_pending",
+            Self::Ineligible => "target_session_ineligible",
+        }
+    }
 }
 
 pub(crate) struct AssignmentOfferReservation {
@@ -346,6 +361,13 @@ impl WorkerConnections {
                     freshness: freshness.into(),
                     binding_revision: (current && observation.session.is_some())
                         .then(|| pane.revision.opaque_token()),
+                    seating_issue: (current && observation.session.is_none())
+                        .then(|| SeatingIssue {
+                            reason: SeatingIssueReason::IdentityPending.into(),
+                            recovery_action: SeatingRecoveryAction::InteractWithAgent.into(),
+                            ..Default::default()
+                        })
+                        .into(),
                     ..Default::default()
                 }
             }));
@@ -356,25 +378,34 @@ impl WorkerConnections {
         observations
     }
 
-    pub(crate) fn confirms_bindings(
+    pub(crate) fn check_seating_bindings(
         &self,
-        targets: &[(azami_formation::SeatBinding, String)],
-    ) -> bool {
+        targets: &[(SeatBinding, String)],
+    ) -> Result<(), SeatingBindingRejection> {
         let nodes = self.nodes();
         let now = Instant::now();
-        targets.iter().all(|(binding, expected)| {
-            nodes
+        for (binding, expected) in targets {
+            let node = nodes
                 .get(&binding.node_id)
                 .filter(|node| node.has_live_connection(now))
-                .and_then(|node| {
-                    node.projection.current_binding_revision(
-                        &binding.node_id,
-                        &binding.pane_id,
-                        &binding.session_id,
-                    )
-                })
-                .is_some_and(|revision| revision.opaque_token() == *expected)
-        })
+                .ok_or(SeatingBindingRejection::Ineligible)?;
+            match node.projection.pane(&binding.pane_id) {
+                PaneView::Current(pane) if pane.observation.session.is_none() => {
+                    return Err(SeatingBindingRejection::IdentityPending);
+                }
+                PaneView::Current(_)
+                    if node
+                        .projection
+                        .current_binding_revision(
+                            &binding.node_id,
+                            &binding.pane_id,
+                            &binding.session_id,
+                        )
+                        .is_some_and(|revision| revision.opaque_token() == *expected) => {}
+                _ => return Err(SeatingBindingRejection::Ineligible),
+            }
+        }
+        Ok(())
     }
 
     fn require_receipt_connection(
@@ -1421,14 +1452,17 @@ mod tests {
             .clone()
             .unwrap();
         let targets = [(binding, revision)];
-        assert!(connections.confirms_bindings(&targets));
+        assert_eq!(connections.check_seating_bindings(&targets), Ok(()));
         connections.nodes()["node"]
             .connection
             .as_ref()
             .unwrap()
             .deadline
             .send_replace(Instant::now());
-        assert!(!connections.confirms_bindings(&targets));
+        assert_eq!(
+            connections.check_seating_bindings(&targets),
+            Err(SeatingBindingRejection::Ineligible)
+        );
         let retained = connections.picker_observations();
         assert_eq!(
             retained[0].freshness.as_known(),
@@ -1788,6 +1822,10 @@ id = 'worker'
                 panes: vec![
                     pane("reviewer", "old-session"),
                     pane("coordinator", "coordinator-session"),
+                    ObservedPane {
+                        pane_id: "unbound".into(),
+                        ..Default::default()
+                    },
                 ],
                 ..Default::default()
             })),
@@ -1833,9 +1871,35 @@ id = 'worker'
         let initial: ReadPickerViewResponse =
             connectrpc::codec::decode_proto(&response.bytes().await.unwrap()).unwrap();
         assert!(initial.seating.as_option().is_none());
+        let pending = initial
+            .panes
+            .iter()
+            .find(|entry| entry.pane.pane_id == "unbound")
+            .unwrap();
+        assert!(pending.binding_revision.is_none());
+        assert_eq!(
+            pending.seating_issue.reason.as_known(),
+            Some(SeatingIssueReason::IdentityPending)
+        );
+        assert_eq!(
+            pending.seating_issue.recovery_action.as_known(),
+            Some(SeatingRecoveryAction::InteractWithAgent)
+        );
+        let pending_seat = SeatAdd {
+            role_id: "reviewer".into(),
+            member_id: "pending-member".into(),
+            target: SeatTarget {
+                node_id: pending.node_id.clone(),
+                pane_id: pending.pane.pane_id.clone(),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        };
         let confirm_seats = |view: &ReadPickerViewResponse| -> Vec<_> {
             view.panes
                 .iter()
+                .filter(|entry| entry.binding_revision.is_some())
                 .map(|entry| SeatAdd {
                     role_id: entry.pane.pane_id.clone(),
                     member_id: format!("{}-member", entry.pane.pane_id),
@@ -1863,6 +1927,15 @@ id = 'worker'
                     ..Default::default()
                 }).unwrap())
         };
+        let pending_start = start(vec![pending_seat.clone()]).send().await.unwrap();
+        assert_eq!(pending_start.status(), StatusCode::BAD_REQUEST);
+        assert!(
+            pending_start
+                .text()
+                .await
+                .unwrap()
+                .contains("seat_identity_pending")
+        );
         report(
             2,
             Report::PaneUpdated(Box::new(pane("reviewer", "new-session"))),
@@ -1977,6 +2050,63 @@ id = 'worker'
                 .occupant(&azami_formation::RoleId("reviewer".into()))
                 .is_none()
         );
+        let response = read(Some(run.0.clone()), "fixture-operator")
+            .await
+            .error_for_status()
+            .unwrap();
+        let vacated: ReadPickerViewResponse =
+            connectrpc::codec::decode_proto(&response.bytes().await.unwrap()).unwrap();
+        let pending_apply = unary(
+            FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC.procedure,
+            "fixture-operator",
+        )
+        .body(
+            connectrpc::codec::encode_proto(&ApplySeatingPlanRequest {
+                command_id: "seat-pending".into(),
+                run_id: run.0.clone(),
+                seating_plan_revision: vacated.seating.seating_plan_revision.clone(),
+                changes: vec![SeatingChange {
+                    action: pending_seat.into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(pending_apply.status(), StatusCode::BAD_REQUEST);
+        assert!(
+            pending_apply
+                .text()
+                .await
+                .unwrap()
+                .contains("seat_identity_pending")
+        );
+        assert_eq!(
+            storage.read_run_events(&run).await.unwrap().len(),
+            event_count
+        );
+
+        report(
+            4,
+            Report::PaneUpdated(Box::new(pane("unbound", "codex-session"))),
+        );
+        let response = read(None, "fixture-operator")
+            .await
+            .error_for_status()
+            .unwrap();
+        let ready: ReadPickerViewResponse =
+            connectrpc::codec::decode_proto(&response.bytes().await.unwrap()).unwrap();
+        let ready = ready
+            .panes
+            .iter()
+            .find(|entry| entry.pane.pane_id == "unbound")
+            .unwrap();
+        assert_eq!(ready.pane.session.session_id, "codex-session");
+        assert!(ready.binding_revision.is_some());
+        assert!(ready.seating_issue.as_option().is_none());
         server.abort();
         assert!(server.await.unwrap_err().is_cancelled());
     }

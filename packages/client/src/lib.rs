@@ -15,8 +15,9 @@ pub use azami_protocol::azami::v1::{
     PickerSeating, ReadInboxRequest, ReadInboxResponse, ReadPickerViewRequest,
     ReadPickerViewResponse, ReadRunStatusRequest, ReadRunStatusResponse, ReceiptSource,
     ReceiptStage, RecordDeliveryReceiptRequest, ReportDeliveryDeferralRequest, ReportKind, SeatAdd,
-    SeatReseat, SeatTarget, SeatTransfer, SeatVacate, SeatingChange, StartRunRequest,
-    StartRunResponse, SubmitReportRequest, SubmitReportResponse, WorkerHandshake, WorkerResources,
+    SeatReseat, SeatTarget, SeatTransfer, SeatVacate, SeatingChange, SeatingIssue,
+    SeatingIssueReason, SeatingRecoveryAction, StartRunRequest, StartRunResponse,
+    SubmitReportRequest, SubmitReportResponse, WorkerHandshake, WorkerResources,
     report_observations_request::Report as WorkerObservationReport, seating_change,
 };
 use azami_protocol::azami::v1::{
@@ -124,6 +125,7 @@ impl RunRejection {
             "seating_plan_stale",
             "seat_binding_changed",
             "target_session_ineligible",
+            "seat_identity_pending",
             "role_occupant_changed",
             "seating_plan_conflict",
             "member_has_open_assignments",
@@ -159,6 +161,7 @@ pub enum RecoveryAction {
     CheckVersion,
     RetrySameOperation,
     InspectOutcome,
+    InteractWithAgent,
 }
 
 impl ClientError {
@@ -222,6 +225,9 @@ impl ClientError {
             Self::ProtocolIncompatible => RecoveryAction::UpdateClient,
             Self::ServerErrorUnknown => RecoveryAction::CheckVersion,
             Self::DeadlineExceeded | Self::Unavailable => RecoveryAction::RetrySameOperation,
+            Self::RunRejected(rejection) if rejection.code == "seat_identity_pending" => {
+                RecoveryAction::InteractWithAgent
+            }
             Self::OutcomeUnknown | Self::RunRejected(_) => RecoveryAction::InspectOutcome,
         }
     }

@@ -1,7 +1,7 @@
 use azami_cli::formation_picker::{
     Input, Outcome, Pane, PaneTarget, Picker, PickerClient, PickerText, Plan, Run, View,
 };
-use azami_client::ObservationFreshness;
+use azami_client::{ObservationFreshness, SeatingIssue, SeatingIssueReason, SeatingRecoveryAction};
 use azami_i18n::Language;
 use thiserror::Error;
 
@@ -55,6 +55,7 @@ fn fixture(run: Run, roles: [Option<usize>; 2]) -> Fixture {
                     agent_runtime_id: None,
                     activity: None,
                     role: roles[index],
+                    seating_issue: None,
                 })
                 .collect(),
             seating_plan_revision: None,
@@ -190,4 +191,30 @@ fn a_failed_apply_does_not_resubmit_on_a_repeated_enter() {
         );
     }
     assert_eq!(client.submitted.len(), 1);
+}
+
+#[test]
+fn explains_a_pending_session_in_both_languages() {
+    let mut client = fixture(
+        Run::New {
+            formation: "Release".into(),
+        },
+        [None, None],
+    );
+    client.view.panes[0].seating_issue = Some(SeatingIssue {
+        reason: SeatingIssueReason::IdentityPending.into(),
+        recovery_action: SeatingRecoveryAction::InteractWithAgent.into(),
+        ..Default::default()
+    });
+    let picker = open_fixture(&mut client).unwrap();
+    for (language, guidance) in [
+        (
+            Language::English,
+            "Interact with the agent once in that pane",
+        ),
+        (Language::Japanese, "そのペインでエージェントと一度やり取り"),
+    ] {
+        let text = PickerText::new(language).unwrap().render(&picker).unwrap();
+        assert!(text.contains(guidance));
+    }
 }

@@ -30,7 +30,7 @@ use azami_storage::LedgerError;
 use connectrpc::{ConnectError, RequestContext, Response, ServiceResult, handler::FnHandler};
 use sha2::{Digest as _, Sha256};
 
-use crate::{WorkerConnections, config::TokenHashes};
+use crate::{WorkerConnections, config::TokenHashes, workers::SeatingBindingRejection};
 
 pub(crate) fn router(
     lifecycle: Arc<RunLifecycle>,
@@ -193,10 +193,14 @@ async fn start_run(
                 source_run: source_id,
                 seats: plan.changes,
             },
-            |_| *confirmed.get_or_insert_with(|| workers.confirms_bindings(&plan.targets)),
+            |_| {
+                confirmed
+                    .get_or_insert_with(|| workers.check_seating_bindings(&plan.targets))
+                    .is_ok()
+            },
         )
         .await
-        .map_err(ledger_error)?;
+        .map_err(|error| seating_ledger_error(error, confirmed))?;
     let recorded = outcome.projection.start_facts();
     Ok(Response::new(StartRunResponse {
         run_id: run.0,
@@ -435,10 +439,17 @@ async fn apply_seating_plan(
             &principal,
             &revision,
             &plan.changes,
-            |_| *confirmed.get_or_insert_with(|| workers.confirms_bindings(&plan.targets)),
+            |_| {
+                confirmed
+                    .get_or_insert_with(|| workers.check_seating_bindings(&plan.targets))
+                    .is_ok()
+            },
         )
         .await
-        .map_err(command_error)?;
+        .map_err(|error| match error {
+            RunCommandError::Ledger(error) => seating_ledger_error(error, confirmed),
+            other => command_error(other),
+        })?;
     Ok(Response::new(ApplySeatingPlanResponse {
         run_id: run.0,
         ..Default::default()
@@ -583,6 +594,18 @@ pub(crate) fn seating_revision_token(revision: &[usize]) -> String {
         .map(usize::to_string)
         .collect::<Vec<_>>()
         .join(",")
+}
+
+fn seating_ledger_error(
+    error: LedgerError,
+    confirmed: Option<Result<(), SeatingBindingRejection>>,
+) -> ConnectError {
+    if matches!(error, LedgerError::TargetSessionIneligible)
+        && let Some(Err(rejection)) = confirmed
+    {
+        return ConnectError::failed_precondition(rejection.code());
+    }
+    ledger_error(error)
 }
 
 fn ledger_error(error: LedgerError) -> ConnectError {

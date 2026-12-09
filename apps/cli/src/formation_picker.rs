@@ -3,12 +3,12 @@
 mod server;
 mod text;
 
-pub(crate) use server::target_by_label;
+pub(crate) use server::{TargetSelectionError, target_by_label};
 pub use text::PickerText;
 
 use std::collections::HashSet;
 
-use azami_client::ObservationFreshness;
+use azami_client::{ObservationFreshness, SeatingIssue, SeatingIssueReason, SeatingRecoveryAction};
 use thiserror::Error;
 
 /// Accepts a confirmed draft at the Run command boundary.
@@ -40,6 +40,7 @@ pub struct Pane {
     pub agent_runtime_id: Option<String>,
     pub activity: Option<String>,
     pub role: Option<usize>,
+    pub seating_issue: Option<SeatingIssue>,
 }
 
 /// Pane identity and the precondition supplied by the server for its binding.
@@ -104,6 +105,12 @@ pub struct Row<'a> {
     pub activity: Option<&'a str>,
     pub role: Option<&'a str>,
     pub focused: bool,
+    pub seating_issue: Option<&'a SeatingIssue>,
+}
+
+fn identity_pending(issue: &SeatingIssue) -> bool {
+    issue.reason.as_known() == Some(SeatingIssueReason::IdentityPending)
+        && issue.recovery_action.as_known() == Some(SeatingRecoveryAction::InteractWithAgent)
 }
 
 pub struct Picker<'a, C> {
@@ -165,6 +172,7 @@ impl<'a, C: PickerClient> Picker<'a, C> {
                 activity: pane.activity.as_deref(),
                 role: role.map(|role| self.view.roles[role].as_str()),
                 focused: index == self.focus,
+                seating_issue: pane.seating_issue.as_ref(),
             })
             .collect()
     }

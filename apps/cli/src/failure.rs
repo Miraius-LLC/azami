@@ -17,6 +17,9 @@ pub enum Failure {
     InvalidSeatingSelection {
         subcommand: &'static str,
     },
+    SeatingIdentityPending {
+        subcommand: &'static str,
+    },
     InvalidConfiguration {
         diagnostic: String,
     },
@@ -75,6 +78,9 @@ pub struct FailureReport<'a> {
     /// Suggested recovery commands. Their presence does not authorize automatic retry.
     pub next_commands: [&'a str; 1],
     pub exit_code: u8,
+    /// Typed manual recovery that cannot be expressed as a CLI command.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recovery_action: Option<&'static str>,
 }
 
 impl Failure {
@@ -97,6 +103,9 @@ impl Failure {
             Self::FormationFile(_) => ("invalid_arguments", false, "azami run start --help", 2),
             Self::InvalidSeatingSelection { subcommand } => {
                 ("invalid_arguments", false, seating_help(subcommand), 2)
+            }
+            Self::SeatingIdentityPending { subcommand } => {
+                ("seat_identity_pending", false, seating_help(subcommand), 5)
             }
             Self::InvalidConfiguration { .. } => {
                 ("invalid_configuration", false, "azami config explain", 78)
@@ -129,7 +138,8 @@ impl Failure {
                 RecoveryAction::InspectConfiguration
                 | RecoveryAction::RestoreMember
                 | RecoveryAction::RetrySameOperation
-                | RecoveryAction::InspectOutcome => "azami worker --help",
+                | RecoveryAction::InspectOutcome
+                | RecoveryAction::InteractWithAgent => "azami worker --help",
             }),
             Self::WorkerCredentialStore => (
                 "invalid_configuration",
@@ -162,7 +172,8 @@ impl Failure {
                     RecoveryAction::RestoreEnrollment => "azami worker join --help",
                     RecoveryAction::RestoreMember
                     | RecoveryAction::RetrySameOperation
-                    | RecoveryAction::InspectOutcome => "azami worker --help",
+                    | RecoveryAction::InspectOutcome
+                    | RecoveryAction::InteractWithAgent => "azami worker --help",
                     RecoveryAction::UpdateClient | RecoveryAction::CheckVersion => {
                         "azami --version"
                     }
@@ -211,6 +222,7 @@ impl Failure {
             retry_safe,
             next_commands: [next_command],
             exit_code,
+            recovery_action: (code == "seat_identity_pending").then_some("interact_with_agent"),
         }
     }
 
@@ -301,7 +313,9 @@ fn default_client_guidance<'a>(
     configuration: &'static str,
 ) -> &'a str {
     match action {
-        RecoveryAction::RetrySameOperation | RecoveryAction::InspectOutcome => inspect,
+        RecoveryAction::RetrySameOperation
+        | RecoveryAction::InspectOutcome
+        | RecoveryAction::InteractWithAgent => inspect,
         RecoveryAction::InspectConfiguration => configuration,
         RecoveryAction::RestoreEnrollment => enrollment,
         RecoveryAction::RestoreMember => "azami status",

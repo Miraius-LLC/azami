@@ -303,7 +303,7 @@ mod tests {
         wire.socket.get_mut().write_all(&payload).await.unwrap();
     }
 
-    async fn serve_snapshot(listener: &UnixListener, label: &str) {
+    async fn serve_snapshot(listener: &UnixListener, pane: Value) {
         let mut wire = accept(listener).await;
         let request = wire.frame().await.unwrap();
         assert_eq!(request["method"], "session.snapshot");
@@ -313,7 +313,7 @@ mod tests {
                 "id": request["id"],
                 "result": {
                     "type": "session_snapshot",
-                    "snapshot": {"panes": [{"pane_id": "w1:p1", "label": label}]}
+                    "snapshot": {"panes": [pane]}
                 }
             }),
         )
@@ -329,7 +329,7 @@ mod tests {
             json!({"id": frame["id"], "result": {"type": "subscription_started"}}),
         )
         .await;
-        serve_snapshot(listener, label).await;
+        serve_snapshot(listener, json!({"pane_id": "w1:p1", "label": label})).await;
         subscription
     }
 
@@ -346,8 +346,10 @@ mod tests {
 
             for label in ["updated", "updated again"] {
                 send(&mut host, json!({"event": "pane_updated", "data": {}})).await;
-                let (change, ()) =
-                    tokio::join!(observed.updates.next(), serve_snapshot(&listener, label));
+                let (change, ()) = tokio::join!(
+                    observed.updates.next(),
+                    serve_snapshot(&listener, json!({"pane_id": "w1:p1", "label": label}))
+                );
                 let Ok(ObservationChange::PaneUpdated(pane)) = change else {
                     panic!("expected a pane update");
                 };
@@ -374,6 +376,50 @@ mod tests {
         })
         .await
         .expect("fake host should complete without waiting for another request");
+    }
+
+    #[tokio::test]
+    async fn reports_the_codex_session_when_herdr_publishes_its_id() {
+        timeout(Duration::from_secs(5), async {
+            let directory = tempfile::tempdir().unwrap();
+            let path = Arc::new(directory.path().join("herdr.sock"));
+            let listener = UnixListener::bind(path.as_ref()).unwrap();
+            let (observed, mut host) = tokio::join!(observe(path), subscribe(&listener, "Codex"));
+            let mut observed = observed.unwrap();
+            let initial = &observed.initial.panes[0];
+            assert!(initial.session.is_none());
+
+            send(&mut host, json!({"event": "pane_updated", "data": {}})).await;
+            let (change, ()) = tokio::join!(
+                observed.updates.next(),
+                serve_snapshot(
+                    &listener,
+                    json!({
+                        "pane_id": "w1:p1",
+                        "label": "Codex",
+                        "agent_status": "idle",
+                        "agent_session": {
+                            "kind": "id",
+                            "source": "herdr:codex",
+                            "agent": "codex",
+                            "value": "native-session"
+                        }
+                    })
+                )
+            );
+            let ObservationChange::PaneUpdated(updated) = change.unwrap() else {
+                panic!("expected the existing pane to be updated");
+            };
+            assert_eq!(updated.target, initial.target);
+            let session = updated.session.unwrap();
+            assert_eq!(
+                session.id,
+                SessionId(json!(["herdr:codex", "codex", "native-session"]).to_string())
+            );
+            assert_eq!(session.agent_label.as_deref(), Some("codex"));
+        })
+        .await
+        .expect("the provider should refresh after Herdr announces the pane change");
     }
 
     #[tokio::test]

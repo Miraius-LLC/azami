@@ -730,6 +730,7 @@ async fn classifies_only_known_run_rejections_as_actionable() {
             "seating_plan_stale",
             "seat_binding_changed",
             "target_session_ineligible",
+            "seat_identity_pending",
             "role_occupant_changed",
             "seating_plan_conflict",
             "member_has_open_assignments",
@@ -750,6 +751,12 @@ async fn classifies_only_known_run_rejections_as_actionable() {
         assert_eq!(error.code(), code);
         assert_eq!(error.exit_code(), exit);
         assert!(!error.retry_safe());
+        if code == "seat_identity_pending" {
+            assert_eq!(
+                error.next_action(),
+                super::RecoveryAction::InteractWithAgent
+            );
+        }
     }
 }
 

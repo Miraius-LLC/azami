@@ -169,6 +169,10 @@ fixture_exec env HERDR_SOCKET_PATH="$fixture_herdr_socket" target/debug/azami wo
 The server exposes `ReadPickerView`. The Operator CLI command for reading
 that view is unimplemented.
 
+A new Codex pane can be ready for input before Codex reports its session
+ID to Herdr. If the picker says the session is pending, complete one
+harmless turn in that pane and refresh the view before seating.
+
 **Evidence and criterion.** Keep enrollment and connection results with
 credentials omitted, the server's Node and connection generation, and
 the two current binding revisions linked to the observed local panes.

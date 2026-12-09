@@ -801,6 +801,25 @@ message PickerPaneObservation {
   // Opaque precondition for a current pane-to-session binding. Absent when
   // that binding is unavailable or stale.
   optional string binding_revision = 4;
+
+  // A current pane may be visible before its agent reports a session.
+  // Absent when this server has no specific seating issue to report.
+  SeatingIssue seating_issue = 5;
+}
+
+message SeatingIssue {
+  SeatingIssueReason reason = 1;
+  SeatingRecoveryAction recovery_action = 2;
+}
+
+enum SeatingIssueReason {
+  SEATING_ISSUE_REASON_UNSPECIFIED = 0;
+  SEATING_ISSUE_REASON_IDENTITY_PENDING = 1;
+}
+
+enum SeatingRecoveryAction {
+  SEATING_RECOVERY_ACTION_UNSPECIFIED = 0;
+  SEATING_RECOVERY_ACTION_INTERACT_WITH_AGENT = 1;
 }
 
 enum ObservationFreshness {

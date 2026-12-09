@@ -2,7 +2,7 @@ use std::fmt::Write as _;
 
 use azami_i18n::{Catalog, CatalogError, Language, MessageValue};
 
-use super::{Picker, PickerClient, Run};
+use super::{Picker, PickerClient, Run, identity_pending};
 
 /// The picker catalog for the language resolved by the caller.
 pub struct PickerText(Catalog);
@@ -47,6 +47,10 @@ impl PickerText {
                 "\n{focus} {label}  {}",
                 role.as_deref().unwrap_or(&unassigned)
             );
+            if row.seating_issue.is_some_and(identity_pending) {
+                let message = self.0.render("cli-error-seat-identity-pending", &[])?;
+                let _ = write!(screen, "  {message}");
+            }
         }
         screen.push('\n');
         screen.push_str(&self.0.render("picker-controls", &[])?);

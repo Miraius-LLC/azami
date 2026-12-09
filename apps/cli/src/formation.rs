@@ -22,7 +22,9 @@ use clap::Subcommand;
 use serde::Serialize;
 
 use crate::{
-    Failure, SuccessReport, catalog::cached_product_catalog, formation_picker::target_by_label,
+    Failure, SuccessReport,
+    catalog::cached_product_catalog,
+    formation_picker::{TargetSelectionError, target_by_label},
     write_json,
 };
 
@@ -277,8 +279,10 @@ impl SeatSelection {
         view: &ReadPickerViewResponse,
         subcommand: &'static str,
     ) -> Result<SeatAdd, Failure> {
-        let target = target_by_label(view, &self.label)
-            .ok_or(Failure::InvalidSeatingSelection { subcommand })?;
+        let target = target_by_label(view, &self.label).map_err(|error| match error {
+            TargetSelectionError::Invalid => Failure::InvalidSeatingSelection { subcommand },
+            TargetSelectionError::IdentityPending => Failure::SeatingIdentityPending { subcommand },
+        })?;
         let session_id = target
             .session_id
             .ok_or(Failure::InvalidSeatingSelection { subcommand })?;
@@ -544,6 +548,64 @@ mod tests {
                 assert!(!localized.retry_safe);
             }
         }
+    }
+
+    #[test]
+    fn start_and_seat_explain_a_unique_current_pane_with_pending_identity() {
+        use azami_client::{
+            ObservationFreshness, ObservedPane, PickerPaneObservation, SeatingIssue,
+            SeatingIssueReason, SeatingRecoveryAction,
+        };
+
+        let observation = PickerPaneObservation {
+            node_id: "node".into(),
+            pane: ObservedPane {
+                pane_id: "pane".into(),
+                label: Some("Codex".into()),
+                ..Default::default()
+            }
+            .into(),
+            freshness: ObservationFreshness::Current.into(),
+            seating_issue: SeatingIssue {
+                reason: SeatingIssueReason::IdentityPending.into(),
+                recovery_action: SeatingRecoveryAction::InteractWithAgent.into(),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        };
+        let mut view = ReadPickerViewResponse {
+            panes: vec![observation.clone()],
+            ..Default::default()
+        };
+        for (subcommand, next) in [
+            ("start", "azami run start --help"),
+            ("seat", "azami run seat --help"),
+        ] {
+            let selection: SeatSelection = "reviewer=member@Codex".parse().unwrap();
+            let failure = selection.resolve(&view, subcommand).unwrap_err();
+            let report = failure.report();
+            assert_eq!(report.code, "seat_identity_pending");
+            assert_eq!(report.exit_code, 5);
+            assert!(!report.retry_safe);
+            assert_eq!(report.next_commands, [next]);
+            assert_eq!(report.recovery_action, Some("interact_with_agent"));
+            let json = serde_json::to_value(&report).unwrap();
+            assert_eq!(json["recovery_action"], "interact_with_agent");
+            assert!(report.message.contains("Interact with the agent"));
+        }
+
+        view.panes[0].freshness = ObservationFreshness::Stale.into();
+        let selection: SeatSelection = "reviewer=member@Codex".parse().unwrap();
+        assert!(matches!(
+            selection.clone().resolve(&view, "seat"),
+            Err(Failure::InvalidSeatingSelection { .. })
+        ));
+        view.panes.push(observation);
+        assert!(matches!(
+            selection.resolve(&view, "seat"),
+            Err(Failure::InvalidSeatingSelection { .. })
+        ));
     }
 
     #[test]

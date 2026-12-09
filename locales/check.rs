@@ -47,6 +47,7 @@ const REQUIRED_MESSAGES: &[(&str, &[&str])] = &[
     ("cli-error-client-protocol-incompatible", &[]),
     ("cli-error-client-server-error-unknown", &[]),
     ("cli-error-client-member-credential-rejected", &[]),
+    ("cli-error-seat-identity-pending", &[]),
     ("picker-new-run", &["formation"]),
     ("picker-active-run", &["formation", "time"]),
     ("picker-unassigned", &[]),
