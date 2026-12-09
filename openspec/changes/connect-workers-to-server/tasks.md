@@ -11,11 +11,11 @@
 
 ## 2. Connect and project
 
-- [ ] 2.1 Complete the live Worker connection and Member credential exchange.
+- [x] 2.1 Complete the live Worker connection and Member credential exchange.
 - [x] 2.1.1 Add the enrollment, Worker handshake, generation-aware subscription, heartbeat and receipt wire contract. Verify legacy decoding and stable identities across reconnect on the wire.
 - [x] 2.1.2 Wire Operator-managed enrollment and revocation, durable registration, the Worker handshake and resource report, outbound deliveries, generation fencing, heartbeats, and bounded reconnect.
 - [x] 2.1.3 Exchange Member credentials after local binding re-verification and authenticate Members in server handlers. The live Worker observation handler is part of 2.2.6.
-- [ ] 2.2 Implement structured observation snapshots and ordered updates through the Worker provider, and serve the revisioned projection to clients.
+- [x] 2.2 Implement structured observation snapshots and ordered updates through the Worker provider, and serve the revisioned projection to clients.
 - [x] 2.2.1 Consume the provider snapshot and ordered pane changes in the Worker. Invalidate the current view after continuity loss and require a fresh snapshot.
 - [x] 2.2.2 Define the Worker observation report wire contract for generation-scoped snapshots, ordered pane updates and removals, continuity loss, and resynchronization.
 - [x] 2.2.3 Implement the server-side observation projection with Node and generation fencing, sequence recovery, freshness, and per-binding revisions.
@@ -30,7 +30,7 @@
 
 ## 3. Verify recovery and latency
 
-- [ ] 3.1 Exercise disconnect, server restart, Worker restart and compatible replacement in deterministic tests. Assert durable identity and deduplicated receipt handling.
+- [x] 3.1 Exercise disconnect, server restart, Worker restart and compatible replacement in deterministic tests. Assert durable identity and deduplicated receipt handling.
   - [x] 3.1.1 Exercise connection recovery with the existing runtime
     fixture. Verify stable Node identity and fresh connection generations
     after disconnection, server restart, Worker restart, and replacement.
