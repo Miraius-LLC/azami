@@ -1184,7 +1184,7 @@ mod tests {
                 .header("connect-protocol-version", "1")
         };
         let read = |run_id: Option<String>, token: &'static str| async {
-            let response = unary(FORMATION_SERVICE_READ_PICKER_VIEW_SPEC.procedure, token)
+            unary(FORMATION_SERVICE_READ_PICKER_VIEW_SPEC.procedure, token)
                 .body(
                     connectrpc::codec::encode_proto(&ReadPickerViewRequest {
                         run_id,
@@ -1194,8 +1194,7 @@ mod tests {
                 )
                 .send()
                 .await
-                .unwrap();
-            response
+                .unwrap()
         };
         assert_eq!(
             read(None, "fixture-worker").await.status(),
