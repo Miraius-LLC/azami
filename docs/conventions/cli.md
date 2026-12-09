@@ -153,7 +153,7 @@ carry the server address and a scoped token.
 
 | Command | Purpose |
 | --- | --- |
-| `azami install <target>` | Install a plugin, azami skills, or MCP registration. |
+| `azami install <target>` | Install a plugin, azami skills, MCP registration, or agent receipt hooks. |
 | `azami uninstall <target>` | Remove a plugin, azami skills, or MCP registration. |
 | `azami update [target]` | Update one target when supplied, or azami and every external plugin when omitted. |
 
@@ -251,7 +251,7 @@ service commands `server` and `worker`.
 | `member` | Attach an agent in an existing pane to a Run. |
 | `node` | Inspect the nodes available to a Run. |
 | `setup` | Configure this node interactively or from flags or TOML. |
-| `install` | Install a plugin, azami skills, or MCP registration. |
+| `install` | Install a plugin, azami skills, MCP registration, or agent receipt hooks. |
 | `uninstall` | Remove an installed target. |
 | `update` | Update one target or refresh azami and all external plugins. |
 | `config` | Explain effective configuration and manage plugin enablement. |

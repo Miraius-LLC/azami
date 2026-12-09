@@ -46,6 +46,22 @@ local skills. The MCP design uses `azami install mcp` and
 executable's version. The first run of a new version reconciles them.
 [ADR 0006](../adr/0006-plugins.md) defines the installation and update lifecycle.
 
+## Delivery receipt hooks
+
+Run `azami install hooks` on the Worker node to register the prompt
+submission handler for Claude Code and Codex. Installation preserves
+existing user settings and other handlers. Running it again leaves a
+matching handler in place. Review and trust the new hook in Codex
+through its normal hook controls.
+
+The handler receives the prompt through provider standard input. It
+forwards only the trailing Delivery frame and the observed session
+identifier over the Worker's owner-only Unix socket. Ordinary prompts
+produce no report. Missing Worker connectivity or a rejected report
+leaves the prompt and its outcome untouched. The Worker sends the token
+digest to the server using its enrolled Worker connection. The server
+must match its saved Delivery binding before recording `turn_started`.
+
 ## Shell startup and completion
 
 Shell startup files stay untouched by default. Homebrew and mise manage

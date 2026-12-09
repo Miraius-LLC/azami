@@ -41,6 +41,7 @@ pub enum Failure {
         retry_command: Option<&'static str>,
     },
     WorkerCredentialStore,
+    HookInstallFailed,
     OutputFailed(#[source] std::io::Error),
     Client {
         error: ClientError,
@@ -137,6 +138,12 @@ impl Failure {
                 };
                 ("server_failed", false, next, 1)
             }
+            Self::HookInstallFailed => (
+                "hook_install_failed",
+                false,
+                "azami install hooks --help",
+                1,
+            ),
             Self::ReadinessCheckFailed => {
                 ("readiness_check_failed", true, "azami server --help", 4)
             }
@@ -288,6 +295,9 @@ impl Failure {
             .or_else(|| product_message(Language::English, &key))
             .unwrap_or_else(|| format!("Command failed ({code})."));
         match self {
+            Self::HookInstallFailed => {
+                "Could not safely update the Claude Code or Codex hook settings.".to_owned()
+            }
             Self::InvalidConfiguration { diagnostic } => format!("{message} {diagnostic}"),
             _ => message,
         }

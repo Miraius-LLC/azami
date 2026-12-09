@@ -13,7 +13,10 @@ azami-config = { path = "../../packages/config" }
 azami-i18n = { path = "../../packages/i18n" }
 azami-message = { path = "../../packages/message" }
 azami-plugin.workspace = true
-tokio.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2.workspace = true
+tokio = { workspace = true, features = ["io-util", "sync"] }
 
 [build-dependencies]
 azami-i18n = { path = "../../packages/i18n" }

@@ -99,6 +99,13 @@ pub enum Command {
         #[command(subcommand)]
         action: Option<WorkerCommand>,
     },
+    /// Install local agent integrations.
+    Install {
+        #[command(subcommand)]
+        target: InstallTarget,
+    },
+    #[command(hide = true)]
+    HookReceipt,
 }
 
 #[derive(Args)]
@@ -113,6 +120,12 @@ pub struct AssignmentCommand {
 pub enum AssignSubcommand {
     /// Accept the result and close an Assignment.
     Close(CloseArgs),
+}
+
+#[derive(Subcommand)]
+pub enum InstallTarget {
+    /// Install delivery receipt hooks for Claude Code and Codex.
+    Hooks,
 }
 
 #[derive(Subcommand)]
@@ -388,5 +401,166 @@ mod tests {
             assert!(invocation.json);
             assert!(matches!(invocation.command, Err(Failure::InvalidArguments)));
         }
+    }
+}
+
+const RECEIPT_HOOK_COMMAND: &str = "azami hook-receipt";
+
+/// Register the Azami receipt handler in the two provider user files.
+pub fn install_agent_hooks() -> Result<(), Failure> {
+    let config_home = |variable: &str, fallback: &str| {
+        std::env::var_os(variable)
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::home_dir().map(|home| home.join(fallback)))
+            .filter(|path| path.is_absolute())
+            .ok_or(Failure::HookInstallFailed)
+    };
+    let claude = config_home("CLAUDE_CONFIG_DIR", ".claude")?.join("settings.json");
+    let codex = config_home("CODEX_HOME", ".codex")?.join("hooks.json");
+    let changes = [
+        prepare_hook_install(&claude)?,
+        prepare_hook_install(&codex)?,
+    ];
+    for (path, change) in [&claude, &codex].into_iter().zip(changes) {
+        if let Some((original, content)) = change {
+            persist_hook_install(path, original.as_deref(), &content)?;
+        }
+    }
+    Ok(())
+}
+
+fn read_hook_settings(path: &std::path::Path) -> Result<Option<Vec<u8>>, Failure> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() => std::fs::read(path)
+            .map(Some)
+            .map_err(|_| Failure::HookInstallFailed),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        _ => Err(Failure::HookInstallFailed),
+    }
+}
+
+type HookInstallChange = Option<(Option<Vec<u8>>, Vec<u8>)>;
+
+fn prepare_hook_install(path: &std::path::Path) -> Result<HookInstallChange, Failure> {
+    use serde_json::{Map, Value, json};
+
+    let original = read_hook_settings(path)?;
+    let mut settings: Value = match &original {
+        Some(bytes) => serde_json::from_slice(bytes).map_err(|_| Failure::HookInstallFailed)?,
+        None => Value::Object(Map::new()),
+    };
+    let groups = settings
+        .as_object_mut()
+        .ok_or(Failure::HookInstallFailed)?
+        .entry("hooks")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or(Failure::HookInstallFailed)?
+        .entry("UserPromptSubmit")
+        .or_insert_with(|| json!([]))
+        .as_array_mut()
+        .ok_or(Failure::HookInstallFailed)?;
+    if groups.iter().any(|group| {
+        group
+            .get("matcher")
+            .is_none_or(|matcher| matches!(matcher.as_str(), Some("" | "*")))
+            && group
+                .get("hooks")
+                .and_then(Value::as_array)
+                .is_some_and(|handlers| {
+                    handlers.iter().any(|handler| {
+                        handler.get("type").and_then(Value::as_str) == Some("command")
+                            && handler.get("command").and_then(Value::as_str)
+                                == Some(RECEIPT_HOOK_COMMAND)
+                    })
+                })
+    }) {
+        return Ok(None);
+    }
+    groups.push(json!({
+        "hooks": [{"type": "command", "command": RECEIPT_HOOK_COMMAND, "timeout": 1}]
+    }));
+    let mut output =
+        serde_json::to_vec_pretty(&settings).map_err(|_| Failure::HookInstallFailed)?;
+    output.push(b'\n');
+    Ok(Some((original, output)))
+}
+
+fn persist_hook_install(
+    path: &std::path::Path,
+    original: Option<&[u8]>,
+    content: &[u8],
+) -> Result<(), Failure> {
+    use std::io::Write as _;
+
+    let run = || -> std::io::Result<()> {
+        let parent = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+        std::fs::create_dir_all(parent)?;
+        let mut pending = tempfile::NamedTempFile::new_in(parent)?;
+        pending.write_all(content)?;
+        if original.is_some() {
+            pending
+                .as_file()
+                .set_permissions(std::fs::symlink_metadata(path)?.permissions())?;
+        }
+        pending.as_file().sync_all()?;
+        if read_hook_settings(path)
+            .map_err(std::io::Error::other)?
+            .as_deref()
+            != original
+        {
+            return Err(std::io::ErrorKind::AlreadyExists.into());
+        }
+        if original.is_some() {
+            pending.persist(path)?;
+        } else {
+            pending.persist_noclobber(path)?;
+        }
+        Ok(())
+    };
+    run().map_err(|_| Failure::HookInstallFailed)
+}
+
+/// Provider input for one prompt hook invocation.
+pub struct HookSubmission {
+    pub session_id: String,
+    pub prompt: String,
+}
+
+/// Return the observed prompt and session for the acceptance event alone.
+pub fn read_hook_submission(input: impl std::io::Read) -> Option<HookSubmission> {
+    #[derive(serde::Deserialize)]
+    struct Event {
+        hook_event_name: String,
+        session_id: String,
+        prompt: String,
+    }
+
+    let event: Event = serde_json::from_reader(std::io::BufReader::new(input)).ok()?;
+    if event.hook_event_name != "UserPromptSubmit" || event.session_id.trim().is_empty() {
+        return None;
+    }
+    Some(HookSubmission {
+        session_id: event.session_id,
+        prompt: event.prompt,
+    })
+}
+
+#[cfg(test)]
+mod receipt_hook_input_tests {
+    use super::read_hook_submission;
+
+    #[test]
+    fn reads_only_the_prompt_submission_event() {
+        let json = r#"{"hook_event_name":"UserPromptSubmit","session_id":"observed","prompt":"a\r\nb","transcript_path":"ignored"}"#;
+        let submission = read_hook_submission(json.as_bytes()).unwrap();
+        assert_eq!(submission.session_id, "observed");
+        assert_eq!(submission.prompt, "a\r\nb");
+        assert!(
+            read_hook_submission(json.replace("UserPromptSubmit", "Stop").as_bytes()).is_none()
+        );
+        assert!(read_hook_submission(json.replace("observed", " ").as_bytes()).is_none());
+        assert!(read_hook_submission(&b"not json"[..]).is_none());
     }
 }

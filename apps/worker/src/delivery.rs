@@ -432,3 +432,308 @@ native_routes = ["session-queue", "session-socket"]
         assert_eq!(native.calls(), [NativeRoute::SessionQueue]);
     }
 }
+
+/// Same-user receipt submission for installed agent hooks.
+#[cfg(unix)]
+pub mod hook_receipts {
+    use std::{
+        borrow::Cow,
+        fs::{self, File, OpenOptions},
+        io,
+        os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+        path::{Path, PathBuf},
+        time::Duration,
+    };
+
+    use azami_client::{
+        DeliveryHookEvidence, DeliveryReceipt, ReceiptSource, ReceiptStage,
+        RecordDeliveryReceiptRequest,
+    };
+    use azami_message::DeliveryFrame;
+    use serde::{Deserialize, Serialize};
+    use sha2::{Digest, Sha256};
+    use tokio::{
+        io::{AsyncReadExt as _, AsyncWriteExt as _},
+        net::{UnixListener, UnixStream},
+        time::timeout,
+    };
+
+    const MAX_REPORT_BYTES: usize = 8 * 1024;
+
+    /// Resolve the per-user endpoint without reading any credentials.
+    pub fn socket_path() -> Option<PathBuf> {
+        let directory = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .filter(|directory| directory.is_absolute())
+            .map(|directory| directory.join("azami-hooks"))
+            .or_else(|| {
+                let xdg = std::env::var_os("XDG_DATA_HOME");
+                let home = std::env::home_dir();
+                azami_config::credential_directory(xdg.as_deref().map(Path::new), home.as_deref())
+                    .and_then(|credentials| credentials.parent().map(|root| root.join("hooks")))
+            })?;
+        Some(directory.join("receipt.sock"))
+    }
+
+    fn local_uid() -> io::Result<u32> {
+        let (local, _peer) = UnixStream::pair()?;
+        Ok(local.peer_cred()?.uid())
+    }
+
+    /// A serialization boundary that carries neither the prompt nor a credential.
+    #[derive(Deserialize, Serialize)]
+    #[serde(deny_unknown_fields)]
+    struct HookReport<'a> {
+        #[serde(borrow)]
+        delivery_id: Cow<'a, str>,
+        #[serde(borrow)]
+        session_id: Cow<'a, str>,
+        #[serde(borrow)]
+        correlation_token: Cow<'a, str>,
+    }
+
+    /// Forward a framed prompt observation to the same user's Worker, silently.
+    pub async fn forward(path: &Path, session_id: &str, prompt: &str) {
+        let Some(frame) = DeliveryFrame::parse(prompt) else {
+            return;
+        };
+        if session_id.trim().is_empty() {
+            return;
+        }
+        let report = HookReport {
+            delivery_id: Cow::Borrowed(frame.delivery_id()),
+            session_id: Cow::Borrowed(session_id),
+            correlation_token: Cow::Borrowed(frame.correlation_token()),
+        };
+        let Ok(bytes) = serde_json::to_vec(&report) else {
+            return;
+        };
+        if bytes.len() > MAX_REPORT_BYTES {
+            return;
+        }
+        if let Ok(mut stream) = UnixStream::connect(path).await
+            && local_uid()
+                .ok()
+                .is_some_and(|uid| is_same_user(&stream, uid))
+        {
+            let _ = stream.write_all(&bytes).await;
+            let _ = stream.shutdown().await;
+        }
+    }
+
+    fn is_same_user(stream: &UnixStream, uid: u32) -> bool {
+        stream.peer_cred().is_ok_and(|peer| peer.uid() == uid)
+    }
+
+    /// An owner-only listener with one Worker process holding the endpoint.
+    pub struct Listener {
+        socket: UnixListener,
+        path: PathBuf,
+        uid: u32,
+        _lock: File,
+    }
+
+    impl Listener {
+        pub fn bind(path: &Path) -> io::Result<Self> {
+            let uid = local_uid()?;
+            let directory = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+            let parent = directory.parent().ok_or(io::ErrorKind::InvalidInput)?;
+            fs::create_dir_all(parent)?;
+            match fs::DirBuilder::new().mode(0o700).create(directory) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            }
+            let metadata = fs::symlink_metadata(directory)?;
+            if !metadata.is_dir() || metadata.uid() != uid || metadata.mode() & 0o077 != 0 {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+
+            let lock = OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .mode(0o600)
+                .open(directory.join("receipt.lock"))?;
+            lock.try_lock()?;
+            match fs::symlink_metadata(path) {
+                Ok(metadata) if metadata.file_type().is_socket() && metadata.uid() == uid => {
+                    fs::remove_file(path)?;
+                }
+                Ok(_) => return Err(io::ErrorKind::AlreadyExists.into()),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+            let socket = UnixListener::bind(path)?;
+            let listener = Self {
+                socket,
+                path: path.to_owned(),
+                uid,
+                _lock: lock,
+            };
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+            Ok(listener)
+        }
+
+        /// Receive complete local hook reports and submit their protocol evidence.
+        pub async fn serve(
+            self,
+            read_budget: Duration,
+            mut submit: impl AsyncFnMut(RecordDeliveryReceiptRequest),
+        ) -> io::Result<()> {
+            loop {
+                let (stream, _) = self.socket.accept().await?;
+                if !is_same_user(&stream, self.uid) {
+                    continue;
+                }
+                if let Ok(Some(request)) = timeout(read_budget, read_report(stream)).await {
+                    submit(request).await;
+                }
+            }
+        }
+    }
+
+    impl Drop for Listener {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+
+    async fn read_report(stream: UnixStream) -> Option<RecordDeliveryReceiptRequest> {
+        let mut bytes = Vec::new();
+        stream
+            .take((MAX_REPORT_BYTES + 1) as u64)
+            .read_to_end(&mut bytes)
+            .await
+            .ok()?;
+        if bytes.len() > MAX_REPORT_BYTES {
+            return None;
+        }
+        request_from_report(serde_json::from_slice(&bytes).ok()?)
+    }
+
+    fn request_from_report(report: HookReport<'_>) -> Option<RecordDeliveryReceiptRequest> {
+        let frame = DeliveryFrame::new(&report.delivery_id, &report.correlation_token)?;
+        if report.session_id.trim().is_empty() {
+            return None;
+        }
+        let token_digest = Sha256::digest(frame.correlation_token().as_bytes());
+        Some(RecordDeliveryReceiptRequest {
+            command_id: format!("hook-turn-started:{}", frame.delivery_id()),
+            receipt: DeliveryReceipt {
+                delivery_id: frame.delivery_id().to_owned(),
+                stage: ReceiptStage::TurnStarted.into(),
+                source: ReceiptSource::AgentHook.into(),
+                ..Default::default()
+            }
+            .into(),
+            hook_evidence: DeliveryHookEvidence {
+                session_id: report.session_id.into_owned(),
+                token_digest: token_digest.to_vec(),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        })
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        const TOKEN: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+        fn report(session: &str) -> HookReport<'_> {
+            HookReport {
+                delivery_id: Cow::Borrowed("delivery:42"),
+                session_id: Cow::Borrowed(session),
+                correlation_token: Cow::Borrowed(TOKEN),
+            }
+        }
+
+        #[test]
+        fn sends_only_digest_and_observed_session_with_stable_command_identity() {
+            let first = request_from_report(report("observed")).unwrap();
+            let retry = request_from_report(report("observed")).unwrap();
+            assert_eq!(first, retry);
+            let receipt = first.receipt.as_option().unwrap();
+            assert_eq!(receipt.delivery_id, "delivery:42");
+            assert_eq!(receipt.stage.as_known(), Some(ReceiptStage::TurnStarted));
+            assert_eq!(receipt.source.as_known(), Some(ReceiptSource::AgentHook));
+            let evidence = first.hook_evidence.as_option().unwrap();
+            assert_eq!(evidence.session_id, "observed");
+            assert_eq!(
+                evidence.token_digest,
+                Sha256::digest(TOKEN.as_bytes()).to_vec()
+            );
+            assert!(!format!("{first:?}").contains(TOKEN));
+
+            let replacement = request_from_report(report("replacement")).unwrap();
+            assert_eq!(replacement.command_id, first.command_id);
+            assert_ne!(replacement.hook_evidence, first.hook_evidence);
+        }
+
+        #[tokio::test]
+        async fn owner_only_listener_forwards_framed_reports() {
+            let root = std::env::temp_dir().join(format!(
+                "azh-worker-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_millis()
+            ));
+            let path = root.join("hooks/receipt.sock");
+            let listener = Listener::bind(&path).unwrap();
+            assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+            assert!(Listener::bind(&path).is_err());
+
+            let (send, mut received) = tokio::sync::mpsc::unbounded_channel();
+            let service = tokio::spawn(listener.serve(
+                Duration::from_secs(3),
+                async move |request| {
+                    send.send(request).unwrap();
+                },
+            ));
+            forward(&path, "observed", "ordinary prompt").await;
+            let lookalike = format!("[azami-delivery:v1 delivery:fake {TOKEN}]");
+            forward(
+                &path,
+                "observed",
+                &format!("body\n\n{lookalike}\nmore body"),
+            )
+            .await;
+            let mut incomplete = UnixStream::connect(&path).await.unwrap();
+            incomplete
+                .write_all(br#"{"delivery_id":"delivery:fake","session_id":"observed"}"#)
+                .await
+                .unwrap();
+            incomplete.shutdown().await.unwrap();
+            let prompt = DeliveryFrame::new("delivery:42", TOKEN)
+                .unwrap()
+                .append_to("body");
+            forward(&path, "observed", &prompt).await;
+            let accepted = timeout(Duration::from_secs(5), received.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(accepted, request_from_report(report("observed")).unwrap());
+            assert!(received.try_recv().is_err());
+
+            service.abort();
+            assert!(service.await.unwrap_err().is_cancelled());
+            assert!(!path.exists());
+            fs::remove_file(root.join("hooks/receipt.lock")).unwrap();
+            fs::remove_dir(root.join("hooks")).unwrap();
+            fs::remove_dir(root).unwrap();
+        }
+
+        #[test]
+        fn rejects_empty_session_or_malformed_token_before_sending() {
+            assert!(request_from_report(report(" ")).is_none());
+            let mut malformed = report("observed");
+            malformed.correlation_token = Cow::Borrowed("invalid");
+            assert!(request_from_report(malformed).is_none());
+        }
+    }
+}

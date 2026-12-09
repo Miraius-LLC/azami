@@ -35,6 +35,7 @@ async fn main() -> ExitCode {
                 | Command::Assign(_)
                 | Command::Report(_)
                 | Command::Inbox(_)
+                | Command::HookReceipt
         ))
     );
     let result = match invocation.command {
@@ -179,6 +180,23 @@ async fn run(
             write_run_status(&client, run, io::stdout().lock(), json, language).await
         }
         Command::Worker { config, action } => run_worker(config.as_deref(), action, json).await,
+        Command::Install {
+            target: azami_cli::InstallTarget::Hooks,
+        } => azami_cli::install_agent_hooks(),
+        Command::HookReceipt => {
+            #[cfg(unix)]
+            if let Some(submission) = azami_cli::read_hook_submission(std::io::stdin().lock())
+                && let Some(socket) = azami_worker::hook_receipts::socket_path()
+            {
+                azami_worker::hook_receipts::forward(
+                    &socket,
+                    &submission.session_id,
+                    &submission.prompt,
+                )
+                .await;
+            }
+            Ok(())
+        }
     }
 }
 
@@ -400,7 +418,25 @@ async fn run_worker(
             // are not installed by this entry point.
             let client = client.with_delivery_offers();
             let worker = std::sync::Mutex::new(None::<azami_client::ConnectedWorker>);
-            azami_worker::run_connection_with_host(
+            #[cfg(unix)]
+            let (hook_listener, hook_deadline) = {
+                let path = azami_worker::hook_receipts::socket_path()
+                    .ok_or_else(|| worker_failure(ClientError::InvalidConfiguration))?;
+                let listener = azami_worker::hook_receipts::Listener::bind(&path)
+                    .map_err(|_| worker_failure(ClientError::InvalidConfiguration))?;
+                let deadline =
+                    std::time::Duration::from_millis(settings.delivery_deadline_ms.value.get());
+                (listener, deadline)
+            };
+            #[cfg(unix)]
+            let listener = hook_listener.serve(hook_deadline, async |request| {
+                let connected = worker.lock().expect("Worker connection mutex").clone();
+                if let Some(connected) = connected {
+                    // The server compares the evidence against the durable binding.
+                    let _ = connected.record_delivery_receipt(request).await;
+                }
+            });
+            let connection = azami_worker::run_connection_with_host(
                 &client,
                 timing,
                 host,
@@ -416,9 +452,15 @@ async fn run_worker(
                         .ok_or(ClientError::ProtocolIncompatible)?;
                     azami_worker::defer_unroutable_offer(&connected, delivery).await
                 },
-            )
-            .await
-            .map_err(|error| Failure::Worker {
+            );
+            #[cfg(unix)]
+            let result = tokio::select! {
+                result = connection => result,
+                _ = listener => Err(ClientError::Unavailable),
+            };
+            #[cfg(not(unix))]
+            let result = connection.await;
+            result.map_err(|error| Failure::Worker {
                 error,
                 retry_command: deployment.is_none().then_some("azami worker"),
             })

@@ -2076,6 +2076,9 @@ mod worker_connection {
             fn drop(&mut self) {
                 let _ = std::fs::remove_file(self.0.join("herdr/herdr.sock"));
                 let _ = std::fs::remove_file(self.0.join("azami/worker-origin"));
+                let _ = std::fs::remove_file(self.0.join("azami-hooks/receipt.sock"));
+                let _ = std::fs::remove_file(self.0.join("azami-hooks/receipt.lock"));
+                let _ = std::fs::remove_dir(self.0.join("azami-hooks"));
                 let _ = std::fs::remove_dir(self.0.join("herdr"));
                 let _ = std::fs::remove_dir(self.0.join("azami"));
                 let _ = std::fs::remove_dir(&self.0);
@@ -2127,7 +2130,8 @@ mod worker_connection {
             let mut command = fixture.directory.azami();
             command
                 .args(["worker", "--config", "worker.toml"])
-                .env("XDG_CONFIG_HOME", &socket_fixture.0);
+                .env("XDG_CONFIG_HOME", &socket_fixture.0)
+                .env("XDG_RUNTIME_DIR", &socket_fixture.0);
             if explicit {
                 command
                     .env("AZAMI_WORKER_PROVIDER_SOCKET", &socket)
@@ -2440,4 +2444,153 @@ fn config_explain_uses_defaults_without_creating_configuration_files() {
     ] {
         assert!(!fixture.0.join(relative).exists(), "created {relative}");
     }
+}
+
+#[test]
+fn hook_install_preserves_handlers_and_is_idempotent() {
+    let fixture = ServerConfigFixture::new("install-hooks");
+    let original = r#"{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"other-hook"}]}],"Stop":[]},"custom":true}"#;
+    let paths = ["claude/settings.json", "codex/hooks.json"];
+    for path in paths {
+        fixture.write(path, original);
+    }
+    let install = || {
+        fixture
+            .azami()
+            .args(["install", "hooks"])
+            .env("CLAUDE_CONFIG_DIR", fixture.0.join("claude"))
+            .env("CODEX_HOME", fixture.0.join("codex"))
+            .output()
+            .unwrap()
+    };
+    let first = install();
+    assert!(first.status.success(), "{:?}", first.stderr);
+    let configured = paths.map(|path| std::fs::read_to_string(fixture.0.join(path)).unwrap());
+    for file in &configured {
+        assert!(file.contains("other-hook"));
+        assert!(file.contains("\"Stop\": []"));
+        assert!(file.contains("\"custom\": true"));
+        assert_eq!(file.matches("azami hook-receipt").count(), 1);
+    }
+    assert!(install().status.success());
+    assert_eq!(
+        configured,
+        paths.map(|path| std::fs::read_to_string(fixture.0.join(path)).unwrap())
+    );
+}
+
+#[test]
+fn hook_install_does_not_replace_an_invalid_config() {
+    let fixture = ServerConfigFixture::new("invalid-hooks");
+    fixture.write("claude/settings.json", "{}");
+    let invalid = r#"{"hooks":{"UserPromptSubmit":null}}"#;
+    fixture.write("codex/hooks.json", invalid);
+    let output = fixture
+        .azami()
+        .args(["install", "hooks"])
+        .env("CLAUDE_CONFIG_DIR", fixture.0.join("claude"))
+        .env("CODEX_HOME", fixture.0.join("codex"))
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert_eq!(
+        std::fs::read_to_string(fixture.0.join("claude/settings.json")).unwrap(),
+        "{}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(fixture.0.join("codex/hooks.json")).unwrap(),
+        invalid
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn hook_receipt_sends_only_framed_metadata_to_the_local_worker() {
+    use std::io::Write;
+    use std::process::Stdio;
+    use std::time::Duration;
+
+    use azami_client::{ReceiptSource, ReceiptStage};
+    use azami_worker::hook_receipts::Listener;
+
+    let fixture = ServerConfigFixture::new("hook-receipt");
+    let runtime = std::env::temp_dir().join(format!(
+        "azh-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis()
+    ));
+    let socket = runtime.join("azami-hooks/receipt.sock");
+    struct SocketFixture(std::path::PathBuf);
+    impl Drop for SocketFixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(self.0.join("azami-hooks/receipt.sock"));
+            let _ = std::fs::remove_file(self.0.join("azami-hooks/receipt.lock"));
+            let _ = std::fs::remove_dir(self.0.join("azami-hooks"));
+            let _ = std::fs::remove_dir(&self.0);
+        }
+    }
+    let _cleanup = SocketFixture(runtime.clone());
+    std::fs::create_dir(&runtime).unwrap();
+    let listener = Listener::bind(&socket).unwrap();
+    let (submitted, mut requests) = tokio::sync::mpsc::unbounded_channel();
+    let serve = tokio::spawn(
+        listener.serve(Duration::from_secs(2), async move |request| {
+            submitted.send(request).unwrap();
+        }),
+    );
+    let mut child = fixture
+        .azami()
+        .args(["hook-receipt", "--json"])
+        .env("XDG_RUNTIME_DIR", &runtime)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let token = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let input = format!(
+        r#"{{"hook_event_name":"UserPromptSubmit","session_id":"observed","prompt":"private-value\n\n[azami-delivery:v1 delivery:42 {token}]"}}"#
+    );
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success() && output.stdout.is_empty() && output.stderr.is_empty());
+    let request = tokio::time::timeout(Duration::from_secs(2), requests.recv())
+        .await
+        .expect("Worker did not receive the hook submission")
+        .unwrap();
+    assert_eq!(request.command_id, "hook-turn-started:delivery:42");
+    let receipt = request.receipt.as_option().unwrap();
+    assert_eq!(receipt.delivery_id, "delivery:42");
+    assert_eq!(receipt.stage.as_known(), Some(ReceiptStage::TurnStarted));
+    assert_eq!(receipt.source.as_known(), Some(ReceiptSource::AgentHook));
+    let evidence = request.hook_evidence.as_option().unwrap();
+    assert_eq!(evidence.session_id, "observed");
+    assert_eq!(
+        evidence.token_digest,
+        [
+            0xff, 0xe0, 0x54, 0xfe, 0x7a, 0xe0, 0xcb, 0x6d, 0xc6, 0x5c, 0x3a, 0xf9, 0xb6, 0x1d,
+            0x52, 0x09, 0xf4, 0x39, 0x85, 0x1d, 0xb4, 0x3d, 0x0b, 0xa5, 0x99, 0x73, 0x37, 0xdf,
+            0x15, 0x46, 0x68, 0xeb
+        ]
+    );
+
+    let output = fixture
+        .azami()
+        .args(["hook-receipt", "--json"])
+        .env("XDG_RUNTIME_DIR", &runtime)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(output.status.success() && output.stdout.is_empty() && output.stderr.is_empty());
+    assert!(requests.try_recv().is_err());
+    serve.abort();
+    assert!(serve.await.unwrap_err().is_cancelled());
 }

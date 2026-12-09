@@ -9,6 +9,8 @@ mod observations;
 
 pub use catalog::product_catalog;
 pub use connection::{run_connection, run_connection_with_host};
+#[cfg(unix)]
+pub use delivery::hook_receipts;
 pub use delivery::{
     DeferralReason, DeliveryDisposition, NativeDelivery, defer_unroutable_offer, route_delivery,
 };
