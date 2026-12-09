@@ -11,10 +11,11 @@ pub use azami_protocol::azami::v1::{
 };
 use azami_protocol::azami::v1::{
     EnrollRequest, EnrollmentScope, EnrollmentServiceClient, ExchangeMemberCredentialRequest,
-    FormationServiceClient, HandshakeRequest, HandshakeResponse, HandshakeServiceClient,
-    ListAssignmentReportsRequest, ListAssignmentReportsResponse, PeerCompatibility,
-    StartRunRequest, StartRunResponse, SubscribeDeliveriesRequest, WorkerHeartbeatRequest,
-    WorkerServiceClient, enroll_response, handshake_response::Outcome,
+    FormationServiceClient, GetMemberCredentialGenerationRequest, HandshakeRequest,
+    HandshakeResponse, HandshakeServiceClient, ListAssignmentReportsRequest,
+    ListAssignmentReportsResponse, PeerCompatibility, StartRunRequest, StartRunResponse,
+    SubscribeDeliveriesRequest, WorkerHeartbeatRequest, WorkerServiceClient, enroll_response,
+    handshake_response::Outcome,
 };
 use azami_protocol::{
     ENROLLMENT_CAPABILITY, ENROLLMENT_CREDENTIAL_HEADER, MEMBER_CREDENTIAL_HEADER,
@@ -474,6 +475,25 @@ impl Client {
         }
     }
 
+    /// Read the active generation before verifying a local Member binding.
+    pub async fn member_credential_generation(&self) -> Result<String, ClientError> {
+        let response = self
+            .member_credential_unary(async |client, options| {
+                client
+                    .get_member_credential_generation_with_options(
+                        GetMemberCredentialGenerationRequest::default(),
+                        options,
+                    )
+                    .await
+                    .map(|response| response.into_owned())
+            })
+            .await?;
+        if response.connection_generation.is_empty() {
+            return Err(ClientError::ProtocolIncompatible);
+        }
+        Ok(response.connection_generation)
+    }
+
     /// Exchange a locally verified binding using this client's Worker credential.
     ///
     /// This call uses the server's current Worker connection and cannot replace
@@ -484,33 +504,25 @@ impl Client {
         member_id: &str,
         pane_id: &str,
         session_id: &str,
+        connection_generation: &str,
     ) -> Result<Credential, ClientError> {
-        if !matches!(self.credential, Credential::Worker(_)) {
-            return Err(ClientError::AuthenticationFailed);
-        }
-        let deadline = deadline_after(self.unary_budget)?;
-        let (transport, config, bearer) = self.prepare()?;
-        let client = WorkerServiceClient::new(transport, config);
-        let response = timeout_at(
-            deadline,
-            client.exchange_member_credential_with_options(
-                ExchangeMemberCredentialRequest {
-                    run_id: run_id.to_owned(),
-                    member_id: member_id.to_owned(),
-                    pane_id: pane_id.to_owned(),
-                    session_id: session_id.to_owned(),
-                    ..Default::default()
-                },
-                call_options(&bearer, deadline)?,
-            ),
-        )
-        .await
-        .map_err(|_| ClientError::DeadlineExceeded)?
-        .map_err(|error| match error.code {
-            ErrorCode::PermissionDenied => ClientError::MemberCredentialRejected,
-            ErrorCode::Unimplemented => ClientError::ProtocolIncompatible,
-            _ => worker_rpc_error(error),
-        })?;
+        let response = self
+            .member_credential_unary(async |client, options| {
+                client
+                    .exchange_member_credential_with_options(
+                        ExchangeMemberCredentialRequest {
+                            run_id: run_id.to_owned(),
+                            member_id: member_id.to_owned(),
+                            pane_id: pane_id.to_owned(),
+                            session_id: session_id.to_owned(),
+                            connection_generation: connection_generation.to_owned(),
+                            ..Default::default()
+                        },
+                        options,
+                    )
+                    .await
+            })
+            .await?;
         let (headers, _, _) = response.into_owned_parts();
         headers
             .get(MEMBER_CREDENTIAL_HEADER)
@@ -518,6 +530,29 @@ impl Client {
             .filter(|value| !value.is_empty())
             .map(|value| Credential::Member(SecretString::from(value)))
             .ok_or(ClientError::ProtocolIncompatible)
+    }
+
+    async fn member_credential_unary<T>(
+        &self,
+        call: impl AsyncFnOnce(
+            WorkerServiceClient<OriginTransport>,
+            CallOptions,
+        ) -> Result<T, ConnectError>,
+    ) -> Result<T, ClientError> {
+        if !matches!(self.credential, Credential::Worker(_)) {
+            return Err(ClientError::AuthenticationFailed);
+        }
+        let deadline = deadline_after(self.unary_budget)?;
+        let (transport, config, bearer) = self.prepare()?;
+        let client = WorkerServiceClient::new(transport, config);
+        timeout_at(deadline, call(client, call_options(&bearer, deadline)?))
+            .await
+            .map_err(|_| ClientError::DeadlineExceeded)?
+            .map_err(|error| match error.code {
+                ErrorCode::PermissionDenied => ClientError::MemberCredentialRejected,
+                ErrorCode::Unimplemented => ClientError::ProtocolIncompatible,
+                _ => worker_rpc_error(error),
+            })
     }
 
     /// Negotiate a generation and report this Worker's resources.

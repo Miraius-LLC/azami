@@ -15,9 +15,10 @@ pub async fn exchange_member_credential(
     pane: &TargetId,
     session: &SessionId,
 ) -> Result<Option<Credential>, ClientError> {
+    let generation = worker_client.member_credential_generation().await?;
     request_member_credential(host, pane, session, async |pane, session| {
         worker_client
-            .exchange_member_credential(run_id, member_id, &pane.0, &session.0)
+            .exchange_member_credential(run_id, member_id, &pane.0, &session.0, &generation)
             .await
     })
     .await

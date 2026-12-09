@@ -28,12 +28,13 @@ use azami_protocol::{
     azami::v1::{
         EnrollRequest, EnrollResponse, Enrollment, EnrollmentRejection, EnrollmentScope,
         EnrollmentService, EnrollmentServiceExt, ExchangeMemberCredentialRequest,
-        ExchangeMemberCredentialResponse, HandshakeRejection, HandshakeRequest, HandshakeResponse,
-        HandshakeService, HandshakeServiceExt, PeerCompatibility, RecordDeliveryReceiptRequest,
-        RecordDeliveryReceiptResponse, ReportObservationsRequest, ReportObservationsResponse,
-        SubscribeDeliveriesRequest, WorkerConnection, WorkerHeartbeatRequest,
-        WorkerHeartbeatResponse, WorkerService, WorkerServiceExt, enroll_response,
-        enrollment_rejection, handshake_rejection, handshake_response,
+        ExchangeMemberCredentialResponse, GetMemberCredentialGenerationRequest,
+        GetMemberCredentialGenerationResponse, HandshakeRejection, HandshakeRequest,
+        HandshakeResponse, HandshakeService, HandshakeServiceExt, PeerCompatibility,
+        RecordDeliveryReceiptRequest, RecordDeliveryReceiptResponse, ReportObservationsRequest,
+        ReportObservationsResponse, SubscribeDeliveriesRequest, WorkerConnection,
+        WorkerHeartbeatRequest, WorkerHeartbeatResponse, WorkerService, WorkerServiceExt,
+        enroll_response, enrollment_rejection, handshake_rejection, handshake_response,
     },
 };
 use azami_storage::{Storage, WorkerPairingOutcome};
@@ -169,12 +170,13 @@ impl WorkerConnections {
     fn with_active_projection<T>(
         &self,
         node_id: &str,
-        read: impl FnOnce(&ObservationProjection) -> T,
+        read: impl FnOnce(&str, &ObservationProjection) -> T,
     ) -> Option<T> {
         let nodes = self.nodes();
         let node = nodes.get(node_id)?;
         let connection = node.connection.as_ref()?;
-        (*connection.deadline.borrow() > Instant::now()).then(|| read(&node.projection))
+        (*connection.deadline.borrow() > Instant::now())
+            .then(|| read(&connection.generation, &node.projection))
     }
 
     pub(crate) fn disconnect(&self, node_id: &str, generation: &str) {
@@ -391,7 +393,7 @@ impl WorkerTransport {
         let seat = MemberBinding::from_run(&run, &member).ok_or(StatusCode::UNAUTHORIZED)?;
         let accepted = self
             .connections
-            .with_active_projection(&seat.node_id, |projection| {
+            .with_active_projection(&seat.node_id, |_, projection| {
                 self.members
                     .lock()
                     .expect("Member credentials mutex")
@@ -593,6 +595,23 @@ impl WorkerService for WorkerTransport {
         Response::ok(WorkerHeartbeatResponse::default())
     }
 
+    async fn get_member_credential_generation<'a>(
+        &'a self,
+        ctx: RequestContext,
+        _request: ServiceRequest<'_, GetMemberCredentialGenerationRequest>,
+    ) -> ServiceResult<impl Encodable<GetMemberCredentialGenerationResponse> + Send + use<'a>> {
+        let _admission = self.admission.lock().await;
+        let node = self.authenticate(&ctx).await?;
+        let connection_generation = self
+            .connections
+            .with_active_projection(&node, |generation, _| generation.to_owned())
+            .ok_or_else(member_binding_rejected)?;
+        Response::ok(GetMemberCredentialGenerationResponse {
+            connection_generation,
+            ..Default::default()
+        })
+    }
+
     async fn exchange_member_credential<'a>(
         &'a self,
         ctx: RequestContext,
@@ -619,7 +638,10 @@ impl WorkerService for WorkerTransport {
         };
         let token = self
             .connections
-            .with_active_projection(&node, |projection| {
+            .with_active_projection(&node, |generation, projection| {
+                if generation != request.connection_generation {
+                    return Err(member_binding_rejected());
+                }
                 let now = std::time::Instant::now();
                 let authorization = PendingMemberCredential::prepare(&node, &seat, projection)
                     .and_then(|pending| {
@@ -766,7 +788,8 @@ mod tests {
             FormationDefinition, RoleId, RunStart, SeatBinding, SeatingActor, SeatingChange,
         };
         use azami_protocol::azami::v1::{
-            ExchangeMemberCredentialRequestOwnedView, HandshakeRequestOwnedView,
+            ExchangeMemberCredentialRequestOwnedView,
+            GetMemberCredentialGenerationResponseOwnedView, HandshakeRequestOwnedView,
             HandshakeResponseOwnedView,
         };
 
@@ -833,13 +856,13 @@ mod tests {
         transport
             .connections
             .connect("node", "generation", WorkerResources::default(), Vec::new());
-        let observe = |sequence, session: &str| {
+        let observe = |generation: &str, sequence, session: &str| {
             let mut nodes = transport.connections.nodes();
             let projection = &mut nodes.get_mut("node").unwrap().projection;
             assert_eq!(
                 projection.report(
                     "node",
-                    "generation",
+                    generation,
                     sequence,
                     ObservationReport::Snapshot(vec![PaneObservation {
                         pane_id: "pane".into(),
@@ -854,7 +877,7 @@ mod tests {
                 ReportOutcome::Accepted,
             );
         };
-        observe(1, "session");
+        observe("generation", 1, "session");
 
         let expected = RunPrincipal::Member {
             run,
@@ -893,21 +916,36 @@ mod tests {
                 .header("content-type", "application/proto")
                 .header("connect-protocol-version", "1")
         };
-        let exchange = |bearer: &str, session: &str| {
+        let get_generation = async || {
+            let response = unary("WorkerService/GetMemberCredentialGeneration", worker)
+                .body(Vec::new())
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            GetMemberCredentialGenerationResponseOwnedView::decode(response.bytes().await.unwrap())
+                .unwrap()
+                .to_owned_message()
+                .connection_generation
+        };
+        let exchange = |bearer: &str, generation: &str, session: &str| {
             let request = ExchangeMemberCredentialRequestOwnedView::from_owned(
                 &ExchangeMemberCredentialRequest {
                     run_id: "run".into(),
                     member_id: "member".into(),
                     pane_id: "pane".into(),
                     session_id: session.into(),
+                    connection_generation: generation.into(),
                     ..Default::default()
                 },
             )
             .unwrap();
             unary("WorkerService/ExchangeMemberCredential", bearer).body(request.into_bytes())
         };
+        let generation = get_generation().await;
+        assert_eq!(generation, "generation");
         assert_eq!(
-            exchange("unknown", "session")
+            exchange("unknown", &generation, "session")
                 .send()
                 .await
                 .unwrap()
@@ -915,14 +953,17 @@ mod tests {
             StatusCode::UNAUTHORIZED
         );
         assert_eq!(
-            exchange(worker, "wrong-session")
+            exchange(worker, &generation, "wrong-session")
                 .send()
                 .await
                 .unwrap()
                 .status(),
             StatusCode::FORBIDDEN
         );
-        let issued = exchange(worker, "session").send().await.unwrap();
+        let issued = exchange(worker, &generation, "session")
+            .send()
+            .await
+            .unwrap();
         assert_eq!(issued.status(), StatusCode::OK);
         let token = issued.headers()[MEMBER_CREDENTIAL_HEADER].to_str().unwrap();
         let handshake = HandshakeRequestOwnedView::from_owned(&HandshakeRequest {
@@ -953,13 +994,55 @@ mod tests {
             member_route().send().await.unwrap().status(),
             StatusCode::NO_CONTENT
         );
-        observe(2, "replacement");
+        // Keep the seat identical across replacement so the generation is
+        // the only reason for rejecting the delayed exchange.
+        let before_reconnect = get_generation().await;
+        transport.connections.connect(
+            "node",
+            "next-generation",
+            WorkerResources::default(),
+            Vec::new(),
+        );
+        observe("next-generation", 1, "session");
+        let delayed = exchange(worker, &before_reconnect, "session")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(delayed.status(), StatusCode::FORBIDDEN);
+        assert!(!delayed.headers().contains_key(MEMBER_CREDENTIAL_HEADER));
         assert_eq!(
             member_route().send().await.unwrap().status(),
             StatusCode::UNAUTHORIZED
         );
+        let current = get_generation().await;
+        assert_eq!(current, "next-generation");
+        let stale = exchange(worker, &generation, "session")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(stale.status(), StatusCode::FORBIDDEN);
+        assert!(!stale.headers().contains_key(MEMBER_CREDENTIAL_HEADER));
+        let renewed = exchange(worker, &current, "session").send().await.unwrap();
+        assert_eq!(renewed.status(), StatusCode::OK);
+        let renewed_token = renewed.headers()[MEMBER_CREDENTIAL_HEADER]
+            .to_str()
+            .unwrap();
+        observe(&current, 2, "replacement");
         assert_eq!(
-            exchange(worker, "session").send().await.unwrap().status(),
+            http.get(format!("{origin}/principal"))
+                .bearer_auth(renewed_token)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            exchange(worker, &current, "session")
+                .send()
+                .await
+                .unwrap()
+                .status(),
             StatusCode::FORBIDDEN
         );
         server.abort();
