@@ -10,15 +10,17 @@ use std::{
 
 use azami_cli::{
     Command, ConfigCommand, Failure, Language, LocalConfig, RunSubcommand, ServerCommand,
-    SuccessReport, WorkerCommand, end_run, explain_config, operator_client, write_json,
-    write_run_end_result,
+    SuccessReport, WorkerCommand, end_run, explain_config, member_client, operator_client,
+    write_json, write_run_end_result,
 };
 use azami_client::{Client, ClientError, Credential};
 use azami_config::{
     CLIENT_TOKEN_ENV, CredentialScope, CredentialStore, CredentialTarget, Environment, Invocation,
-    WORKER_PROVIDER_SOCKET_ENV, WorkerDeployment, canonical_worker_origin, load_worker_deployment,
-    load_worker_origin, resolve, resolve_worker, save_worker_origin, user_config_path,
+    ResolvedSettings, WORKER_PROVIDER_SOCKET_ENV, WorkerDeployment, canonical_worker_origin,
+    load_worker_deployment, load_worker_origin, resolve, resolve_worker, save_worker_origin,
+    user_config_path,
 };
+use azami_plugin::{SessionId, TargetId, WorkerHost};
 use azami_server::{ListenerConfigError, MigrationRemediation, StorageError};
 use secrecy::{ExposeSecret as _, SecretString};
 
@@ -249,18 +251,7 @@ async fn run_worker(
                     }
                 })?,
             };
-            let target = CredentialTarget::new(&origin, CredentialScope::Worker)
-                .map_err(worker_config_failure)?;
-            let credential = CredentialStore::from_environment()
-                .resolve(&target, None, None, false)
-                .map_err(|_| Failure::WorkerCredentialStore)?
-                .ok_or_else(|| worker_failure(ClientError::AuthenticationFailed))?;
-            let client = Client::new(
-                target.origin().as_str(),
-                unary_deadline_ms,
-                Credential::Worker(credential.secret),
-            )
-            .map_err(worker_failure)?;
+            let client = enrolled_worker_client(&origin, unary_deadline_ms)?;
             let shutdown = worker_shutdown()?;
             azami_worker::run_connection(
                 &client,
@@ -279,6 +270,52 @@ async fn run_worker(
             })
         }
     }
+}
+
+/// Acquire a Member client at the configured origin for Formation command dispatch.
+///
+/// Dispatch supplies the selected local host and binding. Credential exchange
+/// only acquires authority for a later Run operation.
+///
+/// # Errors
+///
+/// Returns a configuration, Worker enrollment, or Member exchange failure.
+pub async fn formation_member_client(
+    settings: &ResolvedSettings<'_>,
+    host: &dyn WorkerHost,
+    run_id: &str,
+    member_id: &str,
+    pane: &TargetId,
+    session: &SessionId,
+) -> Result<Client, Failure> {
+    let server = settings.server_url.as_ref().ok_or(Failure::Client {
+        error: ClientError::InvalidConfiguration,
+        retry_command: None,
+        inspect_command: None,
+    })?;
+    let worker = enrolled_worker_client(
+        server.value.as_str(),
+        settings.unary_deadline_ms.value.get(),
+    )?;
+    let exchange =
+        azami_worker::exchange_member_credential(host, &worker, run_id, member_id, pane, session)
+            .await;
+    member_client(settings, exchange)
+}
+
+fn enrolled_worker_client(origin: &str, unary_deadline_ms: u64) -> Result<Client, Failure> {
+    let target =
+        CredentialTarget::new(origin, CredentialScope::Worker).map_err(worker_config_failure)?;
+    let credential = CredentialStore::from_environment()
+        .resolve(&target, None, None, false)
+        .map_err(|_| Failure::WorkerCredentialStore)?
+        .ok_or_else(|| worker_failure(ClientError::AuthenticationFailed))?;
+    Client::new(
+        target.origin().as_str(),
+        unary_deadline_ms,
+        Credential::Worker(credential.secret),
+    )
+    .map_err(worker_failure)
 }
 
 fn worker_deployment(path: Option<&Path>) -> Result<azami_config::WorkerTiming, Failure> {
@@ -355,4 +392,46 @@ fn log_server_failure(error: io::Error, readiness_probe: bool) -> Failure {
     };
     tracing::error!(%code, %error, retryable = report.retry_safe, next = report.next_commands[0]);
     failure
+}
+
+#[cfg(test)]
+mod formation_tests {
+    use azami_config::ResolveInputs;
+    use azami_plugin::{
+        HostFuture, HostUnavailable, ObservationSubscription, Submission, SubmissionOutcome,
+    };
+
+    use super::*;
+
+    struct UnexpectedHost;
+
+    impl WorkerHost for UnexpectedHost {
+        fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
+            panic!("missing Formation settings must stop before host observation")
+        }
+
+        fn submit<'a>(&'a self, _: Submission<'a>) -> HostFuture<'a, SubmissionOutcome> {
+            panic!("Member credential exchange must not submit input")
+        }
+    }
+
+    #[tokio::test]
+    async fn missing_formation_origin_stops_before_worker_exchange() {
+        let environment = Environment::default();
+        let invocation = Invocation::default();
+        let settings = resolve(ResolveInputs::default(), &environment, &invocation).unwrap();
+        let failure = formation_member_client(
+            &settings,
+            &UnexpectedHost,
+            "run",
+            "member",
+            &TargetId("pane".into()),
+            &SessionId("session".into()),
+        )
+        .await
+        .err()
+        .unwrap();
+
+        assert_eq!(failure.report().code, "invalid_configuration");
+    }
 }

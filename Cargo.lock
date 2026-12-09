@@ -371,6 +371,7 @@ dependencies = [
  "azami-config",
  "azami-core",
  "azami-mcp",
+ "azami-plugin",
  "azami-plugin-herdr",
  "azami-server",
  "azami-worker",

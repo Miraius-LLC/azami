@@ -15,6 +15,7 @@ azami-cli = { path = "../cli" }
 azami-client = { path = "../../packages/client" }
 azami-config = { path = "../../packages/config" }
 azami-core.workspace = true
+azami-plugin.workspace = true
 azami-plugin-herdr.workspace = true
 azami-server.workspace = true
 azami-worker = { path = "../worker" }

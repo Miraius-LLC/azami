@@ -20,7 +20,7 @@ pub use catalog::product_catalog;
 use clap::{FromArgMatches, Parser, Subcommand};
 pub use config::{ConfigCommand, LocalConfig, explain_config};
 pub use failure::{Failure, FailureReport};
-pub use formation::{RunSubcommand, end_run, operator_client, write_run_end_result};
+pub use formation::{RunSubcommand, end_run, member_client, operator_client, write_run_end_result};
 pub use output::{SuccessReport, write_json};
 
 const JSON_OPTION: &str = "json";
