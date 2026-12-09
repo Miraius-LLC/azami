@@ -24,7 +24,7 @@
 ## 3. Failure handling and verification
 
 - [ ] 3.1 Expose stable typed failures with actionable commands in CLI terminal and JSON output. Update the shared CLI failure classification.
-- [ ] 3.2 Verify configuration and adapter boundaries with provider-neutral session fixtures.
+- [x] 3.2 Verify configuration and adapter boundaries with provider-neutral session fixtures.
 - [ ] 3.3 Measure command, write-lock, Git verification, and replay latency on a controlled host against the provisional budgets. Publish the record and fixtures in `docs/experiments/formation/`.
 - [x] 3.4 Run the [SQLite replay fixture](../../../docs/experiments/formation/run-lifecycle-replay.md) for the ledger and application portion of single-host acceptance. Reopen the ledger after losing an Assignment reply and verify that command retries preserve the recorded result without appending another Event.
 - [ ] 3.4.1 Use the [shared single-host acceptance](../../../docs/roadmap/v0-0-2.md#v002-live-session-checks) for live evidence of interrupted Delivery, Receipt reconciliation, deferral, and Integration after the relevant server paths are available.

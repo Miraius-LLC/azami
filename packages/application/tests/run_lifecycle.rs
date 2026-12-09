@@ -1,13 +1,17 @@
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    collections::BTreeMap,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
-use azami_application::{LoadRunError, RunLifecycle};
+use azami_application::{LoadRunError, RunLifecycle, SessionObservation};
 use azami_formation::{
     FormationDefinition, MemberId, ReplayError, RoleId, RunEvent, RunId, RunStart, RunTransition,
+    SeatBinding,
 };
-use azami_storage::{LedgerActor, MigrationMode, NewLedgerEvent, Storage};
+use azami_storage::{LedgerActor, LedgerEvent, MigrationMode, NewLedgerEvent, Storage};
 
 #[tokio::test]
 async fn loads_a_run_from_stored_start_and_seating_events() {
@@ -89,8 +93,53 @@ fn event(run: &RunId, id: &str, transition: RunTransition) -> NewLedgerEvent {
 
 #[tokio::test]
 async fn replays_an_atomic_swap_and_retries_it_after_reopening_the_ledger() {
-    use azami_application::{InitialSeating, SeatingCommand, SessionObservation, observe_session};
-    use azami_formation::{SeatBinding, SeatingActor, SeatingChange, SeatingError};
+    let observed = |pane: &str, session: &str| SessionObservation {
+        binding: SeatBinding {
+            node_id: "test-node".into(),
+            pane_id: pane.into(),
+            session_id: session.into(),
+        },
+        revision: format!("current-{pane}"),
+    };
+    let sessions = [
+        observed("lead-pane", "lead-session"),
+        observed("worker-pane", "worker-session"),
+    ];
+    let snapshot_events = exercise_atomic_swap(&sessions, |node, pane| {
+        sessions
+            .iter()
+            .find(|observation| {
+                observation.binding.node_id == node && observation.binding.pane_id == pane
+            })
+            .cloned()
+    })
+    .await;
+
+    // An indexed provider returns the same normalized observations without scanning a snapshot.
+    let index: BTreeMap<_, _> = sessions
+        .iter()
+        .map(|observation| {
+            let binding = &observation.binding;
+            (
+                (binding.node_id.as_str(), binding.pane_id.as_str()),
+                observation,
+            )
+        })
+        .collect();
+    let indexed_events = exercise_atomic_swap(&sessions, |node, pane| {
+        index.get(&(node, pane)).copied().cloned()
+    })
+    .await;
+
+    assert_eq!(snapshot_events, indexed_events);
+}
+
+async fn exercise_atomic_swap(
+    current: &[SessionObservation; 2],
+    provider_observation: impl Fn(&str, &str) -> Option<SessionObservation> + Sync,
+) -> Vec<LedgerEvent> {
+    use azami_application::{InitialSeating, SeatingCommand, observe_session};
+    use azami_formation::{SeatingActor, SeatingChange, SeatingError};
     use azami_storage::LedgerError;
 
     let directory = tempfile::tempdir().unwrap();
@@ -107,25 +156,10 @@ async fn replays_an_atomic_swap_and_retries_it_after_reopening_the_ledger() {
     let worker = RoleId("worker".into());
     let lead = MemberId("lead".into());
     let reviewer = MemberId("reviewer".into());
-    let observed = |pane: &str, session: &str| SessionObservation {
-        binding: SeatBinding {
-            node_id: "test-node".into(),
-            pane_id: pane.into(),
-            session_id: session.into(),
-        },
-        revision: format!("current-{pane}"),
-    };
-    let lead_seat = observed("lead-pane", "lead-session");
-    let worker_seat = observed("worker-pane", "worker-session");
-    let current = [lead_seat.clone(), worker_seat.clone()];
+    let [lead_seat, worker_seat] = current;
     let replaced = AtomicBool::new(false);
     let lookup = |node: &str, pane: &str| {
-        let mut observation = current
-            .iter()
-            .find(|candidate| {
-                candidate.binding.node_id == node && candidate.binding.pane_id == pane
-            })?
-            .clone();
+        let mut observation = provider_observation(node, pane)?;
         if pane == "worker-pane" && replaced.load(Ordering::Relaxed) {
             observation.revision = "new-worker-observation".into();
         }
@@ -285,6 +319,7 @@ async fn replays_an_atomic_swap_and_retries_it_after_reopening_the_ledger() {
         .unwrap();
     assert_eq!(retry, applied);
     assert_eq!(storage.read_run_events(&run).await.unwrap(), saved);
+    saved
 }
 
 #[tokio::test]
