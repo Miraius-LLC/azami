@@ -181,19 +181,33 @@ async fn run_worker(
         None
     };
     let socket_environment = std::env::var_os(WORKER_PROVIDER_SOCKET_ENV);
+    let invocation = Invocation {
+        server_url: action.as_ref().map(|action| match action {
+            WorkerCommand::Join { server }
+            | WorkerCommand::Pairing { server }
+            | WorkerCommand::Revoke { server, .. } => server.clone(),
+        }),
+        ..Invocation::default()
+    };
     let settings = resolve_worker(
         local.inputs(),
         &environment,
-        &Invocation::default(),
+        &invocation,
         deployment.zip(loaded_deployment.as_ref()),
         socket_environment.as_deref().map(Path::new),
     )
     .map_err(worker_config_failure)?;
     let unary_deadline_ms = settings.unary_deadline_ms.value.get();
+    let configured_origin = settings
+        .server_url
+        .as_ref()
+        .map(|server| server.value.as_str());
+    let explicit_origin =
+        || configured_origin.ok_or_else(|| worker_failure(ClientError::InvalidConfiguration));
     match action {
-        Some(WorkerCommand::Join { server }) => {
+        Some(WorkerCommand::Join { .. }) => {
             worker_deployment(deployment)?;
-            let origin = canonical_worker_origin(&server)
+            let origin = canonical_worker_origin(explicit_origin()?)
                 .ok_or_else(|| worker_failure(ClientError::EndpointRejected))?;
             let target = CredentialTarget::new(&origin, CredentialScope::Worker)
                 .map_err(worker_config_failure)?;
@@ -205,7 +219,7 @@ async fn run_worker(
                 .map_err(|_| Failure::WorkerCredentialStore)?;
             save_worker_origin(&origin_path, &origin).map_err(worker_config_failure)
         }
-        Some(WorkerCommand::Pairing { server }) => {
+        Some(WorkerCommand::Pairing { .. }) => {
             // This command intentionally writes the one-use secret to the terminal.
             // Machine-readable diagnostics, logs and piped output must not carry it.
             use std::io::IsTerminal as _;
@@ -213,7 +227,7 @@ async fn run_worker(
                 return Err(Failure::InvalidArguments);
             }
             let client = Client::new(
-                &server,
+                explicit_origin()?,
                 unary_deadline_ms,
                 Credential::Client(input_credential()?),
             )
@@ -231,9 +245,9 @@ async fn run_worker(
             )
             .map_err(Failure::OutputFailed)
         }
-        Some(WorkerCommand::Revoke { server, node }) => {
+        Some(WorkerCommand::Revoke { node, .. }) => {
             let client = Client::new(
-                &server,
+                explicit_origin()?,
                 unary_deadline_ms,
                 Credential::Client(input_credential()?),
             )
@@ -241,8 +255,8 @@ async fn run_worker(
             client.revoke_worker(&node).await.map_err(worker_failure)
         }
         None => {
-            let origin = match settings.server_url {
-                Some(configured) => configured.value.to_string(),
+            let origin = match configured_origin {
+                Some(configured) => configured.to_owned(),
                 None => load_worker_origin(&origin_path).map_err(|error| {
                     if error.kind() == io::ErrorKind::NotFound {
                         worker_failure(ClientError::AuthenticationFailed)

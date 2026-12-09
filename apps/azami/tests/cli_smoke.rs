@@ -843,6 +843,105 @@ fn assert_failure(stderr: &[u8], code: &str, retry_safe: bool, next: &str) {
     assert!(!stderr.contains("private-value"), "{stderr}");
 }
 
+#[tokio::test]
+async fn client_entries_send_the_resolved_origin_and_unary_budget() {
+    use std::{io::Write as _, process::Stdio, time::Duration};
+
+    use tokio::{
+        io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},
+        net::TcpListener,
+        time::timeout,
+    };
+
+    for (worker, budget_ms) in [(false, 4_000), (true, 7_000)] {
+        let fixture = ServerConfigFixture::new(if worker {
+            "worker-client-settings"
+        } else {
+            "operator-client-settings"
+        });
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let origin = format!("http://{address}");
+        let file_origin = if worker {
+            "http://127.0.0.1:1"
+        } else {
+            &origin
+        };
+        fixture.write(
+            "xdg/azami/config.toml",
+            &format!(
+                "version = 1\nserver_url = '{file_origin}'\n[client]\nunary_deadline_ms = {budget_ms}\n"
+            ),
+        );
+        fixture.write("worker.toml", "[worker]\n");
+        let mut command = fixture.azami();
+        if worker {
+            // The explicit origin must win even if the environment input is invalid.
+            command.args(["worker", "--config", "worker.toml", "join", &origin]);
+            command.env("AZAMI_SERVER_URL", "invalid-origin");
+        } else {
+            command.args(["run", "end", "--run", "fixture-run"]);
+            command.env(azami_config::CLIENT_TOKEN_ENV, "fixture-client");
+        }
+        let child = tokio::task::spawn_blocking(move || {
+            let mut child = command
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            if worker {
+                writeln!(child.stdin.take().unwrap(), "fixture-pairing").unwrap();
+            }
+            child.wait_with_output().unwrap()
+        });
+
+        timeout(Duration::from_secs(5), async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut lines = BufReader::new(&mut stream).lines();
+            let request = lines.next_line().await.unwrap().unwrap();
+            assert_eq!(
+                request,
+                "POST /azami.v1.HandshakeService/Handshake HTTP/1.1"
+            );
+            let mut host_matches = false;
+            let mut budget = None;
+            while let Some(line) = lines.next_line().await.unwrap() {
+                if line.is_empty() {
+                    break;
+                }
+                let (name, value) = line.split_once(':').unwrap();
+                if name.eq_ignore_ascii_case("host") {
+                    host_matches = value.trim() == address.to_string();
+                }
+                if name.eq_ignore_ascii_case("connect-timeout-ms") {
+                    budget = Some(value.trim().parse::<u64>().unwrap());
+                }
+            }
+            assert!(host_matches);
+            let budget = budget.expect("an explicit unary timeout must reach the server");
+            assert!(
+                (budget_ms / 2..=budget_ms).contains(&budget),
+                "expected the configured {budget_ms} ms budget, received {budget} ms"
+            );
+            stream
+                .write_all(
+                    b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .unwrap();
+        })
+        .await
+        .expect("the client should contact the configured endpoint");
+
+        let output = child.await.unwrap();
+        assert!(
+            !output.status.success(),
+            "expected the fixture's authentication rejection"
+        );
+    }
+}
+
 mod worker_connection {
 
     use std::{net::TcpListener as PortReservation, path::PathBuf, time::Duration};
