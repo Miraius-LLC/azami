@@ -1014,7 +1014,9 @@ impl WorkerService for WorkerTransport {
             .connection_generation
             .as_deref()
             .ok_or_else(|| ConnectError::failed_precondition("Worker handshake required"))?;
-        Response::ok(self.connections.subscribe(&node, generation)?)
+        let subscription = self.connections.subscribe(&node, generation)?;
+        tracing::info!(event = "worker_connected", node_id = %node, connection_generation = %generation);
+        Response::ok(subscription)
     }
 
     async fn worker_heartbeat<'a>(
