@@ -144,9 +144,60 @@ such as `azami run end` read the token from `AZAMI_TOKEN` and can take the
 server URL from `AZAMI_SERVER_URL`. Keep the token out of command
 arguments and recorded evidence.
 
-**Worker enrollment.** Use a separate Herdr session for the fixture
-workspace and record its socket path from `herdr status server --json`
-in that session. In the Operator terminal, run the Worker pairing
+**Herdr fixture panes.** Install Herdr, Claude Code, Codex, and
+`jq`. Make both agents ready for interactive use. Check the
+[Herdr integrations](https://herdr.dev/tui/docs/integrations/) before
+starting either agent. Install the Claude Code and Codex integrations if
+they are missing or outdated. These commands write hooks to the agents'
+user configuration, outside the disposable Herdr session.
+
+```sh
+herdr integration status
+herdr integration install claude
+herdr integration install codex
+```
+
+Choose an unused Herdr session name and use the same name in each
+terminal that controls the fixture. Check existing names with
+`herdr session list`. From the checkout root, define this helper in
+those terminals:
+
+```sh
+fixture_herdr_session=azami-acceptance
+fixture_herdr() {
+  env -u HERDR_SOCKET_PATH herdr --session "$fixture_herdr_session" "$@"
+}
+```
+
+In a dedicated terminal, start the named server and leave it running
+through the exercise:
+
+```sh
+fixture_herdr server
+```
+
+In another terminal at the checkout root, confirm that the named server
+is running. Create a workspace and split its initial shell pane to get
+two empty panes. Use the pane IDs returned by Herdr.
+
+```sh
+fixture_herdr_socket=$(fixture_herdr status server --json |
+  jq -er --arg session "$fixture_herdr_session" \
+    'select(.running and .session == $session) | .socket')
+workspace=$(fixture_herdr workspace create --cwd "$PWD" \
+  --label "Formation acceptance" --no-focus)
+claude_pane=$(printf '%s\n' "$workspace" | jq -er '.result.root_pane.pane_id')
+split=$(fixture_herdr pane split --pane "$claude_pane" --direction right \
+  --cwd "$PWD" --no-focus)
+codex_pane=$(printf '%s\n' "$split" | jq -er '.result.pane.pane_id')
+fixture_herdr pane rename "$claude_pane" acceptance-claude
+fixture_herdr pane rename "$codex_pane" acceptance-codex
+fixture_herdr agent start acceptance-claude --kind claude --pane "$claude_pane"
+fixture_herdr agent start acceptance-codex --kind codex --pane "$codex_pane"
+```
+
+**Worker enrollment.** Keep the fixture socket path for starting the
+Worker below. In the Operator terminal, run the Worker pairing
 command with the Operator token on standard input. Leave standard
 output attached to the terminal. The first output line contains the
 Node ID. Use the one-use Worker credential on the second line as input
@@ -175,9 +226,33 @@ fixture_exec env HERDR_SOCKET_PATH="$fixture_herdr_socket" target/debug/azami wo
 The server exposes `ReadPickerView`. The Operator CLI command for reading
 that view is unimplemented.
 
+Inspect the local agents and their pane bindings:
+
+```sh
+fixture_herdr agent list | jq -r '
+  .result.agents[]
+  | select(.name == "acceptance-claude" or .name == "acceptance-codex")
+  | [.name, .pane_id, .agent_status,
+     (if (.agent_session.value // "") == "" then "unreported" else "reported" end)]
+  | @tsv'
+```
+
 A new Codex pane can be ready for input before Codex reports its session
-ID to Herdr. If the picker says the session is pending, complete one
-harmless turn in that pane and refresh the view before seating.
+ID to Herdr. If the picker says the session is pending or Herdr shows
+it as unreported, complete one harmless turn in that pane:
+
+```sh
+fixture_herdr agent prompt acceptance-codex \
+  'Reply exactly READY without using tools.' --wait --timeout 45000
+```
+
+Run the local listing again after that turn. Confirm that each agent is
+in its intended pane and its session identity is reported. An agent
+that has finished a turn can appear as `idle` or `done`. Resolve any
+blocking interaction in the pane before proceeding. Refresh the server
+view before seating. If an identity is still unreported, mark that
+binding **unconfirmed**. Keep pane contents, session IDs, and credentials
+out of the acceptance record.
 
 **Evidence and criterion.** Keep enrollment and connection results with
 credentials omitted, the server's Node and connection generation, and
@@ -216,9 +291,20 @@ fixture_operator --json run start --formation "$formation_file" \
   --seat "$coordinator_seat" --seat "$member_seat" --command-id acceptance-start
 ```
 
-To exercise identity recovery in a separate Run, set `member_seat` to a
-fresh Codex pane with a unique label before its first turn. Use a dedicated
-command ID for both attempts.
+To exercise identity recovery in a separate Run, split the fixture
+workspace again and start a fresh Codex agent. Use the same Herdr
+control terminal, where `fixture_herdr` and `codex_pane` are set.
+
+```sh
+split=$(fixture_herdr pane split --pane "$codex_pane" --direction down \
+  --cwd "$PWD" --no-focus)
+recovery_pane=$(printf '%s\n' "$split" | jq -er '.result.pane.pane_id')
+fixture_herdr pane rename "$recovery_pane" acceptance-codex-recovery
+fixture_herdr agent start acceptance-codex-recovery --kind codex --pane "$recovery_pane"
+```
+
+Set `member_seat` to the selection for `acceptance-codex-recovery`
+before its first turn. Use a dedicated command ID for both attempts.
 
 ```sh
 fixture_operator --json run start --formation "$formation_file" \
@@ -226,9 +312,10 @@ fixture_operator --json run start --formation "$formation_file" \
 ```
 
 Record the `seat_identity_pending` rejection and `interact_with_agent`
-recovery action. Complete one harmless turn in the Codex pane, wait for
-the Worker to report the binding, and repeat the recovery command
-with the same selections and command ID. Set `run_id` to the ID from the
+recovery action. Use the harmless prompt from the connection step with
+`acceptance-codex-recovery` as its target. Wait for the Worker to report
+the binding, then repeat the recovery command with the same selections
+and command ID. Set `run_id` to the ID from the
 successful output and check the Run.
 
 ```sh
@@ -316,3 +403,12 @@ If the restart window cannot be observed, record the recovery subcase as
 unconfirmed. A successful readiness probe or the
 [SQLite replay fixture](run-lifecycle-replay.md) does not establish live
 Delivery or reconciliation evidence.
+
+## Stop the fixture session
+
+Once all checks are complete, stop the named Herdr session from the
+fixture control terminal.
+
+```sh
+fixture_herdr session stop "$fixture_herdr_session"
+```
