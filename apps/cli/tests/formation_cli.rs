@@ -1,10 +1,14 @@
 use std::{cell::Cell, ffi::OsString};
 
-use azami_cli::operator_client;
+use azami_cli::{Failure, RunSubcommand, operator_client, write_run_end_result};
+use azami_client::ClientError;
 use azami_config::{
     CredentialKeyring, CredentialScope, CredentialStore, CredentialTarget, Environment, Invocation,
     KeyringError, ResolveInputs, SecretString, resolve,
 };
+use azami_i18n::Language;
+
+use clap::{CommandFactory, Parser, error::ErrorKind};
 
 struct NoKeyring;
 
@@ -115,4 +119,86 @@ fn missing_endpoint_rejects_before_looking_up_credentials() {
     let failure = failure.report();
     assert_eq!(failure.code, "invalid_configuration");
     assert_eq!(reads.get(), 0);
+}
+
+#[derive(Debug, Parser)]
+struct FormationCli {
+    #[command(subcommand)]
+    command: RunSubcommand,
+}
+
+#[test]
+fn parses_run_end_and_derives_its_help() {
+    let invocation = FormationCli::try_parse_from(["azami run", "end", "--run", "run-1"]).unwrap();
+    assert!(matches!(
+        invocation.command,
+        RunSubcommand::End { run, command_id: None } if run == "run-1"
+    ));
+    let retry = FormationCli::try_parse_from([
+        "azami run",
+        "end",
+        "--run",
+        "run-1",
+        "--command-id",
+        "end-1",
+    ])
+    .unwrap();
+    assert!(matches!(
+        retry.command,
+        RunSubcommand::End { run, command_id: Some(command_id) }
+            if run == "run-1" && command_id == "end-1"
+    ));
+    let help = FormationCli::try_parse_from(["azami run", "end", "--help"]).unwrap_err();
+    assert_eq!(help.kind(), ErrorKind::DisplayHelp);
+    assert!(help.to_string().contains("--run"));
+    FormationCli::command().debug_assert();
+}
+
+#[test]
+fn uncertain_run_end_keeps_the_original_retry_identity() {
+    let command = "azami run end --run='run-1' --command-id='end-1'";
+    let failure = Failure::RunEnd {
+        error: ClientError::OutcomeUnknown,
+        retry_command: command.into(),
+    };
+    let report = failure.report();
+    assert_eq!(report.code, "client_outcome_unknown");
+    assert_eq!(report.exit_code, 9);
+    assert!(!report.retry_safe);
+    assert_eq!(report.next_commands, [command]);
+    assert!(report.message.contains("original command ID"));
+    let japanese = failure.terminal_report(Language::Japanese);
+    assert!(japanese.message.contains("元のコマンド ID"));
+    assert_eq!(japanese.code, report.code);
+    assert_eq!(japanese.exit_code, report.exit_code);
+    assert_eq!(japanese.retry_safe, report.retry_safe);
+    assert_eq!(japanese.next_commands, report.next_commands);
+
+    let failure = Failure::OperatorConnection(ClientError::AuthenticationFailed);
+    assert_eq!(failure.report().next_commands, ["azami config explain"]);
+    assert!(!failure.report().retry_safe);
+}
+
+#[test]
+fn run_end_success_localizes_terminal_output_and_preserves_json() {
+    let mut results = Vec::new();
+    for (language, terminal) in [
+        (Language::English, "Ended Run run-1 (command end-1).\n"),
+        (
+            Language::Japanese,
+            "Run run-1 を終了しました（コマンド ID: end-1）。\n",
+        ),
+    ] {
+        let mut output = Vec::new();
+        write_run_end_result(&mut output, "run-1", "end-1", false, language).unwrap();
+        assert_eq!(output, terminal.as_bytes());
+
+        let mut output = Vec::new();
+        write_run_end_result(&mut output, "run-1", "end-1", true, language).unwrap();
+        results.push(output);
+    }
+    assert_eq!(results[0], results[1]);
+    let result: serde_json::Value = serde_json::from_slice(&results[0]).unwrap();
+    assert_eq!(result["result"]["run_id"], "run-1");
+    assert_eq!(result["result"]["command_id"], "end-1");
 }

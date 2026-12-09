@@ -115,7 +115,8 @@ pending delivery, and a confirmed Receipt.
 The CLI SHALL preserve a mutation's command ID and intent under the
 shared client retry contract. After possible dispatch without a resend
 guarantee, it SHALL report the outcome as uncertain and direct the
-caller to inspect recorded state.
+caller to inspect recorded state, with the Run end recovery described
+below when the CLI does not expose a Run status command.
 
 #### Scenario: Recover a committed mutation with retry protection
 
@@ -124,9 +125,16 @@ caller to inspect recorded state.
 
 #### Scenario: Inspect an uncertain mutation
 
-- **WHEN** the client reports that a mutation may have committed without a resend guarantee
+- **WHEN** the client reports that a mutation may have committed without a resend guarantee and the CLI exposes a relevant status or inbox command
 - **THEN** the CLI preserves the failure code and directs the caller to inspect with status or inbox
 - **AND** retry safety is false in both terminal and JSON output
+
+#### Scenario: Recover Run end with its original command identity
+
+- **WHEN** the response to Run end is lost and the CLI does not expose a Run status command
+- **THEN** the CLI preserves `client_outcome_unknown` and retry safety remains false
+- **AND** the next command explicitly repeats the same Run and original command ID
+- **AND** the ledger returns the recorded result for the same authorized actor and intent if the command already committed
 
 ### Requirement: Present actionable outcomes in text and JSON
 

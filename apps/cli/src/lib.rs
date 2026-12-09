@@ -15,12 +15,12 @@ use std::{
     path::PathBuf,
 };
 
-use azami_i18n::Language;
+pub use azami_i18n::Language;
 pub use catalog::product_catalog;
 use clap::{FromArgMatches, Parser, Subcommand};
-pub use config::{ConfigCommand, explain_config};
+pub use config::{ConfigCommand, LocalConfig, explain_config};
 pub use failure::{Failure, FailureReport};
-pub use formation::operator_client;
+pub use formation::{RunSubcommand, end_run, operator_client, write_run_end_result};
 pub use output::{SuccessReport, write_json};
 
 const JSON_OPTION: &str = "json";
@@ -60,6 +60,11 @@ pub enum Command {
         check_ready: bool,
         #[command(subcommand)]
         action: Option<ServerCommand>,
+    },
+    /// Manage a Run.
+    Run {
+        #[command(subcommand)]
+        action: formation::RunSubcommand,
     },
     /// Inspect shared configuration.
     Config {

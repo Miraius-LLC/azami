@@ -5,9 +5,11 @@
 use std::{error::Error, fmt, io, net::IpAddr, sync::Arc, time::Duration};
 
 pub use azami_protocol::azami::v1::{
-    Delivery, MemberCredentialBinding, MemberCredentialRevision, ObservationFreshness,
-    ObservedPane, ObservedSession, PickerPaneObservation, PickerSeat, PickerSeating,
-    ReadPickerViewRequest, ReadPickerViewResponse, WorkerHandshake, WorkerResources,
+    ApplySeatingPlanRequest, ApplySeatingPlanResponse, Delivery, EndRunRequest, EndRunResponse,
+    MemberCredentialBinding, MemberCredentialRevision, ObservationFreshness, ObservedPane,
+    ObservedSession, PickerPaneObservation, PickerSeat, PickerSeating, ReadPickerViewRequest,
+    ReadPickerViewResponse, SeatAdd, SeatReseat, SeatTarget, SeatTransfer, SeatVacate,
+    SeatingChange, WorkerHandshake, WorkerResources, seating_change,
 };
 use azami_protocol::azami::v1::{
     EnrollRequest, EnrollmentScope, EnrollmentServiceClient, ExchangeMemberCredentialRequest,
@@ -88,9 +90,53 @@ pub enum ClientError {
     MemberCredentialRejected,
     ProtocolIncompatible,
     ServerErrorUnknown,
+    RunRejected(RunRejection),
     DeadlineExceeded,
     Unavailable,
     OutcomeUnknown,
+}
+
+/// A recognized Run rejection with stable classification.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RunRejection {
+    code: &'static str,
+    exit_code: u8,
+}
+
+impl RunRejection {
+    fn from_rpc(error: &ConnectError) -> Option<Self> {
+        // Recognize the V1 public codes and never display arbitrary server prose.
+        const PRECONDITION_CODES: &[&str] = &[
+            "ledger_command_conflict",
+            "ledger_event_kind_unavailable",
+            "run_ended",
+            "run_has_open_assignments",
+            "seating_plan_stale",
+            "seat_binding_changed",
+            "target_session_ineligible",
+            "role_occupant_changed",
+            "seating_plan_conflict",
+            "member_has_open_assignments",
+            "handover_set_changed",
+            "coordinator_role_required",
+        ];
+
+        let (code, exit_code) = match error.code {
+            ErrorCode::NotFound => ("run_not_found", 5),
+            ErrorCode::PermissionDenied => ("run_actor_required", 6),
+            ErrorCode::InvalidArgument => ("invalid_arguments", 2),
+            ErrorCode::FailedPrecondition => {
+                let message = error.message.as_deref()?;
+                let code = PRECONDITION_CODES
+                    .iter()
+                    .copied()
+                    .find(|code| *code == message)?;
+                (code, 5)
+            }
+            _ => return None,
+        };
+        Some(Self { code, exit_code })
+    }
 }
 
 /// Recovery guidance independent of CLI commands and display language.
@@ -119,6 +165,7 @@ impl ClientError {
             Self::MemberCredentialRejected => "client_member_credential_rejected",
             Self::ProtocolIncompatible => "client_protocol_incompatible",
             Self::ServerErrorUnknown => "client_server_error_unknown",
+            Self::RunRejected(rejection) => rejection.code,
             Self::DeadlineExceeded => "client_deadline_exceeded",
             Self::Unavailable => "client_unavailable",
             Self::OutcomeUnknown => "client_outcome_unknown",
@@ -146,6 +193,7 @@ impl ClientError {
             | Self::WorkerPairingScopeMismatch => 12,
             Self::ProtocolIncompatible => 13,
             Self::ServerErrorUnknown => 14,
+            Self::RunRejected(rejection) => rejection.exit_code,
             Self::MemberCredentialRejected => 15,
         }
     }
@@ -164,7 +212,7 @@ impl ClientError {
             Self::ProtocolIncompatible => RecoveryAction::UpdateClient,
             Self::ServerErrorUnknown => RecoveryAction::CheckVersion,
             Self::DeadlineExceeded | Self::Unavailable => RecoveryAction::RetrySameOperation,
-            Self::OutcomeUnknown => RecoveryAction::InspectOutcome,
+            Self::OutcomeUnknown | Self::RunRejected(_) => RecoveryAction::InspectOutcome,
         }
     }
 }
@@ -370,6 +418,7 @@ impl ConnectedWorker {
 #[derive(Clone, Copy)]
 enum ReplayPolicy {
     ReadOnly,
+    Mutation,
     RunStart { has_command_id: bool },
 }
 
@@ -377,6 +426,7 @@ impl ReplayPolicy {
     fn permits_replay(self, wire_version: u32) -> bool {
         match self {
             Self::ReadOnly => true,
+            Self::Mutation => false,
             Self::RunStart { has_command_id } => wire_version == 1 && has_command_id,
         }
     }
@@ -659,9 +709,45 @@ impl Client {
         self.formation_unary(
             ReplayPolicy::RunStart { has_command_id },
             None,
+            |error| self.classify_rpc_error(error),
             async |client, options| {
                 client
                     .start_run_with_options(request.clone(), options)
+                    .await
+                    .map(|response| response.into_owned())
+            },
+        )
+        .await
+    }
+
+    /// Apply a confirmed seating plan using the authenticated caller's credential.
+    pub async fn apply_seating_plan(
+        &self,
+        request: ApplySeatingPlanRequest,
+    ) -> Result<ApplySeatingPlanResponse, ClientError> {
+        self.formation_unary(
+            ReplayPolicy::Mutation,
+            None,
+            |error| self.classify_run_rpc_error(error),
+            async |client, options| {
+                client
+                    .apply_seating_plan_with_options(request.clone(), options)
+                    .await
+                    .map(|response| response.into_owned())
+            },
+        )
+        .await
+    }
+
+    /// End a Run using the authenticated caller's existing credential.
+    pub async fn end_run(&self, request: EndRunRequest) -> Result<EndRunResponse, ClientError> {
+        self.formation_unary(
+            ReplayPolicy::Mutation,
+            None,
+            |error| self.classify_run_rpc_error(error),
+            async |client, options| {
+                client
+                    .end_run_with_options(request.clone(), options)
                     .await
                     .map(|response| response.into_owned())
             },
@@ -674,12 +760,17 @@ impl Client {
         &self,
         request: ListAssignmentReportsRequest,
     ) -> Result<ListAssignmentReportsResponse, ClientError> {
-        self.formation_unary(ReplayPolicy::ReadOnly, None, async |client, options| {
-            client
-                .list_assignment_reports_with_options(request.clone(), options)
-                .await
-                .map(|response| response.into_owned())
-        })
+        self.formation_unary(
+            ReplayPolicy::ReadOnly,
+            None,
+            |error| self.classify_rpc_error(error),
+            async |client, options| {
+                client
+                    .list_assignment_reports_with_options(request.clone(), options)
+                    .await
+                    .map(|response| response.into_owned())
+            },
+        )
         .await
     }
 
@@ -692,6 +783,7 @@ impl Client {
             .formation_unary(
                 ReplayPolicy::ReadOnly,
                 Some(PICKER_VIEW_CAPABILITY),
+                |error| self.classify_rpc_error(error),
                 async |client, options| {
                     client
                         .read_picker_view_with_options(request.clone(), options)
@@ -714,6 +806,7 @@ impl Client {
         &self,
         policy: ReplayPolicy,
         required_capability: Option<&str>,
+        classify_error: impl Fn(ConnectError) -> ClientError,
         call: impl AsyncFn(
             &FormationServiceClient<OriginTransport>,
             CallOptions,
@@ -732,7 +825,7 @@ impl Client {
                 Ok(Ok(response)) => Ok(response),
                 Ok(Err(error)) => {
                     let unsent = connect_failed_before_dispatch(&error);
-                    let error = self.classify_rpc_error(error);
+                    let error = classify_error(error);
                     Err(if error.retry_safe() && !replay_safe && !unsent {
                         ClientError::OutcomeUnknown
                     } else {
@@ -822,6 +915,13 @@ impl Client {
             return Err(ClientError::ProtocolIncompatible);
         }
         Ok((version, response))
+    }
+
+    fn classify_run_rpc_error(&self, error: ConnectError) -> ClientError {
+        if let Some(rejection) = RunRejection::from_rpc(&error) {
+            return ClientError::RunRejected(rejection);
+        }
+        self.classify_rpc_error(error)
     }
 
     fn classify_rpc_error(&self, error: ConnectError) -> ClientError {

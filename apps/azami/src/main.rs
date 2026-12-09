@@ -2,21 +2,22 @@
 
 use std::{
     ffi::OsString,
+    hash::{BuildHasher, RandomState},
     io::{self, BufRead as _, Read as _, Write},
     path::{Path, PathBuf},
     process::ExitCode,
 };
 
 use azami_cli::{
-    Command, ConfigCommand, Failure, ServerCommand, SuccessReport, WorkerCommand, explain_config,
-    write_json,
+    Command, ConfigCommand, Failure, Language, LocalConfig, RunSubcommand, ServerCommand,
+    SuccessReport, WorkerCommand, end_run, explain_config, operator_client, write_json,
+    write_run_end_result,
 };
 use azami_client::{Client, ClientError, Credential};
 use azami_config::{
-    CredentialScope, CredentialStore, CredentialTarget, Environment, Execution, Invocation,
-    ResolveInputs, SYSTEM_CONFIG_PATH, WORKER_PROVIDER_SOCKET_ENV, WorkerDeployment,
-    canonical_worker_origin, load_system_config, load_user_config, load_worker_deployment,
-    load_worker_origin, resolve_worker, save_worker_origin, user_config_path,
+    CLIENT_TOKEN_ENV, CredentialScope, CredentialStore, CredentialTarget, Environment, Invocation,
+    WORKER_PROVIDER_SOCKET_ENV, WorkerDeployment, canonical_worker_origin, load_worker_deployment,
+    load_worker_origin, resolve, resolve_worker, save_worker_origin, user_config_path,
 };
 use azami_server::{ListenerConfigError, MigrationRemediation, StorageError};
 use secrecy::{ExposeSecret as _, SecretString};
@@ -24,10 +25,21 @@ use secrecy::{ExposeSecret as _, SecretString};
 #[tokio::main]
 async fn main() -> ExitCode {
     let invocation = azami_cli::parse();
-    let writes_result = matches!(invocation.command, Ok(Some(Command::Config { .. })));
+    let writes_result = matches!(
+        invocation.command,
+        Ok(Some(Command::Config { .. } | Command::Run { .. }))
+    );
     let result = match invocation.command {
         Ok(None) => return ExitCode::SUCCESS,
-        Ok(Some(command)) => run(command, invocation.json, invocation.language_option).await,
+        Ok(Some(command)) => {
+            run(
+                command,
+                invocation.json,
+                invocation.language,
+                invocation.language_option,
+            )
+            .await
+        }
         Err(failure) => Err(failure),
     };
     let result = result.and_then(|()| {
@@ -57,6 +69,7 @@ async fn main() -> ExitCode {
 async fn run(
     command: Command,
     json: bool,
+    language: Language,
     language_option: Option<OsString>,
 ) -> Result<(), Failure> {
     match command {
@@ -98,9 +111,50 @@ async fn run(
         Command::Config {
             action: ConfigCommand::Explain,
         } => explain_config(json, language_option, io::stdout().lock()),
+        Command::Run {
+            action: RunSubcommand::End { run, command_id },
+        } => run_operator_end(run, command_id, json, language).await,
         Command::Worker { config, action } => run_worker(config.as_deref(), action, json).await,
         Command::Mcp => Err(Failure::McpUnavailable),
     }
+}
+
+async fn run_operator_end(
+    run: String,
+    command_id: Option<String>,
+    json: bool,
+    language: Language,
+) -> Result<(), Failure> {
+    use std::io::IsTerminal as _;
+
+    fn config_failure(error: impl std::fmt::Display) -> Failure {
+        Failure::InvalidConfiguration {
+            diagnostic: error.to_string(),
+        }
+    }
+    let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let local = LocalConfig::load(xdg.as_deref(), home.as_deref()).map_err(config_failure)?;
+    let environment = Environment::capture(|key| std::env::var_os(key));
+    let settings =
+        resolve(local.inputs(), &environment, &Invocation::default()).map_err(config_failure)?;
+    let client = operator_client(
+        &settings,
+        &CredentialStore::from_environment(),
+        None,
+        std::env::var_os(CLIENT_TOKEN_ENV),
+        io::stdin().is_terminal(),
+    )?;
+    let command_id = command_id.unwrap_or_else(|| {
+        let generator = RandomState::new();
+        format!(
+            "end-{:016x}{:016x}",
+            generator.hash_one((0_u8, std::process::id())),
+            generator.hash_one((1_u8, std::time::SystemTime::now()))
+        )
+    });
+    let run = end_run(&client, run, &command_id).await?;
+    write_run_end_result(io::stdout().lock(), &run, &command_id, json, language)
 }
 
 async fn run_worker(
@@ -114,9 +168,8 @@ async fn run_worker(
         .ok_or_else(|| worker_failure(ClientError::InvalidConfiguration))?;
     let origin_path = config_path.with_file_name("worker-origin");
     let environment = Environment::capture(|name| std::env::var_os(name));
-    let system =
-        load_system_config(Path::new(SYSTEM_CONFIG_PATH)).map_err(worker_config_failure)?;
-    let user = load_user_config(xdg.as_deref(), home.as_deref()).map_err(worker_config_failure)?;
+    let local =
+        LocalConfig::load(xdg.as_deref(), home.as_deref()).map_err(worker_config_failure)?;
     let loaded_deployment = if action.is_none() {
         deployment
             .map(load_worker_deployment)
@@ -127,11 +180,7 @@ async fn run_worker(
     };
     let socket_environment = std::env::var_os(WORKER_PROVIDER_SOCKET_ENV);
     let settings = resolve_worker(
-        ResolveInputs {
-            system: system.as_ref(),
-            execution: Execution::Local(user.as_ref()),
-            ..ResolveInputs::default()
-        },
+        local.inputs(),
         &environment,
         &Invocation::default(),
         deployment.zip(loaded_deployment.as_ref()),

@@ -6,6 +6,7 @@ pub use azami_storage::{MigrationFailure, MigrationRemediation, StorageError};
 mod config;
 mod metrics;
 pub mod observations;
+mod run_commands;
 pub mod worker_access;
 mod workers;
 pub use workers::WorkerConnections;
@@ -312,6 +313,11 @@ pub async fn serve(mut config: Config, hooks: &Hooks) -> io::Result<()> {
     let lifecycle = Arc::clone(&workers.lifecycle);
     let api_service = api(config.token_hashes)
         .merge(Arc::clone(&workers).router(tls.is_some()))
+        .merge(run_commands::router(
+            Arc::clone(&lifecycle),
+            Arc::clone(&workers.connections),
+            config.token_hashes,
+        ))
         .layer(middleware::from_fn_with_state(
             reader.clone(),
             require_current_reader,

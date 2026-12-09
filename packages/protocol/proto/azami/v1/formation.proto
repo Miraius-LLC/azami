@@ -88,6 +88,12 @@ service FormationService {
   // Record a progress or result report from the assigned Member.
   rpc SubmitReport(SubmitReportRequest) returns (SubmitReportResponse);
 
+  // Apply a confirmed batch of seating changes to an existing Run.
+  rpc ApplySeatingPlan(ApplySeatingPlanRequest) returns (ApplySeatingPlanResponse);
+
+  // End a Run once the lifecycle permits closure.
+  rpc EndRun(EndRunRequest) returns (EndRunResponse);
+
   // Read reports for an Assignment from the server's ledger.
   rpc ListAssignmentReports(ListAssignmentReportsRequest) returns (ListAssignmentReportsResponse);
 
@@ -509,6 +515,83 @@ message SubmitReportRequest {
 message SubmitReportResponse {
   // Stable report identifier, including when the command is retried.
   string report_id = 1;
+}
+
+// Applies a complete confirmed seating plan under the caller's current authority.
+message ApplySeatingPlanRequest {
+  // Caller-chosen command ID. Reuse it when retrying the same operation.
+  string command_id = 1;
+  string run_id = 2;
+
+  // Opaque precondition obtained from the server for the confirmed plan.
+  string seating_plan_revision = 3;
+  repeated SeatingChange changes = 4;
+}
+
+message ApplySeatingPlanResponse {
+  // The Run whose seating changes were committed.
+  string run_id = 1;
+}
+
+// An explicit change within a confirmed plan.
+message SeatingChange {
+  oneof action {
+    SeatAdd add = 1;
+    SeatVacate vacate = 2;
+    SeatTransfer transfer = 3;
+    SeatReseat reseat = 4;
+  }
+}
+
+// The current Worker binding used to prepare a placement.
+message SeatTarget {
+  string node_id = 1;
+  string pane_id = 2;
+  string session_id = 3;
+
+  // Opaque precondition from the server's Worker observation.
+  string binding_revision = 4;
+}
+
+message SeatAdd {
+  string role_id = 1;
+  string member_id = 2;
+  SeatTarget target = 3;
+}
+
+message SeatVacate {
+  string role_id = 1;
+  string member_id = 2;
+}
+
+message SeatTransfer {
+  string role_id = 1;
+  string outgoing_member_id = 2;
+  string successor_member_id = 3;
+  SeatTarget target = 4;
+  repeated string assignment_ids = 5;
+}
+
+message SeatReseat {
+  string source_role_id = 1;
+  string destination_role_id = 2;
+  string member_id = 3;
+  SeatTarget target = 4;
+}
+
+// Ends a Run under the authenticated caller's current authority.
+message EndRunRequest {
+  // Caller-chosen command ID. Reuse it when retrying the same operation.
+  string command_id = 1;
+
+  // The Run to end.
+  string run_id = 2;
+}
+
+// Confirms that the Run end was durably recorded.
+message EndRunResponse {
+  // The ended Run.
+  string run_id = 1;
 }
 
 // Requests a page of reports visible to this caller for one Assignment.

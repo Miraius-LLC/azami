@@ -179,6 +179,19 @@ impl WorkerConnections {
             .then(|| read(&connection.generation, &node.projection))
     }
 
+    /// Read the revision for a current session on a live Worker connection.
+    pub(crate) fn current_binding_revision(
+        &self,
+        binding: &azami_formation::SeatBinding,
+    ) -> Option<crate::observations::BindingRevision> {
+        self.with_active_projection(&binding.node_id, |_, projection| {
+            projection
+                .current_binding_revision(&binding.node_id, &binding.pane_id, &binding.session_id)
+                .cloned()
+        })
+        .flatten()
+    }
+
     pub(crate) fn disconnect(&self, node_id: &str, generation: &str) {
         if let Some(node) = self.nodes().get_mut(node_id)
             && node
@@ -884,6 +897,46 @@ fn registry_unavailable() -> ConnectError {
 mod tests {
     use super::*;
     use futures_util::StreamExt as _;
+
+    #[test]
+    fn no_binding_revision_is_returned_after_the_worker_lease_expires() {
+        use azami_formation::SeatBinding;
+
+        use crate::observations::{ObservationReport, PaneObservation, SessionObservation};
+
+        let lifetime = Duration::from_secs(1);
+        let connections = WorkerConnections::new(lifetime);
+        let binding = SeatBinding {
+            node_id: "node".into(),
+            pane_id: "pane".into(),
+            session_id: "session".into(),
+        };
+        connections.connect("node", "generation", WorkerResources::default(), vec![]);
+        let report = ObservationReport::Snapshot(vec![PaneObservation {
+            pane_id: binding.pane_id.clone(),
+            label: None,
+            session: Some(SessionObservation {
+                session_id: binding.session_id.clone(),
+                agent_runtime_id: None,
+                activity: None,
+            }),
+        }]);
+        connections
+            .nodes()
+            .get_mut("node")
+            .unwrap()
+            .projection
+            .report("node", "generation", 1, report);
+
+        assert!(connections.current_binding_revision(&binding).is_some());
+        connections.nodes()["node"]
+            .connection
+            .as_ref()
+            .unwrap()
+            .deadline
+            .send_replace(Instant::now());
+        assert!(connections.current_binding_revision(&binding).is_none());
+    }
 
     #[test]
     fn worker_peer_omits_member_exchange_for_an_unsupported_ledger() {

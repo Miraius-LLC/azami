@@ -9,10 +9,10 @@ use std::{
 };
 
 use azami_config::{
-    CLIENT_TOKEN_ENV, ConfigExplanation, CredentialScope, CredentialStore, CredentialTarget,
-    Environment, Execution, ExplainedSetting, ExplainedSource, Invocation, PublicValue,
-    ResolveInputs, SYSTEM_CONFIG_PATH, SourceKind, load_repository_config, load_system_config,
-    load_user_config, resolve,
+    CLIENT_TOKEN_ENV, ConfigError, ConfigExplanation, ConfigFile, CredentialScope, CredentialStore,
+    CredentialTarget, Environment, Execution, ExplainedSetting, ExplainedSource, Invocation,
+    PublicValue, ResolveInputs, SYSTEM_CONFIG_PATH, SourceKind, SystemConfig, UserConfig,
+    load_repository_config, load_system_config, load_user_config, resolve,
 };
 use azami_i18n::{
     ConfiguredLanguage, LanguageSource, ResolvedLanguage, resolve_native_language_with_source,
@@ -27,6 +27,31 @@ pub enum ConfigCommand {
     Explain,
 }
 
+/// Shared configuration files used by CLI processes.
+pub struct LocalConfig {
+    system: Option<ConfigFile<SystemConfig>>,
+    user: Option<ConfigFile<UserConfig>>,
+}
+
+impl LocalConfig {
+    /// Load the shared system and user configuration in their standard locations.
+    pub fn load(xdg: Option<&Path>, home: Option<&Path>) -> Result<Self, ConfigError> {
+        Ok(Self {
+            system: load_system_config(Path::new(SYSTEM_CONFIG_PATH))?,
+            user: load_user_config(xdg, home)?,
+        })
+    }
+
+    /// Supply the local settings to the shared configuration resolver.
+    pub fn inputs(&self) -> ResolveInputs<'_> {
+        ResolveInputs {
+            system: self.system.as_ref(),
+            execution: Execution::Local(self.user.as_ref()),
+            ..ResolveInputs::default()
+        }
+    }
+}
+
 /// Resolve public settings before writing any part of the explanation.
 pub fn explain_config(
     json: bool,
@@ -36,10 +61,9 @@ pub fn explain_config(
     let directory = env::current_dir().map_err(|error| Failure::InvalidConfiguration {
         diagnostic: format!("Cannot locate the working directory ({}).", error.kind()),
     })?;
-    let system = load_system_config(Path::new(SYSTEM_CONFIG_PATH)).map_err(invalid_config)?;
     let xdg = env::var_os("XDG_CONFIG_HOME");
     let home = env::var_os("HOME");
-    let user = load_user_config(
+    let local = LocalConfig::load(
         xdg.as_deref().map(Path::new),
         home.as_deref().map(Path::new),
     )
@@ -50,10 +74,8 @@ pub fn explain_config(
         .map_err(invalid_config)?
         .flatten();
     let inputs = ResolveInputs {
-        system: system.as_ref(),
-        execution: Execution::Local(user.as_ref()),
         repository: repository.as_ref(),
-        formation: None,
+        ..local.inputs()
     };
     let environment = Environment::capture(|key| env::var_os(key));
     let invocation = Invocation {

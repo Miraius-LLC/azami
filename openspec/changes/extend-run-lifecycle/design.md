@@ -377,6 +377,7 @@ which supplies concrete next commands in each report.
 | `invalid_arguments` | 2 | No | Correct the indicated entry or plan shape and inspect command help. |
 | `target_session_ineligible` | 5 | No | Inspect session availability and select an eligible destination. |
 | `run_has_open_assignments`, `run_has_unresolved_integrations` | 5 | No | Inspect pending work and wait for or resolve the terminal disposition. |
+| `run_not_found` | 5 | No | Verify the Run ID and configured server origin. |
 | `run_ended` | 5 | No | Inspect Run history or start a new Run. |
 | `ledger_command_conflict` | 5 | No | Inspect the recorded result and use a fresh command ID for new intent. |
 | `ledger_event_kind_unavailable` | 5 | No | Inspect server capability readiness and retry after activation. |

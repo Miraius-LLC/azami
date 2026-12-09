@@ -477,6 +477,211 @@ async fn does_not_replay_a_possibly_dispatched_run_start_without_a_command_id() 
 }
 
 #[tokio::test]
+async fn sends_one_seating_plan_with_its_original_preconditions() {
+    use azami_protocol::azami::v1::FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC;
+
+    use super::{
+        ApplySeatingPlanRequest, ApplySeatingPlanResponse, SeatAdd, SeatTarget, SeatingChange,
+    };
+
+    let request = ApplySeatingPlanRequest {
+        command_id: "seat-fixture".into(),
+        run_id: "run-fixture".into(),
+        seating_plan_revision: "seating-revision-fixture".into(),
+        changes: vec![SeatingChange {
+            action: SeatAdd {
+                role_id: "reviewer".into(),
+                member_id: "reviewer-member".into(),
+                target: SeatTarget {
+                    node_id: "node-fixture".into(),
+                    pane_id: "pane-fixture".into(),
+                    session_id: "session-fixture".into(),
+                    binding_revision: "binding-revision-fixture".into(),
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let calls = Arc::new(AtomicUsize::default());
+    let server = TestServer::start(
+        Router::new()
+            .route(
+                HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure,
+                post(|| async { handshake_response(1, 1, 1) }),
+            )
+            .route(
+                FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC.procedure,
+                post({
+                    let expected = request.clone();
+                    let calls = Arc::clone(&calls);
+                    move |headers: HeaderMap, bytes: Bytes| async move {
+                        assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture-credential");
+                        let request = ApplySeatingPlanRequest::decode(&mut bytes.as_ref()).unwrap();
+                        assert_eq!(request, expected);
+                        calls.fetch_add(1, Ordering::Relaxed);
+                        protobuf(&ApplySeatingPlanResponse {
+                            run_id: request.run_id,
+                            ..Default::default()
+                        })
+                    }
+                }),
+            ),
+    )
+    .await;
+
+    let result = client(&server.origin)
+        .apply_seating_plan(request)
+        .await
+        .unwrap();
+    assert_eq!(result.run_id, "run-fixture");
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn classifies_only_known_run_rejections_as_actionable() {
+    use axum::response::Response as AxumResponse;
+    use azami_protocol::azami::v1::FORMATION_SERVICE_END_RUN_SPEC;
+
+    use super::EndRunRequest;
+
+    let server = TestServer::start(
+        Router::new()
+            .route(
+                HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure,
+                post(|| async { handshake_response(1, 1, 1) }),
+            )
+            .route(
+                FORMATION_SERVICE_END_RUN_SPEC.procedure,
+                post(|body: Bytes| async move {
+                    let request = EndRunRequest::decode(&mut body.as_ref()).unwrap();
+                    let (status, code, message) = match request.run_id.as_str() {
+                        "missing" => (
+                            StatusCode::NOT_FOUND,
+                            "not_found",
+                            "unapproved server prose",
+                        ),
+                        "denied" => (
+                            StatusCode::FORBIDDEN,
+                            "permission_denied",
+                            "unapproved server prose",
+                        ),
+                        "invalid" => (
+                            StatusCode::BAD_REQUEST,
+                            "invalid_argument",
+                            "unapproved server prose",
+                        ),
+                        "unknown" => (
+                            StatusCode::BAD_REQUEST,
+                            "failed_precondition",
+                            "unapproved server prose",
+                        ),
+                        rejection => (StatusCode::BAD_REQUEST, "failed_precondition", rejection),
+                    };
+                    AxumResponse::builder()
+                        .status(status)
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(format!(
+                            "{{\"code\":\"{code}\",\"message\":\"{message}\"}}"
+                        )))
+                        .unwrap()
+                }),
+            ),
+    )
+    .await;
+    let client = client(&server.origin);
+    for (run, code, exit) in [
+        ("missing", "run_not_found", 5),
+        ("denied", "run_actor_required", 6),
+        ("invalid", "invalid_arguments", 2),
+        ("unknown", "client_server_error_unknown", 14),
+    ]
+    .into_iter()
+    .chain(
+        [
+            "ledger_command_conflict",
+            "ledger_event_kind_unavailable",
+            "run_ended",
+            "run_has_open_assignments",
+            "seating_plan_stale",
+            "seat_binding_changed",
+            "target_session_ineligible",
+            "role_occupant_changed",
+            "seating_plan_conflict",
+            "member_has_open_assignments",
+            "handover_set_changed",
+            "coordinator_role_required",
+        ]
+        .into_iter()
+        .map(|code| (code, code, 5)),
+    ) {
+        let error = client
+            .end_run(EndRunRequest {
+                run_id: run.into(),
+                command_id: "end-fixture".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), code);
+        assert_eq!(error.exit_code(), exit);
+        assert!(!error.retry_safe());
+    }
+}
+
+#[tokio::test]
+async fn ends_the_requested_run_with_the_same_member_credential() {
+    use azami_protocol::azami::v1::FORMATION_SERVICE_END_RUN_SPEC;
+
+    use super::{EndRunRequest, EndRunResponse};
+
+    let server = TestServer::start(
+        Router::new()
+            .route(
+                HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure,
+                post(|headers: HeaderMap| async move {
+                    assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture-member");
+                    handshake_response(1, 1, 1)
+                }),
+            )
+            .route(
+                FORMATION_SERVICE_END_RUN_SPEC.procedure,
+                post(|headers: HeaderMap, body: Bytes| async move {
+                    assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture-member");
+                    let request = EndRunRequest::decode(&mut body.as_ref()).unwrap();
+                    assert_eq!(request.command_id, "end-fixture");
+                    assert_eq!(request.run_id, "run-fixture");
+                    protobuf(&EndRunResponse {
+                        run_id: request.run_id,
+                        ..Default::default()
+                    })
+                }),
+            ),
+    )
+    .await;
+    let client = Client::new(
+        &server.origin,
+        5_000,
+        Credential::Member(SecretString::from("fixture-member")),
+    )
+    .unwrap();
+
+    let result = client
+        .end_run(EndRunRequest {
+            command_id: "end-fixture".into(),
+            run_id: "run-fixture".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(result.run_id, "run-fixture");
+}
+
+#[tokio::test]
 async fn does_not_retry_a_conflicting_run_start() {
     use std::sync::Mutex;
 

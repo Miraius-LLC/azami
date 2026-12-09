@@ -2,12 +2,14 @@
 
 use azami_formation::{
     Assignment, AssignmentId, MemberId, Report, ReportId, ReportKind, Run, RunEvent, RunId,
-    RunTransition, SeatBinding, SeatingActor,
+    RunTransition, SeatBinding, SeatingActor, SeatingChange,
 };
 use azami_storage::{LedgerActor, LedgerCommandResult, LedgerError, NewLedgerEvent};
 use thiserror::Error;
 
-use crate::{LoadRunError, RunAuthorizationError, RunIntent, RunLifecycle, RunPrincipal};
+use crate::{
+    LoadRunError, RunAuthorizationError, RunIntent, RunLifecycle, RunPrincipal, SeatingCommand,
+};
 
 /// The target and retry identity supplied by the command caller.
 pub struct RunCommand<'a> {
@@ -110,6 +112,36 @@ impl RunLifecycle {
         .await
     }
 
+    /// Applies a confirmed seating plan under shared Run authorization.
+    ///
+    /// # Errors
+    /// Returns a typed authorization, observation, or ledger error.
+    pub async fn seat(
+        &self,
+        command: &RunCommand<'_>,
+        principal: &RunPrincipal,
+        revision: &[usize],
+        changes: &[SeatingChange],
+        binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
+    ) -> Result<LedgerCommandResult, RunCommandError> {
+        let actor = self
+            .authorize_command(command, principal, RunIntent::Seat)
+            .await?;
+        Ok(self
+            .apply_seating_plan(
+                &SeatingCommand {
+                    run: command.run,
+                    command_id: command.command_id,
+                    occurred_at: command.occurred_at,
+                    actor: &actor,
+                },
+                revision,
+                changes,
+                binding_is_current,
+            )
+            .await?)
+    }
+
     /// Ends a Run under the shared policy and the ledger's closure checks.
     ///
     /// # Errors
@@ -178,11 +210,20 @@ impl RunLifecycle {
 
         let recorded = history
             .iter()
-            .any(|record| record.entry.command_id.as_deref() == Some(command.command_id));
+            .position(|record| record.entry.command_id.as_deref() == Some(command.command_id));
 
-        // For a recorded retry, verify the caller against the last live seats.
-        // The ledger compares the actor and intent before returning the result.
-        if recorded
+        // A recorded seating plan can change its caller's own Role or binding.
+        // Check the identity in the state preceding that plan. The ledger still
+        // compares the stored actor and operation before returning its result.
+        if let Some(index) = recorded.filter(|&index| {
+            matches!(intent, RunIntent::Seat)
+                && matches!(
+                    history[index].entry.event.transition,
+                    RunTransition::SeatingPlanApplied { .. }
+                )
+        }) {
+            history.truncate(index);
+        } else if recorded.is_some()
             && history
                 .last()
                 .is_some_and(|record| record.entry.event.transition == RunTransition::End)
@@ -195,7 +236,11 @@ impl RunLifecycle {
             .map(|record| record.entry.event)
             .collect();
         let run = Run::replay(&events).map_err(LoadRunError::from)?;
-        let intent = if recorded { RunIntent::Status } else { intent };
+        let intent = if recorded.is_some() {
+            RunIntent::Status
+        } else {
+            intent
+        };
         Ok(principal.authorize(&run, intent)?)
     }
 }

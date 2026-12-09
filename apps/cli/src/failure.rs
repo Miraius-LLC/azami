@@ -34,6 +34,11 @@ pub enum Failure {
         retry_command: Option<String>,
         inspect_command: Option<String>,
     },
+    OperatorConnection(ClientError),
+    RunEnd {
+        error: ClientError,
+        retry_command: String,
+    },
     CheckFailed {
         next_command: String,
     },
@@ -97,13 +102,14 @@ impl Failure {
             Self::Worker {
                 error,
                 retry_command,
-            } => client_classification(
-                *error,
-                *retry_command,
-                "azami worker --help",
-                "azami worker join --help",
-                "azami worker --help",
-            ),
+            } => client_classification(*error, *retry_command, |action| {
+                default_client_guidance(
+                    action,
+                    "azami worker --help",
+                    "azami worker join --help",
+                    "azami worker --help",
+                )
+            }),
             Self::WorkerCredentialStore => (
                 "invalid_configuration",
                 false,
@@ -115,16 +121,38 @@ impl Failure {
                 error,
                 retry_command,
                 inspect_command,
-            } => client_classification(
-                *error,
-                retry_command.as_deref(),
-                inspect_command
+            } => client_classification(*error, retry_command.as_deref(), |action| {
+                let inspect = inspect_command
                     .as_deref()
                     .filter(|command| !command.trim().is_empty())
-                    .unwrap_or("azami status"),
-                "azami setup",
-                "azami config explain",
-            ),
+                    .unwrap_or("azami status");
+                default_client_guidance(action, inspect, "azami setup", "azami config explain")
+            }),
+            Self::OperatorConnection(error) => {
+                client_classification(*error, None, |action| match action {
+                    RecoveryAction::UpdateClient | RecoveryAction::CheckVersion => {
+                        "azami --version"
+                    }
+                    _ => "azami config explain",
+                })
+            }
+            Self::RunEnd {
+                error,
+                retry_command,
+            } => client_classification(*error, Some(retry_command), |action| match action {
+                RecoveryAction::InspectOutcome if *error == ClientError::OutcomeUnknown => {
+                    retry_command
+                }
+                RecoveryAction::InspectConfiguration
+                | RecoveryAction::RestoreEnrollment
+                | RecoveryAction::RestoreMember => "azami config explain",
+                RecoveryAction::UpdateClient | RecoveryAction::CheckVersion => "azami --version",
+                _ => match error.code() {
+                    "run_actor_required" | "run_not_found" => "azami config explain",
+                    "ledger_event_kind_unavailable" => "azami server --check-ready",
+                    _ => "azami run end --help",
+                },
+            }),
             Self::CheckFailed { next_command } => ("check_failed", false, next_command.as_str(), 3),
             Self::Timeout { retry_command } => ("timeout", true, retry_command.as_str(), 124),
             Self::ResourceExhausted { retry_command } => {
@@ -147,6 +175,10 @@ impl Failure {
             Self::WorkerUnavailable => "cli-error-worker-not-implemented".to_owned(),
             Self::WorkerCredentialStore => "cli-error-worker-credential-store".to_owned(),
             Self::McpUnavailable => "cli-error-mcp-not-implemented".to_owned(),
+            Self::RunEnd {
+                error: ClientError::OutcomeUnknown,
+                ..
+            } => "cli-error-run-end-outcome-unknown".to_owned(),
             _ => format!("cli-error-{}", code.replace('_', "-")),
         };
         let message = product_message(language, &key)
@@ -162,25 +194,31 @@ impl Failure {
 fn client_classification<'a>(
     error: ClientError,
     retry_command: Option<&'a str>,
+    guidance: impl FnOnce(RecoveryAction) -> &'a str,
+) -> (&'static str, bool, &'a str, u8) {
+    let action = error.next_action();
+    if action == RecoveryAction::RetrySameOperation
+        && let Some(command) = retry_command.filter(|command| !command.trim().is_empty())
+    {
+        return (error.code(), error.retry_safe(), command, error.exit_code());
+    }
+    (error.code(), false, guidance(action), error.exit_code())
+}
+
+fn default_client_guidance<'a>(
+    action: RecoveryAction,
     inspect: &'a str,
     enrollment: &'static str,
     configuration: &'static str,
-) -> (&'static str, bool, &'a str, u8) {
-    let next = match error.next_action() {
-        RecoveryAction::RetrySameOperation => {
-            if let Some(command) = retry_command.filter(|command| !command.trim().is_empty()) {
-                return (error.code(), error.retry_safe(), command, error.exit_code());
-            }
-            inspect
-        }
-        RecoveryAction::InspectOutcome => inspect,
+) -> &'a str {
+    match action {
+        RecoveryAction::RetrySameOperation | RecoveryAction::InspectOutcome => inspect,
         RecoveryAction::InspectConfiguration => configuration,
         RecoveryAction::RestoreEnrollment => enrollment,
         RecoveryAction::RestoreMember => "azami status",
         RecoveryAction::UpdateClient => "azami update",
         RecoveryAction::CheckVersion => "azami --version",
-    };
-    (error.code(), false, next, error.exit_code())
+    }
 }
 
 impl fmt::Display for FailureReport<'_> {
