@@ -322,6 +322,7 @@ fn formation_write_help(subcommand: &str) -> &'static str {
         "start" => "azami run start --help",
         "assign" => "azami assign --help",
         "report" => "azami report --help",
+        "close" => "azami close --help",
         _ => "azami run seat --help",
     }
 }

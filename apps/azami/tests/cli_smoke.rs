@@ -159,6 +159,7 @@ fn executable_localizes_member_commands_without_raw_binding_options() {
         ),
         ("report", "--kind", "standard input", "標準入力"),
         ("inbox", "--after", "previous page", "前のページ"),
+        ("close", "--assignment", "Accept the result", "結果を受理"),
     ] {
         for (lang, expected) in [("en", english), ("ja", japanese)] {
             let output = Command::new(env!("CARGO_BIN_EXE_azami"))
@@ -1735,6 +1736,27 @@ mod worker_connection {
         assert!(inbox.status.success(), "{inbox:?}");
         assert!(String::from_utf8_lossy(&inbox.stdout).contains("Review the change"));
 
+        let close = |pane: &str, member: &str| {
+            invoke(
+                pane,
+                &[
+                    "close",
+                    "--run",
+                    run,
+                    "--as-member",
+                    member,
+                    "--assignment",
+                    "assignment:assign-fixture",
+                    "--command-id",
+                    "close-fixture",
+                ],
+                None,
+            )
+        };
+        let no_result = close("lead-pane", "leader").await.unwrap();
+        assert!(!no_result.status.success(), "{no_result:?}");
+        assert!(String::from_utf8_lossy(&no_result.stderr).contains("assignment_result_required"));
+
         let reported = invoke(
             "review-pane",
             &[
@@ -1766,6 +1788,35 @@ mod worker_connection {
         .unwrap();
         assert!(status.status.success(), "{status:?}");
         assert!(String::from_utf8_lossy(&status.stdout).contains(run));
+        assert!(String::from_utf8_lossy(&status.stdout).contains(r#""open_assignments":1"#));
+
+        let unauthorized = close("review-pane", "reviewer").await.unwrap();
+        assert!(!unauthorized.status.success(), "{unauthorized:?}");
+        assert!(unauthorized.stdout.is_empty(), "{unauthorized:?}");
+        let closed = close("lead-pane", "leader").await.unwrap();
+        assert!(closed.status.success(), "{closed:?}");
+        let result = String::from_utf8_lossy(&closed.stdout);
+        assert!(
+            result.contains(r#""assignment_id":"assignment:assign-fixture""#),
+            "{result}"
+        );
+        assert!(
+            result.contains(r#""command_id":"close-fixture""#),
+            "{result}"
+        );
+        let replayed = close("lead-pane", "leader").await.unwrap();
+        assert!(replayed.status.success(), "{replayed:?}");
+        assert_eq!(replayed.stdout, closed.stdout);
+
+        let status = invoke(
+            "lead-pane",
+            &["status", "--run", run, "--as-member", "leader"],
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(status.status.success(), "{status:?}");
+        assert!(String::from_utf8_lossy(&status.stdout).contains(r#""open_assignments":0"#));
         herdr.abort();
         assert!(herdr.await.unwrap_err().is_cancelled());
         server.abort();

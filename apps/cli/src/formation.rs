@@ -9,8 +9,8 @@ use std::{
 };
 
 use azami_client::{
-    ApplySeatingPlanRequest, Client, ClientError, CreateAssignmentRequest, Credential,
-    EndRunRequest, ReadInboxRequest, ReadPickerViewRequest, ReadPickerViewResponse,
+    ApplySeatingPlanRequest, Client, ClientError, CloseAssignmentRequest, CreateAssignmentRequest,
+    Credential, EndRunRequest, ReadInboxRequest, ReadPickerViewRequest, ReadPickerViewResponse,
     ReadRunStatusRequest, ReportKind, SeatAdd, SeatTarget, SeatVacate, SeatingChange,
     StartRunRequest, SubmitReportRequest, start_run_id,
 };
@@ -336,7 +336,7 @@ impl AssignArgs {
             })?;
         write_member_write_result(
             output,
-            "assignment_id",
+            ("assignment_id", "cli-assigned"),
             result.assignment_id,
             id,
             json,
@@ -402,13 +402,72 @@ impl ReportArgs {
                 command_id: Some(id.clone()),
                 inspect_command: Some(self.actor.status_command()),
             })?;
-        write_member_write_result(output, "report_id", result.report_id, id, json, language)
+        write_member_write_result(
+            output,
+            ("report_id", "cli-reported"),
+            result.report_id,
+            id,
+            json,
+            language,
+        )
+    }
+}
+
+/// Accept a recorded result as the current coordinator.
+#[derive(Args)]
+pub struct CloseArgs {
+    #[command(flatten)]
+    pub actor: MemberArgs,
+    /// Select the Assignment by its ID.
+    #[arg(long)]
+    assignment: String,
+    /// Use a caller-chosen command ID. Use the original ID to repeat the same closure.
+    #[arg(long = "command-id", id = "close_command_id")]
+    command_id: Option<String>,
+}
+
+impl CloseArgs {
+    /// Record one closure and render the Assignment and command IDs.
+    ///
+    /// # Errors
+    /// Returns the shared CLI failure for a rejected or uncertain closure, or an output failure.
+    pub async fn execute(
+        self,
+        client: &Client,
+        output: impl Write,
+        json: bool,
+        language: Language,
+    ) -> Result<(), Failure> {
+        let id = self.command_id.unwrap_or_else(|| new_command_id("close"));
+        let inspect = self.actor.status_command();
+        let result = client
+            .close_assignment(CloseAssignmentRequest {
+                command_id: id.clone(),
+                run_id: self.actor.run,
+                assignment_id: self.assignment,
+                ..Default::default()
+            })
+            .await
+            .map_err(|error| Failure::RunWrite {
+                error,
+                subcommand: "close",
+                command_id: Some(id.clone()),
+                inspect_command: Some(inspect),
+            })?;
+        write_member_write_result(
+            output,
+            ("assignment_id", "cli-assignment-closed"),
+            result.assignment_id,
+            id,
+            json,
+            language,
+        )
     }
 }
 
 fn write_member_write_result(
     mut output: impl Write,
-    field: &str,
+    (field, message_key): (&str, &str),
     recorded_id: String,
     command_id: String,
     json: bool,
@@ -426,16 +485,11 @@ fn write_member_write_result(
         )
         .map_err(Failure::OutputFailed);
     }
-    let key = if field == "assignment_id" {
-        "cli-assigned"
-    } else {
-        "cli-reported"
-    };
     let values = [
         ("id", MessageValue::Text(&recorded_id)),
         ("command", MessageValue::Text(&command_id)),
     ];
-    let message = render_run_message(language, key, &values)
+    let message = render_run_message(language, message_key, &values)
         .unwrap_or_else(|| format!("{recorded_id} ({command_id})"));
     writeln!(output, "{message}").map_err(Failure::OutputFailed)
 }

@@ -197,7 +197,7 @@ fn parses_a_single_run_seating_intent_without_raw_observation_arguments() {
 #[test]
 fn uncertain_member_writes_offer_read_only_status_for_the_same_member() {
     let status = "azami status --run='run-1' --as-member='member-1'";
-    for command in ["assign", "report"] {
+    for command in ["assign", "report", "close"] {
         for (error, exit_code) in [
             (ClientError::OutcomeUnknown, 9),
             (ClientError::DeadlineExceeded, 7),

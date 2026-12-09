@@ -34,6 +34,7 @@ async fn main() -> ExitCode {
                 | Command::Status { .. }
                 | Command::Assign(_)
                 | Command::Report(_)
+                | Command::Close(_)
                 | Command::Inbox(_)
         ))
     );
@@ -145,6 +146,11 @@ async fn run(
                 language,
             )
             .await
+        }
+        Command::Close(args) => {
+            let client = configured_member_client(&args.actor).await?;
+            args.execute(&client, io::stdout().lock(), json, language)
+                .await
         }
         Command::Inbox(args) => {
             let client = configured_member_client(&args.actor).await?;

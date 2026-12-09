@@ -21,8 +21,8 @@ use clap::{FromArgMatches, Parser, Subcommand};
 pub use config::{ConfigCommand, LocalConfig, explain_config};
 pub use failure::{Failure, FailureReport};
 pub use formation::{
-    AssignArgs, InboxArgs, MemberArgs, ReportArgs, RunSubcommand, end_run, member_client,
-    operator_client, write_member_status, write_run_end_result, write_run_status,
+    AssignArgs, CloseArgs, InboxArgs, MemberArgs, ReportArgs, RunSubcommand, end_run,
+    member_client, operator_client, write_member_status, write_run_end_result, write_run_status,
 };
 pub use output::{SuccessReport, write_json};
 
@@ -51,6 +51,8 @@ pub enum Command {
     Assign(AssignArgs),
     /// Record progress or a result for an Assignment.
     Report(ReportArgs),
+    /// Accept the result and close an Assignment.
+    Close(CloseArgs),
     /// Read a page of incoming Assignment notices.
     Inbox(InboxArgs),
     /// Run the central server.
@@ -207,6 +209,17 @@ mod tests {
     #[test]
     fn formation_assignment_commands_keep_raw_binding_out_of_arguments() {
         let cases: &[&[&str]] = &[
+            &[
+                "close",
+                "--run",
+                "run-1",
+                "--as-member",
+                "lead",
+                "--assignment",
+                "assignment-1",
+                "--command-id",
+                "close-1",
+            ],
             &[
                 "assign",
                 "--run",
