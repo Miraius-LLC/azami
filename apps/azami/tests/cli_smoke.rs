@@ -1031,30 +1031,22 @@ mod worker_connection {
 
         async fn start(&self) -> JoinHandle<std::io::Result<()>> {
             let config = Config::load(Some(&self.config), Some(self.listen.clone()), None).unwrap();
-            let server =
-                tokio::spawn(async move { azami_server::serve(config, &Hooks::default()).await });
-            let probe = Client::new(
-                &self.origin,
-                500,
-                Credential::Client(SecretString::from(OPERATOR)),
-            )
-            .unwrap();
-            timeout(Duration::from_secs(5), async {
-                // The server binds the socket before its ledger reader is ready.
-                while let Err(error) = probe.connect().await {
-                    assert!(
-                        matches!(
-                            error,
-                            ClientError::Unavailable | ClientError::DeadlineExceeded
-                        ),
-                        "unexpected readiness failure: {error}"
-                    );
-                    assert!(!server.is_finished(), "server exited before becoming ready");
-                    tokio::time::sleep(Duration::from_millis(10)).await;
+            let (started, mut ready) = tokio::sync::mpsc::unbounded_channel();
+            let mut hooks = Hooks::default();
+            hooks.server_started.add(
+                0,
+                Box::new(move |event| {
+                    let _ = started.send(event.listen.clone());
+                }),
+            );
+            let mut server = tokio::spawn(async move { azami_server::serve(config, &hooks).await });
+            tokio::select! {
+                biased;
+                result = &mut server => panic!("server exited before readiness: {result:?}"),
+                listen = ready.recv() => {
+                    assert_eq!(listen.as_deref(), Some(self.listen.as_str()), "server readiness");
                 }
-            })
-            .await
-            .expect("server readiness");
+            }
             server
         }
     }
@@ -1206,7 +1198,7 @@ mod worker_connection {
         }
 
         let fixture = ServerFixture::new("worker-herdr");
-        let server = fixture.start().await;
+        let mut server = fixture.start().await;
         let operator = Client::new(
             &fixture.origin,
             1_000,
@@ -1262,6 +1254,19 @@ mod worker_connection {
 
         struct WorkerProcess(std::process::Child);
 
+        impl WorkerProcess {
+            async fn wait_for_exit(&mut self) -> std::process::ExitStatus {
+                // The standard child handle only supports synchronous exit checks.
+                let mut poll = tokio::time::interval(Duration::from_millis(10));
+                loop {
+                    if let Some(status) = self.0.try_wait().expect("check Worker process status") {
+                        return status;
+                    }
+                    poll.tick().await;
+                }
+            }
+        }
+
         impl Drop for WorkerProcess {
             fn drop(&mut self) {
                 let _ = self.0.kill();
@@ -1279,8 +1284,8 @@ mod worker_connection {
                     .env("AZAMI_WORKER_PROVIDER_SOCKET", &socket)
                     .env("HERDR_SOCKET_PATH", socket_fixture.0.join("absent.sock"));
             }
-            let _worker = WorkerProcess(command.spawn().unwrap());
-            timeout(Duration::from_secs(5), async {
+            let mut worker = WorkerProcess(command.spawn().unwrap());
+            let recovery = async {
                 let (mut not_ready, _) = listener.accept().await.unwrap();
                 // A closed observation socket makes the first subscription fail.
                 // Serving the next attempt models Herdr becoming available later.
@@ -1292,9 +1297,15 @@ mod worker_connection {
                 assert!(request.contains("events.subscribe"), "{request}");
                 drop(not_ready);
                 let _subscription = subscribe(&listener).await;
-            })
-            .await
-            .unwrap_or_else(|_| panic!("Worker did not recover with explicit socket: {explicit}"));
+            };
+            tokio::select! {
+                biased;
+                result = &mut server => panic!("server exited during Herdr recovery: {result:?}"),
+                status = worker.wait_for_exit() => {
+                    panic!("Worker exited before Herdr recovery (explicit socket: {explicit}): {status}");
+                }
+                () = recovery => {}
+            }
         }
 
         server.abort();
