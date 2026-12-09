@@ -16,6 +16,7 @@
   the server freshness check with `add-herdr-formation-picker`.
 - [ ] 1.5 Use the resolved endpoint and unary budget registered by
   `add-shared-config` in all client entry points.
+  The Worker and Operator use resolved settings. Verify Member and picker when their entry points are wired.
 
 ## 2. Verify the contract
 
