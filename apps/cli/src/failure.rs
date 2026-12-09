@@ -105,13 +105,13 @@ impl Failure {
             Self::Worker {
                 error,
                 retry_command,
-            } => client_classification(*error, *retry_command, |action| {
-                default_client_guidance(
-                    action,
-                    "azami worker --help",
-                    "azami worker join --help",
-                    "azami worker --help",
-                )
+            } => client_classification(*error, *retry_command, |action| match action {
+                RecoveryAction::UpdateClient | RecoveryAction::CheckVersion => "azami --version",
+                RecoveryAction::RestoreEnrollment => "azami worker join --help",
+                RecoveryAction::InspectConfiguration
+                | RecoveryAction::RestoreMember
+                | RecoveryAction::RetrySameOperation
+                | RecoveryAction::InspectOutcome => "azami worker --help",
             }),
             Self::WorkerCredentialStore => (
                 "invalid_configuration",
@@ -261,6 +261,43 @@ mod worker_diagnostics {
     use super::*;
 
     #[test]
+    fn worker_protocol_failure_renders_available_guidance_in_both_languages_and_json() {
+        let failure = Failure::Worker {
+            error: ClientError::ProtocolIncompatible,
+            retry_command: None,
+        };
+
+        for (language, message) in [
+            (
+                Language::English,
+                "The server and client could not negotiate a compatible protocol.",
+            ),
+            (
+                Language::Japanese,
+                "サーバーとクライアントが互換性のあるプロトコルを選べませんでした。",
+            ),
+        ] {
+            assert_eq!(
+                failure.terminal_report(language).to_string(),
+                format!(
+                    "client_protocol_incompatible: {message}\nretry_safe: false\nnext: azami --version"
+                ),
+            );
+        }
+
+        let mut output = Vec::new();
+        crate::write_json(&mut output, &failure.report()).unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(json["code"], "client_protocol_incompatible");
+        assert_eq!(json["exit_code"], 13);
+        assert_eq!(json["retry_safe"], false);
+        assert_eq!(
+            json["next_commands"],
+            serde_json::json!(["azami --version"])
+        );
+    }
+
+    #[test]
     fn worker_failures_use_the_shared_client_classification() {
         for (error, code, exit, retry, next) in [
             (
@@ -275,7 +312,7 @@ mod worker_diagnostics {
                 "client_protocol_incompatible",
                 13,
                 false,
-                "azami update",
+                "azami --version",
             ),
             (
                 ClientError::ServerErrorUnknown,
@@ -283,6 +320,20 @@ mod worker_diagnostics {
                 14,
                 false,
                 "azami --version",
+            ),
+            (
+                ClientError::AuthenticationFailed,
+                "client_authentication_failed",
+                12,
+                false,
+                "azami worker join --help",
+            ),
+            (
+                ClientError::MemberCredentialRejected,
+                "client_member_credential_rejected",
+                15,
+                false,
+                "azami worker --help",
             ),
         ] {
             let failure = Failure::Worker {
