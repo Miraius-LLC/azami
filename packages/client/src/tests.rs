@@ -251,7 +251,7 @@ async fn classifies_rejected_members_and_redacts_unknown_server_errors() {
 async fn rejected_member_run_control_points_to_the_worker_without_replaying() {
     use std::sync::Mutex;
 
-    use azami_protocol::azami::v1::{FORMATION_SERVICE_START_RUN_SPEC, StartRunRequest};
+    use azami_protocol::azami::v1::{EndRunRequest, FORMATION_SERVICE_END_RUN_SPEC};
 
     let requests = Arc::new(Mutex::new(Vec::new()));
     let router =
@@ -267,15 +267,16 @@ async fn rejected_member_run_control_points_to_the_worker_without_replaying() {
                 ),
             )
             .route(
-                FORMATION_SERVICE_START_RUN_SPEC.procedure,
+                FORMATION_SERVICE_END_RUN_SPEC.procedure,
                 post(
                     |State(requests): State<Arc<Mutex<Vec<&'static str>>>>,
                      headers: HeaderMap,
                      body: Bytes| async move {
                         assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture-member");
-                        let request = StartRunRequest::decode(&mut body.as_ref()).unwrap();
+                        let request = EndRunRequest::decode(&mut body.as_ref()).unwrap();
                         assert_eq!(request.command_id, "fixture-command");
-                        requests.lock().unwrap().push("start");
+                        assert_eq!(request.run_id, "fixture-run");
+                        requests.lock().unwrap().push("end");
                         (
                             StatusCode::UNAUTHORIZED,
                             [(header::CONTENT_TYPE, "application/json")],
@@ -298,8 +299,9 @@ async fn rejected_member_run_control_points_to_the_worker_without_replaying() {
     .unwrap();
 
     let failure = client
-        .start_run(StartRunRequest {
+        .end_run(EndRunRequest {
             command_id: "fixture-command".to_owned(),
+            run_id: "fixture-run".to_owned(),
             ..Default::default()
         })
         .await
@@ -307,7 +309,7 @@ async fn rejected_member_run_control_points_to_the_worker_without_replaying() {
     assert_eq!(failure, ClientError::MemberCredentialRejected);
     assert_eq!(failure.next_action(), super::RecoveryAction::RestoreMember);
     assert!(!failure.retry_safe());
-    assert_eq!(*requests.lock().unwrap(), ["handshake", "start"]);
+    assert_eq!(*requests.lock().unwrap(), ["handshake", "end"]);
 }
 
 #[tokio::test]

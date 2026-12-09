@@ -983,7 +983,11 @@ mod tests {
                 .unwrap(),
             WorkerPairingOutcome::Enrolled("node".into()),
         );
-        let hashes = crate::config::TokenHashes::default();
+        let operator_credential = "fixture-client-credential";
+        let hashes = crate::config::TokenHashes {
+            client: Some(digest(operator_credential)),
+            worker: None,
+        };
         let transport = Arc::new(WorkerTransport::new(
             storage,
             Duration::from_secs(30),
@@ -1001,9 +1005,8 @@ mod tests {
         let operator = SeatingActor::Operator {
             operator_id: "operator".into(),
         };
-        transport.lifecycle.start_with_seating(
-            &SeatingCommand { run: &run, command_id: "start", occurred_at: 1, actor: &operator },
-            InitialSeating {
+        let operator_run = RunId("operator-run".into());
+        let initial = InitialSeating {
                 start: RunStart {
                     definition: FormationDefinition::from_toml(
                         "version = 1\nid = 'team'\ncoordinator = 'coordinator'\n[[roles]]\nid = 'coordinator'\n[[roles]]\nid = 'reviewer'\n",
@@ -1028,9 +1031,23 @@ mod tests {
                         session_id: "other-session".into(),
                     },
                 }],
-            },
-            |_| true,
-        ).await.unwrap();
+        };
+        for (run, command_id) in [(&run, "start"), (&operator_run, "start-operator-run")] {
+            transport
+                .lifecycle
+                .start_with_seating(
+                    &SeatingCommand {
+                        run,
+                        command_id,
+                        occurred_at: 1,
+                        actor: &operator,
+                    },
+                    initial.clone(),
+                    |_| true,
+                )
+                .await
+                .unwrap();
+        }
         transport
             .connections
             .connect("node", "generation", WorkerResources::default(), Vec::new());
@@ -1063,10 +1080,10 @@ mod tests {
         observe("generation", 1, "session");
 
         let expected = RunPrincipal::Member {
-            run,
-            member,
-            role,
-            binding,
+            run: run.clone(),
+            member: member.clone(),
+            role: role.clone(),
+            binding: binding.clone(),
         };
         let probe = crate::authenticated_api(
             Router::new().route(
@@ -1104,6 +1121,32 @@ mod tests {
                 .header("content-type", "application/proto")
                 .header("connect-protocol-version", "1")
         };
+        let end_request = |run: &RunId, command_id: &str| {
+            connectrpc::codec::encode_proto(&EndRunRequest {
+                run_id: run.0.clone(),
+                command_id: command_id.into(),
+                ..Default::default()
+            })
+            .unwrap()
+        };
+        let operator_end = unary("FormationService/EndRun", operator_credential)
+            .body(end_request(&operator_run, "end-operator-run"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(operator_end.status(), StatusCode::OK, "{operator_end:?}");
+        let records = transport
+            .storage
+            .read_run_events(&operator_run)
+            .await
+            .unwrap();
+        let ended = records.last().unwrap();
+        assert_eq!(
+            ended.entry.event.transition,
+            azami_formation::RunTransition::End
+        );
+        assert_eq!(ended.seating_actor.as_ref(), Some(&operator));
+
         let exchange_handshake = HandshakeRequestOwnedView::from_owned(&HandshakeRequest {
             peer: PeerCompatibility {
                 version: 1,
@@ -1352,6 +1395,7 @@ mod tests {
         let renewed_token = renewed.headers()[MEMBER_CREDENTIAL_HEADER]
             .to_str()
             .unwrap();
+        let before_replacement = prepare(verified_binding("session")).await;
         observe(&refreshed.0.connection_generation, 4, "replacement");
         assert_eq!(
             http.get(format!("{origin}/principal"))
@@ -1362,14 +1406,29 @@ mod tests {
                 .status(),
             StatusCode::UNAUTHORIZED
         );
+        let before_rejected_end = transport.storage.read_run_events(&run).await.unwrap();
+        let rejected_end = unary("FormationService/EndRun", renewed_token)
+            .body(end_request(&run, "end-stale-member"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(rejected_end.status(), StatusCode::UNAUTHORIZED);
         assert_eq!(
-            exchange(worker, &refreshed, verified_binding("session"))
+            transport.storage.read_run_events(&run).await.unwrap(),
+            before_rejected_end
+        );
+        for (credential, expected_status) in [
+            (worker, StatusCode::FORBIDDEN),
+            (operator_credential, StatusCode::UNAUTHORIZED),
+            (renewed_token, StatusCode::UNAUTHORIZED),
+        ] {
+            let response = exchange(credential, &before_replacement, verified_binding("session"))
                 .send()
                 .await
-                .unwrap()
-                .status(),
-            StatusCode::FORBIDDEN
-        );
+                .unwrap();
+            assert_eq!(response.status(), expected_status);
+            assert!(!response.headers().contains_key(MEMBER_CREDENTIAL_HEADER));
+        }
         // Keep the Worker and its observations current while closing the Run
         // between the exchange's seat read and the issuance boundary.
         observe(&refreshed.0.connection_generation, 5, "session");
@@ -1427,12 +1486,7 @@ mod tests {
             ..Default::default()
         })
         .unwrap();
-        let end = connectrpc::codec::encode_proto(&EndRunRequest {
-            run_id: run_id.0.clone(),
-            command_id: "end".into(),
-            ..Default::default()
-        })
-        .unwrap();
+        let end = end_request(&run_id, "end");
 
         for (rpc, body) in [
             ("FormationService/EndRun", end.clone()),
@@ -1448,6 +1502,20 @@ mod tests {
             let accepted = unary(rpc, coordinator).body(body).send().await.unwrap();
             assert_eq!(accepted.status(), StatusCode::OK, "{rpc}: {accepted:?}");
         }
+        let records = transport.storage.read_run_events(&run_id).await.unwrap();
+        let ended = records.last().unwrap();
+        assert_eq!(
+            ended.entry.event.transition,
+            azami_formation::RunTransition::End
+        );
+        assert_eq!(
+            ended.seating_actor.as_ref(),
+            Some(&SeatingActor::Member {
+                member,
+                role,
+                session_id: binding.session_id,
+            })
+        );
         let stale_seat: Result<(), _> = transport
             .with_current_member_seat((&origin, digest(worker)), &snapshot, |_, _| {
                 panic!("an expired seat must never reach credential issuance")
