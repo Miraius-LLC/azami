@@ -479,15 +479,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "azami-message"
-version = "0.0.1"
-
-[[package]]
 name = "azami-mcp"
 version = "0.0.1"
 dependencies = [
  "azami-client",
 ]
+
+[[package]]
+name = "azami-message"
+version = "0.0.1"
 
 [[package]]
 name = "azami-plugin"
