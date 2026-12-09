@@ -96,7 +96,10 @@ async fn verify_receipt_recovery(recovery: Recovery) {
     // caller boundary. Recovery receives neither the reply nor its Event ID.
     let (forward_reply, worker_reply) = oneshot::channel();
     let reply = reconcile(&worker).await;
-    assert_eq!(receipt_events(&database_url, &run).await, [reply.clone()]);
+    assert_eq!(
+        receipt_events(&database_url, &run).await,
+        std::slice::from_ref(&reply)
+    );
     drop(worker_reply);
     let committed = forward_reply
         .send(reply)
