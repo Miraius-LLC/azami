@@ -93,3 +93,29 @@ pub fn save_worker_origin(path: &std::path::Path, origin: &str) -> std::io::Resu
     }
     write
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::load_worker_deployment;
+
+    #[test]
+    fn worker_timing_uses_registered_deployment_values_and_defaults() {
+        let defaults = WorkerDeployment::default().resolve().unwrap();
+        assert_eq!(defaults.heartbeat_interval_ms.get(), 5_000);
+        assert_eq!(defaults.reconnect_initial_delay, Duration::from_millis(100));
+        assert_eq!(defaults.reconnect_max_delay, Duration::from_millis(2_000));
+
+        let fixture = tempfile::tempdir().unwrap();
+        let file = fixture.path().join("worker.toml");
+        std::fs::write(
+            &file,
+            "[worker]\nheartbeat_interval_ms = 200\nreconnect_initial_delay_ms = 30\nreconnect_max_delay_ms = 80\n",
+        )
+        .unwrap();
+        let timing = load_worker_deployment(&file).unwrap().resolve().unwrap();
+        assert_eq!(timing.heartbeat_interval_ms.get(), 200);
+        assert_eq!(timing.reconnect_initial_delay, Duration::from_millis(30));
+        assert_eq!(timing.reconnect_max_delay, Duration::from_millis(80));
+    }
+}

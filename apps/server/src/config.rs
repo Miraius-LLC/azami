@@ -370,6 +370,27 @@ mod tests {
     }
 
     #[test]
+    fn worker_lease_uses_the_server_deployment_file_or_shared_default() {
+        let directory =
+            std::env::temp_dir().join(format!("azami-server-worker-lease-{}", std::process::id()));
+        std::fs::create_dir(&directory).unwrap();
+        let system = directory.join("system.toml");
+        let deployment = directory.join("deployment.toml");
+        std::fs::write(&deployment, "worker_lease_timeout_ms = 12500").unwrap();
+
+        let default_file = FileConfig::load_layers(&system, None, None);
+        let deployed_file = FileConfig::load_layers(&system, None, Some(&deployment));
+        std::fs::remove_file(&deployment).unwrap();
+        std::fs::remove_dir(&directory).unwrap();
+
+        let defaults = Config::resolve(default_file.unwrap(), None, None, |_| Ok(None)).unwrap();
+        assert_eq!(defaults.worker_lease_timeout().as_millis(), 20_000);
+
+        let deployed = Config::resolve(deployed_file.unwrap(), None, None, |_| Ok(None)).unwrap();
+        assert_eq!(deployed.worker_lease_timeout().as_millis(), 12_500);
+    }
+
+    #[test]
     fn container_policy_refuses_sqlite_but_direct_install_accepts_it() {
         for (container, expected_error) in [(true, true), (false, false)] {
             let mut config = Config::resolve(FileConfig::default(), None, None, |name| {
