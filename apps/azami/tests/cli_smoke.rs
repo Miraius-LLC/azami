@@ -857,6 +857,22 @@ mod worker_connection {
             }
         }
 
+        fn worker_client(&self) -> Client {
+            let origin =
+                azami_config::load_worker_origin(&self.directory.0.join("xdg/azami/worker-origin"))
+                    .unwrap();
+            assert_eq!(origin, self.origin);
+            let store = azami_config::CredentialStore::new(
+                Some(self.directory.0.join("data/azami/credentials")),
+                azami_config::OsKeyring,
+            );
+            let target =
+                azami_config::CredentialTarget::new(&origin, azami_config::CredentialScope::Worker)
+                    .unwrap();
+            let credential = store.resolve(&target, None, None, false).unwrap().unwrap();
+            Client::new(&origin, 1_000, Credential::Worker(credential.secret)).unwrap()
+        }
+
         async fn start(&self) -> JoinHandle<std::io::Result<()>> {
             let config = Config::load(Some(&self.config), Some(self.listen.clone()), None).unwrap();
             let server =
@@ -897,6 +913,38 @@ mod worker_connection {
             .into(),
             ..Default::default()
         }
+    }
+
+    async fn run_worker_once(
+        client: &Client,
+        timing: azami_config::WorkerTiming,
+    ) -> (String, String) {
+        let (stopping, shutdown) = tokio::sync::oneshot::channel();
+        let (connected, mut connections) = tokio::sync::mpsc::unbounded_channel();
+        let foreground = azami_worker::run_connection(
+            client,
+            timing,
+            async {
+                let _ = shutdown.await;
+            },
+            move |worker| {
+                connected
+                    .send((worker.node_id().to_owned(), worker.generation().to_owned()))
+                    .unwrap();
+            },
+            async |_| unreachable!("the fixture has no pending offers"),
+        );
+        let stop = async {
+            let connection = timeout(Duration::from_secs(2), connections.recv())
+                .await
+                .expect("Worker subscription did not open")
+                .unwrap();
+            stopping.send(()).unwrap();
+            connection
+        };
+        let (stopped, connection) = tokio::join!(foreground, stop);
+        stopped.unwrap();
+        connection
     }
 
     #[tokio::test]
@@ -988,18 +1036,6 @@ mod worker_connection {
             false,
             "azami worker --help",
         );
-        let origin =
-            azami_config::load_worker_origin(&fixture.directory.0.join("xdg/azami/worker-origin"))
-                .unwrap();
-        assert_eq!(origin, fixture.origin);
-        let store = azami_config::CredentialStore::new(
-            Some(fixture.directory.0.join("data/azami/credentials")),
-            azami_config::OsKeyring,
-        );
-        let target =
-            azami_config::CredentialTarget::new(&origin, azami_config::CredentialScope::Worker)
-                .unwrap();
-        let credential = store.resolve(&target, None, None, false).unwrap().unwrap();
         assert_eq!(
             Client::enroll_worker(&fixture.origin, 1_000, link.pairing_input)
                 .await
@@ -1007,18 +1043,15 @@ mod worker_connection {
             Some(ClientError::WorkerPairingInvalid)
         );
 
-        let client = Client::new(
-            &fixture.origin,
-            1_000,
-            Credential::Worker(credential.secret),
-        )
-        .unwrap();
+        let client = fixture.worker_client();
         let first = client.connect_worker(report()).await.unwrap();
         let mut first_stream = first.subscribe_deliveries().await.unwrap();
         first.heartbeat().await.unwrap();
         assert_eq!(first.node_id(), link.node_id);
         let replacement = client.connect_worker(report()).await.unwrap();
+        assert_eq!(replacement.node_id(), first.node_id());
         assert_ne!(first.generation(), replacement.generation());
+        replacement.heartbeat().await.unwrap();
         assert_eq!(first.heartbeat().await, Err(ClientError::Unavailable));
         assert!(
             timeout(Duration::from_secs(1), first_stream.receive())
@@ -1031,7 +1064,11 @@ mod worker_connection {
         first_server.abort();
         assert!(first_server.await.unwrap_err().is_cancelled());
         let second_server = fixture.start().await;
-        let reconnected = client.connect_worker(report()).await.unwrap();
+        let reconnected = fixture
+            .worker_client()
+            .connect_worker(report())
+            .await
+            .unwrap();
         assert_eq!(reconnected.node_id(), link.node_id);
         assert_ne!(reconnected.generation(), replacement.generation());
         assert_eq!(
@@ -1040,59 +1077,34 @@ mod worker_connection {
         );
         let reconnected_stream = reconnected.subscribe_deliveries().await.unwrap();
         drop(reconnected_stream);
-        let (stopping, shutdown) = tokio::sync::oneshot::channel();
-        let (connected, mut connections) = tokio::sync::mpsc::unbounded_channel();
+        timeout(Duration::from_secs(2), async {
+            loop {
+                match reconnected.heartbeat().await {
+                    Ok(()) => tokio::task::yield_now().await,
+                    Err(ClientError::Unavailable) => break,
+                    Err(error) => panic!("unexpected disconnect outcome: {error}"),
+                }
+            }
+        })
+        .await
+        .expect("dropping the stream did not retire the generation");
+
         let timing = azami_config::WorkerDeployment {
             heartbeat_interval_ms: std::num::NonZeroU64::new(100),
             ..Default::default()
         }
         .resolve()
         .unwrap();
-        let first_connection = connected.clone();
-        let foreground = azami_worker::run_connection(
-            &client,
-            timing,
-            async {
-                let _ = shutdown.await;
-            },
-            move |worker| {
-                first_connection
-                    .send(worker.generation().to_owned())
-                    .unwrap()
-            },
-            async |_| unreachable!("the fixture has no pending offers"),
-        );
-        let stop = async {
-            let generation = timeout(Duration::from_secs(2), connections.recv())
-                .await
-                .unwrap()
-                .unwrap();
-            stopping.send(()).unwrap();
-            generation
-        };
-        let (stopped, first_generation) = tokio::join!(foreground, stop);
-        stopped.unwrap();
-        let (stopping, shutdown) = tokio::sync::oneshot::channel();
-        let foreground = azami_worker::run_connection(
-            &client,
-            timing,
-            async {
-                let _ = shutdown.await;
-            },
-            move |worker| connected.send(worker.generation().to_owned()).unwrap(),
-            async |_| unreachable!("the fixture has no pending offers"),
-        );
-        let stop = async {
-            let generation = timeout(Duration::from_secs(2), connections.recv())
-                .await
-                .unwrap()
-                .unwrap();
-            stopping.send(()).unwrap();
-            generation
-        };
-        let (stopped, second_generation) = tokio::join!(foreground, stop);
-        stopped.unwrap();
+        let (first_node, first_generation) =
+            run_worker_once(&fixture.worker_client(), timing).await;
+        assert_eq!(first_node, link.node_id);
+        assert_ne!(first_generation, reconnected.generation());
+
+        let (second_node, second_generation) =
+            run_worker_once(&fixture.worker_client(), timing).await;
+        assert_eq!(second_node, first_node);
         assert_ne!(first_generation, second_generation);
+
         let current = client.connect_worker(report()).await.unwrap();
         let mut reconnected_stream = current.subscribe_deliveries().await.unwrap();
         operator.revoke_worker(&link.node_id).await.unwrap();
