@@ -5,7 +5,9 @@ mod run_commands;
 mod run_reads;
 
 pub use authorization::{RunAuthorizationError, RunIntent, RunPrincipal, StartAuthority};
-pub use run_commands::{RunCommand, RunCommandError};
+pub use run_commands::{
+    DeliveryCommand, DeliveryReceiptError, DeliveryReceiptEvidence, RunCommand, RunCommandError,
+};
 pub use run_reads::{
     AssignmentReportEntry, AssignmentReportPage, InboxEntry, InboxKind, InboxPage, ReadRunError,
     RunStatus,

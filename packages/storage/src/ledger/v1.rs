@@ -4,9 +4,10 @@
 //! conversions here so Rust type and field names can evolve independently.
 
 use azami_formation::{
-    Assignment, AssignmentDefaults, AssignmentId, FormationDefinition, FormationId, MemberId,
-    Report, ReportId, ReportKind, Role, RoleId, RunId, RunStart, RunTransition, SeatBinding,
-    SeatingChange,
+    Assignment, AssignmentDefaults, AssignmentId, DeliveryHookEvidence, DeliveryId,
+    DeliveryReceiptRecord, DeliveryReceiptSource, DeliveryReceiptStage, FormationDefinition,
+    FormationId, MemberId, Report, ReportId, ReportKind, Role, RoleId, RunId, RunStart,
+    RunTransition, SeatBinding, SeatingChange,
 };
 use serde::{Deserialize, Serialize};
 
@@ -15,7 +16,55 @@ pub(super) fn encode(transition: &RunTransition) -> serde_json::Result<String> {
 }
 
 pub(super) fn decode(json: &str) -> serde_json::Result<RunTransition> {
-    serde_json::from_str::<Payload>(json).map(RunTransition::from)
+    decode_event(json, "", 0, None)
+}
+
+pub(super) fn decode_event(
+    json: &str,
+    event_id: &str,
+    occurred_at: i64,
+    source_at: Option<i64>,
+) -> serde_json::Result<RunTransition> {
+    serde_json::from_str::<Payload>(json)
+        .map(|payload| payload.into_transition(event_id, occurred_at, source_at))
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ReceiptStage {
+    Received,
+    TurnStarted,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ReceiptSource {
+    Worker,
+    AgentHook,
+}
+
+#[derive(Deserialize, Serialize)]
+struct HookEvidence {
+    session_id: String,
+    token_digest: [u8; 32],
+}
+
+impl From<&DeliveryHookEvidence> for HookEvidence {
+    fn from(evidence: &DeliveryHookEvidence) -> Self {
+        Self {
+            session_id: evidence.session_id.clone(),
+            token_digest: evidence.token_digest,
+        }
+    }
+}
+
+impl From<HookEvidence> for DeliveryHookEvidence {
+    fn from(evidence: HookEvidence) -> Self {
+        Self {
+            session_id: evidence.session_id,
+            token_digest: evidence.token_digest,
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -77,6 +126,24 @@ enum Payload {
     AssignmentReported {
         assignment: String,
         report: RecordedReport,
+    },
+    #[serde(rename = "delivery_registered")]
+    DeliveryRegistered {
+        delivery_id: String,
+        assignment_id: String,
+        destination: Binding,
+    },
+    #[serde(rename = "delivery_session_bound")]
+    DeliverySessionBound {
+        delivery_id: String,
+        evidence: HookEvidence,
+    },
+    #[serde(rename = "delivery_receipt_recorded")]
+    DeliveryReceiptRecorded {
+        delivery_id: String,
+        stage: ReceiptStage,
+        source: ReceiptSource,
+        hook_evidence: Option<HookEvidence>,
     },
     #[serde(rename = "close_assignment")]
     AssignmentClosed { by: String, assignment: String },
@@ -327,6 +394,37 @@ impl From<&RunTransition> for Payload {
                     by: report.by.0.clone(),
                 },
             },
+            RunTransition::RegisterDelivery {
+                delivery,
+                assignment,
+                destination,
+            } => Self::DeliveryRegistered {
+                delivery_id: delivery.0.clone(),
+                assignment_id: assignment.0.clone(),
+                destination: destination.into(),
+            },
+            RunTransition::BindDeliverySession { delivery, evidence } => {
+                Self::DeliverySessionBound {
+                    delivery_id: delivery.0.clone(),
+                    evidence: evidence.into(),
+                }
+            }
+            RunTransition::RecordDeliveryReceipt {
+                delivery,
+                receipt,
+                hook_evidence,
+            } => Self::DeliveryReceiptRecorded {
+                delivery_id: delivery.0.clone(),
+                stage: match receipt.stage {
+                    DeliveryReceiptStage::Received => ReceiptStage::Received,
+                    DeliveryReceiptStage::TurnStarted => ReceiptStage::TurnStarted,
+                },
+                source: match receipt.source {
+                    DeliveryReceiptSource::Worker => ReceiptSource::Worker,
+                    DeliveryReceiptSource::AgentHook => ReceiptSource::AgentHook,
+                },
+                hook_evidence: hook_evidence.as_ref().map(HookEvidence::from),
+            },
             RunTransition::CloseAssignment { by, assignment } => Self::AssignmentClosed {
                 by: by.0.clone(),
                 assignment: assignment.0.clone(),
@@ -335,34 +433,41 @@ impl From<&RunTransition> for Payload {
     }
 }
 
-impl From<Payload> for RunTransition {
-    fn from(payload: Payload) -> Self {
-        match payload {
-            Payload::RunStarted(start) => Self::Start(start.into()),
+impl Payload {
+    fn into_transition(
+        self,
+        event_id: &str,
+        occurred_at: i64,
+        source_at: Option<i64>,
+    ) -> RunTransition {
+        use RunTransition::*;
+
+        match self {
+            Payload::RunStarted(start) => Start(start.into()),
             Payload::RunStartedWithCommunication {
                 start,
                 operator_id,
                 communication_tag,
                 source_run_id,
                 initial_seats,
-            } => Self::StartWithSeating {
+            } => StartWithSeating {
                 start: start.into(),
                 operator_id,
                 communication_tag,
                 source_run: source_run_id.map(RunId),
                 seats: initial_seats,
             },
-            Payload::SeatingPlanApplied { entries } => Self::SeatingPlanApplied { entries },
+            Payload::SeatingPlanApplied { entries } => SeatingPlanApplied { entries },
             Payload::MemberSeatedWithActor {
                 role,
                 member,
                 binding,
-            } => Self::ChangeSeat(SeatingChange::Add {
+            } => ChangeSeat(SeatingChange::Add {
                 role: RoleId(role),
                 member: MemberId(member),
                 binding: binding.into(),
             }),
-            Payload::MemberUnseated { role, member } => Self::ChangeSeat(SeatingChange::Vacate {
+            Payload::MemberUnseated { role, member } => ChangeSeat(SeatingChange::Vacate {
                 role: RoleId(role),
                 member: MemberId(member),
             }),
@@ -371,7 +476,7 @@ impl From<Payload> for RunTransition {
                 outgoing,
                 successor,
                 binding,
-            } => Self::ChangeSeat(SeatingChange::Transfer {
+            } => ChangeSeat(SeatingChange::Transfer {
                 role: RoleId(role),
                 outgoing: MemberId(outgoing),
                 successor: MemberId(successor),
@@ -383,7 +488,7 @@ impl From<Payload> for RunTransition {
                 destination,
                 member,
                 binding,
-            } => Self::ChangeSeat(SeatingChange::Reseat {
+            } => ChangeSeat(SeatingChange::Reseat {
                 source: RoleId(source),
                 destination: RoleId(destination),
                 member: MemberId(member),
@@ -392,17 +497,17 @@ impl From<Payload> for RunTransition {
             Payload::AssignmentHandedOverByOperator {
                 assignment,
                 successor,
-            } => Self::SeatingHandover {
+            } => SeatingHandover {
                 assignment: AssignmentId(assignment),
                 successor: MemberId(successor),
                 by: None,
             },
-            Payload::RunEnded {} => Self::End,
-            Payload::MemberSeated { member, role } => Self::SeatMember {
+            Payload::RunEnded {} => End,
+            Payload::MemberSeated { member, role } => SeatMember {
                 member: MemberId(member),
                 role: RoleId(role),
             },
-            Payload::AssignmentIssued { by, assignment } => Self::IssueAssignment {
+            Payload::AssignmentIssued { by, assignment } => IssueAssignment {
                 by: MemberId(by),
                 assignment: Assignment {
                     id: AssignmentId(assignment.id),
@@ -416,16 +521,16 @@ impl From<Payload> for RunTransition {
                 by,
                 assignment,
                 successor,
-            } => Self::HandoverAssignment {
+            } => HandoverAssignment {
                 by: MemberId(by),
                 assignment: AssignmentId(assignment),
                 successor: MemberId(successor),
             },
-            Payload::AssignmentAcknowledged { by, assignment } => Self::AcknowledgeAssignment {
+            Payload::AssignmentAcknowledged { by, assignment } => AcknowledgeAssignment {
                 by: MemberId(by),
                 assignment: AssignmentId(assignment),
             },
-            Payload::AssignmentReported { assignment, report } => Self::RecordReport {
+            Payload::AssignmentReported { assignment, report } => RecordReport {
                 assignment: AssignmentId(assignment),
                 report: Report {
                     id: ReportId(report.id),
@@ -436,7 +541,45 @@ impl From<Payload> for RunTransition {
                     by: MemberId(report.by),
                 },
             },
-            Payload::AssignmentClosed { by, assignment } => Self::CloseAssignment {
+            Payload::DeliveryRegistered {
+                delivery_id,
+                assignment_id,
+                destination,
+            } => RegisterDelivery {
+                delivery: DeliveryId(delivery_id),
+                assignment: AssignmentId(assignment_id),
+                destination: destination.into(),
+            },
+            Payload::DeliverySessionBound {
+                delivery_id,
+                evidence,
+            } => BindDeliverySession {
+                delivery: DeliveryId(delivery_id),
+                evidence: evidence.into(),
+            },
+            Payload::DeliveryReceiptRecorded {
+                delivery_id,
+                stage,
+                source,
+                hook_evidence,
+            } => RecordDeliveryReceipt {
+                delivery: DeliveryId(delivery_id),
+                receipt: DeliveryReceiptRecord {
+                    event_id: event_id.to_owned(),
+                    occurred_at,
+                    source_at,
+                    stage: match stage {
+                        ReceiptStage::Received => DeliveryReceiptStage::Received,
+                        ReceiptStage::TurnStarted => DeliveryReceiptStage::TurnStarted,
+                    },
+                    source: match source {
+                        ReceiptSource::Worker => DeliveryReceiptSource::Worker,
+                        ReceiptSource::AgentHook => DeliveryReceiptSource::AgentHook,
+                    },
+                },
+                hook_evidence: hook_evidence.map(DeliveryHookEvidence::from),
+            },
+            Payload::AssignmentClosed { by, assignment } => CloseAssignment {
                 by: MemberId(by),
                 assignment: AssignmentId(assignment),
             },

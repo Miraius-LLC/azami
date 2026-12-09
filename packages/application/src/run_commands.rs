@@ -1,8 +1,9 @@
 //! Authorization and ledger writes for Run commands.
 
 use azami_formation::{
-    Assignment, AssignmentId, MemberId, Report, ReportId, ReportKind, Run, RunEvent, RunId,
-    RunTransition, SeatBinding, SeatingActor, SeatingChange,
+    Assignment, AssignmentId, DeliveryHookEvidence, DeliveryId, DeliveryReceiptRecord,
+    DeliveryReceiptSource, DeliveryReceiptStage, MemberId, Report, ReportId, ReportKind, Run,
+    RunEvent, RunId, RunTransition, SeatBinding, SeatingActor, SeatingChange,
 };
 use azami_storage::{LedgerActor, LedgerCommandResult, LedgerError, NewLedgerEvent};
 use thiserror::Error;
@@ -32,7 +33,121 @@ pub enum RunCommandError {
     Ledger(#[from] LedgerError),
 }
 
+/// Identity and server time for a Worker write against an existing Delivery.
+pub struct DeliveryCommand<'a> {
+    pub command_id: &'a str,
+    pub delivery: &'a DeliveryId,
+    pub occurred_at: i64,
+}
+
+/// Proof of a completed pane handoff or a matching agent hook.
+pub enum DeliveryReceiptEvidence {
+    PaneHandoff,
+    AgentHook(DeliveryHookEvidence),
+}
+
+#[derive(Debug, Error)]
+pub enum DeliveryReceiptError {
+    #[error("The command or Delivery ID is invalid.")]
+    InvalidCommand,
+    #[error("The Delivery is not available on this Worker Node.")]
+    UnknownDelivery,
+    #[error(transparent)]
+    Ledger(#[from] LedgerError),
+}
+
 impl RunLifecycle {
+    /// Persists hook correlation for an existing Delivery before handoff.
+    ///
+    /// # Errors
+    /// Returns an error for a foreign Delivery, mismatched evidence, or a failed write.
+    pub async fn bind_delivery_session(
+        &self,
+        node_id: &str,
+        command: &DeliveryCommand<'_>,
+        evidence: DeliveryHookEvidence,
+    ) -> Result<String, DeliveryReceiptError> {
+        self.write_delivery_command(node_id, command, None, |_| {
+            RunTransition::BindDeliverySession {
+                delivery: command.delivery.clone(),
+                evidence,
+            }
+        })
+        .await
+    }
+
+    /// Records a receipt. A matching command retry returns the original Event ID.
+    ///
+    /// # Errors
+    /// Returns an error for a foreign Delivery, mismatched evidence, or a failed write.
+    pub async fn record_delivery_receipt(
+        &self,
+        node_id: &str,
+        command: &DeliveryCommand<'_>,
+        source_at: Option<i64>,
+        evidence: DeliveryReceiptEvidence,
+    ) -> Result<String, DeliveryReceiptError> {
+        let (stage, source, hook_evidence) = match evidence {
+            DeliveryReceiptEvidence::PaneHandoff => (
+                DeliveryReceiptStage::Received,
+                DeliveryReceiptSource::Worker,
+                None,
+            ),
+            DeliveryReceiptEvidence::AgentHook(hook) => (
+                DeliveryReceiptStage::TurnStarted,
+                DeliveryReceiptSource::AgentHook,
+                Some(hook),
+            ),
+        };
+        self.write_delivery_command(node_id, command, source_at, |event_id| {
+            RunTransition::RecordDeliveryReceipt {
+                delivery: command.delivery.clone(),
+                receipt: DeliveryReceiptRecord {
+                    event_id,
+                    occurred_at: command.occurred_at,
+                    source_at,
+                    stage,
+                    source,
+                },
+                hook_evidence,
+            }
+        })
+        .await
+    }
+
+    async fn write_delivery_command(
+        &self,
+        node_id: &str,
+        command: &DeliveryCommand<'_>,
+        source_at: Option<i64>,
+        transition: impl FnOnce(String) -> RunTransition,
+    ) -> Result<String, DeliveryReceiptError> {
+        if command.command_id.trim().is_empty() || command.delivery.0.trim().is_empty() {
+            return Err(DeliveryReceiptError::InvalidCommand);
+        }
+        let run = self
+            .storage
+            .delivery_run_for_node(command.delivery, node_id)
+            .await?
+            .ok_or(DeliveryReceiptError::UnknownDelivery)?;
+        let event_id = format!("delivery-command:{}", command.command_id);
+        let entry = NewLedgerEvent {
+            event_id: event_id.clone(),
+            occurred_at: command.occurred_at,
+            source_at,
+            actor: LedgerActor::default(),
+            node_id: Some(node_id.to_owned()),
+            command_id: Some(command.command_id.to_owned()),
+            causation_id: Some(command.delivery.0.clone()),
+            event: RunEvent {
+                run,
+                transition: transition(event_id.clone()),
+            },
+        };
+        self.storage.append_run_command(&[entry]).await?;
+        Ok(event_id)
+    }
+
     /// Issues an Assignment under the shared Run policy.
     ///
     /// # Errors

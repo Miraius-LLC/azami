@@ -34,7 +34,7 @@
   a crash with no proof of non-submission and verify that it neither
   resubmits nor fabricates a Receipt. Propose the expected-session
   precondition to Herdr upstream.
-- [ ] 2.3 Submit evidenced Receipts and reconcile earlier offers without
+- [x] 2.3 Submit evidenced Receipts and reconcile earlier offers without
   sending input. Test lost responses, repeated Receipt command IDs, and
   unrelated or missing evidence. Verify that only a bound agent hook
   can establish `turn_started`, and that `received` requires independent

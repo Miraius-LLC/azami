@@ -21,10 +21,16 @@ pub(super) enum GatedEventKind {
     MemberTransferred,
     MemberReseated,
     AssignmentHandedOverByOperator,
+    // Delivery codecs extend schema version 1 without a database migration.
+    // Old readers can keep serving before activation. Their live leases block
+    // new writes, and admission rejects them once the new kinds are active.
+    DeliveryRegistered,
+    DeliverySessionBound,
+    DeliveryReceiptRecorded,
 }
 
 impl GatedEventKind {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 11] = [
         Self::RunStartedWithCommunication,
         Self::RunEnded,
         Self::SeatingPlanApplied,
@@ -33,6 +39,9 @@ impl GatedEventKind {
         Self::MemberTransferred,
         Self::MemberReseated,
         Self::AssignmentHandedOverByOperator,
+        Self::DeliveryRegistered,
+        Self::DeliverySessionBound,
+        Self::DeliveryReceiptRecorded,
     ];
 
     pub(super) const fn name(self) -> &'static str {
@@ -45,6 +54,9 @@ impl GatedEventKind {
             Self::MemberTransferred => "member_transferred",
             Self::MemberReseated => "member_reseated",
             Self::AssignmentHandedOverByOperator => "assignment_handed_over_by_operator",
+            Self::DeliveryRegistered => "delivery_registered",
+            Self::DeliverySessionBound => "delivery_session_bound",
+            Self::DeliveryReceiptRecorded => "delivery_receipt_recorded",
         }
     }
 }
@@ -261,6 +273,49 @@ fn lease_millis() -> i64 {
 mod tests {
     use super::*;
     use crate::MigrationMode;
+
+    #[tokio::test]
+    async fn version_one_delivery_events_wait_for_readers_with_the_new_codecs() {
+        let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+        storage.migrate(MigrationMode::Explicit).await.unwrap();
+        let Pool::Sqlite(pool) = &storage.pool else {
+            unreachable!();
+        };
+        let delivery = [
+            GatedEventKind::DeliveryRegistered.name(),
+            GatedEventKind::DeliverySessionBound.name(),
+            GatedEventKind::DeliveryReceiptRecorded.name(),
+        ];
+        let old_capabilities: Vec<_> = GatedEventKind::ALL
+            .into_iter()
+            .map(GatedEventKind::name)
+            .filter(|kind| !delivery.contains(kind))
+            .map(|kind| (kind, SCHEMA_VERSION))
+            .chain([(report_content::KIND, report_content::VERSION)])
+            .collect();
+        let older = advertise(pool, &old_capabilities).await.unwrap();
+        let _newer = storage.register_ledger_reader().await.unwrap().unwrap();
+
+        let mut transaction = begin(pool).await.unwrap();
+        for kind in delivery {
+            assert_eq!(
+                require_active(&mut transaction, kind, 1).await,
+                Err(LedgerError::EventKindUnavailable),
+            );
+        }
+        transaction.commit().await.unwrap();
+        older.retire().await.unwrap();
+
+        let mut transaction = begin(pool).await.unwrap();
+        for kind in delivery {
+            assert_eq!(require_active(&mut transaction, kind, 1).await, Ok(()));
+        }
+        transaction.commit().await.unwrap();
+        assert!(matches!(
+            advertise(pool, &old_capabilities).await,
+            Err(LedgerError::ReaderIncompatible)
+        ));
+    }
 
     #[tokio::test]
     async fn activates_only_the_versions_every_live_reader_can_read() {

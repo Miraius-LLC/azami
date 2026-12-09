@@ -5,17 +5,18 @@
 use std::{error::Error, fmt, io, net::IpAddr, sync::Arc, time::Duration};
 
 pub use azami_protocol::azami::v1::{
-    ApplySeatingPlanRequest, ApplySeatingPlanResponse, AssignmentReport, CreateAssignmentRequest,
-    CreateAssignmentResponse, Delivery, EndRunRequest, EndRunResponse, InboxEntry, InboxEntryKind,
-    ListAssignmentReportsRequest, ListAssignmentReportsResponse, MemberCredentialBinding,
-    MemberCredentialRevision, ObservationContinuityLost, ObservationContinuityReason,
-    ObservationFreshness, ObservationSnapshot, ObservedPane, ObservedSession,
-    PickerPaneObservation, PickerSeat, PickerSeating, ReadInboxRequest, ReadInboxResponse,
-    ReadPickerViewRequest, ReadPickerViewResponse, ReadRunStatusRequest, ReadRunStatusResponse,
-    ReportKind, SeatAdd, SeatReseat, SeatTarget, SeatTransfer, SeatVacate, SeatingChange,
-    StartRunRequest, StartRunResponse, SubmitReportRequest, SubmitReportResponse, WorkerHandshake,
-    WorkerResources, report_observations_request::Report as WorkerObservationReport,
-    seating_change,
+    ApplySeatingPlanRequest, ApplySeatingPlanResponse, AssignmentReport,
+    BindDeliverySessionRequest, CreateAssignmentRequest, CreateAssignmentResponse, Delivery,
+    DeliveryHookEvidence, DeliveryReceipt, EndRunRequest, EndRunResponse, InboxEntry,
+    InboxEntryKind, ListAssignmentReportsRequest, ListAssignmentReportsResponse,
+    MemberCredentialBinding, MemberCredentialRevision, ObservationContinuityLost,
+    ObservationContinuityReason, ObservationFreshness, ObservationSnapshot, ObservedPane,
+    ObservedSession, PickerPaneObservation, PickerSeat, PickerSeating, ReadInboxRequest,
+    ReadInboxResponse, ReadPickerViewRequest, ReadPickerViewResponse, ReadRunStatusRequest,
+    ReadRunStatusResponse, ReceiptSource, ReceiptStage, RecordDeliveryReceiptRequest, ReportKind,
+    SeatAdd, SeatReseat, SeatTarget, SeatTransfer, SeatVacate, SeatingChange, StartRunRequest,
+    StartRunResponse, SubmitReportRequest, SubmitReportResponse, WorkerHandshake, WorkerResources,
+    report_observations_request::Report as WorkerObservationReport, seating_change,
 };
 use azami_protocol::azami::v1::{
     EnrollRequest, EnrollmentScope, EnrollmentServiceClient, ExchangeMemberCredentialRequest,
@@ -27,7 +28,8 @@ use azami_protocol::azami::v1::{
 use azami_protocol::{
     ENROLLMENT_CAPABILITY, ENROLLMENT_CREDENTIAL_HEADER, MEMBER_CREDENTIAL_CAPABILITY,
     MEMBER_CREDENTIAL_HEADER, MEMBER_PREPARATION_HEADER, PICKER_VIEW_CAPABILITY,
-    WORKER_CONNECTION_CAPABILITY, WORKER_OBSERVATIONS_CAPABILITY,
+    WORKER_CONNECTION_CAPABILITY, WORKER_DELIVERY_RECEIPTS_CAPABILITY,
+    WORKER_OBSERVATIONS_CAPABILITY,
 };
 use connectrpc::{
     ConnectError, ErrorCode,
@@ -255,6 +257,7 @@ pub struct ConnectedWorker {
     node_id: String,
     generation: String,
     observations_supported: bool,
+    receipts_supported: bool,
     client: WorkerServiceClient<OriginTransport>,
     bearer: HeaderValue,
     unary_budget: Duration,
@@ -456,6 +459,70 @@ impl ConnectedWorker {
         }
     }
 
+    /// Whether both peers support durable Delivery receipts.
+    pub fn supports_delivery_receipts(&self) -> bool {
+        self.receipts_supported
+    }
+
+    /// Persists the hook binding before input. Keep the command ID on retries.
+    pub async fn bind_delivery_session(
+        &self,
+        mut request: BindDeliverySessionRequest,
+    ) -> Result<String, ClientError> {
+        if !self.supports_delivery_receipts() {
+            return Err(ClientError::ProtocolIncompatible);
+        }
+        request.connection_generation.clone_from(&self.generation);
+        self.delivery_command(async |client, options| {
+            client
+                .bind_delivery_session_with_options(request.clone(), options)
+                .await
+                .map(|response| response.into_owned().event_id)
+        })
+        .await
+    }
+
+    /// Sends existing evidence. Retrying does not send any agent input.
+    pub async fn record_delivery_receipt(
+        &self,
+        mut request: RecordDeliveryReceiptRequest,
+    ) -> Result<String, ClientError> {
+        if !self.supports_delivery_receipts() {
+            return Err(ClientError::ProtocolIncompatible);
+        }
+        request.connection_generation = Some(self.generation.clone());
+        self.delivery_command(async |client, options| {
+            client
+                .record_delivery_receipt_with_options(request.clone(), options)
+                .await
+                .map(|response| response.into_owned().event_id)
+        })
+        .await
+    }
+
+    async fn delivery_command(
+        &self,
+        send: impl AsyncFn(
+            &WorkerServiceClient<OriginTransport>,
+            CallOptions,
+        ) -> Result<String, ConnectError>,
+    ) -> Result<String, ClientError> {
+        let event_id = with_one_retry(self.unary_budget, async |deadline| {
+            timeout_at(
+                deadline,
+                send(&self.client, call_options(&self.bearer, deadline)?),
+            )
+            .await
+            .map_err(|_| ClientError::DeadlineExceeded)?
+            .map_err(delivery_rpc_error)
+        })
+        .await?;
+        if event_id.is_empty() {
+            return Err(ClientError::ProtocolIncompatible);
+        }
+        Ok(event_id)
+    }
+
     /// Open the delivery stream with a deadline on opening and a separate heartbeat lease.
     pub async fn subscribe_deliveries(&self) -> Result<DeliverySubscription, ClientError> {
         let deadline = deadline_after(self.unary_budget)?;
@@ -623,7 +690,7 @@ impl Client {
                 deadline,
                 Some(ENROLLMENT_CAPABILITY),
                 None,
-                None,
+                &[],
             )
             .await?;
         if !peer
@@ -719,7 +786,7 @@ impl Client {
                     deadline,
                     Some(ENROLLMENT_CAPABILITY),
                     None,
-                    None,
+                    &[],
                 )
                 .await?;
             if !peer
@@ -744,7 +811,8 @@ impl Client {
         &self,
         report: WorkerHandshake,
     ) -> Result<ConnectedWorker, ClientError> {
-        self.connect_worker_with_capabilities(report, None).await
+        self.connect_worker_with_capabilities(report, &[WORKER_DELIVERY_RECEIPTS_CAPABILITY])
+            .await
     }
 
     /// Negotiate a Worker generation with optional observation reporting.
@@ -752,14 +820,20 @@ impl Client {
         &self,
         report: WorkerHandshake,
     ) -> Result<ConnectedWorker, ClientError> {
-        self.connect_worker_with_capabilities(report, Some(WORKER_OBSERVATIONS_CAPABILITY))
-            .await
+        self.connect_worker_with_capabilities(
+            report,
+            &[
+                WORKER_OBSERVATIONS_CAPABILITY,
+                WORKER_DELIVERY_RECEIPTS_CAPABILITY,
+            ],
+        )
+        .await
     }
 
     async fn connect_worker_with_capabilities(
         &self,
         report: WorkerHandshake,
-        optional_capability: Option<&str>,
+        optional_capabilities: &[&str],
     ) -> Result<ConnectedWorker, ClientError> {
         let deadline = deadline_after(self.unary_budget)?;
         let (transport, config, bearer) = self.prepare()?;
@@ -771,7 +845,7 @@ impl Client {
                 deadline,
                 Some(WORKER_CONNECTION_CAPABILITY),
                 Some(report),
-                optional_capability,
+                optional_capabilities,
             )
             .await?;
         let worker = response
@@ -782,12 +856,17 @@ impl Client {
         Ok(ConnectedWorker {
             node_id: worker.node_id,
             generation: worker.generation,
-            observations_supported: optional_capability.is_some()
+            observations_supported: optional_capabilities.contains(&WORKER_OBSERVATIONS_CAPABILITY)
                 && response
                     .peer
                     .capabilities
                     .iter()
                     .any(|capability| capability == WORKER_OBSERVATIONS_CAPABILITY),
+            receipts_supported: response
+                .peer
+                .capabilities
+                .iter()
+                .any(|capability| capability == WORKER_DELIVERY_RECEIPTS_CAPABILITY),
             client: WorkerServiceClient::new(transport, config),
             bearer,
             unary_budget: self.unary_budget,
@@ -1032,7 +1111,7 @@ impl Client {
         deadline: Instant,
         required_capability: Option<&str>,
     ) -> Result<u32, ClientError> {
-        self.negotiate(client, bearer, deadline, required_capability, None, None)
+        self.negotiate(client, bearer, deadline, required_capability, None, &[])
             .await
             .map(|(version, _)| version)
     }
@@ -1044,7 +1123,7 @@ impl Client {
         deadline: Instant,
         required_capability: Option<&str>,
         worker: Option<WorkerHandshake>,
-        optional_capability: Option<&str>,
+        optional_capabilities: &[&str],
     ) -> Result<(u32, HandshakeResponse), ClientError> {
         let options = call_options(bearer, deadline)?;
         let request = HandshakeRequest {
@@ -1053,7 +1132,7 @@ impl Client {
                 version: HIGHEST_WIRE_VERSION,
                 capabilities: required_capability
                     .into_iter()
-                    .chain(optional_capability)
+                    .chain(optional_capabilities.iter().copied())
                     .map(str::to_owned)
                     .collect(),
                 ..Default::default()
@@ -1126,6 +1205,23 @@ fn deadline_after(budget: Duration) -> Result<Instant, ClientError> {
     Instant::now()
         .checked_add(budget)
         .ok_or(ClientError::InvalidConfiguration)
+}
+
+fn delivery_rpc_error(error: ConnectError) -> ClientError {
+    let code = match error.code {
+        ErrorCode::InvalidArgument => "invalid_arguments",
+        ErrorCode::NotFound => "delivery_not_found",
+        ErrorCode::AlreadyExists => "ledger_command_conflict",
+        ErrorCode::FailedPrecondition
+            if error.message.as_deref() == Some("delivery_invalid_transition") =>
+        {
+            "delivery_invalid_transition"
+        }
+        ErrorCode::Unimplemented => return ClientError::ProtocolIncompatible,
+        _ => return worker_rpc_error(error),
+    };
+    let exit_code = if code == "invalid_arguments" { 2 } else { 5 };
+    ClientError::RunRejected(RunRejection { code, exit_code })
 }
 
 fn worker_rpc_error(error: ConnectError) -> ClientError {

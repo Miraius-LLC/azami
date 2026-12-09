@@ -1,6 +1,6 @@
 use azami_formation::{
-    AssignmentId, MemberId, ReplayError, RoleId, Run, RunEvent, RunId, RunTransition, SeatBinding,
-    SeatingActor, SeatingChange, SeatingPlanError, TransitionError,
+    AssignmentId, DeliveryId, MemberId, ReplayError, RoleId, Run, RunEvent, RunId, RunTransition,
+    SeatBinding, SeatingActor, SeatingChange, SeatingPlanError, TransitionError,
 };
 use sqlx::sqlite::SqliteRow;
 use sqlx::{FromRow, Row, Sqlite, SqliteExecutor, SqlitePool, Transaction};
@@ -77,6 +77,7 @@ pub enum LedgerError {
     SeatBindingChanged,
     WorkerCredentialRejected,
     RunEnded,
+    DeliveryTransition(TransitionError),
     RunHasOpenAssignments,
     TargetSessionIneligible,
     ContainsSecret,
@@ -104,6 +105,7 @@ impl LedgerError {
             Self::SeatBindingChanged => "seat_binding_changed",
             Self::WorkerCredentialRejected => "worker_credential_rejected",
             Self::RunEnded => "run_ended",
+            Self::DeliveryTransition(_) => "delivery_invalid_transition",
             Self::RunHasOpenAssignments => "run_has_open_assignments",
             Self::TargetSessionIneligible => "target_session_ineligible",
             Self::ContainsSecret => "ledger_contains_secret",
@@ -147,6 +149,7 @@ impl std::fmt::Display for LedgerError {
             }
             Self::WorkerCredentialRejected => f.write_str("Worker credential rejected."),
             Self::RunEnded => f.write_str("The Run has ended."),
+            Self::DeliveryTransition(error) => error.fmt(f),
             Self::RunHasOpenAssignments => f.write_str("The Run has open Assignments."),
             Self::TargetSessionIneligible => {
                 f.write_str("Refresh the Worker observation and select an eligible session.")
@@ -337,10 +340,16 @@ impl Storage {
     /// Whether this deployment can verify a Member credential at issuance.
     #[must_use]
     pub fn supports_member_credentials(&self) -> bool {
-        self.member_credential_pool().is_ok()
+        self.sqlite_ledger_pool().is_ok()
     }
 
-    fn member_credential_pool(&self) -> Result<&SqlitePool, LedgerError> {
+    /// Whether this deployment has a ledger that can persist Delivery receipts.
+    #[must_use]
+    pub fn supports_delivery_receipts(&self) -> bool {
+        self.sqlite_ledger_pool().is_ok()
+    }
+
+    fn sqlite_ledger_pool(&self) -> Result<&SqlitePool, LedgerError> {
         match &self.pool {
             Pool::Sqlite(pool) => Ok(pool),
             Pool::Postgres(_) => Err(LedgerError::UnsupportedBackend(Backend::Postgres)),
@@ -363,7 +372,7 @@ impl Storage {
         issue: impl FnOnce() -> T + Send,
     ) -> Result<T, LedgerError> {
         let mut transaction = self
-            .member_credential_pool()?
+            .sqlite_ledger_pool()?
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(|_| LedgerError::Write)?;
@@ -386,6 +395,29 @@ impl Storage {
         let output = issue();
         transaction.commit().await.map_err(|_| LedgerError::Write)?;
         Ok(output)
+    }
+
+    /// Finds an existing Delivery in the authenticated Worker's Node.
+    ///
+    /// # Errors
+    /// Returns an error if reading the registration fails.
+    pub async fn delivery_run_for_node(
+        &self,
+        delivery: &DeliveryId,
+        node_id: &str,
+    ) -> Result<Option<RunId>, LedgerError> {
+        let pool = self.sqlite_ledger_pool()?;
+        sqlx::query_scalar::<_, String>(
+            "SELECT run_id FROM azami_ledger_events
+             WHERE event_id = ? AND event_type = ? AND node_id = ?",
+        )
+        .bind(&delivery.0)
+        .bind(GatedEventKind::DeliveryRegistered.name())
+        .bind(node_id)
+        .fetch_optional(pool)
+        .await
+        .map(|run| run.map(RunId))
+        .map_err(|_| LedgerError::Read)
     }
 
     /// Loads the events of one Run in ascending ledger sequence.
@@ -440,6 +472,15 @@ fn transition_fields(transition: &RunTransition) -> (&'static str, Option<&Assig
             ("assignment_acknowledged", Some(assignment))
         }
         RunTransition::RecordReport { assignment, .. } => (report_content::KIND, Some(assignment)),
+        RunTransition::RegisterDelivery { assignment, .. } => {
+            (GatedEventKind::DeliveryRegistered.name(), Some(assignment))
+        }
+        RunTransition::BindDeliverySession { .. } => {
+            (GatedEventKind::DeliverySessionBound.name(), None)
+        }
+        RunTransition::RecordDeliveryReceipt { .. } => {
+            (GatedEventKind::DeliveryReceiptRecorded.name(), None)
+        }
         RunTransition::CloseAssignment { assignment, .. } => {
             ("assignment_closed", Some(assignment))
         }
@@ -457,6 +498,58 @@ fn member_attribution_conflicts(transition: &RunTransition, recorded: Option<&st
         .is_some_and(|(acting_member, recorded)| acting_member.0 != recorded)
 }
 
+fn delivery_envelope_matches(
+    transition: &RunTransition,
+    event_id: &str,
+    node_id: Option<&str>,
+    occurred_at: i64,
+    source_at: Option<i64>,
+) -> bool {
+    match transition {
+        RunTransition::RegisterDelivery {
+            delivery,
+            destination,
+            ..
+        } => event_id == delivery.0 && node_id == Some(destination.node_id.as_str()),
+        RunTransition::RecordDeliveryReceipt { receipt, .. } => {
+            receipt.event_id == event_id
+                && receipt.occurred_at == occurred_at
+                && receipt.source_at == source_at
+                && node_id.is_some()
+        }
+        RunTransition::BindDeliverySession { .. } => node_id.is_some(),
+        _ => true,
+    }
+}
+
+fn matching_delivery_retry(recorded: &NewLedgerEvent, retry: &NewLedgerEvent) -> bool {
+    match (&recorded.event.transition, &retry.event.transition) {
+        (
+            RunTransition::RecordDeliveryReceipt {
+                delivery,
+                receipt,
+                hook_evidence,
+            },
+            RunTransition::RecordDeliveryReceipt {
+                delivery: retry_delivery,
+                receipt: retry_receipt,
+                hook_evidence: retry_evidence,
+            },
+        ) => {
+            recorded.node_id == retry.node_id
+                && delivery == retry_delivery
+                && receipt.stage == retry_receipt.stage
+                && receipt.source == retry_receipt.source
+                && receipt.source_at == retry_receipt.source_at
+                && hook_evidence == retry_evidence
+        }
+        (RunTransition::BindDeliverySession { .. } | RunTransition::RegisterDelivery { .. }, _) => {
+            recorded.node_id == retry.node_id && recorded.event == retry.event
+        }
+        _ => recorded.event == retry.event,
+    }
+}
+
 async fn append<'c>(
     executor: impl SqliteExecutor<'c>,
     entry: &NewLedgerEvent,
@@ -465,6 +558,15 @@ async fn append<'c>(
 ) -> Result<i64, LedgerError> {
     let transition = &entry.event.transition;
     if requires_lifecycle_actor(transition) != actor.is_some() {
+        return Err(LedgerError::InvalidEvent);
+    }
+    if !delivery_envelope_matches(
+        transition,
+        &entry.event_id,
+        entry.node_id.as_deref(),
+        entry.occurred_at,
+        entry.source_at,
+    ) {
         return Err(LedgerError::InvalidEvent);
     }
     let (kind, assignment) = transition_fields(transition);
@@ -744,6 +846,18 @@ async fn project_command(
         .into_iter()
         .map(|row| row.entry.event)
         .collect();
+    if entries.len() == 1
+        && matches!(
+            first.event.transition,
+            RunTransition::BindDeliverySession { .. } | RunTransition::RecordDeliveryReceipt { .. }
+        )
+    {
+        let mut projection = Run::replay(&history).map_err(|_| LedgerError::InvalidEvent)?;
+        projection
+            .apply(&first.event)
+            .map_err(LedgerError::DeliveryTransition)?;
+        return Ok(projection);
+    }
     match write {
         CommandWrite::BoundMember { expected, .. } => {
             let projection = Run::replay(&history).map_err(|_| LedgerError::InvalidEvent)?;
@@ -818,7 +932,7 @@ async fn replay_result(
     let events: Vec<_> = history.iter().map(|row| row.entry.event.clone()).collect();
     let projection = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
     let matching_entry = |row: &LedgerEvent, entry: &NewLedgerEvent| {
-        row.entry.event == entry.event
+        matching_delivery_retry(&row.entry, entry)
             && row.report_body_digest.as_deref() == content.map(ReportContent::digest)
             && same_seating_actor(row.seating_actor.as_ref(), actor)
             && (actor.is_some()
@@ -902,7 +1016,13 @@ impl EventRow {
     fn decode(self) -> Result<LedgerEvent, LedgerError> {
         let (transition, report_body_digest) = match self.schema_version {
             SCHEMA_VERSION => (
-                v1::decode(&self.transition).map_err(|_| LedgerError::InvalidEvent)?,
+                v1::decode_event(
+                    &self.transition,
+                    &self.event_id,
+                    self.occurred_at,
+                    self.source_at,
+                )
+                .map_err(|_| LedgerError::InvalidEvent)?,
                 None,
             ),
             report_content::VERSION if self.event_type == report_content::KIND => {
@@ -927,7 +1047,13 @@ impl EventRow {
             (_, transition) => transition,
         };
         let (kind, assignment) = transition_fields(&transition);
-        if kind != self.event_type
+        if !delivery_envelope_matches(
+            &transition,
+            &self.event_id,
+            self.node_id.as_deref(),
+            self.occurred_at,
+            self.source_at,
+        ) || kind != self.event_type
             || assignment.map(|id| id.0.as_str()) != self.assignment_id.as_deref()
             || member_attribution_conflicts(&transition, self.actor_member_id.as_deref())
         {

@@ -53,6 +53,9 @@ service WorkerService {
   // worker.connection-generation and worker.observations.
   rpc ReportObservations(ReportObservationsRequest) returns (ReportObservationsResponse);
 
+  // Remember the session and token digest before sending input.
+  rpc BindDeliverySession(BindDeliverySessionRequest) returns (BindDeliverySessionResponse);
+
   // Record Worker handoff evidence or an agent-side Receipt.
   rpc RecordDeliveryReceipt(RecordDeliveryReceiptRequest) returns (RecordDeliveryReceiptResponse);
 }
@@ -416,6 +419,27 @@ message DeliveryReceipt {
   google.protobuf.Timestamp source_at = 4;
 }
 
+// Binds the original Delivery to the session and a digest before submission.
+message BindDeliverySessionRequest {
+  string command_id = 1;
+  string delivery_id = 2;
+  string session_id = 3;
+  // The 32-byte SHA-256 digest. Keep the plaintext token on the Node.
+  bytes token_digest = 4;
+  string connection_generation = 5;
+}
+
+message BindDeliverySessionResponse {
+  // A matching retry returns the original Event ID.
+  string event_id = 1;
+}
+
+// Correlates a hook observation with the binding saved before submission.
+message DeliveryHookEvidence {
+  string session_id = 1;
+  bytes token_digest = 2;
+}
+
 // Submits evidence from a Worker. The server records SENT itself. A Worker
 // submits RECEIVED from the Worker or TURN_STARTED from the agent-side hook.
 message RecordDeliveryReceiptRequest {
@@ -427,8 +451,10 @@ message RecordDeliveryReceiptRequest {
 
   // An enrolled Worker uses its current connection generation. A retry
   // updates this transport field while preserving command_id and receipt.
-  // Agent-side callers without a Worker connection omit the field.
   optional string connection_generation = 3;
+
+  // Required for TURN_STARTED and absent for RECEIVED.
+  DeliveryHookEvidence hook_evidence = 4;
 }
 
 // Identifies the server's durable record of the Receipt.

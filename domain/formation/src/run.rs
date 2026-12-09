@@ -41,6 +41,48 @@ pub struct Report {
     pub by: MemberId,
 }
 
+/// Stable identifier of one Delivery, also used by its registration Event.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct DeliveryId(pub String);
+
+/// The stage supported by a Worker receipt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeliveryReceiptStage {
+    Received,
+    TurnStarted,
+}
+
+/// The component that observed a receipt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeliveryReceiptSource {
+    Worker,
+    AgentHook,
+}
+
+/// Correlation evidence for an agent hook. The plaintext token stays local.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeliveryHookEvidence {
+    pub session_id: String,
+    pub token_digest: [u8; 32],
+}
+
+/// A recorded receipt. Both timestamps use Unix milliseconds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeliveryReceiptRecord {
+    pub event_id: String,
+    pub occurred_at: i64,
+    pub source_at: Option<i64>,
+    pub stage: DeliveryReceiptStage,
+    pub source: DeliveryReceiptSource,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DeliveryState {
+    destination: SeatBinding,
+    hook: Option<DeliveryHookEvidence>,
+    receipts: Vec<DeliveryReceiptRecord>,
+}
+
 /// The domain facts from a lifecycle Event.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunEvent {
@@ -91,6 +133,20 @@ pub enum RunTransition {
         assignment: AssignmentId,
         report: Report,
     },
+    RegisterDelivery {
+        delivery: DeliveryId,
+        assignment: AssignmentId,
+        destination: SeatBinding,
+    },
+    BindDeliverySession {
+        delivery: DeliveryId,
+        evidence: DeliveryHookEvidence,
+    },
+    RecordDeliveryReceipt {
+        delivery: DeliveryId,
+        receipt: DeliveryReceiptRecord,
+        hook_evidence: Option<DeliveryHookEvidence>,
+    },
     /// Records the coordinator's acceptance of the result.
     CloseAssignment {
         by: MemberId,
@@ -113,7 +169,10 @@ impl RunTransition {
             | Self::SeatingPlanApplied { .. }
             | Self::End
             | Self::ChangeSeat(_)
-            | Self::SeatMember { .. } => None,
+            | Self::SeatMember { .. }
+            | Self::RegisterDelivery { .. }
+            | Self::BindDeliverySession { .. }
+            | Self::RecordDeliveryReceipt { .. } => None,
         }
     }
 }
@@ -185,6 +244,18 @@ pub enum TransitionError {
     AssignmentClosed,
     #[error("The report identifier already exists in this Run.")]
     DuplicateReport,
+    #[error("The Delivery does not exist in this Run.")]
+    UnknownDelivery,
+    #[error("The Delivery identifier already exists in this Run.")]
+    DuplicateDelivery,
+    #[error("The Delivery destination does not match the current assignment seat.")]
+    InvalidDeliveryDestination,
+    #[error("The Delivery is already bound to hook evidence.")]
+    DeliveryAlreadyBound,
+    #[error("The receipt stage or source does not match its Delivery evidence.")]
+    InvalidReceiptEvidence,
+    #[error("This receipt stage has already been recorded for the Delivery.")]
+    DuplicateReceipt,
     #[error("The coordinator needs a result report before closing the Assignment.")]
     ResultRequired,
 }
@@ -220,6 +291,7 @@ pub struct Run {
     seat_bindings: HashMap<MemberId, SeatBinding>,
     assignments: HashMap<AssignmentId, AssignmentState>,
     report_ids: HashSet<ReportId>,
+    deliveries: HashMap<DeliveryId, DeliveryState>,
     event_count: usize,
     last_seating_change: usize,
     last_open_work_change: HashMap<MemberId, usize>,
@@ -242,6 +314,7 @@ impl Run {
             seat_bindings: HashMap::new(),
             assignments: HashMap::new(),
             report_ids: HashSet::new(),
+            deliveries: HashMap::new(),
             event_count: 1,
             last_seating_change: 0,
             last_open_work_change: HashMap::new(),
@@ -282,6 +355,13 @@ impl Run {
 
     pub fn assignment(&self, assignment: &AssignmentId) -> Option<&AssignmentState> {
         self.assignments.get(assignment)
+    }
+
+    /// Receipts for a Delivery in ledger order, without hook correlation data.
+    pub fn delivery_receipts(&self, delivery: &DeliveryId) -> &[DeliveryReceiptRecord] {
+        self.deliveries
+            .get(delivery)
+            .map_or(&[], |state| state.receipts.as_slice())
     }
 
     /// Reconstructs a Run from its Events in ledger order.
@@ -396,6 +476,19 @@ impl Run {
             RunTransition::RecordReport { assignment, report } => {
                 self.record_report(assignment, report)
             }
+            RunTransition::RegisterDelivery {
+                delivery,
+                assignment,
+                destination,
+            } => self.register_delivery(delivery, assignment, destination),
+            RunTransition::BindDeliverySession { delivery, evidence } => {
+                self.bind_delivery_session(delivery, evidence)
+            }
+            RunTransition::RecordDeliveryReceipt {
+                delivery,
+                receipt,
+                hook_evidence,
+            } => self.record_delivery_receipt(delivery, receipt, hook_evidence.as_ref()),
             RunTransition::CloseAssignment { by, assignment } => {
                 self.require_coordinator(by)?;
                 let state = self.open_assignment_mut(assignment)?;
@@ -410,6 +503,82 @@ impl Run {
                 Ok(())
             }
         }
+    }
+
+    fn register_delivery(
+        &mut self,
+        delivery: &DeliveryId,
+        assignment: &AssignmentId,
+        destination: &SeatBinding,
+    ) -> Result<(), TransitionError> {
+        let member = self
+            .open_member(assignment)
+            .ok_or(TransitionError::UnknownAssignment)?;
+        if delivery.0.trim().is_empty() || self.seat_bindings.get(member) != Some(destination) {
+            return Err(TransitionError::InvalidDeliveryDestination);
+        }
+        if self.deliveries.contains_key(delivery) {
+            return Err(TransitionError::DuplicateDelivery);
+        }
+        self.deliveries.insert(
+            delivery.clone(),
+            DeliveryState {
+                destination: destination.clone(),
+                hook: None,
+                receipts: Vec::new(),
+            },
+        );
+        Ok(())
+    }
+
+    fn bind_delivery_session(
+        &mut self,
+        delivery: &DeliveryId,
+        evidence: &DeliveryHookEvidence,
+    ) -> Result<(), TransitionError> {
+        let state = self
+            .deliveries
+            .get_mut(delivery)
+            .ok_or(TransitionError::UnknownDelivery)?;
+        if state.destination.session_id != evidence.session_id {
+            return Err(TransitionError::InvalidReceiptEvidence);
+        }
+        if state.hook.is_some() {
+            return Err(TransitionError::DeliveryAlreadyBound);
+        }
+        state.hook = Some(evidence.clone());
+        Ok(())
+    }
+
+    fn record_delivery_receipt(
+        &mut self,
+        delivery: &DeliveryId,
+        receipt: &DeliveryReceiptRecord,
+        hook_evidence: Option<&DeliveryHookEvidence>,
+    ) -> Result<(), TransitionError> {
+        let state = self
+            .deliveries
+            .get_mut(delivery)
+            .ok_or(TransitionError::UnknownDelivery)?;
+        let verified = match (receipt.stage, receipt.source, hook_evidence) {
+            (DeliveryReceiptStage::Received, DeliveryReceiptSource::Worker, None) => true,
+            (DeliveryReceiptStage::TurnStarted, DeliveryReceiptSource::AgentHook, Some(hook)) => {
+                state.hook.as_ref() == Some(hook)
+            }
+            _ => false,
+        };
+        if !verified {
+            return Err(TransitionError::InvalidReceiptEvidence);
+        }
+        if state
+            .receipts
+            .iter()
+            .any(|prior| prior.stage == receipt.stage)
+        {
+            return Err(TransitionError::DuplicateReceipt);
+        }
+        state.receipts.push(receipt.clone());
+        Ok(())
     }
 
     fn seat_member(&mut self, member: &MemberId, role: &RoleId) -> Result<(), TransitionError> {

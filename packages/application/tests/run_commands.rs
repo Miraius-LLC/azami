@@ -377,3 +377,169 @@ async fn records_the_verified_coordinator_as_the_end_actor() {
         })
     );
 }
+
+#[tokio::test]
+async fn receipts_replay_once_and_keep_hook_proof_separate_from_pane_handoff() {
+    use azami_application::{DeliveryCommand, DeliveryReceiptError, DeliveryReceiptEvidence};
+    use azami_formation::{
+        DeliveryHookEvidence, DeliveryId, DeliveryReceiptStage, TransitionError,
+    };
+
+    let f = seated_run().await;
+    let RunPrincipal::Member {
+        member, binding, ..
+    } = &f.assignee
+    else {
+        panic!("the assignee is a Member");
+    };
+    let assignment = Assignment {
+        id: AssignmentId("task".into()),
+        member: member.clone(),
+        summary: "Check the example".into(),
+        touching: vec![],
+        acceptance: vec!["The example runs".into()],
+    };
+    f.lifecycle
+        .assign(
+            &RunCommand {
+                run: &f.run,
+                command_id: "assign",
+                occurred_at: 2,
+            },
+            &f.leader,
+            assignment.clone(),
+        )
+        .await
+        .unwrap();
+    let delivery = DeliveryId("delivery".into());
+    f.storage
+        .append_run_command(&[NewLedgerEvent {
+            event_id: delivery.0.clone(),
+            occurred_at: 3,
+            source_at: None,
+            actor: LedgerActor::default(),
+            node_id: Some(binding.node_id.clone()),
+            command_id: Some("register-delivery".into()),
+            causation_id: None,
+            event: RunEvent {
+                run: f.run.clone(),
+                transition: RunTransition::RegisterDelivery {
+                    delivery: delivery.clone(),
+                    assignment: assignment.id,
+                    destination: binding.clone(),
+                },
+            },
+        }])
+        .await
+        .unwrap();
+    let hook = DeliveryHookEvidence {
+        session_id: binding.session_id.clone(),
+        token_digest: [7; 32],
+    };
+    let receipt = |occurred_at| DeliveryCommand {
+        command_id: "turn-evidence",
+        delivery: &delivery,
+        occurred_at,
+    };
+    let node = &binding.node_id;
+    let evidence = || DeliveryReceiptEvidence::AgentHook(hook.clone());
+    assert!(matches!(
+        f.lifecycle
+            .record_delivery_receipt("another-node", &receipt(4), None, evidence())
+            .await,
+        Err(DeliveryReceiptError::UnknownDelivery)
+    ));
+    assert!(matches!(
+        f.lifecycle
+            .record_delivery_receipt(node, &receipt(4), None, evidence())
+            .await,
+        Err(DeliveryReceiptError::Ledger(
+            LedgerError::DeliveryTransition(TransitionError::InvalidReceiptEvidence,)
+        ))
+    ));
+    let bind = DeliveryCommand {
+        command_id: "bind",
+        delivery: &delivery,
+        occurred_at: 5,
+    };
+    let bound = f
+        .lifecycle
+        .bind_delivery_session(node, &bind, hook.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        f.lifecycle
+            .bind_delivery_session(node, &bind, hook.clone())
+            .await
+            .unwrap(),
+        bound
+    );
+    let wrong_session = DeliveryReceiptEvidence::AgentHook(DeliveryHookEvidence {
+        session_id: "another-session".into(),
+        ..hook.clone()
+    });
+    assert!(matches!(
+        f.lifecycle
+            .record_delivery_receipt(node, &receipt(6), None, wrong_session)
+            .await,
+        Err(DeliveryReceiptError::Ledger(
+            LedgerError::DeliveryTransition(TransitionError::InvalidReceiptEvidence,)
+        ))
+    ));
+    let first_command = receipt(7);
+    let retry_command = receipt(7);
+    let (first, retry) = tokio::join!(
+        f.lifecycle
+            .record_delivery_receipt(node, &first_command, Some(6), evidence()),
+        f.lifecycle
+            .record_delivery_receipt(node, &retry_command, Some(6), evidence()),
+    );
+    let event_id = first.unwrap();
+    assert_eq!(retry.unwrap(), event_id);
+    assert_eq!(
+        f.lifecycle
+            .record_delivery_receipt(node, &receipt(8), Some(6), evidence())
+            .await
+            .unwrap(),
+        event_id,
+    );
+    let wrong_digest = DeliveryReceiptEvidence::AgentHook(DeliveryHookEvidence {
+        token_digest: [8; 32],
+        ..hook
+    });
+    assert!(matches!(
+        f.lifecycle
+            .record_delivery_receipt(node, &receipt(8), Some(6), wrong_digest)
+            .await,
+        Err(DeliveryReceiptError::Ledger(LedgerError::CommandConflict))
+    ));
+    let replayed = f.lifecycle.load_run(&f.run).await.unwrap().unwrap();
+    let [record] = replayed.delivery_receipts(&delivery) else {
+        panic!("only the hook receipt was recorded");
+    };
+    assert_eq!(record.stage, DeliveryReceiptStage::TurnStarted);
+    assert_eq!(record.event_id, event_id);
+    assert_eq!(record.occurred_at, 7);
+    assert_eq!(record.source_at, Some(6));
+    let pane = DeliveryCommand {
+        command_id: "pane-evidence",
+        delivery: &delivery,
+        occurred_at: 9,
+    };
+    f.lifecycle
+        .record_delivery_receipt(node, &pane, None, DeliveryReceiptEvidence::PaneHandoff)
+        .await
+        .unwrap();
+    let replayed = f.lifecycle.load_run(&f.run).await.unwrap().unwrap();
+    assert_eq!(
+        replayed
+            .delivery_receipts(&delivery)
+            .iter()
+            .map(|receipt| receipt.stage)
+            .collect::<Vec<_>>(),
+        [
+            DeliveryReceiptStage::TurnStarted,
+            DeliveryReceiptStage::Received
+        ],
+    );
+}

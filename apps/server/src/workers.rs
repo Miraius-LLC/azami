@@ -19,20 +19,24 @@ use axum::{
     http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware::{self, Next},
 };
-use azami_application::{RunLifecycle, RunPrincipal};
+use azami_application::{
+    DeliveryCommand, DeliveryReceiptError, DeliveryReceiptEvidence, RunLifecycle, RunPrincipal,
+};
 use azami_config::ServerCredentialLifetimes;
-use azami_formation::{MemberId, RunId};
+use azami_formation::{DeliveryHookEvidence, DeliveryId, MemberId, RunId};
 use azami_protocol::{
     ENROLLMENT_CAPABILITY, ENROLLMENT_CREDENTIAL_HEADER, MEMBER_CREDENTIAL_CAPABILITY,
     MEMBER_CREDENTIAL_HEADER, MEMBER_PREPARATION_HEADER, PICKER_VIEW_CAPABILITY,
-    WORKER_CONNECTION_CAPABILITY, WORKER_OBSERVATIONS_CAPABILITY,
+    WORKER_CONNECTION_CAPABILITY, WORKER_DELIVERY_RECEIPTS_CAPABILITY,
+    WORKER_OBSERVATIONS_CAPABILITY,
     azami::v1::{
-        EnrollRequest, EnrollResponse, Enrollment, EnrollmentRejection, EnrollmentScope,
-        EnrollmentService, EnrollmentServiceExt, ExchangeMemberCredentialRequest,
-        ExchangeMemberCredentialResponse, HandshakeRejection, HandshakeRequest, HandshakeResponse,
-        HandshakeService, HandshakeServiceExt, MemberCredentialBinding, MemberCredentialRevision,
-        ObservationContinuityReason, ObservationFreshness, ObservedPane, ObservedSession,
-        PeerCompatibility, PickerPaneObservation, RecordDeliveryReceiptRequest,
+        BindDeliverySessionRequest, BindDeliverySessionResponse, EnrollRequest, EnrollResponse,
+        Enrollment, EnrollmentRejection, EnrollmentScope, EnrollmentService, EnrollmentServiceExt,
+        ExchangeMemberCredentialRequest, ExchangeMemberCredentialResponse, HandshakeRejection,
+        HandshakeRequest, HandshakeResponse, HandshakeService, HandshakeServiceExt,
+        MemberCredentialBinding, MemberCredentialRevision, ObservationContinuityReason,
+        ObservationFreshness, ObservedPane, ObservedSession, PeerCompatibility,
+        PickerPaneObservation, ReceiptSource, ReceiptStage, RecordDeliveryReceiptRequest,
         RecordDeliveryReceiptResponse, ReportObservationsRequest, ReportObservationsResponse,
         SubscribeDeliveriesRequest, WorkerConnection, WorkerHeartbeatRequest,
         WorkerHeartbeatResponse, WorkerService, WorkerServiceExt, enroll_response,
@@ -256,6 +260,27 @@ impl WorkerConnections {
                 })
                 .is_some_and(|revision| revision.opaque_token() == *expected)
         })
+    }
+
+    fn require_receipt_connection(
+        &self,
+        node: &str,
+        generation: &str,
+        requires_hook_support: bool,
+    ) -> Result<(), ConnectError> {
+        let mut nodes = self.nodes();
+        let connection = current(&mut nodes, node, generation)?;
+        if requires_hook_support
+            && !connection
+                .capabilities
+                .iter()
+                .any(|capability| capability == WORKER_DELIVERY_RECEIPTS_CAPABILITY)
+        {
+            return Err(ConnectError::failed_precondition(
+                "Worker Delivery receipt capability required",
+            ));
+        }
+        Ok(())
     }
 
     fn report_observations(
@@ -644,7 +669,10 @@ fn member_binding_rejected() -> ConnectError {
     ConnectError::permission_denied("Member binding is no longer current")
 }
 
-fn worker_peer(member_credentials_supported: bool) -> PeerCompatibility {
+fn worker_peer(
+    member_credentials_supported: bool,
+    delivery_receipts_supported: bool,
+) -> PeerCompatibility {
     let mut capabilities = vec![
         ENROLLMENT_CAPABILITY.to_owned(),
         WORKER_CONNECTION_CAPABILITY.to_owned(),
@@ -653,6 +681,9 @@ fn worker_peer(member_credentials_supported: bool) -> PeerCompatibility {
     ];
     if member_credentials_supported {
         capabilities.push(MEMBER_CREDENTIAL_CAPABILITY.to_owned());
+    }
+    if delivery_receipts_supported {
+        capabilities.push(WORKER_DELIVERY_RECEIPTS_CAPABILITY.to_owned());
     }
     PeerCompatibility {
         version: 1,
@@ -670,7 +701,10 @@ impl HandshakeService for WorkerTransport {
     ) -> ServiceResult<impl Encodable<HandshakeResponse> + Send + use<'a>> {
         let request = request.to_owned_message();
         let offered = request.peer.into_option().unwrap_or_default();
-        let peer = worker_peer(self.storage.supports_member_credentials());
+        let peer = worker_peer(
+            self.storage.supports_member_credentials(),
+            self.storage.supports_delivery_receipts(),
+        );
         if request.worker.as_option().is_none() {
             if offered
                 .capabilities
@@ -957,14 +991,142 @@ impl WorkerService for WorkerTransport {
         )
     }
 
+    async fn bind_delivery_session<'a>(
+        &'a self,
+        ctx: RequestContext,
+        request: ServiceRequest<'_, BindDeliverySessionRequest>,
+    ) -> ServiceResult<impl Encodable<BindDeliverySessionResponse> + Send + use<'a>> {
+        let _admission = self.admission.lock().await;
+        let node = self.authenticate(&ctx).await?;
+        let request = request.to_owned_message();
+        self.connections
+            .require_receipt_connection(&node, &request.connection_generation, true)?;
+        let delivery = DeliveryId(request.delivery_id);
+        let command = DeliveryCommand {
+            command_id: &request.command_id,
+            delivery: &delivery,
+            occurred_at: now_ms()?,
+        };
+        let evidence = hook_evidence(request.session_id, &request.token_digest)?;
+        let event_id = self
+            .lifecycle
+            .bind_delivery_session(&node, &command, evidence)
+            .await
+            .map_err(delivery_receipt_error)?;
+        Response::ok(BindDeliverySessionResponse {
+            event_id,
+            ..Default::default()
+        })
+    }
+
     async fn record_delivery_receipt<'a>(
         &'a self,
-        _ctx: RequestContext,
-        _request: ServiceRequest<'_, RecordDeliveryReceiptRequest>,
+        ctx: RequestContext,
+        request: ServiceRequest<'_, RecordDeliveryReceiptRequest>,
     ) -> ServiceResult<impl Encodable<RecordDeliveryReceiptResponse> + Send + use<'a>> {
-        Err::<Response<RecordDeliveryReceiptResponse>, _>(ConnectError::unimplemented(
-            "Worker receipt transport is unavailable",
-        ))
+        let _admission = self.admission.lock().await;
+        let node = self.authenticate(&ctx).await?;
+        let request = request.to_owned_message();
+        let generation = request
+            .connection_generation
+            .as_deref()
+            .ok_or_else(|| ConnectError::failed_precondition("Worker handshake required"))?;
+        let receipt = request
+            .receipt
+            .into_option()
+            .ok_or_else(|| ConnectError::invalid_argument("Delivery receipt is required"))?;
+        let evidence = match (
+            receipt.stage.as_known(),
+            receipt.source.as_known(),
+            request.hook_evidence.into_option(),
+        ) {
+            (Some(ReceiptStage::Received), Some(ReceiptSource::Worker), None) => {
+                DeliveryReceiptEvidence::PaneHandoff
+            }
+            (Some(ReceiptStage::TurnStarted), Some(ReceiptSource::AgentHook), Some(hook)) => {
+                DeliveryReceiptEvidence::AgentHook(hook_evidence(
+                    hook.session_id,
+                    &hook.token_digest,
+                )?)
+            }
+            _ => {
+                return Err(ConnectError::invalid_argument(
+                    "Invalid Delivery receipt evidence",
+                ));
+            }
+        };
+        self.connections.require_receipt_connection(
+            &node,
+            generation,
+            matches!(evidence, DeliveryReceiptEvidence::AgentHook(_)),
+        )?;
+        let source_at = receipt
+            .source_at
+            .into_option()
+            .map(|timestamp| {
+                let invalid = || ConnectError::invalid_argument("Invalid receipt source timestamp");
+                if !(0..1_000_000_000).contains(&timestamp.nanos)
+                    || !(-62_135_596_800..=253_402_300_799).contains(&timestamp.seconds)
+                {
+                    return Err(invalid());
+                }
+                timestamp
+                    .seconds
+                    .checked_mul(1_000)
+                    .and_then(|ms| ms.checked_add(i64::from(timestamp.nanos / 1_000_000)))
+                    .ok_or_else(invalid)
+            })
+            .transpose()?;
+        let delivery = DeliveryId(receipt.delivery_id);
+        let command = DeliveryCommand {
+            command_id: &request.command_id,
+            delivery: &delivery,
+            occurred_at: now_ms()?,
+        };
+        let event_id = self
+            .lifecycle
+            .record_delivery_receipt(&node, &command, source_at, evidence)
+            .await
+            .map_err(delivery_receipt_error)?;
+        Response::ok(RecordDeliveryReceiptResponse {
+            event_id,
+            ..Default::default()
+        })
+    }
+}
+
+fn hook_evidence(
+    session_id: String,
+    token_digest: &[u8],
+) -> Result<DeliveryHookEvidence, ConnectError> {
+    if session_id.trim().is_empty() {
+        return Err(ConnectError::invalid_argument(
+            "A hook session ID is required",
+        ));
+    }
+    let token_digest = token_digest
+        .try_into()
+        .map_err(|_| ConnectError::invalid_argument("A 32-byte receipt digest is required"))?;
+    Ok(DeliveryHookEvidence {
+        session_id,
+        token_digest,
+    })
+}
+
+fn delivery_receipt_error(error: DeliveryReceiptError) -> ConnectError {
+    match error {
+        DeliveryReceiptError::InvalidCommand => {
+            ConnectError::invalid_argument("Invalid Delivery command")
+        }
+        DeliveryReceiptError::UnknownDelivery => ConnectError::not_found("Delivery is unavailable"),
+        DeliveryReceiptError::Ledger(error) => match error {
+            LedgerError::CommandConflict => ConnectError::already_exists(error.code()),
+            LedgerError::DeliveryTransition(_) | LedgerError::EventKindUnavailable => {
+                ConnectError::failed_precondition(error.code())
+            }
+            LedgerError::ContainsSecret => ConnectError::invalid_argument(error.code()),
+            _ => ConnectError::unavailable("Delivery ledger is unavailable"),
+        },
     }
 }
 
@@ -1345,7 +1507,7 @@ mod tests {
 
     #[test]
     fn worker_peer_omits_member_exchange_for_an_unsupported_ledger() {
-        let peer = worker_peer(false);
+        let peer = worker_peer(false, false);
         assert_eq!(
             peer.capabilities,
             [
@@ -2060,6 +2222,194 @@ mod tests {
             revoked.unwrap_err().code,
             ConnectError::unauthenticated("Worker credential rejected").code
         );
+        server.abort();
+        assert!(server.await.unwrap_err().is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn receipt_rpc_replays_an_existing_receipt_after_reconnect() {
+        use azami_application::{InitialSeating, RunCommand, SeatingCommand};
+        use azami_formation::{
+            Assignment, AssignmentId, FormationDefinition, RoleId, RunEvent, RunStart,
+            RunTransition, SeatBinding, SeatingActor, SeatingChange,
+        };
+        use azami_protocol::azami::v1::{DeliveryReceipt, RecordDeliveryReceiptResponseOwnedView};
+        use azami_storage::{LedgerActor, MigrationMode, NewLedgerEvent};
+
+        let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
+        storage.migrate(MigrationMode::Explicit).await.unwrap();
+        let _reader = storage.register_ledger_reader().await.unwrap().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let credential = "fixture-receipt-worker";
+        storage
+            .create_worker_pairing("node", &origin, &[1; 32], i64::MAX)
+            .await
+            .unwrap();
+        storage
+            .redeem_worker_pairing(&origin, &[1; 32], &digest(credential), 1)
+            .await
+            .unwrap();
+        let transport = Arc::new(WorkerTransport::new(
+            Arc::clone(&storage),
+            Duration::from_secs(30),
+            ServerCredentialLifetimes::resolve(None, None).unwrap(),
+            crate::config::TokenHashes {
+                client: None,
+                worker: None,
+            },
+        ));
+        let run = RunId("run".into());
+        let member = MemberId("member".into());
+        let role = RoleId("coordinator".into());
+        let binding = SeatBinding {
+            node_id: "node".into(),
+            pane_id: "pane".into(),
+            session_id: "session".into(),
+        };
+        let actor = SeatingActor::Operator {
+            operator_id: "operator".into(),
+        };
+        transport.lifecycle.start_with_seating(
+            &SeatingCommand { run: &run, command_id: "start", occurred_at: 1, actor: &actor },
+            InitialSeating {
+                start: RunStart {
+                    definition: FormationDefinition::from_toml(
+                        "version = 1\nid = 'team'\ncoordinator = 'coordinator'\n[[roles]]\nid = 'coordinator'\n",
+                    ).unwrap(),
+                    definition_digest: "fixture-digest".into(),
+                    azami_version: "0.0.2".into(),
+                    policy_version: "1".into(),
+                },
+                operator_id: "operator".into(),
+                communication_tag: None,
+                source_run: None,
+                seats: vec![SeatingChange::Add {
+                    role: role.clone(), member: member.clone(), binding: binding.clone(),
+                }],
+            },
+            |_| true,
+        ).await.unwrap();
+        let assignment = AssignmentId("assignment".into());
+        transport
+            .lifecycle
+            .assign(
+                &RunCommand {
+                    run: &run,
+                    command_id: "assign",
+                    occurred_at: 2,
+                },
+                &RunPrincipal::Member {
+                    run: run.clone(),
+                    member: member.clone(),
+                    role,
+                    binding: binding.clone(),
+                },
+                Assignment {
+                    id: assignment.clone(),
+                    member,
+                    summary: "Check the example".into(),
+                    touching: vec![],
+                    acceptance: vec!["The example runs".into()],
+                },
+            )
+            .await
+            .unwrap();
+        let delivery = DeliveryId("delivery".into());
+        storage
+            .append_run_command(&[NewLedgerEvent {
+                event_id: delivery.0.clone(),
+                occurred_at: 3,
+                source_at: None,
+                actor: LedgerActor::default(),
+                node_id: Some(binding.node_id.clone()),
+                command_id: Some("register-delivery".into()),
+                causation_id: None,
+                event: RunEvent {
+                    run: run.clone(),
+                    transition: RunTransition::RegisterDelivery {
+                        delivery: delivery.clone(),
+                        assignment,
+                        destination: binding,
+                    },
+                },
+            }])
+            .await
+            .unwrap();
+        let router = Arc::clone(&transport).router(false);
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(2))
+            .build()
+            .unwrap();
+        let send = |generation: &str, stage, source| {
+            http.post(format!(
+                "{origin}/azami.v1.WorkerService/RecordDeliveryReceipt"
+            ))
+            .bearer_auth(credential)
+            .header("content-type", "application/proto")
+            .header("connect-protocol-version", "1")
+            .body(
+                connectrpc::codec::encode_proto(&RecordDeliveryReceiptRequest {
+                    command_id: "receipt-command".into(),
+                    receipt: DeliveryReceipt {
+                        delivery_id: delivery.0.clone(),
+                        stage,
+                        source,
+                        ..Default::default()
+                    }
+                    .into(),
+                    connection_generation: Some(generation.into()),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+        };
+        let received = |generation| {
+            send(
+                generation,
+                ReceiptStage::Received.into(),
+                ReceiptSource::Worker.into(),
+            )
+        };
+        transport
+            .connections
+            .connect("node", "before", WorkerResources::default(), Vec::new());
+        let first = received("before").await.unwrap();
+        assert_eq!(first.status(), StatusCode::OK);
+        let first =
+            RecordDeliveryReceiptResponseOwnedView::decode(first.bytes().await.unwrap()).unwrap();
+
+        transport
+            .connections
+            .connect("node", "after", WorkerResources::default(), Vec::new());
+        assert_eq!(
+            received("before").await.unwrap().status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            send(
+                "after",
+                ReceiptStage::TurnStarted.into(),
+                ReceiptSource::AgentHook.into()
+            )
+            .await
+            .unwrap()
+            .status(),
+            StatusCode::BAD_REQUEST,
+        );
+        let retry = received("after").await.unwrap();
+        assert_eq!(retry.status(), StatusCode::OK);
+        let retry =
+            RecordDeliveryReceiptResponseOwnedView::decode(retry.bytes().await.unwrap()).unwrap();
+        assert_eq!(first.view().event_id, retry.view().event_id);
+        let projection = transport.lifecycle.load_run(&run).await.unwrap().unwrap();
+        let [stored] = projection.delivery_receipts(&delivery) else {
+            panic!("only one receipt should remain in the ledger");
+        };
+        assert_eq!(stored.event_id, first.view().event_id);
         server.abort();
         assert!(server.await.unwrap_err().is_cancelled());
     }

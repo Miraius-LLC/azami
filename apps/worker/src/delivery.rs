@@ -1,5 +1,11 @@
+use std::time::{Instant, SystemTime};
+
 use azami_agent_runtime::{AgentDefinition, NativeRoute};
-use azami_message::HandoffOutcome;
+use azami_client::{
+    ClientError, ConnectedWorker, DeliveryReceipt, ReceiptSource, ReceiptStage,
+    RecordDeliveryReceiptRequest,
+};
+use azami_message::{HandoffAdapter, HandoffKey, HandoffOutcome};
 use azami_plugin::{
     HandoffEvidence, HostFuture, NonSubmissionReason, Submission, SubmissionOutcome,
 };
@@ -33,6 +39,94 @@ pub enum DeliveryDisposition {
     Deferred(DeferralReason),
     /// Reconcile the original attempt. Do not try another route.
     Reconcile(NativeRoute),
+}
+
+impl DeliveryDisposition {
+    /// Record a verified pane handoff using the caller's stable command ID.
+    ///
+    /// A deferral or uncertain outcome has no receipt to submit.
+    /// # Errors
+    /// Returns a client error if the receipt cannot be sent or committed.
+    pub async fn persist_receipt(
+        &self,
+        worker: &ConnectedWorker,
+        command_id: &str,
+        delivery_id: &str,
+    ) -> Result<Option<String>, ClientError> {
+        match self {
+            Self::Confirmed { evidence, .. } => worker
+                .record_delivery_receipt(pane_receipt(
+                    command_id,
+                    delivery_id,
+                    evidence.observed_at,
+                )?)
+                .await
+                .map(Some),
+            Self::Deferred(_) | Self::Reconcile(_) => Ok(None),
+        }
+    }
+
+    /// Look up proof for an earlier offer without sending input.
+    ///
+    /// Use the Delivery ID as the handoff key's correlation key, and reuse the
+    /// original receipt command ID if it may already have committed.
+    /// # Errors
+    /// Returns a client error if confirmed evidence cannot be recorded.
+    pub async fn reconcile_receipt(
+        adapter: &dyn HandoffAdapter,
+        worker: &ConnectedWorker,
+        command_id: &str,
+        key: HandoffKey<'_>,
+        deadline: Instant,
+    ) -> Result<Option<String>, ClientError> {
+        match lookup_receipt(adapter, command_id, key, deadline).await? {
+            Some(receipt) => worker.record_delivery_receipt(receipt).await.map(Some),
+            None => Ok(None),
+        }
+    }
+}
+
+async fn lookup_receipt(
+    adapter: &dyn HandoffAdapter,
+    command_id: &str,
+    key: HandoffKey<'_>,
+    deadline: Instant,
+) -> Result<Option<RecordDeliveryReceiptRequest>, ClientError> {
+    match adapter.lookup_evidence(key, deadline).await {
+        HandoffOutcome::Confirmed(evidence) => {
+            pane_receipt(command_id, key.correlation_key, evidence.observed_at).map(Some)
+        }
+        HandoffOutcome::Uncertain | HandoffOutcome::ProvenNonSubmission(_) => Ok(None),
+    }
+}
+
+fn pane_receipt(
+    command_id: &str,
+    delivery_id: &str,
+    observed_at: Option<SystemTime>,
+) -> Result<RecordDeliveryReceiptRequest, ClientError> {
+    let mut receipt = DeliveryReceipt {
+        delivery_id: delivery_id.to_owned(),
+        stage: ReceiptStage::Received.into(),
+        source: ReceiptSource::Worker.into(),
+        ..Default::default()
+    };
+    if let Some(observed_at) = observed_at {
+        let elapsed = observed_at
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_err(|_| ClientError::InvalidConfiguration)?;
+        let mut timestamp = receipt.source_at.as_option().cloned().unwrap_or_default();
+        timestamp.seconds =
+            i64::try_from(elapsed.as_secs()).map_err(|_| ClientError::InvalidConfiguration)?;
+        timestamp.nanos =
+            i32::try_from(elapsed.subsec_nanos()).map_err(|_| ClientError::InvalidConfiguration)?;
+        receipt.source_at = timestamp.into();
+    }
+    Ok(RecordDeliveryReceiptRequest {
+        command_id: command_id.to_owned(),
+        receipt: receipt.into(),
+        ..Default::default()
+    })
 }
 
 /// Evaluate native routes in declaration order.
@@ -195,6 +289,60 @@ native_routes = ["session-queue", "session-socket"]
             native.calls(),
             [NativeRoute::SessionQueue, NativeRoute::SessionSocket]
         );
+    }
+
+    #[tokio::test]
+    async fn reconcile_builds_a_receipt_only_from_existing_proof_without_submitting() {
+        use azami_message::{HandoffEvidence as Evidence, HandoffRequest, MessageFuture};
+
+        struct EvidenceLookup(Option<Evidence>);
+
+        impl HandoffAdapter for EvidenceLookup {
+            fn submit<'a>(&'a self, _: HandoffRequest<'a>) -> MessageFuture<'a, HandoffOutcome> {
+                panic!("receipt reconciliation must not submit input");
+            }
+
+            fn lookup_evidence<'a>(
+                &'a self,
+                key: HandoffKey<'a>,
+                _: Instant,
+            ) -> MessageFuture<'a, HandoffOutcome> {
+                assert_eq!(key.correlation_key, "delivery");
+                assert_eq!(key.destination, "destination");
+                let result = self
+                    .0
+                    .clone()
+                    .map_or(HandoffOutcome::Uncertain, HandoffOutcome::Confirmed);
+                Box::pin(std::future::ready(result))
+            }
+        }
+
+        let key = HandoffKey {
+            correlation_key: "delivery",
+            destination: "destination",
+        };
+        let deadline = Instant::now() + Duration::from_secs(1);
+        assert!(
+            lookup_receipt(&EvidenceLookup(None), "original-command", key, deadline)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let adapter = EvidenceLookup(Some(Evidence {
+            source: "pane handoff".into(),
+            reference: None,
+            observed_at: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(12)),
+        }));
+        let request = lookup_receipt(&adapter, "original-command", key, deadline)
+            .await
+            .unwrap()
+            .unwrap();
+        let receipt = request.receipt.as_option().unwrap();
+        assert_eq!(request.command_id, "original-command");
+        assert_eq!(receipt.delivery_id, "delivery");
+        assert_eq!(receipt.stage.as_known(), Some(ReceiptStage::Received));
+        assert_eq!(receipt.source.as_known(), Some(ReceiptSource::Worker));
+        assert_eq!(receipt.source_at.as_option().unwrap().seconds, 12);
     }
 
     #[tokio::test]
