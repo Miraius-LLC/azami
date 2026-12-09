@@ -1903,7 +1903,19 @@ id = 'worker'
         let accepted: StartRunResponse =
             connectrpc::codec::decode_proto(&accepted.bytes().await.unwrap()).unwrap();
         assert_eq!(accepted.run_id, run.0);
-        assert_eq!(storage.read_run_events(&run).await.unwrap().len(), 3);
+        let first_run = storage.read_run_events(&run).await.unwrap();
+        assert_eq!(first_run.len(), 3);
+        assert!(matches!(
+            first_run[0].entry.event.transition,
+            azami_formation::RunTransition::StartWithSeating {
+                source_run: None,
+                ..
+            }
+        ));
+        assert!(matches!(
+            first_run[0].seating_actor,
+            Some(azami_formation::SeatingActor::Operator { .. })
+        ));
 
         report(3, Report::PaneRemovedId("reviewer".into()));
         let replayed = start(seats)
@@ -1995,7 +2007,8 @@ id = 'worker'
             ListAssignmentReportsResponse, MemberCredentialBindingOwnedView,
             MemberCredentialRevisionOwnedView, ObservationContinuityLost, ObservationSnapshot,
             ObservedSession, ReadInboxRequest, ReadInboxResponse, ReadRunStatusRequest,
-            ReadRunStatusResponse, SeatVacate, SeatingChange as WireSeatingChange,
+            ReadRunStatusResponse, SeatAdd, SeatTarget, SeatVacate,
+            SeatingChange as WireSeatingChange, StartRunRequest, StartRunResponse,
         };
 
         let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
@@ -2371,6 +2384,12 @@ id = 'worker'
             .connections
             .subscribe("node", "generation")
             .unwrap();
+        let reviewer_vacate = SeatingChange::Vacate {
+            role: RoleId("reviewer".into()),
+            member: MemberId("other-member".into()),
+        };
+        let before_assignment = transport.lifecycle.load_run(&run).await.unwrap().unwrap();
+        let stale_revision = before_assignment.seating_revision(&[reviewer_vacate]);
         crate::run_commands::tests::assert_assignment_and_report_rpcs(
             &transport.storage,
             &http,
@@ -2469,6 +2488,45 @@ id = 'worker'
                 ))
                 .count(),
             1
+        );
+
+        // Assignment creation and closure have changed the confirmed seating revision.
+        let settled = transport.storage.read_run_events(&run).await.unwrap();
+        let stale_plan = unary("FormationService/ApplySeatingPlan", token)
+            .body(
+                connectrpc::codec::encode_proto(&ApplySeatingPlanRequest {
+                    command_id: "seat-before-assignment".into(),
+                    run_id: run.0.clone(),
+                    seating_plan_revision: crate::run_commands::seating_revision_token(
+                        &stale_revision,
+                    ),
+                    changes: vec![WireSeatingChange {
+                        action: SeatVacate {
+                            role_id: "reviewer".into(),
+                            member_id: "other-member".into(),
+                            ..Default::default()
+                        }
+                        .into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(stale_plan.status(), StatusCode::BAD_REQUEST);
+        assert!(
+            stale_plan
+                .text()
+                .await
+                .unwrap()
+                .contains("seating_plan_stale")
+        );
+        assert_eq!(
+            transport.storage.read_run_events(&run).await.unwrap(),
+            settled
         );
         let handshake = HandshakeRequestOwnedView::from_owned(&HandshakeRequest {
             peer: PeerCompatibility {
@@ -2737,6 +2795,119 @@ id = 'worker'
         let reviewer = reviewer.headers()[MEMBER_CREDENTIAL_HEADER]
             .to_str()
             .unwrap();
+
+        let start_request = |command_id: &str, formation: &str, source_run_id, initial_seats| {
+            connectrpc::codec::encode_proto(&StartRunRequest {
+                command_id: command_id.into(),
+                formation_toml: format!(
+                    "version = 1\nid = '{formation}'\ncoordinator = 'coordinator'\n[[roles]]\nid = 'coordinator'\n[[roles]]\nid = 'reviewer'\n"
+                ),
+                source_run_id,
+                initial_seats,
+                ..Default::default()
+            })
+            .unwrap()
+        };
+        let start_procedure = "FormationService/StartRun";
+        for (command, credential, formation, source) in [
+            ("member-first", coordinator, "team", None),
+            ("assignee-follow-on", reviewer, "team", Some(run.0.clone())),
+            (
+                "operator-follow-on",
+                operator_credential,
+                "team",
+                Some(run.0.clone()),
+            ),
+            ("other-formation", coordinator, "other", Some(run.0.clone())),
+        ] {
+            let denied = unary(start_procedure, credential)
+                .body(start_request(command, formation, source, vec![]))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(denied.status(), StatusCode::FORBIDDEN, "{command}");
+            assert!(
+                transport
+                    .storage
+                    .read_run_events(&RunId(format!("run:{command}")))
+                    .await
+                    .unwrap()
+                    .is_empty(),
+                "{command}"
+            );
+        }
+
+        let source_events = transport.storage.read_run_events(&run).await.unwrap();
+        let seat_target = transport
+            .connections
+            .picker_observations()
+            .into_iter()
+            .find(|observation| observation.pane.pane_id == binding.pane_id)
+            .unwrap();
+        let follow_on = RunId("run:follow-on".into());
+        let body = start_request(
+            "follow-on",
+            "team",
+            Some(run.0.clone()),
+            vec![SeatAdd {
+                role_id: role.0.clone(),
+                member_id: member.0.clone(),
+                target: SeatTarget {
+                    node_id: seat_target.node_id,
+                    pane_id: seat_target.pane.pane_id.clone(),
+                    session_id: seat_target.pane.session.session_id.clone(),
+                    binding_revision: seat_target.binding_revision.unwrap(),
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            }],
+        );
+        let rejected = unary(start_procedure, renewed_token)
+            .body(body.clone())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(rejected.status(), StatusCode::UNAUTHORIZED);
+        assert!(
+            transport
+                .storage
+                .read_run_events(&follow_on)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        let accepted = unary(start_procedure, coordinator)
+            .body(body)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let accepted: StartRunResponse =
+            connectrpc::codec::decode_proto(&accepted.bytes().await.unwrap()).unwrap();
+        assert_eq!(accepted.run_id, follow_on.0);
+        let events = transport.storage.read_run_events(&follow_on).await.unwrap();
+        assert_eq!(events.len(), 2);
+        assert!(matches!(
+            &events[0].entry.event.transition,
+            azami_formation::RunTransition::StartWithSeating {
+                start, operator_id, source_run: Some(source), seats: 1, ..
+            } if source == &run && operator_id == "operator" && start.definition.id.0 == "team"
+        ));
+        assert_eq!(
+            events[0].seating_actor.as_ref(),
+            Some(&SeatingActor::Member {
+                member: member.clone(),
+                role: role.clone(),
+                session_id: binding.session_id.clone(),
+            })
+        );
+        assert_eq!(
+            transport.storage.read_run_events(&run).await.unwrap(),
+            source_events
+        );
 
         let preparation = prepare(verified_binding("session")).await;
         let run_id = RunId(snapshot.0.run_id.clone());

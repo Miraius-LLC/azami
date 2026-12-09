@@ -251,7 +251,9 @@ async fn classifies_rejected_members_and_redacts_unknown_server_errors() {
 async fn rejected_member_run_control_points_to_the_worker_without_replaying() {
     use std::sync::Mutex;
 
-    use azami_protocol::azami::v1::{EndRunRequest, FORMATION_SERVICE_END_RUN_SPEC};
+    use azami_protocol::azami::v1::{
+        EndRunRequest, EndRunResponse, FORMATION_SERVICE_END_RUN_SPEC,
+    };
 
     let requests = Arc::new(Mutex::new(Vec::new()));
     let router =
@@ -260,8 +262,12 @@ async fn rejected_member_run_control_points_to_the_worker_without_replaying() {
                 HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure,
                 post(
                     |State(requests): State<Arc<Mutex<Vec<&'static str>>>>, headers: HeaderMap| async move {
-                        assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture-member");
-                        requests.lock().unwrap().push("handshake");
+                        let event = match headers[header::AUTHORIZATION].to_str().unwrap() {
+                            "Bearer fixture-member" => "old handshake",
+                            "Bearer renewed-member" => "renewed handshake",
+                            other => panic!("unexpected credential {other:?}"),
+                        };
+                        requests.lock().unwrap().push(event);
                         handshake_response(1, 1, 1)
                     },
                 ),
@@ -272,16 +278,33 @@ async fn rejected_member_run_control_points_to_the_worker_without_replaying() {
                     |State(requests): State<Arc<Mutex<Vec<&'static str>>>>,
                      headers: HeaderMap,
                      body: Bytes| async move {
-                        assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture-member");
                         let request = EndRunRequest::decode(&mut body.as_ref()).unwrap();
                         assert_eq!(request.command_id, "fixture-command");
                         assert_eq!(request.run_id, "fixture-run");
-                        requests.lock().unwrap().push("end");
-                        (
-                            StatusCode::UNAUTHORIZED,
-                            [(header::CONTENT_TYPE, "application/json")],
-                            r#"{"code":"unauthenticated","message":"Member credential rejected"}"#,
-                        )
+                        match headers[header::AUTHORIZATION].to_str().unwrap() {
+                            "Bearer fixture-member" => {
+                                requests.lock().unwrap().push("rejected end");
+                                (
+                                    StatusCode::UNAUTHORIZED,
+                                    [(header::CONTENT_TYPE, "application/json")],
+                                    r#"{"code":"unauthenticated","message":"Member credential rejected"}"#,
+                                )
+                                    .into_response()
+                            }
+                            "Bearer renewed-member" => {
+                                requests.lock().unwrap().push("renewed end");
+                                (
+                                    [(header::CONTENT_TYPE, "application/proto")],
+                                    EndRunResponse {
+                                        run_id: request.run_id,
+                                        ..Default::default()
+                                    }
+                                    .encode_to_vec(),
+                                )
+                                    .into_response()
+                            }
+                            other => panic!("unexpected credential {other:?}"),
+                        }
                     },
                 ),
             )
@@ -298,18 +321,36 @@ async fn rejected_member_run_control_points_to_the_worker_without_replaying() {
     )
     .unwrap();
 
-    let failure = client
-        .end_run(EndRunRequest {
-            command_id: "fixture-command".to_owned(),
-            run_id: "fixture-run".to_owned(),
-            ..Default::default()
-        })
-        .await
-        .unwrap_err();
+    let command = EndRunRequest {
+        command_id: "fixture-command".into(),
+        run_id: "fixture-run".into(),
+        ..Default::default()
+    };
+    let failure = client.end_run(command.clone()).await.unwrap_err();
     assert_eq!(failure, ClientError::MemberCredentialRejected);
     assert_eq!(failure.next_action(), super::RecoveryAction::RestoreMember);
     assert!(!failure.retry_safe());
-    assert_eq!(*requests.lock().unwrap(), ["handshake", "end"]);
+    assert_eq!(*requests.lock().unwrap(), ["old handshake", "rejected end"]);
+
+    let recovered = Client::new(
+        &server.origin,
+        5_000,
+        Credential::Member(SecretString::from("renewed-member")),
+    )
+    .unwrap();
+    assert_eq!(
+        recovered.end_run(command).await.unwrap().run_id,
+        "fixture-run"
+    );
+    assert_eq!(
+        *requests.lock().unwrap(),
+        [
+            "old handshake",
+            "rejected end",
+            "renewed handshake",
+            "renewed end"
+        ]
+    );
 }
 
 #[tokio::test]
