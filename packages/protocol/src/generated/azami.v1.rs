@@ -516,6 +516,235 @@ impl ::buffa::Enumeration for ObservationFreshness {
         ]
     }
 }
+#[derive(Clone, PartialEq, Default)]
+pub struct ExchangeMemberCredentialRequest {
+    /// Field 1: `run_id`
+    pub run_id: ::buffa::alloc::string::String,
+    /// Field 2: `member_id`
+    pub member_id: ::buffa::alloc::string::String,
+    /// Field 3: `pane_id`
+    pub pane_id: ::buffa::alloc::string::String,
+    /// Field 4: `session_id`
+    pub session_id: ::buffa::alloc::string::String,
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for ExchangeMemberCredentialRequest {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("ExchangeMemberCredentialRequest")
+            .field("run_id", &self.run_id)
+            .field("member_id", &self.member_id)
+            .field("pane_id", &self.pane_id)
+            .field("session_id", &self.session_id)
+            .finish()
+    }
+}
+impl ExchangeMemberCredentialRequest {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.ExchangeMemberCredentialRequest";
+}
+::buffa::impl_default_instance!(ExchangeMemberCredentialRequest);
+impl ::buffa::MessageName for ExchangeMemberCredentialRequest {
+    const PACKAGE: &'static str = "azami.v1";
+    const NAME: &'static str = "ExchangeMemberCredentialRequest";
+    const FULL_NAME: &'static str = "azami.v1.ExchangeMemberCredentialRequest";
+    const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.ExchangeMemberCredentialRequest";
+}
+impl ::buffa::Message for ExchangeMemberCredentialRequest {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        if !self.run_id.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.run_id) as u64;
+        }
+        if !self.member_id.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.member_id) as u64;
+        }
+        if !self.pane_id.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.pane_id) as u64;
+        }
+        if !self.session_id.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.session_id) as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        _cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        if !self.run_id.is_empty() {
+            ::buffa::types::put_string_field(1u32, &self.run_id, buf);
+        }
+        if !self.member_id.is_empty() {
+            ::buffa::types::put_string_field(2u32, &self.member_id, buf);
+        }
+        if !self.pane_id.is_empty() {
+            ::buffa::types::put_string_field(3u32, &self.pane_id, buf);
+        }
+        if !self.session_id.is_empty() {
+            ::buffa::types::put_string_field(4u32, &self.session_id, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.run_id, buf)?;
+            }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.member_id, buf)?;
+            }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.pane_id, buf)?;
+            }
+            4u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.session_id, buf)?;
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.run_id.clear();
+        self.member_id.clear();
+        self.pane_id.clear();
+        self.session_id.clear();
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for ExchangeMemberCredentialRequest {
+    const PROTO_FQN: &'static str = "azami.v1.ExchangeMemberCredentialRequest";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+#[derive(Clone, PartialEq, Default)]
+pub struct ExchangeMemberCredentialResponse {
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for ExchangeMemberCredentialResponse {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("ExchangeMemberCredentialResponse").finish()
+    }
+}
+impl ExchangeMemberCredentialResponse {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.ExchangeMemberCredentialResponse";
+}
+::buffa::impl_default_instance!(ExchangeMemberCredentialResponse);
+impl ::buffa::MessageName for ExchangeMemberCredentialResponse {
+    const PACKAGE: &'static str = "azami.v1";
+    const NAME: &'static str = "ExchangeMemberCredentialResponse";
+    const FULL_NAME: &'static str = "azami.v1.ExchangeMemberCredentialResponse";
+    const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.ExchangeMemberCredentialResponse";
+}
+impl ::buffa::Message for ExchangeMemberCredentialResponse {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        _cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for ExchangeMemberCredentialResponse {
+    const PROTO_FQN: &'static str = "azami.v1.ExchangeMemberCredentialResponse";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
 /// Version range and advertised capabilities of one peer.
 #[derive(Clone, PartialEq, Default)]
 pub struct PeerCompatibility {
@@ -6787,6 +7016,547 @@ pub mod __buffa {
     pub mod view {
         #[allow(unused_imports)]
         use super::*;
+        #[derive(Clone, Debug, Default)]
+        pub struct ExchangeMemberCredentialRequestView<'a> {
+            /// Field 1: `run_id`
+            pub run_id: &'a str,
+            /// Field 2: `member_id`
+            pub member_id: &'a str,
+            /// Field 3: `pane_id`
+            pub pane_id: &'a str,
+            /// Field 4: `session_id`
+            pub session_id: &'a str,
+            pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
+        }
+        impl<'a> ::buffa::MessageView<'a> for ExchangeMemberCredentialRequestView<'a> {
+            type Owned = super::super::ExchangeMemberCredentialRequest;
+            fn decode_view(
+                buf: &'a [u8],
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                let __limit = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_UNKNOWN_FIELD_LIMIT,
+                );
+                let __elem = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_ELEMENT_MEMORY_LIMIT,
+                );
+                <Self as ::buffa::MessageView>::decode_view_ctx(
+                    buf,
+                    ::buffa::DecodeContext::new(::buffa::RECURSION_LIMIT, &__limit)
+                        .with_element_memory(&__elem),
+                )
+            }
+            fn decode_view_with_ctx(
+                buf: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                <Self as ::buffa::MessageView>::decode_view_ctx(buf, ctx)
+            }
+            #[inline]
+            fn merge_view_field(
+                &mut self,
+                tag: ::buffa::encoding::Tag,
+                cur: &'a [u8],
+                before_tag: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<&'a [u8], ::buffa::DecodeError> {
+                let _ = ctx;
+                #[allow(unused_variables)]
+                let view = self;
+                let mut cur = cur;
+                match tag.field_number() {
+                    1u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.run_id = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    2u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.member_id = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    3u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.pane_id = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    4u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.session_id = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    _ => {
+                        ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
+                        let span_len = before_tag.len() - cur.len();
+                        view.__buffa_unknown_fields
+                            .push_record(before_tag, span_len, ctx)?;
+                    }
+                }
+                ::core::result::Result::Ok(cur)
+            }
+            fn to_owned_message(
+                &self,
+            ) -> ::core::result::Result<
+                super::super::ExchangeMemberCredentialRequest,
+                ::buffa::DecodeError,
+            > {
+                self.to_owned_from_source(None)
+            }
+            #[allow(clippy::useless_conversion, clippy::needless_update)]
+            fn to_owned_from_source(
+                &self,
+                __buffa_src: ::core::option::Option<&::buffa::bytes::Bytes>,
+            ) -> ::core::result::Result<
+                super::super::ExchangeMemberCredentialRequest,
+                ::buffa::DecodeError,
+            > {
+                #[allow(unused_imports)]
+                use ::buffa::alloc::string::ToString as _;
+                let _ = __buffa_src;
+                ::core::result::Result::Ok(super::super::ExchangeMemberCredentialRequest {
+                    run_id: self.run_id.to_string(),
+                    member_id: self.member_id.to_string(),
+                    pane_id: self.pane_id.to_string(),
+                    session_id: self.session_id.to_string(),
+                    __buffa_unknown_fields: self
+                        .__buffa_unknown_fields
+                        .to_owned()?
+                        .into(),
+                    ..::core::default::Default::default()
+                })
+            }
+        }
+        impl<'a> ::buffa::ViewEncode<'a> for ExchangeMemberCredentialRequestView<'a> {
+            #[allow(clippy::needless_borrow, clippy::let_and_return)]
+            fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                let mut size = 0u64;
+                if !self.run_id.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(&self.run_id) as u64;
+                }
+                if !self.member_id.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(&self.member_id) as u64;
+                }
+                if !self.pane_id.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(&self.pane_id) as u64;
+                }
+                if !self.session_id.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(&self.session_id)
+                                as u64;
+                }
+                size += self.__buffa_unknown_fields.encoded_len() as u64;
+                ::buffa::saturate_size(size)
+            }
+            #[allow(clippy::needless_borrow)]
+            fn write_to(
+                &self,
+                _cache: &mut ::buffa::SizeCache,
+                buf: &mut impl ::buffa::EncodeSink,
+            ) {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                if !self.run_id.is_empty() {
+                    ::buffa::types::put_string_field(1u32, &self.run_id, buf);
+                }
+                if !self.member_id.is_empty() {
+                    ::buffa::types::put_string_field(2u32, &self.member_id, buf);
+                }
+                if !self.pane_id.is_empty() {
+                    ::buffa::types::put_string_field(3u32, &self.pane_id, buf);
+                }
+                if !self.session_id.is_empty() {
+                    ::buffa::types::put_string_field(4u32, &self.session_id, buf);
+                }
+                self.__buffa_unknown_fields.write_to(buf);
+            }
+        }
+        impl<'a> ::buffa::MessageName for ExchangeMemberCredentialRequestView<'a> {
+            const PACKAGE: &'static str = "azami.v1";
+            const NAME: &'static str = "ExchangeMemberCredentialRequest";
+            const FULL_NAME: &'static str = "azami.v1.ExchangeMemberCredentialRequest";
+            const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.ExchangeMemberCredentialRequest";
+        }
+        ::buffa::impl_default_view_instance!(ExchangeMemberCredentialRequestView);
+        ::buffa::impl_view_reborrow!(ExchangeMemberCredentialRequestView);
+        /** Self-contained, `'static` owned view of a `ExchangeMemberCredentialRequest` message.
+
+ Wraps [`::buffa::OwnedView`]`<`[`ExchangeMemberCredentialRequestView`]`<'static>>`: the decoded view and the [`::buffa::bytes::Bytes`] buffer it borrows from travel together, so the handle is `'static` and `Send + Sync` — suitable for async handlers, spawned tasks, and anywhere a `'static` bound is required.
+
+ Field accessors return borrows tied to `&self`. Use [`Self::view`] to get the full [`ExchangeMemberCredentialRequestView`] when you need struct patterns, iteration helpers, or to pass the view to lifetime-parameterised code.*/
+        #[derive(Clone, Debug)]
+        pub struct ExchangeMemberCredentialRequestOwnedView(
+            ::buffa::OwnedView<ExchangeMemberCredentialRequestView<'static>>,
+        );
+        impl ExchangeMemberCredentialRequestOwnedView {
+            /// Decode an owned view from a [`::buffa::bytes::Bytes`] buffer.
+            ///
+            /// The view borrows directly from the buffer's data; the buffer is
+            /// retained inside the returned handle.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer contains invalid
+            /// protobuf data.
+            pub fn decode(
+                bytes: ::buffa::bytes::Bytes,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    ExchangeMemberCredentialRequestOwnedView(
+                        ::buffa::OwnedView::decode(bytes)?,
+                    ),
+                )
+            }
+            /// Decode with custom [`::buffa::DecodeOptions`] (recursion limit,
+            /// max message size).
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer is invalid or
+            /// exceeds the configured limits.
+            pub fn decode_with_options(
+                bytes: ::buffa::bytes::Bytes,
+                opts: &::buffa::DecodeOptions,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    ExchangeMemberCredentialRequestOwnedView(
+                        ::buffa::OwnedView::decode_with_options(bytes, opts)?,
+                    ),
+                )
+            }
+            /// Build from an owned message via an encode → decode round-trip.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError::MessageTooLarge`] if the
+            /// message's encoded size exceeds the 2 GiB protobuf limit, or
+            /// another [`::buffa::DecodeError`] if the re-encoded bytes are
+            /// somehow invalid (should not happen for well-formed messages).
+            pub fn from_owned(
+                msg: &super::super::ExchangeMemberCredentialRequest,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    ExchangeMemberCredentialRequestOwnedView(
+                        ::buffa::OwnedView::from_owned(msg)?,
+                    ),
+                )
+            }
+            /// Borrow the full [`ExchangeMemberCredentialRequestView`] with its lifetime tied to `&self`.
+            #[must_use]
+            pub fn view(&self) -> &ExchangeMemberCredentialRequestView<'_> {
+                self.0.reborrow()
+            }
+            /// Convert to the owned message type.
+            ///
+            /// Infallible: this type's constructors wire-decode their
+            /// buffer, and a view produced by wire decoding always
+            /// converts. Delegates to [`::buffa::OwnedView::to_owned_message`],
+            /// whose contract also governs handles converted from a raw
+            /// [`::buffa::OwnedView`].
+            #[must_use]
+            pub fn to_owned_message(
+                &self,
+            ) -> super::super::ExchangeMemberCredentialRequest {
+                self.0.to_owned_message()
+            }
+            /// The underlying bytes buffer.
+            #[must_use]
+            pub fn bytes(&self) -> &::buffa::bytes::Bytes {
+                self.0.bytes()
+            }
+            /// Consume the handle, returning the underlying bytes buffer.
+            #[must_use]
+            pub fn into_bytes(self) -> ::buffa::bytes::Bytes {
+                self.0.into_bytes()
+            }
+            /// Field 1: `run_id`
+            #[must_use]
+            pub fn run_id(&self) -> &'_ str {
+                self.0.reborrow().run_id
+            }
+            /// Field 2: `member_id`
+            #[must_use]
+            pub fn member_id(&self) -> &'_ str {
+                self.0.reborrow().member_id
+            }
+            /// Field 3: `pane_id`
+            #[must_use]
+            pub fn pane_id(&self) -> &'_ str {
+                self.0.reborrow().pane_id
+            }
+            /// Field 4: `session_id`
+            #[must_use]
+            pub fn session_id(&self) -> &'_ str {
+                self.0.reborrow().session_id
+            }
+        }
+        impl ::core::convert::From<
+            ::buffa::OwnedView<ExchangeMemberCredentialRequestView<'static>>,
+        > for ExchangeMemberCredentialRequestOwnedView {
+            fn from(
+                inner: ::buffa::OwnedView<ExchangeMemberCredentialRequestView<'static>>,
+            ) -> Self {
+                ExchangeMemberCredentialRequestOwnedView(inner)
+            }
+        }
+        impl ::core::convert::From<ExchangeMemberCredentialRequestOwnedView>
+        for ::buffa::OwnedView<ExchangeMemberCredentialRequestView<'static>> {
+            fn from(wrapper: ExchangeMemberCredentialRequestOwnedView) -> Self {
+                wrapper.0
+            }
+        }
+        impl ::core::convert::AsRef<
+            ::buffa::OwnedView<ExchangeMemberCredentialRequestView<'static>>,
+        > for ExchangeMemberCredentialRequestOwnedView {
+            fn as_ref(
+                &self,
+            ) -> &::buffa::OwnedView<ExchangeMemberCredentialRequestView<'static>> {
+                &self.0
+            }
+        }
+        impl ::buffa::HasMessageView for super::super::ExchangeMemberCredentialRequest {
+            type View<'a> = ExchangeMemberCredentialRequestView<'a>;
+            type ViewHandle = ExchangeMemberCredentialRequestOwnedView;
+        }
+        #[derive(Clone, Debug, Default)]
+        pub struct ExchangeMemberCredentialResponseView<'a> {
+            pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
+        }
+        impl<'a> ::buffa::MessageView<'a> for ExchangeMemberCredentialResponseView<'a> {
+            type Owned = super::super::ExchangeMemberCredentialResponse;
+            fn decode_view(
+                buf: &'a [u8],
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                let __limit = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_UNKNOWN_FIELD_LIMIT,
+                );
+                let __elem = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_ELEMENT_MEMORY_LIMIT,
+                );
+                <Self as ::buffa::MessageView>::decode_view_ctx(
+                    buf,
+                    ::buffa::DecodeContext::new(::buffa::RECURSION_LIMIT, &__limit)
+                        .with_element_memory(&__elem),
+                )
+            }
+            fn decode_view_with_ctx(
+                buf: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                <Self as ::buffa::MessageView>::decode_view_ctx(buf, ctx)
+            }
+            #[inline]
+            fn merge_view_field(
+                &mut self,
+                tag: ::buffa::encoding::Tag,
+                cur: &'a [u8],
+                before_tag: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<&'a [u8], ::buffa::DecodeError> {
+                let _ = ctx;
+                #[allow(unused_variables)]
+                let view = self;
+                let mut cur = cur;
+                match tag.field_number() {
+                    _ => {
+                        ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
+                        let span_len = before_tag.len() - cur.len();
+                        view.__buffa_unknown_fields
+                            .push_record(before_tag, span_len, ctx)?;
+                    }
+                }
+                ::core::result::Result::Ok(cur)
+            }
+            fn to_owned_message(
+                &self,
+            ) -> ::core::result::Result<
+                super::super::ExchangeMemberCredentialResponse,
+                ::buffa::DecodeError,
+            > {
+                self.to_owned_from_source(None)
+            }
+            #[allow(clippy::useless_conversion, clippy::needless_update)]
+            fn to_owned_from_source(
+                &self,
+                __buffa_src: ::core::option::Option<&::buffa::bytes::Bytes>,
+            ) -> ::core::result::Result<
+                super::super::ExchangeMemberCredentialResponse,
+                ::buffa::DecodeError,
+            > {
+                #[allow(unused_imports)]
+                use ::buffa::alloc::string::ToString as _;
+                let _ = __buffa_src;
+                ::core::result::Result::Ok(super::super::ExchangeMemberCredentialResponse {
+                    __buffa_unknown_fields: self
+                        .__buffa_unknown_fields
+                        .to_owned()?
+                        .into(),
+                    ..::core::default::Default::default()
+                })
+            }
+        }
+        impl<'a> ::buffa::ViewEncode<'a> for ExchangeMemberCredentialResponseView<'a> {
+            #[allow(clippy::needless_borrow, clippy::let_and_return)]
+            fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                let mut size = 0u64;
+                size += self.__buffa_unknown_fields.encoded_len() as u64;
+                ::buffa::saturate_size(size)
+            }
+            #[allow(clippy::needless_borrow)]
+            fn write_to(
+                &self,
+                _cache: &mut ::buffa::SizeCache,
+                buf: &mut impl ::buffa::EncodeSink,
+            ) {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                self.__buffa_unknown_fields.write_to(buf);
+            }
+        }
+        impl<'a> ::buffa::MessageName for ExchangeMemberCredentialResponseView<'a> {
+            const PACKAGE: &'static str = "azami.v1";
+            const NAME: &'static str = "ExchangeMemberCredentialResponse";
+            const FULL_NAME: &'static str = "azami.v1.ExchangeMemberCredentialResponse";
+            const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.ExchangeMemberCredentialResponse";
+        }
+        ::buffa::impl_default_view_instance!(ExchangeMemberCredentialResponseView);
+        ::buffa::impl_view_reborrow!(ExchangeMemberCredentialResponseView);
+        /** Self-contained, `'static` owned view of a `ExchangeMemberCredentialResponse` message.
+
+ Wraps [`::buffa::OwnedView`]`<`[`ExchangeMemberCredentialResponseView`]`<'static>>`: the decoded view and the [`::buffa::bytes::Bytes`] buffer it borrows from travel together, so the handle is `'static` and `Send + Sync` — suitable for async handlers, spawned tasks, and anywhere a `'static` bound is required.
+
+ Field accessors return borrows tied to `&self`. Use [`Self::view`] to get the full [`ExchangeMemberCredentialResponseView`] when you need struct patterns, iteration helpers, or to pass the view to lifetime-parameterised code.*/
+        #[derive(Clone, Debug)]
+        pub struct ExchangeMemberCredentialResponseOwnedView(
+            ::buffa::OwnedView<ExchangeMemberCredentialResponseView<'static>>,
+        );
+        impl ExchangeMemberCredentialResponseOwnedView {
+            /// Decode an owned view from a [`::buffa::bytes::Bytes`] buffer.
+            ///
+            /// The view borrows directly from the buffer's data; the buffer is
+            /// retained inside the returned handle.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer contains invalid
+            /// protobuf data.
+            pub fn decode(
+                bytes: ::buffa::bytes::Bytes,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    ExchangeMemberCredentialResponseOwnedView(
+                        ::buffa::OwnedView::decode(bytes)?,
+                    ),
+                )
+            }
+            /// Decode with custom [`::buffa::DecodeOptions`] (recursion limit,
+            /// max message size).
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer is invalid or
+            /// exceeds the configured limits.
+            pub fn decode_with_options(
+                bytes: ::buffa::bytes::Bytes,
+                opts: &::buffa::DecodeOptions,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    ExchangeMemberCredentialResponseOwnedView(
+                        ::buffa::OwnedView::decode_with_options(bytes, opts)?,
+                    ),
+                )
+            }
+            /// Build from an owned message via an encode → decode round-trip.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError::MessageTooLarge`] if the
+            /// message's encoded size exceeds the 2 GiB protobuf limit, or
+            /// another [`::buffa::DecodeError`] if the re-encoded bytes are
+            /// somehow invalid (should not happen for well-formed messages).
+            pub fn from_owned(
+                msg: &super::super::ExchangeMemberCredentialResponse,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    ExchangeMemberCredentialResponseOwnedView(
+                        ::buffa::OwnedView::from_owned(msg)?,
+                    ),
+                )
+            }
+            /// Borrow the full [`ExchangeMemberCredentialResponseView`] with its lifetime tied to `&self`.
+            #[must_use]
+            pub fn view(&self) -> &ExchangeMemberCredentialResponseView<'_> {
+                self.0.reborrow()
+            }
+            /// Convert to the owned message type.
+            ///
+            /// Infallible: this type's constructors wire-decode their
+            /// buffer, and a view produced by wire decoding always
+            /// converts. Delegates to [`::buffa::OwnedView::to_owned_message`],
+            /// whose contract also governs handles converted from a raw
+            /// [`::buffa::OwnedView`].
+            #[must_use]
+            pub fn to_owned_message(
+                &self,
+            ) -> super::super::ExchangeMemberCredentialResponse {
+                self.0.to_owned_message()
+            }
+            /// The underlying bytes buffer.
+            #[must_use]
+            pub fn bytes(&self) -> &::buffa::bytes::Bytes {
+                self.0.bytes()
+            }
+            /// Consume the handle, returning the underlying bytes buffer.
+            #[must_use]
+            pub fn into_bytes(self) -> ::buffa::bytes::Bytes {
+                self.0.into_bytes()
+            }
+        }
+        impl ::core::convert::From<
+            ::buffa::OwnedView<ExchangeMemberCredentialResponseView<'static>>,
+        > for ExchangeMemberCredentialResponseOwnedView {
+            fn from(
+                inner: ::buffa::OwnedView<ExchangeMemberCredentialResponseView<'static>>,
+            ) -> Self {
+                ExchangeMemberCredentialResponseOwnedView(inner)
+            }
+        }
+        impl ::core::convert::From<ExchangeMemberCredentialResponseOwnedView>
+        for ::buffa::OwnedView<ExchangeMemberCredentialResponseView<'static>> {
+            fn from(wrapper: ExchangeMemberCredentialResponseOwnedView) -> Self {
+                wrapper.0
+            }
+        }
+        impl ::core::convert::AsRef<
+            ::buffa::OwnedView<ExchangeMemberCredentialResponseView<'static>>,
+        > for ExchangeMemberCredentialResponseOwnedView {
+            fn as_ref(
+                &self,
+            ) -> &::buffa::OwnedView<ExchangeMemberCredentialResponseView<'static>> {
+                &self.0
+            }
+        }
+        impl ::buffa::HasMessageView for super::super::ExchangeMemberCredentialResponse {
+            type View<'a> = ExchangeMemberCredentialResponseView<'a>;
+            type ViewHandle = ExchangeMemberCredentialResponseOwnedView;
+        }
         /// Version range and advertised capabilities of one peer.
         #[derive(Clone, Debug, Default)]
         pub struct PeerCompatibilityView<'a> {
@@ -19602,6 +20372,14 @@ pub mod __buffa {
     }
 }
 #[doc(inline)]
+pub use self::__buffa::view::ExchangeMemberCredentialRequestView;
+#[doc(inline)]
+pub use self::__buffa::view::ExchangeMemberCredentialRequestOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::ExchangeMemberCredentialResponseView;
+#[doc(inline)]
+pub use self::__buffa::view::ExchangeMemberCredentialResponseOwnedView;
+#[doc(inline)]
 pub use self::__buffa::view::PeerCompatibilityView;
 #[doc(inline)]
 pub use self::__buffa::view::PeerCompatibilityOwnedView;
@@ -19794,6 +20572,14 @@ pub type OwnedWorkerHeartbeatRequestView = ::buffa::view::OwnedView<
 pub type OwnedWorkerHeartbeatResponseView = ::buffa::view::OwnedView<
     __buffa::view::WorkerHeartbeatResponseView<'static>,
 >;
+///Shorthand for `OwnedView<ExchangeMemberCredentialRequestView<'static>>`.
+pub type OwnedExchangeMemberCredentialRequestView = ::buffa::view::OwnedView<
+    __buffa::view::ExchangeMemberCredentialRequestView<'static>,
+>;
+///Shorthand for `OwnedView<ExchangeMemberCredentialResponseView<'static>>`.
+pub type OwnedExchangeMemberCredentialResponseView = ::buffa::view::OwnedView<
+    __buffa::view::ExchangeMemberCredentialResponseView<'static>,
+>;
 ///Shorthand for `OwnedView<ReportObservationsRequestView<'static>>`.
 pub type OwnedReportObservationsRequestView = ::buffa::view::OwnedView<
     __buffa::view::ReportObservationsRequestView<'static>,
@@ -19955,6 +20741,40 @@ for __buffa::view::WorkerHeartbeatResponseView<'_> {
 }
 impl ::connectrpc::Encodable<WorkerHeartbeatResponse>
 for ::buffa::view::OwnedView<__buffa::view::WorkerHeartbeatResponseView<'static>> {
+    fn encode(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::buffa::bytes::Bytes, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body(self.reborrow(), codec)
+    }
+    /// An `OwnedView` still holds the buffer it was decoded from, so
+    /// its large fields can be handed to the response body by
+    /// reference count instead of copied. The bare view impl above
+    /// cannot do this: it has borrows but no buffer to name.
+    fn encode_segments(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::connectrpc::EncodedBody, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body_segments(
+            self.reborrow(),
+            self.bytes(),
+            codec,
+        )
+    }
+}
+impl ::connectrpc::Encodable<ExchangeMemberCredentialResponse>
+for __buffa::view::ExchangeMemberCredentialResponseView<'_> {
+    fn encode(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::buffa::bytes::Bytes, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body(self, codec)
+    }
+}
+impl ::connectrpc::Encodable<ExchangeMemberCredentialResponse>
+for ::buffa::view::OwnedView<
+    __buffa::view::ExchangeMemberCredentialResponseView<'static>,
+> {
     fn encode(
         &self,
         codec: ::connectrpc::CodecFormat,
@@ -20994,6 +21814,12 @@ pub const WORKER_SERVICE_WORKER_HEARTBEAT_SPEC: ::connectrpc::Spec = ::connectrp
         ::connectrpc::StreamType::Unary,
     )
     .with_idempotency_level(::connectrpc::IdempotencyLevel::Unknown);
+/// Static [`Spec`](::connectrpc::Spec) for the `ExchangeMemberCredential` RPC, as seen by the server; the generated client passes it with [`origin`](::connectrpc::Spec::origin) `Client` (compare across sides with [`Spec::same_method`](::connectrpc::Spec::same_method)).
+pub const WORKER_SERVICE_EXCHANGE_MEMBER_CREDENTIAL_SPEC: ::connectrpc::Spec = ::connectrpc::Spec::server(
+        "/azami.v1.WorkerService/ExchangeMemberCredential",
+        ::connectrpc::StreamType::Unary,
+    )
+    .with_idempotency_level(::connectrpc::IdempotencyLevel::Unknown);
 /// Static [`Spec`](::connectrpc::Spec) for the `ReportObservations` RPC, as seen by the server; the generated client passes it with [`origin`](::connectrpc::Spec::origin) `Client` (compare across sides with [`Spec::same_method`](::connectrpc::Spec::same_method)).
 pub const WORKER_SERVICE_REPORT_OBSERVATIONS_SPEC: ::connectrpc::Spec = ::connectrpc::Spec::server(
         "/azami.v1.WorkerService/ReportObservations",
@@ -21091,6 +21917,28 @@ pub trait WorkerService: Send + Sync + 'static {
     ) -> impl ::std::future::Future<
         Output = ::connectrpc::ServiceResult<
             impl ::connectrpc::Encodable<WorkerHeartbeatResponse> + Send + use<'a, Self>,
+        >,
+    > + Send;
+    /// Exchange a freshly verified local binding for a Member credential.
+    /// The server derives the Node from the Worker bearer. The response carries
+    /// the new bearer in the sensitive Azami-Member-Credential header.
+    ///
+    /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
+    ///
+    /// `request` is borrowed from the request body and is valid for the
+    /// duration of the call; message fields are read directly on it
+    /// (zero-copy). The response cannot borrow from `request` — use
+    /// `.to_owned_message()` (or copy the specific fields) for anything
+    /// returned, stored, or moved into `tokio::spawn`.
+    fn exchange_member_credential<'a>(
+        &'a self,
+        ctx: ::connectrpc::RequestContext,
+        request: ::connectrpc::ServiceRequest<'_, ExchangeMemberCredentialRequest>,
+    ) -> impl ::std::future::Future<
+        Output = ::connectrpc::ServiceResult<
+            impl ::connectrpc::Encodable<
+                ExchangeMemberCredentialResponse,
+            > + Send + use<'a, Self>,
         >,
     > + Send;
     /// Update the authenticated Node's observation view. Requires
@@ -21219,6 +22067,31 @@ impl<S: WorkerService> WorkerServiceExt for S {
             .with_spec(WORKER_SERVICE_WORKER_HEARTBEAT_SPEC)
             .route_view(
                 WORKER_SERVICE_SERVICE_NAME,
+                "ExchangeMemberCredential",
+                {
+                    let svc = ::std::sync::Arc::clone(&self);
+                    ::connectrpc::view_handler_fn(move |
+                        ctx,
+                        req: ::buffa::view::OwnedView<
+                            __buffa::view::ExchangeMemberCredentialRequestView<'static>,
+                        >,
+                        format|
+                    {
+                        let svc = ::std::sync::Arc::clone(&svc);
+                        async move {
+                            let sreq = ::connectrpc::ServiceRequest::<
+                                ExchangeMemberCredentialRequest,
+                            >::from_parts(req.reborrow(), req.bytes());
+                            svc.exchange_member_credential(ctx, sreq)
+                                .await?
+                                .encode::<ExchangeMemberCredentialResponse>(format)
+                        }
+                    })
+                },
+            )
+            .with_spec(WORKER_SERVICE_EXCHANGE_MEMBER_CREDENTIAL_SPEC)
+            .route_view(
+                WORKER_SERVICE_SERVICE_NAME,
                 "ReportObservations",
                 {
                     let svc = ::std::sync::Arc::clone(&self);
@@ -21333,6 +22206,12 @@ impl<T: WorkerService> ::connectrpc::Dispatcher for WorkerServiceServer<T> {
                         .with_spec(WORKER_SERVICE_WORKER_HEARTBEAT_SPEC),
                 )
             }
+            "ExchangeMemberCredential" => {
+                Some(
+                    ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
+                        .with_spec(WORKER_SERVICE_EXCHANGE_MEMBER_CREDENTIAL_SPEC),
+                )
+            }
             "ReportObservations" => {
                 Some(
                     ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
@@ -21376,6 +22255,24 @@ impl<T: WorkerService> ::connectrpc::Dispatcher for WorkerServiceServer<T> {
                     svc.worker_heartbeat(ctx, req)
                         .await?
                         .encode::<WorkerHeartbeatResponse>(format)
+                })
+            }
+            "ExchangeMemberCredential" => {
+                let svc = ::std::sync::Arc::clone(&self.inner);
+                Box::pin(async move {
+                    let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
+                        ExchangeMemberCredentialRequest,
+                    >(request.encoded()?, format)?;
+                    let req: __buffa::view::ExchangeMemberCredentialRequestView<'_> = ::connectrpc::dispatcher::codegen::decode_borrowed_request_view(
+                        &body,
+                        ctx.decode_options(),
+                    )?;
+                    let req = ::connectrpc::ServiceRequest::<
+                        ExchangeMemberCredentialRequest,
+                    >::from_parts(&req, &body);
+                    svc.exchange_member_credential(ctx, req)
+                        .await?
+                        .encode::<ExchangeMemberCredentialResponse>(format)
                 })
             }
             "ReportObservations" => {
@@ -21636,6 +22533,47 @@ where
                 &self.transport,
                 &self.config,
                 WORKER_SERVICE_WORKER_HEARTBEAT_SPEC
+                    .with_origin(::connectrpc::SpecOrigin::Client),
+                request,
+                options,
+            )
+            .await
+    }
+    /// Call the ExchangeMemberCredential RPC. Sends a request to /azami.v1.WorkerService/ExchangeMemberCredential.
+    pub async fn exchange_member_credential(
+        &self,
+        request: ExchangeMemberCredentialRequest,
+    ) -> Result<
+        ::connectrpc::client::UnaryResponse<
+            ::buffa::view::OwnedView<
+                __buffa::view::ExchangeMemberCredentialResponseView<'static>,
+            >,
+        >,
+        ::connectrpc::ConnectError,
+    > {
+        self.exchange_member_credential_with_options(
+                request,
+                ::connectrpc::client::CallOptions::default(),
+            )
+            .await
+    }
+    /// Call the ExchangeMemberCredential RPC with explicit per-call options. Options override [`ClientConfig`](::connectrpc::client::ClientConfig) defaults.
+    pub async fn exchange_member_credential_with_options(
+        &self,
+        request: ExchangeMemberCredentialRequest,
+        options: ::connectrpc::client::CallOptions,
+    ) -> Result<
+        ::connectrpc::client::UnaryResponse<
+            ::buffa::view::OwnedView<
+                __buffa::view::ExchangeMemberCredentialResponseView<'static>,
+            >,
+        >,
+        ::connectrpc::ConnectError,
+    > {
+        ::connectrpc::client::call_unary(
+                &self.transport,
+                &self.config,
+                WORKER_SERVICE_EXCHANGE_MEMBER_CREDENTIAL_SPEC
                     .with_origin(::connectrpc::SpecOrigin::Client),
                 request,
                 options,

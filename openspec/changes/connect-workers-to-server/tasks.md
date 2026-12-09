@@ -13,7 +13,7 @@
 - [ ] 2.1 Complete the live Worker connection and Member credential exchange.
 - [x] 2.1.1 Add the enrollment, Worker handshake, generation-aware subscription, heartbeat and receipt wire contract. Verify legacy decoding and stable identities across reconnect on the wire.
 - [x] 2.1.2 Wire Operator-managed enrollment and revocation, durable registration, the Worker handshake and resource report, outbound deliveries, generation fencing, heartbeats, and bounded reconnect.
-- [ ] 2.1.3 Add Member credential exchange and local binding re-verification, authenticate Members in server handlers, and connect the live Worker observation handler.
+- [x] 2.1.3 Exchange Member credentials after local binding re-verification and authenticate Members in server handlers. The live Worker observation handler is part of 2.2.6.
 - [ ] 2.2 Implement structured observation snapshots and ordered updates through the Worker provider, and serve the revisioned projection to clients.
 - [x] 2.2.1 Consume the provider snapshot and ordered pane changes in the Worker. Invalidate the current view after continuity loss and require a fresh snapshot.
 - [x] 2.2.2 Define the Worker observation report wire contract for generation-scoped snapshots, ordered pane updates and removals, continuity loss, and resynchronization.

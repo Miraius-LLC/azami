@@ -16,6 +16,13 @@ pub struct MemberCredentials {
 }
 
 impl MemberCredentials {
+    /// Locate the Run and Member to load before checking a bearer.
+    pub(crate) fn binding(&self, token: &SecretString, now: Instant) -> Option<MemberBinding> {
+        let digest: TokenHash = Sha256::digest(token.expose_secret().as_bytes()).into();
+        let authorization = self.issued.get(&digest)?;
+        (now < authorization.expires_at).then(|| authorization.binding.clone())
+    }
+
     /// Issue a credential while the verified binding is still current.
     ///
     /// The returned bearer belongs to the authenticated Worker.

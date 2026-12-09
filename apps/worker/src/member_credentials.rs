@@ -1,7 +1,27 @@
-use azami_client::{ClientError, Credential};
+use azami_client::{Client, ClientError, Credential};
 use azami_plugin::{SessionId, TargetId, WorkerHost};
 
 use crate::observations::verify_local_binding;
+
+/// Exchange a freshly verified local binding for the same Member's credential.
+///
+/// Recovery calls this function again with the original Run and binding. It
+/// never submits or replays a Run command.
+pub async fn exchange_member_credential(
+    host: &dyn WorkerHost,
+    worker_client: &Client,
+    run_id: &str,
+    member_id: &str,
+    pane: &TargetId,
+    session: &SessionId,
+) -> Result<Option<Credential>, ClientError> {
+    request_member_credential(host, pane, session, async |pane, session| {
+        worker_client
+            .exchange_member_credential(run_id, member_id, &pane.0, &session.0)
+            .await
+    })
+    .await
+}
 
 /// Request or recover a Member credential for the same authorized local
 /// binding using a fresh provider observation.

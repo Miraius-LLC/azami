@@ -49,7 +49,16 @@ async fn authorize(
     mut request: Request,
     next: Next,
 ) -> Result<Response, StatusCode> {
-    let principal = bearer_principal(hashes, request.headers())?;
+    let principal = match bearer_principal(hashes, request.headers()) {
+        Ok(principal) => principal,
+        Err(_) => {
+            let workers = request
+                .extensions()
+                .get::<Arc<workers::WorkerTransport>>()
+                .ok_or(StatusCode::UNAUTHORIZED)?;
+            workers.authenticate_member(request.headers()).await?
+        }
+    };
     request.extensions_mut().insert(principal);
     Ok(next.run(request).await)
 }
@@ -58,14 +67,7 @@ fn bearer_principal(
     hashes: TokenHashes,
     headers: &axum::http::HeaderMap,
 ) -> Result<RunPrincipal, StatusCode> {
-    let value = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .ok_or(StatusCode::UNAUTHORIZED)?;
-    let (scheme, token) = value.split_once(' ').ok_or(StatusCode::UNAUTHORIZED)?;
-    if !scheme.eq_ignore_ascii_case("bearer") || token.is_empty() {
-        return Err(StatusCode::UNAUTHORIZED);
-    }
+    let token = bearer_token(headers).ok_or(StatusCode::UNAUTHORIZED)?;
     let digest: TokenHash = Sha256::digest(token.as_bytes()).into();
     let client = hashes
         .client
@@ -78,6 +80,14 @@ fn bearer_principal(
         (false, true) => Ok(RunPrincipal::Worker),
         _ => Err(StatusCode::UNAUTHORIZED),
     }
+}
+
+fn bearer_token(headers: &axum::http::HeaderMap) -> Option<&str> {
+    let value = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())?;
+    let (scheme, token) = value.split_once(' ')?;
+    (scheme.eq_ignore_ascii_case("bearer") && !token.is_empty()).then_some(token)
 }
 
 fn api(hashes: TokenHashes) -> Router {
@@ -299,14 +309,15 @@ pub async fn serve(mut config: Config, hooks: &Hooks) -> io::Result<()> {
         config.credential_lifetimes(),
         config.token_hashes,
     ));
-    let lifecycle = Arc::new(azami_application::RunLifecycle::new(storage));
+    let lifecycle = Arc::clone(&workers.lifecycle);
     let api_service = api(config.token_hashes)
-        .merge(workers.router(tls.is_some()))
+        .merge(Arc::clone(&workers).router(tls.is_some()))
         .layer(middleware::from_fn_with_state(
             reader.clone(),
             require_current_reader,
         ))
         .layer(axum::Extension(lifecycle))
+        .layer(axum::Extension(workers))
         .into_make_service();
     let api_server = async move {
         match tls {

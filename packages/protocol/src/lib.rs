@@ -29,3 +29,6 @@ pub const PICKER_VIEW_CAPABILITY: &str = "formation.picker-view";
 
 /// Sensitive response header carrying the credential issued by enrollment.
 pub const ENROLLMENT_CREDENTIAL_HEADER: &str = "azami-enrollment-credential";
+
+/// Sensitive response header carrying a Member credential issued to a Worker.
+pub const MEMBER_CREDENTIAL_HEADER: &str = "azami-member-credential";

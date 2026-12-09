@@ -10,15 +10,15 @@ pub use azami_protocol::azami::v1::{
     WorkerResources,
 };
 use azami_protocol::azami::v1::{
-    EnrollRequest, EnrollmentScope, EnrollmentServiceClient, FormationServiceClient,
-    HandshakeRequest, HandshakeResponse, HandshakeServiceClient, ListAssignmentReportsRequest,
-    ListAssignmentReportsResponse, PeerCompatibility, StartRunRequest, StartRunResponse,
-    SubscribeDeliveriesRequest, WorkerHeartbeatRequest, WorkerServiceClient, enroll_response,
-    handshake_response::Outcome,
+    EnrollRequest, EnrollmentScope, EnrollmentServiceClient, ExchangeMemberCredentialRequest,
+    FormationServiceClient, HandshakeRequest, HandshakeResponse, HandshakeServiceClient,
+    ListAssignmentReportsRequest, ListAssignmentReportsResponse, PeerCompatibility,
+    StartRunRequest, StartRunResponse, SubscribeDeliveriesRequest, WorkerHeartbeatRequest,
+    WorkerServiceClient, enroll_response, handshake_response::Outcome,
 };
 use azami_protocol::{
-    ENROLLMENT_CAPABILITY, ENROLLMENT_CREDENTIAL_HEADER, PICKER_VIEW_CAPABILITY,
-    WORKER_CONNECTION_CAPABILITY,
+    ENROLLMENT_CAPABILITY, ENROLLMENT_CREDENTIAL_HEADER, MEMBER_CREDENTIAL_HEADER,
+    PICKER_VIEW_CAPABILITY, WORKER_CONNECTION_CAPABILITY,
 };
 use connectrpc::{
     ConnectError, ErrorCode,
@@ -472,6 +472,52 @@ impl Client {
             }
             _ => Err(ClientError::ProtocolIncompatible),
         }
+    }
+
+    /// Exchange a locally verified binding using this client's Worker credential.
+    ///
+    /// This call uses the server's current Worker connection and cannot replace
+    /// it. The caller must verify the binding locally before each exchange.
+    pub async fn exchange_member_credential(
+        &self,
+        run_id: &str,
+        member_id: &str,
+        pane_id: &str,
+        session_id: &str,
+    ) -> Result<Credential, ClientError> {
+        if !matches!(self.credential, Credential::Worker(_)) {
+            return Err(ClientError::AuthenticationFailed);
+        }
+        let deadline = deadline_after(self.unary_budget)?;
+        let (transport, config, bearer) = self.prepare()?;
+        let client = WorkerServiceClient::new(transport, config);
+        let response = timeout_at(
+            deadline,
+            client.exchange_member_credential_with_options(
+                ExchangeMemberCredentialRequest {
+                    run_id: run_id.to_owned(),
+                    member_id: member_id.to_owned(),
+                    pane_id: pane_id.to_owned(),
+                    session_id: session_id.to_owned(),
+                    ..Default::default()
+                },
+                call_options(&bearer, deadline)?,
+            ),
+        )
+        .await
+        .map_err(|_| ClientError::DeadlineExceeded)?
+        .map_err(|error| match error.code {
+            ErrorCode::PermissionDenied => ClientError::MemberCredentialRejected,
+            ErrorCode::Unimplemented => ClientError::ProtocolIncompatible,
+            _ => worker_rpc_error(error),
+        })?;
+        let (headers, _, _) = response.into_owned_parts();
+        headers
+            .get(MEMBER_CREDENTIAL_HEADER)
+            .and_then(|value| value.to_str().ok())
+            .filter(|value| !value.is_empty())
+            .map(|value| Credential::Member(SecretString::from(value)))
+            .ok_or(ClientError::ProtocolIncompatible)
     }
 
     /// Negotiate a generation and report this Worker's resources.

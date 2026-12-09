@@ -16,20 +16,24 @@ use tokio::{
 use axum::{
     Router,
     extract::Request,
-    http::{HeaderValue, header},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware::{self, Next},
 };
+use azami_application::{RunLifecycle, RunPrincipal};
 use azami_config::ServerCredentialLifetimes;
+use azami_formation::{MemberId, RunId};
 use azami_protocol::{
-    ENROLLMENT_CAPABILITY, ENROLLMENT_CREDENTIAL_HEADER, WORKER_CONNECTION_CAPABILITY,
+    ENROLLMENT_CAPABILITY, ENROLLMENT_CREDENTIAL_HEADER, MEMBER_CREDENTIAL_HEADER,
+    WORKER_CONNECTION_CAPABILITY,
     azami::v1::{
         EnrollRequest, EnrollResponse, Enrollment, EnrollmentRejection, EnrollmentScope,
-        EnrollmentService, EnrollmentServiceExt, HandshakeRejection, HandshakeRequest,
-        HandshakeResponse, HandshakeService, HandshakeServiceExt, PeerCompatibility,
-        RecordDeliveryReceiptRequest, RecordDeliveryReceiptResponse, ReportObservationsRequest,
-        ReportObservationsResponse, SubscribeDeliveriesRequest, WorkerConnection,
-        WorkerHeartbeatRequest, WorkerHeartbeatResponse, WorkerService, WorkerServiceExt,
-        enroll_response, enrollment_rejection, handshake_rejection, handshake_response,
+        EnrollmentService, EnrollmentServiceExt, ExchangeMemberCredentialRequest,
+        ExchangeMemberCredentialResponse, HandshakeRejection, HandshakeRequest, HandshakeResponse,
+        HandshakeService, HandshakeServiceExt, PeerCompatibility, RecordDeliveryReceiptRequest,
+        RecordDeliveryReceiptResponse, ReportObservationsRequest, ReportObservationsResponse,
+        SubscribeDeliveriesRequest, WorkerConnection, WorkerHeartbeatRequest,
+        WorkerHeartbeatResponse, WorkerService, WorkerServiceExt, enroll_response,
+        enrollment_rejection, handshake_rejection, handshake_response,
     },
 };
 use azami_storage::{Storage, WorkerPairingOutcome};
@@ -37,7 +41,10 @@ use connectrpc::{Encodable, RequestContext, Response, ServiceRequest, ServiceRes
 use secrecy::{ExposeSecret as _, SecretString};
 use sha2::{Digest as _, Sha256};
 
-use crate::{observations::ObservationProjection, worker_access::WorkerManagement};
+use crate::{
+    observations::ObservationProjection,
+    worker_access::{MemberBinding, MemberCredentials, PendingMemberCredential, WorkerManagement},
+};
 
 /// Keeps the active generation and its observation view together for each Node.
 pub struct WorkerConnections {
@@ -159,6 +166,17 @@ impl WorkerConnections {
             .clone())
     }
 
+    fn with_active_projection<T>(
+        &self,
+        node_id: &str,
+        read: impl FnOnce(&ObservationProjection) -> T,
+    ) -> Option<T> {
+        let nodes = self.nodes();
+        let node = nodes.get(node_id)?;
+        let connection = node.connection.as_ref()?;
+        (*connection.deadline.borrow() > Instant::now()).then(|| read(&node.projection))
+    }
+
     pub(crate) fn disconnect(&self, node_id: &str, generation: &str) {
         if let Some(node) = self.nodes().get_mut(node_id)
             && node
@@ -234,6 +252,8 @@ struct RequestOrigin(String);
 pub(crate) struct WorkerTransport {
     storage: Arc<Storage>,
     pub(crate) connections: Arc<WorkerConnections>,
+    pub(crate) lifecycle: Arc<RunLifecycle>,
+    members: Mutex<MemberCredentials>,
     lifetimes: ServerCredentialLifetimes,
     hashes: crate::config::TokenHashes,
     admission: tokio::sync::Mutex<()>,
@@ -247,8 +267,10 @@ impl WorkerTransport {
         hashes: crate::config::TokenHashes,
     ) -> Self {
         Self {
+            lifecycle: Arc::new(RunLifecycle::new(Arc::clone(&storage))),
             storage,
             connections: Arc::new(WorkerConnections::new(lease_timeout)),
+            members: Mutex::default(),
             lifetimes,
             hashes,
             admission: tokio::sync::Mutex::new(()),
@@ -344,6 +366,59 @@ impl WorkerTransport {
             .map_err(|_| registry_unavailable())?
             .ok_or_else(|| ConnectError::unauthenticated("Worker credential rejected"))
     }
+
+    pub(crate) async fn authenticate_member(
+        &self,
+        headers: &HeaderMap,
+    ) -> Result<RunPrincipal, StatusCode> {
+        let token = crate::bearer_token(headers)
+            .map(SecretString::from)
+            .ok_or(StatusCode::UNAUTHORIZED)?;
+        let binding = self
+            .members
+            .lock()
+            .expect("Member credentials mutex")
+            .binding(&token, std::time::Instant::now())
+            .ok_or(StatusCode::UNAUTHORIZED)?;
+        let run_id = RunId(binding.run_id);
+        let member = MemberId(binding.member_id);
+        let run = self
+            .lifecycle
+            .load_run(&run_id)
+            .await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+            .ok_or(StatusCode::UNAUTHORIZED)?;
+        let seat = MemberBinding::from_run(&run, &member).ok_or(StatusCode::UNAUTHORIZED)?;
+        let accepted = self
+            .connections
+            .with_active_projection(&seat.node_id, |projection| {
+                self.members
+                    .lock()
+                    .expect("Member credentials mutex")
+                    .authenticate(&token, &seat, projection, std::time::Instant::now())
+            });
+        if accepted != Some(true) {
+            return Err(StatusCode::UNAUTHORIZED);
+        }
+        let role = run
+            .member_role(&member)
+            .cloned()
+            .ok_or(StatusCode::UNAUTHORIZED)?;
+        let binding = run
+            .seat_binding(&member)
+            .cloned()
+            .ok_or(StatusCode::UNAUTHORIZED)?;
+        Ok(RunPrincipal::Member {
+            run: run_id,
+            member,
+            role,
+            binding,
+        })
+    }
+}
+
+fn member_binding_rejected() -> ConnectError {
+    ConnectError::permission_denied("Member binding is no longer current")
 }
 
 impl HandshakeService for WorkerTransport {
@@ -369,6 +444,7 @@ impl HandshakeService for WorkerTransport {
                 .iter()
                 .any(|capability| capability == ENROLLMENT_CAPABILITY)
             && crate::bearer_principal(self.hashes, ctx.headers()).is_err()
+            && self.authenticate_member(ctx.headers()).await.is_err()
         {
             return Err(ConnectError::unauthenticated("Caller credential rejected"));
         }
@@ -517,6 +593,55 @@ impl WorkerService for WorkerTransport {
         Response::ok(WorkerHeartbeatResponse::default())
     }
 
+    async fn exchange_member_credential<'a>(
+        &'a self,
+        ctx: RequestContext,
+        request: ServiceRequest<'_, ExchangeMemberCredentialRequest>,
+    ) -> ServiceResult<impl Encodable<ExchangeMemberCredentialResponse> + Send + use<'a>> {
+        let request = request.to_owned_message();
+        let _admission = self.admission.lock().await;
+        let node = self.authenticate(&ctx).await?;
+        let run_id = RunId(request.run_id);
+        let member = MemberId(request.member_id);
+        let run = self
+            .lifecycle
+            .load_run(&run_id)
+            .await
+            .map_err(|_| registry_unavailable())?
+            .ok_or_else(member_binding_rejected)?;
+        let seat = MemberBinding::from_run(&run, &member).ok_or_else(member_binding_rejected)?;
+        let verified = MemberBinding {
+            node_id: node.clone(),
+            run_id: run_id.0,
+            member_id: member.0,
+            pane_id: request.pane_id,
+            session_id: request.session_id,
+        };
+        let token = self
+            .connections
+            .with_active_projection(&node, |projection| {
+                let now = std::time::Instant::now();
+                let authorization = PendingMemberCredential::prepare(&node, &seat, projection)
+                    .and_then(|pending| {
+                        pending.confirm(&node, &verified, &seat, projection, now, self.lifetimes)
+                    })
+                    .ok_or_else(member_binding_rejected)?;
+                self.members
+                    .lock()
+                    .expect("Member credentials mutex")
+                    .issue(authorization, &seat, projection, now)
+                    .map_err(|_| registry_unavailable())?
+                    .ok_or_else(member_binding_rejected)
+            })
+            .ok_or_else(member_binding_rejected)??;
+        let mut header =
+            HeaderValue::from_str(token.expose_secret()).map_err(|_| registry_unavailable())?;
+        header.set_sensitive(true);
+        Ok(Response::new(ExchangeMemberCredentialResponse::default())
+            .with_header(MEMBER_CREDENTIAL_HEADER, header)
+            .with_header(header::CACHE_CONTROL, HeaderValue::from_static("no-store")))
+    }
+
     async fn report_observations<'a>(
         &'a self,
         _ctx: RequestContext,
@@ -630,6 +755,216 @@ fn registry_unavailable() -> ConnectError {
 mod tests {
     use super::*;
     use futures_util::StreamExt as _;
+
+    #[tokio::test]
+    async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
+        use crate::observations::{
+            ObservationReport, PaneObservation, ReportOutcome, SessionObservation,
+        };
+        use azami_application::{InitialSeating, SeatingCommand};
+        use azami_formation::{
+            FormationDefinition, RoleId, RunStart, SeatBinding, SeatingActor, SeatingChange,
+        };
+        use azami_protocol::azami::v1::{
+            ExchangeMemberCredentialRequestOwnedView, HandshakeRequestOwnedView,
+            HandshakeResponseOwnedView,
+        };
+
+        let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
+        storage
+            .migrate(azami_storage::MigrationMode::Explicit)
+            .await
+            .unwrap();
+        let _reader = storage.register_ledger_reader().await.unwrap().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let worker = "worker-credential-fixture";
+        storage
+            .create_worker_pairing("node", &origin, &[1; 32], i64::MAX)
+            .await
+            .unwrap();
+        assert_eq!(
+            storage
+                .redeem_worker_pairing(&origin, &[1; 32], &digest(worker), 1)
+                .await
+                .unwrap(),
+            WorkerPairingOutcome::Enrolled("node".into()),
+        );
+        let hashes = crate::config::TokenHashes::default();
+        let transport = Arc::new(WorkerTransport::new(
+            storage,
+            Duration::from_secs(30),
+            ServerCredentialLifetimes::resolve(None, None).unwrap(),
+            hashes,
+        ));
+        let run = RunId("run".into());
+        let member = MemberId("member".into());
+        let role = RoleId("coordinator".into());
+        let binding = SeatBinding {
+            node_id: "node".into(),
+            pane_id: "pane".into(),
+            session_id: "session".into(),
+        };
+        let operator = SeatingActor::Operator {
+            operator_id: "operator".into(),
+        };
+        transport.lifecycle.start_with_seating(
+            &SeatingCommand { run: &run, command_id: "start", occurred_at: 1, actor: &operator },
+            InitialSeating {
+                start: RunStart {
+                    definition: FormationDefinition::from_toml(
+                        "version = 1\nid = 'team'\ncoordinator = 'coordinator'\n[[roles]]\nid = 'coordinator'\n",
+                    ).unwrap(),
+                    definition_digest: "fixture-digest".into(),
+                    azami_version: "0.0.2".into(),
+                    policy_version: "1".into(),
+                },
+                operator_id: "operator".into(),
+                communication_tag: None,
+                source_run: None,
+                seats: vec![SeatingChange::Add {
+                    role: role.clone(),
+                    member: member.clone(),
+                    binding: binding.clone(),
+                }],
+            },
+            |_| true,
+        ).await.unwrap();
+        transport
+            .connections
+            .connect("node", "generation", WorkerResources::default(), Vec::new());
+        let observe = |sequence, session: &str| {
+            let mut nodes = transport.connections.nodes();
+            let projection = &mut nodes.get_mut("node").unwrap().projection;
+            assert_eq!(
+                projection.report(
+                    "node",
+                    "generation",
+                    sequence,
+                    ObservationReport::Snapshot(vec![PaneObservation {
+                        pane_id: "pane".into(),
+                        label: None,
+                        session: Some(SessionObservation {
+                            session_id: session.into(),
+                            agent_runtime_id: None,
+                            activity: None,
+                        }),
+                    },])
+                ),
+                ReportOutcome::Accepted,
+            );
+        };
+        observe(1, "session");
+
+        let expected = RunPrincipal::Member {
+            run,
+            member,
+            role,
+            binding,
+        };
+        let probe = crate::authenticated_api(
+            Router::new().route(
+                "/principal",
+                axum::routing::get(
+                    move |axum::Extension(principal): axum::Extension<RunPrincipal>| {
+                        let expected = expected.clone();
+                        async move {
+                            assert_eq!(principal, expected);
+                            StatusCode::NO_CONTENT
+                        }
+                    },
+                ),
+            ),
+            hashes,
+        );
+        let router = Arc::clone(&transport)
+            .router(false)
+            .merge(probe)
+            .layer(axum::Extension(Arc::clone(&transport)));
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(2))
+            .build()
+            .unwrap();
+        let unary = |rpc: &str, bearer: &str| {
+            http.post(format!("{origin}/azami.v1.{rpc}"))
+                .bearer_auth(bearer)
+                .header("content-type", "application/proto")
+                .header("connect-protocol-version", "1")
+        };
+        let exchange = |bearer: &str, session: &str| {
+            let request = ExchangeMemberCredentialRequestOwnedView::from_owned(
+                &ExchangeMemberCredentialRequest {
+                    run_id: "run".into(),
+                    member_id: "member".into(),
+                    pane_id: "pane".into(),
+                    session_id: session.into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            unary("WorkerService/ExchangeMemberCredential", bearer).body(request.into_bytes())
+        };
+        assert_eq!(
+            exchange("unknown", "session")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            exchange(worker, "wrong-session")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        let issued = exchange(worker, "session").send().await.unwrap();
+        assert_eq!(issued.status(), StatusCode::OK);
+        let token = issued.headers()[MEMBER_CREDENTIAL_HEADER].to_str().unwrap();
+        let handshake = HandshakeRequestOwnedView::from_owned(&HandshakeRequest {
+            peer: PeerCompatibility {
+                version: 1,
+                minimum_supported_version: 1,
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        })
+        .unwrap();
+        let negotiated = unary("HandshakeService/Handshake", token)
+            .body(handshake.into_bytes())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(negotiated.status(), StatusCode::OK,);
+        let negotiated = HandshakeResponseOwnedView::decode(negotiated.bytes().await.unwrap())
+            .unwrap()
+            .to_owned_message();
+        assert!(matches!(
+            negotiated.outcome,
+            Some(handshake_response::Outcome::NegotiatedVersion(1))
+        ));
+        let member_route = || http.get(format!("{origin}/principal")).bearer_auth(token);
+        assert_eq!(
+            member_route().send().await.unwrap().status(),
+            StatusCode::NO_CONTENT
+        );
+        observe(2, "replacement");
+        assert_eq!(
+            member_route().send().await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            exchange(worker, "session").send().await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
+        server.abort();
+        assert!(server.await.unwrap_err().is_cancelled());
+    }
 
     #[tokio::test]
     async fn only_the_current_subscribed_worker_receives_offers() {

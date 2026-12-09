@@ -13,7 +13,7 @@ pub use delivery::{
     DeferralReason, DeliveryDisposition, DeliveryRoute, NativeDelivery, route_delivery,
 };
 pub use host::{ActiveHost, start_host};
-pub use member_credentials::request_member_credential;
+pub use member_credentials::{exchange_member_credential, request_member_credential};
 pub use observations::{WorkerObservations, verify_local_binding};
 
 /// Shared server failure classification for this surface.

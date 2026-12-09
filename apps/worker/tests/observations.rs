@@ -275,3 +275,49 @@ fn credential_recovery_requests_only_the_same_verified_binding() {
     ));
     assert_eq!(requests.get(), 1);
 }
+
+#[test]
+fn exchange_stops_before_using_client_when_the_local_session_has_changed() {
+    use azami_client::{Client, Credential};
+    use azami_worker::{ServerFailure, exchange_member_credential};
+
+    // A Client credential is rejected by the exchange before any network I/O.
+    let client = Client::new(
+        "http://127.0.0.1:9",
+        500,
+        Credential::Client("fixture".into()),
+    )
+    .unwrap();
+    let pane_id = TargetId("first".into());
+    let session = SessionId("expected".into());
+    let host = |actual| {
+        Host(
+            ObservationSnapshot {
+                panes: vec![pane("first", actual)],
+            },
+            Updates::Pending,
+        )
+    };
+    assert!(matches!(
+        poll_ready(exchange_member_credential(
+            &host("replacement"),
+            &client,
+            "run",
+            "member",
+            &pane_id,
+            &session
+        )),
+        Ok(None)
+    ));
+    assert!(matches!(
+        poll_ready(exchange_member_credential(
+            &host("expected"),
+            &client,
+            "run",
+            "member",
+            &pane_id,
+            &session
+        )),
+        Err(ServerFailure::AuthenticationFailed)
+    ));
+}

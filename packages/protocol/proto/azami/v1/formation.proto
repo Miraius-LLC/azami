@@ -40,6 +40,11 @@ service WorkerService {
   // Renew the lease for the current authenticated Worker connection.
   rpc WorkerHeartbeat(WorkerHeartbeatRequest) returns (WorkerHeartbeatResponse);
 
+  // Exchange a freshly verified local binding for a Member credential.
+  // The server derives the Node from the Worker bearer. The response carries
+  // the new bearer in the sensitive Azami-Member-Credential header.
+  rpc ExchangeMemberCredential(ExchangeMemberCredentialRequest) returns (ExchangeMemberCredentialResponse);
+
   // Update the authenticated Node's observation view. Requires
   // worker.connection-generation and worker.observations.
   rpc ReportObservations(ReportObservationsRequest) returns (ReportObservationsResponse);
@@ -47,6 +52,15 @@ service WorkerService {
   // Record Worker handoff evidence or an agent-side Receipt.
   rpc RecordDeliveryReceipt(RecordDeliveryReceiptRequest) returns (RecordDeliveryReceiptResponse);
 }
+
+message ExchangeMemberCredentialRequest {
+  string run_id = 1;
+  string member_id = 2;
+  string pane_id = 3;
+  string session_id = 4;
+}
+
+message ExchangeMemberCredentialResponse {}
 
 // Starts Runs, creates Assignments, and exchanges Member reports.
 service FormationService {
