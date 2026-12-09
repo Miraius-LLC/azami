@@ -68,7 +68,13 @@ pub fn member_client(
 ) -> Result<Client, Failure> {
     formation_client(
         settings,
-        |_| match exchange.map_err(member_connection_failure)? {
+        |_| match exchange.map_err(|error| match error {
+            ClientError::AuthenticationFailed => Failure::Worker {
+                error,
+                retry_command: None,
+            },
+            error => member_connection_failure(error),
+        })? {
             Some(credential @ Credential::Member(_)) => Ok(credential),
             None => Err(member_connection_failure(
                 ClientError::MemberCredentialRejected,
@@ -267,5 +273,22 @@ mod tests {
             assert!(!report.retry_safe);
             assert!(!report.message.contains("fixture-"));
         }
+    }
+    #[test]
+    fn a_rejected_worker_credential_guides_the_caller_to_worker_enrollment() {
+        let environment = Environment::default();
+        let invocation = Invocation {
+            server_url: Some("https://formation.example.test".into()),
+            ..Invocation::default()
+        };
+        let settings = resolve(ResolveInputs::default(), &environment, &invocation).unwrap();
+        let failure = member_client(&settings, Err(ClientError::AuthenticationFailed))
+            .err()
+            .unwrap();
+
+        let report = failure.report();
+        assert_eq!(report.code, "client_authentication_failed");
+        assert_eq!(report.next_commands, ["azami worker join --help"]);
+        assert!(!report.retry_safe);
     }
 }
