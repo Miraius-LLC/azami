@@ -1,6 +1,6 @@
 //! Bounded projections of committed Run events.
 
-use azami_formation::{AssignmentId, MemberId, Run, RunId, RunTransition};
+use azami_formation::{AssignmentId, MemberId, Report, Run, RunId, RunTransition};
 use azami_storage::LedgerEvent;
 use thiserror::Error;
 
@@ -44,13 +44,28 @@ pub struct InboxPage {
     pub next_after: Option<i64>,
 }
 
+/// A visible report and its available content.
+#[derive(PartialEq, Eq)]
+pub struct AssignmentReportEntry {
+    pub sequence: i64,
+    pub occurred_at: i64,
+    pub report: Report,
+    pub body: Option<String>,
+}
+
+#[derive(PartialEq, Eq)]
+pub struct AssignmentReportPage {
+    pub entries: Vec<AssignmentReportEntry>,
+    pub next_after: Option<i64>,
+}
+
 #[derive(Debug, Error)]
 pub enum ReadRunError {
     #[error(transparent)]
     Load(#[from] LoadRunError),
     #[error("The Run was not found")]
     NotFound,
-    #[error("The inbox cursor must be nonnegative")]
+    #[error("The ledger cursor must be nonnegative")]
     InvalidCursor,
 }
 
@@ -121,6 +136,62 @@ impl RunLifecycle {
             .and_then(|_| page.last().map(|entry| entry.sequence));
         Ok(InboxPage {
             entries: page,
+            next_after,
+        })
+    }
+
+    /// Read one Assignment's reports in ascending Event order after the cursor.
+    ///
+    /// The owning Operator, current coordinator, and current assignee can read
+    /// the page while the Run is active. Legacy and expired text is absent.
+    ///
+    /// # Errors
+    /// Returns an error for an invalid cursor, failed authorization, or a ledger read failure.
+    pub async fn read_assignment_reports(
+        &self,
+        principal: &RunPrincipal,
+        id: &RunId,
+        assignment: &AssignmentId,
+        after: i64,
+    ) -> Result<AssignmentReportPage, ReadRunError> {
+        if after < 0 {
+            return Err(ReadRunError::InvalidCursor);
+        }
+        let (_, events) = self
+            .read_projection(principal, id, RunIntent::ReadReports { assignment })
+            .await?;
+        let mut reports = events.into_iter().filter_map(|event| {
+            if event.sequence <= after {
+                return None;
+            }
+            match event.entry.event.transition {
+                RunTransition::RecordReport {
+                    assignment: ref id,
+                    report,
+                } if id == assignment => Some(AssignmentReportEntry {
+                    sequence: event.sequence,
+                    occurred_at: event.entry.occurred_at,
+                    report,
+                    body: None,
+                }),
+                _ => None,
+            }
+        });
+        let mut entries: Vec<_> = reports.by_ref().take(INBOX_PAGE_SIZE).collect();
+        let next_after = reports
+            .next()
+            .and_then(|_| entries.last().map(|entry| entry.sequence));
+        let sequences: Vec<_> = entries.iter().map(|entry| entry.sequence).collect();
+        let mut bodies = self
+            .storage
+            .read_report_bodies(id, &sequences)
+            .await
+            .map_err(LoadRunError::from)?;
+        for entry in &mut entries {
+            entry.body = bodies.remove(&entry.sequence);
+        }
+        Ok(AssignmentReportPage {
+            entries,
             next_after,
         })
     }

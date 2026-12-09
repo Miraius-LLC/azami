@@ -8,11 +8,13 @@ use sqlx::{FromRow, Row, Sqlite, SqliteExecutor, SqlitePool, Transaction};
 use crate::{Backend, Pool, Storage};
 
 pub(super) mod event_registry;
+mod report_content;
 mod seating;
 mod v1;
 mod write_secrets;
 
 use event_registry::{GatedEventKind, is_gated, require_active};
+use report_content::ReportContent;
 use seating::{
     SeatingPreconditions, in_formation_order, is_seating_event, same_seating_actor,
     validate_seating, validate_seating_envelopes,
@@ -49,6 +51,7 @@ pub struct LedgerEvent {
     pub entry: NewLedgerEvent,
     /// Tagged provenance of a lifecycle Event.
     pub seating_actor: Option<SeatingActor>,
+    report_body_digest: Option<String>,
 }
 
 /// Event sequences and Run state at the end of a committed command.
@@ -76,6 +79,7 @@ pub enum LedgerError {
     RunHasOpenAssignments,
     TargetSessionIneligible,
     ContainsSecret,
+    ReportBodyTooLarge,
     Read,
     Write,
 }
@@ -101,6 +105,7 @@ impl LedgerError {
             Self::RunHasOpenAssignments => "run_has_open_assignments",
             Self::TargetSessionIneligible => "target_session_ineligible",
             Self::ContainsSecret => "ledger_contains_secret",
+            Self::ReportBodyTooLarge => "report_body_too_large",
             Self::Read => "ledger_read",
             Self::Write => "ledger_write",
         }
@@ -146,6 +151,11 @@ impl std::fmt::Display for LedgerError {
             Self::ContainsSecret => {
                 f.write_str("Remove the credential from the ledger input and retry.")
             }
+            Self::ReportBodyTooLarge => write!(
+                f,
+                "Shorten the report body to {} KiB or less.",
+                report_content::MAX_BODY_BYTES / 1024,
+            ),
             Self::Read => f.write_str("Could not read lifecycle events from the ledger."),
             Self::Write => f.write_str("Could not append the lifecycle event to the ledger."),
         }
@@ -171,10 +181,12 @@ impl Storage {
                 let result = self.append_run_command(std::slice::from_ref(entry)).await?;
                 Ok(result.sequences[0])
             }
-            Pool::Sqlite(_) if is_gated(transition_fields(&entry.event.transition).0) => {
+            Pool::Sqlite(_)
+                if is_gated(transition_fields(&entry.event.transition).0, SCHEMA_VERSION) =>
+            {
                 Err(LedgerError::InvalidCommand)
             }
-            Pool::Sqlite(pool) => append(pool, entry, None).await,
+            Pool::Sqlite(pool) => append(pool, entry, None, None).await,
             Pool::Postgres(_) => Err(LedgerError::UnsupportedBackend(Backend::Postgres)),
         }
     }
@@ -216,7 +228,35 @@ impl Storage {
         }
         self.write_command(
             std::slice::from_ref(entry),
-            CommandWrite::BoundMember(expected),
+            CommandWrite::BoundMember {
+                expected,
+                content: None,
+            },
+        )
+        .await
+    }
+
+    /// Records a Member report and its separately retained text in one command.
+    ///
+    /// # Errors
+    /// Returns an error if the body is too long or contains a recognized
+    /// credential, the actor's binding changed, or the command cannot commit.
+    pub async fn append_bound_member_report(
+        &self,
+        entry: &NewLedgerEvent,
+        expected: &SeatBinding,
+        body: &str,
+    ) -> Result<LedgerCommandResult, LedgerError> {
+        if !matches!(entry.event.transition, RunTransition::RecordReport { .. }) {
+            return Err(LedgerError::InvalidCommand);
+        }
+        let content = ReportContent::new(entry, body)?;
+        self.write_command(
+            std::slice::from_ref(entry),
+            CommandWrite::BoundMember {
+                expected,
+                content: Some(content),
+            },
         )
         .await
     }
@@ -342,7 +382,7 @@ fn transition_fields(transition: &RunTransition) -> (&'static str, Option<&Assig
         RunTransition::AcknowledgeAssignment { assignment, .. } => {
             ("assignment_acknowledged", Some(assignment))
         }
-        RunTransition::RecordReport { assignment, .. } => ("assignment_reported", Some(assignment)),
+        RunTransition::RecordReport { assignment, .. } => (report_content::KIND, Some(assignment)),
         RunTransition::CloseAssignment { assignment, .. } => {
             ("assignment_closed", Some(assignment))
         }
@@ -364,6 +404,7 @@ async fn append<'c>(
     executor: impl SqliteExecutor<'c>,
     entry: &NewLedgerEvent,
     actor: Option<&SeatingActor>,
+    content: Option<&ReportContent<'_>>,
 ) -> Result<i64, LedgerError> {
     let transition = &entry.event.transition;
     if requires_lifecycle_actor(transition) != actor.is_some() {
@@ -397,7 +438,11 @@ async fn append<'c>(
             entry.actor.session_id.as_deref(),
         ),
     };
-    let data = v1::encode(transition).map_err(|_| LedgerError::Write)?;
+    let facts = v1::encode(transition).map_err(|_| LedgerError::Write)?;
+    let (version, data) = match content {
+        Some(content) => (report_content::VERSION, content.encode(&facts)?),
+        None => (SCHEMA_VERSION, facts),
+    };
     write_secrets::validate(entry, [operator_id, member, role, session_id], &data)?;
     sqlx::query_scalar(
         "INSERT INTO azami_ledger_events (
@@ -411,7 +456,7 @@ async fn append<'c>(
     .bind(&entry.event.run.0)
     .bind(assignment.map(|id| id.0.as_str()))
     .bind(kind)
-    .bind(SCHEMA_VERSION)
+    .bind(version)
     .bind(entry.occurred_at)
     .bind(entry.source_at)
     .bind(member)
@@ -469,7 +514,10 @@ async fn recorded_range(
 enum CommandWrite<'a> {
     Regular,
     Seating(SeatingPreconditions<'a>),
-    BoundMember(&'a SeatBinding),
+    BoundMember {
+        expected: &'a SeatBinding,
+        content: Option<ReportContent<'a>>,
+    },
     End {
         actor: &'a SeatingActor,
         expected: Option<&'a SeatBinding>,
@@ -481,7 +529,14 @@ impl<'a> CommandWrite<'a> {
         match self {
             Self::Seating(preconditions) => Some(preconditions.actor),
             Self::End { actor, .. } => Some(actor),
-            Self::Regular | Self::BoundMember(_) => None,
+            Self::Regular | Self::BoundMember { .. } => None,
+        }
+    }
+
+    fn take_content(&mut self) -> Option<ReportContent<'a>> {
+        match self {
+            Self::BoundMember { content, .. } => content.take(),
+            _ => None,
         }
     }
 }
@@ -520,7 +575,7 @@ fn apply_single(mut run: Run, entry: &NewLedgerEvent) -> Result<Run, LedgerError
 async fn append_command(
     pool: &SqlitePool,
     entries: &[NewLedgerEvent],
-    write: CommandWrite<'_>,
+    mut write: CommandWrite<'_>,
 ) -> Result<LedgerCommandResult, LedgerError> {
     let first = entries.first().ok_or(LedgerError::InvalidCommand)?;
     let command = first
@@ -529,6 +584,7 @@ async fn append_command(
         .filter(|id| !id.trim().is_empty())
         .ok_or(LedgerError::InvalidCommand)?;
     let run = &first.event.run;
+    let content = write.take_content();
     let actor = write.actor();
     let formation_order = matches!(write, CommandWrite::Seating(_));
     if entries.iter().any(|entry| {
@@ -545,7 +601,16 @@ async fn append_command(
         .await
         .map_err(|_| LedgerError::Write)?;
     if let Some(range) = recorded_range(&mut transaction, command).await? {
-        let result = replay_result(&mut transaction, run, command, entries, actor, range).await?;
+        let result = replay_result(
+            &mut transaction,
+            run,
+            command,
+            entries,
+            actor,
+            content.as_ref(),
+            range,
+        )
+        .await?;
         transaction.commit().await.map_err(|_| LedgerError::Write)?;
         return Ok(result);
     }
@@ -567,8 +632,13 @@ async fn append_command(
     let mut kinds = std::collections::HashSet::new();
     for entry in entries {
         let (kind, _) = transition_fields(&entry.event.transition);
-        if is_gated(kind) && kinds.insert(kind) {
-            require_active(&mut transaction, kind, SCHEMA_VERSION).await?;
+        let version = if content.as_ref().is_some() {
+            report_content::VERSION
+        } else {
+            SCHEMA_VERSION
+        };
+        if is_gated(kind, version) && kinds.insert((kind, version)) {
+            require_active(&mut transaction, kind, version).await?;
         }
     }
 
@@ -581,7 +651,11 @@ async fn append_command(
     };
     let mut sequences = Vec::with_capacity(entries.len());
     for entry in entries {
-        sequences.push(append(&mut *transaction, entry, actor).await?);
+        let sequence = append(&mut *transaction, entry, actor, content.as_ref()).await?;
+        if let Some(content) = content.as_ref() {
+            content.insert(&mut transaction, sequence).await?;
+        }
+        sequences.push(sequence);
     }
     sqlx::query(
         "INSERT INTO azami_ledger_command_results
@@ -614,7 +688,7 @@ async fn project_command(
         .map(|row| row.entry.event)
         .collect();
     match write {
-        CommandWrite::BoundMember(expected) => {
+        CommandWrite::BoundMember { expected, .. } => {
             let projection = Run::replay(&history).map_err(|_| LedgerError::InvalidEvent)?;
             require_member_binding(
                 &projection,
@@ -667,6 +741,7 @@ async fn replay_result(
     command: &str,
     entries: &[NewLedgerEvent],
     actor: Option<&SeatingActor>,
+    content: Option<&ReportContent<'_>>,
     range: CommandRange,
 ) -> Result<LedgerCommandResult, LedgerError> {
     if range.run_id != run.0 {
@@ -687,6 +762,7 @@ async fn replay_result(
     let projection = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
     let matching_entry = |row: &LedgerEvent, entry: &NewLedgerEvent| {
         row.entry.event == entry.event
+            && row.report_body_digest.as_deref() == content.map(ReportContent::digest)
             && same_seating_actor(row.seating_actor.as_ref(), actor)
             && (actor.is_some()
                 || (row.entry.actor.member == entry.actor.member
@@ -767,10 +843,17 @@ impl FromRow<'_, SqliteRow> for EventRow {
 
 impl EventRow {
     fn decode(self) -> Result<LedgerEvent, LedgerError> {
-        if self.schema_version != SCHEMA_VERSION {
-            return Err(LedgerError::UnsupportedSchemaVersion(self.schema_version));
-        }
-        let transition = v1::decode(&self.transition).map_err(|_| LedgerError::InvalidEvent)?;
+        let (transition, report_body_digest) = match self.schema_version {
+            SCHEMA_VERSION => (
+                v1::decode(&self.transition).map_err(|_| LedgerError::InvalidEvent)?,
+                None,
+            ),
+            report_content::VERSION if self.event_type == report_content::KIND => {
+                let (transition, digest) = report_content::decode(&self.transition)?;
+                (transition, Some(digest))
+            }
+            version => return Err(LedgerError::UnsupportedSchemaVersion(version)),
+        };
         let transition = match (self.actor_kind.as_deref(), transition) {
             (
                 Some("member"),
@@ -819,6 +902,7 @@ impl EventRow {
         };
         Ok(LedgerEvent {
             seating_actor,
+            report_body_digest,
             sequence: self.sequence,
             schema_version: self.schema_version,
             entry: NewLedgerEvent {

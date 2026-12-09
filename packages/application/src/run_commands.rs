@@ -48,6 +48,7 @@ impl RunLifecycle {
             RunIntent::Assign {
                 assignee: &assignee,
             },
+            None,
             |by| RunTransition::IssueAssignment { by, assignment },
         )
         .await
@@ -65,12 +66,47 @@ impl RunLifecycle {
         id: ReportId,
         kind: ReportKind,
     ) -> Result<LedgerCommandResult, RunCommandError> {
-        self.write_member_command(command, principal, RunIntent::Report { assignment }, |by| {
-            RunTransition::RecordReport {
+        self.record_report(command, principal, assignment, id, kind, None)
+            .await
+    }
+
+    /// Records a Member report with text stored under the ledger retention policy.
+    ///
+    /// # Errors
+    /// Returns a typed error if the command is unauthorized, the body is invalid,
+    /// or the ledger cannot commit it.
+    pub async fn report_with_body(
+        &self,
+        command: &RunCommand<'_>,
+        principal: &RunPrincipal,
+        assignment: &AssignmentId,
+        id: ReportId,
+        kind: ReportKind,
+        body: &str,
+    ) -> Result<LedgerCommandResult, RunCommandError> {
+        self.record_report(command, principal, assignment, id, kind, Some(body))
+            .await
+    }
+
+    async fn record_report(
+        &self,
+        command: &RunCommand<'_>,
+        principal: &RunPrincipal,
+        assignment: &AssignmentId,
+        id: ReportId,
+        kind: ReportKind,
+        body: Option<&str>,
+    ) -> Result<LedgerCommandResult, RunCommandError> {
+        self.write_member_command(
+            command,
+            principal,
+            RunIntent::Report { assignment },
+            body,
+            |by| RunTransition::RecordReport {
                 assignment: assignment.clone(),
                 report: Report { id, kind, by },
-            }
-        })
+            },
+        )
         .await
     }
 
@@ -102,6 +138,7 @@ impl RunLifecycle {
         command: &RunCommand<'_>,
         principal: &RunPrincipal,
         intent: RunIntent<'_>,
+        body: Option<&str>,
         transition: impl FnOnce(MemberId) -> RunTransition,
     ) -> Result<LedgerCommandResult, RunCommandError> {
         let actor = self.authorize_command(command, principal, intent).await?;
@@ -112,10 +149,19 @@ impl RunLifecycle {
         };
 
         let event = command.event(transition(member.clone()), &actor, Some(binding));
-        Ok(self
-            .storage
-            .append_bound_member_command(&event, binding)
-            .await?)
+        let result = match body {
+            Some(body) => {
+                self.storage
+                    .append_bound_member_report(&event, binding, body)
+                    .await
+            }
+            None => {
+                self.storage
+                    .append_bound_member_command(&event, binding)
+                    .await
+            }
+        };
+        Ok(result?)
     }
 
     async fn authorize_command(

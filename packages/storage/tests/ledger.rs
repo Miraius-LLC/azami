@@ -3,6 +3,7 @@ use azami_formation::{
     RunEvent, RunId, RunStart, RunTransition, SeatBinding, SeatingActor, SeatingChange,
 };
 use azami_storage::{LedgerActor, LedgerError, MigrationMode, NewLedgerEvent, Storage};
+use sqlx::{Connection, SqliteConnection};
 
 struct Fixture {
     _directory: tempfile::TempDir,
@@ -347,4 +348,132 @@ async fn assignment_creation_and_operator_termination_cannot_both_commit() {
         }
         other => panic!("the competing commands must serialize, got {other:?}"),
     }
+}
+
+#[tokio::test]
+async fn report_content_keeps_legacy_reports_readable_and_retries_the_original_body() {
+    let f = Fixture::new().await;
+    f.storage
+        .append_bound_member_command(&f.assign(), &f.lead_binding)
+        .await
+        .unwrap();
+
+    let report = |id: &str| {
+        f.event(
+            id,
+            id,
+            member_actor(&f.worker, "worker", &f.worker_binding),
+            RunTransition::RecordReport {
+                assignment: AssignmentId("assignment".into()),
+                report: Report {
+                    id: ReportId(id.into()),
+                    kind: ReportKind::Progress,
+                    by: f.worker.clone(),
+                },
+            },
+        )
+    };
+    let legacy = f
+        .storage
+        .append_bound_member_command(&report("legacy"), &f.worker_binding)
+        .await
+        .unwrap();
+    let report = report("with-content");
+    let before = f.storage.read_run_events(&f.run).await.unwrap();
+    let oversized = "é".repeat(32 * 1024 + 1);
+    assert_eq!(
+        f.storage
+            .append_bound_member_report(&report, &f.worker_binding, &oversized)
+            .await,
+        Err(LedgerError::ReportBodyTooLarge),
+    );
+    assert_eq!(f.storage.read_run_events(&f.run).await.unwrap(), before);
+    let rejected_body = ["Bearer", "example-credential1234"].join(" ");
+    assert_eq!(
+        f.storage
+            .append_bound_member_report(&report, &f.worker_binding, &rejected_body)
+            .await,
+        Err(LedgerError::ContainsSecret),
+    );
+
+    let mut connection = SqliteConnection::connect(&format!(
+        "sqlite://{}",
+        f._directory.path().join("ledger.sqlite").display(),
+    ))
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER reject_report_content BEFORE INSERT ON azami_report_content
+         BEGIN SELECT RAISE(ABORT, 'simulated content write failure'); END",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(
+        f.storage
+            .append_bound_member_report(&report, &f.worker_binding, "valid body")
+            .await,
+        Err(LedgerError::Write),
+    );
+    assert_eq!(f.storage.read_run_events(&f.run).await.unwrap(), before);
+    sqlx::query("DROP TRIGGER reject_report_content")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    let body = "é".repeat(32 * 1024);
+    let result = f
+        .storage
+        .append_bound_member_report(&report, &f.worker_binding, &body)
+        .await
+        .unwrap();
+    let events = f.storage.read_run_events(&f.run).await.unwrap();
+    assert_eq!(events[events.len() - 2].schema_version, 1);
+    assert_eq!(events.last().unwrap().schema_version, 2);
+    let bodies = f
+        .storage
+        .read_report_bodies(&f.run, &[legacy.sequences[0], result.sequences[0]])
+        .await
+        .unwrap();
+    assert_eq!(bodies.len(), 1);
+    assert_eq!(bodies[&result.sequences[0]], body);
+
+    assert_eq!(
+        f.storage
+            .append_bound_member_report(&report, &f.worker_binding, "changed body")
+            .await,
+        Err(LedgerError::CommandConflict),
+    );
+    assert_eq!(
+        f.storage
+            .append_bound_member_command(&report, &f.worker_binding)
+            .await,
+        Err(LedgerError::CommandConflict),
+    );
+
+    sqlx::query("DELETE FROM azami_report_content")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    assert!(
+        f.storage
+            .read_report_bodies(&f.run, &result.sequences)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        f.storage
+            .append_bound_member_report(&report, &f.worker_binding, &body)
+            .await
+            .unwrap(),
+        result
+    );
+    assert!(
+        f.storage
+            .read_report_bodies(&f.run, &result.sequences)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(f.storage.read_run_events(&f.run).await.unwrap(), events);
 }

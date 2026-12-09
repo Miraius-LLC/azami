@@ -18,6 +18,7 @@
 - [x] 2.3 Add ledger commands to record tagged Run termination and to write Assignments and reports against an expected Member seat binding. Check the binding and open Assignments in the write transaction.
 - [x] 2.3.1 Connect the Assignment, Report, and Run termination ledger commands to the shared authorization policy in the application layer.
 - [ ] 2.3.2 Fence old Deliveries and serialize Run termination with integration admission once server-side Delivery dispatch and integration state are available. Verify terminal and open-work cases through server entry points.
+- [x] 2.3.3 Store bounded report bodies separately from replay facts. Gate the versioned Event payload on reader capability, preserve metadata-only reports, and expose available content to authorized Assignment report readers.
 - [ ] 2.4 Publish the revised closure contract in the architecture guide, including the fast-forward or merge-commit repository requirement and the separate cleanup rule.
 
 ## 3. Failure handling and verification

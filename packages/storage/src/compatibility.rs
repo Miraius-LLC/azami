@@ -67,6 +67,13 @@ fn policy(backend: Backend, version: i64) -> Option<Policy> {
             upgrade_bound: Some(Duration::from_secs(1)),
             minimum: BASELINE_GENERATION,
         }),
+        // A new content table leaves Event history and older codecs intact.
+        // Version 2 report writes are activated by the Event registry.
+        (Backend::Sqlite, 7) => Some(Policy {
+            fresh_bound: Duration::from_secs(1),
+            upgrade_bound: Some(Duration::from_secs(1)),
+            minimum: BASELINE_GENERATION,
+        }),
         #[cfg(test)]
         // Synthetic upgrade shared by the rollback and old-image tests.
         (_, 999) => Some(Policy {

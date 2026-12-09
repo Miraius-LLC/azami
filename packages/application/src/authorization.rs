@@ -27,6 +27,7 @@ pub enum RunIntent<'a> {
     Inbox { recipient: &'a MemberId },
     Assign { assignee: &'a MemberId },
     Report { assignment: &'a AssignmentId },
+    ReadReports { assignment: &'a AssignmentId },
     Seat,
     End,
 }
@@ -115,10 +116,13 @@ impl RunPrincipal {
                         .and_then(|role| run.occupant(role))
                         == Some(assignee)
             }
-            RunIntent::Report { assignment } => {
-                matches!(&actor, SeatingActor::Member { member, .. } if run
-                    .assignment(assignment)
-                    .is_some_and(|state| &state.assignment().member == member))
+            RunIntent::Report { assignment } | RunIntent::ReadReports { assignment } => {
+                run.assignment(assignment).is_some_and(|state| {
+                    matches!(&actor, SeatingActor::Member { member, .. }
+                        if &state.assignment().member == member)
+                        || (matches!(intent, RunIntent::ReadReports { .. })
+                            && (coordinator || matches!(&actor, SeatingActor::Operator { .. })))
+                })
             }
             RunIntent::Seat | RunIntent::End => {
                 coordinator || matches!(&actor, SeatingActor::Operator { .. })
@@ -128,7 +132,10 @@ impl RunPrincipal {
             return Err(RunAuthorizationError::Denied);
         }
         if run.is_ended() {
-            if !matches!(intent, RunIntent::Status | RunIntent::Inbox { .. }) {
+            if !matches!(
+                intent,
+                RunIntent::Status | RunIntent::Inbox { .. } | RunIntent::ReadReports { .. }
+            ) {
                 return Err(RunAuthorizationError::RunEnded);
             }
             // Historical seats no longer grant Member read access after Run end.

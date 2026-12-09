@@ -544,10 +544,12 @@ name = "azami-storage"
 version = "0.0.1"
 dependencies = [
  "azami-formation",
+ "hex",
  "proptest",
  "regex",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "sqlx",
  "tempfile",
  "tokio",

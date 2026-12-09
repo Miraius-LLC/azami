@@ -326,6 +326,27 @@ unverified capability information keeps the kind inactive. No schema
 migration or manual stop of compatible writers is required for this
 activation. Existing writes can continue while a new kind is inactive.
 
+### Report content
+
+Keep `assignment_reported` version 1 readable as metadata with no body.
+Version 2 preserves the same lifecycle facts and adds the SHA-256 digest
+of the submitted UTF-8 text. The ledger sequence references the separate
+content row. The Event and the content row commit in the same SQLite
+transaction. Report text is limited to 64 KiB and checked by the existing
+ledger credential detector before a new write. A rejected write leaves
+neither row behind.
+
+The content row carries the report retention class and redaction state.
+Removing the content leaves the Event and its digest in place. Rebuild
+the Run from Event facts alone, and return absent content for legacy or
+expired reports. A retry compares the original digest even after content
+has expired and does not restore an expired body.
+
+Reader capability registration activates the
+`(assignment_reported, 2)` pair only when all live readers can decode it.
+Readers that predate the registry fail with the ledger's typed unsupported
+version error if they encounter a version 2 Event.
+
 ### Command and error behavior
 
 Validate authorization and command intent before creating a new outcome.

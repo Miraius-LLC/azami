@@ -6,7 +6,7 @@ use std::time::Duration;
 use sqlx::{Sqlite, SqlitePool, Transaction};
 use tokio::time::Instant;
 
-use super::{LedgerError, SCHEMA_VERSION};
+use super::{LedgerError, SCHEMA_VERSION, report_content};
 use crate::{Pool, Storage};
 
 const LEASE: Duration = Duration::from_secs(30);
@@ -49,7 +49,10 @@ impl GatedEventKind {
     }
 }
 
-pub(super) fn is_gated(kind: &str) -> bool {
+pub(super) fn is_gated(kind: &str, version: i64) -> bool {
+    if kind == report_content::KIND && version == report_content::VERSION {
+        return true;
+    }
     GatedEventKind::ALL.iter().any(|event| event.name() == kind)
 }
 
@@ -74,7 +77,11 @@ impl Storage {
         };
         // Baseline Events are always readable. The registry records the pairs
         // whose activation can change deployment compatibility.
-        let readable = GatedEventKind::ALL.map(|kind| (kind.name(), SCHEMA_VERSION));
+        let readable: Vec<_> = GatedEventKind::ALL
+            .into_iter()
+            .map(|kind| (kind.name(), SCHEMA_VERSION))
+            .chain([(report_content::KIND, report_content::VERSION)])
+            .collect();
         advertise(pool, &readable).await.map(Some)
     }
 }
@@ -266,7 +273,7 @@ mod tests {
         let Pool::Sqlite(pool) = &storage.pool else {
             unreachable!();
         };
-        let kind = GatedEventKind::MemberReseated.name();
+        let kind = report_content::KIND;
         let older = advertise(pool, &[(kind, 1)]).await.unwrap();
         let newer = advertise(pool, &[(kind, 1), (kind, 2)]).await.unwrap();
         let mut transaction = begin(pool).await.unwrap();
