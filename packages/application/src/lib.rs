@@ -10,7 +10,7 @@ pub use run_commands::{
 };
 pub use run_reads::{
     AssignmentReportEntry, AssignmentReportPage, DeliveryDeferralNotice, DeliveryPendingNotice,
-    InboxEntry, InboxKind, InboxPage, ReadRunError, RunStatus,
+    DeliveryReadReceipt, InboxEntry, InboxKind, InboxPage, ReadRunError, RunStatus,
 };
 
 use std::sync::Arc;

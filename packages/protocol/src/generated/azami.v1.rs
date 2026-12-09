@@ -4860,11 +4860,19 @@ pub struct DeliveryReceipt {
     ///
     /// Field 3: `source`
     pub source: ::buffa::EnumValue<ReceiptSource>,
-    /// When the source observed the fact, if known. The server records its
-    /// own Event timestamp separately.
+    /// When the source observed the fact, if known.
     ///
     /// Field 4: `source_at`
     pub source_at: ::buffa::MessageField<
+        ::buffa_types::google::protobuf::Timestamp,
+        ::buffa::Inline<::buffa_types::google::protobuf::Timestamp>,
+    >,
+    /// Server-assigned Event identity and recording time, returned on reads.
+    ///
+    /// Field 5: `event_id`
+    pub event_id: ::buffa::alloc::string::String,
+    /// Field 6: `occurred_at`
+    pub occurred_at: ::buffa::MessageField<
         ::buffa_types::google::protobuf::Timestamp,
         ::buffa::Inline<::buffa_types::google::protobuf::Timestamp>,
     >,
@@ -4878,6 +4886,8 @@ impl ::core::fmt::Debug for DeliveryReceipt {
             .field("stage", &self.stage)
             .field("source", &self.source)
             .field("source_at", &self.source_at)
+            .field("event_id", &self.event_id)
+            .field("occurred_at", &self.occurred_at)
             .finish()
     }
 }
@@ -4931,6 +4941,17 @@ impl ::buffa::Message for DeliveryReceipt {
                 += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                     + inner_size as u64;
         }
+        if !self.event_id.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.event_id) as u64;
+        }
+        if self.occurred_at.is_set() {
+            let __slot = __cache.reserve();
+            let inner_size = self.occurred_at.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -4963,6 +4984,17 @@ impl ::buffa::Message for DeliveryReceipt {
                 buf,
             );
             self.source_at.write_to(__cache, buf);
+        }
+        if !self.event_id.is_empty() {
+            ::buffa::types::put_string_field(5u32, &self.event_id, buf);
+        }
+        if self.occurred_at.is_set() {
+            ::buffa::types::put_len_delimited_header(
+                6u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            self.occurred_at.write_to(__cache, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -5013,6 +5045,24 @@ impl ::buffa::Message for DeliveryReceipt {
                     ctx,
                 )?;
             }
+            5u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.event_id, buf)?;
+            }
+            6u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::Message::merge_length_delimited(
+                    self.occurred_at.get_or_insert_default(),
+                    buf,
+                    ctx,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -5025,6 +5075,8 @@ impl ::buffa::Message for DeliveryReceipt {
         self.stage = ::buffa::EnumValue::from(0);
         self.source = ::buffa::EnumValue::from(0);
         self.source_at = ::buffa::MessageField::none();
+        self.event_id.clear();
+        self.occurred_at = ::buffa::MessageField::none();
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -8820,6 +8872,10 @@ pub struct ReadRunStatusResponse {
         DeliveryPendingNotice,
         ::buffa::Inline<DeliveryPendingNotice>,
     >,
+    /// Persisted receipts visible to the same callers as Delivery status.
+    ///
+    /// Field 11: `delivery_receipts`
+    pub delivery_receipts: ::buffa::alloc::vec::Vec<DeliveryReceipt>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -8836,6 +8892,7 @@ impl ::core::fmt::Debug for ReadRunStatusResponse {
             .field("latest_delivery_deferral", &self.latest_delivery_deferral)
             .field("pending_deliveries", &self.pending_deliveries)
             .field("latest_pending_delivery", &self.latest_pending_delivery)
+            .field("delivery_receipts", &self.delivery_receipts)
             .finish()
     }
 }
@@ -8915,6 +8972,14 @@ impl ::buffa::Message for ReadRunStatusResponse {
                 += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                     + inner_size as u64;
         }
+        for v in &self.delivery_receipts {
+            let __slot = __cache.reserve();
+            let inner_size = v.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -8964,6 +9029,14 @@ impl ::buffa::Message for ReadRunStatusResponse {
                 buf,
             );
             self.latest_pending_delivery.write_to(__cache, buf);
+        }
+        for v in &self.delivery_receipts {
+            ::buffa::types::put_len_delimited_header(
+                11u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            v.write_to(__cache, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -9056,6 +9129,18 @@ impl ::buffa::Message for ReadRunStatusResponse {
                     ctx,
                 )?;
             }
+            11u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                let mut elem = ::core::default::Default::default();
+                ctx.register_element_memory(
+                    ::buffa::__private::element_footprint(&elem),
+                )?;
+                ::buffa::Message::merge_length_delimited(&mut elem, buf, ctx)?;
+                self.delivery_receipts.push(elem);
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -9074,6 +9159,7 @@ impl ::buffa::Message for ReadRunStatusResponse {
         self.latest_delivery_deferral = ::buffa::MessageField::none();
         self.pending_deliveries = 0u64;
         self.latest_pending_delivery = ::buffa::MessageField::none();
+        self.delivery_receipts.clear();
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -19359,11 +19445,18 @@ pub mod __buffa {
             ///
             /// Field 3: `source`
             pub source: ::buffa::EnumValue<super::super::ReceiptSource>,
-            /// When the source observed the fact, if known. The server records its
-            /// own Event timestamp separately.
+            /// When the source observed the fact, if known.
             ///
             /// Field 4: `source_at`
             pub source_at: ::buffa::MessageFieldView<
+                ::buffa_types::google::protobuf::__buffa::view::TimestampView<'a>,
+            >,
+            /// Server-assigned Event identity and recording time, returned on reads.
+            ///
+            /// Field 5: `event_id`
+            pub event_id: &'a str,
+            /// Field 6: `occurred_at`
+            pub occurred_at: ::buffa::MessageFieldView<
                 ::buffa_types::google::protobuf::__buffa::view::TimestampView<'a>,
             >,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
@@ -19454,6 +19547,38 @@ pub mod __buffa {
                             }
                         }
                     }
+                    5u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.event_id = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    6u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __sub_ctx = ctx.descend()?;
+                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                        match view.occurred_at.as_mut() {
+                            Some(existing) => {
+                                ::buffa::MessageView::merge_into_view(
+                                    existing,
+                                    sub,
+                                    __sub_ctx,
+                                )?
+                            }
+                            None => {
+                                view.occurred_at = ::buffa::MessageFieldView::set(
+                                    <::buffa_types::google::protobuf::__buffa::view::TimestampView as ::buffa::MessageView>::decode_view_ctx(
+                                        sub,
+                                        __sub_ctx,
+                                    )?,
+                                );
+                            }
+                        }
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -19487,6 +19612,16 @@ pub mod __buffa {
                     stage: self.stage,
                     source: self.source,
                     source_at: match self.source_at.as_option() {
+                        Some(v) => {
+                            ::buffa::MessageField::<
+                                ::buffa_types::google::protobuf::Timestamp,
+                                ::buffa::Inline<::buffa_types::google::protobuf::Timestamp>,
+                            >::some(v.to_owned_from_source(__buffa_src)?)
+                        }
+                        None => ::buffa::MessageField::none(),
+                    },
+                    event_id: self.event_id.to_string(),
+                    occurred_at: match self.occurred_at.as_option() {
                         Some(v) => {
                             ::buffa::MessageField::<
                                 ::buffa_types::google::protobuf::Timestamp,
@@ -19535,6 +19670,19 @@ pub mod __buffa {
                         += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                             + inner_size as u64;
                 }
+                if !self.event_id.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(&self.event_id) as u64;
+                }
+                if self.occurred_at.is_set() {
+                    let __slot = __cache.reserve();
+                    let inner_size = self.occurred_at.compute_size(__cache);
+                    __cache.set(__slot, inner_size);
+                    size
+                        += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                            + inner_size as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -19568,6 +19716,17 @@ pub mod __buffa {
                         buf,
                     );
                     self.source_at.write_to(__cache, buf);
+                }
+                if !self.event_id.is_empty() {
+                    ::buffa::types::put_string_field(5u32, &self.event_id, buf);
+                }
+                if self.occurred_at.is_set() {
+                    ::buffa::types::put_len_delimited_header(
+                        6u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    self.occurred_at.write_to(__cache, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -19685,8 +19844,7 @@ pub mod __buffa {
             pub fn source(&self) -> ::buffa::EnumValue<super::super::ReceiptSource> {
                 self.0.reborrow().source
             }
-            /// When the source observed the fact, if known. The server records its
-            /// own Event timestamp separately.
+            /// When the source observed the fact, if known.
             ///
             /// Field 4: `source_at`
             #[must_use]
@@ -19696,6 +19854,22 @@ pub mod __buffa {
                 ::buffa_types::google::protobuf::__buffa::view::TimestampView<'_>,
             > {
                 &self.0.reborrow().source_at
+            }
+            /// Server-assigned Event identity and recording time, returned on reads.
+            ///
+            /// Field 5: `event_id`
+            #[must_use]
+            pub fn event_id(&self) -> &'_ str {
+                self.0.reborrow().event_id
+            }
+            /// Field 6: `occurred_at`
+            #[must_use]
+            pub fn occurred_at(
+                &self,
+            ) -> &::buffa::MessageFieldView<
+                ::buffa_types::google::protobuf::__buffa::view::TimestampView<'_>,
+            > {
+                &self.0.reborrow().occurred_at
             }
         }
         impl ::core::convert::From<::buffa::OwnedView<DeliveryReceiptView<'static>>>
@@ -27771,6 +27945,13 @@ pub mod __buffa {
             pub latest_pending_delivery: ::buffa::MessageFieldView<
                 super::super::__buffa::view::DeliveryPendingNoticeView<'a>,
             >,
+            /// Persisted receipts visible to the same callers as Delivery status.
+            ///
+            /// Field 11: `delivery_receipts`
+            pub delivery_receipts: ::buffa::RepeatedView<
+                'a,
+                super::super::__buffa::view::DeliveryReceiptView<'a>,
+            >,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for ReadRunStatusResponseView<'a> {
@@ -27919,6 +28100,26 @@ pub mod __buffa {
                             }
                         }
                     }
+                    11u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __sub_ctx = ctx.descend()?;
+                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                        ctx.register_element_memory(
+                            ::core::mem::size_of::<
+                                super::super::__buffa::view::DeliveryReceiptView,
+                            >(),
+                        )?;
+                        view.delivery_receipts
+                            .push(
+                                <super::super::__buffa::view::DeliveryReceiptView as ::buffa::MessageView>::decode_view_ctx(
+                                    sub,
+                                    __sub_ctx,
+                                )?,
+                            );
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -27980,6 +28181,11 @@ pub mod __buffa {
                         }
                         None => ::buffa::MessageField::none(),
                     },
+                    delivery_receipts: self
+                        .delivery_receipts
+                        .iter()
+                        .map(|v| v.to_owned_from_source(__buffa_src))
+                        .collect::<::core::result::Result<_, ::buffa::DecodeError>>()?,
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -28055,6 +28261,14 @@ pub mod __buffa {
                         += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                             + inner_size as u64;
                 }
+                for v in &self.delivery_receipts {
+                    let __slot = __cache.reserve();
+                    let inner_size = v.compute_size(__cache);
+                    __cache.set(__slot, inner_size);
+                    size
+                        += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                            + inner_size as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -28109,6 +28323,14 @@ pub mod __buffa {
                         buf,
                     );
                     self.latest_pending_delivery.write_to(__cache, buf);
+                }
+                for v in &self.delivery_receipts {
+                    ::buffa::types::put_len_delimited_header(
+                        11u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    v.write_to(__cache, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -28262,6 +28484,18 @@ pub mod __buffa {
                 super::super::__buffa::view::DeliveryPendingNoticeView<'_>,
             > {
                 &self.0.reborrow().latest_pending_delivery
+            }
+            /// Persisted receipts visible to the same callers as Delivery status.
+            ///
+            /// Field 11: `delivery_receipts`
+            #[must_use]
+            pub fn delivery_receipts(
+                &self,
+            ) -> &::buffa::RepeatedView<
+                '_,
+                super::super::__buffa::view::DeliveryReceiptView<'_>,
+            > {
+                &self.0.reborrow().delivery_receipts
             }
         }
         impl ::core::convert::From<

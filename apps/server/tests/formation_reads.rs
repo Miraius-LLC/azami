@@ -2,14 +2,18 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::{Extension, http::StatusCode};
-use azami_application::{InitialSeating, RunCommand, RunLifecycle, RunPrincipal, SeatingCommand};
+use azami_application::{
+    DeliveryCommand, DeliveryReceiptEvidence, InitialSeating, RunCommand, RunLifecycle,
+    RunPrincipal, SeatingCommand,
+};
 use azami_formation::{
-    Assignment, AssignmentId, FormationDefinition, MemberId, ReportId, ReportKind, RoleId,
-    RunEvent, RunId, RunStart, RunTransition, SeatBinding, SeatingActor, SeatingChange,
+    Assignment, AssignmentId, DeliveryHookEvidence, DeliveryId, FormationDefinition, MemberId,
+    ReportId, ReportKind, RoleId, RunEvent, RunId, RunStart, RunTransition, SeatBinding,
+    SeatingActor, SeatingChange,
 };
 use azami_protocol::azami::v1::{
     ListAssignmentReportsRequest, ListAssignmentReportsResponse, ReadInboxRequest,
-    ReadInboxResponse, ReadRunStatusRequest, ReadRunStatusResponse,
+    ReadInboxResponse, ReadRunStatusRequest, ReadRunStatusResponse, ReceiptSource, ReceiptStage,
 };
 use azami_server::formation_reads;
 use azami_storage::{LedgerActor, MigrationMode, NewLedgerEvent, Storage};
@@ -68,7 +72,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
         run: run.clone(),
         member: member.clone(),
         role,
-        binding,
+        binding: binding.clone(),
     };
     let assignment_id = AssignmentId("task".into());
     let assign = RunCommand {
@@ -167,6 +171,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
     let status: ReadRunStatusResponse = ProtoCodec::decode(&status.bytes().await.unwrap()).unwrap();
     assert_eq!(status.formation_id, "team");
     assert_eq!(status.open_assignments, 1);
+    assert!(status.delivery_receipts.is_empty());
     let inbox_request = |run_id: &str, member_id: &str| {
         ProtoCodec::encode(&ReadInboxRequest {
             run_id: run_id.into(),
@@ -183,6 +188,144 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
     let inbox: ReadInboxResponse = ProtoCodec::decode(&inbox.bytes().await.unwrap()).unwrap();
     assert_eq!(inbox.entries[0].command_id.as_deref(), Some("assign-once"));
     assert!(inbox.entries[0].delivery_receipts.is_empty());
+
+    let delivery = DeliveryId("delivery-task".into());
+    for (event_id, transition) in [
+        (
+            delivery.0.as_str(),
+            RunTransition::RegisterDelivery {
+                delivery: delivery.clone(),
+                assignment: assignment_id.clone(),
+                destination: binding.clone(),
+            },
+        ),
+        (
+            "offer-task",
+            RunTransition::ReserveDeliveryOffer {
+                delivery: delivery.clone(),
+                generation: "generation".into(),
+            },
+        ),
+    ] {
+        storage
+            .append_run_event(&NewLedgerEvent {
+                event_id: event_id.into(),
+                occurred_at: 4,
+                source_at: None,
+                actor: LedgerActor::default(),
+                node_id: Some(binding.node_id.clone()),
+                command_id: Some(event_id.into()),
+                causation_id: None,
+                event: RunEvent {
+                    run: run.clone(),
+                    transition,
+                },
+            })
+            .await
+            .unwrap();
+    }
+    let read_receipts = async || {
+        let status = read("operator", "ReadRunStatus", status_request.clone())
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let status: ReadRunStatusResponse =
+            ProtoCodec::decode(&status.bytes().await.unwrap()).unwrap();
+        let inbox = read("member", "ReadInbox", inbox_request("run", "member"))
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let inbox: ReadInboxResponse = ProtoCodec::decode(&inbox.bytes().await.unwrap()).unwrap();
+        assert_eq!(inbox.entries.len(), 1 + status.pending_deliveries as usize);
+        assert_eq!(inbox.entries[0].command_id.as_deref(), Some("assign-once"));
+        assert_eq!(inbox.entries[0].delivery_receipts, status.delivery_receipts);
+        if status.pending_deliveries == 1 {
+            let pending = &inbox.entries[1];
+            assert_eq!(
+                pending.pending_delivery.delivery_id,
+                status.latest_pending_delivery.delivery_id,
+            );
+            assert!(pending.delivery_receipts.is_empty());
+        }
+        status
+    };
+    let pending = read_receipts().await;
+    assert!(pending.delivery_receipts.is_empty());
+    assert_eq!(pending.pending_deliveries, 1);
+    assert_eq!(pending.latest_pending_delivery.delivery_id, delivery.0);
+
+    let receipt_command = |command_id, occurred_at| DeliveryCommand {
+        command_id,
+        delivery: &delivery,
+        occurred_at,
+    };
+    let event_id = lifecycle
+        .record_delivery_receipt(
+            &binding.node_id,
+            &receipt_command("worker-received", 1_234),
+            Some(1_005),
+            DeliveryReceiptEvidence::PaneHandoff,
+        )
+        .await
+        .unwrap();
+    let partial = read_receipts().await;
+    assert_eq!(partial.pending_deliveries, 0);
+    assert_eq!(partial.deferred_deliveries, 0);
+    let [receipt] = partial.delivery_receipts.as_slice() else {
+        panic!("only the Worker receipt has been recorded");
+    };
+    assert_eq!(receipt.delivery_id, delivery.0);
+    assert_eq!(receipt.stage.as_known(), Some(ReceiptStage::Received));
+    assert_eq!(receipt.source.as_known(), Some(ReceiptSource::Worker));
+    assert_eq!(receipt.event_id, event_id);
+    assert_eq!(
+        (receipt.source_at.seconds, receipt.source_at.nanos),
+        (1, 5_000_000)
+    );
+    assert_eq!(
+        (receipt.occurred_at.seconds, receipt.occurred_at.nanos),
+        (1, 234_000_000)
+    );
+
+    let hook = DeliveryHookEvidence {
+        session_id: binding.session_id.clone(),
+        token_digest: [7; 32],
+    };
+    lifecycle
+        .bind_delivery_session(
+            &binding.node_id,
+            &receipt_command("bind", 1_300),
+            hook.clone(),
+        )
+        .await
+        .unwrap();
+    lifecycle
+        .record_delivery_receipt(
+            &binding.node_id,
+            &receipt_command("hook-started", 1_400),
+            None,
+            DeliveryReceiptEvidence::AgentHook(hook),
+        )
+        .await
+        .unwrap();
+    let complete = read_receipts().await;
+    assert_eq!(complete.pending_deliveries, 0);
+    assert_eq!(complete.deferred_deliveries, 0);
+    assert_eq!(complete.delivery_receipts.len(), 2);
+    assert_eq!(complete.delivery_receipts[0], *receipt);
+    let hook_receipt = &complete.delivery_receipts[1];
+    assert_eq!(hook_receipt.delivery_id, delivery.0);
+    assert_eq!(
+        hook_receipt.stage.as_known(),
+        Some(ReceiptStage::TurnStarted)
+    );
+    assert_eq!(
+        hook_receipt.source.as_known(),
+        Some(ReceiptSource::AgentHook)
+    );
+    assert!(hook_receipt.source_at.as_option().is_none());
 
     let report_request = |token: String| {
         ProtoCodec::encode(&ListAssignmentReportsRequest {
@@ -254,7 +397,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
     storage
         .append_run_event(&NewLedgerEvent {
             event_id: "close-task".into(),
-            occurred_at: 4,
+            occurred_at: 1_500,
             source_at: None,
             actor: LedgerActor {
                 member: Some(member.clone()),
@@ -277,7 +420,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
         .end(
             &RunCommand {
                 command_id: "end",
-                occurred_at: 5,
+                occurred_at: 1_600,
                 ..assign
             },
             &RunPrincipal::deployment_operator(),

@@ -4,14 +4,16 @@ use std::sync::Arc;
 
 use axum::Router;
 use azami_application::{
-    LoadRunError, ReadRunError, RunAuthorizationError, RunLifecycle, RunPrincipal,
+    DeliveryReadReceipt, LoadRunError, ReadRunError, RunAuthorizationError, RunLifecycle,
+    RunPrincipal,
 };
-use azami_formation::{AssignmentId, MemberId, RunId};
+use azami_formation::{AssignmentId, DeliveryReceiptSource, DeliveryReceiptStage, MemberId, RunId};
 use azami_protocol::azami::v1::{
     AssignmentReport, DeliveryDeferralNotice, DeliveryDeferralReason, DeliveryPendingNotice,
-    FORMATION_SERVICE_SERVICE_NAME, InboxEntry, InboxEntryKind, ListAssignmentReportsRequest,
-    ListAssignmentReportsResponse, ReadInboxRequest, ReadInboxResponse, ReadRunStatusRequest,
-    ReadRunStatusResponse, ReportKind,
+    DeliveryReceipt, FORMATION_SERVICE_SERVICE_NAME, InboxEntry, InboxEntryKind,
+    ListAssignmentReportsRequest, ListAssignmentReportsResponse, ReadInboxRequest,
+    ReadInboxResponse, ReadRunStatusRequest, ReadRunStatusResponse, ReceiptSource, ReceiptStage,
+    ReportKind,
 };
 use azami_storage::LedgerError;
 use connectrpc::{ConnectError, RequestContext, Response, ServiceResult, handler_fn};
@@ -97,8 +99,47 @@ async fn read_status(
         latest_pending_delivery: status.latest_pending_delivery.map(wire_pending).into(),
         deferred_deliveries: status.deferred_deliveries as u64,
         latest_delivery_deferral: status.latest_delivery_deferral.map(wire_deferral).into(),
+        delivery_receipts: status
+            .delivery_receipts
+            .into_iter()
+            .map(wire_receipt)
+            .collect(),
         ..ReadRunStatusResponse::default()
     })
+}
+
+fn wire_receipt(evidence: DeliveryReadReceipt) -> DeliveryReceipt {
+    let receipt = evidence.receipt;
+    let stage = match receipt.stage {
+        DeliveryReceiptStage::Received => ReceiptStage::Received,
+        DeliveryReceiptStage::TurnStarted => ReceiptStage::TurnStarted,
+    };
+    let source = match receipt.source {
+        DeliveryReceiptSource::Worker => ReceiptSource::Worker,
+        DeliveryReceiptSource::AgentHook => ReceiptSource::AgentHook,
+    };
+    let mut wire = DeliveryReceipt {
+        delivery_id: evidence.delivery.0,
+        stage: stage.into(),
+        source: source.into(),
+        event_id: receipt.event_id,
+        ..DeliveryReceipt::default()
+    };
+    let recorded = wire.occurred_at.get_or_insert_default();
+    (recorded.seconds, recorded.nanos) = timestamp_parts(receipt.occurred_at);
+    if let Some(source_at) = receipt.source_at {
+        let observed = wire.source_at.get_or_insert_default();
+        (observed.seconds, observed.nanos) = timestamp_parts(source_at);
+    }
+    wire
+}
+
+fn timestamp_parts(millis: i64) -> (i64, i32) {
+    (
+        millis.div_euclid(1_000),
+        i32::try_from(millis.rem_euclid(1_000) * 1_000_000)
+            .expect("milliseconds within one second fit in nanos"),
+    )
 }
 
 fn wire_pending(notice: azami_application::DeliveryPendingNotice) -> DeliveryPendingNotice {
@@ -160,7 +201,11 @@ async fn read_inbox(
                 acceptance: entry.acceptance,
                 delivery_deferral: entry.delivery_deferral.map(wire_deferral).into(),
                 pending_delivery: entry.pending_delivery.map(wire_pending).into(),
-                // The Run projection can establish committed work without a Receipt.
+                delivery_receipts: entry
+                    .delivery_receipts
+                    .into_iter()
+                    .map(wire_receipt)
+                    .collect(),
                 ..InboxEntry::default()
             })
         })
@@ -217,9 +262,7 @@ async fn list_reports(
                 ..AssignmentReport::default()
             };
             let timestamp = report.occurred_at.get_or_insert_default();
-            timestamp.seconds = entry.occurred_at.div_euclid(1_000);
-            timestamp.nanos = i32::try_from(entry.occurred_at.rem_euclid(1_000) * 1_000_000)
-                .expect("milliseconds within one second fit in nanos");
+            (timestamp.seconds, timestamp.nanos) = timestamp_parts(entry.occurred_at);
             Ok(report)
         })
         .collect::<Result<Vec<_>, ConnectError>>()?;

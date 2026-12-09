@@ -1,7 +1,10 @@
 //! Bounded projections of committed Run events.
 
+use std::collections::HashMap;
+
 use azami_formation::{
-    AssignmentId, DeliveryDeferralReason, DeliveryId, MemberId, Report, Run, RunId, RunTransition,
+    AssignmentId, DeliveryDeferralReason, DeliveryId, DeliveryReceiptRecord, MemberId, Report, Run,
+    RunId, RunTransition,
 };
 use azami_storage::LedgerEvent;
 use thiserror::Error;
@@ -23,6 +26,14 @@ pub struct RunStatus {
     pub latest_pending_delivery: Option<DeliveryPendingNotice>,
     pub deferred_deliveries: usize,
     pub latest_delivery_deferral: Option<DeliveryDeferralNotice>,
+    pub delivery_receipts: Vec<DeliveryReadReceipt>,
+}
+
+/// Persisted evidence with the Delivery it describes.
+#[derive(Debug, PartialEq, Eq)]
+pub struct DeliveryReadReceipt {
+    pub delivery: DeliveryId,
+    pub receipt: DeliveryReceiptRecord,
 }
 
 /// A reserved Delivery with no known handoff outcome.
@@ -61,6 +72,7 @@ pub struct InboxEntry {
     pub acceptance: Vec<String>,
     pub delivery_deferral: Option<DeliveryDeferralNotice>,
     pub pending_delivery: Option<DeliveryPendingNotice>,
+    pub delivery_receipts: Vec<DeliveryReadReceipt>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -126,6 +138,18 @@ impl RunLifecycle {
         });
         let latest_pending_delivery = pending.next_back();
         let pending_deliveries = usize::from(latest_pending_delivery.is_some()) + pending.count();
+        let delivery_receipts = if can_see_deliveries {
+            events
+                .iter()
+                .filter_map(|event| match &event.entry.event.transition {
+                    RunTransition::RegisterDelivery { delivery, .. } => Some(delivery),
+                    _ => None,
+                })
+                .flat_map(|delivery| receipts_for_delivery(&run, delivery))
+                .collect()
+        } else {
+            Vec::new()
+        };
         Ok(RunStatus {
             run: id.clone(),
             formation_id: definition.id.0.clone(),
@@ -149,6 +173,7 @@ impl RunLifecycle {
             latest_pending_delivery,
             deferred_deliveries,
             latest_delivery_deferral,
+            delivery_receipts,
         })
     }
 
@@ -173,13 +198,22 @@ impl RunLifecycle {
             .read_projection(principal, id, RunIntent::Inbox { recipient })
             .await?;
         let mut entries = events
-            .into_iter()
+            .iter()
             .filter(|event| event.sequence > after)
             .filter_map(|event| inbox_entry(&run, event, recipient));
-        let page: Vec<_> = entries.by_ref().take(INBOX_PAGE_SIZE).collect();
+        let mut page: Vec<_> = entries.by_ref().take(INBOX_PAGE_SIZE).collect();
         let next_after = entries
             .next()
             .and_then(|_| page.last().map(|entry| entry.sequence));
+        let receipts = inbox_receipts(&run, &events, &page);
+        for entry in &mut page {
+            if let Some(deliveries) = receipts.get(&entry.sequence) {
+                entry.delivery_receipts = deliveries
+                    .iter()
+                    .flat_map(|id| receipts_for_delivery(&run, id))
+                    .collect();
+            }
+        }
         Ok(InboxPage {
             entries: page,
             next_after,
@@ -298,7 +332,65 @@ fn delivery_pending(run: &Run, transition: &RunTransition) -> Option<DeliveryPen
     })
 }
 
-fn inbox_entry(run: &Run, event: LedgerEvent, recipient: &MemberId) -> Option<InboxEntry> {
+fn receipts_for_delivery<'a>(
+    run: &'a Run,
+    delivery: &'a DeliveryId,
+) -> impl Iterator<Item = DeliveryReadReceipt> + 'a {
+    run.delivery_receipts(delivery)
+        .iter()
+        .cloned()
+        .map(|receipt| DeliveryReadReceipt {
+            delivery: delivery.clone(),
+            receipt,
+        })
+}
+
+fn inbox_receipts<'a>(
+    run: &Run,
+    events: &'a [LedgerEvent],
+    page: &[InboxEntry],
+) -> HashMap<i64, Vec<&'a DeliveryId>> {
+    let mut receipts: HashMap<_, Vec<_>> = page
+        .iter()
+        .filter(|entry| {
+            matches!(
+                entry.kind,
+                InboxKind::AssignmentIssued | InboxKind::AssignmentHandedOver
+            )
+        })
+        .map(|entry| (entry.sequence, Vec::new()))
+        .collect();
+    let mut notices = HashMap::new();
+    // Registration belongs to the Assignment notice in effect at that point
+    // in the ledger. A later handover gets its own notice and evidence.
+    for event in events {
+        match &event.entry.event.transition {
+            RunTransition::IssueAssignment { assignment, .. } => {
+                notices.insert(&assignment.id, event.sequence);
+            }
+            RunTransition::HandoverAssignment { assignment, .. }
+            | RunTransition::SeatingHandover { assignment, .. } => {
+                notices.insert(assignment, event.sequence);
+            }
+            RunTransition::RegisterDelivery {
+                delivery,
+                assignment,
+                ..
+            } => {
+                if !run.delivery_receipts(delivery).is_empty()
+                    && let Some(sequence) = notices.get(assignment)
+                    && let Some(deliveries) = receipts.get_mut(sequence)
+                {
+                    deliveries.push(delivery);
+                }
+            }
+            _ => {}
+        }
+    }
+    receipts
+}
+
+fn inbox_entry(run: &Run, event: &LedgerEvent, recipient: &MemberId) -> Option<InboxEntry> {
     let is_coordinator = run.occupant(&run.start_facts().definition.coordinator) == Some(recipient);
     if is_coordinator {
         let transition = &event.entry.event.transition;
@@ -317,18 +409,19 @@ fn inbox_entry(run: &Run, event: LedgerEvent, recipient: &MemberId) -> Option<In
                 sequence: event.sequence,
                 assignment: assignment.clone(),
                 kind,
-                command_id: event.entry.command_id,
+                command_id: event.entry.command_id.clone(),
                 summary: String::new(),
                 touching: Vec::new(),
                 acceptance: Vec::new(),
                 delivery_deferral: deferred,
                 pending_delivery: pending,
+                delivery_receipts: Vec::new(),
             });
         }
     }
-    let (assignment, kind) = match event.entry.event.transition {
+    let (assignment, kind) = match &event.entry.event.transition {
         RunTransition::IssueAssignment { assignment, .. } if &assignment.member == recipient => {
-            (assignment.id, InboxKind::AssignmentIssued)
+            (&assignment.id, InboxKind::AssignmentIssued)
         }
         RunTransition::HandoverAssignment {
             assignment,
@@ -339,19 +432,20 @@ fn inbox_entry(run: &Run, event: LedgerEvent, recipient: &MemberId) -> Option<In
             assignment,
             successor,
             ..
-        } if &successor == recipient => (assignment, InboxKind::AssignmentHandedOver),
+        } if successor == recipient => (assignment, InboxKind::AssignmentHandedOver),
         _ => return None,
     };
-    let work = run.assignment(&assignment)?.assignment();
+    let work = run.assignment(assignment)?.assignment();
     Some(InboxEntry {
         sequence: event.sequence,
-        assignment,
+        assignment: assignment.clone(),
         kind,
-        command_id: event.entry.command_id,
+        command_id: event.entry.command_id.clone(),
         summary: work.summary.clone(),
         touching: work.touching.clone(),
         acceptance: work.acceptance.clone(),
         delivery_deferral: None,
         pending_delivery: None,
+        delivery_receipts: Vec::new(),
     })
 }

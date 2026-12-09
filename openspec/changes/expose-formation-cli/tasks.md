@@ -10,8 +10,7 @@
 - [ ] 1.3 Reuse picker observation resolution for start and seating. Submit all seating in one operation under the Run lifecycle preconditions.
   Operator start and seating use the picker observation view and submit one write with its preconditions.
 - [x] 1.4.1 Project authorized Ledger-backed Run status and bounded Member inbox pages in the application layer.
-- [ ] 1.4.2 Connect the protocol, server, and shared client to the projections. Include stored report bodies and available Delivery evidence, preserve command identity, and recover through the shared client retry rules.
-  HTTP tests cover Run status, inbox, and stored report bodies with Member credentials issued after Worker observation reports. Wiring persisted Delivery receipts into inbox reads is pending.
+- [x] 1.4.2 Connect the protocol, server, and shared client to the projections. Include stored report bodies and available Delivery evidence, preserve command identity, and recover through the shared client retry rules.
 
 ## 2. Publish the command surface
 

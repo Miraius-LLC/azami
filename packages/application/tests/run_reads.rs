@@ -1,11 +1,13 @@
 use std::sync::Arc;
 
 use azami_application::{
-    InitialSeating, ReadRunError, RunCommand, RunLifecycle, RunPrincipal, SeatingCommand,
+    DeliveryCommand, DeliveryReceiptEvidence, InitialSeating, ReadRunError, RunCommand,
+    RunLifecycle, RunPrincipal, SeatingCommand,
 };
 use azami_formation::{
-    Assignment, AssignmentId, FormationDefinition, MemberId, ReportId, ReportKind, RoleId,
-    RunEvent, RunId, RunStart, RunTransition, SeatBinding, SeatingActor, SeatingChange,
+    Assignment, AssignmentId, DeliveryDeferralReason, DeliveryId, FormationDefinition, MemberId,
+    ReportId, ReportKind, RoleId, RunEvent, RunId, RunStart, RunTransition, SeatBinding,
+    SeatingActor, SeatingChange,
 };
 use azami_storage::{LedgerActor, MigrationMode, NewLedgerEvent, Storage};
 
@@ -95,7 +97,7 @@ async fn reads_committed_work_without_delivery_and_pages_only_the_recipient() {
     let principal = RunPrincipal::Member {
         run: run.clone(),
         member: member.clone(),
-        role: member_role,
+        role: member_role.clone(),
         binding: binding("member"),
     };
     let status = lifecycle.read_status(&operator, &run).await.unwrap();
@@ -218,4 +220,144 @@ async fn reads_committed_work_without_delivery_and_pages_only_the_recipient() {
             .await,
         Err(ReadRunError::Load(_))
     ));
+
+    let register = async |delivery: &DeliveryId, destination: SeatBinding| {
+        storage
+            .append_run_event(&NewLedgerEvent {
+                event_id: delivery.0.clone(),
+                occurred_at: 56,
+                source_at: None,
+                actor: LedgerActor::default(),
+                node_id: Some(destination.node_id.clone()),
+                command_id: Some(delivery.0.clone()),
+                causation_id: None,
+                event: RunEvent {
+                    run: run.clone(),
+                    transition: RunTransition::RegisterDelivery {
+                        delivery: delivery.clone(),
+                        assignment: assignment.clone(),
+                        destination,
+                    },
+                },
+            })
+            .await
+            .unwrap();
+    };
+    let old_delivery = DeliveryId("original-delivery".into());
+    let deferred = DeliveryId("deferred-delivery".into());
+    register(&old_delivery, binding("member")).await;
+    register(&deferred, binding("member")).await;
+    storage
+        .append_run_event(&NewLedgerEvent {
+            event_id: "deferred".into(),
+            occurred_at: 57,
+            source_at: None,
+            actor: LedgerActor::default(),
+            node_id: Some("node".into()),
+            command_id: Some("deferred".into()),
+            causation_id: None,
+            event: RunEvent {
+                run: run.clone(),
+                transition: RunTransition::DeferDelivery {
+                    delivery: deferred.clone(),
+                    generation: None,
+                    reason: DeliveryDeferralReason::WorkerUnavailable,
+                },
+            },
+        })
+        .await
+        .unwrap();
+    let received = async |delivery: &DeliveryId, command_id: &str| {
+        lifecycle
+            .record_delivery_receipt(
+                "node",
+                &DeliveryCommand {
+                    command_id,
+                    delivery,
+                    occurred_at: 58,
+                },
+                None,
+                DeliveryReceiptEvidence::PaneHandoff,
+            )
+            .await
+            .unwrap();
+    };
+    received(&old_delivery, "original-received").await;
+    let status = lifecycle.read_status(&operator, &run).await.unwrap();
+    assert_eq!(status.deferred_deliveries, 1);
+    assert_eq!(status.latest_delivery_deferral.unwrap().delivery, deferred);
+    assert_eq!(status.delivery_receipts.len(), 1);
+    assert_eq!(status.delivery_receipts[0].delivery, old_delivery);
+    assert!(
+        lifecycle
+            .read_status(&principal, &run)
+            .await
+            .unwrap()
+            .delivery_receipts
+            .is_empty()
+    );
+    let original = lifecycle
+        .read_inbox(&principal, &run, &member, 0)
+        .await
+        .unwrap();
+    assert_eq!(
+        original.entries[0].delivery_receipts,
+        status.delivery_receipts
+    );
+
+    let successor = MemberId("successor".into());
+    let changes = [SeatingChange::Transfer {
+        role: member_role.clone(),
+        outgoing: member,
+        successor: successor.clone(),
+        binding: binding("successor"),
+        assignments: (1..53)
+            .filter(|index| *index != 51)
+            .map(|index| AssignmentId(format!("task-{index}")))
+            .collect(),
+    }];
+    let projection = lifecycle.load_run(&run).await.unwrap().unwrap();
+    lifecycle
+        .apply_seating_plan(
+            &SeatingCommand {
+                command_id: "transfer",
+                occurred_at: 59,
+                ..start
+            },
+            &projection.seating_revision(&changes),
+            &changes,
+            |_| true,
+        )
+        .await
+        .unwrap();
+    let new_delivery = DeliveryId("successor-delivery".into());
+    register(&new_delivery, binding("successor")).await;
+    received(&new_delivery, "successor-received").await;
+    let principal = RunPrincipal::Member {
+        run: run.clone(),
+        member: successor.clone(),
+        role: member_role,
+        binding: binding("successor"),
+    };
+    let inbox = lifecycle
+        .read_inbox(&principal, &run, &successor, 0)
+        .await
+        .unwrap();
+    let entry = inbox
+        .entries
+        .iter()
+        .find(|entry| entry.assignment == assignment)
+        .unwrap();
+    assert_eq!(entry.delivery_receipts.len(), 1);
+    assert_eq!(entry.delivery_receipts[0].delivery, new_delivery);
+    let paged = lifecycle
+        .read_inbox(&principal, &run, &successor, entry.sequence)
+        .await
+        .unwrap();
+    assert!(
+        paged
+            .entries
+            .iter()
+            .all(|entry| entry.delivery_receipts.is_empty())
+    );
 }
