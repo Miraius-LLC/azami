@@ -94,6 +94,12 @@ service FormationService {
   // End a Run once the lifecycle permits closure.
   rpc EndRun(EndRunRequest) returns (EndRunResponse);
 
+  // Read a Run's committed state visible to the authenticated caller.
+  rpc ReadRunStatus(ReadRunStatusRequest) returns (ReadRunStatusResponse);
+
+  // Read a bounded page of the authenticated Member's inbox.
+  rpc ReadInbox(ReadInboxRequest) returns (ReadInboxResponse);
+
   // Read reports for an Assignment from the server's ledger.
   rpc ListAssignmentReports(ListAssignmentReportsRequest) returns (ListAssignmentReportsResponse);
 
@@ -594,6 +600,49 @@ message EndRunResponse {
   string run_id = 1;
 }
 
+message ReadRunStatusRequest {
+  string run_id = 1;
+}
+
+message ReadRunStatusResponse {
+  string run_id = 1;
+  string formation_id = 2;
+  bool ended = 3;
+  uint64 seated_roles = 4;
+  uint64 open_assignments = 5;
+  uint64 ledger_sequence = 6;
+}
+
+message ReadInboxRequest {
+  string run_id = 1;
+  string member_id = 2;
+  // Exclusive ledger cursor. Zero starts at the first entry.
+  uint64 after_sequence = 3;
+}
+
+enum InboxEntryKind {
+  INBOX_ENTRY_KIND_UNSPECIFIED = 0;
+  INBOX_ENTRY_KIND_ASSIGNMENT_ISSUED = 1;
+  INBOX_ENTRY_KIND_ASSIGNMENT_HANDED_OVER = 2;
+}
+
+message InboxEntry {
+  uint64 sequence = 1;
+  string assignment_id = 2;
+  InboxEntryKind kind = 3;
+  optional string command_id = 4;
+  string summary = 5;
+  repeated string touching = 6;
+  repeated string acceptance = 7;
+  // Only persisted evidence. Empty means no Receipt is available.
+  repeated DeliveryReceipt delivery_receipts = 8;
+}
+
+message ReadInboxResponse {
+  repeated InboxEntry entries = 1;
+  optional uint64 next_after = 2;
+}
+
 // Requests a page of reports visible to this caller for one Assignment.
 message ListAssignmentReportsRequest {
   // The Assignment whose reports to read.
@@ -604,6 +653,9 @@ message ListAssignmentReportsRequest {
 
   // Requested maximum entries. Zero uses the server default.
   uint32 page_size = 3;
+
+  // The Run that owns this Assignment.
+  string run_id = 4;
 }
 
 // A page of report records ordered by the ledger.

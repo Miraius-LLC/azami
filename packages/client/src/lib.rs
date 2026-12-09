@@ -5,22 +5,23 @@
 use std::{error::Error, fmt, io, net::IpAddr, sync::Arc, time::Duration};
 
 pub use azami_protocol::azami::v1::{
-    ApplySeatingPlanRequest, ApplySeatingPlanResponse, CreateAssignmentRequest,
-    CreateAssignmentResponse, Delivery, EndRunRequest, EndRunResponse, MemberCredentialBinding,
+    ApplySeatingPlanRequest, ApplySeatingPlanResponse, AssignmentReport, CreateAssignmentRequest,
+    CreateAssignmentResponse, Delivery, EndRunRequest, EndRunResponse, InboxEntry, InboxEntryKind,
+    ListAssignmentReportsRequest, ListAssignmentReportsResponse, MemberCredentialBinding,
     MemberCredentialRevision, ObservationContinuityLost, ObservationContinuityReason,
     ObservationFreshness, ObservationSnapshot, ObservedPane, ObservedSession,
-    PickerPaneObservation, PickerSeat, PickerSeating, ReadPickerViewRequest,
-    ReadPickerViewResponse, ReportKind, SeatAdd, SeatReseat, SeatTarget, SeatTransfer, SeatVacate,
-    SeatingChange, StartRunRequest, StartRunResponse, SubmitReportRequest, SubmitReportResponse,
-    WorkerHandshake, WorkerResources,
-    report_observations_request::Report as WorkerObservationReport, seating_change,
+    PickerPaneObservation, PickerSeat, PickerSeating, ReadInboxRequest, ReadInboxResponse,
+    ReadPickerViewRequest, ReadPickerViewResponse, ReadRunStatusRequest, ReadRunStatusResponse,
+    ReportKind, SeatAdd, SeatReseat, SeatTarget, SeatTransfer, SeatVacate, SeatingChange,
+    StartRunRequest, StartRunResponse, SubmitReportRequest, SubmitReportResponse, WorkerHandshake,
+    WorkerResources, report_observations_request::Report as WorkerObservationReport,
+    seating_change,
 };
 use azami_protocol::azami::v1::{
     EnrollRequest, EnrollmentScope, EnrollmentServiceClient, ExchangeMemberCredentialRequest,
     FormationServiceClient, HandshakeRequest, HandshakeResponse, HandshakeServiceClient,
-    ListAssignmentReportsRequest, ListAssignmentReportsResponse, PeerCompatibility,
-    ReportObservationsRequest, SubscribeDeliveriesRequest, WorkerHeartbeatRequest,
-    WorkerServiceClient, enroll_response, handshake_response::Outcome,
+    PeerCompatibility, ReportObservationsRequest, SubscribeDeliveriesRequest,
+    WorkerHeartbeatRequest, WorkerServiceClient, enroll_response, handshake_response::Outcome,
     report_observations_response,
 };
 use azami_protocol::{
@@ -889,6 +890,44 @@ impl Client {
         .await
     }
 
+    /// Read the authenticated caller's view of committed Run state.
+    pub async fn read_run_status(
+        &self,
+        request: ReadRunStatusRequest,
+    ) -> Result<ReadRunStatusResponse, ClientError> {
+        self.formation_unary(
+            ReplayPolicy::ReadOnly,
+            None,
+            |error| self.classify_run_rpc_error(error),
+            async |client, options| {
+                client
+                    .read_run_status_with_options(request.clone(), options)
+                    .await
+                    .map(|response| response.into_owned())
+            },
+        )
+        .await
+    }
+
+    /// Read a bounded page of committed notices for the authenticated Member.
+    pub async fn read_inbox(
+        &self,
+        request: ReadInboxRequest,
+    ) -> Result<ReadInboxResponse, ClientError> {
+        self.formation_unary(
+            ReplayPolicy::ReadOnly,
+            None,
+            |error| self.classify_run_rpc_error(error),
+            async |client, options| {
+                client
+                    .read_inbox_with_options(request.clone(), options)
+                    .await
+                    .map(|response| response.into_owned())
+            },
+        )
+        .await
+    }
+
     /// Read a page of Assignment reports through an authenticated connection.
     pub async fn list_assignment_reports(
         &self,
@@ -897,7 +936,7 @@ impl Client {
         self.formation_unary(
             ReplayPolicy::ReadOnly,
             None,
-            |error| self.classify_rpc_error(error),
+            |error| self.classify_run_rpc_error(error),
             async |client, options| {
                 client
                     .list_assignment_reports_with_options(request.clone(), options)

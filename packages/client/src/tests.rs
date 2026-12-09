@@ -1081,3 +1081,114 @@ async fn refuses_picker_reads_when_the_server_lacks_the_capability() {
 }
 
 mod latency;
+
+#[tokio::test]
+async fn retries_an_inbox_read_with_the_same_member_and_cursor() {
+    use azami_protocol::azami::v1::{
+        FORMATION_SERVICE_READ_INBOX_SPEC, InboxEntry, ReadInboxRequest, ReadInboxResponse,
+    };
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let router = Router::new()
+        .route(
+            HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure,
+            post(|| async { handshake_response(1, 1, 1) }),
+        )
+        .route(
+            FORMATION_SERVICE_READ_INBOX_SPEC.procedure,
+            post(
+                |State(calls): State<Arc<AtomicUsize>>, headers: HeaderMap, body: Bytes| async move {
+                    assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture-member");
+                    let message = ReadInboxRequest::decode(&mut body.as_ref()).unwrap();
+                    assert_eq!((message.run_id.as_str(), message.member_id.as_str(), message.after_sequence), ("run", "member", 7));
+                    if calls.fetch_add(1, Ordering::Relaxed) == 0 {
+                        StatusCode::SERVICE_UNAVAILABLE.into_response()
+                    } else {
+                        protobuf(&ReadInboxResponse {
+                            entries: vec![InboxEntry {
+                                sequence: 8,
+                                assignment_id: "task".into(),
+                                command_id: Some("original-command".into()),
+                                ..InboxEntry::default()
+                            }],
+                            ..ReadInboxResponse::default()
+                        })
+                    }
+                },
+            ),
+        )
+        .with_state(Arc::clone(&calls));
+    let server = TestServer::start(router).await;
+    let client = Client::new(
+        &server.origin,
+        5_000,
+        Credential::Member(SecretString::from("fixture-member")),
+    )
+    .unwrap();
+    let response = client
+        .read_inbox(ReadInboxRequest {
+            run_id: "run".into(),
+            member_id: "member".into(),
+            after_sequence: 7,
+            ..ReadInboxRequest::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
+    assert_eq!(
+        response.entries[0].command_id.as_deref(),
+        Some("original-command")
+    );
+}
+
+#[tokio::test]
+async fn classifies_run_preconditions_on_all_formation_reads() {
+    use azami_protocol::azami::v1::{
+        FORMATION_SERVICE_LIST_ASSIGNMENT_REPORTS_SPEC, FORMATION_SERVICE_READ_INBOX_SPEC,
+        FORMATION_SERVICE_READ_RUN_STATUS_SPEC,
+    };
+
+    use super::{ListAssignmentReportsRequest, ReadInboxRequest, ReadRunStatusRequest};
+
+    let mut router = Router::new().route(
+        HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure,
+        post(|| async { handshake_response(1, 1, 1) }),
+    );
+    for path in [
+        FORMATION_SERVICE_READ_RUN_STATUS_SPEC.procedure,
+        FORMATION_SERVICE_READ_INBOX_SPEC.procedure,
+        FORMATION_SERVICE_LIST_ASSIGNMENT_REPORTS_SPEC.procedure,
+    ] {
+        router = router.route(
+            path,
+            post(|| async {
+                (
+                    StatusCode::BAD_REQUEST,
+                    [(header::CONTENT_TYPE, "application/json")],
+                    r#"{"code":"failed_precondition","message":"run_ended"}"#,
+                )
+            }),
+        );
+    }
+    let server = TestServer::start(router).await;
+    let client = client(&server.origin);
+    let errors = [
+        client
+            .read_run_status(ReadRunStatusRequest::default())
+            .await
+            .unwrap_err(),
+        client
+            .read_inbox(ReadInboxRequest::default())
+            .await
+            .unwrap_err(),
+        client
+            .list_assignment_reports(ListAssignmentReportsRequest::default())
+            .await
+            .unwrap_err(),
+    ];
+    for error in errors {
+        assert_eq!(error.code(), "run_ended");
+        assert_eq!(error.exit_code(), 5);
+        assert!(!error.retry_safe());
+    }
+}

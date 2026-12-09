@@ -4,6 +4,7 @@ pub use azami_formation as formation;
 pub use azami_storage::{MigrationFailure, MigrationRemediation, StorageError};
 
 mod config;
+pub mod formation_reads;
 mod metrics;
 pub mod observations;
 mod run_commands;
@@ -319,7 +320,12 @@ pub async fn serve(mut config: Config, hooks: &Hooks) -> io::Result<()> {
         config.token_hashes,
     ));
     let lifecycle = Arc::clone(&workers.lifecycle);
+    let reads = authenticated_api(
+        formation_reads::router(Arc::clone(&lifecycle)),
+        config.token_hashes,
+    );
     let api_service = api(config.token_hashes)
+        .merge(reads)
         .merge(Arc::clone(&workers).router(tls.is_some()))
         .merge(run_commands::router(
             Arc::clone(&lifecycle),

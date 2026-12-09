@@ -1054,18 +1054,17 @@ mod tests {
 
     #[tokio::test]
     async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
-        use crate::observations::{
-            ObservationReport, PaneObservation, ReportOutcome, SessionObservation,
-        };
         use azami_application::{InitialSeating, SeatingCommand};
         use azami_formation::{
             FormationDefinition, RoleId, RunStart, SeatBinding, SeatingActor, SeatingChange,
         };
         use azami_protocol::azami::v1::{
             ApplySeatingPlanRequest, EndRunRequest, ExchangeMemberCredentialRequestOwnedView,
-            HandshakeRequestOwnedView, HandshakeResponseOwnedView,
-            MemberCredentialBindingOwnedView, MemberCredentialRevisionOwnedView, SeatVacate,
-            SeatingChange as WireSeatingChange,
+            HandshakeRequestOwnedView, HandshakeResponseOwnedView, ListAssignmentReportsRequest,
+            ListAssignmentReportsResponse, MemberCredentialBindingOwnedView,
+            MemberCredentialRevisionOwnedView, ObservationContinuityLost, ObservationSnapshot,
+            ObservedSession, ReadInboxRequest, ReadInboxResponse, ReadRunStatusRequest,
+            ReadRunStatusResponse, SeatVacate, SeatingChange as WireSeatingChange,
         };
 
         let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
@@ -1153,36 +1152,13 @@ mod tests {
                 .await
                 .unwrap();
         }
-        transport
-            .connections
-            .connect("node", "generation", WorkerResources::default(), Vec::new());
-        let observe = |generation: &str, sequence, session: &str| {
-            let mut nodes = transport.connections.nodes();
-            let projection = &mut nodes.get_mut("node").unwrap().projection;
-            assert_eq!(
-                projection.report(
-                    "node",
-                    generation,
-                    sequence,
-                    ObservationReport::Snapshot(
-                        [("pane", session), ("other-pane", "other-session")]
-                            .into_iter()
-                            .map(|(pane, session)| PaneObservation {
-                                pane_id: pane.into(),
-                                label: None,
-                                session: Some(SessionObservation {
-                                    session_id: session.into(),
-                                    agent_runtime_id: None,
-                                    activity: None,
-                                }),
-                            })
-                            .collect()
-                    )
-                ),
-                ReportOutcome::Accepted,
-            );
-        };
-        observe("generation", 1, "session");
+        let observation_capabilities = || vec![WORKER_OBSERVATIONS_CAPABILITY.into()];
+        transport.connections.connect(
+            "node",
+            "generation",
+            WorkerResources::default(),
+            observation_capabilities(),
+        );
 
         let expected = RunPrincipal::Member {
             run: run.clone(),
@@ -1190,6 +1166,10 @@ mod tests {
             role: role.clone(),
             binding: binding.clone(),
         };
+        let reads = crate::authenticated_api(
+            crate::formation_reads::router(Arc::clone(&transport.lifecycle)),
+            hashes,
+        );
         let probe = crate::authenticated_api(
             Router::new().route(
                 "/principal",
@@ -1213,6 +1193,7 @@ mod tests {
                 Arc::clone(&transport.connections),
                 hashes,
             ))
+            .merge(reads)
             .layer(axum::Extension(Arc::clone(&transport)));
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         let http = reqwest::Client::builder()
@@ -1226,6 +1207,49 @@ mod tests {
                 .header("content-type", "application/proto")
                 .header("connect-protocol-version", "1")
         };
+        let report_observations = async |generation: &str, sequence, report| {
+            let body = connectrpc::codec::encode_proto(&ReportObservationsRequest {
+                connection_generation: generation.into(),
+                sequence,
+                report: Some(report),
+                ..Default::default()
+            })
+            .unwrap();
+            let response = unary("WorkerService/ReportObservations", worker)
+                .body(body)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let response: ReportObservationsResponse =
+                connectrpc::codec::decode_proto(&response.bytes().await.unwrap()).unwrap();
+            response.outcome.unwrap()
+        };
+        let observe = async |generation: &str, sequence, session: &str| {
+            let panes = [("pane", session), ("other-pane", "other-session")]
+                .into_iter()
+                .map(|(pane, session)| ObservedPane {
+                    pane_id: pane.into(),
+                    session: ObservedSession {
+                        session_id: session.into(),
+                        ..Default::default()
+                    }
+                    .into(),
+                    ..Default::default()
+                })
+                .collect();
+            let report =
+                report_observations_request::Report::Snapshot(Box::new(ObservationSnapshot {
+                    panes,
+                    ..Default::default()
+                }));
+            assert!(matches!(
+                report_observations(generation, sequence, report).await,
+                report_observations_response::Outcome::AcceptedSequence(accepted)
+                    if accepted == sequence
+            ));
+        };
+        observe("generation", 1, "session").await;
         let end_request = |run: &RunId, command_id: &str| {
             connectrpc::codec::encode_proto(&EndRunRequest {
                 run_id: run.0.clone(),
@@ -1443,6 +1467,69 @@ mod tests {
             member_route().send().await.unwrap().status(),
             StatusCode::NO_CONTENT
         );
+        let status_request = connectrpc::codec::encode_proto(&ReadRunStatusRequest {
+            run_id: "run".into(),
+            ..ReadRunStatusRequest::default()
+        })
+        .unwrap();
+        let status = unary("FormationService/ReadRunStatus", token)
+            .body(status_request.clone())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(status.status(), StatusCode::OK);
+        let status: ReadRunStatusResponse =
+            connectrpc::codec::decode_proto(&status.bytes().await.unwrap()).unwrap();
+        assert_eq!(status.open_assignments, 0);
+        let inbox_request = |run_id: &str, member_id: &str| {
+            connectrpc::codec::encode_proto(&ReadInboxRequest {
+                run_id: run_id.into(),
+                member_id: member_id.into(),
+                ..ReadInboxRequest::default()
+            })
+            .unwrap()
+        };
+        let inbox = unary("FormationService/ReadInbox", assignee_token)
+            .body(inbox_request("run", "other-member"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(inbox.status(), StatusCode::OK);
+        let inbox: ReadInboxResponse =
+            connectrpc::codec::decode_proto(&inbox.bytes().await.unwrap()).unwrap();
+        assert_eq!(
+            inbox.entries[0].command_id.as_deref(),
+            Some("assign-fixture")
+        );
+        assert!(inbox.entries[0].delivery_receipts.is_empty());
+        for (run_id, member_id) in [("run", "other-member"), ("another-run", "member")] {
+            let denied = unary("FormationService/ReadInbox", token)
+                .body(inbox_request(run_id, member_id))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+        }
+        let reports = unary("FormationService/ListAssignmentReports", assignee_token)
+            .body(
+                connectrpc::codec::encode_proto(&ListAssignmentReportsRequest {
+                    run_id: "run".into(),
+                    assignment_id: inbox.entries[0].assignment_id.clone(),
+                    ..ListAssignmentReportsRequest::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reports.status(), StatusCode::OK);
+        let reports: ListAssignmentReportsResponse =
+            connectrpc::codec::decode_proto(&reports.bytes().await.unwrap()).unwrap();
+        assert_eq!(
+            reports.reports[0].body.as_deref(),
+            Some("The fixture is verified.")
+        );
+
         // Keep the seat identical across replacement so the generation is
         // the only reason for rejecting the delayed exchange.
         let before_reconnect = prepare(verified_binding("session")).await;
@@ -1450,9 +1537,9 @@ mod tests {
             "node",
             "next-generation",
             WorkerResources::default(),
-            Vec::new(),
+            observation_capabilities(),
         );
-        observe("next-generation", 1, "session");
+        observe("next-generation", 1, "session").await;
         let delayed = exchange(worker, &before_reconnect, verified_binding("session"))
             .send()
             .await
@@ -1463,6 +1550,12 @@ mod tests {
             member_route().send().await.unwrap().status(),
             StatusCode::UNAUTHORIZED
         );
+        let stale_read = unary("FormationService/ReadRunStatus", token)
+            .body(status_request)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(stale_read.status(), StatusCode::UNAUTHORIZED);
         let current = prepare(verified_binding("session")).await;
         assert_eq!(current.0.connection_generation, "next-generation");
         let stale = exchange(worker, &generation, verified_binding("session"))
@@ -1473,20 +1566,17 @@ mod tests {
         assert!(!stale.headers().contains_key(MEMBER_CREDENTIAL_HEADER));
         // Recover the same pane and session without replacing the generation.
         // The original revision must still be rejected.
-        {
-            let mut nodes = transport.connections.nodes();
-            let projection = &mut nodes.get_mut("node").unwrap().projection;
-            assert_eq!(
-                projection.report(
-                    "node",
-                    "next-generation",
-                    2,
-                    ObservationReport::ContinuityLost
-                ),
-                ReportOutcome::SnapshotRequired
-            );
-        }
-        observe("next-generation", 3, "session");
+        let discontinuity = report_observations_request::Report::ContinuityLost(Box::new(
+            ObservationContinuityLost {
+                reason: ObservationContinuityReason::Gap.into(),
+                ..Default::default()
+            },
+        ));
+        assert!(matches!(
+            report_observations("next-generation", 2, discontinuity).await,
+            report_observations_response::Outcome::SnapshotRequired(_)
+        ));
+        observe("next-generation", 3, "session").await;
         let delayed = exchange(worker, &current, verified_binding("session"))
             .send()
             .await
@@ -1510,7 +1600,7 @@ mod tests {
         let worker_proof = prepare(verified_binding("session")).await;
         let operator_proof = prepare(verified_binding("session")).await;
         let member_proof = prepare(verified_binding("session")).await;
-        observe(&refreshed.0.connection_generation, 4, "replacement");
+        observe(&refreshed.0.connection_generation, 4, "replacement").await;
         assert_eq!(
             http.get(format!("{origin}/principal"))
                 .bearer_auth(renewed_token)
@@ -1549,7 +1639,7 @@ mod tests {
         }
         // Keep the Worker and its observations current while closing the Run
         // between the exchange's seat read and the issuance boundary.
-        observe(&refreshed.0.connection_generation, 5, "session");
+        observe(&refreshed.0.connection_generation, 5, "session").await;
         let preparation = prepare(verified_binding("session")).await;
         let snapshot = transport
             .current_member_seat("node", verified_binding("session"))
