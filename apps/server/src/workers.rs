@@ -635,11 +635,15 @@ impl WorkerService for WorkerTransport {
         ctx: RequestContext,
         request: ServiceRequest<'_, MemberCredentialBinding>,
     ) -> ServiceResult<impl Encodable<MemberCredentialRevision> + Send + use<'a>> {
-        let _admission = self.admission.lock().await;
         let node = self.authenticate(&ctx).await?;
         let seat = self
             .current_member_seat(&node, request.to_owned_message())
             .await?;
+        // Replay the Run before admission so other Workers can renew their leases.
+        let _admission = self.admission.lock().await;
+        if self.authenticate(&ctx).await? != node {
+            return Err(ConnectError::unauthenticated("Worker credential rejected"));
+        }
         let (revision, proof) = self
             .connections
             .with_active_projection(&node, |generation, projection| {
@@ -678,7 +682,6 @@ impl WorkerService for WorkerTransport {
         request: ServiceRequest<'_, ExchangeMemberCredentialRequest>,
     ) -> ServiceResult<impl Encodable<ExchangeMemberCredentialResponse> + Send + use<'a>> {
         let request = request.to_owned_message();
-        let _admission = self.admission.lock().await;
         let node = self.authenticate(&ctx).await?;
         let proof = ctx
             .header(MEMBER_PREPARATION_HEADER)
@@ -693,6 +696,10 @@ impl WorkerService for WorkerTransport {
             .into_option()
             .ok_or_else(member_binding_rejected)?;
         let seat = self.current_member_seat(&node, binding).await?;
+        let _admission = self.admission.lock().await;
+        if self.authenticate(&ctx).await? != node {
+            return Err(ConnectError::unauthenticated("Worker credential rejected"));
+        }
         let token = self
             .connections
             .with_active_projection(&node, |generation, projection| {
@@ -1040,6 +1047,19 @@ mod tests {
             session_id: session.into(),
             ..Default::default()
         };
+        // A seat lookup must run independently of the shared admission lock.
+        {
+            let _admission = transport.admission.lock().await;
+            let invalid =
+                MemberCredentialBindingOwnedView::from_owned(&verified_binding("wrong-session"))
+                    .unwrap();
+            let response = unary("WorkerService/PrepareMemberCredential", worker)
+                .body(invalid.into_bytes())
+                .send()
+                .await
+                .expect("seat rejection must not wait for Worker admission");
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        }
         let prepare = async |binding: MemberCredentialBinding| {
             let binding = MemberCredentialBindingOwnedView::from_owned(&binding).unwrap();
             let response = unary("WorkerService/PrepareMemberCredential", worker)
@@ -1101,14 +1121,14 @@ mod tests {
                 .status(),
             StatusCode::UNAUTHORIZED
         );
-        assert_eq!(
-            exchange(worker, &generation, verified_binding("wrong-session"))
+        {
+            let _admission = transport.admission.lock().await;
+            let response = exchange(worker, &generation, verified_binding("wrong-session"))
                 .send()
                 .await
-                .unwrap()
-                .status(),
-            StatusCode::FORBIDDEN
-        );
+                .expect("seat rejection must not wait for Worker admission");
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        }
         let issued = exchange(worker, &generation, verified_binding("session"))
             .send()
             .await
