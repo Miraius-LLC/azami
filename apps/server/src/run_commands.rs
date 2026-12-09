@@ -730,7 +730,7 @@ pub(crate) mod tests {
                 command_id: Some("close-assignment-fixture".into()),
                 causation_id: None,
                 event: RunEvent {
-                    run: run_id,
+                    run: run_id.clone(),
                     transition: RunTransition::CloseAssignment {
                         by: coordinator,
                         assignment: AssignmentId(assigned.assignment_id),
@@ -739,6 +739,26 @@ pub(crate) mod tests {
             }])
             .await
             .unwrap();
+
+        let settled = storage.read_run_events(&run_id).await.unwrap();
+        for (token, run) in [
+            (assignee_token, run_id.0.as_str()),
+            (coordinator_token, "another-run"),
+        ] {
+            let request = connectrpc::codec::encode_proto(&EndRunRequest {
+                run_id: run.into(),
+                command_id: "end-denied".into(),
+                ..Default::default()
+            })
+            .unwrap();
+            let response = unary("FormationService/EndRun", token)
+                .body(request)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        }
+        assert_eq!(storage.read_run_events(&run_id).await.unwrap(), settled);
     }
 
     #[tokio::test]

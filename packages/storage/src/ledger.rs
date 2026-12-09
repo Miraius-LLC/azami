@@ -267,16 +267,16 @@ impl Storage {
         .await
     }
 
-    /// Records a Run termination authorized by the caller.
+    /// Records a Run termination by its Operator or current coordinator.
     ///
-    /// A Member must supply its verified seat binding. An Operator has no
-    /// seat prerequisite. The Run's open Assignments are checked in the same
-    /// transaction as the terminal Event. A matching retry returns the original result.
+    /// The transaction checks the actor's authority, the coordinator's verified
+    /// seat binding, and that the Run has no open Assignments. A matching retry
+    /// returns the original result.
     ///
     /// # Errors
     ///
-    /// Returns an error for an invalid command, a changed Member binding,
-    /// an ended Run, open Assignments, or a failed ledger write.
+    /// Returns an error for an invalid command, an unauthorized actor, a changed
+    /// Member binding, an ended Run, open Assignments, or a failed ledger write.
     pub async fn append_run_end(
         &self,
         entry: &NewLedgerEvent,
@@ -872,6 +872,9 @@ async fn project_command(
         }
         CommandWrite::End { actor, expected } => {
             let projection = Run::replay(&history).map_err(|_| LedgerError::InvalidEvent)?;
+            if projection.is_ended() {
+                return Err(LedgerError::RunEnded);
+            }
             if let (
                 SeatingActor::Member {
                     member,
@@ -888,6 +891,9 @@ async fn project_command(
                     Some(session_id),
                     expected,
                 )?;
+            }
+            if !projection.can_manage_seating(actor) {
+                return Err(LedgerError::RunActorRequired);
             }
             apply_single(projection, first)
         }

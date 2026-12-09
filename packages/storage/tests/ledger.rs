@@ -258,6 +258,50 @@ async fn rejects_stale_member_bindings_for_new_assign_and_report_writes() {
 }
 
 #[tokio::test]
+async fn end_requires_the_run_owner_or_current_coordinator() {
+    let f = Fixture::new().await;
+    let end = f.event("end", "end", LedgerActor::default(), RunTransition::End);
+    let other_operator = SeatingActor::Operator {
+        operator_id: "other-operator".into(),
+    };
+    let assignee = SeatingActor::Member {
+        member: f.worker.clone(),
+        role: RoleId("worker".into()),
+        session_id: f.worker_binding.session_id.clone(),
+    };
+    let before = f.storage.read_run_events(&f.run).await.unwrap();
+    for (actor, binding) in [
+        (&other_operator, None),
+        (&assignee, Some(&f.worker_binding)),
+    ] {
+        assert_eq!(
+            f.storage.append_run_end(&end, actor, binding).await,
+            Err(LedgerError::RunActorRequired),
+        );
+        assert_eq!(f.storage.read_run_events(&f.run).await.unwrap(), before);
+    }
+
+    let ended = f
+        .storage
+        .append_run_end(&end, &f.operator, None)
+        .await
+        .unwrap();
+    assert!(ended.projection.is_ended());
+    let another_end = f.event(
+        "another-end",
+        "another-end",
+        LedgerActor::default(),
+        RunTransition::End,
+    );
+    assert_eq!(
+        f.storage
+            .append_run_end(&another_end, &f.operator, None)
+            .await,
+        Err(LedgerError::RunEnded),
+    );
+}
+
+#[tokio::test]
 async fn ends_once_with_tagged_provenance_and_preserves_the_command_result() {
     let f = Fixture::new().await;
     let end = f.event("end", "end", LedgerActor::default(), RunTransition::End);
