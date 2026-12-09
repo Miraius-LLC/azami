@@ -64,15 +64,54 @@ safety, next commands, and exit status as the terminal diagnostic.
 JSON diagnostic text stays in English. Help and version remain display
 output. Server operational logs stay on standard output, followed by
 the success record when the command completes successfully.
-A failure to write a command result reports `output_failed` and exits with
-status 74. Check the output destination and inspect the command's effects
-before retrying.
+
+### Failure codes and recovery
+
+Use `code` and `exit_code` to classify a failure. The `retry_safe` field
+controls automatic retry eligibility. A command in `next_commands` can
+provide help, diagnosis, or manual recovery.
+
+| CLI code | Exit status | Retry safe | Next action |
+| --- | ---: | --- | --- |
+| `server_failed` | 1 | No | See `azami server --help`. Run `azami server migrate` when the diagnostic calls for a Ledger migration. |
+| `invalid_arguments` | 2 | No | See `azami --help`, `azami server migrate --help` for migration arguments, or `azami run end --help` for invalid Run end requests. |
+| `readiness_check_failed` | 4 | Yes | See `azami server --help` and check the listener and server settings before probing again. |
+| `not_implemented` | 69 | No | See `azami mcp --help` for the MCP placeholder. |
+| `output_failed` | 74 | No | Check the output destination and inspect the command's effects before retrying. See `azami --help`. |
+| `invalid_configuration` | 78 | No | Use `azami config explain` and correct the source named in the diagnostic. |
+
+The following shared client classifications describe Operator and Member
+connection diagnostics and the Run end command.
+
+| Client or Run code | Exit status | Retry safe | Next action |
+| --- | ---: | --- | --- |
+| `client_deadline_exceeded`, `client_unavailable` | 7, 8 respectively | Only when the CLI can repeat the original operation | Use the retry command supplied with the diagnostic and preserve the same arguments and command ID. If no retry command is available, inspect settings with `azami config explain` or see `azami worker --help` for Member connection guidance. |
+| `client_outcome_unknown` | 9 | No | Inspect the outcome. For Run end, a person can recover the result using the supplied `azami run end` command with the original Run ID, command ID, authenticated actor, and server deployment. |
+| `client_endpoint_rejected`, `client_tls_failed` | 10, 11 respectively | No | Use `azami config explain` to inspect the resolved origin and settings. |
+| `client_authentication_failed` | 12 | No | For Operator or Run end diagnostics, use `azami config explain`. For Member connection enrollment guidance, see `azami worker join --help`. |
+| `client_protocol_incompatible`, `client_server_error_unknown` | 13, 14 respectively | No | Check the installed client with `azami --version`. |
+| `client_member_credential_rejected` | 15 | No | Restore the intended Member's Worker binding without changing actors. Member connection diagnostics point to `azami worker --help`. Run end diagnostics point to `azami config explain`. |
+| `run_actor_required` | 6 | No | Check the configured server with `azami config explain` and use an actor authorized for the Run. |
+| `run_not_found` | 5 | No | Verify the Run ID and check the resolved origin with `azami config explain`. |
+| `ledger_event_kind_unavailable` | 5 | No | Check server readiness with `azami server --check-ready` and verify that the Ledger supports the required event. |
+| `ledger_command_conflict`, `run_ended`, `run_has_open_assignments` | 5 | No | Inspect the recorded outcome or outstanding work before choosing a new action. See `azami run end --help` for command arguments. |
+
+The shared client also recognizes the following seating and handover
+rejections with exit status 5 and retry safety false:
+`seating_plan_stale`, `seat_binding_changed`, `target_session_ineligible`,
+`role_occupant_changed`, `seating_plan_conflict`,
+`member_has_open_assignments`, `handover_set_changed`, and
+`coordinator_role_required`. Refresh the relevant Run and binding evidence
+before confirming new intent. An invalid Run RPC argument uses
+`invalid_arguments` and exit status 2.
 
 ### Load and failure classification
 
-Use distinct result codes for a failing test or check and for work interrupted
-by a timeout or resource exhaustion. Mark timeout and resource exhaustion as
-retryable. Retrying uses the existing candidate and work item.
+The CLI failure type also classifies a failed check as `check_failed`
+(exit status 3, retry safety false), a timeout as `timeout` (124, true),
+and resource exhaustion as `resource_exhausted` (75, true). A check
+handler supplies its next command. A retry uses the existing candidate
+and work item.
 
 Place heavy work such as builds, tests, and checks through node resource
 reservation. The server enforces a concurrency limit per node and queues work
