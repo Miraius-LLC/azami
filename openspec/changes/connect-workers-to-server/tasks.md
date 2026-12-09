@@ -7,7 +7,7 @@
 - [x] 1.2 Use the public contract from `extend-plugin-host-services`. Exercise observation snapshots and continuity, conditional send outcomes, and resolved non-secret settings at the Worker boundary.
 - [x] 1.3 Use the registered Worker liveness and reconnect keys from `add-shared-config`. Reuse shared client and delivery settings.
   Use the registered repository-read limit when implementing 2.4 in v0.0.3.
-- [ ] 1.4 Align the picker and Run lifecycle deltas with server-projected observations and per-binding seating preconditions. Use the operator term from the ADR 0008 change.
+- [x] 1.4 Align the picker and Run lifecycle deltas with server-projected observations and per-binding seating preconditions. Use the operator term from the ADR 0008 change.
 
 ## 2. Connect and project
 

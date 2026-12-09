@@ -15,7 +15,7 @@ use the host popup for focus, input, and lifecycle.
 
 #### Scenario: Open from the context of a pane
 
-- **WHEN** the operator invokes the picker from a Herdr pane
+- **WHEN** the caller invokes the picker from a Herdr pane
 - **THEN** the picker opens in a Herdr popup with the pane's workspace context
 - **AND** closing the popup restores focus to the underlying Herdr view
 
@@ -27,28 +27,29 @@ use the host popup for focus, input, and lifecycle.
 ### Requirement: Use the picker to start and manage a Run
 
 The picker SHALL submit each confirmed draft as one
-`extend-run-lifecycle` command with the observation revisions of the
-affected bindings. A seating change SHALL also carry the
-expected seating-plan revision. The server SHALL validate against its current
-observations and apply the complete draft atomically.
+`extend-run-lifecycle` command. It SHALL use the opaque binding revision
+from the server projection for each target session being placed. A seating
+change SHALL also carry the expected seating-plan revision. The server
+SHALL apply the lifecycle's seating preconditions and commit the complete
+draft atomically.
 
 #### Scenario: Start a Run from a selected definition
 
-- **WHEN** the operator selects a Formation definition, chooses panes for
+- **WHEN** the caller selects a Formation definition, chooses panes for
   its Roles, and confirms the draft
 - **THEN** the picker starts a Run with the selected seating and shows the
   result returned by the server
 
 #### Scenario: Change the seating of a running Run
 
-- **WHEN** an authorized operator opens a running Run in the picker
+- **WHEN** the Operator or current coordinator Member opens a running Run in the picker
 - **THEN** the picker shows its current seating as the starting draft
-- **AND** the operator can confirm changes that add, remove, or move panes
+- **AND** the caller can confirm changes that add, remove, or move panes
   within the Run's Roles
 
 #### Scenario: Move a seated session within the same Run
 
-- **WHEN** the operator moves an already seated session whose Member has
+- **WHEN** the caller moves an already seated session whose Member has
   no open Assignments to an available Role in the same Run and confirms
   the valid draft
 - **THEN** the picker submits the source and destination as a move in the
@@ -80,25 +81,25 @@ observations and apply the complete draft atomically.
 
 #### Scenario: Open the picker without a definition
 
-- **WHEN** the operator opens the start flow before choosing a Formation
+- **WHEN** the caller opens the start flow before choosing a Formation
   definition
-- **THEN** the picker directs the operator to select a definition before
+- **THEN** the picker directs the caller to select a definition before
   editing or confirming seating
 
 #### Scenario: The seating plan becomes stale during editing
 
 - **WHEN** the server rejects the expected seating-plan revision after
   seating or an affected Member's open Assignments changed
-- **THEN** the picker explains the conflict and asks the operator to
+- **THEN** the picker explains the conflict and asks the caller to
   review and confirm the refreshed draft
 - **AND** the explanation omits the internal revision
 
 #### Scenario: A pane observation changes before submission
 
-- **WHEN** an affected binding revision in a confirmed start or seating
+- **WHEN** a target binding revision in a confirmed start or seating
   draft is stale
 - **THEN** the server rejects the draft without applying it
-- **AND** the picker refreshes the server view and asks the operator to
+- **AND** the picker refreshes the server view and asks the caller to
   review and confirm the new choices
 
 #### Scenario: An unrelated pane observation changes
@@ -124,7 +125,7 @@ the local user's picker and CLI actions.
 - **AND** the server preserves the owning Operator and records the
   coordinator Member as the actor
 
-#### Scenario: A Run operator confirms a seating change
+#### Scenario: The Operator confirms a seating change
 
 - **WHEN** the Operator submits a permitted change using their own client
   credentials
@@ -166,14 +167,14 @@ selection SHALL use the arrow keys as its sole keyboard controls.
 
 #### Scenario: Change focus before confirming
 
-- **WHEN** the operator changes a pane's draft Role and presses Down
+- **WHEN** the caller changes a pane's draft Role and presses Down
 - **THEN** focus moves to another pane and the first pane's draft choice
   remains in the picker
-- **AND** the Run changes only after the operator confirms the draft
+- **AND** the Run changes only after the caller confirms the draft
 
 #### Scenario: Cancel a seating draft
 
-- **WHEN** the operator changes a Role selection and presses Esc
+- **WHEN** the caller changes a Role selection and presses Esc
 - **THEN** the popup closes and discards the unapplied draft
 - **AND** the server's Run and seating stay unchanged
 
@@ -181,7 +182,7 @@ selection SHALL use the arrow keys as its sole keyboard controls.
 
 - **WHEN** two pane rows in the seating draft select the same Role
 - **THEN** the picker marks both rows and prevents submission
-- **AND** an existing occupant remains selected until the operator
+- **AND** an existing occupant remains selected until the caller
   explicitly changes that row
 
 #### Scenario: Review changes before applying seating
@@ -223,9 +224,11 @@ storage locations, and account names SHALL remain hidden.
 
 The Worker provider SHALL obtain Herdr pane and agent observations using
 the structured host APIs and publish them to the server. The server SHALL
-provide a revisioned observation view used for display and seating
-validation. The picker SHALL read that view through the server client.
-All native observation I/O SHALL stay in the Worker provider.
+provide the revisioned projection defined by `connect-workers-to-server`.
+The picker SHALL read that projection through the shared client for
+display and selection. Only a current pane-to-session binding with a
+binding revision can supply a placement target. All native observation
+I/O SHALL stay in the Worker provider.
 
 #### Scenario: Pane activity changes while the picker is open
 
@@ -245,15 +248,15 @@ Run. The confirmation SHALL default to cancellation.
 
 #### Scenario: Apply seating with Enter
 
-- **WHEN** the operator presses Enter while editing seating
+- **WHEN** the caller presses Enter while editing seating
 - **THEN** the picker submits the seating draft and leaves the Run active
 
 #### Scenario: Disband a running Run
 
-- **WHEN** the follow-up Herdr disband action is available after v0.0.2 and the operator invokes it for a selected Run
+- **WHEN** the follow-up Herdr disband action is available after v0.0.2 and the caller invokes it for a selected Run
 - **THEN** the popup shows the Formation name and Run start time with
   cancellation focused
-- **AND** the Run ends only if the operator explicitly selects and confirms
+- **AND** the Run ends only if the caller explicitly selects and confirms
   the disband action
 
 ### Requirement: Localize the picker in English and Japanese
@@ -265,7 +268,7 @@ and Herdr pane labels SHALL retain their supplied text.
 
 #### Scenario: Open and confirm in Japanese
 
-- **WHEN** the operator opens the picker in Japanese and applies a draft
+- **WHEN** the caller opens the picker in Japanese and applies a draft
 - **THEN** the picker renders controls and the result in Japanese
 - **AND** the Role names defined in the Formation are displayed unchanged
 

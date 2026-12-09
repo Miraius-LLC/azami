@@ -95,21 +95,24 @@ and the command result together, with no partial seating or handover.
 
 ### Requirement: Validate seating against current Worker observations
 
-Run start and seating changes SHALL validate each affected session
-binding against the server's current Worker observations. Commands
-SHALL carry the observed per-binding revisions for their affected
-session bindings. The server SHALL check these preconditions before
-committing any Events, independently of the Run's seating-plan revision.
+A new start or seating command SHALL carry the observed binding
+revision for each placement's target Node, pane, and session. The server
+SHALL validate each target against its current Worker observation before
+committing any Events. A removal without a placement has no target
+observation precondition. The Run's seating-plan revision remains a
+separate precondition for updates to an existing Run. A matching
+authorized retry SHALL return the saved outcome without rechecking
+live observations.
 
 #### Scenario: Reject an outdated session binding
 
-- **WHEN** an affected binding has changed since observation, is stale, or is unavailable
+- **WHEN** a target binding has changed since observation, is stale, or is unavailable
 - **THEN** the server returns `target_session_ineligible` for that entry and commits no Events or command result
 - **AND** the caller can refresh the Worker observation through the shared client
 
 #### Scenario: Keep an unaffected binding valid
 
-- **WHEN** an unrelated pane observation changes while every affected binding remains current
+- **WHEN** an unrelated pane observation changes while every target binding remains current
 - **THEN** that observation alone does not invalidate the command
 
 ### Requirement: Reseat a Member within a Run

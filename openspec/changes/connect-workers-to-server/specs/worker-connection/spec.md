@@ -59,13 +59,12 @@ authorization and actor provenance belong to the Run lifecycle contract.
 
 ### Requirement: Serve one revisioned view of Worker observations
 
-The Worker SHALL obtain structured observations through the host provider
-and report an initial snapshot followed by ordered updates. The server
-SHALL validate their source, expose a revisioned view to clients, and mark
-discontinuous or expired observations stale. The server SHALL expose
-per-binding revisions with the projection consumed by the picker through
-the shared client. The picker and Run lifecycle contracts own seating
-confirmation and freshness checks.
+The Worker SHALL report structured host observations as a snapshot
+followed by ordered updates. The server SHALL validate the source and
+mark discontinuous or expired observations stale. Its projection SHALL
+identify panes within their Node and expose opaque binding revisions
+only for current pane-to-session bindings. The picker reads this
+projection through the shared client.
 
 #### Scenario: Rebuild the view after a gap
 
@@ -75,8 +74,8 @@ confirmation and freshness checks.
 
 #### Scenario: Preserve the revision of an unaffected binding
 
-- **WHEN** an observation changes on an unrelated pane
-- **THEN** the projection retains the revision of the original pane-to-session binding
+- **WHEN** observation continuity is intact and an update leaves a pane bound to the same session
+- **THEN** the projection retains the revision of the unchanged pane-to-session binding
 
 ### Requirement: Record provenance for repository reads
 

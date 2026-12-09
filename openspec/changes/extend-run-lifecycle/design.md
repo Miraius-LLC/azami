@@ -126,13 +126,17 @@ explicit same-Role handover before preparing a new plan. This keeps open work ti
 Role and preserves closed history and earlier attribution after a move.
 The same-Role transfer keeps its separate rules for Assignment handover.
 
-Both initial seating and subsequent seating commands carry the affected
-pane-to-session binding revisions exposed by `connect-workers-to-server`
-through `azami-client`. Validate them against current Worker observations
-before committing any Events. An expired observation, lost continuity,
-missing binding, or changed binding makes that target ineligible.
-Unrelated panes leave the affected revisions unchanged. These
-preconditions are independent of the seating-plan revision.
+For a new command, validate each proposed placement against the
+server's `connect-workers-to-server` projection. Compare the observed
+revision for the target Node, pane, and session to the current binding.
+The application passes the target-binding check into the Ledger write.
+A stale, missing, or changed target makes the command ineligible.
+Vacating a Role has no placement target. A matching authorized retry
+returns the stored outcome without reading live observations again.
+The server's seating update handler supplies the check by comparing
+the confirmed revision to the current Worker binding. The application
+and Ledger also support initial seating with the same precondition.
+The server handler for Run start remains pending.
 
 Use an opaque seating-plan revision derived from the last seating Event
 and the last open-Assignment set change for each Member affected by the

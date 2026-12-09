@@ -16,7 +16,7 @@ defines seating and authorization.
 **Goals**
 
 - Use one picker for initial seating and changes to a running Run.
-- Let the operator review observations from the server, select Roles
+- Let the caller review observations from the server, select Roles
   with arrow keys, and see the result of a Run command.
 - Keep the initial flow focused on observation, Run start, and seating
   changes. Give the disband action its own confirmation after v0.0.2.
@@ -110,7 +110,7 @@ The server owns authority checks, seating rules, preservation of open
 Assignments, and durable Events. Role changes that would strand open work
 must be resolved through the Run's handover rules before they can be applied.
 A draft based on changed seating or unavailable panes remains editable for
-the operator to review before a new confirmation.
+the caller to review before a new confirmation.
 
 The `extend-run-lifecycle` change defines the server operations and their
 failure, retry, and coordinator rules. For a new Run, send one command
@@ -119,11 +119,10 @@ Role. For an active Run, send one command with the confirmed additions,
 removals, and moves and the opaque seating-plan revision from the edited
 view. A seating change or a change to an affected Member's open
 Assignments invalidates that revision.
-Include the revision of each affected pane-to-session binding from the
-same server view in both start and seating plans. The server compares
-those revisions with its current Worker observations before applying the
-command. Changes to affected bindings require refresh and confirmation.
-Updates to unrelated panes leave the draft valid. A move of an already seated
+Use the binding revisions in the same server view to form each
+placement precondition described by `extend-run-lifecycle`. A changed,
+stale, or unavailable target binding requires refresh and confirmation.
+Unrelated pane updates leave those preconditions valid. A move of an already seated
 session to another Role is an explicit reseating operation from the
 lifecycle contract. Show its source and
 destination before confirmation. The server owns validation of final
@@ -145,7 +144,7 @@ command ID.
 
 Each Role has one seat. If several panes select it, mark the affected rows
 and keep Enter from submitting while the conflict remains. Keep the current
-occupant's choice until the operator explicitly changes it. Show additions,
+occupant's choice until the caller explicitly changes it. Show additions,
 removals, and moves before Enter applies the draft. If a concurrent update
 changes an occupant, request a review of the refreshed draft.
 
@@ -158,10 +157,13 @@ and reports its normalized pane, agent, and activity observations to the
 server. The server maintains one authoritative, revisioned view for
 picker display and seating validation.
 
-The CLI reads and refreshes the `connect-workers-to-server` observation
-view through `add-server-client`. All native Herdr observation I/O
-belongs to the Worker provider. Use the same view for the displayed
-choices and the affected binding revisions in the confirmed plan.
+The picker uses the shared client's `ReadPickerView` contract for
+server-projected panes and, when a Run is selected, its Roles and seating.
+Stale panes can appear in the display. Only current bindings with a
+revision can be selected as placement targets. The picker uses that same
+view when confirming a draft. All native Herdr observation I/O belongs to
+the Worker provider. The shared client call exists. The live server read
+handler and picker integration remain pending.
 
 ### Make activity useful in a small terminal
 
@@ -315,5 +317,5 @@ The follow-up picker reads that outcome from the server client.
   agent integrations? In v0.9.5 the record provides semantic status with
   optional titles and extensible metadata; the picker can display a model
   or richer activity only when a source supplies it.
-- Where should the start flow direct an operator to author a Formation when
+- Where should the start flow direct the caller to author a Formation when
   no definitions are available?

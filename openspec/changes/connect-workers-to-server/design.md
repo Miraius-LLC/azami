@@ -59,7 +59,7 @@ replacement fences the older connection. Lease expiry or fencing invalidates
 its current observations while preserving durable work and evidence. Use the
 shared client's bounded setup and unary deadlines. The Worker owns stream
 lifetime and bounded, jittered reconnect backoff. Incompatible peers and
-revoked pairings need operator action. A transient failure resumes with the
+revoked pairings need Operator action. A transient failure resumes with the
 same Node binding.
 
 ### Issue short-lived Member credentials
@@ -99,9 +99,9 @@ and inspect Run state. Recovery neither replays the failed command nor
 switches actors.
 [Server client credential recovery](../add-server-client/design.md)
 
-`extend-run-lifecycle` owns operator and coordinator command authorization,
-the Run start and end Events, and actor provenance. The ADR 0008 change owns
-the term definitions in `CONTEXT.md`. `add-message-delivery` owns the record
+`extend-run-lifecycle` owns command authorization for the Operator and the
+current coordinator Member, the Run start and end Events, and actor
+provenance. Use the Operator definition in [the context glossary](../../../CONTEXT.md). `add-message-delivery` owns the record
 of Member guidance message keys and named arguments. The `azami-i18n`
 change owns the catalog and Worker-side rendering.
 
@@ -119,14 +119,17 @@ or an expired lease makes retained evidence stale. Session-specific quota
 stops require runtime evidence tied to that session. Account telemetry is
 context. Observations establish neither authorization nor a Delivery Receipt.
 
-The picker reads the server projection through the shared client. The
-server assigns a revision to each affected pane-to-session binding and
-exposes it with the observation. Binding revisions are separate from
-command IDs and Ledger sequences. The picker and Run lifecycle contracts
-own carrying these revisions in the confirmed plan and checking them before
-committing seating changes. An update to an unrelated pane does not change
-the selected binding revision. The provider checks the live binding again
-at the input submission boundary under the host services contract.
+The server projection tracks an opaque revision for each pane binding.
+With continuity intact, activity or label changes preserve the revision
+when the pane still binds to the same session. Session replacement or
+restoration after loss of continuity supplies a new revision. The shared
+client's `ReadPickerView` contract exposes a revision only for current
+bindings, with Node-scoped pane identity and freshness. The projection and
+shared client call exist. Connecting the Worker observation stream to the
+projection and serving the picker view from the live server remain pending.
+The picker and Run lifecycle contracts own command preconditions. The
+provider checks the live binding again at input submission under the
+host services contract.
 [Server client observation boundary](../add-server-client/design.md)
 
 ### Repository evidence
