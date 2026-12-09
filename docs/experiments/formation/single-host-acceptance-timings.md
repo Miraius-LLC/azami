@@ -70,23 +70,31 @@ commands as **not measured**.
 ## Collect delivery times
 
 Read the fixture Ledger after the sampled activity settles. For the default
-fixture, this read-only query selects the correlation fields and timestamps.
+fixture, this read-only query selects the correlation fields and timestamps
+from version 1 Events. Each transition wraps its fields under the Event name.
+For example, a reservation can contain
+`{"delivery_offer_reserved":{"delivery":"delivery-1","generation":"generation-1"}}`.
 Keep the CSV private and substitute neutral aliases in the public record.
 
 ```sh
 sqlite3 -readonly -header -csv "$fixture/azami.db" <<'SQL'
 SELECT sequence, run_id, event_id, event_type,
        CASE event_type
-         WHEN 'delivery_receipt_recorded' THEN json_extract(transition, '$.delivery_id')
-         ELSE json_extract(transition, '$.delivery')
+         WHEN 'delivery_offer_reserved'
+           THEN json_extract(transition, '$.delivery_offer_reserved.delivery')
+         WHEN 'delivery_receipt_recorded'
+           THEN json_extract(transition, '$.delivery_receipt_recorded.delivery_id')
+         WHEN 'delivery_deferred'
+           THEN json_extract(transition, '$.delivery_deferred.delivery')
        END AS delivery_id,
-       json_extract(transition, '$.stage') AS receipt_stage,
-       json_extract(transition, '$.source') AS receipt_source,
+       json_extract(transition, '$.delivery_receipt_recorded.stage') AS receipt_stage,
+       json_extract(transition, '$.delivery_receipt_recorded.source') AS receipt_source,
        occurred_at AS event_ms, source_at AS source_ms
 FROM azami_ledger_events
-WHERE event_type IN (
-  'delivery_offer_reserved', 'delivery_receipt_recorded', 'delivery_deferred'
-)
+WHERE schema_version = 1
+  AND event_type IN (
+    'delivery_offer_reserved', 'delivery_receipt_recorded', 'delivery_deferred'
+  )
 ORDER BY sequence;
 SQL
 ```
