@@ -2000,6 +2000,7 @@ mod tests {
         // Keep the seat identical across replacement so the generation is
         // the only reason for rejecting the delayed exchange.
         let before_reconnect = prepare(verified_binding("session")).await;
+        let history = transport.storage.read_run_events(&run).await.unwrap();
         transport.connections.connect(
             "node",
             "next-generation",
@@ -2023,6 +2024,16 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(stale_read.status(), StatusCode::UNAUTHORIZED);
+        let stale_end = unary("FormationService/EndRun", token)
+            .body(end_request(&run, "end-with-stale-credential"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(stale_end.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            transport.storage.read_run_events(&run).await.unwrap(),
+            history
+        );
         let current = prepare(verified_binding("session")).await;
         assert_eq!(current.0.connection_generation, "next-generation");
         let stale = exchange(worker, &generation, verified_binding("session"))
