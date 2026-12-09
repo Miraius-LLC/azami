@@ -21,7 +21,11 @@ struct Fixture {
 }
 
 async fn seated_run() -> Fixture {
-    let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
+    seated_run_in("sqlite://:memory:").await
+}
+
+async fn seated_run_in(database: &str) -> Fixture {
+    let storage = Arc::new(Storage::connect(database).await.unwrap());
     storage.migrate(MigrationMode::Explicit).await.unwrap();
     let _reader = storage.register_ledger_reader().await.unwrap().unwrap();
     let lifecycle = RunLifecycle::new(Arc::clone(&storage));
@@ -385,7 +389,12 @@ async fn receipts_replay_once_and_keep_hook_proof_separate_from_pane_handoff() {
         DeliveryHookEvidence, DeliveryId, DeliveryReceiptStage, TransitionError,
     };
 
-    let f = seated_run().await;
+    // Exercise concurrent writers with the same file-backed SQLite mode as
+    // the server. Shared-cache in-memory databases can return SQLITE_LOCKED
+    // instead of waiting for a writer to commit.
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("receipts.sqlite");
+    let f = seated_run_in(&format!("sqlite://{}?mode=rwc", path.display())).await;
     let RunPrincipal::Member {
         member, binding, ..
     } = &f.assignee
