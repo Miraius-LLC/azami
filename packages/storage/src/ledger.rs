@@ -79,6 +79,7 @@ pub enum LedgerError {
     WorkerCredentialRejected,
     RunEnded,
     DeliveryTransition(TransitionError),
+    AssignmentClosure(TransitionError),
     RunHasOpenAssignments,
     TargetSessionIneligible,
     ContainsSecret,
@@ -107,6 +108,12 @@ impl LedgerError {
             Self::WorkerCredentialRejected => "worker_credential_rejected",
             Self::RunEnded => "run_ended",
             Self::DeliveryTransition(_) => "delivery_invalid_transition",
+            Self::AssignmentClosure(error) => match error {
+                TransitionError::UnknownAssignment => "assignment_not_found",
+                TransitionError::AssignmentClosed => "assignment_already_closed",
+                TransitionError::ResultRequired => "assignment_result_required",
+                _ => "ledger_invalid_event",
+            },
             Self::RunHasOpenAssignments => "run_has_open_assignments",
             Self::TargetSessionIneligible => "target_session_ineligible",
             Self::ContainsSecret => "ledger_contains_secret",
@@ -150,7 +157,7 @@ impl std::fmt::Display for LedgerError {
             }
             Self::WorkerCredentialRejected => f.write_str("Worker credential rejected."),
             Self::RunEnded => f.write_str("The Run has ended."),
-            Self::DeliveryTransition(error) => error.fmt(f),
+            Self::DeliveryTransition(error) | Self::AssignmentClosure(error) => error.fmt(f),
             Self::RunHasOpenAssignments => f.write_str("The Run has open Assignments."),
             Self::TargetSessionIneligible => {
                 f.write_str("Refresh the Worker observation and select an eligible session.")
@@ -212,11 +219,11 @@ impl Storage {
         self.write_command(entries, CommandWrite::Regular).await
     }
 
-    /// Writes an Assignment or report from a Member whose seat was already
-    /// verified by the caller's authorization policy.
+    /// Writes an Assignment, report, or result acceptance from a Member.
     ///
     /// An original write requires the same binding in the transaction's Run
-    /// projection. A matching committed retry returns its recorded result.
+    /// projection. Closure retries also require a current binding. A matching
+    /// committed retry returns its recorded result.
     ///
     /// # Errors
     ///
@@ -229,7 +236,9 @@ impl Storage {
     ) -> Result<LedgerCommandResult, LedgerError> {
         if !matches!(
             entry.event.transition,
-            RunTransition::IssueAssignment { .. } | RunTransition::RecordReport { .. }
+            RunTransition::IssueAssignment { .. }
+                | RunTransition::RecordReport { .. }
+                | RunTransition::CloseAssignment { .. }
         ) {
             return Err(LedgerError::InvalidCommand);
         }
@@ -888,6 +897,24 @@ fn apply_single(mut run: Run, entry: &NewLedgerEvent) -> Result<Run, LedgerError
     run.apply(&entry.event).map_err(|error| match error {
         TransitionError::RunEnded => LedgerError::RunEnded,
         TransitionError::RunHasOpenAssignments => LedgerError::RunHasOpenAssignments,
+        TransitionError::CoordinatorRequired
+            if matches!(
+                entry.event.transition,
+                RunTransition::CloseAssignment { .. }
+            ) =>
+        {
+            LedgerError::RunActorRequired
+        }
+        TransitionError::UnknownAssignment
+        | TransitionError::AssignmentClosed
+        | TransitionError::ResultRequired
+            if matches!(
+                entry.event.transition,
+                RunTransition::CloseAssignment { .. }
+            ) =>
+        {
+            LedgerError::AssignmentClosure(error)
+        }
         _ => LedgerError::InvalidEvent,
     })?;
     Ok(run)
@@ -922,6 +949,28 @@ async fn append_command(
         .await
         .map_err(|_| LedgerError::Write)?;
     if let Some(range) = recorded_range(&mut transaction, command).await? {
+        if let CommandWrite::BoundMember { expected, .. } = &write
+            && matches!(
+                first.event.transition,
+                RunTransition::CloseAssignment { .. }
+            )
+        {
+            let history = read(&mut *transaction, run, i64::MAX).await?;
+            let projection = Run::replay(
+                &history
+                    .into_iter()
+                    .map(|row| row.entry.event)
+                    .collect::<Vec<_>>(),
+            )
+            .map_err(|_| LedgerError::InvalidEvent)?;
+            require_member_binding(
+                &projection,
+                first.actor.member.as_ref(),
+                first.actor.role.as_ref(),
+                first.actor.session_id.as_deref(),
+                expected,
+            )?;
+        }
         let result = replay_result(
             &mut transaction,
             command,

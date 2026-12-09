@@ -365,6 +365,66 @@ async fn assigns_and_reports_only_for_the_authorized_current_member() {
         assigned,
     );
 
+    let close = RunCommand {
+        run: &run,
+        command_id: "close",
+        occurred_at: 5,
+    };
+    let operator = RunPrincipal::deployment_operator();
+    for caller in [&assignee, &stale_leader, &operator, &RunPrincipal::Worker] {
+        assert!(matches!(
+            lifecycle
+                .close_assignment(&close, caller, &assignment.id)
+                .await,
+            Err(RunCommandError::Authorization(
+                RunAuthorizationError::Denied
+            ))
+        ));
+    }
+    let other_run = RunId("other-run".into());
+    let wrong_run = RunCommand {
+        run: &other_run,
+        ..close
+    };
+    assert!(matches!(
+        lifecycle
+            .close_assignment(&wrong_run, &leader, &assignment.id)
+            .await,
+        Err(RunCommandError::Authorization(
+            RunAuthorizationError::Denied
+        ))
+    ));
+    assert!(matches!(
+        lifecycle
+            .close_assignment(&close, &leader, &assignment.id)
+            .await,
+        Err(RunCommandError::Ledger(LedgerError::AssignmentClosure(
+            azami_formation::TransitionError::ResultRequired
+        )))
+    ));
+    lifecycle
+        .report(
+            &RunCommand {
+                command_id: "progress",
+                occurred_at: 3,
+                run: &run,
+            },
+            &assignee,
+            &assignment.id,
+            ReportId("progress".into()),
+            ReportKind::Progress,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        lifecycle
+            .close_assignment(&close, &leader, &assignment.id)
+            .await,
+        Err(RunCommandError::Ledger(LedgerError::AssignmentClosure(
+            azami_formation::TransitionError::ResultRequired
+        )))
+    ));
+
     let report = RunCommand {
         run: &run,
         command_id: "report",
@@ -418,7 +478,7 @@ async fn assigns_and_reports_only_for_the_authorized_current_member() {
         Err(RunCommandError::Ledger(LedgerError::RunHasOpenAssignments))
     ));
     let events = storage.read_run_events(&run).await.unwrap();
-    assert_eq!(events.len(), initial_event_count + 2);
+    assert_eq!(events.len(), initial_event_count + 3);
     let recorded = events.last().unwrap();
     assert_eq!(recorded.entry.actor.member, Some(member.clone()));
     assert_eq!(
@@ -426,36 +486,81 @@ async fn assigns_and_reports_only_for_the_authorized_current_member() {
         Some(binding.session_id.as_str())
     );
 
+    let settled = lifecycle
+        .close_assignment(&close, &leader, &assignment.id)
+        .await
+        .unwrap();
+    assert!(
+        settled
+            .projection
+            .assignment(&assignment.id)
+            .unwrap()
+            .is_closed()
+    );
+    let retry = RunCommand {
+        occurred_at: 6,
+        ..close
+    };
+    assert_eq!(
+        lifecycle
+            .close_assignment(&retry, &leader, &assignment.id)
+            .await
+            .unwrap(),
+        settled
+    );
+    assert!(matches!(
+        lifecycle
+            .close_assignment(&retry, &assignee, &assignment.id)
+            .await,
+        Err(RunCommandError::Authorization(
+            RunAuthorizationError::Denied
+        ))
+    ));
+    assert!(matches!(
+        lifecycle
+            .close_assignment(&retry, &leader, &AssignmentId("different".into()))
+            .await,
+        Err(RunCommandError::Ledger(LedgerError::CommandConflict))
+    ));
+    let new_close = RunCommand {
+        command_id: "new-close",
+        ..retry
+    };
+    assert!(matches!(
+        lifecycle
+            .close_assignment(&new_close, &leader, &assignment.id)
+            .await,
+        Err(RunCommandError::Ledger(LedgerError::AssignmentClosure(
+            azami_formation::TransitionError::AssignmentClosed
+        )))
+    ));
+    let settled_history = storage.read_run_events(&run).await.unwrap();
+    assert_eq!(settled_history.len(), events.len() + 1);
     let RunPrincipal::Member {
-        member: coordinator,
+        binding: stale_binding,
         ..
-    } = &leader
+    } = &stale_leader
     else {
         panic!("the coordinator is a Member");
     };
-    storage
-        .append_run_event(&NewLedgerEvent {
-            event_id: "close".into(),
-            occurred_at: 5,
-            source_at: None,
-            actor: LedgerActor {
-                member: Some(coordinator.clone()),
-                ..LedgerActor::default()
-            },
-            node_id: None,
-            command_id: None,
-            causation_id: None,
-            event: RunEvent {
-                run: run.clone(),
-                transition: RunTransition::CloseAssignment {
-                    by: coordinator.clone(),
-                    assignment: assignment.id.clone(),
-                },
-            },
-        })
-        .await
-        .unwrap();
+    assert!(matches!(
+        storage
+            .append_bound_member_command(&settled_history.last().unwrap().entry, stale_binding)
+            .await,
+        Err(LedgerError::SeatBindingChanged)
+    ));
+
     lifecycle.end(&end, &leader).await.unwrap();
+    for command in [&retry, &new_close] {
+        assert!(matches!(
+            lifecycle
+                .close_assignment(command, &leader, &assignment.id)
+                .await,
+            Err(RunCommandError::Authorization(
+                RunAuthorizationError::RunEnded
+            ))
+        ));
+    }
     let ended_history = storage.read_run_events(&run).await.unwrap();
     let assign_retry = lifecycle.assign(&assign, &leader, assignment.clone()).await;
     let report_retry = lifecycle

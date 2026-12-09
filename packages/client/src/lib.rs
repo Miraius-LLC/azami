@@ -6,19 +6,20 @@ use std::{error::Error, fmt, io, net::IpAddr, sync::Arc, time::Duration};
 
 pub use azami_protocol::azami::v1::{
     ApplySeatingPlanRequest, ApplySeatingPlanResponse, AssignmentReport,
-    BindDeliverySessionRequest, CreateAssignmentRequest, CreateAssignmentResponse, Delivery,
-    DeliveryAction, DeliveryDeferralReason, DeliveryHookEvidence, DeliveryReceipt, EndRunRequest,
-    EndRunResponse, InboxEntry, InboxEntryKind, ListAssignmentReportsRequest,
-    ListAssignmentReportsResponse, MemberCredentialBinding, MemberCredentialRevision,
-    ObservationContinuityLost, ObservationContinuityReason, ObservationFreshness,
-    ObservationSnapshot, ObservedPane, ObservedSession, PickerPaneObservation, PickerSeat,
-    PickerSeating, ReadInboxRequest, ReadInboxResponse, ReadPickerViewRequest,
-    ReadPickerViewResponse, ReadRunStatusRequest, ReadRunStatusResponse, ReceiptSource,
-    ReceiptStage, RecordDeliveryReceiptRequest, ReportDeliveryDeferralRequest, ReportKind, SeatAdd,
-    SeatReseat, SeatTarget, SeatTransfer, SeatVacate, SeatingChange, SeatingIssue,
-    SeatingIssueReason, SeatingRecoveryAction, StartRunRequest, StartRunResponse,
-    SubmitReportRequest, SubmitReportResponse, WorkerHandshake, WorkerResources,
-    report_observations_request::Report as WorkerObservationReport, seating_change,
+    BindDeliverySessionRequest, CloseAssignmentRequest, CloseAssignmentResponse,
+    CreateAssignmentRequest, CreateAssignmentResponse, Delivery, DeliveryAction,
+    DeliveryDeferralReason, DeliveryHookEvidence, DeliveryReceipt, EndRunRequest, EndRunResponse,
+    InboxEntry, InboxEntryKind, ListAssignmentReportsRequest, ListAssignmentReportsResponse,
+    MemberCredentialBinding, MemberCredentialRevision, ObservationContinuityLost,
+    ObservationContinuityReason, ObservationFreshness, ObservationSnapshot, ObservedPane,
+    ObservedSession, PickerPaneObservation, PickerSeat, PickerSeating, ReadInboxRequest,
+    ReadInboxResponse, ReadPickerViewRequest, ReadPickerViewResponse, ReadRunStatusRequest,
+    ReadRunStatusResponse, ReceiptSource, ReceiptStage, RecordDeliveryReceiptRequest,
+    ReportDeliveryDeferralRequest, ReportKind, SeatAdd, SeatReseat, SeatTarget, SeatTransfer,
+    SeatVacate, SeatingChange, SeatingIssue, SeatingIssueReason, SeatingRecoveryAction,
+    StartRunRequest, StartRunResponse, SubmitReportRequest, SubmitReportResponse, WorkerHandshake,
+    WorkerResources, report_observations_request::Report as WorkerObservationReport,
+    seating_change,
 };
 use azami_protocol::azami::v1::{
     EnrollRequest, EnrollmentScope, EnrollmentServiceClient, ExchangeMemberCredentialRequest,
@@ -128,6 +129,9 @@ impl RunRejection {
             "ledger_event_kind_unavailable",
             "run_ended",
             "run_has_open_assignments",
+            "assignment_not_found",
+            "assignment_already_closed",
+            "assignment_result_required",
             "seating_plan_stale",
             "seat_binding_changed",
             "target_session_ineligible",
@@ -1023,6 +1027,27 @@ impl Client {
             async |client, options| {
                 client
                     .create_assignment_with_options(request.clone(), options)
+                    .await
+                    .map(|response| response.into_owned())
+            },
+        )
+        .await
+    }
+
+    /// Accept a recorded result as the current coordinator.
+    ///
+    /// Recover an uncertain outcome with the original command ID and actor.
+    pub async fn close_assignment(
+        &self,
+        request: CloseAssignmentRequest,
+    ) -> Result<CloseAssignmentResponse, ClientError> {
+        self.formation_unary(
+            ReplayPolicy::Mutation,
+            None,
+            |error| self.classify_run_rpc_error(error),
+            async |client, options| {
+                client
+                    .close_assignment_with_options(request.clone(), options)
                     .await
                     .map(|response| response.into_owned())
             },

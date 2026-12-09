@@ -294,6 +294,26 @@ impl RunLifecycle {
         .await
     }
 
+    /// Accepts a recorded result as the current coordinator.
+    ///
+    /// # Errors
+    /// Returns a typed error if the coordinator is unauthorized, the Assignment
+    /// cannot be closed, or the ledger write fails.
+    pub async fn close_assignment(
+        &self,
+        command: &RunCommand<'_>,
+        principal: &RunPrincipal,
+        assignment: &AssignmentId,
+    ) -> Result<LedgerCommandResult, RunCommandError> {
+        self.write_member_command(command, principal, RunIntent::CloseAssignment, None, |by| {
+            RunTransition::CloseAssignment {
+                by,
+                assignment: assignment.clone(),
+            }
+        })
+        .await
+    }
+
     /// Applies a confirmed seating plan under shared Run authorization.
     ///
     /// # Errors
@@ -390,9 +410,11 @@ impl RunLifecycle {
             return Err(RunCommandError::MissingRun);
         }
 
+        // Closure always requires the current coordinator, even for a retry.
         let recorded = history
             .iter()
-            .position(|record| record.entry.command_id.as_deref() == Some(command.command_id));
+            .position(|record| record.entry.command_id.as_deref() == Some(command.command_id))
+            .filter(|_| !matches!(intent, RunIntent::CloseAssignment));
 
         // A recorded seating plan can change its caller's own Role or binding.
         // Check the identity in the state preceding that plan. The ledger still

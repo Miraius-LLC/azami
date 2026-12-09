@@ -727,6 +727,9 @@ async fn classifies_only_known_run_rejections_as_actionable() {
             "ledger_event_kind_unavailable",
             "run_ended",
             "run_has_open_assignments",
+            "assignment_not_found",
+            "assignment_already_closed",
+            "assignment_result_required",
             "seating_plan_stale",
             "seat_binding_changed",
             "target_session_ineligible",
@@ -827,9 +830,10 @@ fn run_rejection_reads_recovery_from_a_known_seating_detail() {
 }
 
 #[tokio::test]
-async fn writes_assignments_and_reports_with_the_original_member_credential() {
+async fn writes_assignments_reports_and_closure_with_the_original_member_credential() {
     use azami_protocol::azami::v1::{
-        CreateAssignmentRequest, CreateAssignmentResponse,
+        CloseAssignmentRequest, CloseAssignmentResponse, CreateAssignmentRequest,
+        CreateAssignmentResponse, FORMATION_SERVICE_CLOSE_ASSIGNMENT_SPEC,
         FORMATION_SERVICE_CREATE_ASSIGNMENT_SPEC, FORMATION_SERVICE_SUBMIT_REPORT_SPEC, ReportKind,
         SubmitReportRequest, SubmitReportResponse,
     };
@@ -848,6 +852,12 @@ async fn writes_assignments_and_reports_with_the_original_member_credential() {
         assignment_id: "assignment-fixture".into(),
         kind: ReportKind::Result.into(),
         body: "The outcome is verified.".into(),
+        ..Default::default()
+    };
+    let close = CloseAssignmentRequest {
+        command_id: "close-fixture".into(),
+        run_id: "run-fixture".into(),
+        assignment_id: "assignment-fixture".into(),
         ..Default::default()
     };
     let router = Router::new()
@@ -891,6 +901,24 @@ async fn writes_assignments_and_reports_with_the_original_member_credential() {
                     })
                 }
             }),
+        )
+        .route(
+            FORMATION_SERVICE_CLOSE_ASSIGNMENT_SPEC.procedure,
+            post({
+                let expected = close.clone();
+                move |headers: HeaderMap, body: Bytes| async move {
+                    assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture-member");
+                    assert_eq!(
+                        CloseAssignmentRequest::decode(&mut body.as_ref()).unwrap(),
+                        expected
+                    );
+                    protobuf(&CloseAssignmentResponse {
+                        run_id: expected.run_id,
+                        assignment_id: expected.assignment_id,
+                        ..Default::default()
+                    })
+                }
+            }),
         );
     let server = TestServer::start(router).await;
     let client = Client::new(
@@ -912,6 +940,9 @@ async fn writes_assignments_and_reports_with_the_original_member_credential() {
         client.submit_report(report).await.unwrap().report_id,
         "report-fixture"
     );
+    let closed = client.close_assignment(close).await.unwrap();
+    assert_eq!(closed.run_id, "run-fixture");
+    assert_eq!(closed.assignment_id, "assignment-fixture");
 }
 
 #[tokio::test]

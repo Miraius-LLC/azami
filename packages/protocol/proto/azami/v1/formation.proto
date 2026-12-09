@@ -94,6 +94,9 @@ service FormationService {
   // Record a progress or result report from the assigned Member.
   rpc SubmitReport(SubmitReportRequest) returns (SubmitReportResponse);
 
+  // Accept a result and close a non-code Assignment as the current coordinator.
+  rpc CloseAssignment(CloseAssignmentRequest) returns (CloseAssignmentResponse);
+
   // Apply a confirmed batch of seating changes to an existing Run.
   rpc ApplySeatingPlan(ApplySeatingPlanRequest) returns (ApplySeatingPlanResponse);
 
@@ -593,6 +596,20 @@ message SubmitReportRequest {
 message SubmitReportResponse {
   // Stable report identifier, including when the command is retried.
   string report_id = 1;
+}
+
+// Accepts a recorded result for an Assignment without a code candidate.
+message CloseAssignmentRequest {
+  // Caller-chosen command ID. Reuse it when retrying the same operation.
+  string command_id = 1;
+  string run_id = 2;
+  string assignment_id = 3;
+}
+
+// Confirms the recorded closure, including on a matching retry.
+message CloseAssignmentResponse {
+  string run_id = 1;
+  string assignment_id = 2;
 }
 
 // Applies a complete confirmed seating plan under the caller's current authority.

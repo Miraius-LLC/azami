@@ -27,6 +27,7 @@ pub enum RunIntent<'a> {
     Inbox { recipient: &'a MemberId },
     Assign { assignee: &'a MemberId },
     Report { assignment: &'a AssignmentId },
+    CloseAssignment,
     ReadReports { assignment: &'a AssignmentId },
     Seat,
     End,
@@ -124,6 +125,7 @@ impl RunPrincipal {
                             && (coordinator || matches!(&actor, SeatingActor::Operator { .. })))
                 })
             }
+            RunIntent::CloseAssignment => coordinator,
             RunIntent::Seat | RunIntent::End => {
                 coordinator || matches!(&actor, SeatingActor::Operator { .. })
             }

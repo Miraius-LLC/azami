@@ -16,9 +16,10 @@ use azami_formation::{
     RunId, RunStart, SeatBinding, SeatingChange,
 };
 use azami_protocol::azami::v1::{
-    ApplySeatingPlanRequest, ApplySeatingPlanResponse, CreateAssignmentRequest,
-    CreateAssignmentResponse, Delivery, DeliveryAction, EndRunRequest, EndRunResponse,
-    FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC, FORMATION_SERVICE_CREATE_ASSIGNMENT_SPEC,
+    ApplySeatingPlanRequest, ApplySeatingPlanResponse, CloseAssignmentRequest,
+    CloseAssignmentResponse, CreateAssignmentRequest, CreateAssignmentResponse, Delivery,
+    DeliveryAction, EndRunRequest, EndRunResponse, FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC,
+    FORMATION_SERVICE_CLOSE_ASSIGNMENT_SPEC, FORMATION_SERVICE_CREATE_ASSIGNMENT_SPEC,
     FORMATION_SERVICE_END_RUN_SPEC, FORMATION_SERVICE_READ_PICKER_VIEW_SPEC,
     FORMATION_SERVICE_START_RUN_SPEC, FORMATION_SERVICE_SUBMIT_REPORT_SPEC, Message, PickerSeat,
     PickerSeating, ReadPickerViewRequest, ReadPickerViewResponse, ReportKind as WireReportKind,
@@ -42,6 +43,7 @@ pub(crate) fn router(
     let end = FORMATION_SERVICE_END_RUN_SPEC;
     let seat = FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC;
     let assign = FORMATION_SERVICE_CREATE_ASSIGNMENT_SPEC;
+    let close = FORMATION_SERVICE_CLOSE_ASSIGNMENT_SPEC;
     let report = FORMATION_SERVICE_SUBMIT_REPORT_SPEC;
     let service =
         connectrpc::Router::new()
@@ -96,6 +98,17 @@ pub(crate) fn router(
                 }),
             )
             .route(
+                close.service(),
+                close.method(),
+                FnHandler::new({
+                    let lifecycle = Arc::clone(&lifecycle);
+                    move |context, request| {
+                        let lifecycle = Arc::clone(&lifecycle);
+                        async move { close_assignment(&lifecycle, hashes, context, request).await }
+                    }
+                }),
+            )
+            .route(
                 report.service(),
                 report.method(),
                 FnHandler::new({
@@ -123,6 +136,7 @@ pub(crate) fn router(
         .route_service(view.procedure, service.clone())
         .route_service(end.procedure, service.clone())
         .route_service(assign.procedure, service.clone())
+        .route_service(close.procedure, service.clone())
         .route_service(report.procedure, service.clone())
         .route_service(seat.procedure, service)
 }
@@ -380,6 +394,40 @@ async fn create_assignment(
     }))
 }
 
+async fn close_assignment(
+    lifecycle: &RunLifecycle,
+    hashes: TokenHashes,
+    context: RequestContext,
+    request: CloseAssignmentRequest,
+) -> ServiceResult<CloseAssignmentResponse> {
+    let principal = principal(hashes, &context).await?;
+    if request.run_id.trim().is_empty()
+        || request.assignment_id.trim().is_empty()
+        || request.command_id.trim().is_empty()
+    {
+        return Err(ConnectError::invalid_argument("invalid_arguments"));
+    }
+    let run = RunId(request.run_id);
+    let assignment = AssignmentId(request.assignment_id);
+    lifecycle
+        .close_assignment(
+            &RunCommand {
+                run: &run,
+                command_id: &request.command_id,
+                occurred_at: now()?,
+            },
+            &principal,
+            &assignment,
+        )
+        .await
+        .map_err(command_error)?;
+    Ok(Response::new(CloseAssignmentResponse {
+        run_id: run.0,
+        assignment_id: assignment.0,
+        ..Default::default()
+    }))
+}
+
 async fn submit_report(
     lifecycle: &RunLifecycle,
     hashes: TokenHashes,
@@ -630,6 +678,7 @@ fn ledger_error(error: LedgerError) -> ConnectError {
             error
         }
         LedgerError::CommandConflict
+        | LedgerError::AssignmentClosure(_)
         | LedgerError::RunEnded
         | LedgerError::RunHasOpenAssignments
         | LedgerError::EventKindUnavailable
@@ -644,11 +693,11 @@ pub(crate) mod tests {
     use axum::http::StatusCode;
     use azami_application::{InitialSeating, SeatingCommand};
     use azami_formation::{
-        FormationDefinition, MemberId, RoleId, RunEvent, RunStart, RunTransition, SeatBinding,
-        SeatingActor, SeatingChange,
+        FormationDefinition, MemberId, RoleId, RunStart, RunTransition, SeatBinding, SeatingActor,
+        SeatingChange,
     };
     use azami_protocol::azami::v1::{SeatAdd, SeatVacate};
-    use azami_storage::{LedgerActor, MigrationMode, NewLedgerEvent, Storage};
+    use azami_storage::{MigrationMode, Storage};
 
     use super::*;
 
@@ -698,6 +747,28 @@ pub(crate) mod tests {
         let already_assigned: CreateAssignmentResponse =
             connectrpc::codec::decode_proto(&already_assigned.bytes().await.unwrap()).unwrap();
         assert_eq!(assigned.assignment_id, already_assigned.assignment_id);
+
+        let close_procedure = "FormationService/CloseAssignment";
+        let close_request = connectrpc::codec::encode_proto(&CloseAssignmentRequest {
+            command_id: "close-assignment-fixture".into(),
+            run_id: "run".into(),
+            assignment_id: assigned.assignment_id.clone(),
+            ..Default::default()
+        })
+        .unwrap();
+        let too_early = unary(close_procedure, coordinator_token)
+            .body(close_request.clone())
+            .send()
+            .await
+            .unwrap();
+        assert!(!too_early.status().is_success());
+        assert!(
+            too_early
+                .text()
+                .await
+                .unwrap()
+                .contains("assignment_result_required")
+        );
 
         let report_procedure = "FormationService/SubmitReport";
         let report_body = "The fixture is verified.";
@@ -791,33 +862,37 @@ pub(crate) mod tests {
             Some(report_body)
         );
 
-        // Settle the fixture Assignment before exercising Run end below.
-        let coordinator = MemberId("member".into());
-        storage
-            .append_run_command(&[NewLedgerEvent {
-                event_id: "close-assignment-fixture".into(),
-                occurred_at: 2,
-                source_at: None,
-                actor: LedgerActor {
-                    member: Some(coordinator.clone()),
-                    role: Some(RoleId("coordinator".into())),
-                    session_id: Some("session".into()),
-                },
-                node_id: Some("node".into()),
-                command_id: Some("close-assignment-fixture".into()),
-                causation_id: None,
-                event: RunEvent {
-                    run: run_id.clone(),
-                    transition: RunTransition::CloseAssignment {
-                        by: coordinator,
-                        assignment: AssignmentId(assigned.assignment_id),
-                    },
-                },
-            }])
+        let denied = unary(close_procedure, assignee_token)
+            .body(close_request.clone())
+            .send()
             .await
             .unwrap();
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
 
+        for _ in 0..2 {
+            let closed = unary(close_procedure, coordinator_token)
+                .body(close_request.clone())
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(closed.status(), StatusCode::OK);
+            let closed: CloseAssignmentResponse =
+                connectrpc::codec::decode_proto(&closed.bytes().await.unwrap()).unwrap();
+            assert_eq!(closed.run_id, run_id.0);
+            assert_eq!(closed.assignment_id, assigned.assignment_id);
+        }
         let settled = storage.read_run_events(&run_id).await.unwrap();
+        assert_eq!(settled.len(), events.len() + 1);
+        let closure = &settled.last().unwrap().entry;
+        assert_eq!(closure.actor.member, Some(MemberId("member".into())));
+        assert_eq!(
+            closure.event.transition,
+            RunTransition::CloseAssignment {
+                by: MemberId("member".into()),
+                assignment: AssignmentId(assigned.assignment_id),
+            },
+        );
+
         for (token, run) in [
             (assignee_token, run_id.0.as_str()),
             (coordinator_token, "another-run"),
