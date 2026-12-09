@@ -17,8 +17,8 @@ use azami_protocol::azami::v1::{
     WorkerServiceClient, enroll_response, handshake_response::Outcome,
 };
 use azami_protocol::{
-    ENROLLMENT_CAPABILITY, ENROLLMENT_CREDENTIAL_HEADER, MEMBER_CREDENTIAL_HEADER,
-    PICKER_VIEW_CAPABILITY, WORKER_CONNECTION_CAPABILITY,
+    ENROLLMENT_CAPABILITY, ENROLLMENT_CREDENTIAL_HEADER, MEMBER_CREDENTIAL_CAPABILITY,
+    MEMBER_CREDENTIAL_HEADER, PICKER_VIEW_CAPABILITY, WORKER_CONNECTION_CAPABILITY,
 };
 use connectrpc::{
     ConnectError, ErrorCode,
@@ -202,6 +202,87 @@ pub struct ConnectedWorker {
     client: WorkerServiceClient<OriginTransport>,
     bearer: HeaderValue,
     unary_budget: Duration,
+}
+
+/// A negotiated channel for preparing and exchanging a verified Member binding.
+pub struct MemberCredentialExchange {
+    client: WorkerServiceClient<OriginTransport>,
+    bearer: HeaderValue,
+    unary_budget: Duration,
+}
+
+impl MemberCredentialExchange {
+    /// Read the current Member binding revision before verifying it locally.
+    pub async fn prepare_member_credential(
+        &self,
+        binding: MemberCredentialBinding,
+    ) -> Result<MemberCredentialRevision, ClientError> {
+        let response = self
+            .member_credential_unary(async |client, options| {
+                client
+                    .prepare_member_credential_with_options(binding, options)
+                    .await
+                    .map(|response| response.into_owned())
+            })
+            .await?;
+        if response.connection_generation.is_empty() || response.binding_token.is_empty() {
+            return Err(ClientError::ProtocolIncompatible);
+        }
+        Ok(response)
+    }
+
+    /// Exchange a locally verified binding using this client's Worker credential.
+    ///
+    /// This call uses the server's current Worker connection and cannot replace
+    /// it. The caller must verify the binding locally before each exchange.
+    pub async fn exchange_member_credential(
+        &self,
+        binding: MemberCredentialBinding,
+        revision: MemberCredentialRevision,
+    ) -> Result<Credential, ClientError> {
+        let response = self
+            .member_credential_unary(async |client, options| {
+                client
+                    .exchange_member_credential_with_options(
+                        ExchangeMemberCredentialRequest {
+                            binding: binding.into(),
+                            revision: revision.into(),
+                            ..Default::default()
+                        },
+                        options,
+                    )
+                    .await
+            })
+            .await?;
+        let (headers, _, _) = response.into_owned_parts();
+        headers
+            .get(MEMBER_CREDENTIAL_HEADER)
+            .and_then(|value| value.to_str().ok())
+            .filter(|value| !value.is_empty())
+            .map(|value| Credential::Member(SecretString::from(value)))
+            .ok_or(ClientError::ProtocolIncompatible)
+    }
+
+    async fn member_credential_unary<T>(
+        &self,
+        call: impl AsyncFnOnce(
+            &WorkerServiceClient<OriginTransport>,
+            CallOptions,
+        ) -> Result<T, ConnectError>,
+    ) -> Result<T, ClientError> {
+        let deadline = deadline_after(self.unary_budget)?;
+        timeout_at(
+            deadline,
+            call(&self.client, call_options(&self.bearer, deadline)?),
+        )
+        .await
+        .map_err(|_| ClientError::DeadlineExceeded)?
+        .map_err(|error| match error.code {
+            ErrorCode::PermissionDenied => ClientError::MemberCredentialRejected,
+            ErrorCode::Unimplemented => ClientError::ProtocolIncompatible,
+            _ => worker_rpc_error(error),
+        })
+    }
 }
 
 /// The outbound delivery subscription for one connected Worker.
@@ -474,78 +555,27 @@ impl Client {
         }
     }
 
-    /// Read the current Member binding revision before verifying it locally.
-    pub async fn prepare_member_credential(
+    /// Negotiate Member credential exchange without opening a Worker generation.
+    pub async fn member_credential_exchange(
         &self,
-        binding: MemberCredentialBinding,
-    ) -> Result<MemberCredentialRevision, ClientError> {
-        let response = self
-            .member_credential_unary(async |client, options| {
-                client
-                    .prepare_member_credential_with_options(binding, options)
-                    .await
-                    .map(|response| response.into_owned())
-            })
-            .await?;
-        if response.connection_generation.is_empty() || response.binding_token.is_empty() {
-            return Err(ClientError::ProtocolIncompatible);
-        }
-        Ok(response)
-    }
-
-    /// Exchange a locally verified binding using this client's Worker credential.
-    ///
-    /// This call uses the server's current Worker connection and cannot replace
-    /// it. The caller must verify the binding locally before each exchange.
-    pub async fn exchange_member_credential(
-        &self,
-        binding: MemberCredentialBinding,
-        revision: MemberCredentialRevision,
-    ) -> Result<Credential, ClientError> {
-        let response = self
-            .member_credential_unary(async |client, options| {
-                client
-                    .exchange_member_credential_with_options(
-                        ExchangeMemberCredentialRequest {
-                            binding: binding.into(),
-                            revision: revision.into(),
-                            ..Default::default()
-                        },
-                        options,
-                    )
-                    .await
-            })
-            .await?;
-        let (headers, _, _) = response.into_owned_parts();
-        headers
-            .get(MEMBER_CREDENTIAL_HEADER)
-            .and_then(|value| value.to_str().ok())
-            .filter(|value| !value.is_empty())
-            .map(|value| Credential::Member(SecretString::from(value)))
-            .ok_or(ClientError::ProtocolIncompatible)
-    }
-
-    async fn member_credential_unary<T>(
-        &self,
-        call: impl AsyncFnOnce(
-            WorkerServiceClient<OriginTransport>,
-            CallOptions,
-        ) -> Result<T, ConnectError>,
-    ) -> Result<T, ClientError> {
+    ) -> Result<MemberCredentialExchange, ClientError> {
         if !matches!(self.credential, Credential::Worker(_)) {
             return Err(ClientError::AuthenticationFailed);
         }
         let deadline = deadline_after(self.unary_budget)?;
         let (transport, config, bearer) = self.prepare()?;
-        let client = WorkerServiceClient::new(transport, config);
-        timeout_at(deadline, call(client, call_options(&bearer, deadline)?))
-            .await
-            .map_err(|_| ClientError::DeadlineExceeded)?
-            .map_err(|error| match error.code {
-                ErrorCode::PermissionDenied => ClientError::MemberCredentialRejected,
-                ErrorCode::Unimplemented => ClientError::ProtocolIncompatible,
-                _ => worker_rpc_error(error),
-            })
+        self.handshake(
+            &HandshakeServiceClient::new(transport.clone(), config.clone()),
+            &bearer,
+            deadline,
+            Some(MEMBER_CREDENTIAL_CAPABILITY),
+        )
+        .await?;
+        Ok(MemberCredentialExchange {
+            client: WorkerServiceClient::new(transport, config),
+            bearer,
+            unary_budget: self.unary_budget,
+        })
     }
 
     /// Negotiate a generation and report this Worker's resources.

@@ -23,8 +23,8 @@ use azami_application::{RunLifecycle, RunPrincipal};
 use azami_config::ServerCredentialLifetimes;
 use azami_formation::{MemberId, RunId};
 use azami_protocol::{
-    ENROLLMENT_CAPABILITY, ENROLLMENT_CREDENTIAL_HEADER, MEMBER_CREDENTIAL_HEADER,
-    WORKER_CONNECTION_CAPABILITY,
+    ENROLLMENT_CAPABILITY, ENROLLMENT_CREDENTIAL_HEADER, MEMBER_CREDENTIAL_CAPABILITY,
+    MEMBER_CREDENTIAL_HEADER, WORKER_CONNECTION_CAPABILITY,
     azami::v1::{
         EnrollRequest, EnrollResponse, Enrollment, EnrollmentRejection, EnrollmentScope,
         EnrollmentService, EnrollmentServiceExt, ExchangeMemberCredentialRequest,
@@ -457,18 +457,33 @@ impl HandshakeService for WorkerTransport {
             capabilities: vec![
                 ENROLLMENT_CAPABILITY.to_owned(),
                 WORKER_CONNECTION_CAPABILITY.to_owned(),
+                MEMBER_CREDENTIAL_CAPABILITY.to_owned(),
             ],
             ..PeerCompatibility::default()
         };
-        if request.worker.as_option().is_none()
-            && !offered
+        if request.worker.as_option().is_none() {
+            if offered
+                .capabilities
+                .iter()
+                .any(|capability| capability == MEMBER_CREDENTIAL_CAPABILITY)
+            {
+                self.authenticate(&ctx).await?;
+            } else if !offered
                 .capabilities
                 .iter()
                 .any(|capability| capability == ENROLLMENT_CAPABILITY)
-            && crate::bearer_principal(self.hashes, ctx.headers()).is_err()
-            && self.authenticate_member(ctx.headers()).await.is_err()
-        {
-            return Err(ConnectError::unauthenticated("Caller credential rejected"));
+                && crate::bearer_principal(self.hashes, ctx.headers()).is_err()
+            {
+                self.authenticate_member(ctx.headers())
+                    .await
+                    .map_err(|status| {
+                        if status == StatusCode::SERVICE_UNAVAILABLE {
+                            ConnectError::unavailable("Member authorization state unavailable")
+                        } else {
+                            ConnectError::unauthenticated("Caller credential rejected")
+                        }
+                    })?;
+            }
         }
         let rejection = |code: handshake_rejection::Code, next_command: &str| {
             Response::new(HandshakeResponse {
@@ -939,6 +954,52 @@ mod tests {
                 .header("content-type", "application/proto")
                 .header("connect-protocol-version", "1")
         };
+        let exchange_handshake = HandshakeRequestOwnedView::from_owned(&HandshakeRequest {
+            peer: PeerCompatibility {
+                version: 1,
+                minimum_supported_version: 1,
+                capabilities: vec![MEMBER_CREDENTIAL_CAPABILITY.into()],
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        })
+        .unwrap()
+        .into_bytes();
+        let unauthenticated = unary("HandshakeService/Handshake", "unknown")
+            .body(exchange_handshake.clone())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauthenticated.status(), StatusCode::UNAUTHORIZED);
+        let response = unary("HandshakeService/Handshake", worker)
+            .body(exchange_handshake)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let response = HandshakeResponseOwnedView::decode(response.bytes().await.unwrap())
+            .unwrap()
+            .to_owned_message();
+        assert!(matches!(
+            response.outcome,
+            Some(handshake_response::Outcome::NegotiatedVersion(1))
+        ));
+        assert!(response.worker.as_option().is_none());
+        assert!(
+            response
+                .peer
+                .capabilities
+                .iter()
+                .any(|id| id == MEMBER_CREDENTIAL_CAPABILITY)
+        );
+        assert_eq!(
+            transport
+                .connections
+                .with_active_projection("node", |generation, _| generation.to_owned())
+                .as_deref(),
+            Some("generation")
+        );
         let verified_binding = |session: &str| MemberCredentialBinding {
             run_id: "run".into(),
             member_id: "member".into(),

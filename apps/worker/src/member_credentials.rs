@@ -22,13 +22,10 @@ pub async fn exchange_member_credential(
         session_id: session.0.clone(),
         ..Default::default()
     };
-    let revision = worker_client
-        .prepare_member_credential(binding.clone())
-        .await?;
+    let exchange = worker_client.member_credential_exchange().await?;
+    let revision = exchange.prepare_member_credential(binding.clone()).await?;
     request_member_credential(host, pane, session, async |_, _| {
-        worker_client
-            .exchange_member_credential(binding, revision)
-            .await
+        exchange.exchange_member_credential(binding, revision).await
     })
     .await
 }

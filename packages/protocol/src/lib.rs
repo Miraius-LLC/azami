@@ -21,6 +21,9 @@ pub const ENROLLMENT_CAPABILITY: &str = "auth.enrollment";
 /// Capability for generation-aware Worker handshakes, subscriptions and receipts.
 pub const WORKER_CONNECTION_CAPABILITY: &str = "worker.connection-generation";
 
+/// Capability for exchanging a locally verified binding for a Member credential.
+pub const MEMBER_CREDENTIAL_CAPABILITY: &str = "auth.member-credential";
+
 /// Capability for sending ordered observation reports for a Worker generation.
 pub const WORKER_OBSERVATIONS_CAPABILITY: &str = "worker.observations";
 
