@@ -1,7 +1,11 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use azami_agent_runtime::AgentCatalog;
-use azami_client::{ObservedPane, ObservedSession};
+use azami_client::{
+    ClientError, ConnectedWorker, ObservationContinuityLost, ObservationContinuityReason,
+    ObservationSnapshot, ObservedPane, ObservedSession, WorkerObservationOutcome,
+    WorkerObservationReport,
+};
 use azami_config::ResolvedSettings;
 use azami_plugin::{
     ContinuityLost, HostUnavailable, ObservationChange, PaneObservation, WorkerHost, WorkerProvider,
@@ -85,6 +89,52 @@ impl ActiveHost {
 }
 
 impl ObservationReports {
+    pub(crate) async fn send_until_disconnected(
+        &mut self,
+        worker: &ConnectedWorker,
+        retry_delay: Duration,
+    ) -> ClientError {
+        loop {
+            let report = match self.next_report().await {
+                Ok(report) => report,
+                // The server already received the loss report. Wait for the host to
+                // return while the connection continues to renew its lease.
+                Err(ContinuityLost::Disconnected) => {
+                    tokio::time::sleep(retry_delay).await;
+                    continue;
+                }
+                Err(_) => return ClientError::Unavailable,
+            };
+            let payload = match report.payload {
+                ObservationPayload::Snapshot(panes) => {
+                    WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
+                        panes,
+                        ..Default::default()
+                    }))
+                }
+                ObservationPayload::PaneUpdated(pane) => {
+                    WorkerObservationReport::PaneUpdated(Box::new(pane))
+                }
+                ObservationPayload::PaneRemoved(id) => WorkerObservationReport::PaneRemovedId(id),
+                ObservationPayload::ContinuityLost(reason) => {
+                    let reason = match reason {
+                        ContinuityLost::Disconnected => ObservationContinuityReason::Disconnected,
+                        _ => ObservationContinuityReason::Gap,
+                    };
+                    WorkerObservationReport::ContinuityLost(Box::new(ObservationContinuityLost {
+                        reason: reason.into(),
+                        ..Default::default()
+                    }))
+                }
+            };
+            match worker.report_observations(report.sequence, payload).await {
+                Ok(WorkerObservationOutcome::Accepted) => {}
+                Ok(WorkerObservationOutcome::SnapshotRequired) => self.require_snapshot(),
+                Err(error) => return error,
+            }
+        }
+    }
+
     /// Use a fresh host snapshot and restart numbering for a new generation.
     pub fn restart(&mut self, connection_generation: Arc<str>) {
         if connection_generation != self.connection_generation {

@@ -1104,6 +1104,228 @@ mod worker_connection {
     }
 
     #[tokio::test]
+    async fn worker_observations_are_accepted_and_resynchronized_over_the_connection() {
+        use azami_client::{
+            ObservationContinuityLost, ObservationContinuityReason, ObservationSnapshot,
+            ObservedPane, WorkerObservationOutcome, WorkerObservationReport,
+        };
+
+        let fixture = ServerFixture::new("worker-observations");
+        let server = fixture.start().await;
+        let operator = Client::new(
+            &fixture.origin,
+            1_000,
+            Credential::Client(SecretString::from(OPERATOR)),
+        )
+        .unwrap();
+        let grant = operator.grant_worker_pairing().await.unwrap();
+        let enrollment = Client::enroll_worker(&fixture.origin, 1_000, grant.pairing_input)
+            .await
+            .unwrap();
+        let client = Client::new(
+            &fixture.origin,
+            1_000,
+            Credential::Worker(enrollment.credential),
+        )
+        .unwrap();
+        let snapshot = |label: &str| {
+            WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
+                panes: vec![ObservedPane {
+                    pane_id: "pane".into(),
+                    label: Some(label.to_owned()),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }))
+        };
+
+        let legacy = client.connect_worker(report()).await.unwrap();
+        assert!(!legacy.supports_observations());
+        assert_eq!(
+            legacy.report_observations(1, snapshot("legacy")).await,
+            Err(ClientError::ProtocolIncompatible),
+        );
+        let observing = client.connect_observing_worker(report()).await.unwrap();
+        assert!(observing.supports_observations());
+        let _delivery_stream = observing.subscribe_deliveries().await.unwrap();
+        assert_eq!(
+            observing.report_observations(1, snapshot("initial")).await,
+            Ok(WorkerObservationOutcome::Accepted),
+        );
+        let loss = WorkerObservationReport::ContinuityLost(Box::new(ObservationContinuityLost {
+            reason: ObservationContinuityReason::Disconnected.into(),
+            ..Default::default()
+        }));
+        assert_eq!(
+            observing.report_observations(2, loss).await,
+            Ok(WorkerObservationOutcome::SnapshotRequired),
+        );
+        assert_eq!(
+            observing.report_observations(3, snapshot("fresh")).await,
+            Ok(WorkerObservationOutcome::Accepted),
+        );
+        server.abort();
+        assert!(server.await.unwrap_err().is_cancelled());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn observing_worker_resubscribes_after_losing_herdr() {
+        use tokio::{
+            io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},
+            net::{UnixListener, UnixStream},
+        };
+
+        async fn reply(socket: &mut UnixStream, method: &str, response: &str) {
+            let mut line = String::new();
+            BufReader::new(&mut *socket)
+                .read_line(&mut line)
+                .await
+                .unwrap();
+            assert!(line.contains(method), "{line}");
+            socket.write_all(response.as_bytes()).await.unwrap();
+            socket.write_all(b"\n").await.unwrap();
+        }
+
+        async fn subscribe(listener: &UnixListener) -> UnixStream {
+            let (mut subscription, _) = listener.accept().await.unwrap();
+            reply(
+                &mut subscription,
+                "events.subscribe",
+                r#"{"id":"observations","result":{"type":"subscription_started"}}"#,
+            )
+            .await;
+            let (mut snapshot, _) = listener.accept().await.unwrap();
+            reply(
+                &mut snapshot,
+                "session.snapshot",
+                r#"{"id":"snapshot","result":{"type":"session_snapshot","snapshot":{"panes":[{"pane_id":"pane"}]}}}"#,
+            )
+            .await;
+            subscription
+        }
+
+        let fixture = ServerFixture::new("worker-herdr");
+        let server = fixture.start().await;
+        let operator = Client::new(
+            &fixture.origin,
+            1_000,
+            Credential::Client(SecretString::from(OPERATOR)),
+        )
+        .unwrap();
+        let grant = operator.grant_worker_pairing().await.unwrap();
+        let enrollment = Client::enroll_worker(&fixture.origin, 1_000, grant.pairing_input)
+            .await
+            .unwrap();
+        let target = azami_config::CredentialTarget::new(
+            &fixture.origin,
+            azami_config::CredentialScope::Worker,
+        )
+        .unwrap();
+        azami_config::CredentialStore::new(
+            Some(fixture.directory.0.join("data/azami/credentials")),
+            azami_config::OsKeyring,
+        )
+        .save_enrollment(&target, Ok(enrollment.credential))
+        .unwrap();
+        azami_config::save_worker_origin(
+            &fixture.directory.0.join("xdg/azami/worker-origin"),
+            &fixture.origin,
+        )
+        .unwrap();
+        let client = fixture.worker_client();
+        // The build directory can exceed the Unix socket path limit.
+        struct SocketPath(PathBuf);
+
+        impl Drop for SocketPath {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+
+        let socket = std::env::temp_dir().join(format!(
+            "azami-herdr-{}-{}.sock",
+            std::process::id(),
+            fixture.listen.rsplit(':').next().unwrap(),
+        ));
+        let listener = UnixListener::bind(&socket).unwrap();
+        let provider = azami_plugin_herdr::HerdrWorkerProvider::default();
+        let _socket = SocketPath(socket);
+        let settings = azami_config::resolve_worker(
+            azami_config::ResolveInputs::default(),
+            &azami_config::Environment::capture(|_| None),
+            &azami_config::Invocation::default(),
+            None,
+            Some(&_socket.0),
+        )
+        .unwrap();
+
+        timeout(Duration::from_secs(5), async {
+            let (host, subscription) = tokio::join!(
+                azami_worker::start_host(Some(&provider), &settings),
+                subscribe(&listener)
+            );
+            let (connected, ready) = tokio::sync::oneshot::channel();
+            let (stop, shutdown) = tokio::sync::oneshot::channel();
+            let mut connected = Some(connected);
+            let running = azami_worker::run_connection_with_host(
+                &client,
+                azami_config::WorkerDeployment::default().resolve().unwrap(),
+                host.unwrap(),
+                async { shutdown.await.unwrap() },
+                |worker| {
+                    assert!(worker.supports_observations());
+                    connected.take().expect("same connection").send(()).unwrap();
+                },
+                async |_| unreachable!("the fixture has no pending offers"),
+            );
+            let simulate_loss = async {
+                ready.await.unwrap();
+                drop(subscription);
+                // A new Herdr subscription means the server answered the Worker
+                // loss report on the current generation.
+                let _refreshed = subscribe(&listener).await;
+                stop.send(()).unwrap();
+            };
+            let (result, ()) = tokio::join!(running, simulate_loss);
+            result.unwrap();
+        })
+        .await
+        .expect("Worker resubscribes without reconnecting to the server");
+
+        // Launch the binary with both socket variables set to different values.
+        // The configured path must win over provider-side discovery.
+        struct WorkerProcess(std::process::Child);
+
+        impl Drop for WorkerProcess {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+
+        let _worker = WorkerProcess(
+            fixture
+                .directory
+                .azami()
+                .arg("worker")
+                .env("AZAMI_WORKER_PROVIDER_SOCKET", &_socket.0)
+                .env(
+                    "HERDR_SOCKET_PATH",
+                    fixture.directory.0.join("discovery.sock"),
+                )
+                .spawn()
+                .unwrap(),
+        );
+        let _subscription = timeout(Duration::from_secs(5), subscribe(&listener))
+            .await
+            .expect("CLI passed the resolved socket to the Worker provider");
+
+        server.abort();
+        assert!(server.await.unwrap_err().is_cancelled());
+    }
+
+    #[tokio::test]
     async fn worker_enrollment_is_operator_only_single_use_and_survives_server_restart() {
         let fixture = ServerFixture::new("worker-connection");
         let first_server = fixture.start().await;

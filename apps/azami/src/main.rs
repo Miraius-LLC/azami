@@ -270,12 +270,36 @@ async fn run_worker(
             };
             let client = enrolled_worker_client(&origin, unary_deadline_ms)?;
             let shutdown = worker_shutdown()?;
-            azami_worker::run_connection(
+            let timing = loaded_deployment
+                .as_ref()
+                .unwrap_or(&WorkerDeployment::default())
+                .resolve()
+                .ok_or_else(|| worker_failure(ClientError::InvalidConfiguration))?;
+            tokio::pin!(shutdown);
+            #[cfg(unix)]
+            let host = {
+                let provider = azami_plugin_herdr::HerdrWorkerProvider::default();
+                let started = tokio::select! {
+                    () = &mut shutdown => return Ok(()),
+                    result = azami_worker::start_host(Some(&provider), &settings) => result,
+                };
+                match started {
+                    Ok(host) => host,
+                    // A Worker without a configured socket may run without local observations.
+                    Err(_) if settings.worker_provider_socket.is_none() => None,
+                    Err(_) => return Err(worker_failure(ClientError::Unavailable)),
+                }
+            };
+            #[cfg(not(unix))]
+            let host = if settings.worker_provider_socket.is_some() {
+                return Err(worker_failure(ClientError::InvalidConfiguration));
+            } else {
+                None
+            };
+            azami_worker::run_connection_with_host(
                 &client,
-                loaded_deployment
-                    .unwrap_or_default()
-                    .resolve()
-                    .ok_or_else(|| worker_failure(ClientError::InvalidConfiguration))?,
+                timing,
+                host,
                 shutdown,
                 |_| {},
                 async |_| Err(ClientError::ProtocolIncompatible),

@@ -25,16 +25,18 @@ use azami_formation::{MemberId, RunId};
 use azami_protocol::{
     ENROLLMENT_CAPABILITY, ENROLLMENT_CREDENTIAL_HEADER, MEMBER_CREDENTIAL_CAPABILITY,
     MEMBER_CREDENTIAL_HEADER, MEMBER_PREPARATION_HEADER, WORKER_CONNECTION_CAPABILITY,
+    WORKER_OBSERVATIONS_CAPABILITY,
     azami::v1::{
         EnrollRequest, EnrollResponse, Enrollment, EnrollmentRejection, EnrollmentScope,
         EnrollmentService, EnrollmentServiceExt, ExchangeMemberCredentialRequest,
         ExchangeMemberCredentialResponse, HandshakeRejection, HandshakeRequest, HandshakeResponse,
         HandshakeService, HandshakeServiceExt, MemberCredentialBinding, MemberCredentialRevision,
-        PeerCompatibility, RecordDeliveryReceiptRequest, RecordDeliveryReceiptResponse,
-        ReportObservationsRequest, ReportObservationsResponse, SubscribeDeliveriesRequest,
-        WorkerConnection, WorkerHeartbeatRequest, WorkerHeartbeatResponse, WorkerService,
-        WorkerServiceExt, enroll_response, enrollment_rejection, handshake_rejection,
-        handshake_response,
+        ObservationContinuityReason, ObservedPane, PeerCompatibility, RecordDeliveryReceiptRequest,
+        RecordDeliveryReceiptResponse, ReportObservationsRequest, ReportObservationsResponse,
+        SubscribeDeliveriesRequest, WorkerConnection, WorkerHeartbeatRequest,
+        WorkerHeartbeatResponse, WorkerService, WorkerServiceExt, enroll_response,
+        enrollment_rejection, handshake_rejection, handshake_response, report_observations_request,
+        report_observations_response,
     },
 };
 use azami_storage::{LedgerError, Storage, WorkerPairingOutcome};
@@ -43,7 +45,10 @@ use secrecy::{ExposeSecret as _, SecretString};
 use sha2::{Digest as _, Sha256};
 
 use crate::{
-    observations::ObservationProjection,
+    observations::{
+        ObservationProjection, ObservationReport, PaneObservation, ReportOutcome,
+        SessionObservation,
+    },
     worker_access::{MemberBinding, MemberCredentials, PendingMemberCredential, WorkerManagement},
 };
 
@@ -192,6 +197,83 @@ impl WorkerConnections {
         .flatten()
     }
 
+    fn report_observations(
+        &self,
+        node_id: &str,
+        request: ReportObservationsRequest,
+    ) -> Result<ReportObservationsResponse, ConnectError> {
+        let mut nodes = self.nodes();
+        let generation = &request.connection_generation;
+        let connection = current(&mut nodes, node_id, generation)?;
+        if !connection
+            .capabilities
+            .iter()
+            .any(|capability| capability == WORKER_OBSERVATIONS_CAPABILITY)
+        {
+            return Err(ConnectError::failed_precondition(
+                "Worker observation capability required",
+            ));
+        }
+
+        use report_observations_request::Report;
+        let report = match request.report {
+            Some(Report::Snapshot(snapshot)) => ObservationReport::Snapshot(
+                snapshot.panes.into_iter().map(projectable_pane).collect(),
+            ),
+            Some(Report::PaneUpdated(pane)) => {
+                ObservationReport::PaneUpdated(projectable_pane(*pane))
+            }
+            Some(Report::PaneRemovedId(id)) => ObservationReport::PaneRemoved(id),
+            Some(Report::ContinuityLost(lost))
+                if matches!(
+                    lost.reason.as_known(),
+                    Some(
+                        ObservationContinuityReason::Gap
+                            | ObservationContinuityReason::Disconnected
+                    )
+                ) =>
+            {
+                ObservationReport::ContinuityLost
+            }
+            _ => {
+                return Err(ConnectError::invalid_argument(
+                    "Invalid Worker observation report",
+                ));
+            }
+        };
+
+        use report_observations_response::Outcome;
+        let node = nodes.get_mut(node_id).ok_or_else(|| {
+            ConnectError::failed_precondition("Worker connection is no longer current")
+        })?;
+        let outcome = match node
+            .projection
+            .report(node_id, generation, request.sequence, report)
+        {
+            ReportOutcome::Accepted => Outcome::AcceptedSequence(request.sequence),
+            ReportOutcome::SnapshotRequired => Outcome::SnapshotRequired(Box::default()),
+            ReportOutcome::WrongConnection => {
+                return Err(ConnectError::failed_precondition(
+                    "Worker connection is no longer current",
+                ));
+            }
+            ReportOutcome::Superseded | ReportOutcome::ConflictingSequence => {
+                return Err(ConnectError::aborted(
+                    "Worker observation sequence is no longer current",
+                ));
+            }
+            ReportOutcome::InvalidReport => {
+                return Err(ConnectError::invalid_argument(
+                    "Invalid Worker observation report",
+                ));
+            }
+        };
+        Ok(ReportObservationsResponse {
+            outcome: Some(outcome),
+            ..Default::default()
+        })
+    }
+
     pub(crate) fn disconnect(&self, node_id: &str, generation: &str) {
         if let Some(node) = self.nodes().get_mut(node_id)
             && node
@@ -210,6 +292,21 @@ impl WorkerConnections {
 
     fn nodes(&self) -> MutexGuard<'_, HashMap<String, Node>> {
         self.nodes.lock().expect("Worker connections mutex")
+    }
+}
+
+fn projectable_pane(pane: ObservedPane) -> PaneObservation {
+    PaneObservation {
+        pane_id: pane.pane_id,
+        label: pane.label,
+        session: pane
+            .session
+            .into_option()
+            .map(|session| SessionObservation {
+                session_id: session.session_id,
+                agent_runtime_id: session.agent_runtime_id,
+                activity: session.activity,
+            }),
     }
 }
 
@@ -490,6 +587,7 @@ fn worker_peer(member_credentials_supported: bool) -> PeerCompatibility {
     let mut capabilities = vec![
         ENROLLMENT_CAPABILITY.to_owned(),
         WORKER_CONNECTION_CAPABILITY.to_owned(),
+        WORKER_OBSERVATIONS_CAPABILITY.to_owned(),
     ];
     if member_credentials_supported {
         capabilities.push(MEMBER_CREDENTIAL_CAPABILITY.to_owned());
@@ -786,12 +884,15 @@ impl WorkerService for WorkerTransport {
 
     async fn report_observations<'a>(
         &'a self,
-        _ctx: RequestContext,
-        _request: ServiceRequest<'_, ReportObservationsRequest>,
+        ctx: RequestContext,
+        request: ServiceRequest<'_, ReportObservationsRequest>,
     ) -> ServiceResult<impl Encodable<ReportObservationsResponse> + Send + use<'a>> {
-        Err::<Response<ReportObservationsResponse>, _>(ConnectError::unimplemented(
-            "Worker observation transport is unavailable",
-        ))
+        let _admission = self.admission.lock().await;
+        let node = self.authenticate(&ctx).await?;
+        Response::ok(
+            self.connections
+                .report_observations(&node, request.to_owned_message())?,
+        )
     }
 
     async fn record_delivery_receipt<'a>(
@@ -943,7 +1044,11 @@ mod tests {
         let peer = worker_peer(false);
         assert_eq!(
             peer.capabilities,
-            [ENROLLMENT_CAPABILITY, WORKER_CONNECTION_CAPABILITY]
+            [
+                ENROLLMENT_CAPABILITY,
+                WORKER_CONNECTION_CAPABILITY,
+                WORKER_OBSERVATIONS_CAPABILITY,
+            ]
         );
     }
 
@@ -1179,13 +1284,9 @@ mod tests {
             Some(handshake_response::Outcome::NegotiatedVersion(1))
         ));
         assert!(response.worker.as_option().is_none());
-        assert!(
-            response
-                .peer
-                .capabilities
-                .iter()
-                .any(|id| id == MEMBER_CREDENTIAL_CAPABILITY)
-        );
+        for capability in [MEMBER_CREDENTIAL_CAPABILITY, WORKER_OBSERVATIONS_CAPABILITY] {
+            assert!(response.peer.capabilities.iter().any(|id| id == capability));
+        }
         assert_eq!(
             transport
                 .connections
@@ -1607,6 +1708,94 @@ mod tests {
         assert!(!connections.offer("node", "after", Delivery::default()));
         assert!(connections.renew("node", "after").is_err());
     }
+    #[tokio::test]
+    async fn worker_observation_transport_reuses_projection_and_fences_old_generations() {
+        use crate::observations::PaneView;
+        use azami_protocol::azami::v1::{ObservationContinuityLost, ObservationSnapshot};
+
+        let connections = WorkerConnections::new(Duration::from_secs(10));
+        let connect = |generation: &str| {
+            connections.connect(
+                "node",
+                generation,
+                WorkerResources::default(),
+                vec![
+                    WORKER_CONNECTION_CAPABILITY.into(),
+                    WORKER_OBSERVATIONS_CAPABILITY.into(),
+                ],
+            );
+        };
+        use report_observations_request::Report;
+        use report_observations_response::Outcome;
+        let report = |generation: &str, sequence: u64, report: Report| {
+            connections.report_observations(
+                "node",
+                ReportObservationsRequest {
+                    connection_generation: generation.into(),
+                    sequence,
+                    report: Some(report),
+                    ..Default::default()
+                },
+            )
+        };
+        let snapshot = |label: &str| {
+            Report::Snapshot(Box::new(ObservationSnapshot {
+                panes: vec![ObservedPane {
+                    pane_id: "pane".into(),
+                    label: Some(label.into()),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }))
+        };
+        connections.connect(
+            "node",
+            "legacy",
+            WorkerResources::default(),
+            vec![WORKER_CONNECTION_CAPABILITY.into()],
+        );
+        assert_eq!(
+            report("legacy", 1, snapshot("legacy")).unwrap_err().code,
+            connectrpc::ErrorCode::FailedPrecondition,
+        );
+        connect("first");
+        assert!(matches!(
+            report("first", 1, snapshot("initial")).unwrap().outcome,
+            Some(Outcome::AcceptedSequence(1)),
+        ));
+        let loss = Report::ContinuityLost(Box::new(ObservationContinuityLost {
+            reason: ObservationContinuityReason::Gap.into(),
+            ..Default::default()
+        }));
+        assert!(matches!(
+            report("first", 2, loss).unwrap().outcome,
+            Some(Outcome::SnapshotRequired(_)),
+        ));
+        assert!(matches!(
+            connections.nodes()["node"].projection.pane("pane"),
+            PaneView::Stale(_),
+        ));
+        assert!(matches!(
+            report("first", 3, snapshot("resynced")).unwrap().outcome,
+            Some(Outcome::AcceptedSequence(3)),
+        ));
+        assert!(matches!(
+            connections.nodes()["node"].projection.pane("pane"),
+            PaneView::Current(pane) if pane.observation.label.as_deref() == Some("resynced"),
+        ));
+        connect("second");
+        assert!(
+            report("first", 4, snapshot("fenced")).is_err(),
+            "A report from a superseded generation must be rejected",
+        );
+        assert!(matches!(
+            report("second", 1, snapshot("reconnected"))
+                .unwrap()
+                .outcome,
+            Some(Outcome::AcceptedSequence(1)),
+        ));
+    }
+
     #[tokio::test]
     async fn an_expired_lease_cannot_be_renewed_or_receive_an_offer() {
         let connections = Arc::new(WorkerConnections::new(Duration::ZERO));

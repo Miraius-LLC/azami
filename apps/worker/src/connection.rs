@@ -1,9 +1,16 @@
 //! Outbound transport lifecycle for a Node Worker.
 
 use std::{
-    collections::hash_map::RandomState, future::Future, hash::BuildHasher, pin::Pin, time::Duration,
+    collections::hash_map::RandomState,
+    future::{Future, pending},
+    hash::BuildHasher,
+    pin::Pin,
+    sync::Arc,
+    time::Duration,
 };
 
+use crate::host::{ActiveHost, ObservationReports};
+use azami_agent_runtime::AgentCatalog;
 use azami_client::{
     Client, ClientError, ConnectedWorker, Delivery, DeliverySubscription, WorkerHandshake,
     WorkerResources,
@@ -19,10 +26,23 @@ pub async fn run_connection(
     client: &Client,
     timing: WorkerTiming,
     shutdown: impl Future<Output = ()>,
+    on_connected: impl FnMut(&ConnectedWorker),
+    deliver: impl AsyncFnMut(Delivery) -> Result<(), ClientError>,
+) -> Result<(), ClientError> {
+    run_connection_with_host(client, timing, None, shutdown, on_connected, deliver).await
+}
+
+/// Keep the Worker connected and report local observations when both peers support them.
+pub async fn run_connection_with_host(
+    client: &Client,
+    timing: WorkerTiming,
+    mut host: Option<ActiveHost>,
+    shutdown: impl Future<Output = ()>,
     mut on_connected: impl FnMut(&ConnectedWorker),
     mut deliver: impl AsyncFnMut(Delivery) -> Result<(), ClientError>,
 ) -> Result<(), ClientError> {
     tokio::pin!(shutdown);
+    let mut reports: Option<ObservationReports> = None;
     let mut delay = timing.reconnect_initial_delay;
     let report = WorkerHandshake {
         heartbeat_interval_ms: timing.heartbeat_interval_ms.get(),
@@ -40,7 +60,11 @@ pub async fn run_connection(
 
     loop {
         let attempt = async {
-            let worker = client.connect_worker(report.clone()).await?;
+            let worker = if host.is_some() || reports.is_some() {
+                client.connect_observing_worker(report.clone()).await?
+            } else {
+                client.connect_worker(report.clone()).await?
+            };
             let subscription = worker.subscribe_deliveries().await?;
             Ok::<_, ClientError>((worker, subscription))
         };
@@ -51,6 +75,23 @@ pub async fn run_connection(
         };
         let failure = match connected {
             Ok((worker, subscription)) => {
+                let observation_reports = if worker.supports_observations() {
+                    if let Some(host) = host.take() {
+                        let catalog = AgentCatalog::bundled()
+                            .map_err(|_| ClientError::InvalidConfiguration)?;
+                        let (_, producer) = host.into_observation_reports(
+                            worker.generation().into(),
+                            Arc::new(catalog),
+                        );
+                        reports = Some(producer);
+                    }
+                    if let Some(producer) = &mut reports {
+                        producer.restart(worker.generation().into());
+                    }
+                    reports.as_mut()
+                } else {
+                    None
+                };
                 on_connected(&worker);
                 let mut renewed = false;
                 let result = serve_connection(
@@ -60,6 +101,7 @@ pub async fn run_connection(
                     shutdown.as_mut(),
                     &mut renewed,
                     &mut deliver,
+                    observation_reports,
                 )
                 .await;
                 if renewed {
@@ -91,6 +133,7 @@ async fn serve_connection(
     mut shutdown: Pin<&mut impl Future<Output = ()>>,
     renewed: &mut bool,
     deliver: &mut impl AsyncFnMut(Delivery) -> Result<(), ClientError>,
+    reports: Option<&mut ObservationReports>,
 ) -> Result<(), ClientError> {
     let (renewed_tx, renewed_rx) = tokio::sync::watch::channel(false);
     let renew = async {
@@ -108,12 +151,19 @@ async fn serve_connection(
             });
         }
     };
-    tokio::pin!(renew);
+    let report = async {
+        match reports {
+            Some(reports) => reports.send_until_disconnected(worker, heartbeat).await,
+            None => pending().await,
+        }
+    };
+    tokio::pin!(renew, report);
     let result = loop {
         let offer = tokio::select! {
             biased;
             () = &mut shutdown => break Ok(()),
             error = &mut renew => break Err(error),
+            error = &mut report => break Err(error),
             offer = subscription.receive() => offer,
         };
         let offer = match offer {
@@ -127,6 +177,7 @@ async fn serve_connection(
             biased;
             () = &mut shutdown => DeliveryStep::Interrupted(Ok(())),
             error = &mut renew => DeliveryStep::Interrupted(Err(error)),
+            error = &mut report => DeliveryStep::Interrupted(Err(error)),
             result = &mut delivery => DeliveryStep::Completed(result),
         };
         match interrupted {

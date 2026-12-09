@@ -7,23 +7,26 @@ use std::{error::Error, fmt, io, net::IpAddr, sync::Arc, time::Duration};
 pub use azami_protocol::azami::v1::{
     ApplySeatingPlanRequest, ApplySeatingPlanResponse, CreateAssignmentRequest,
     CreateAssignmentResponse, Delivery, EndRunRequest, EndRunResponse, MemberCredentialBinding,
-    MemberCredentialRevision, ObservationFreshness, ObservedPane, ObservedSession,
+    MemberCredentialRevision, ObservationContinuityLost, ObservationContinuityReason,
+    ObservationFreshness, ObservationSnapshot, ObservedPane, ObservedSession,
     PickerPaneObservation, PickerSeat, PickerSeating, ReadPickerViewRequest,
     ReadPickerViewResponse, ReportKind, SeatAdd, SeatReseat, SeatTarget, SeatTransfer, SeatVacate,
     SeatingChange, StartRunRequest, StartRunResponse, SubmitReportRequest, SubmitReportResponse,
-    WorkerHandshake, WorkerResources, seating_change,
+    WorkerHandshake, WorkerResources,
+    report_observations_request::Report as WorkerObservationReport, seating_change,
 };
 use azami_protocol::azami::v1::{
     EnrollRequest, EnrollmentScope, EnrollmentServiceClient, ExchangeMemberCredentialRequest,
     FormationServiceClient, HandshakeRequest, HandshakeResponse, HandshakeServiceClient,
     ListAssignmentReportsRequest, ListAssignmentReportsResponse, PeerCompatibility,
-    SubscribeDeliveriesRequest, WorkerHeartbeatRequest, WorkerServiceClient, enroll_response,
-    handshake_response::Outcome,
+    ReportObservationsRequest, SubscribeDeliveriesRequest, WorkerHeartbeatRequest,
+    WorkerServiceClient, enroll_response, handshake_response::Outcome,
+    report_observations_response,
 };
 use azami_protocol::{
     ENROLLMENT_CAPABILITY, ENROLLMENT_CREDENTIAL_HEADER, MEMBER_CREDENTIAL_CAPABILITY,
     MEMBER_CREDENTIAL_HEADER, MEMBER_PREPARATION_HEADER, PICKER_VIEW_CAPABILITY,
-    WORKER_CONNECTION_CAPABILITY,
+    WORKER_CONNECTION_CAPABILITY, WORKER_OBSERVATIONS_CAPABILITY,
 };
 use connectrpc::{
     ConnectError, ErrorCode,
@@ -250,6 +253,7 @@ pub struct WorkerEnrollment {
 pub struct ConnectedWorker {
     node_id: String,
     generation: String,
+    observations_supported: bool,
     client: WorkerServiceClient<OriginTransport>,
     bearer: HeaderValue,
     unary_budget: Duration,
@@ -367,6 +371,13 @@ impl DeliverySubscription {
     }
 }
 
+/// Whether the server applied a report or needs a fresh snapshot.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WorkerObservationOutcome {
+    Accepted,
+    SnapshotRequired,
+}
+
 impl ConnectedWorker {
     pub fn node_id(&self) -> &str {
         &self.node_id
@@ -394,6 +405,54 @@ impl ConnectedWorker {
         .map_err(|_| ClientError::DeadlineExceeded)?
         .map_err(worker_rpc_error)?;
         Ok(())
+    }
+
+    /// Whether both peers negotiated observation reporting for this connection.
+    pub fn supports_observations(&self) -> bool {
+        self.observations_supported
+    }
+
+    /// Report the next observation for this authenticated generation.
+    pub async fn report_observations(
+        &self,
+        sequence: u64,
+        report: WorkerObservationReport,
+    ) -> Result<WorkerObservationOutcome, ClientError> {
+        if !self.supports_observations() {
+            return Err(ClientError::ProtocolIncompatible);
+        }
+        let request = ReportObservationsRequest {
+            connection_generation: self.generation.clone(),
+            sequence,
+            report: Some(report),
+            ..Default::default()
+        };
+        // The projection returns the same outcome for an identical replay.
+        let result = with_one_retry(self.unary_budget, async |deadline| {
+            timeout_at(
+                deadline,
+                self.client.report_observations_with_options(
+                    request.clone(),
+                    call_options(&self.bearer, deadline)?,
+                ),
+            )
+            .await
+            .map_err(|_| ClientError::DeadlineExceeded)?
+            .map(|response| response.into_owned())
+            .map_err(worker_rpc_error)
+        })
+        .await?;
+        match result.outcome {
+            Some(report_observations_response::Outcome::AcceptedSequence(accepted))
+                if accepted == sequence =>
+            {
+                Ok(WorkerObservationOutcome::Accepted)
+            }
+            Some(report_observations_response::Outcome::SnapshotRequired(_)) => {
+                Ok(WorkerObservationOutcome::SnapshotRequired)
+            }
+            _ => Err(ClientError::ProtocolIncompatible),
+        }
     }
 
     /// Open the delivery stream with a deadline on opening and a separate heartbeat lease.
@@ -563,6 +622,7 @@ impl Client {
                 deadline,
                 Some(ENROLLMENT_CAPABILITY),
                 None,
+                None,
             )
             .await?;
         if !peer
@@ -658,6 +718,7 @@ impl Client {
                     deadline,
                     Some(ENROLLMENT_CAPABILITY),
                     None,
+                    None,
                 )
                 .await?;
             if !peer
@@ -682,6 +743,23 @@ impl Client {
         &self,
         report: WorkerHandshake,
     ) -> Result<ConnectedWorker, ClientError> {
+        self.connect_worker_with_capabilities(report, None).await
+    }
+
+    /// Negotiate a Worker generation with optional observation reporting.
+    pub async fn connect_observing_worker(
+        &self,
+        report: WorkerHandshake,
+    ) -> Result<ConnectedWorker, ClientError> {
+        self.connect_worker_with_capabilities(report, Some(WORKER_OBSERVATIONS_CAPABILITY))
+            .await
+    }
+
+    async fn connect_worker_with_capabilities(
+        &self,
+        report: WorkerHandshake,
+        optional_capability: Option<&str>,
+    ) -> Result<ConnectedWorker, ClientError> {
         let deadline = deadline_after(self.unary_budget)?;
         let (transport, config, bearer) = self.prepare()?;
         let client = HandshakeServiceClient::new(transport.clone(), config.clone());
@@ -692,6 +770,7 @@ impl Client {
                 deadline,
                 Some(WORKER_CONNECTION_CAPABILITY),
                 Some(report),
+                optional_capability,
             )
             .await?;
         let worker = response
@@ -702,6 +781,12 @@ impl Client {
         Ok(ConnectedWorker {
             node_id: worker.node_id,
             generation: worker.generation,
+            observations_supported: optional_capability.is_some()
+                && response
+                    .peer
+                    .capabilities
+                    .iter()
+                    .any(|capability| capability == WORKER_OBSERVATIONS_CAPABILITY),
             client: WorkerServiceClient::new(transport, config),
             bearer,
             unary_budget: self.unary_budget,
@@ -892,15 +977,7 @@ impl Client {
         &self,
         attempt: impl AsyncFn(Instant) -> Result<T, ClientError>,
     ) -> Result<T, ClientError> {
-        let deadline = deadline_after(self.unary_budget)?;
-        let result = attempt(deadline).await;
-        if matches!(&result, Err(ClientError::Unavailable))
-            && deadline.saturating_duration_since(Instant::now()) > UNARY_RETRY_DELAY
-        {
-            sleep(UNARY_RETRY_DELAY).await;
-            return attempt(deadline).await;
-        }
-        result
+        with_one_retry(self.unary_budget, attempt).await
     }
 
     fn prepare(&self) -> Result<(OriginTransport, ClientConfig, HeaderValue), ClientError> {
@@ -916,7 +993,7 @@ impl Client {
         deadline: Instant,
         required_capability: Option<&str>,
     ) -> Result<u32, ClientError> {
-        self.negotiate(client, bearer, deadline, required_capability, None)
+        self.negotiate(client, bearer, deadline, required_capability, None, None)
             .await
             .map(|(version, _)| version)
     }
@@ -928,13 +1005,18 @@ impl Client {
         deadline: Instant,
         required_capability: Option<&str>,
         worker: Option<WorkerHandshake>,
+        optional_capability: Option<&str>,
     ) -> Result<(u32, HandshakeResponse), ClientError> {
         let options = call_options(bearer, deadline)?;
         let request = HandshakeRequest {
             peer: PeerCompatibility {
                 minimum_supported_version: MINIMUM_WIRE_VERSION,
                 version: HIGHEST_WIRE_VERSION,
-                capabilities: required_capability.into_iter().map(str::to_owned).collect(),
+                capabilities: required_capability
+                    .into_iter()
+                    .chain(optional_capability)
+                    .map(str::to_owned)
+                    .collect(),
                 ..Default::default()
             }
             .into(),
@@ -984,6 +1066,21 @@ impl Client {
             _ => ClientError::ServerErrorUnknown,
         }
     }
+}
+
+async fn with_one_retry<T>(
+    budget: Duration,
+    attempt: impl AsyncFn(Instant) -> Result<T, ClientError>,
+) -> Result<T, ClientError> {
+    let deadline = deadline_after(budget)?;
+    let result = attempt(deadline).await;
+    if matches!(&result, Err(ClientError::Unavailable))
+        && deadline.saturating_duration_since(Instant::now()) > UNARY_RETRY_DELAY
+    {
+        sleep(UNARY_RETRY_DELAY).await;
+        return attempt(deadline).await;
+    }
+    result
 }
 
 fn deadline_after(budget: Duration) -> Result<Instant, ClientError> {

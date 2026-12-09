@@ -8,7 +8,7 @@ mod member_credentials;
 mod observations;
 
 pub use catalog::product_catalog;
-pub use connection::run_connection;
+pub use connection::{run_connection, run_connection_with_host};
 pub use delivery::{
     DeferralReason, DeliveryDisposition, DeliveryRoute, NativeDelivery, route_delivery,
 };

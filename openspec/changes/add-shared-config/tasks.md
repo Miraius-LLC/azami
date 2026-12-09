@@ -12,7 +12,7 @@
 
 ## 2. Consumers and compatibility
 
-- [ ] 2.1 Wire the CLI and Worker to the resolver and deliver resolved
+- [x] 2.1 Wire the CLI and Worker to the resolver and deliver resolved
   Herdr settings through the public plugin contract.
 - [x] 2.2.1 Expose the config-side display preference lookup, with separate
   outcomes for explicit values, missing preferences, and unavailable inputs.
