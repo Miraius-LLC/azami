@@ -74,27 +74,32 @@ provide help, diagnosis, or manual recovery.
 | CLI code | Exit status | Retry safe | Next action |
 | --- | ---: | --- | --- |
 | `server_failed` | 1 | No | See `azami server --help`. Run `azami server migrate` when the diagnostic calls for a Ledger migration. |
-| `invalid_arguments` | 2 | No | See `azami --help`, `azami server migrate --help` for migration arguments, or `azami run end --help` for invalid Run end requests. |
+| `invalid_arguments` | 2 | No | See the help command supplied with the diagnostic. Run help is available through `azami run start --help`, `azami run seat --help`, and `azami run end --help`. Status uses `azami status --help`. General and migration help are available through `azami --help` and `azami server migrate --help`. |
 | `readiness_check_failed` | 4 | Yes | See `azami server --help` and check the listener and server settings before probing again. |
 | `not_implemented` | 69 | No | See `azami mcp --help` for the MCP placeholder. |
 | `output_failed` | 74 | No | Check the output destination and inspect the command's effects before retrying. See `azami --help`. |
 | `invalid_configuration` | 78 | No | Use `azami config explain` and correct the source named in the diagnostic. |
 
 The following shared client classifications describe Operator and Member
-connection diagnostics and the Run end command.
+connection diagnostics and the Run start, seat, end, and status commands.
 
 | Client or Run code | Exit status | Retry safe | Next action |
 | --- | ---: | --- | --- |
-| `client_deadline_exceeded`, `client_unavailable` | 7, 8 respectively | Only when the CLI can repeat the original operation | Use the retry command supplied with the diagnostic and preserve the same arguments and command ID. If no retry command is available, inspect settings with `azami config explain` or see `azami worker --help` for Member connection guidance. |
-| `client_outcome_unknown` | 9 | No | Inspect the outcome. For Run end, a person can recover the result using the supplied `azami run end` command with the original Run ID, command ID, authenticated actor, and server deployment. |
+| `client_deadline_exceeded`, `client_unavailable` | 7, 8 respectively | Only when the CLI can repeat the original operation | Use the supplied retry command when `retry_safe` is true. For a start or seating write with no confirmed result, `retry_safe` is false and the CLI supplies `azami status --run` with the affected Run ID. For a connection or picker read failure, follow the command-specific help or configuration guidance supplied with the diagnostic. |
+| `client_outcome_unknown` | 9 | No | For Run start and seat, inspect the affected Run with the supplied `azami status --run` command. For Run end, a person can recover the result using the supplied `azami run end` command with the original Run ID, command ID, authenticated actor, and server deployment. |
 | `client_endpoint_rejected`, `client_tls_failed` | 10, 11 respectively | No | Use `azami config explain` to inspect the resolved origin and settings. |
-| `client_authentication_failed` | 12 | No | For Operator or Run end diagnostics, use `azami config explain`. For Member connection enrollment guidance, see `azami worker join --help`. |
+| `client_authentication_failed` | 12 | No | For Operator and Run command diagnostics, use `azami config explain`. For Member connection enrollment guidance, see `azami worker join --help`. |
 | `client_protocol_incompatible`, `client_server_error_unknown` | 13, 14 respectively | No | Check the installed client with `azami --version`. |
-| `client_member_credential_rejected` | 15 | No | Restore the intended Member's Worker binding without changing actors. Member connection diagnostics point to `azami worker --help`. Run end diagnostics point to `azami config explain`. |
+| `client_member_credential_rejected` | 15 | No | Restore the intended Member's Worker binding without changing actors. Member connection diagnostics point to `azami worker --help`. Run command diagnostics point to `azami config explain`. |
 | `run_actor_required` | 6 | No | Check the configured server with `azami config explain` and use an actor authorized for the Run. |
 | `run_not_found` | 5 | No | Verify the Run ID and check the resolved origin with `azami config explain`. |
 | `ledger_event_kind_unavailable` | 5 | No | Check server readiness with `azami server --check-ready` and verify that the Ledger supports the required event. |
-| `ledger_command_conflict`, `run_ended`, `run_has_open_assignments` | 5 | No | Inspect the recorded outcome or outstanding work before choosing a new action. See `azami run end --help` for command arguments. |
+| `ledger_command_conflict`, `run_ended`, `run_has_open_assignments` | 5 | No | Inspect the recorded state or outstanding work before choosing a new action. Follow the diagnostic to the relevant `azami run start --help`, `azami run seat --help`, `azami run end --help`, or `azami status --help`. |
+
+A status read shows current Run state. After an uncertain start, a missing
+Run can mean the start is still in progress. After an uncertain seating
+change, the number of seated Roles alone cannot distinguish plans that
+leave that count unchanged.
 
 The shared client also recognizes the following seating and handover
 rejections with exit status 5 and retry safety false:
