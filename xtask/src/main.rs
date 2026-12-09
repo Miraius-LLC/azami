@@ -5,8 +5,9 @@ mod release_version;
 
 use serde::Deserialize;
 use std::collections::BTreeSet;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::{Command, ExitCode, Stdio};
 
 fn run(args: &[&str]) -> bool {
     Command::new("cargo")
@@ -23,17 +24,41 @@ fn workspace_root() -> &'static Path {
 
 fn validate_openspec() -> bool {
     let root = workspace_root();
-    match Command::new(root.join(".config/openspec-ci"))
-        .current_dir(root)
-        .args(["validate", "--all", "--strict"])
-        .status()
+    run_openspec_validator(
+        Command::new(root.join(".config/openspec-ci"))
+            .current_dir(root)
+            .args(["validate", "--all", "--strict"]),
+        io::stdout(),
+        io::stderr(),
+    )
+}
+
+fn run_openspec_validator(
+    command: &mut Command,
+    mut stdout: impl Write,
+    mut stderr: impl Write,
+) -> bool {
+    // Bun can set O_NONBLOCK on its output file descriptions.
+    let output = match command
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
     {
-        Ok(status) => status.success(),
+        Ok(output) => output,
         Err(error) => {
-            eprintln!("Could not start the OpenSpec validator ({error}).");
-            false
+            eprintln!("Could not run the OpenSpec validator ({error}).");
+            return false;
         }
+    };
+
+    let stdout_result = stdout.write_all(&output.stdout);
+    let stderr_result = stderr.write_all(&output.stderr);
+    if let Err(error) = stdout_result.and(stderr_result) {
+        eprintln!("Could not forward OpenSpec validator output ({error}).");
+        return false;
     }
+    output.status.success()
 }
 
 fn main() -> ExitCode {
@@ -443,6 +468,37 @@ fn check_workspace_dependencies() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn openspec_output_is_forwarded_without_using_inherited_streams() {
+        for exit_code in [0, 7] {
+            let inherited_stdout = tempfile::tempfile().unwrap();
+            let inherited_stderr = tempfile::tempfile().unwrap();
+            let mut stdout = Vec::new();
+            let mut stderr = Vec::new();
+            let success = run_openspec_validator(
+                Command::new("sh")
+                    .args([
+                        "-c",
+                        r#"printf 'validations\n'; printf 'diagnostics\n' >&2; exit "$1""#,
+                        "validator",
+                        &exit_code.to_string(),
+                    ])
+                    .stdout(Stdio::from(inherited_stdout.try_clone().unwrap()))
+                    .stderr(Stdio::from(inherited_stderr.try_clone().unwrap())),
+                &mut stdout,
+                &mut stderr,
+            );
+
+            assert_eq!(success, exit_code == 0);
+            assert_eq!(stdout, b"validations\n");
+            assert_eq!(stderr, b"diagnostics\n");
+
+            assert_eq!(inherited_stdout.metadata().unwrap().len(), 0);
+            assert_eq!(inherited_stderr.metadata().unwrap().len(), 0);
+        }
+    }
 
     #[test]
     fn rejects_new_dependency_violations() {
