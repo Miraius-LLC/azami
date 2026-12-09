@@ -1395,7 +1395,9 @@ mod tests {
         let renewed_token = renewed.headers()[MEMBER_CREDENTIAL_HEADER]
             .to_str()
             .unwrap();
-        let before_replacement = prepare(verified_binding("session")).await;
+        let worker_proof = prepare(verified_binding("session")).await;
+        let operator_proof = prepare(verified_binding("session")).await;
+        let member_proof = prepare(verified_binding("session")).await;
         observe(&refreshed.0.connection_generation, 4, "replacement");
         assert_eq!(
             http.get(format!("{origin}/principal"))
@@ -1417,12 +1419,16 @@ mod tests {
             transport.storage.read_run_events(&run).await.unwrap(),
             before_rejected_end
         );
-        for (credential, expected_status) in [
-            (worker, StatusCode::FORBIDDEN),
-            (operator_credential, StatusCode::UNAUTHORIZED),
-            (renewed_token, StatusCode::UNAUTHORIZED),
+        for (credential, proof, expected_status) in [
+            (worker, &worker_proof, StatusCode::FORBIDDEN),
+            (
+                operator_credential,
+                &operator_proof,
+                StatusCode::UNAUTHORIZED,
+            ),
+            (renewed_token, &member_proof, StatusCode::UNAUTHORIZED),
         ] {
-            let response = exchange(credential, &before_replacement, verified_binding("session"))
+            let response = exchange(credential, proof, verified_binding("session"))
                 .send()
                 .await
                 .unwrap();
