@@ -30,6 +30,9 @@ pub const WORKER_OBSERVATIONS_CAPABILITY: &str = "worker.observations";
 /// Negotiated support for durable Worker Delivery bindings and Receipts.
 pub const WORKER_DELIVERY_RECEIPTS_CAPABILITY: &str = "worker.delivery-receipts";
 
+/// Ability to receive verified Assignment offers and report a pre-input deferral.
+pub const WORKER_DELIVERY_OFFERS_CAPABILITY: &str = "worker.delivery-offers";
+
 /// Capability for reading pane observations and Run seating for the picker.
 pub const PICKER_VIEW_CAPABILITY: &str = "formation.picker-view";
 

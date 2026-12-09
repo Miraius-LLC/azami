@@ -287,13 +287,49 @@ async fn run_worker(
             } else {
                 None
             };
+            // The v0.0.2 host provider supplies observations. Native input adapters
+            // are not installed by this entry point.
+            let client = client.with_delivery_offers();
+            let worker = std::sync::Mutex::new(None::<azami_client::ConnectedWorker>);
             azami_worker::run_connection_with_host(
                 &client,
                 timing,
                 host,
                 shutdown,
-                |_| {},
-                async |_| Err(ClientError::ProtocolIncompatible),
+                |connected| {
+                    *worker.lock().expect("Worker connection mutex") = Some(connected.clone());
+                },
+                async |delivery| {
+                    use azami_client::{
+                        DeliveryAction, DeliveryDeferralReason, ReportDeliveryDeferralRequest,
+                    };
+                    if delivery.action.as_known() != Some(DeliveryAction::HandOff)
+                        || delivery.expected_session_id.is_empty()
+                    {
+                        return Err(ClientError::ProtocolIncompatible);
+                    }
+                    let connected = worker
+                        .lock()
+                        .expect("Worker connection mutex")
+                        .clone()
+                        .ok_or(ClientError::ProtocolIncompatible)?;
+                    match connected
+                        .report_delivery_deferral(ReportDeliveryDeferralRequest {
+                            command_id: format!("worker-deferred:{}", delivery.delivery_id),
+                            delivery_id: delivery.delivery_id,
+                            reason: DeliveryDeferralReason::NoEligibleNativeRoute.into(),
+                            ..Default::default()
+                        })
+                        .await
+                    {
+                        Ok(_) => Ok(()),
+                        Err(error @ ClientError::RunRejected(_)) => {
+                            eprintln!("Delivery deferral rejected: {error}");
+                            Ok(())
+                        }
+                        Err(error) => Err(error),
+                    }
+                },
             )
             .await
             .map_err(|error| Failure::Worker {

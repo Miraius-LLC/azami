@@ -1,6 +1,8 @@
 //! Bounded projections of committed Run events.
 
-use azami_formation::{AssignmentId, MemberId, Report, Run, RunId, RunTransition};
+use azami_formation::{
+    AssignmentId, DeliveryDeferralReason, DeliveryId, MemberId, Report, Run, RunId, RunTransition,
+};
 use azami_storage::LedgerEvent;
 use thiserror::Error;
 
@@ -17,6 +19,25 @@ pub struct RunStatus {
     pub seated_roles: usize,
     pub open_assignments: usize,
     pub ledger_sequence: i64,
+    pub pending_deliveries: usize,
+    pub latest_pending_delivery: Option<DeliveryPendingNotice>,
+    pub deferred_deliveries: usize,
+    pub latest_delivery_deferral: Option<DeliveryDeferralNotice>,
+}
+
+/// A reserved Delivery with no known handoff outcome.
+#[derive(Debug, PartialEq, Eq)]
+pub struct DeliveryPendingNotice {
+    pub delivery: DeliveryId,
+    pub assignment: AssignmentId,
+}
+
+/// A durable pre-input deferral for a pending Delivery.
+#[derive(Debug, PartialEq, Eq)]
+pub struct DeliveryDeferralNotice {
+    pub delivery: DeliveryId,
+    pub assignment: AssignmentId,
+    pub reason: DeliveryDeferralReason,
 }
 
 /// The recorded lifecycle fact that placed work in a Member's inbox.
@@ -24,6 +45,8 @@ pub struct RunStatus {
 pub enum InboxKind {
     AssignmentIssued,
     AssignmentHandedOver,
+    DeliveryDeferred,
+    DeliveryPending,
 }
 
 /// A fact in a recipient's inbox, identified by its original ledger sequence.
@@ -36,6 +59,8 @@ pub struct InboxEntry {
     pub summary: String,
     pub touching: Vec<String>,
     pub acceptance: Vec<String>,
+    pub delivery_deferral: Option<DeliveryDeferralNotice>,
+    pub pending_delivery: Option<DeliveryPendingNotice>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -84,6 +109,23 @@ impl RunLifecycle {
             .await?;
         let ledger_sequence = events.last().map_or(0, |event| event.sequence);
         let definition = &run.start_facts().definition;
+        let can_see_deliveries = matches!(principal, RunPrincipal::Operator { .. })
+            || matches!(principal, RunPrincipal::Member { role, .. } if role == &definition.coordinator);
+        let mut deferrals = events.iter().filter_map(|event| {
+            can_see_deliveries
+                .then(|| delivery_deferral(&run, &event.entry.event.transition))
+                .flatten()
+        });
+        let latest_delivery_deferral = deferrals.next_back();
+        let deferred_deliveries =
+            usize::from(latest_delivery_deferral.is_some()) + deferrals.count();
+        let mut pending = events.iter().filter_map(|event| {
+            can_see_deliveries
+                .then(|| delivery_pending(&run, &event.entry.event.transition))
+                .flatten()
+        });
+        let latest_pending_delivery = pending.next_back();
+        let pending_deliveries = usize::from(latest_pending_delivery.is_some()) + pending.count();
         Ok(RunStatus {
             run: id.clone(),
             formation_id: definition.id.0.clone(),
@@ -103,6 +145,10 @@ impl RunLifecycle {
                 })
                 .count(),
             ledger_sequence,
+            pending_deliveries,
+            latest_pending_delivery,
+            deferred_deliveries,
+            latest_delivery_deferral,
         })
     }
 
@@ -223,7 +269,63 @@ impl RunLifecycle {
     }
 }
 
+fn delivery_deferral(run: &Run, transition: &RunTransition) -> Option<DeliveryDeferralNotice> {
+    let RunTransition::DeferDelivery {
+        delivery, reason, ..
+    } = transition
+    else {
+        return None;
+    };
+    let (assignment, _) = run.delivery_binding(delivery)?;
+    Some(DeliveryDeferralNotice {
+        delivery: delivery.clone(),
+        assignment: assignment.clone(),
+        reason: *reason,
+    })
+}
+
+fn delivery_pending(run: &Run, transition: &RunTransition) -> Option<DeliveryPendingNotice> {
+    let RunTransition::ReserveDeliveryOffer { delivery, .. } = transition else {
+        return None;
+    };
+    if !run.delivery_is_pending(delivery) {
+        return None;
+    }
+    let (assignment, _) = run.delivery_binding(delivery)?;
+    Some(DeliveryPendingNotice {
+        delivery: delivery.clone(),
+        assignment: assignment.clone(),
+    })
+}
+
 fn inbox_entry(run: &Run, event: LedgerEvent, recipient: &MemberId) -> Option<InboxEntry> {
+    let is_coordinator = run.occupant(&run.start_facts().definition.coordinator) == Some(recipient);
+    if is_coordinator {
+        let transition = &event.entry.event.transition;
+        let deferred = delivery_deferral(run, transition);
+        let pending = delivery_pending(run, transition);
+        let entry = deferred
+            .as_ref()
+            .map(|notice| (&notice.assignment, InboxKind::DeliveryDeferred))
+            .or_else(|| {
+                pending
+                    .as_ref()
+                    .map(|notice| (&notice.assignment, InboxKind::DeliveryPending))
+            });
+        if let Some((assignment, kind)) = entry {
+            return Some(InboxEntry {
+                sequence: event.sequence,
+                assignment: assignment.clone(),
+                kind,
+                command_id: event.entry.command_id,
+                summary: String::new(),
+                touching: Vec::new(),
+                acceptance: Vec::new(),
+                delivery_deferral: deferred,
+                pending_delivery: pending,
+            });
+        }
+    }
     let (assignment, kind) = match event.entry.event.transition {
         RunTransition::IssueAssignment { assignment, .. } if &assignment.member == recipient => {
             (assignment.id, InboxKind::AssignmentIssued)
@@ -249,5 +351,7 @@ fn inbox_entry(run: &Run, event: LedgerEvent, recipient: &MemberId) -> Option<In
         summary: work.summary.clone(),
         touching: work.touching.clone(),
         acceptance: work.acceptance.clone(),
+        delivery_deferral: None,
+        pending_delivery: None,
     })
 }

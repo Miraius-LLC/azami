@@ -136,6 +136,38 @@ correlation token. Preserve the body and its line endings as supplied.
 Treat the token as transport metadata and leave it out of the stored
 Message body. Use the same envelope on all three routes.
 
+### Issue and offer an Assignment Delivery
+
+Commit the Assignment, its Delivery registration, and the dispatch decision
+in one ledger command. The registration keeps the verified Node, pane, and
+expected session. While checking the assignee's seat, reserve capacity in the
+current generation's `SubscribeDeliveries` stream when both sides support
+`worker.delivery-offers`. Store that generation in `delivery_offer_reserved`
+at schema version 1. After commit, confirm the reserved generation and live
+binding revision before releasing the offer. Within the same live generation,
+a known binding change or loss of observations defers the offer before
+sending. If the Worker cannot
+accept the offer, save the pre-input deferral inside the same command. If
+observations are unavailable before reservation, record that reason. Use
+the binding-change reason when the current observations show a mismatch.
+A command retry reads its committed result. If dispatch is interrupted and
+the outcome is unknown, keep the Delivery pending for reconciliation. Until
+a receipt or deferral is recorded, Run status shows the pending count and
+latest Delivery to the owning Operator and current coordinator. The
+coordinator inbox shows a typed notice for each pending reservation. The
+notice carries no Receipt.
+
+When the Worker has no eligible native adapter before input, it reports a
+typed pre-input deferral for the same Delivery from the reserved generation.
+The ledger records `delivery_deferred` at schema version 1. A Worker deferral
+uses an internal Event ID derived from the Delivery ID. A retry on the same
+Node with the same reason returns the existing Event ID. A server that
+cannot offer to the current Worker records its own pre-input reason. The owning
+Operator and current coordinator can read the deferred count and latest reason in Run
+status. The coordinator also has a durable notice in their inbox. The Worker
+entry point currently defers because no native input adapter is connected
+there. No Receipt follows from a deferral.
+
 ### Resolve settings and select adapters by capability
 
 Resolve delivery settings through `azami-config`. The Worker passes

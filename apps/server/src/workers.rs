@@ -23,12 +23,14 @@ use azami_application::{
     DeliveryCommand, DeliveryReceiptError, DeliveryReceiptEvidence, RunLifecycle, RunPrincipal,
 };
 use azami_config::ServerCredentialLifetimes;
-use azami_formation::{DeliveryHookEvidence, DeliveryId, MemberId, RunId};
+use azami_formation::{
+    DeliveryDeferralReason, DeliveryHookEvidence, DeliveryId, MemberId, RunId, SeatBinding,
+};
 use azami_protocol::{
     ENROLLMENT_CAPABILITY, ENROLLMENT_CREDENTIAL_HEADER, MEMBER_CREDENTIAL_CAPABILITY,
     MEMBER_CREDENTIAL_HEADER, MEMBER_PREPARATION_HEADER, PICKER_VIEW_CAPABILITY,
-    WORKER_CONNECTION_CAPABILITY, WORKER_DELIVERY_RECEIPTS_CAPABILITY,
-    WORKER_OBSERVATIONS_CAPABILITY,
+    WORKER_CONNECTION_CAPABILITY, WORKER_DELIVERY_OFFERS_CAPABILITY,
+    WORKER_DELIVERY_RECEIPTS_CAPABILITY, WORKER_OBSERVATIONS_CAPABILITY,
     azami::v1::{
         BindDeliverySessionRequest, BindDeliverySessionResponse, EnrollRequest, EnrollResponse,
         Enrollment, EnrollmentRejection, EnrollmentScope, EnrollmentService, EnrollmentServiceExt,
@@ -37,7 +39,8 @@ use azami_protocol::{
         MemberCredentialBinding, MemberCredentialRevision, ObservationContinuityReason,
         ObservationFreshness, ObservedPane, ObservedSession, PeerCompatibility,
         PickerPaneObservation, ReceiptSource, ReceiptStage, RecordDeliveryReceiptRequest,
-        RecordDeliveryReceiptResponse, ReportObservationsRequest, ReportObservationsResponse,
+        RecordDeliveryReceiptResponse, ReportDeliveryDeferralRequest,
+        ReportDeliveryDeferralResponse, ReportObservationsRequest, ReportObservationsResponse,
         SubscribeDeliveriesRequest, WorkerConnection, WorkerHeartbeatRequest,
         WorkerHeartbeatResponse, WorkerService, WorkerServiceExt, enroll_response,
         enrollment_rejection, handshake_rejection, handshake_response, report_observations_request,
@@ -51,7 +54,7 @@ use sha2::{Digest as _, Sha256};
 
 use crate::{
     observations::{
-        ObservationProjection, ObservationReport, PaneObservation, ReportOutcome,
+        BindingRevision, ObservationProjection, ObservationReport, PaneObservation, ReportOutcome,
         SessionObservation,
     },
     worker_access::{MemberBinding, MemberCredentials, PendingMemberCredential, WorkerManagement},
@@ -61,6 +64,13 @@ use crate::{
 pub struct WorkerConnections {
     nodes: Mutex<HashMap<String, Node>>,
     lease_timeout: Duration,
+}
+
+pub(crate) struct AssignmentOfferReservation {
+    pub(crate) generation: String,
+    destination: SeatBinding,
+    revision: BindingRevision,
+    permit: mpsc::OwnedPermit<Delivery>,
 }
 
 struct Node {
@@ -161,6 +171,111 @@ impl WorkerConnections {
             .ok()
             .and_then(|connection| connection.deliveries.as_ref())
             .is_some_and(|stream| stream.try_send(delivery).is_ok())
+    }
+
+    pub(crate) fn reserve_assignment_offer(
+        &self,
+        destination: &SeatBinding,
+    ) -> Result<AssignmentOfferReservation, DeliveryDeferralReason> {
+        let nodes = self.nodes();
+        let now = Instant::now();
+        let node = nodes
+            .get(&destination.node_id)
+            .filter(|node| node.has_live_connection(now))
+            .ok_or(DeliveryDeferralReason::WorkerUnavailable)?;
+        let connection = node
+            .connection
+            .as_ref()
+            .filter(|connection| {
+                connection
+                    .capabilities
+                    .iter()
+                    .any(|id| id == WORKER_DELIVERY_OFFERS_CAPABILITY)
+            })
+            .ok_or(DeliveryDeferralReason::WorkerUnavailable)?;
+        if !node.projection.is_current() {
+            return Err(DeliveryDeferralReason::ObservationUnavailable);
+        }
+        let revision = node
+            .projection
+            .current_binding_revision(
+                &destination.node_id,
+                &destination.pane_id,
+                &destination.session_id,
+            )
+            .ok_or(DeliveryDeferralReason::BindingChanged)?
+            .clone();
+        let sender = connection
+            .deliveries
+            .as_ref()
+            .ok_or(DeliveryDeferralReason::WorkerUnavailable)?;
+        let permit = sender
+            .clone()
+            .try_reserve_owned()
+            .map_err(|_| DeliveryDeferralReason::WorkerUnavailable)?;
+        Ok(AssignmentOfferReservation {
+            generation: connection.generation.clone(),
+            destination: destination.clone(),
+            revision,
+            permit,
+        })
+    }
+
+    pub(crate) async fn dispatch_assignment_offer(
+        &self,
+        lifecycle: &RunLifecycle,
+        reservation: AssignmentOfferReservation,
+        offer: Delivery,
+    ) -> Result<(), ConnectError> {
+        let AssignmentOfferReservation {
+            destination,
+            generation,
+            revision,
+            permit,
+        } = reservation;
+        let delivery = DeliveryId(offer.delivery_id.clone());
+        let reason = {
+            let nodes = self.nodes();
+            let Some(node) = nodes.get(&destination.node_id).filter(|node| {
+                node.has_live_connection(Instant::now())
+                    && node
+                        .connection
+                        .as_ref()
+                        .is_some_and(|connection| connection.generation == generation)
+            }) else {
+                // The reserved generation disappeared. Leave the committed offer pending.
+                return Ok(());
+            };
+            if !node.projection.is_current() {
+                DeliveryDeferralReason::ObservationUnavailable
+            } else if node.projection.current_binding_revision(
+                &destination.node_id,
+                &destination.pane_id,
+                &destination.session_id,
+            ) == Some(&revision)
+            {
+                permit.send(offer);
+                return Ok(());
+            } else {
+                DeliveryDeferralReason::BindingChanged
+            }
+        };
+        drop(permit);
+        lifecycle
+            .defer_delivery(
+                &destination.node_id,
+                &DeliveryCommand {
+                    delivery: &delivery,
+                    // The deferred Event is keyed by Delivery, independently of this request ID.
+                    command_id: "server-binding-check",
+                    occurred_at: now_ms()?,
+                },
+                &generation,
+                reason,
+            )
+            .await
+            .map_err(delivery_receipt_error)?;
+        Ok(())
     }
 
     /// Return the resource report for a current Worker generation.
@@ -684,6 +799,7 @@ fn worker_peer(
     }
     if delivery_receipts_supported {
         capabilities.push(WORKER_DELIVERY_RECEIPTS_CAPABILITY.to_owned());
+        capabilities.push(WORKER_DELIVERY_OFFERS_CAPABILITY.to_owned());
     }
     PeerCompatibility {
         version: 1,
@@ -1019,6 +1135,53 @@ impl WorkerService for WorkerTransport {
         })
     }
 
+    async fn report_delivery_deferral<'a>(
+        &'a self,
+        ctx: RequestContext,
+        request: ServiceRequest<'_, ReportDeliveryDeferralRequest>,
+    ) -> ServiceResult<impl Encodable<ReportDeliveryDeferralResponse> + Send + use<'a>> {
+        let _admission = self.admission.lock().await;
+        let node = self.authenticate(&ctx).await?;
+        let request = request.to_owned_message();
+        if !self
+            .connections
+            .capabilities(&node, &request.connection_generation)?
+            .iter()
+            .any(|id| id == WORKER_DELIVERY_OFFERS_CAPABILITY)
+        {
+            return Err(ConnectError::failed_precondition(
+                "Worker Delivery offer capability required",
+            ));
+        }
+        use azami_protocol::azami::v1::DeliveryDeferralReason as WireReason;
+        let reason = match request.reason.as_known() {
+            Some(WireReason::NoEligibleNativeRoute) => {
+                DeliveryDeferralReason::NoEligibleNativeRoute
+            }
+            Some(WireReason::BindingChanged) => DeliveryDeferralReason::BindingChanged,
+            _ => {
+                return Err(ConnectError::invalid_argument(
+                    "Invalid Delivery deferral reason",
+                ));
+            }
+        };
+        let id = DeliveryId(request.delivery_id);
+        let command = DeliveryCommand {
+            delivery: &id,
+            command_id: &request.command_id,
+            occurred_at: now_ms()?,
+        };
+        let event_id = self
+            .lifecycle
+            .defer_delivery(&node, &command, &request.connection_generation, reason)
+            .await
+            .map_err(delivery_receipt_error)?;
+        Response::ok(ReportDeliveryDeferralResponse {
+            event_id,
+            ..Default::default()
+        })
+    }
+
     async fn record_delivery_receipt<'a>(
         &'a self,
         ctx: RequestContext,
@@ -1272,6 +1435,307 @@ mod tests {
             Some(ObservationFreshness::Stale)
         );
         assert_eq!(retained[0].binding_revision, None);
+    }
+
+    #[tokio::test]
+    async fn offer_deferrals_distinguish_observation_loss_from_a_binding_change() {
+        use azami_application::{InitialSeating, RunCommand, SeatingCommand};
+        use azami_formation::{
+            Assignment, AssignmentId, FormationDefinition, RoleId, RunStart, RunTransition,
+            SeatingActor, SeatingChange,
+        };
+
+        let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
+        storage
+            .migrate(azami_storage::MigrationMode::Explicit)
+            .await
+            .unwrap();
+        let _reader = storage.register_ledger_reader().await.unwrap().unwrap();
+        let lifecycle = RunLifecycle::new(Arc::clone(&storage));
+        let connections = Arc::new(WorkerConnections::new(Duration::from_secs(30)));
+        connections.connect(
+            "node",
+            "generation",
+            WorkerResources::default(),
+            vec![
+                WORKER_OBSERVATIONS_CAPABILITY.into(),
+                WORKER_DELIVERY_OFFERS_CAPABILITY.into(),
+            ],
+        );
+        let mut subscription = connections.subscribe("node", "generation").unwrap();
+        let run = RunId("run".into());
+        let leader = MemberId("leader".into());
+        let assignee = MemberId("assignee".into());
+        let lead_role = RoleId("lead".into());
+        let worker_role = RoleId("worker".into());
+        let lead_binding = SeatBinding {
+            node_id: "node".into(),
+            pane_id: "lead-pane".into(),
+            session_id: "lead-session".into(),
+        };
+        let binding = SeatBinding {
+            node_id: "node".into(),
+            pane_id: "pane".into(),
+            session_id: "session-a".into(),
+        };
+        let coordinator = RunPrincipal::Member {
+            run: run.clone(),
+            member: leader.clone(),
+            role: lead_role.clone(),
+            binding: lead_binding.clone(),
+        };
+        lifecycle
+            .start_with_seating(
+                &SeatingCommand {
+                    run: &run,
+                    actor: &SeatingActor::Operator {
+                        operator_id: "operator".into(),
+                    },
+                    command_id: "start",
+                    occurred_at: 1,
+                },
+                InitialSeating {
+                    start: RunStart {
+                        definition: FormationDefinition::from_toml(
+                            "version = 1
+id = 'team'
+coordinator = 'lead'
+[[roles]]
+id = 'lead'
+[[roles]]
+id = 'worker'
+",
+                        )
+                        .unwrap(),
+                        definition_digest: "fixture".into(),
+                        azami_version: "0.0.2".into(),
+                        policy_version: "1".into(),
+                    },
+                    operator_id: "operator".into(),
+                    communication_tag: None,
+                    source_run: None,
+                    seats: vec![
+                        SeatingChange::Add {
+                            role: lead_role,
+                            member: leader,
+                            binding: lead_binding,
+                        },
+                        SeatingChange::Add {
+                            role: worker_role,
+                            member: assignee.clone(),
+                            binding: binding.clone(),
+                        },
+                    ],
+                },
+                |_| true,
+            )
+            .await
+            .unwrap();
+        let observe = |sequence, session: &str| {
+            connections
+                .report_observations(
+                    "node",
+                    ReportObservationsRequest {
+                        connection_generation: "generation".into(),
+                        sequence,
+                        report: Some(report_observations_request::Report::Snapshot(Box::new(
+                            azami_protocol::azami::v1::ObservationSnapshot {
+                                panes: vec![ObservedPane {
+                                    pane_id: "pane".into(),
+                                    session: ObservedSession {
+                                        session_id: session.into(),
+                                        ..Default::default()
+                                    }
+                                    .into(),
+                                    ..Default::default()
+                                }],
+                                ..Default::default()
+                            },
+                        ))),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+        };
+        let assign = async |command_id: &str| {
+            let assignment_id = AssignmentId(format!("assignment:{command_id}"));
+            let mut reservation = None;
+            lifecycle
+                .assign_with_delivery(
+                    &RunCommand {
+                        run: &run,
+                        command_id,
+                        occurred_at: 2,
+                    },
+                    &coordinator,
+                    Assignment {
+                        id: assignment_id.clone(),
+                        member: assignee.clone(),
+                        summary: "Check the fixture".into(),
+                        touching: Vec::new(),
+                        acceptance: vec!["Finish the fixture".into()],
+                    },
+                    |destination| {
+                        let reserved = connections.reserve_assignment_offer(destination)?;
+                        let generation = reserved.generation.clone();
+                        reservation = Some(reserved);
+                        Ok(generation)
+                    },
+                )
+                .await
+                .unwrap();
+            (assignment_id, reservation)
+        };
+        let lose_observations = |sequence| {
+            connections
+                .report_observations(
+                    "node",
+                    ReportObservationsRequest {
+                        connection_generation: "generation".into(),
+                        sequence,
+                        report: Some(report_observations_request::Report::ContinuityLost(
+                            Box::new(azami_protocol::azami::v1::ObservationContinuityLost {
+                                reason: ObservationContinuityReason::Gap.into(),
+                                ..Default::default()
+                            }),
+                        )),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+        };
+        for (command_id, initial_sequence, updates, reason) in [
+            (
+                "changed",
+                1,
+                &[(2, "session-b")][..],
+                DeliveryDeferralReason::BindingChanged,
+            ),
+            (
+                "changed-back",
+                3,
+                &[(4, "session-b"), (5, "session-a")][..],
+                DeliveryDeferralReason::BindingChanged,
+            ),
+            (
+                "loss-after-reservation",
+                6,
+                &[][..],
+                DeliveryDeferralReason::ObservationUnavailable,
+            ),
+        ] {
+            observe(initial_sequence, "session-a");
+            let (assignment_id, reservation) = assign(command_id).await;
+            for &(sequence, session) in updates {
+                observe(sequence, session);
+            }
+            if command_id == "loss-after-reservation" {
+                lose_observations(7);
+            }
+            if command_id == "changed-back" {
+                // Confirm the original pane/session pair alone would accept this offer.
+                assert!(
+                    connections.picker_observations().iter().any(|pane| pane
+                        .pane
+                        .session
+                        .session_id
+                        == "session-a")
+                );
+            }
+            let delivery_id = format!("delivery:{command_id}");
+            connections
+                .dispatch_assignment_offer(
+                    &lifecycle,
+                    reservation.unwrap(),
+                    Delivery {
+                        delivery_id: delivery_id.clone(),
+                        assignment_id: assignment_id.0,
+                        run_id: run.0.clone(),
+                        member_id: assignee.0.clone(),
+                        pane_id: binding.pane_id.clone(),
+                        expected_session_id: binding.session_id.clone(),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+            tokio::select! {
+                biased;
+                unexpected = subscription.next() => panic!("offer escaped its binding check: {unexpected:?}"),
+                () = std::future::ready(()) => {}
+            }
+            let events = storage.read_run_events(&run).await.unwrap();
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|row| matches!(
+                        &row.entry.event.transition,
+                        RunTransition::DeferDelivery { delivery, reason: actual, .. }
+                            if delivery.0 == delivery_id && *actual == reason
+                    ))
+                    .count(),
+                1
+            );
+            let status = lifecycle
+                .read_status(&RunPrincipal::deployment_operator(), &run)
+                .await
+                .unwrap();
+            assert_eq!(status.pending_deliveries, 0);
+            let latest = status.latest_delivery_deferral.unwrap();
+            assert_eq!(latest.delivery.0, delivery_id);
+            assert_eq!(latest.reason, reason);
+            let inbox = lifecycle
+                .read_inbox(&coordinator, &run, &MemberId("leader".into()), 0)
+                .await
+                .unwrap();
+            let notice = inbox
+                .entries
+                .last()
+                .unwrap()
+                .delivery_deferral
+                .as_ref()
+                .unwrap();
+            assert_eq!(notice.delivery.0, delivery_id);
+            assert_eq!(notice.reason, reason);
+            let projection = lifecycle.load_run(&run).await.unwrap().unwrap();
+            assert!(projection.delivery_receipts(&notice.delivery).is_empty());
+        }
+        for (command_id, reason) in [
+            (
+                "observation-unavailable",
+                DeliveryDeferralReason::ObservationUnavailable,
+            ),
+            ("current-mismatch", DeliveryDeferralReason::BindingChanged),
+        ] {
+            if command_id == "current-mismatch" {
+                observe(8, "session-b");
+            }
+            let (_, reservation) = assign(command_id).await;
+            assert!(reservation.is_none());
+            tokio::select! {
+                biased;
+                unexpected = subscription.next() => panic!("offer escaped its readiness check: {unexpected:?}"),
+                () = std::future::ready(()) => {}
+            }
+            let delivery_id = format!("delivery:{command_id}");
+            let events = storage.read_run_events(&run).await.unwrap();
+            let rows: Vec<_> = events
+                .iter()
+                .filter(|row| {
+                    matches!(
+                        &row.entry.event.transition,
+                        RunTransition::DeferDelivery { delivery, generation: None, .. }
+                            if delivery.0 == delivery_id
+                    )
+                })
+                .collect();
+            assert_eq!(rows.len(), 1);
+            assert!(matches!(
+                &rows[0].entry.event.transition,
+                RunTransition::DeferDelivery { reason: actual, .. } if *actual == reason
+            ));
+            assert_eq!(rows[0].entry.command_id.as_deref(), Some(command_id));
+        }
     }
 
     #[tokio::test]
@@ -1619,7 +2083,12 @@ mod tests {
                 .await
                 .unwrap();
         }
-        let observation_capabilities = || vec![WORKER_OBSERVATIONS_CAPABILITY.into()];
+        let observation_capabilities = || {
+            vec![
+                WORKER_OBSERVATIONS_CAPABILITY.into(),
+                WORKER_DELIVERY_OFFERS_CAPABILITY.into(),
+            ]
+        };
         transport.connections.connect(
             "node",
             "generation",
@@ -1898,6 +2367,10 @@ mod tests {
         let assignee_token = other_issued.headers()[MEMBER_CREDENTIAL_HEADER]
             .to_str()
             .unwrap();
+        let mut offers = transport
+            .connections
+            .subscribe("node", "generation")
+            .unwrap();
         crate::run_commands::tests::assert_assignment_and_report_rpcs(
             &transport.storage,
             &http,
@@ -1906,6 +2379,97 @@ mod tests {
             assignee_token,
         )
         .await;
+        let offer = tokio::time::timeout(Duration::from_secs(1), offers.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(offer.delivery_id, "delivery:assign-fixture");
+        assert_eq!(offer.member_id, "other-member");
+        assert_eq!(offer.pane_id, "other-pane");
+        assert_eq!(offer.expected_session_id, "other-session");
+        assert_eq!(offer.message.body, "Review the fixture");
+        tokio::select! {
+            biased;
+            duplicate = offers.next() => panic!("duplicate offer: {duplicate:?}"),
+            () = std::future::ready(()) => {}
+        }
+        let pending_status_request = connectrpc::codec::encode_proto(&ReadRunStatusRequest {
+            run_id: "run".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        for (bearer, pending_count) in [(token, 1), (operator_credential, 1), (assignee_token, 0)] {
+            let response = unary("FormationService/ReadRunStatus", bearer)
+                .body(pending_status_request.clone())
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let status: ReadRunStatusResponse =
+                connectrpc::codec::decode_proto(&response.bytes().await.unwrap()).unwrap();
+            assert_eq!(status.pending_deliveries, pending_count);
+            if pending_count == 1 {
+                assert_eq!(
+                    status.latest_pending_delivery.delivery_id,
+                    offer.delivery_id
+                );
+            }
+        }
+        let pending_inbox_request = connectrpc::codec::encode_proto(&ReadInboxRequest {
+            run_id: "run".into(),
+            member_id: "member".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        let response = unary("FormationService/ReadInbox", token)
+            .body(pending_inbox_request)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let pending_inbox: ReadInboxResponse =
+            connectrpc::codec::decode_proto(&response.bytes().await.unwrap()).unwrap();
+        assert_eq!(pending_inbox.entries.len(), 1);
+        assert_eq!(
+            pending_inbox.entries[0].pending_delivery.delivery_id,
+            offer.delivery_id
+        );
+        assert!(pending_inbox.entries[0].delivery_receipts.is_empty());
+        let defer = async |generation: &str, bearer: &str| {
+            let body = connectrpc::codec::encode_proto(&ReportDeliveryDeferralRequest {
+                command_id: "defer-fixture".into(),
+                delivery_id: offer.delivery_id.clone(),
+                connection_generation: generation.into(),
+                reason: azami_protocol::azami::v1::DeliveryDeferralReason::NoEligibleNativeRoute
+                    .into(),
+                ..Default::default()
+            })
+            .unwrap();
+            unary("WorkerService/ReportDeliveryDeferral", bearer)
+                .body(body)
+                .send()
+                .await
+                .unwrap()
+        };
+        assert_eq!(
+            defer("generation", assignee_token).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_ne!(defer("obsolete", worker).await.status(), StatusCode::OK);
+        let deferral = defer("generation", worker).await;
+        assert_eq!(deferral.status(), StatusCode::OK);
+        assert_eq!(defer("generation", worker).await.status(), StatusCode::OK);
+        let rows = transport.storage.read_run_events(&run).await.unwrap();
+        assert_eq!(
+            rows.iter()
+                .filter(|row| matches!(
+                    row.entry.event.transition,
+                    azami_formation::RunTransition::DeferDelivery { .. }
+                ))
+                .count(),
+            1
+        );
         let handshake = HandshakeRequestOwnedView::from_owned(&HandshakeRequest {
             peer: PeerCompatibility {
                 version: 1,
@@ -1948,6 +2512,23 @@ mod tests {
         let status: ReadRunStatusResponse =
             connectrpc::codec::decode_proto(&status.bytes().await.unwrap()).unwrap();
         assert_eq!(status.open_assignments, 0);
+        assert_eq!(status.deferred_deliveries, 1);
+        assert_eq!(
+            status.latest_delivery_deferral.delivery_id,
+            offer.delivery_id
+        );
+        let operator_status = unary("FormationService/ReadRunStatus", operator_credential)
+            .body(status_request.clone())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(operator_status.status(), StatusCode::OK);
+        let operator_status: ReadRunStatusResponse =
+            connectrpc::codec::decode_proto(&operator_status.bytes().await.unwrap()).unwrap();
+        assert_eq!(
+            operator_status.latest_delivery_deferral,
+            status.latest_delivery_deferral
+        );
         let inbox_request = |run_id: &str, member_id: &str| {
             connectrpc::codec::encode_proto(&ReadInboxRequest {
                 run_id: run_id.into(),
@@ -1969,6 +2550,21 @@ mod tests {
             Some("assign-fixture")
         );
         assert!(inbox.entries[0].delivery_receipts.is_empty());
+        assert_eq!(inbox.entries.len(), 1);
+        let coordinator_inbox = unary("FormationService/ReadInbox", token)
+            .body(inbox_request("run", "member"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(coordinator_inbox.status(), StatusCode::OK);
+        let coordinator_inbox: ReadInboxResponse =
+            connectrpc::codec::decode_proto(&coordinator_inbox.bytes().await.unwrap()).unwrap();
+        assert_eq!(coordinator_inbox.entries.len(), 1);
+        assert_eq!(
+            coordinator_inbox.entries[0].delivery_deferral,
+            status.latest_delivery_deferral
+        );
+        assert!(coordinator_inbox.entries[0].delivery_receipts.is_empty());
         for (run_id, member_id) in [("run", "other-member"), ("another-run", "member")] {
             let denied = unary("FormationService/ReadInbox", token)
                 .body(inbox_request(run_id, member_id))

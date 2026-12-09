@@ -1,6 +1,7 @@
 use azami_formation::{
-    AssignmentId, DeliveryId, MemberId, ReplayError, RoleId, Run, RunEvent, RunId, RunTransition,
-    SeatBinding, SeatingActor, SeatingChange, SeatingPlanError, TransitionError,
+    AssignmentId, DeliveryDeferralReason, DeliveryId, MemberId, ReplayError, RoleId, Run, RunEvent,
+    RunId, RunTransition, SeatBinding, SeatingActor, SeatingChange, SeatingPlanError,
+    TransitionError,
 };
 use sqlx::sqlite::SqliteRow;
 use sqlx::{FromRow, Row, Sqlite, SqliteExecutor, SqlitePool, Transaction};
@@ -237,6 +238,34 @@ impl Storage {
             CommandWrite::BoundMember {
                 expected,
                 content: None,
+                reserve_delivery: None,
+            },
+        )
+        .await
+    }
+
+    /// Issues an Assignment and registers its Delivery in one ledger command.
+    ///
+    /// # Errors
+    /// Returns a typed error if either binding is invalid or the write fails.
+    pub async fn append_assignment_delivery(
+        &self,
+        entry: &NewLedgerEvent,
+        expected: &SeatBinding,
+        mut reserve: impl FnMut(&SeatBinding) -> Result<String, DeliveryDeferralReason> + Send,
+    ) -> Result<LedgerCommandResult, LedgerError> {
+        if !matches!(
+            entry.event.transition,
+            RunTransition::IssueAssignment { .. }
+        ) {
+            return Err(LedgerError::InvalidCommand);
+        }
+        self.write_command(
+            std::slice::from_ref(entry),
+            CommandWrite::BoundMember {
+                expected,
+                content: None,
+                reserve_delivery: Some(&mut reserve),
             },
         )
         .await
@@ -262,6 +291,7 @@ impl Storage {
             CommandWrite::BoundMember {
                 expected,
                 content: Some(content),
+                reserve_delivery: None,
             },
         )
         .await
@@ -397,6 +427,68 @@ impl Storage {
         Ok(output)
     }
 
+    /// Records one Worker deferral per Delivery, independent of caller command IDs.
+    ///
+    /// # Errors
+    /// Returns a conflict for different evidence or an error if the ledger write fails.
+    /// An unknown Delivery or one registered to another Node returns `None`.
+    pub async fn append_worker_delivery_deferral(
+        &self,
+        delivery: &DeliveryId,
+        node: &str,
+        generation: &str,
+        reason: DeliveryDeferralReason,
+        occurred_at: i64,
+    ) -> Result<Option<String>, LedgerError> {
+        let mut transaction = self
+            .sqlite_ledger_pool()?
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|_| LedgerError::Write)?;
+        let Some(run) = delivery_run_for_node(&mut *transaction, delivery, node).await? else {
+            return Ok(None);
+        };
+        let event_id = format!("worker-delivery-deferral:{}", delivery.0);
+        let entry = NewLedgerEvent {
+            event_id: event_id.clone(),
+            occurred_at,
+            source_at: None,
+            actor: LedgerActor::default(),
+            node_id: Some(node.to_owned()),
+            command_id: None,
+            causation_id: Some(delivery.0.clone()),
+            event: RunEvent {
+                run: run.clone(),
+                transition: RunTransition::DeferDelivery {
+                    delivery: delivery.clone(),
+                    generation: Some(generation.to_owned()),
+                    reason,
+                },
+            },
+        };
+        let history = read(&mut *transaction, &run, i64::MAX).await?;
+        if let Some(prior) = history.iter().find(|row| row.entry.event_id == event_id) {
+            if !matching_delivery_retry(&prior.entry, &entry) {
+                return Err(LedgerError::CommandConflict);
+            }
+        } else {
+            require_active(
+                &mut transaction,
+                GatedEventKind::DeliveryDeferred.name(),
+                SCHEMA_VERSION,
+            )
+            .await?;
+            let events: Vec<_> = history.into_iter().map(|row| row.entry.event).collect();
+            let mut projection = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
+            projection
+                .apply(&entry.event)
+                .map_err(LedgerError::DeliveryTransition)?;
+            append(&mut *transaction, &entry, None, None).await?;
+        }
+        transaction.commit().await.map_err(|_| LedgerError::Write)?;
+        Ok(Some(event_id))
+    }
+
     /// Finds an existing Delivery in the authenticated Worker's Node.
     ///
     /// # Errors
@@ -406,18 +498,7 @@ impl Storage {
         delivery: &DeliveryId,
         node_id: &str,
     ) -> Result<Option<RunId>, LedgerError> {
-        let pool = self.sqlite_ledger_pool()?;
-        sqlx::query_scalar::<_, String>(
-            "SELECT run_id FROM azami_ledger_events
-             WHERE event_id = ? AND event_type = ? AND node_id = ?",
-        )
-        .bind(&delivery.0)
-        .bind(GatedEventKind::DeliveryRegistered.name())
-        .bind(node_id)
-        .fetch_optional(pool)
-        .await
-        .map(|run| run.map(RunId))
-        .map_err(|_| LedgerError::Read)
+        delivery_run_for_node(self.sqlite_ledger_pool()?, delivery, node_id).await
     }
 
     /// Loads the events of one Run in ascending ledger sequence.
@@ -432,6 +513,24 @@ impl Storage {
             Pool::Postgres(_) => Err(LedgerError::UnsupportedBackend(Backend::Postgres)),
         }
     }
+}
+
+async fn delivery_run_for_node<'c>(
+    reader: impl SqliteExecutor<'c>,
+    delivery: &DeliveryId,
+    node_id: &str,
+) -> Result<Option<RunId>, LedgerError> {
+    sqlx::query_scalar::<_, String>(
+        "SELECT run_id FROM azami_ledger_events
+             WHERE event_id = ? AND event_type = ? AND node_id = ?",
+    )
+    .bind(&delivery.0)
+    .bind(GatedEventKind::DeliveryRegistered.name())
+    .bind(node_id)
+    .fetch_optional(reader)
+    .await
+    .map(|run| run.map(RunId))
+    .map_err(|_| LedgerError::Read)
 }
 
 fn transition_fields(transition: &RunTransition) -> (&'static str, Option<&AssignmentId>) {
@@ -475,6 +574,10 @@ fn transition_fields(transition: &RunTransition) -> (&'static str, Option<&Assig
         RunTransition::RegisterDelivery { assignment, .. } => {
             (GatedEventKind::DeliveryRegistered.name(), Some(assignment))
         }
+        RunTransition::ReserveDeliveryOffer { .. } => {
+            (GatedEventKind::DeliveryOfferReserved.name(), None)
+        }
+        RunTransition::DeferDelivery { .. } => (GatedEventKind::DeliveryDeferred.name(), None),
         RunTransition::BindDeliverySession { .. } => {
             (GatedEventKind::DeliverySessionBound.name(), None)
         }
@@ -517,7 +620,9 @@ fn delivery_envelope_matches(
                 && receipt.source_at == source_at
                 && node_id.is_some()
         }
-        RunTransition::BindDeliverySession { .. } => node_id.is_some(),
+        RunTransition::BindDeliverySession { .. }
+        | RunTransition::ReserveDeliveryOffer { .. }
+        | RunTransition::DeferDelivery { .. } => node_id.is_some(),
         _ => true,
     }
 }
@@ -542,6 +647,23 @@ fn matching_delivery_retry(recorded: &NewLedgerEvent, retry: &NewLedgerEvent) ->
                 && receipt.source == retry_receipt.source
                 && receipt.source_at == retry_receipt.source_at
                 && hook_evidence == retry_evidence
+        }
+        (
+            RunTransition::DeferDelivery {
+                delivery,
+                generation,
+                reason,
+            },
+            RunTransition::DeferDelivery {
+                delivery: retry_delivery,
+                generation: retry_generation,
+                reason: retry_reason,
+            },
+        ) => {
+            recorded.node_id == retry.node_id
+                && delivery == retry_delivery
+                && reason == retry_reason
+                && generation.is_some() == retry_generation.is_some()
         }
         (RunTransition::BindDeliverySession { .. } | RunTransition::RegisterDelivery { .. }, _) => {
             recorded.node_id == retry.node_id && recorded.event == retry.event
@@ -670,12 +792,16 @@ async fn recorded_range(
     Ok(legacy.into_iter().next())
 }
 
+type DeliveryReservation<'a> =
+    &'a mut (dyn FnMut(&SeatBinding) -> Result<String, DeliveryDeferralReason> + Send);
+
 enum CommandWrite<'a> {
     Regular,
     Seating(SeatingPreconditions<'a>),
     BoundMember {
         expected: &'a SeatBinding,
         content: Option<ReportContent<'a>>,
+        reserve_delivery: Option<DeliveryReservation<'a>>,
     },
     End {
         actor: &'a SeatingActor,
@@ -689,6 +815,25 @@ impl<'a> CommandWrite<'a> {
             Self::Seating(preconditions) => Some(preconditions.actor),
             Self::End { actor, .. } => Some(actor),
             Self::Regular | Self::BoundMember { .. } => None,
+        }
+    }
+
+    fn reserves_delivery(&self) -> bool {
+        matches!(
+            self,
+            Self::BoundMember {
+                reserve_delivery: Some(_),
+                ..
+            }
+        )
+    }
+
+    fn take_delivery_reservation(&mut self) -> Option<DeliveryReservation<'a>> {
+        match self {
+            Self::BoundMember {
+                reserve_delivery, ..
+            } => reserve_delivery.take(),
+            _ => None,
         }
     }
 
@@ -762,12 +907,12 @@ async fn append_command(
     if let Some(range) = recorded_range(&mut transaction, command).await? {
         let result = replay_result(
             &mut transaction,
-            run,
             command,
             entries,
             actor,
             content.as_ref(),
             range,
+            write.reserves_delivery(),
         )
         .await?;
         transaction.commit().await.map_err(|_| LedgerError::Write)?;
@@ -801,7 +946,61 @@ async fn append_command(
         }
     }
 
-    let projection = project_command(&mut transaction, entries, first, write).await?;
+    let reserve_delivery = write.take_delivery_reservation();
+    let mut projection = project_command(
+        &mut transaction,
+        entries,
+        first,
+        write,
+        reserve_delivery.is_some(),
+    )
+    .await?;
+    let delivery_events = if let Some(reserve) = reserve_delivery {
+        for event in [
+            GatedEventKind::DeliveryRegistered,
+            GatedEventKind::DeliveryDeferred,
+            GatedEventKind::DeliveryOfferReserved,
+        ] {
+            require_active(&mut transaction, event.name(), SCHEMA_VERSION).await?;
+        }
+        let registration = assignment_delivery(first, command, &projection)?;
+        let RunTransition::RegisterDelivery {
+            delivery,
+            destination,
+            ..
+        } = &registration.event.transition
+        else {
+            return Err(LedgerError::InvalidEvent);
+        };
+        let transition = match reserve(destination) {
+            Ok(generation) => RunTransition::ReserveDeliveryOffer {
+                delivery: delivery.clone(),
+                generation,
+            },
+            Err(reason) => RunTransition::DeferDelivery {
+                delivery: delivery.clone(),
+                generation: None,
+                reason,
+            },
+        };
+        let outcome = NewLedgerEvent {
+            event_id: format!("delivery-dispatch:{command}"),
+            causation_id: Some(registration.event_id.clone()),
+            event: RunEvent {
+                run: run.clone(),
+                transition,
+            },
+            ..registration.clone()
+        };
+        for entry in [&registration, &outcome] {
+            projection
+                .apply(&entry.event)
+                .map_err(LedgerError::DeliveryTransition)?;
+        }
+        Some([registration, outcome])
+    } else {
+        None
+    };
 
     let entries = if formation_order {
         in_formation_order(entries, &projection)
@@ -809,7 +1008,7 @@ async fn append_command(
         entries.iter().collect()
     };
     let mut sequences = Vec::with_capacity(entries.len());
-    for entry in entries {
+    for entry in entries.into_iter().chain(delivery_events.iter().flatten()) {
         let sequence = append(&mut *transaction, entry, actor, content.as_ref()).await?;
         if let Some(content) = content.as_ref() {
             content.insert(&mut transaction, sequence).await?;
@@ -834,11 +1033,44 @@ async fn append_command(
     })
 }
 
+fn assignment_delivery(
+    first: &NewLedgerEvent,
+    command: &str,
+    projection: &Run,
+) -> Result<NewLedgerEvent, LedgerError> {
+    let RunTransition::IssueAssignment { assignment, .. } = &first.event.transition else {
+        return Err(LedgerError::InvalidCommand);
+    };
+    let destination = projection
+        .seat_binding(&assignment.member)
+        .cloned()
+        .ok_or(LedgerError::InvalidCommand)?;
+    let delivery = DeliveryId(format!("delivery:{command}"));
+    Ok(NewLedgerEvent {
+        event_id: delivery.0.clone(),
+        occurred_at: first.occurred_at,
+        source_at: None,
+        actor: LedgerActor::default(),
+        node_id: Some(destination.node_id.clone()),
+        command_id: Some(command.to_owned()),
+        causation_id: Some(first.event_id.clone()),
+        event: RunEvent {
+            run: first.event.run.clone(),
+            transition: RunTransition::RegisterDelivery {
+                delivery,
+                assignment: assignment.id.clone(),
+                destination,
+            },
+        },
+    })
+}
+
 async fn project_command(
     transaction: &mut Transaction<'_, Sqlite>,
     entries: &[NewLedgerEvent],
     first: &NewLedgerEvent,
     write: CommandWrite<'_>,
+    assignment_delivery: bool,
 ) -> Result<Run, LedgerError> {
     let run = &first.event.run;
     let mut history: Vec<_> = read(&mut **transaction, run, i64::MAX)
@@ -849,7 +1081,9 @@ async fn project_command(
     if entries.len() == 1
         && matches!(
             first.event.transition,
-            RunTransition::BindDeliverySession { .. } | RunTransition::RecordDeliveryReceipt { .. }
+            RunTransition::BindDeliverySession { .. }
+                | RunTransition::RecordDeliveryReceipt { .. }
+                | RunTransition::DeferDelivery { .. }
         )
     {
         let mut projection = Run::replay(&history).map_err(|_| LedgerError::InvalidEvent)?;
@@ -868,6 +1102,14 @@ async fn project_command(
                 first.actor.session_id.as_deref(),
                 expected,
             )?;
+            if assignment_delivery
+                && let RunTransition::IssueAssignment { assignment, .. } = &first.event.transition
+                && projection.seat_binding(&assignment.member).is_none()
+            {
+                return Err(LedgerError::DeliveryTransition(
+                    TransitionError::MemberNotSeated,
+                ));
+            }
             apply_single(projection, first)
         }
         CommandWrite::End { actor, expected } => {
@@ -914,13 +1156,14 @@ async fn project_command(
 
 async fn replay_result(
     transaction: &mut Transaction<'_, Sqlite>,
-    run: &RunId,
     command: &str,
     entries: &[NewLedgerEvent],
     actor: Option<&SeatingActor>,
     content: Option<&ReportContent<'_>>,
     range: CommandRange,
+    reserves_delivery: bool,
 ) -> Result<LedgerCommandResult, LedgerError> {
+    let run = &entries[0].event.run;
     if range.run_id != run.0 {
         return Err(LedgerError::CommandConflict);
     }
@@ -945,6 +1188,29 @@ async fn replay_result(
                 || (row.entry.actor.member == entry.actor.member
                     && row.entry.actor.role == entry.actor.role))
     };
+    if reserves_delivery && recorded.len() > 1 {
+        if !matching_entry(&recorded[0], &entries[0]) {
+            return Err(LedgerError::CommandConflict);
+        }
+        let registration = assignment_delivery(&entries[0], command, &projection)?;
+        let delivery = DeliveryId(registration.event_id.clone());
+        let valid_outcome = match recorded.get(2).map(|row| &row.entry.event.transition) {
+            Some(RunTransition::ReserveDeliveryOffer { delivery: id, .. }) => id == &delivery,
+            Some(RunTransition::DeferDelivery {
+                delivery: id,
+                generation: None,
+                ..
+            }) => id == &delivery,
+            _ => false,
+        };
+        if recorded.len() != 3 || !matching_entry(&recorded[1], &registration) || !valid_outcome {
+            return Err(LedgerError::CommandConflict);
+        }
+        return Ok(LedgerCommandResult {
+            sequences: recorded.iter().map(|row| row.sequence).collect(),
+            projection,
+        });
+    }
     let matches = if is_seating_event(&entries[0].event.transition) {
         // Persisted events use Formation order, while the retry supplies request order.
         let by_id: std::collections::HashMap<_, _> = recorded
@@ -959,7 +1225,7 @@ async fn replay_result(
     } else {
         recorded
             .iter()
-            .zip(entries)
+            .zip(entries.iter())
             .all(|(row, entry)| matching_entry(row, entry))
     };
     if recorded.len() != entries.len() || !matches {

@@ -1,12 +1,13 @@
 use std::sync::Arc;
 
 use azami_application::{
-    InitialSeating, RunAuthorizationError, RunCommand, RunCommandError, RunLifecycle, RunPrincipal,
-    SeatingCommand,
+    DeliveryCommand, DeliveryReceiptError, InitialSeating, RunAuthorizationError, RunCommand,
+    RunCommandError, RunLifecycle, RunPrincipal, SeatingCommand,
 };
 use azami_formation::{
-    Assignment, AssignmentId, FormationDefinition, MemberId, ReportId, ReportKind, RoleId,
-    RunEvent, RunId, RunStart, RunTransition, SeatBinding, SeatingActor, SeatingChange,
+    Assignment, AssignmentId, DeliveryDeferralReason, DeliveryId, FormationDefinition, MemberId,
+    ReportId, ReportKind, RoleId, RunEvent, RunId, RunStart, RunTransition, SeatBinding,
+    SeatingActor, SeatingChange, TransitionError,
 };
 use azami_storage::{LedgerActor, LedgerError, MigrationMode, NewLedgerEvent, Storage};
 
@@ -89,6 +90,225 @@ async fn seated_run_in(database: &str) -> Fixture {
         stale_leader: stale_lead,
         initial_event_count: first.sequences.len(),
     }
+}
+
+#[tokio::test]
+async fn assignment_dispatch_and_deferral_replay_as_one_command() {
+    let fixture = seated_run().await;
+    let assignment = |id: &str| Assignment {
+        id: AssignmentId(id.into()),
+        member: MemberId("worker".into()),
+        summary: "Check the example".into(),
+        touching: vec![],
+        acceptance: vec!["The example runs".into()],
+    };
+    let command = |id| RunCommand {
+        run: &fixture.run,
+        command_id: id,
+        occurred_at: 2,
+    };
+    fixture
+        .lifecycle
+        .assign(
+            &command("offer-deferred:assign"),
+            &fixture.leader,
+            assignment("prior"),
+        )
+        .await
+        .unwrap();
+    let issued = fixture
+        .lifecycle
+        .assign_with_delivery(
+            &command("assign"),
+            &fixture.leader,
+            assignment("task"),
+            |_| Err(DeliveryDeferralReason::WorkerUnavailable),
+        )
+        .await
+        .unwrap();
+    assert_eq!(issued.sequences.len(), 3);
+    let rows = fixture.storage.read_run_events(&fixture.run).await.unwrap();
+    let events = &rows[rows.len() - 3..];
+    assert!(
+        events
+            .iter()
+            .all(|row| row.entry.command_id.as_deref() == Some("assign"))
+    );
+    assert!(matches!(
+        &events[2].entry.event.transition,
+        RunTransition::DeferDelivery { delivery, generation: None, reason: DeliveryDeferralReason::WorkerUnavailable }
+            if delivery.0 == "delivery:assign"
+    ));
+
+    let replayed = fixture
+        .lifecycle
+        .assign_with_delivery(
+            &command("assign"),
+            &fixture.leader,
+            assignment("task"),
+            |_| panic!("must not reserve again"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(replayed, issued);
+
+    let changed = Assignment {
+        member: MemberId("absent".into()),
+        ..assignment("task")
+    };
+    assert!(matches!(
+        fixture
+            .lifecycle
+            .assign_with_delivery(
+                &command("new"),
+                &fixture.leader,
+                changed.clone(),
+                |_| panic!("must not reserve an absent seat"),
+            )
+            .await,
+        Err(RunCommandError::Authorization(
+            RunAuthorizationError::Denied
+        ))
+    ));
+    assert!(matches!(
+        fixture
+            .lifecycle
+            .assign_with_delivery(&command("assign"), &fixture.leader, changed, |_| panic!(
+                "must not reserve conflicting input"
+            ),)
+            .await,
+        Err(RunCommandError::Ledger(LedgerError::CommandConflict))
+    ));
+}
+
+#[tokio::test]
+async fn only_the_reserved_worker_generation_can_defer_an_offer() {
+    let fixture = seated_run().await;
+    let assignment = Assignment {
+        id: AssignmentId("task".into()),
+        member: MemberId("worker".into()),
+        summary: "Check the example".into(),
+        touching: vec![],
+        acceptance: vec!["The example runs".into()],
+    };
+    let assign = RunCommand {
+        run: &fixture.run,
+        command_id: "assign",
+        occurred_at: 2,
+    };
+    fixture
+        .lifecycle
+        .assign_with_delivery(&assign, &fixture.leader, assignment, |binding| {
+            assert_eq!(binding.pane_id, "pane-worker");
+            assert_eq!(binding.session_id, "session-worker");
+            Ok("first-generation".into())
+        })
+        .await
+        .unwrap();
+
+    let status = fixture
+        .lifecycle
+        .read_status(&RunPrincipal::deployment_operator(), &fixture.run)
+        .await
+        .unwrap();
+    assert_eq!(status.pending_deliveries, 1);
+    assert_eq!(
+        status.latest_pending_delivery.unwrap().delivery.0,
+        "delivery:assign"
+    );
+    let inbox = fixture
+        .lifecycle
+        .read_inbox(&fixture.leader, &fixture.run, &MemberId("leader".into()), 0)
+        .await
+        .unwrap();
+    assert_eq!(inbox.entries.len(), 1);
+    assert_eq!(
+        inbox.entries[0].kind,
+        azami_application::InboxKind::DeliveryPending
+    );
+
+    // A caller already used this request ID for unrelated work.
+    let colliding_command = RunCommand {
+        run: &fixture.run,
+        command_id: "defer",
+        occurred_at: 3,
+    };
+    fixture
+        .lifecycle
+        .assign(
+            &colliding_command,
+            &fixture.leader,
+            Assignment {
+                id: AssignmentId("another-task".into()),
+                member: MemberId("worker".into()),
+                summary: "Check the other example".into(),
+                touching: vec![],
+                acceptance: vec!["The other example runs".into()],
+            },
+        )
+        .await
+        .unwrap();
+
+    let delivery = DeliveryId("delivery:assign".into());
+    let command = DeliveryCommand {
+        delivery: &delivery,
+        command_id: "defer",
+        occurred_at: 3,
+    };
+    let reason = DeliveryDeferralReason::NoEligibleNativeRoute;
+    assert!(matches!(
+        fixture
+            .lifecycle
+            .defer_delivery("node", &command, "next-generation", reason)
+            .await,
+        Err(DeliveryReceiptError::Ledger(
+            LedgerError::DeliveryTransition(TransitionError::DeliveryOfferGenerationMismatch)
+        ))
+    ));
+    let first = fixture
+        .lifecycle
+        .defer_delivery("node", &command, "first-generation", reason)
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture
+            .lifecycle
+            .defer_delivery("node", &command, "first-generation", reason)
+            .await
+            .unwrap(),
+        first
+    );
+    assert_eq!(
+        fixture
+            .lifecycle
+            .defer_delivery("node", &command, "next-generation", reason)
+            .await
+            .unwrap(),
+        first
+    );
+    assert_eq!(first, "worker-delivery-deferral:delivery:assign");
+    let rows = fixture.storage.read_run_events(&fixture.run).await.unwrap();
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row.entry.event_id == first)
+            .count(),
+        1
+    );
+    assert!(
+        rows.iter()
+            .find(|row| row.entry.event_id == first)
+            .unwrap()
+            .entry
+            .command_id
+            .is_none()
+    );
+    let status = fixture
+        .lifecycle
+        .read_status(&RunPrincipal::deployment_operator(), &fixture.run)
+        .await
+        .unwrap();
+    assert_eq!(status.pending_deliveries, 0);
+    assert_eq!(status.deferred_deliveries, 1);
 }
 
 #[tokio::test]

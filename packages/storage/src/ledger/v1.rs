@@ -4,10 +4,10 @@
 //! conversions here so Rust type and field names can evolve independently.
 
 use azami_formation::{
-    Assignment, AssignmentDefaults, AssignmentId, DeliveryHookEvidence, DeliveryId,
-    DeliveryReceiptRecord, DeliveryReceiptSource, DeliveryReceiptStage, FormationDefinition,
-    FormationId, MemberId, Report, ReportId, ReportKind, Role, RoleId, RunId, RunStart,
-    RunTransition, SeatBinding, SeatingChange,
+    Assignment, AssignmentDefaults, AssignmentId, DeliveryDeferralReason, DeliveryHookEvidence,
+    DeliveryId, DeliveryReceiptRecord, DeliveryReceiptSource, DeliveryReceiptStage,
+    FormationDefinition, FormationId, MemberId, Report, ReportId, ReportKind, Role, RoleId, RunId,
+    RunStart, RunTransition, SeatBinding, SeatingChange,
 };
 use serde::{Deserialize, Serialize};
 
@@ -137,6 +137,17 @@ enum Payload {
     DeliverySessionBound {
         delivery_id: String,
         evidence: HookEvidence,
+    },
+    #[serde(rename = "delivery_offer_reserved")]
+    DeliveryOfferReserved {
+        delivery: String,
+        generation: String,
+    },
+    #[serde(rename = "delivery_deferred")]
+    DeliveryDeferred {
+        delivery: String,
+        generation: Option<String>,
+        reason: DeliveryDeferralReason,
     },
     #[serde(rename = "delivery_receipt_recorded")]
     DeliveryReceiptRecorded {
@@ -409,6 +420,22 @@ impl From<&RunTransition> for Payload {
                     evidence: evidence.into(),
                 }
             }
+            RunTransition::ReserveDeliveryOffer {
+                delivery,
+                generation,
+            } => Self::DeliveryOfferReserved {
+                delivery: delivery.0.clone(),
+                generation: generation.clone(),
+            },
+            RunTransition::DeferDelivery {
+                delivery,
+                generation,
+                reason,
+            } => Self::DeliveryDeferred {
+                delivery: delivery.0.clone(),
+                generation: generation.clone(),
+                reason: *reason,
+            },
             RunTransition::RecordDeliveryReceipt {
                 delivery,
                 receipt,
@@ -556,6 +583,22 @@ impl Payload {
             } => BindDeliverySession {
                 delivery: DeliveryId(delivery_id),
                 evidence: evidence.into(),
+            },
+            Payload::DeliveryOfferReserved {
+                delivery,
+                generation,
+            } => ReserveDeliveryOffer {
+                delivery: DeliveryId(delivery),
+                generation,
+            },
+            Payload::DeliveryDeferred {
+                delivery,
+                generation,
+                reason,
+            } => DeferDelivery {
+                delivery: DeliveryId(delivery),
+                generation,
+                reason,
             },
             Payload::DeliveryReceiptRecorded {
                 delivery_id,

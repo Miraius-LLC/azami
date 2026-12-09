@@ -27,10 +27,12 @@ pub(super) enum GatedEventKind {
     DeliveryRegistered,
     DeliverySessionBound,
     DeliveryReceiptRecorded,
+    DeliveryDeferred,
+    DeliveryOfferReserved,
 }
 
 impl GatedEventKind {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 13] = [
         Self::RunStartedWithCommunication,
         Self::RunEnded,
         Self::SeatingPlanApplied,
@@ -42,6 +44,8 @@ impl GatedEventKind {
         Self::DeliveryRegistered,
         Self::DeliverySessionBound,
         Self::DeliveryReceiptRecorded,
+        Self::DeliveryDeferred,
+        Self::DeliveryOfferReserved,
     ];
 
     pub(super) const fn name(self) -> &'static str {
@@ -57,6 +61,8 @@ impl GatedEventKind {
             Self::DeliveryRegistered => "delivery_registered",
             Self::DeliverySessionBound => "delivery_session_bound",
             Self::DeliveryReceiptRecorded => "delivery_receipt_recorded",
+            Self::DeliveryDeferred => "delivery_deferred",
+            Self::DeliveryOfferReserved => "delivery_offer_reserved",
         }
     }
 }
@@ -285,6 +291,8 @@ mod tests {
             GatedEventKind::DeliveryRegistered.name(),
             GatedEventKind::DeliverySessionBound.name(),
             GatedEventKind::DeliveryReceiptRecorded.name(),
+            GatedEventKind::DeliveryDeferred.name(),
+            GatedEventKind::DeliveryOfferReserved.name(),
         ];
         let old_capabilities: Vec<_> = GatedEventKind::ALL
             .into_iter()

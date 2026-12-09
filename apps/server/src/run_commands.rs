@@ -17,10 +17,10 @@ use azami_formation::{
 };
 use azami_protocol::azami::v1::{
     ApplySeatingPlanRequest, ApplySeatingPlanResponse, CreateAssignmentRequest,
-    CreateAssignmentResponse, EndRunRequest, EndRunResponse,
+    CreateAssignmentResponse, Delivery, DeliveryAction, EndRunRequest, EndRunResponse,
     FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC, FORMATION_SERVICE_CREATE_ASSIGNMENT_SPEC,
     FORMATION_SERVICE_END_RUN_SPEC, FORMATION_SERVICE_READ_PICKER_VIEW_SPEC,
-    FORMATION_SERVICE_START_RUN_SPEC, FORMATION_SERVICE_SUBMIT_REPORT_SPEC, PickerSeat,
+    FORMATION_SERVICE_START_RUN_SPEC, FORMATION_SERVICE_SUBMIT_REPORT_SPEC, Message, PickerSeat,
     PickerSeating, ReadPickerViewRequest, ReadPickerViewResponse, ReportKind as WireReportKind,
     SeatTarget, SeatingChange as WireSeatingChange, StartRunRequest, StartRunResponse,
     SubmitReportRequest, SubmitReportResponse, seating_change::Action,
@@ -86,9 +86,11 @@ pub(crate) fn router(
                 assign.method(),
                 FnHandler::new({
                     let lifecycle = Arc::clone(&lifecycle);
+                    let workers = Arc::clone(&workers);
                     move |context, request| {
                         let lifecycle = Arc::clone(&lifecycle);
-                        async move { create_assignment(&lifecycle, hashes, context, request).await }
+                        let workers = Arc::clone(&workers);
+                        async move { create_assignment(&lifecycle, &workers, hashes, context, request).await }
                     }
                 }),
             )
@@ -306,6 +308,7 @@ fn expected_seating_revision(
 
 async fn create_assignment(
     lifecycle: &RunLifecycle,
+    workers: &WorkerConnections,
     hashes: TokenHashes,
     context: RequestContext,
     request: CreateAssignmentRequest,
@@ -323,18 +326,49 @@ async fn create_assignment(
         return Err(ConnectError::invalid_argument("invalid_arguments"));
     }
     let id = assignment.id.0.clone();
+    let occurred_at = now()?;
+    let summary = assignment.summary.clone();
+    let member = assignment.member.0.clone();
+    let mut reservation = None;
     lifecycle
-        .assign(
+        .assign_with_delivery(
             &RunCommand {
                 run: &run,
                 command_id: &request.command_id,
-                occurred_at: now()?,
+                occurred_at,
             },
             &principal,
             assignment,
+            |destination| {
+                let reserved = workers.reserve_assignment_offer(destination)?;
+                let generation = reserved.generation.clone();
+                reservation = Some((reserved, destination.clone()));
+                Ok(generation)
+            },
         )
         .await
         .map_err(command_error)?;
+    if let Some((reserved, destination)) = reservation {
+        let offer = Delivery {
+            delivery_id: format!("delivery:{}", request.command_id),
+            run_id: run.0.clone(),
+            assignment_id: id.clone(),
+            member_id: member,
+            pane_id: destination.pane_id.clone(),
+            expected_session_id: destination.session_id.clone(),
+            message: Message {
+                message_id: format!("message:{}", request.command_id),
+                body: summary,
+                ..Default::default()
+            }
+            .into(),
+            action: DeliveryAction::HandOff.into(),
+            ..Default::default()
+        };
+        workers
+            .dispatch_assignment_offer(lifecycle, reserved, offer)
+            .await?;
+    }
     Ok(Response::new(CreateAssignmentResponse {
         assignment_id: id,
         ..Default::default()
@@ -696,6 +730,25 @@ pub(crate) mod tests {
             })
             .collect::<Vec<_>>();
         assert_eq!(assignments.len(), 1);
+        let registrations = events
+            .iter()
+            .filter(|row| {
+                matches!(
+                    row.entry.event.transition,
+                    RunTransition::RegisterDelivery { .. }
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            registrations.len(),
+            1,
+            "a retry must share its original Delivery"
+        );
+        assert_eq!(
+            registrations[0].entry.command_id,
+            assignments[0].entry.command_id
+        );
+
         assert_eq!(reports.len(), 1);
         assert_eq!(
             assignments[0].entry.actor.member,

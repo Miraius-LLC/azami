@@ -76,8 +76,21 @@ pub struct DeliveryReceiptRecord {
     pub source: DeliveryReceiptSource,
 }
 
+/// Why an offered Delivery remains pending before input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeliveryDeferralReason {
+    WorkerUnavailable,
+    BindingChanged,
+    NoEligibleNativeRoute,
+    ObservationUnavailable,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct DeliveryState {
+    assignment: AssignmentId,
+    deferred: Option<DeliveryDeferralReason>,
+    offered_generation: Option<String>,
     destination: SeatBinding,
     hook: Option<DeliveryHookEvidence>,
     receipts: Vec<DeliveryReceiptRecord>,
@@ -138,6 +151,15 @@ pub enum RunTransition {
         assignment: AssignmentId,
         destination: SeatBinding,
     },
+    ReserveDeliveryOffer {
+        delivery: DeliveryId,
+        generation: String,
+    },
+    DeferDelivery {
+        delivery: DeliveryId,
+        generation: Option<String>,
+        reason: DeliveryDeferralReason,
+    },
     BindDeliverySession {
         delivery: DeliveryId,
         evidence: DeliveryHookEvidence,
@@ -171,6 +193,8 @@ impl RunTransition {
             | Self::ChangeSeat(_)
             | Self::SeatMember { .. }
             | Self::RegisterDelivery { .. }
+            | Self::ReserveDeliveryOffer { .. }
+            | Self::DeferDelivery { .. }
             | Self::BindDeliverySession { .. }
             | Self::RecordDeliveryReceipt { .. } => None,
         }
@@ -252,6 +276,10 @@ pub enum TransitionError {
     InvalidDeliveryDestination,
     #[error("The Delivery is already bound to hook evidence.")]
     DeliveryAlreadyBound,
+    #[error("The Delivery already has a receipt or a deferral.")]
+    DeliveryOutcomeRecorded,
+    #[error("The Delivery offer does not belong to this Worker generation.")]
+    DeliveryOfferGenerationMismatch,
     #[error("The receipt stage or source does not match its Delivery evidence.")]
     InvalidReceiptEvidence,
     #[error("This receipt stage has already been recorded for the Delivery.")]
@@ -481,6 +509,15 @@ impl Run {
                 assignment,
                 destination,
             } => self.register_delivery(delivery, assignment, destination),
+            RunTransition::ReserveDeliveryOffer {
+                delivery,
+                generation,
+            } => self.reserve_delivery_offer(delivery, generation),
+            RunTransition::DeferDelivery {
+                delivery,
+                generation,
+                reason,
+            } => self.defer_delivery(delivery, generation.as_deref(), *reason),
             RunTransition::BindDeliverySession { delivery, evidence } => {
                 self.bind_delivery_session(delivery, evidence)
             }
@@ -523,11 +560,79 @@ impl Run {
         self.deliveries.insert(
             delivery.clone(),
             DeliveryState {
+                assignment: assignment.clone(),
+                deferred: None,
+                offered_generation: None,
                 destination: destination.clone(),
                 hook: None,
                 receipts: Vec::new(),
             },
         );
+        Ok(())
+    }
+
+    /// Returns the original Assignment and destination of a registered Delivery.
+    #[must_use]
+    pub fn delivery_binding(&self, delivery: &DeliveryId) -> Option<(&AssignmentId, &SeatBinding)> {
+        self.deliveries
+            .get(delivery)
+            .map(|state| (&state.assignment, &state.destination))
+    }
+
+    /// Whether a reserved Delivery still has no outcome.
+    #[must_use]
+    pub fn delivery_is_pending(&self, delivery: &DeliveryId) -> bool {
+        self.deliveries.get(delivery).is_some_and(|state| {
+            state.offered_generation.is_some()
+                && state.deferred.is_none()
+                && state.receipts.is_empty()
+        })
+    }
+
+    fn reserve_delivery_offer(
+        &mut self,
+        delivery: &DeliveryId,
+        generation: &str,
+    ) -> Result<(), TransitionError> {
+        let state = self
+            .deliveries
+            .get_mut(delivery)
+            .ok_or(TransitionError::UnknownDelivery)?;
+        let open_member = self
+            .assignments
+            .get(&state.assignment)
+            .filter(|assignment| !assignment.closed)
+            .map(|assignment| &assignment.assignment.member);
+        if generation.trim().is_empty()
+            || open_member.and_then(|member| self.seat_bindings.get(member))
+                != Some(&state.destination)
+        {
+            return Err(TransitionError::InvalidDeliveryDestination);
+        }
+        if state.offered_generation.is_some() || state.deferred.is_some() {
+            return Err(TransitionError::DeliveryOutcomeRecorded);
+        }
+        state.offered_generation = Some(generation.to_owned());
+        Ok(())
+    }
+
+    fn defer_delivery(
+        &mut self,
+        delivery: &DeliveryId,
+        generation: Option<&str>,
+        reason: DeliveryDeferralReason,
+    ) -> Result<(), TransitionError> {
+        let state = self
+            .deliveries
+            .get_mut(delivery)
+            .ok_or(TransitionError::UnknownDelivery)?;
+        if generation != state.offered_generation.as_deref() {
+            return Err(TransitionError::DeliveryOfferGenerationMismatch);
+        }
+        if state.deferred.is_some() || !state.receipts.is_empty() {
+            return Err(TransitionError::DeliveryOutcomeRecorded);
+        }
+        state.deferred = Some(reason);
         Ok(())
     }
 
@@ -540,6 +645,9 @@ impl Run {
             .deliveries
             .get_mut(delivery)
             .ok_or(TransitionError::UnknownDelivery)?;
+        if state.deferred.is_some() {
+            return Err(TransitionError::DeliveryOutcomeRecorded);
+        }
         if state.destination.session_id != evidence.session_id {
             return Err(TransitionError::InvalidReceiptEvidence);
         }
@@ -560,6 +668,9 @@ impl Run {
             .deliveries
             .get_mut(delivery)
             .ok_or(TransitionError::UnknownDelivery)?;
+        if state.deferred.is_some() {
+            return Err(TransitionError::DeliveryOutcomeRecorded);
+        }
         let verified = match (receipt.stage, receipt.source, hook_evidence) {
             (DeliveryReceiptStage::Received, DeliveryReceiptSource::Worker, None) => true,
             (DeliveryReceiptStage::TurnStarted, DeliveryReceiptSource::AgentHook, Some(hook)) => {

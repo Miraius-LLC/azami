@@ -8,9 +8,10 @@ use azami_application::{
 };
 use azami_formation::{AssignmentId, MemberId, RunId};
 use azami_protocol::azami::v1::{
-    AssignmentReport, FORMATION_SERVICE_SERVICE_NAME, InboxEntry, InboxEntryKind,
-    ListAssignmentReportsRequest, ListAssignmentReportsResponse, ReadInboxRequest,
-    ReadInboxResponse, ReadRunStatusRequest, ReadRunStatusResponse, ReportKind,
+    AssignmentReport, DeliveryDeferralNotice, DeliveryDeferralReason, DeliveryPendingNotice,
+    FORMATION_SERVICE_SERVICE_NAME, InboxEntry, InboxEntryKind, ListAssignmentReportsRequest,
+    ListAssignmentReportsResponse, ReadInboxRequest, ReadInboxResponse, ReadRunStatusRequest,
+    ReadRunStatusResponse, ReportKind,
 };
 use azami_storage::LedgerError;
 use connectrpc::{ConnectError, RequestContext, Response, ServiceResult, handler_fn};
@@ -92,8 +93,36 @@ async fn read_status(
         seated_roles: status.seated_roles as u64,
         open_assignments: status.open_assignments as u64,
         ledger_sequence: sequence(status.ledger_sequence)?,
+        pending_deliveries: status.pending_deliveries as u64,
+        latest_pending_delivery: status.latest_pending_delivery.map(wire_pending).into(),
+        deferred_deliveries: status.deferred_deliveries as u64,
+        latest_delivery_deferral: status.latest_delivery_deferral.map(wire_deferral).into(),
         ..ReadRunStatusResponse::default()
     })
+}
+
+fn wire_pending(notice: azami_application::DeliveryPendingNotice) -> DeliveryPendingNotice {
+    DeliveryPendingNotice {
+        delivery_id: notice.delivery.0,
+        assignment_id: notice.assignment.0,
+        ..Default::default()
+    }
+}
+
+fn wire_deferral(notice: azami_application::DeliveryDeferralNotice) -> DeliveryDeferralNotice {
+    use azami_formation::DeliveryDeferralReason as Reason;
+    let reason = match notice.reason {
+        Reason::WorkerUnavailable => DeliveryDeferralReason::WorkerUnavailable,
+        Reason::ObservationUnavailable => DeliveryDeferralReason::ObservationUnavailable,
+        Reason::BindingChanged => DeliveryDeferralReason::BindingChanged,
+        Reason::NoEligibleNativeRoute => DeliveryDeferralReason::NoEligibleNativeRoute,
+    };
+    DeliveryDeferralNotice {
+        delivery_id: notice.delivery.0,
+        assignment_id: notice.assignment.0,
+        reason: reason.into(),
+        ..Default::default()
+    }
 }
 
 async fn read_inbox(
@@ -118,6 +147,8 @@ async fn read_inbox(
                 azami_application::InboxKind::AssignmentHandedOver => {
                     InboxEntryKind::AssignmentHandedOver
                 }
+                azami_application::InboxKind::DeliveryDeferred => InboxEntryKind::DeliveryDeferred,
+                azami_application::InboxKind::DeliveryPending => InboxEntryKind::DeliveryPending,
             };
             Ok(InboxEntry {
                 sequence: sequence(entry.sequence)?,
@@ -127,6 +158,8 @@ async fn read_inbox(
                 summary: entry.summary,
                 touching: entry.touching,
                 acceptance: entry.acceptance,
+                delivery_deferral: entry.delivery_deferral.map(wire_deferral).into(),
+                pending_delivery: entry.pending_delivery.map(wire_pending).into(),
                 // The Run projection can establish committed work without a Receipt.
                 ..InboxEntry::default()
             })

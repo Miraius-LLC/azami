@@ -1,9 +1,9 @@
 //! Authorization and ledger writes for Run commands.
 
 use azami_formation::{
-    Assignment, AssignmentId, DeliveryHookEvidence, DeliveryId, DeliveryReceiptRecord,
-    DeliveryReceiptSource, DeliveryReceiptStage, MemberId, Report, ReportId, ReportKind, Run,
-    RunEvent, RunId, RunTransition, SeatBinding, SeatingActor, SeatingChange,
+    Assignment, AssignmentId, DeliveryDeferralReason, DeliveryHookEvidence, DeliveryId,
+    DeliveryReceiptRecord, DeliveryReceiptSource, DeliveryReceiptStage, MemberId, Report, ReportId,
+    ReportKind, Run, RunEvent, RunId, RunTransition, SeatBinding, SeatingActor, SeatingChange,
 };
 use azami_storage::{LedgerActor, LedgerCommandResult, LedgerError, NewLedgerEvent};
 use thiserror::Error;
@@ -115,6 +115,32 @@ impl RunLifecycle {
         .await
     }
 
+    /// Retains the outcome of a Delivery for which no input was sent.
+    ///
+    /// # Errors
+    /// Returns an error for a foreign Delivery, a conflicting outcome, or a failed write.
+    pub async fn defer_delivery(
+        &self,
+        node_id: &str,
+        command: &DeliveryCommand<'_>,
+        generation: &str,
+        reason: DeliveryDeferralReason,
+    ) -> Result<String, DeliveryReceiptError> {
+        if command.command_id.trim().is_empty() || command.delivery.0.trim().is_empty() {
+            return Err(DeliveryReceiptError::InvalidCommand);
+        }
+        self.storage
+            .append_worker_delivery_deferral(
+                command.delivery,
+                node_id,
+                generation,
+                reason,
+                command.occurred_at,
+            )
+            .await?
+            .ok_or(DeliveryReceiptError::UnknownDelivery)
+    }
+
     async fn write_delivery_command(
         &self,
         node_id: &str,
@@ -169,6 +195,47 @@ impl RunLifecycle {
             |by| RunTransition::IssueAssignment { by, assignment },
         )
         .await
+    }
+
+    /// Issues an Assignment with a Delivery to its current durable binding.
+    ///
+    /// # Errors
+    /// Returns a typed error if authorization, Run loading, or either write fails.
+    pub async fn assign_with_delivery(
+        &self,
+        command: &RunCommand<'_>,
+        principal: &RunPrincipal,
+        assignment: Assignment,
+        reserve: impl FnMut(&SeatBinding) -> Result<String, DeliveryDeferralReason> + Send,
+    ) -> Result<LedgerCommandResult, RunCommandError> {
+        // Authorize the current coordinator independently of the supplied
+        // assignee. The ledger compares retries before resolving the target.
+        let actor = self
+            .authorize_command(command, principal, RunIntent::Seat)
+            .await?;
+        let (SeatingActor::Member { member, .. }, RunPrincipal::Member { binding, .. }) =
+            (&actor, principal)
+        else {
+            return Err(RunAuthorizationError::Denied.into());
+        };
+        let event = command.event(
+            RunTransition::IssueAssignment {
+                by: member.clone(),
+                assignment,
+            },
+            &actor,
+            Some(binding),
+        );
+        match self
+            .storage
+            .append_assignment_delivery(&event, binding, reserve)
+            .await
+        {
+            Err(LedgerError::DeliveryTransition(
+                azami_formation::TransitionError::MemberNotSeated,
+            )) => Err(RunAuthorizationError::Denied.into()),
+            result => Ok(result?),
+        }
     }
 
     /// Records the authenticated assignee's report under the shared Run policy.

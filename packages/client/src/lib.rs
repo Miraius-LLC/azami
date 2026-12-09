@@ -7,14 +7,15 @@ use std::{error::Error, fmt, io, net::IpAddr, sync::Arc, time::Duration};
 pub use azami_protocol::azami::v1::{
     ApplySeatingPlanRequest, ApplySeatingPlanResponse, AssignmentReport,
     BindDeliverySessionRequest, CreateAssignmentRequest, CreateAssignmentResponse, Delivery,
-    DeliveryHookEvidence, DeliveryReceipt, EndRunRequest, EndRunResponse, InboxEntry,
-    InboxEntryKind, ListAssignmentReportsRequest, ListAssignmentReportsResponse,
-    MemberCredentialBinding, MemberCredentialRevision, ObservationContinuityLost,
-    ObservationContinuityReason, ObservationFreshness, ObservationSnapshot, ObservedPane,
-    ObservedSession, PickerPaneObservation, PickerSeat, PickerSeating, ReadInboxRequest,
-    ReadInboxResponse, ReadPickerViewRequest, ReadPickerViewResponse, ReadRunStatusRequest,
-    ReadRunStatusResponse, ReceiptSource, ReceiptStage, RecordDeliveryReceiptRequest, ReportKind,
-    SeatAdd, SeatReseat, SeatTarget, SeatTransfer, SeatVacate, SeatingChange, StartRunRequest,
+    DeliveryAction, DeliveryDeferralReason, DeliveryHookEvidence, DeliveryReceipt, EndRunRequest,
+    EndRunResponse, InboxEntry, InboxEntryKind, ListAssignmentReportsRequest,
+    ListAssignmentReportsResponse, MemberCredentialBinding, MemberCredentialRevision,
+    ObservationContinuityLost, ObservationContinuityReason, ObservationFreshness,
+    ObservationSnapshot, ObservedPane, ObservedSession, PickerPaneObservation, PickerSeat,
+    PickerSeating, ReadInboxRequest, ReadInboxResponse, ReadPickerViewRequest,
+    ReadPickerViewResponse, ReadRunStatusRequest, ReadRunStatusResponse, ReceiptSource,
+    ReceiptStage, RecordDeliveryReceiptRequest, ReportDeliveryDeferralRequest, ReportKind, SeatAdd,
+    SeatReseat, SeatTarget, SeatTransfer, SeatVacate, SeatingChange, StartRunRequest,
     StartRunResponse, SubmitReportRequest, SubmitReportResponse, WorkerHandshake, WorkerResources,
     report_observations_request::Report as WorkerObservationReport, seating_change,
 };
@@ -28,8 +29,8 @@ use azami_protocol::azami::v1::{
 use azami_protocol::{
     ENROLLMENT_CAPABILITY, ENROLLMENT_CREDENTIAL_HEADER, MEMBER_CREDENTIAL_CAPABILITY,
     MEMBER_CREDENTIAL_HEADER, MEMBER_PREPARATION_HEADER, PICKER_VIEW_CAPABILITY,
-    WORKER_CONNECTION_CAPABILITY, WORKER_DELIVERY_RECEIPTS_CAPABILITY,
-    WORKER_OBSERVATIONS_CAPABILITY,
+    WORKER_CONNECTION_CAPABILITY, WORKER_DELIVERY_OFFERS_CAPABILITY,
+    WORKER_DELIVERY_RECEIPTS_CAPABILITY, WORKER_OBSERVATIONS_CAPABILITY,
 };
 use connectrpc::{
     ConnectError, ErrorCode,
@@ -238,6 +239,7 @@ pub struct Client {
     origin: Uri,
     unary_budget: Duration,
     credential: Credential,
+    delivery_offers: bool,
 }
 
 /// A pending Worker registration and its one-time pairing input.
@@ -253,11 +255,13 @@ pub struct WorkerEnrollment {
 }
 
 /// The authenticated transport for one Worker connection generation.
+#[derive(Clone)]
 pub struct ConnectedWorker {
     node_id: String,
     generation: String,
     observations_supported: bool,
     receipts_supported: bool,
+    delivery_offers_supported: bool,
     client: WorkerServiceClient<OriginTransport>,
     bearer: HeaderValue,
     unary_budget: Duration,
@@ -523,6 +527,24 @@ impl ConnectedWorker {
         Ok(event_id)
     }
 
+    /// Reports a pre-input outcome while preserving the original Delivery ID.
+    pub async fn report_delivery_deferral(
+        &self,
+        mut request: ReportDeliveryDeferralRequest,
+    ) -> Result<String, ClientError> {
+        if !self.delivery_offers_supported {
+            return Err(ClientError::ProtocolIncompatible);
+        }
+        request.connection_generation.clone_from(&self.generation);
+        self.delivery_command(async |client, options| {
+            client
+                .report_delivery_deferral_with_options(request.clone(), options)
+                .await
+                .map(|response| response.into_owned().event_id)
+        })
+        .await
+    }
+
     /// Open the delivery stream with a deadline on opening and a separate heartbeat lease.
     pub async fn subscribe_deliveries(&self) -> Result<DeliverySubscription, ClientError> {
         let deadline = deadline_after(self.unary_budget)?;
@@ -583,6 +605,7 @@ impl Client {
             origin: validate_origin(origin)?,
             unary_budget: Duration::from_millis(unary_deadline_ms),
             credential,
+            delivery_offers: false,
         })
     }
 
@@ -806,6 +829,13 @@ impl Client {
         })
     }
 
+    /// Advertise that the Worker has installed an Assignment offer handler.
+    #[must_use]
+    pub fn with_delivery_offers(mut self) -> Self {
+        self.delivery_offers = true;
+        self
+    }
+
     /// Negotiate a generation and report this Worker's resources.
     pub async fn connect_worker(
         &self,
@@ -835,6 +865,10 @@ impl Client {
         report: WorkerHandshake,
         optional_capabilities: &[&str],
     ) -> Result<ConnectedWorker, ClientError> {
+        let mut capabilities = optional_capabilities.to_vec();
+        if self.delivery_offers {
+            capabilities.push(WORKER_DELIVERY_OFFERS_CAPABILITY);
+        }
         let deadline = deadline_after(self.unary_budget)?;
         let (transport, config, bearer) = self.prepare()?;
         let client = HandshakeServiceClient::new(transport.clone(), config.clone());
@@ -845,7 +879,7 @@ impl Client {
                 deadline,
                 Some(WORKER_CONNECTION_CAPABILITY),
                 Some(report),
-                optional_capabilities,
+                &capabilities,
             )
             .await?;
         let worker = response
@@ -867,6 +901,12 @@ impl Client {
                 .capabilities
                 .iter()
                 .any(|capability| capability == WORKER_DELIVERY_RECEIPTS_CAPABILITY),
+            delivery_offers_supported: self.delivery_offers
+                && response
+                    .peer
+                    .capabilities
+                    .iter()
+                    .any(|capability| capability == WORKER_DELIVERY_OFFERS_CAPABILITY),
             client: WorkerServiceClient::new(transport, config),
             bearer,
             unary_budget: self.unary_budget,

@@ -28,6 +28,8 @@
   and expected session to the host service. Test that the policy
   default disables Herdr and that an earlier observation cannot
   substitute for the submission guard.
+  Assignment registration, generation-scoped offers, and durable pre-input
+  deferrals are wired. The native input adapters remain to be connected.
 - [ ] 2.2 Use the [shared single-host acceptance](../../../docs/roadmap/v0-0-2.md#v002-live-session-checks) for live evidence.
   In delivery fixtures, cover native unavailability, pre-input rejection,
   stale or busy sessions, and ambiguous timeouts. Repeat `HAND_OFF` after
