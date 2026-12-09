@@ -1023,7 +1023,7 @@ mod worker_connection {
 
         async fn start(&self) -> JoinHandle<std::io::Result<()>> {
             let config = Config::load(Some(&self.config), Some(self.listen.clone()), None).unwrap();
-            let mut server =
+            let server =
                 tokio::spawn(async move { azami_server::serve(config, &Hooks::default()).await });
             let probe = Client::new(
                 &self.origin,
@@ -1041,12 +1041,7 @@ mod worker_connection {
                         ),
                         "unexpected readiness failure: {error}"
                     );
-                    if server.is_finished() {
-                        panic!(
-                            "server exited before becoming ready: {:?}",
-                            (&mut server).await
-                        );
-                    }
+                    assert!(!server.is_finished(), "server exited before becoming ready");
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
             })
