@@ -5,7 +5,6 @@ use std::{
 
 use secrecy::{ExposeSecret, SecretString};
 use sha2::{Digest, Sha256};
-use subtle::ConstantTimeEq as _;
 
 use super::{MemberBinding, MemberCredentialAuthorization, PendingMemberCredential};
 use crate::{config::TokenHash, observations::ObservationProjection};
@@ -14,20 +13,18 @@ use crate::{config::TokenHash, observations::ObservationProjection};
 #[derive(Default)]
 pub struct MemberCredentials {
     issued: HashMap<TokenHash, MemberCredentialAuthorization>,
-    prepared: HashMap<(String, String), PreparedExchange>,
+    prepared: HashMap<TokenHash, PreparedExchange>,
 }
 
 struct PreparedExchange {
-    digest: TokenHash,
     pending: PendingMemberCredential,
     expires_at: Instant,
 }
 
 impl MemberCredentials {
-    /// Keep the newest preparation for each live Run and Member pair.
+    /// Keep concurrent preparations independent until consumption or expiry.
     pub(crate) fn prepare_exchange(
         &mut self,
-        seat: &MemberBinding,
         pending: PendingMemberCredential,
         now: Instant,
         lifetime: std::time::Duration,
@@ -38,30 +35,30 @@ impl MemberCredentials {
         let token = random_token()?;
         self.prepared
             .retain(|_, preparation| now < preparation.expires_at);
-        self.prepared.insert(
-            (seat.run_id.clone(), seat.member_id.clone()),
-            PreparedExchange {
-                digest: token_digest(token.expose_secret()),
-                pending,
-                expires_at,
-            },
-        );
-        Ok(Some(token))
+        match self.prepared.entry(token_digest(token.expose_secret())) {
+            Entry::Vacant(entry) => {
+                entry.insert(PreparedExchange {
+                    pending,
+                    expires_at,
+                });
+                Ok(Some(token))
+            }
+            Entry::Occupied(_) => Ok(None),
+        }
     }
 
-    /// Consume only the latest proof issued for this exact Member.
+    /// Consume only the presented proof issued for this exact seat.
     pub(crate) fn take_preparation(
         &mut self,
         seat: &MemberBinding,
         token: &str,
         now: Instant,
     ) -> Option<PendingMemberCredential> {
-        let key = (seat.run_id.clone(), seat.member_id.clone());
-        let Entry::Occupied(entry) = self.prepared.entry(key) else {
+        let Entry::Occupied(entry) = self.prepared.entry(token_digest(token)) else {
             return None;
         };
         let prepared = entry.get();
-        (now < prepared.expires_at && bool::from(prepared.digest.ct_eq(&token_digest(token))))
+        (now < prepared.expires_at && &prepared.pending.binding == seat)
             .then(|| entry.remove().pending)
     }
 

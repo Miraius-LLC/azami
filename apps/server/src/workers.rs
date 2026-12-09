@@ -655,7 +655,6 @@ impl WorkerService for WorkerTransport {
                     .lock()
                     .expect("Member credentials mutex")
                     .prepare_exchange(
-                        &seat,
                         pending,
                         std::time::Instant::now(),
                         self.lifetimes.member_credential(),
@@ -1077,6 +1076,7 @@ mod tests {
             ..verified_binding("other-session")
         };
         let generation = prepare(verified_binding("session")).await;
+        let concurrent = prepare(verified_binding("session")).await;
         let other_preparation = prepare(other_binding.clone()).await;
         assert_eq!(generation.0.connection_generation, "generation");
         assert_eq!(
@@ -1114,6 +1114,11 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(issued.status(), StatusCode::OK);
+        let concurrent_issued = exchange(worker, &concurrent, verified_binding("session"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(concurrent_issued.status(), StatusCode::OK);
         let replayed = exchange(worker, &generation, verified_binding("session"))
             .send()
             .await
