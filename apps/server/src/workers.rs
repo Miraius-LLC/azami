@@ -1760,6 +1760,10 @@ mod tests {
         );
         connect("first");
         assert!(matches!(
+            connections.nodes()["node"].projection.pane("pane"),
+            PaneView::Unavailable,
+        ));
+        assert!(matches!(
             report("first", 1, snapshot("initial")).unwrap().outcome,
             Some(Outcome::AcceptedSequence(1)),
         ));
@@ -1784,6 +1788,10 @@ mod tests {
             PaneView::Current(pane) if pane.observation.label.as_deref() == Some("resynced"),
         ));
         connect("second");
+        assert!(matches!(
+            connections.nodes()["node"].projection.pane("pane"),
+            PaneView::Stale(_),
+        ));
         assert!(
             report("first", 4, snapshot("fenced")).is_err(),
             "A report from a superseded generation must be rejected",

@@ -275,21 +275,12 @@ async fn run_worker(
                 .unwrap_or(&WorkerDeployment::default())
                 .resolve()
                 .ok_or_else(|| worker_failure(ClientError::InvalidConfiguration))?;
-            tokio::pin!(shutdown);
             #[cfg(unix)]
-            let host = {
-                let provider = azami_plugin_herdr::HerdrWorkerProvider::default();
-                let started = tokio::select! {
-                    () = &mut shutdown => return Ok(()),
-                    result = azami_worker::start_host(Some(&provider), &settings) => result,
-                };
-                match started {
-                    Ok(host) => host,
-                    // A Worker without a configured socket may run without local observations.
-                    Err(_) if settings.worker_provider_socket.is_none() => None,
-                    Err(_) => return Err(worker_failure(ClientError::Unavailable)),
-                }
-            };
+            let host = azami_worker::activate_provider(
+                Some(&azami_plugin_herdr::HerdrWorkerProvider::default()),
+                &settings,
+            )
+            .map_err(|_| worker_failure(ClientError::InvalidConfiguration))?;
             #[cfg(not(unix))]
             let host = if settings.worker_provider_socket.is_some() {
                 return Err(worker_failure(ClientError::InvalidConfiguration));

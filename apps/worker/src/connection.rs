@@ -9,13 +9,14 @@ use std::{
     time::Duration,
 };
 
-use crate::host::{ActiveHost, ObservationReports};
+use crate::host::ObservationReports;
 use azami_agent_runtime::AgentCatalog;
 use azami_client::{
     Client, ClientError, ConnectedWorker, Delivery, DeliverySubscription, WorkerHandshake,
     WorkerResources,
 };
 use azami_config::WorkerTiming;
+use azami_plugin::WorkerHost;
 use tokio::time::{Instant, MissedTickBehavior, interval_at, sleep};
 
 /// Connect and reconnect the same enrolled Worker until shutdown or a terminal failure.
@@ -36,7 +37,7 @@ pub async fn run_connection(
 pub async fn run_connection_with_host(
     client: &Client,
     timing: WorkerTiming,
-    mut host: Option<ActiveHost>,
+    mut host: Option<Box<dyn WorkerHost>>,
     shutdown: impl Future<Output = ()>,
     mut on_connected: impl FnMut(&ConnectedWorker),
     mut deliver: impl AsyncFnMut(Delivery) -> Result<(), ClientError>,
@@ -79,11 +80,11 @@ pub async fn run_connection_with_host(
                     if let Some(host) = host.take() {
                         let catalog = AgentCatalog::bundled()
                             .map_err(|_| ClientError::InvalidConfiguration)?;
-                        let (_, producer) = host.into_observation_reports(
+                        reports = Some(ObservationReports::for_host(
+                            host,
                             worker.generation().into(),
                             Arc::new(catalog),
-                        );
-                        reports = Some(producer);
+                        ));
                     }
                     if let Some(producer) = &mut reports {
                         producer.restart(worker.generation().into());
@@ -97,7 +98,7 @@ pub async fn run_connection_with_host(
                 let result = serve_connection(
                     &worker,
                     subscription,
-                    Duration::from_millis(timing.heartbeat_interval_ms.get()),
+                    timing,
                     shutdown.as_mut(),
                     &mut renewed,
                     &mut deliver,
@@ -129,12 +130,13 @@ pub async fn run_connection_with_host(
 async fn serve_connection(
     worker: &ConnectedWorker,
     mut subscription: DeliverySubscription,
-    heartbeat: Duration,
+    timing: WorkerTiming,
     mut shutdown: Pin<&mut impl Future<Output = ()>>,
     renewed: &mut bool,
     deliver: &mut impl AsyncFnMut(Delivery) -> Result<(), ClientError>,
     reports: Option<&mut ObservationReports>,
 ) -> Result<(), ClientError> {
+    let heartbeat = Duration::from_millis(timing.heartbeat_interval_ms.get());
     let (renewed_tx, renewed_rx) = tokio::sync::watch::channel(false);
     let renew = async {
         let mut interval = interval_at(Instant::now() + heartbeat, heartbeat);
@@ -153,7 +155,11 @@ async fn serve_connection(
     };
     let report = async {
         match reports {
-            Some(reports) => reports.send_until_disconnected(worker, heartbeat).await,
+            Some(reports) => {
+                reports
+                    .send_until_disconnected(worker, timing.reconnect_initial_delay)
+                    .await
+            }
             None => pending().await,
         }
     };

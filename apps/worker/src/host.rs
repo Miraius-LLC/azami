@@ -54,7 +54,7 @@ pub enum ObservationPayload {
 /// Produces one sequence of reports for an authenticated connection generation.
 pub struct ObservationReports {
     host: Arc<dyn WorkerHost>,
-    observations: WorkerObservations,
+    observations: Option<WorkerObservations>,
     connection_generation: Arc<str>,
     catalog: Arc<AgentCatalog>,
     sequence: u64,
@@ -78,7 +78,7 @@ impl ActiveHost {
         let host: Arc<dyn WorkerHost> = self.host.into();
         let reports = ObservationReports {
             host: Arc::clone(&host),
-            observations: self.observations,
+            observations: Some(self.observations),
             connection_generation,
             catalog,
             sequence: 0,
@@ -89,6 +89,21 @@ impl ActiveHost {
 }
 
 impl ObservationReports {
+    pub(crate) fn for_host(
+        host: Box<dyn WorkerHost>,
+        connection_generation: Arc<str>,
+        catalog: Arc<AgentCatalog>,
+    ) -> Self {
+        Self {
+            host: host.into(),
+            observations: None,
+            connection_generation,
+            catalog,
+            sequence: 0,
+            snapshot: Some(SnapshotSource::FreshSubscription),
+        }
+    }
+
     pub(crate) async fn send_until_disconnected(
         &mut self,
         worker: &ConnectedWorker,
@@ -97,8 +112,8 @@ impl ObservationReports {
         loop {
             let report = match self.next_report().await {
                 Ok(report) => report,
-                // The server already received the loss report. Wait for the host to
-                // return while the connection continues to renew its lease.
+                // The generation has no current view until it reports a snapshot.
+                // Keep renewing the lease while the local subscription is unavailable.
                 Err(ContinuityLost::Disconnected) => {
                     tokio::time::sleep(retry_delay).await;
                     continue;
@@ -157,14 +172,20 @@ impl ObservationReports {
         let payload = if let Some(source) = self.snapshot {
             let observations = &mut self.observations;
             if matches!(source, SnapshotSource::FreshSubscription)
-                || observations.current_panes().is_none()
+                || observations
+                    .as_ref()
+                    .and_then(WorkerObservations::current_panes)
+                    .is_none()
             {
-                *observations = WorkerObservations::subscribe(self.host.as_ref())
-                    .await
-                    .map_err(|_| ContinuityLost::Disconnected)?;
+                *observations = Some(
+                    WorkerObservations::subscribe(self.host.as_ref())
+                        .await
+                        .map_err(|_| ContinuityLost::Disconnected)?,
+                );
             }
             let mut panes: Vec<_> = observations
-                .current_panes()
+                .as_ref()
+                .and_then(WorkerObservations::current_panes)
                 .ok_or(ContinuityLost::Gap)?
                 .map(|pane| observed_pane(pane, &self.catalog))
                 .collect();
@@ -172,7 +193,8 @@ impl ObservationReports {
             self.snapshot = None;
             ObservationPayload::Snapshot(panes)
         } else {
-            match self.observations.next_change().await {
+            let observations = self.observations.as_mut().ok_or(ContinuityLost::Gap)?;
+            match observations.next_change().await {
                 Ok(ObservationChange::PaneUpdated(pane)) => {
                     ObservationPayload::PaneUpdated(observed_pane(&pane, &self.catalog))
                 }
@@ -392,6 +414,38 @@ mod tests {
             snapshot.payload,
             ObservationPayload::Snapshot(panes)
                 if panes[0].session.agent_runtime_id.as_deref() == Some("codex"),
+        ));
+    }
+
+    #[tokio::test]
+    async fn first_available_subscription_starts_at_sequence_one() {
+        struct LateHost(Arc<Mutex<Option<ObservationSubscription>>>);
+
+        impl WorkerHost for LateHost {
+            fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
+                Box::pin(ready(self.0.lock().unwrap().take().ok_or(HostUnavailable)))
+            }
+
+            fn submit<'a>(&'a self, _: Submission<'a>) -> HostFuture<'a, SubmissionOutcome> {
+                panic!("observation reporting must never send input")
+            }
+        }
+
+        let available = Arc::new(Mutex::new(None));
+        let host = Box::new(LateHost(Arc::clone(&available)));
+        let catalog = Arc::new(AgentCatalog::bundled().unwrap());
+        let mut reports = ObservationReports::for_host(host, "generation-1".into(), catalog);
+        assert!(matches!(
+            reports.next_report().await,
+            Err(ContinuityLost::Disconnected),
+        ));
+        *available.lock().unwrap() = Some(subscription(vec![pane("late", "codex")], []));
+
+        let report = reports.next_report().await.unwrap();
+        assert_eq!(report.sequence, 1);
+        assert!(matches!(
+            report.payload,
+            ObservationPayload::Snapshot(panes) if panes[0].pane_id == "late",
         ));
     }
 
