@@ -15,6 +15,14 @@ mod generated;
 
 pub use generated::azami;
 
+/// Derive the Run ID assigned to a V1 StartRun command.
+///
+/// Callers use this ID to inspect recorded state if the response is lost.
+#[must_use]
+pub fn start_run_id(command_id: &str) -> String {
+    format!("run:{command_id}")
+}
+
 /// Capability for exchanging a scoped pairing input for an enrolled credential.
 pub const ENROLLMENT_CAPABILITY: &str = "auth.enrollment";
 

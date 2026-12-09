@@ -10,17 +10,21 @@ use std::{
 
 use azami_client::{
     ApplySeatingPlanRequest, Client, ClientError, Credential, EndRunRequest, ReadPickerViewRequest,
-    ReadPickerViewResponse, SeatAdd, SeatTarget, SeatVacate, SeatingChange, StartRunRequest,
+    ReadPickerViewResponse, ReadRunStatusRequest, SeatAdd, SeatTarget, SeatVacate, SeatingChange,
+    StartRunRequest, start_run_id,
 };
 use azami_config::{
     CredentialKeyring, CredentialScope, CredentialStore, CredentialTarget, ResolvedSettings,
 };
 
-use azami_i18n::Language;
+use azami_i18n::{Language, MessageValue};
 use clap::Subcommand;
 use serde::Serialize;
 
-use crate::{Failure, SuccessReport, formation_picker::target_by_label, write_json};
+use crate::{
+    Failure, SuccessReport, catalog::cached_product_catalog, formation_picker::target_by_label,
+    write_json,
+};
 
 /// Build the shared client for a Formation invocation acting as the Operator.
 ///
@@ -161,20 +165,80 @@ fn write_run_result(
         .map_err(Failure::OutputFailed);
     }
 
-    use crate::catalog::cached_product_catalog;
-    use azami_i18n::MessageValue;
     let values = [
         ("run", MessageValue::Text(run_id)),
         ("command", MessageValue::Text(command_id)),
     ];
-    let render = |language| {
-        cached_product_catalog(language)?
-            .render(message_key, &values)
-            .ok()
-    };
-    let message = render(language)
-        .or_else(|| render(Language::English))
+    let message = render_run_message(language, message_key, &values)
         .unwrap_or_else(|| format!("{run_id} ({command_id})"));
+    writeln!(output, "{message}").map_err(Failure::OutputFailed)
+}
+
+fn render_run_message(
+    language: Language,
+    key: &str,
+    values: &[(&str, MessageValue<'_>)],
+) -> Option<String> {
+    let render = |language| cached_product_catalog(language)?.render(key, values).ok();
+    render(language).or_else(|| render(Language::English))
+}
+
+fn status_command(run: &str) -> String {
+    format!("azami status --run={}", shell_argument(run))
+}
+
+/// Read and render the current state of one authorized Run.
+pub async fn write_run_status(
+    client: &Client,
+    run: String,
+    mut output: impl Write,
+    json: bool,
+    language: Language,
+) -> Result<(), Failure> {
+    #[derive(Serialize)]
+    struct Status {
+        run_id: String,
+        formation_id: String,
+        ended: bool,
+        seated_roles: u64,
+        open_assignments: u64,
+        ledger_sequence: u64,
+    }
+    let result = client
+        .read_run_status(ReadRunStatusRequest {
+            run_id: run.clone(),
+            ..Default::default()
+        })
+        .await
+        .map_err(|error| Failure::RunStatus {
+            error,
+            command: status_command(&run),
+        })?;
+    let status = Status {
+        run_id: result.run_id,
+        formation_id: result.formation_id,
+        ended: result.ended,
+        seated_roles: result.seated_roles,
+        open_assignments: result.open_assignments,
+        ledger_sequence: result.ledger_sequence,
+    };
+    if json {
+        return write_json(output, &SuccessReport { result: status })
+            .map_err(Failure::OutputFailed);
+    }
+    let seats = status.seated_roles.to_string();
+    let assignments = status.open_assignments.to_string();
+    let sequence = status.ledger_sequence.to_string();
+    let values = [
+        ("run", MessageValue::Text(&status.run_id)),
+        ("formation", MessageValue::Text(&status.formation_id)),
+        ("ended", MessageValue::Boolean(status.ended)),
+        ("seats", MessageValue::Text(&seats)),
+        ("assignments", MessageValue::Text(&assignments)),
+        ("sequence", MessageValue::Text(&sequence)),
+    ];
+    let message = render_run_message(language, "cli-run-status", &values)
+        .unwrap_or_else(|| status.run_id.clone());
     writeln!(output, "{message}").map_err(Failure::OutputFailed)
 }
 
@@ -253,7 +317,7 @@ pub enum RunSubcommand {
     },
     /// Apply one confirmed seating plan to a Run.
     Seat {
-        /// The Run to seat or end.
+        /// Select the Run by its ID.
         #[arg(long)]
         run: String,
         /// Seat a Member in a Role at a unique current pane label. Repeat for each addition.
@@ -272,7 +336,7 @@ pub enum RunSubcommand {
     },
     /// End a Run that satisfies the lifecycle's closure conditions.
     End {
-        /// The Run to seat or end.
+        /// Select the Run by its ID.
         #[arg(long)]
         run: String,
         /// Reuse the original command ID when retrying the same operation.
@@ -356,7 +420,9 @@ async fn start_run(
         })
         .await
         .map(|reply| reply.run_id)
-        .map_err(|error| run_write_failure(error, subcommand, command_id))
+        .map_err(|error| {
+            run_write_failure(error, subcommand, command_id, &start_run_id(command_id))
+        })
 }
 
 async fn seat_run(
@@ -397,14 +463,14 @@ async fn seat_run(
     client
         .apply_seating_plan(ApplySeatingPlanRequest {
             command_id: command_id.into(),
-            run_id: run,
+            run_id: run.clone(),
             changes,
             seating_plan_revision: seating.seating_plan_revision.clone(),
             ..Default::default()
         })
         .await
         .map(|reply| reply.run_id)
-        .map_err(|error| run_write_failure(error, subcommand, command_id))
+        .map_err(|error| run_write_failure(error, subcommand, command_id, &run))
 }
 
 async fn picker_view(
@@ -422,14 +488,21 @@ async fn picker_view(
             error,
             subcommand,
             command_id: None,
+            inspect_command: None,
         })
 }
 
-fn run_write_failure(error: ClientError, subcommand: &'static str, command_id: &str) -> Failure {
+fn run_write_failure(
+    error: ClientError,
+    subcommand: &'static str,
+    command_id: &str,
+    run: &str,
+) -> Failure {
     Failure::RunWrite {
         error,
         subcommand,
         command_id: Some(command_id.to_owned()),
+        inspect_command: Some(status_command(run)),
     }
 }
 
@@ -438,6 +511,40 @@ mod tests {
     use azami_config::{Environment, Invocation, ResolveInputs, SecretString, resolve};
 
     use super::*;
+
+    #[test]
+    fn uncertain_start_and_seating_offer_the_exact_run_for_read_only_recovery() {
+        let start_id = start_run_id("start-fixture");
+        for (subcommand, run, command) in [
+            (
+                "start",
+                start_id.as_str(),
+                "azami status --run='run:start-fixture'",
+            ),
+            (
+                "seat",
+                "existing'run",
+                "azami status --run='existing'\\''run'",
+            ),
+        ] {
+            for error in [
+                ClientError::OutcomeUnknown,
+                ClientError::DeadlineExceeded,
+                ClientError::Unavailable,
+            ] {
+                let failure = run_write_failure(error, subcommand, "fixture", run);
+                let canonical = failure.report();
+                assert_eq!(canonical.code, error.code());
+                assert_eq!(canonical.exit_code, error.exit_code());
+                assert!(!canonical.retry_safe);
+                assert!(canonical.message.contains("fixture"));
+                assert_eq!(canonical.next_commands, [command]);
+                let localized = failure.terminal_report(Language::Japanese);
+                assert_eq!(localized.next_commands, [command]);
+                assert!(!localized.retry_safe);
+            }
+        }
+    }
 
     #[test]
     fn accepts_a_member_credential_at_the_resolved_server() {

@@ -20,7 +20,9 @@ pub use catalog::product_catalog;
 use clap::{FromArgMatches, Parser, Subcommand};
 pub use config::{ConfigCommand, LocalConfig, explain_config};
 pub use failure::{Failure, FailureReport};
-pub use formation::{RunSubcommand, end_run, member_client, operator_client, write_run_end_result};
+pub use formation::{
+    RunSubcommand, end_run, member_client, operator_client, write_run_end_result, write_run_status,
+};
 pub use output::{SuccessReport, write_json};
 
 const JSON_OPTION: &str = "json";
@@ -65,6 +67,12 @@ pub enum Command {
     Run {
         #[command(subcommand)]
         action: formation::RunSubcommand,
+    },
+    /// Inspect the current state of a Run.
+    Status {
+        /// Select the Run by its ID.
+        #[arg(long)]
+        run: String,
     },
     /// Inspect shared configuration.
     Config {

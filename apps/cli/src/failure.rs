@@ -44,6 +44,11 @@ pub enum Failure {
         error: ClientError,
         subcommand: &'static str,
         command_id: Option<String>,
+        inspect_command: Option<String>,
+    },
+    RunStatus {
+        error: ClientError,
+        command: String,
     },
     RunEnd {
         error: ClientError,
@@ -165,20 +170,24 @@ impl Failure {
                 })
             }
             Self::RunWrite {
+                error:
+                    error @ (ClientError::OutcomeUnknown
+                    | ClientError::DeadlineExceeded
+                    | ClientError::Unavailable),
+                inspect_command: Some(command),
+                ..
+            } => client_classification(*error, None, |_| command),
+            Self::RunWrite {
                 error, subcommand, ..
-            } => client_classification(*error, None, |action| match action {
-                RecoveryAction::InspectConfiguration
-                | RecoveryAction::RestoreEnrollment
-                | RecoveryAction::RestoreMember => "azami config explain",
-                RecoveryAction::UpdateClient | RecoveryAction::CheckVersion => "azami --version",
-                _ => match error.code() {
-                    "run_actor_required" | "run_not_found" => "azami config explain",
-                    "ledger_event_kind_unavailable" => "azami server --check-ready",
-                    _ => seating_help(subcommand),
-                },
+            } => client_classification(*error, None, |action| {
+                run_guidance(*error, action, seating_help(subcommand))
             }),
-            // Without a negotiated resend guarantee, the original command ID
-            // is for manual recovery on the same deployment.
+            Self::RunStatus { error, command } => {
+                client_classification(*error, Some(command), |action| {
+                    run_guidance(*error, action, "azami status --help")
+                })
+            }
+            // Preserve manual recovery with the original command ID for Run end.
             Self::RunEnd {
                 error: ClientError::OutcomeUnknown,
                 retry_command,
@@ -186,16 +195,8 @@ impl Failure {
             Self::RunEnd {
                 error,
                 retry_command,
-            } => client_classification(*error, Some(retry_command), |action| match action {
-                RecoveryAction::InspectConfiguration
-                | RecoveryAction::RestoreEnrollment
-                | RecoveryAction::RestoreMember => "azami config explain",
-                RecoveryAction::UpdateClient | RecoveryAction::CheckVersion => "azami --version",
-                _ => match error.code() {
-                    "run_actor_required" | "run_not_found" => "azami config explain",
-                    "ledger_event_kind_unavailable" => "azami server --check-ready",
-                    _ => "azami run end --help",
-                },
+            } => client_classification(*error, Some(retry_command), |action| {
+                run_guidance(*error, action, "azami run end --help")
             }),
             Self::CheckFailed { next_command } => ("check_failed", false, next_command.as_str(), 3),
             Self::Timeout { retry_command } => ("timeout", true, retry_command.as_str(), 124),
@@ -230,7 +231,8 @@ impl Failure {
             _ => format!("cli-error-{}", code.replace('_', "-")),
         };
         if let Self::RunWrite {
-            error: ClientError::OutcomeUnknown | ClientError::DeadlineExceeded,
+            error:
+                ClientError::OutcomeUnknown | ClientError::DeadlineExceeded | ClientError::Unavailable,
             command_id: Some(id),
             ..
         } = self
@@ -254,6 +256,20 @@ impl Failure {
             Self::InvalidConfiguration { diagnostic } => format!("{message} {diagnostic}"),
             _ => message,
         }
+    }
+}
+
+fn run_guidance(error: ClientError, action: RecoveryAction, help: &'static str) -> &'static str {
+    match action {
+        RecoveryAction::InspectConfiguration
+        | RecoveryAction::RestoreEnrollment
+        | RecoveryAction::RestoreMember => "azami config explain",
+        RecoveryAction::UpdateClient | RecoveryAction::CheckVersion => "azami --version",
+        _ => match error.code() {
+            "run_actor_required" | "run_not_found" => "azami config explain",
+            "ledger_event_kind_unavailable" => "azami server --check-ready",
+            _ => help,
+        },
     }
 }
 

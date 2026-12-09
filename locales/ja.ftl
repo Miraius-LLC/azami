@@ -20,6 +20,7 @@ cli-option-check-ready = ループバックの準備状態を確認して終了�
 cli-option-help = ヘルプを表示します。
 cli-option-version = バージョンを表示します。
 cli-option-subcommand = ヘルプを表示するコマンド。
+cli-command-status = Run の現在の状態を表示します。
 cli-command-run = Run を操作します。
 cli-command-start = Run を初期配席とともに開始します。
 cli-command-seat = Run に配席計画をまとめて適用します。
@@ -28,7 +29,7 @@ cli-option-formation = この TOML ファイルから Formation 定義を読み�
 cli-option-seats = 現在のペインの一意なラベルを完全一致で指定し、ロールにメンバーを配席します。追加する席ごとに指定します。
 cli-option-vacate = ロールに配席されているメンバーの席を外します。外す席ごとに指定します。
 cli-option-run = ID で Run を指定します。
-cli-option-command-id = 呼び出し元が選んだコマンド ID を使います。
+cli-option-command-id = 呼び出し元が選んだコマンド ID を使います。終了結果を回収する際は元の ID を使ってください。
 cli-heading-usage = 使い方
 cli-heading-commands = コマンド
 cli-heading-arguments = 引数
@@ -70,11 +71,15 @@ cli-error-client-protocol-incompatible = サーバーとクライアントが互
 cli-error-client-server-error-unknown = サーバーが未認識のエラーを返しました。
 cli-error-client-member-credential-rejected = サーバーが Member token を拒否しました。Worker でセッションの結び付きを検証し、復旧してください。
 
+cli-run-status = Run { $run }（{ $formation }）は { $ended ->
+    [true] 終了済み
+   *[false] 実行中
+    }です。配席済みロール { $seats } 件、未完了の割り当て { $assignments } 件、台帳の連番 { $sequence }。
 cli-run-started = Run { $run } を開始しました（コマンド { $command }）。
 cli-run-seated = Run { $run } の配席を更新しました（コマンド { $command }）。
 cli-error-formation-file = Formation の TOML ファイルを読み込めませんでした。
 cli-error-invalid-seating-selection = 配席には現在のペインの一意なラベルを、席を外すには配席済みのロールを指定してください。
-cli-error-run-write-outcome-unknown = サーバーがコマンド { $command } を記録した可能性があります。新しいコマンドを送る前に Run を確認してください。
+cli-error-run-write-outcome-unknown = サーバーがコマンド { $command } を記録した可能性があります。新たな書き込みの前に、案内された status コマンドで Run を確認してください。
 cli-run-ended = Run { $run } を終了しました（コマンド ID: { $command }）。
 cli-error-run-end-outcome-unknown = サーバーが Run を終了した可能性があります。結果を確認するには、元のコマンド ID で同じコマンドをもう一度実行してください。
 cli-error-run-not-found = Run が見つかりません。Run ID とサーバーの接続先を確認してください。

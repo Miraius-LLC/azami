@@ -26,6 +26,7 @@ use azami_protocol::azami::v1::{
     WorkerHeartbeatRequest, WorkerServiceClient, enroll_response, handshake_response::Outcome,
     report_observations_response,
 };
+pub use azami_protocol::start_run_id;
 use azami_protocol::{
     ENROLLMENT_CAPABILITY, ENROLLMENT_CREDENTIAL_HEADER, MEMBER_CREDENTIAL_CAPABILITY,
     MEMBER_CREDENTIAL_HEADER, MEMBER_PREPARATION_HEADER, PICKER_VIEW_CAPABILITY,

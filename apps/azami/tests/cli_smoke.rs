@@ -170,6 +170,19 @@ fn executable_localizes_run_help_from_the_command_tree() {
             assert!(output.status.success(), "{output:?}");
             String::from_utf8(output.stdout).unwrap()
         };
+        let status_help = fixture
+            .azami()
+            .args(["--lang", language, "status", "--help"])
+            .output()
+            .unwrap();
+        assert!(status_help.status.success(), "{status_help:?}");
+        let status_help = String::from_utf8(status_help.stdout).unwrap();
+        assert!(status_help.contains("--run"));
+        assert!(status_help.contains(if language == "ja" {
+            "Run の現在の状態を表示"
+        } else {
+            "Inspect the current state of a Run"
+        }));
         let group = help(&["--help"]);
         let labels = [start, seat, end].map(|label| group.find(label).unwrap());
         assert!(labels[0] < labels[1] && labels[1] < labels[2], "{group}");
@@ -1312,6 +1325,27 @@ mod worker_connection {
             .unwrap()
             .0;
         assert!(result.contains("start-fixture"));
+        assert_eq!(run, azami_client::start_run_id("start-fixture"));
+        let status = |args: &[&str], id: &str| {
+            let mut command = fixture.directory.azami();
+            command
+                .env(azami_config::CLIENT_TOKEN_ENV, OPERATOR)
+                .args(args)
+                .args(["status", "--run", id]);
+            tokio::task::spawn_blocking(move || command.output().unwrap())
+        };
+        let missing_id = azami_client::start_run_id("unrecorded-fixture");
+        let missing = status(&["--json"], &missing_id).await.unwrap();
+        assert_eq!(missing.status.code(), Some(5), "{missing:?}");
+        assert!(String::from_utf8_lossy(&missing.stderr).contains("run_not_found"));
+
+        let active = status(&["--json"], run).await.unwrap();
+        assert!(active.status.success(), "{active:?}");
+        let active = String::from_utf8(active.stdout).unwrap();
+        assert!(active.contains(r#""ended":false"#), "{active}");
+        assert!(active.contains(r#""seated_roles":2"#), "{active}");
+        assert!(active.contains(r#""ledger_sequence":3"#), "{active}");
+
         let view = operator
             .read_picker_view(ReadPickerViewRequest {
                 run_id: Some(run.into()),
@@ -1363,6 +1397,12 @@ mod worker_connection {
             .unwrap();
         assert!(ended.status.success(), "{ended:?}");
         assert!(String::from_utf8_lossy(&ended.stdout).contains("end-fixture"));
+        let final_status = status(&["--lang", "ja"], run).await.unwrap();
+        assert!(final_status.status.success(), "{final_status:?}");
+        let final_status = String::from_utf8(final_status.stdout).unwrap();
+        assert!(final_status.contains(run), "{final_status}");
+        assert!(final_status.contains("終了済み"), "{final_status}");
+
         server.abort();
         assert!(server.await.unwrap_err().is_cancelled());
     }

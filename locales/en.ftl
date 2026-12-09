@@ -20,6 +20,7 @@ cli-option-check-ready = Check the loopback readiness endpoint and exit.
 cli-option-help = Print help.
 cli-option-version = Print the version.
 cli-option-subcommand = Command to show help for.
+cli-command-status = Inspect the current state of a Run.
 cli-command-run = Manage a Run.
 cli-command-start = Start a Run with its initial seating.
 cli-command-seat = Apply one seating plan to a Run.
@@ -28,7 +29,7 @@ cli-option-formation = Read the Formation definition from this TOML file.
 cli-option-seats = Seat a Member in a Role using an exact, unique current pane label. Repeat for each addition.
 cli-option-vacate = Vacate the current Member of a Role. Repeat for each removal.
 cli-option-run = Select the Run by its ID.
-cli-option-command-id = Use a caller-chosen command ID.
+cli-option-command-id = Use a caller-chosen command ID. When recovering Run end, reuse the original ID.
 cli-heading-usage = Usage
 cli-heading-commands = Commands
 cli-heading-arguments = Arguments
@@ -70,11 +71,15 @@ cli-error-client-protocol-incompatible = The server and client could not negotia
 cli-error-client-server-error-unknown = The server returned an unrecognized failure.
 cli-error-client-member-credential-rejected = The server rejected the Member token. Ask the Worker to verify and restore the session binding.
 
+cli-run-status = Run { $run } ({ $formation }) — { $ended ->
+    [true] ended
+   *[false] active
+    }; seated Roles { $seats }, open Assignments { $assignments }, ledger sequence { $sequence }.
 cli-run-started = Started Run { $run } (command { $command }).
 cli-run-seated = Updated seating for Run { $run } (command { $command }).
 cli-error-formation-file = The Formation TOML file could not be read.
 cli-error-invalid-seating-selection = Select a unique current pane label for each seat and an occupied Role for each removal.
-cli-error-run-write-outcome-unknown = The server may have recorded command { $command }. Check the Run before submitting a new command.
+cli-error-run-write-outcome-unknown = The server may have recorded command { $command }. Inspect the Run with the suggested status command before submitting another write.
 cli-run-ended = Ended Run { $run } (command { $command }).
 cli-error-run-end-outcome-unknown = The server may have ended the Run. Repeat the same command with its original command ID to recover the result.
 cli-error-run-not-found = The Run does not exist. Verify the Run ID and server origin.

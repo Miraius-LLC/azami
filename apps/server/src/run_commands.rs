@@ -25,6 +25,7 @@ use azami_protocol::azami::v1::{
     SeatTarget, SeatingChange as WireSeatingChange, StartRunRequest, StartRunResponse,
     SubmitReportRequest, SubmitReportResponse, seating_change::Action,
 };
+use azami_protocol::start_run_id;
 use azami_storage::LedgerError;
 use connectrpc::{ConnectError, RequestContext, Response, ServiceResult, handler::FnHandler};
 use sha2::{Digest as _, Sha256};
@@ -161,7 +162,7 @@ async fn start_run(
             })
             .collect(),
     )?;
-    let run = RunId(format!("run:{}", request.command_id));
+    let run = RunId(start_run_id(&request.command_id));
     // Preserve the recorded start metadata when a caller retries after an upgrade.
     let recorded = lifecycle.load_run(&run).await.map_err(load_error)?;
     let start = RunStart {

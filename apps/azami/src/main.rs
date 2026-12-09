@@ -8,8 +8,8 @@ use std::{
 };
 
 use azami_cli::{
-    Command, ConfigCommand, Failure, Language, LocalConfig, RunSubcommand, ServerCommand,
-    SuccessReport, WorkerCommand, explain_config, member_client, operator_client, write_json,
+    Command, ConfigCommand, Failure, Language, LocalConfig, ServerCommand, SuccessReport,
+    WorkerCommand, explain_config, member_client, operator_client, write_json, write_run_status,
 };
 use azami_client::{Client, ClientError, Credential};
 use azami_config::{
@@ -27,7 +27,9 @@ async fn main() -> ExitCode {
     let invocation = azami_cli::parse();
     let writes_result = matches!(
         invocation.command,
-        Ok(Some(Command::Config { .. } | Command::Run { .. }))
+        Ok(Some(
+            Command::Config { .. } | Command::Run { .. } | Command::Status { .. }
+        ))
     );
     let result = match invocation.command {
         Ok(None) => return ExitCode::SUCCESS,
@@ -111,17 +113,22 @@ async fn run(
         Command::Config {
             action: ConfigCommand::Explain,
         } => explain_config(json, language_option, io::stdout().lock()),
-        Command::Run { action } => run_operator_command(action, json, language).await,
+        Command::Run { action } => {
+            let client = configured_operator_client()?;
+            action
+                .execute(&client, io::stdout().lock(), json, language)
+                .await
+        }
+        Command::Status { run } => {
+            let client = configured_operator_client()?;
+            write_run_status(&client, run, io::stdout().lock(), json, language).await
+        }
         Command::Worker { config, action } => run_worker(config.as_deref(), action, json).await,
         Command::Mcp => Err(Failure::McpUnavailable),
     }
 }
 
-async fn run_operator_command(
-    action: RunSubcommand,
-    json: bool,
-    language: Language,
-) -> Result<(), Failure> {
+fn configured_operator_client() -> Result<Client, Failure> {
     use std::io::IsTerminal as _;
 
     fn config_failure(error: impl std::fmt::Display) -> Failure {
@@ -135,16 +142,13 @@ async fn run_operator_command(
     let environment = Environment::capture(|key| std::env::var_os(key));
     let settings =
         resolve(local.inputs(), &environment, &Invocation::default()).map_err(config_failure)?;
-    let client = operator_client(
+    operator_client(
         &settings,
         &CredentialStore::from_environment(),
         None,
         std::env::var_os(CLIENT_TOKEN_ENV),
         io::stdin().is_terminal(),
-    )?;
-    action
-        .execute(&client, io::stdout().lock(), json, language)
-        .await
+    )
 }
 
 async fn run_worker(
