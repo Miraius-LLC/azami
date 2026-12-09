@@ -20,7 +20,7 @@ use azami_config::{
     user_config_path,
 };
 use azami_plugin::{SessionId, TargetId, WorkerHost};
-use azami_server::{ListenerConfigError, MigrationRemediation, StorageError};
+use azami_server::{ListenerConfigError, MigrationRemediation, ReadinessStatus, StorageError};
 use secrecy::{ExposeSecret as _, SecretString};
 
 #[tokio::main]
@@ -95,7 +95,8 @@ async fn run(
                 .with_span_list(false)
                 .log_internal_errors(!json)
                 .init();
-            let config = azami_server::Config::load(config.as_deref(), listen, bind_address)
+            let config_path = config.as_deref();
+            let config = azami_server::Config::load(config_path, listen, bind_address)
                 .map_err(|error| log_server_failure(error, false))?;
             if let Some(ServerCommand::Migrate) = action {
                 azami_server::migrate(config)
@@ -105,9 +106,13 @@ async fn run(
                 return Ok(());
             }
             if check_ready {
-                return azami_server::check_ready(&config)
-                    .await
-                    .map_err(|error| log_server_failure(error, true));
+                return match azami_server::check_ready(&config).await {
+                    Ok(ReadinessStatus::Ready) => Ok(()),
+                    Ok(ReadinessStatus::Starting) => Err(Failure::ReadinessStarting {
+                        retry_command: readiness_retry_command(config_path),
+                    }),
+                    Err(error) => Err(log_server_failure(error, true)),
+                };
             }
 
             let herdr = azami_plugin_herdr::HerdrPlugin;
@@ -503,6 +508,19 @@ fn worker_failure(error: ClientError) -> Failure {
 
 fn worker_config_failure(_: impl std::error::Error) -> Failure {
     worker_failure(ClientError::InvalidConfiguration)
+}
+
+fn readiness_retry_command(config: Option<&Path>) -> String {
+    let command = "azami server --check-ready";
+    let Some(config) = config else {
+        return command.to_owned();
+    };
+    match config.to_str() {
+        Some(path) if !path.chars().any(char::is_control) => {
+            format!("{command} --config '{}'", path.replace('\'', "'\\''"))
+        }
+        _ => "azami server --help".to_owned(),
+    }
 }
 
 fn log_server_failure(error: io::Error, readiness_probe: bool) -> Failure {

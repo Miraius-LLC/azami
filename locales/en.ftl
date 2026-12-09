@@ -64,6 +64,7 @@ cli-error-invalid-arguments = Invalid command-line arguments.
 cli-error-invalid-migrate-arguments = --check-ready cannot be used with migrate.
 cli-error-server-failed = The server command failed. Check the server log and reuse the same server settings when following the next command.
 cli-error-readiness-check-failed = The readiness probe failed. Check the server log and try again.
+cli-error-readiness-starting = The server is starting. Wait for Server listening in the server log, then retry with the same settings.
 cli-error-worker-not-implemented = The Node Worker is not implemented yet. See ADR 0007 (docs/adr/0007-phase-1-scope-and-central-server.md).
 cli-error-worker-credential-store = Use an owner-only Worker credential file and directory, or enroll this Worker again.
 cli-error-mcp-not-implemented = The MCP endpoint over standard input and output is not implemented yet. See ADR 0002 (docs/adr/0002-layout-and-boundaries.md).

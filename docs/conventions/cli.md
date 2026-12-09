@@ -76,6 +76,7 @@ provide help, diagnosis, or manual recovery.
 | `server_failed` | 1 | No | See `azami server --help`. Run `azami server migrate` when the diagnostic calls for a Ledger migration. |
 | `invalid_arguments` | 2 | No | See the help command supplied with the diagnostic. Run help is available through `azami run start --help`, `azami run seat --help`, and `azami run end --help`. Status uses `azami status --help`. General and migration help are available through `azami --help` and `azami server migrate --help`. |
 | `readiness_check_failed` | 4 | Yes | See `azami server --help` and check the listener and server settings before probing again. |
+| `readiness_starting` | 16 | Yes | Wait for `Server listening`, then repeat `azami server --check-ready` with the same server settings. |
 | `not_implemented` | 69 | No | See `azami mcp --help` for the MCP placeholder. |
 | `output_failed` | 74 | No | Check the output destination and inspect the command's effects before retrying. See `azami --help`. |
 | `invalid_configuration` | 78 | No | Use `azami config explain` and correct the source named in the diagnostic. |

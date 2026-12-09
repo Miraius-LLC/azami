@@ -32,6 +32,9 @@ pub enum Failure {
         migration_required: bool,
     },
     ReadinessCheckFailed,
+    ReadinessStarting {
+        retry_command: String,
+    },
     WorkerUnavailable,
     Worker {
         error: ClientError,
@@ -137,6 +140,9 @@ impl Failure {
             }
             Self::ReadinessCheckFailed => {
                 ("readiness_check_failed", true, "azami server --help", 4)
+            }
+            Self::ReadinessStarting { retry_command } => {
+                ("readiness_starting", true, retry_command.as_str(), 16)
             }
             Self::WorkerUnavailable | Self::McpUnavailable => {
                 let next = if matches!(self, Self::WorkerUnavailable) {

@@ -113,8 +113,9 @@ observation are not applicable here.
 
 ## Check readiness
 
-**Prerequisites.** Keep the server from the previous step running and
-use the same checkout and configuration.
+**Prerequisites.** Keep the server from the previous step running.
+Wait for the `Server listening` message in the server log, then use the
+same checkout and configuration for the probe.
 
 **Command.** From a second terminal at the checkout root:
 
@@ -124,6 +125,11 @@ fixture_exec target/debug/azami server --config "$fixture/server.toml" --check-r
 
 **Evidence and criterion.** Record the probe's output and exit status.
 Pass on exit 0 while the server started in the first step is running.
+If the probe returns `readiness_starting` (exit 16), wait for
+`Server listening` and repeat it with the same configuration.
+If it returns `readiness_check_failed` (exit 4), check the server log and
+settings before probing again.
+
 This checks Ledger reachability at the time of the probe. It produces
 no Formation Event or pane observation.
 

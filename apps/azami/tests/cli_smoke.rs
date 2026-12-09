@@ -480,6 +480,68 @@ fn failure_exit_status_survives_an_unwritable_stderr() {
 }
 
 #[test]
+fn readiness_distinguishes_startup_from_an_unavailable_ledger() {
+    use std::io::{BufRead as _, BufReader, Write as _};
+    use std::net::TcpListener;
+    use std::time::Duration;
+
+    let fixture = ServerConfigFixture::new("readiness-phase");
+    let config = "fixture's server.toml";
+    for (header, code, exit, next) in [
+        (
+            "Azami-Readiness: starting\r\n",
+            "readiness_starting",
+            16,
+            "azami server --check-ready --config 'fixture'\\''s server.toml'",
+        ),
+        ("", "readiness_check_failed", 4, "azami server --help"),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        fixture.write(
+            config,
+            &format!("health_port = {}\n", listener.local_addr().unwrap().port()),
+        );
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut reader = BufReader::new(&mut stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert_eq!(line.trim_end(), "GET /readyz HTTP/1.1");
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                    break;
+                }
+            }
+            write!(
+                stream,
+                "HTTP/1.1 503 Service Unavailable\r\n{header}Content-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+        });
+        let output = fixture
+            .azami()
+            .args(["--json", "server", "--check-ready", "--config", config])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(exit), "{output:?}");
+        server.join().unwrap();
+        let failure = std::str::from_utf8(&output.stderr).unwrap();
+        for field in [
+            format!(r#""code":{code:?}"#),
+            format!(r#""exit_code":{exit}"#),
+            r#""retry_safe":true"#.to_owned(),
+            format!(r#""next_commands":[{next:?}]"#),
+        ] {
+            assert!(failure.contains(&field), "{field}: {failure}");
+        }
+    }
+}
+
+#[test]
 fn readiness_probe_failure_is_retry_safe() {
     // Hold an open socket without serving HTTP, so the probe reliably times out.
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

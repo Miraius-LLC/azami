@@ -16,10 +16,7 @@ pub use config::{Config, ListenerConfigError};
 
 use std::io;
 use std::net::SocketAddr;
-use std::sync::{
-    Arc, OnceLock,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use axum::{
@@ -27,7 +24,7 @@ use axum::{
     extract::{Request, State},
     http::{StatusCode, header},
     middleware::{self, Next},
-    response::Response,
+    response::{IntoResponse, Response},
     routing::get,
 };
 use axum_server::{Handle, tls_rustls::RustlsConfig};
@@ -38,6 +35,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use sha2::{Digest as _, Sha256};
 use subtle::ConstantTimeEq as _;
 use tokio::net::TcpListener;
+use tokio::sync::watch;
 use tokio::time::{Instant, timeout, timeout_at};
 
 use config::{DEFAULT_DATABASE_URL, TokenHash, TokenHashes};
@@ -132,7 +130,17 @@ async fn renew_ledger_reader(reader: Option<&LedgerReaderLease>) -> io::Result<(
     }
 }
 
-fn probes<F, Fut>(ready: Arc<AtomicBool>, ledger_reachable: F) -> Router
+const READINESS_PHASE_HEADER: &str = "azami-readiness";
+const STARTING_PHASE: &str = "starting";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ServerPhase {
+    Starting,
+    Ready,
+    Draining,
+}
+
+fn probes<F, Fut>(phase: watch::Receiver<ServerPhase>, ledger_reachable: F) -> Router
 where
     F: Fn() -> Fut + Clone + Send + Sync + 'static,
     Fut: Future<Output = bool> + Send + 'static,
@@ -143,22 +151,35 @@ where
         .route("/livez", get(|| async { StatusCode::OK }))
         .route(
             "/readyz",
-            get(move |State(ready): State<Arc<AtomicBool>>| async move {
-                if !ready.load(Ordering::Acquire) {
-                    return StatusCode::SERVICE_UNAVAILABLE;
-                }
-                let reachable = timeout(LEDGER_PROBE_BUDGET, ledger_reachable())
-                    .await
-                    .unwrap_or(false);
-                ledger_metrics.record_ledger_check(reachable);
-                if reachable && ready.load(Ordering::Acquire) {
-                    StatusCode::OK
-                } else {
-                    StatusCode::SERVICE_UNAVAILABLE
-                }
-            }),
+            get(
+                move |State(phase): State<watch::Receiver<ServerPhase>>| async move {
+                    match *phase.borrow() {
+                        ServerPhase::Starting => {
+                            return (
+                                StatusCode::SERVICE_UNAVAILABLE,
+                                [(READINESS_PHASE_HEADER, STARTING_PHASE)],
+                            )
+                                .into_response();
+                        }
+                        ServerPhase::Draining => {
+                            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                        }
+                        ServerPhase::Ready => {}
+                    }
+                    let reachable = timeout(LEDGER_PROBE_BUDGET, ledger_reachable())
+                        .await
+                        .unwrap_or(false);
+                    ledger_metrics.record_ledger_check(reachable);
+                    let status = if reachable && *phase.borrow() == ServerPhase::Ready {
+                        StatusCode::OK
+                    } else {
+                        StatusCode::SERVICE_UNAVAILABLE
+                    };
+                    status.into_response()
+                },
+            ),
         )
-        .with_state(ready);
+        .with_state(phase);
     metrics::with_metrics(probes, metrics)
 }
 
@@ -166,8 +187,14 @@ fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
 }
 
+/// The states explicitly reported by a successful readiness exchange.
+pub enum ReadinessStatus {
+    Ready,
+    Starting,
+}
+
 /// Check readiness through the same effective loopback endpoint as the service.
-pub async fn check_ready(config: &Config) -> io::Result<()> {
+pub async fn check_ready(config: &Config) -> io::Result<ReadinessStatus> {
     let response = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -178,10 +205,17 @@ pub async fn check_ready(config: &Config) -> io::Result<()> {
         .send()
         .await
         .map_err(|_| io::Error::other("The readiness listener is unavailable"))?;
-    if response.status() == StatusCode::OK {
-        Ok(())
-    } else {
-        Err(io::Error::other("The server is not ready"))
+    match response.status() {
+        StatusCode::OK => Ok(ReadinessStatus::Ready),
+        StatusCode::SERVICE_UNAVAILABLE
+            if response
+                .headers()
+                .get(READINESS_PHASE_HEADER)
+                .is_some_and(|phase| phase == STARTING_PHASE) =>
+        {
+            Ok(ReadinessStatus::Starting)
+        }
+        _ => Err(io::Error::other("The server is not ready")),
     }
 }
 
@@ -278,10 +312,10 @@ pub async fn serve(mut config: Config, hooks: &Hooks) -> io::Result<()> {
 
     let probe_listener = TcpListener::bind(health_address).await?;
     let probe_handle: Handle<SocketAddr> = Handle::new();
-    let ready = Arc::new(AtomicBool::new(false));
+    let (phase, probe_phase) = watch::channel(ServerPhase::Starting);
     let ledger = Arc::new(OnceLock::<Arc<Storage>>::new());
     let probe_ledger = Arc::clone(&ledger);
-    let probe_router = probes(Arc::clone(&ready), move || {
+    let probe_router = probes(probe_phase, move || {
         let ledger = Arc::clone(&probe_ledger);
         async move {
             match ledger.get() {
@@ -355,7 +389,7 @@ pub async fn serve(mut config: Config, hooks: &Hooks) -> io::Result<()> {
             }
         }
     };
-    ready.store(true, Ordering::Release);
+    phase.send_replace(ServerPhase::Ready);
     tracing::info!(%listen, %health_address, "Server listening");
     hooks.server_started.run(&ServerStarted {
         listen: listen.to_string(),
@@ -370,7 +404,7 @@ pub async fn serve(mut config: Config, hooks: &Hooks) -> io::Result<()> {
         result = &mut renew_reader => (result, true),
     };
 
-    ready.store(false, Ordering::Release);
+    phase.send_replace(ServerPhase::Draining);
     tracing::info!("Server draining");
     api_handle.graceful_shutdown(Some(REQUEST_DRAIN));
     probe_handle.graceful_shutdown(Some(REQUEST_DRAIN));
@@ -399,6 +433,7 @@ pub async fn serve(mut config: Config, hooks: &Hooks) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     async fn start_router(router: Router) -> (String, tokio::task::JoinHandle<io::Result<()>>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -409,7 +444,8 @@ mod tests {
 
     #[tokio::test]
     async fn liveness_succeeds_while_ledger_readiness_is_deferred() {
-        let (base, task) = start_router(probes(Arc::new(AtomicBool::new(false)), || async {
+        let (_phase, probe_phase) = watch::channel(ServerPhase::Starting);
+        let (base, task) = start_router(probes(probe_phase, || async {
             panic!("a starting server must not attempt a ledger probe")
         }))
         .await;
@@ -437,6 +473,14 @@ mod tests {
         ] {
             let response = client.get(format!("{base}/{path}")).send().await.unwrap();
             assert_eq!(response.status(), expected);
+            if path == "readyz" {
+                assert_eq!(
+                    response.headers().get("azami-readiness").unwrap(),
+                    "starting"
+                );
+            } else {
+                assert!(!response.headers().contains_key("azami-readiness"));
+            }
             assert!(response.bytes().await.unwrap().is_empty());
         }
         let body = client
@@ -454,17 +498,21 @@ mod tests {
 
     #[tokio::test]
     async fn readiness_tracks_ledger_loss_and_recovery_after_startup() {
-        let ready = Arc::new(AtomicBool::new(true));
+        let (phase, probe_phase) = watch::channel(ServerPhase::Starting);
         let reachable = Arc::new(AtomicBool::new(true));
         let ledger_reachable = reachable.clone();
         let probe_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let calls = Arc::clone(&probe_calls);
-        let (base, task) = start_router(probes(ready, move || {
+        let (base, task) = start_router(probes(probe_phase, move || {
             calls.fetch_add(1, Ordering::Relaxed);
             std::future::ready(ledger_reachable.load(Ordering::Acquire))
         }))
         .await;
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let startup = client.get(format!("{base}/readyz")).send().await.unwrap();
+        assert_eq!(startup.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(startup.headers()["azami-readiness"], "starting");
+        phase.send_replace(ServerPhase::Ready);
         for (is_reachable, expected) in [
             (true, StatusCode::OK),
             (false, StatusCode::SERVICE_UNAVAILABLE),
@@ -475,18 +523,19 @@ mod tests {
             let ready = client.get(format!("{base}/readyz")).send().await.unwrap();
             assert_eq!(live.status(), StatusCode::OK);
             assert_eq!(ready.status(), expected);
+            assert!(!ready.headers().contains_key("azami-readiness"));
         }
         let scrape = || client.get(format!("{base}/metrics"));
         for _ in 0..2 {
             let response = scrape().send().await.unwrap();
             assert_eq!(response.status(), StatusCode::OK);
             let body = response.text().await.unwrap();
-            for family in ["readiness", "ledger"] {
+            for (family, unavailable) in [("readiness", 2), ("ledger", 1)] {
                 assert!(body.contains(&format!(
                     "azami_server_{family}_checks_total{{outcome=\"ready\"}} 2\n"
                 )));
                 assert!(body.contains(&format!(
-                    "azami_server_{family}_checks_total{{outcome=\"unavailable\"}} 1\n"
+                    "azami_server_{family}_checks_total{{outcome=\"unavailable\"}} {unavailable}\n"
                 )));
             }
             assert_eq!(
@@ -495,6 +544,11 @@ mod tests {
             );
             assert_eq!(probe_calls.load(Ordering::Relaxed), 3);
         }
+        phase.send_replace(ServerPhase::Draining);
+        let draining = client.get(format!("{base}/readyz")).send().await.unwrap();
+        assert_eq!(draining.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(!draining.headers().contains_key("azami-readiness"));
+        assert_eq!(probe_calls.load(Ordering::Relaxed), 3);
         task.abort();
     }
 
@@ -508,11 +562,8 @@ mod tests {
 
     #[tokio::test]
     async fn readiness_fails_when_ledger_query_exceeds_budget() {
-        let (base, task) = start_router(probes(
-            Arc::new(AtomicBool::new(true)),
-            std::future::pending,
-        ))
-        .await;
+        let (_phase, probe_phase) = watch::channel(ServerPhase::Ready);
+        let (base, task) = start_router(probes(probe_phase, std::future::pending)).await;
         let client = reqwest::Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(2))
