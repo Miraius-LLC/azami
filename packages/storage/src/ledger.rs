@@ -334,6 +334,19 @@ impl Storage {
         }
     }
 
+    /// Whether this deployment can verify a Member credential at issuance.
+    #[must_use]
+    pub fn supports_member_credentials(&self) -> bool {
+        self.member_credential_pool().is_ok()
+    }
+
+    fn member_credential_pool(&self) -> Result<&SqlitePool, LedgerError> {
+        match &self.pool {
+            Pool::Sqlite(pool) => Ok(pool),
+            Pool::Postgres(_) => Err(LedgerError::UnsupportedBackend(Backend::Postgres)),
+        }
+    }
+
     /// Runs a bounded Member credential operation if the Run snapshot and
     /// authenticating Worker are still current, under the ledger writer lock.
     /// The callback must finish synchronously and must never access storage.
@@ -349,10 +362,8 @@ impl Storage {
         worker_digest: &[u8; 32],
         issue: impl FnOnce() -> T + Send,
     ) -> Result<T, LedgerError> {
-        let Pool::Sqlite(pool) = &self.pool else {
-            return Err(LedgerError::UnsupportedBackend(Backend::Postgres));
-        };
-        let mut transaction = pool
+        let mut transaction = self
+            .member_credential_pool()?
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(|_| LedgerError::Write)?;
@@ -997,6 +1008,22 @@ async fn read<'c>(
         .collect::<Result<Vec<_>, _>>()?;
     validate_seating_envelopes(&events)?;
     Ok(events)
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn only_the_sqlite_ledger_supports_member_credentials() {
+    let sqlite = Storage::connect("sqlite://:memory:").await.unwrap();
+    assert!(sqlite.supports_member_credentials());
+
+    let postgres = Storage {
+        pool: Pool::Postgres(
+            sqlx::postgres::PgPoolOptions::new()
+                .connect_lazy("postgresql://localhost/azami")
+                .unwrap(),
+        ),
+    };
+    assert!(!postgres.supports_member_credentials());
 }
 
 #[cfg(test)]

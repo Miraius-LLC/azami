@@ -473,6 +473,22 @@ fn member_binding_rejected() -> ConnectError {
     ConnectError::permission_denied("Member binding is no longer current")
 }
 
+fn worker_peer(member_credentials_supported: bool) -> PeerCompatibility {
+    let mut capabilities = vec![
+        ENROLLMENT_CAPABILITY.to_owned(),
+        WORKER_CONNECTION_CAPABILITY.to_owned(),
+    ];
+    if member_credentials_supported {
+        capabilities.push(MEMBER_CREDENTIAL_CAPABILITY.to_owned());
+    }
+    PeerCompatibility {
+        version: 1,
+        minimum_supported_version: 1,
+        capabilities,
+        ..PeerCompatibility::default()
+    }
+}
+
 impl HandshakeService for WorkerTransport {
     async fn handshake<'a>(
         &'a self,
@@ -481,16 +497,7 @@ impl HandshakeService for WorkerTransport {
     ) -> ServiceResult<impl Encodable<HandshakeResponse> + Send + use<'a>> {
         let request = request.to_owned_message();
         let offered = request.peer.into_option().unwrap_or_default();
-        let peer = PeerCompatibility {
-            version: 1,
-            minimum_supported_version: 1,
-            capabilities: vec![
-                ENROLLMENT_CAPABILITY.to_owned(),
-                WORKER_CONNECTION_CAPABILITY.to_owned(),
-                MEMBER_CREDENTIAL_CAPABILITY.to_owned(),
-            ],
-            ..PeerCompatibility::default()
-        };
+        let peer = worker_peer(self.storage.supports_member_credentials());
         if request.worker.as_option().is_none() {
             if offered
                 .capabilities
@@ -669,6 +676,10 @@ impl WorkerService for WorkerTransport {
         let snapshot = self
             .current_member_seat(&node, request.to_owned_message())
             .await?;
+        self.members
+            .lock()
+            .expect("Member credentials mutex")
+            .prune_expired(std::time::Instant::now());
         let seat = &snapshot.0;
         let (revision, proof) = self
             .with_current_member_seat(
@@ -873,6 +884,15 @@ fn registry_unavailable() -> ConnectError {
 mod tests {
     use super::*;
     use futures_util::StreamExt as _;
+
+    #[test]
+    fn worker_peer_omits_member_exchange_for_an_unsupported_ledger() {
+        let peer = worker_peer(false);
+        assert_eq!(
+            peer.capabilities,
+            [ENROLLMENT_CAPABILITY, WORKER_CONNECTION_CAPABILITY]
+        );
+    }
 
     #[tokio::test]
     async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {

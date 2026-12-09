@@ -22,6 +22,13 @@ struct PreparedExchange {
 }
 
 impl MemberCredentials {
+    /// Reclaim expired entries before crossing the ledger's issuance boundary.
+    pub(crate) fn prune_expired(&mut self, now: Instant) {
+        self.prepared
+            .retain(|_, preparation| now < preparation.expires_at);
+        self.issued.retain(|_, member| now < member.expires_at);
+    }
+
     /// Keep concurrent preparations independent until consumption or expiry.
     pub(crate) fn prepare_exchange(
         &mut self,
@@ -33,8 +40,6 @@ impl MemberCredentials {
             return Ok(None);
         };
         let token = random_token()?;
-        self.prepared
-            .retain(|_, preparation| now < preparation.expires_at);
         match self.prepared.entry(token_digest(token.expose_secret())) {
             Entry::Vacant(entry) => {
                 entry.insert(PreparedExchange {
@@ -86,7 +91,6 @@ impl MemberCredentials {
         if !authorization.authenticate(current_seat, observations, now) {
             return Ok(None);
         }
-        self.issued.retain(|_, member| member.expires_at > now);
         let token = random_token()?;
         let digest = token_digest(token.expose_secret());
         match self.issued.entry(digest) {
