@@ -73,6 +73,13 @@ pub struct BindingRevision {
     sequence: u64,
 }
 
+impl BindingRevision {
+    /// The per-binding sequence to compare together with the connection generation.
+    pub(crate) fn sequence(&self) -> u64 {
+        self.sequence
+    }
+}
+
 #[derive(Debug, Eq, PartialEq)]
 pub struct ProjectedPane {
     pub observation: PaneObservation,

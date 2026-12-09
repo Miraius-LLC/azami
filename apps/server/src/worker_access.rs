@@ -95,6 +95,10 @@ pub struct PendingMemberCredential {
 }
 
 impl PendingMemberCredential {
+    pub(crate) fn revision(&self) -> &BindingRevision {
+        &self.revision
+    }
+
     /// Use the current seat from the server's authorized Run view.
     pub fn prepare(
         authenticated_node: &str,

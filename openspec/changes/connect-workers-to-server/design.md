@@ -81,10 +81,10 @@ settings and logs.
 In the v0.0.2 single-host deployment, the Worker and the Member CLI run
 under the same OS user and can read the same owner-only credential store.
 The CLI performs the exchange in-process with the Worker credential held
-in memory. It reads the active Worker connection generation before
-rechecking the local binding, and the server rejects the exchange if that
-generation has been replaced. An IPC call to a Worker running as that same
-user would leave access to the shared store unchanged. If a deployment runs
+in memory. It reads the active connection generation and binding revision
+before rechecking the local binding. The server rejects the exchange if
+either value changes before issuance. An IPC call to a Worker running as the
+same user would leave access to the shared store unchanged. If a deployment runs
 the Worker under a separate OS user, consider authenticated local IPC with
 the Worker credential kept exclusively in the Worker's account.
 

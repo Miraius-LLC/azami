@@ -40,8 +40,9 @@ service WorkerService {
   // Renew the lease for the current authenticated Worker connection.
   rpc WorkerHeartbeat(WorkerHeartbeatRequest) returns (WorkerHeartbeatResponse);
 
-  // Read the authenticated Worker's current generation without replacing it.
-  rpc GetMemberCredentialGeneration(GetMemberCredentialGenerationRequest) returns (GetMemberCredentialGenerationResponse);
+  // Read the current revision for a Member binding before verifying it locally.
+  // This does not replace the authenticated Worker's current connection.
+  rpc PrepareMemberCredential(MemberCredentialBinding) returns (MemberCredentialRevision);
 
   // Exchange a freshly verified local binding for a Member credential.
   // The server derives the Node from the Worker bearer. The response carries
@@ -56,18 +57,21 @@ service WorkerService {
   rpc RecordDeliveryReceipt(RecordDeliveryReceiptRequest) returns (RecordDeliveryReceiptResponse);
 }
 
-message GetMemberCredentialGenerationRequest {}
-
-message GetMemberCredentialGenerationResponse {
-  string connection_generation = 1;
-}
-
-message ExchangeMemberCredentialRequest {
+message MemberCredentialBinding {
   string run_id = 1;
   string member_id = 2;
   string pane_id = 3;
   string session_id = 4;
-  string connection_generation = 5;
+}
+
+message MemberCredentialRevision {
+  string connection_generation = 1;
+  optional uint64 binding_sequence = 2;
+}
+
+message ExchangeMemberCredentialRequest {
+  MemberCredentialBinding binding = 1;
+  MemberCredentialRevision revision = 2;
 }
 
 message ExchangeMemberCredentialResponse {}

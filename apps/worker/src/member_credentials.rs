@@ -1,4 +1,4 @@
-use azami_client::{Client, ClientError, Credential};
+use azami_client::{Client, ClientError, Credential, MemberCredentialBinding};
 use azami_plugin::{SessionId, TargetId, WorkerHost};
 
 use crate::observations::verify_local_binding;
@@ -15,10 +15,19 @@ pub async fn exchange_member_credential(
     pane: &TargetId,
     session: &SessionId,
 ) -> Result<Option<Credential>, ClientError> {
-    let generation = worker_client.member_credential_generation().await?;
-    request_member_credential(host, pane, session, async |pane, session| {
+    let binding = MemberCredentialBinding {
+        run_id: run_id.to_owned(),
+        member_id: member_id.to_owned(),
+        pane_id: pane.0.clone(),
+        session_id: session.0.clone(),
+        ..Default::default()
+    };
+    let revision = worker_client
+        .prepare_member_credential(binding.clone())
+        .await?;
+    request_member_credential(host, pane, session, async |_, _| {
         worker_client
-            .exchange_member_credential(run_id, member_id, &pane.0, &session.0, &generation)
+            .exchange_member_credential(binding, revision)
             .await
     })
     .await

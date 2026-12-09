@@ -5,17 +5,16 @@
 use std::{error::Error, fmt, io, net::IpAddr, sync::Arc, time::Duration};
 
 pub use azami_protocol::azami::v1::{
-    Delivery, ObservationFreshness, ObservedPane, ObservedSession, PickerPaneObservation,
-    PickerSeat, PickerSeating, ReadPickerViewRequest, ReadPickerViewResponse, WorkerHandshake,
-    WorkerResources,
+    Delivery, MemberCredentialBinding, MemberCredentialRevision, ObservationFreshness,
+    ObservedPane, ObservedSession, PickerPaneObservation, PickerSeat, PickerSeating,
+    ReadPickerViewRequest, ReadPickerViewResponse, WorkerHandshake, WorkerResources,
 };
 use azami_protocol::azami::v1::{
     EnrollRequest, EnrollmentScope, EnrollmentServiceClient, ExchangeMemberCredentialRequest,
-    FormationServiceClient, GetMemberCredentialGenerationRequest, HandshakeRequest,
-    HandshakeResponse, HandshakeServiceClient, ListAssignmentReportsRequest,
-    ListAssignmentReportsResponse, PeerCompatibility, StartRunRequest, StartRunResponse,
-    SubscribeDeliveriesRequest, WorkerHeartbeatRequest, WorkerServiceClient, enroll_response,
-    handshake_response::Outcome,
+    FormationServiceClient, HandshakeRequest, HandshakeResponse, HandshakeServiceClient,
+    ListAssignmentReportsRequest, ListAssignmentReportsResponse, PeerCompatibility,
+    StartRunRequest, StartRunResponse, SubscribeDeliveriesRequest, WorkerHeartbeatRequest,
+    WorkerServiceClient, enroll_response, handshake_response::Outcome,
 };
 use azami_protocol::{
     ENROLLMENT_CAPABILITY, ENROLLMENT_CREDENTIAL_HEADER, MEMBER_CREDENTIAL_HEADER,
@@ -475,23 +474,23 @@ impl Client {
         }
     }
 
-    /// Read the active generation before verifying a local Member binding.
-    pub async fn member_credential_generation(&self) -> Result<String, ClientError> {
+    /// Read the current Member binding revision before verifying it locally.
+    pub async fn prepare_member_credential(
+        &self,
+        binding: MemberCredentialBinding,
+    ) -> Result<MemberCredentialRevision, ClientError> {
         let response = self
             .member_credential_unary(async |client, options| {
                 client
-                    .get_member_credential_generation_with_options(
-                        GetMemberCredentialGenerationRequest::default(),
-                        options,
-                    )
+                    .prepare_member_credential_with_options(binding, options)
                     .await
                     .map(|response| response.into_owned())
             })
             .await?;
-        if response.connection_generation.is_empty() {
+        if response.connection_generation.is_empty() || response.binding_sequence.is_none() {
             return Err(ClientError::ProtocolIncompatible);
         }
-        Ok(response.connection_generation)
+        Ok(response)
     }
 
     /// Exchange a locally verified binding using this client's Worker credential.
@@ -500,22 +499,16 @@ impl Client {
     /// it. The caller must verify the binding locally before each exchange.
     pub async fn exchange_member_credential(
         &self,
-        run_id: &str,
-        member_id: &str,
-        pane_id: &str,
-        session_id: &str,
-        connection_generation: &str,
+        binding: MemberCredentialBinding,
+        revision: MemberCredentialRevision,
     ) -> Result<Credential, ClientError> {
         let response = self
             .member_credential_unary(async |client, options| {
                 client
                     .exchange_member_credential_with_options(
                         ExchangeMemberCredentialRequest {
-                            run_id: run_id.to_owned(),
-                            member_id: member_id.to_owned(),
-                            pane_id: pane_id.to_owned(),
-                            session_id: session_id.to_owned(),
-                            connection_generation: connection_generation.to_owned(),
+                            binding: binding.into(),
+                            revision: revision.into(),
                             ..Default::default()
                         },
                         options,
