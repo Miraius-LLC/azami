@@ -41,7 +41,7 @@
 - [x] 3.2 Document the versioned file and server-only user-file migration.
   Link the repository config documentation to ADR 0008 and document both
   lookup paths and the `[shipping.checks]` section it refers to.
-- [ ] 3.3 Verify default startup, cross-platform file discovery, server
+- [x] 3.3 Verify default startup, cross-platform file discovery, server
   compatibility, and the human and JSON output contracts.
 - [x] 3.4 Implement the protected credential store and verify priority,
   file permissions, origin and scope binding, and failed enrollment.

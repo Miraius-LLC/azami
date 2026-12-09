@@ -786,3 +786,35 @@ fn assert_failure(stderr: &[u8], code: &str, retry_safe: bool, next: &str) {
     assert!(stderr.ends_with(&format!("next: {next}\n")), "{stderr}");
     assert!(!stderr.contains("private-value"), "{stderr}");
 }
+
+#[test]
+fn config_explain_uses_defaults_without_creating_configuration_files() {
+    let fixture = ServerConfigFixture::new("explain-defaults");
+    fixture.write(".git/HEAD", "ref: refs/heads/main\n");
+
+    let output = fixture
+        .azami()
+        .env("HOME", fixture.0.join("home"))
+        .env_remove("AZAMI_DATABASE_URL")
+        .args(["config", "explain"])
+        .output()
+        .expect("start azami without configuration");
+
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let settings = String::from_utf8(output.stdout).unwrap();
+    for expected in [
+        "client.unary_deadline_ms = 10000 (default)",
+        "delivery.deadline_ms = 30000 (default)",
+    ] {
+        assert!(settings.lines().any(|line| line == expected), "{settings}");
+    }
+    for relative in [
+        "xdg/azami/config.toml",
+        "home/.config/azami/config.toml",
+        ".config/azami.toml",
+        ".azami.toml",
+    ] {
+        assert!(!fixture.0.join(relative).exists(), "created {relative}");
+    }
+}
