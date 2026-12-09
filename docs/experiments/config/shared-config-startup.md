@@ -96,3 +96,9 @@ the A/A p95 spread. A CLI p95 increase over both 1 ms and the A/A p95
 spread warrants investigation. Time effects inside the A/A spread are
 inconclusive. Keep outliers, report any uncontrolled host load, and
 limit conclusions to the chosen fixtures and build profile.
+
+The registered runner source digests are
+`f437873a483d5da4743bd5c565952bfe05ab7ae0535c920815a8b8ece8b22617`
+for the Rust resolver harness and
+`4074080037bca28854c738dfa05aa6dbf109ed326af22d9d1605b46f05226e99`
+for the Python collector. These identify the harnesses used for this run.
