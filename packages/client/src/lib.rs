@@ -53,6 +53,8 @@ use hyper_util::{
 use secrecy::{ExposeSecret, SecretString};
 use tokio::time::{Instant, sleep, timeout_at};
 
+pub mod enrollment;
+
 const MINIMUM_WIRE_VERSION: u32 = 1;
 const HIGHEST_WIRE_VERSION: u32 = 1;
 const UNARY_RETRY_DELAY: Duration = Duration::from_millis(25);

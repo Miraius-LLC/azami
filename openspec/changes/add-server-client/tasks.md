@@ -8,9 +8,11 @@
   rules, and next actions. Wire the CLI and Worker. Keep Herdr behind the host contract.
   The shared client and surface failure classification are implemented.
   Command dispatch awaits the server RPCs and resolved credentials.
-- [ ] 1.3 Add the client side of scoped enrollment with protected credential
-  input, persistence through the existing credential store, and subsequent
-  retrieval through `azami-config`.
+- [x] 1.3 Add scoped enrollment to the shared client. Accept a protected pairing
+  input and return the confirmed origin, scope, and protected credential.
+  The CLI and Worker own persistence and retrieval through the existing
+  `azami-config` credential store. Operator enrollment also requires server
+  support for issuing and redeeming Client-scoped pairing inputs.
 - [ ] 1.4 Wire the CLI-hosted picker to server observations through the shared
   client. Carry the affected binding revisions in seating proposals and coordinate
   the server freshness check with `add-herdr-formation-picker`.
@@ -32,8 +34,9 @@
   retry command. Assert the distinct CLI exit status for each client failure.
   The conflict regression covers a non-retryable Connect response. Preserving
   typed Ledger conflict details remains part of task 1.2.
-- [ ] 2.3 Exercise successful enrollment and rejection for invalid,
-  revoked, expired, and wrong-scope pairing inputs.
+- [x] 2.3 Exercise successful enrollment and rejection for invalid,
+  revoked, expired, and wrong-scope pairing inputs at the shared client
+  boundary with a loopback Connect peer.
 - [x] 2.4 Compare cold, warm, and recovery latency with the direct-stub
   baseline. Record results and any adoption decision under `docs/experiments/`.
   See the [loopback latency experiment](../../../docs/experiments/client/connect-latency.md).

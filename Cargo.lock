@@ -435,6 +435,7 @@ dependencies = [
  "hyper-util",
  "rustls",
  "secrecy",
+ "thiserror",
  "tokio",
  "webpki-roots",
 ]

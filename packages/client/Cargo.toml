@@ -16,6 +16,7 @@ hyper-rustls = { version = "0.27", default-features = false, features = ["http1"
 hyper-util = { version = "0.1", features = ["client-legacy", "http1", "http2", "tokio"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 secrecy.workspace = true
+thiserror = "2"
 tokio.workspace = true
 webpki-roots = "1"
 
