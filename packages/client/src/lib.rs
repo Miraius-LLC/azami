@@ -435,6 +435,15 @@ impl ReplayPolicy {
 }
 
 impl Client {
+    /// Check an origin before a caller normalizes its spelling.
+    ///
+    /// # Errors
+    /// Returns [ClientError::EndpointRejected] if the origin violates the
+    /// same endpoint policy used by [Self::new].
+    pub fn validate_endpoint(origin: &str) -> Result<(), ClientError> {
+        validate_origin(origin).map(|_| ())
+    }
+
     pub fn new(
         origin: &str,
         unary_deadline_ms: u64,

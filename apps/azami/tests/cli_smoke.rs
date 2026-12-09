@@ -843,6 +843,22 @@ fn assert_failure(stderr: &[u8], code: &str, retry_safe: bool, next: &str) {
     assert!(!stderr.contains("private-value"), "{stderr}");
 }
 
+#[test]
+fn worker_management_rejects_unapproved_origin_spellings_before_connecting() {
+    let fixture = ServerConfigFixture::new("worker-origin-spelling");
+    for args in [
+        &["worker", "pairing", "http://127.1:4000"][..],
+        &["worker", "revoke", "http://127.1:4000", "abcd"][..],
+    ] {
+        let output = fixture.azami().args(args).output().unwrap();
+        assert_eq!(output.status.code(), Some(10), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).starts_with("client_endpoint_rejected: "),
+            "{output:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn client_entries_send_the_resolved_origin_and_unary_budget() {
     use std::{io::Write as _, process::Stdio, time::Duration};
@@ -1007,7 +1023,7 @@ mod worker_connection {
 
         async fn start(&self) -> JoinHandle<std::io::Result<()>> {
             let config = Config::load(Some(&self.config), Some(self.listen.clone()), None).unwrap();
-            let server =
+            let mut server =
                 tokio::spawn(async move { azami_server::serve(config, &Hooks::default()).await });
             let probe = Client::new(
                 &self.origin,
@@ -1025,7 +1041,12 @@ mod worker_connection {
                         ),
                         "unexpected readiness failure: {error}"
                     );
-                    assert!(!server.is_finished(), "server exited before becoming ready");
+                    if server.is_finished() {
+                        panic!(
+                            "server exited before becoming ready: {:?}",
+                            (&mut server).await
+                        );
+                    }
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
             })

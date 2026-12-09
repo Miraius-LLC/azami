@@ -182,11 +182,15 @@ async fn run_worker(
     };
     let socket_environment = std::env::var_os(WORKER_PROVIDER_SOCKET_ENV);
     let invocation = Invocation {
-        server_url: action.as_ref().map(|action| match action {
-            WorkerCommand::Join { server }
-            | WorkerCommand::Pairing { server }
-            | WorkerCommand::Revoke { server, .. } => server.clone(),
-        }),
+        server_url: match action.as_ref() {
+            Some(WorkerCommand::Join { server }) => Some(server.clone()),
+            Some(WorkerCommand::Pairing { server } | WorkerCommand::Revoke { server, .. }) => {
+                // Preserve the client policy for the original CLI spelling.
+                Client::validate_endpoint(server).map_err(worker_failure)?;
+                Some(server.clone())
+            }
+            None => None,
+        },
         ..Invocation::default()
     };
     let settings = resolve_worker(
