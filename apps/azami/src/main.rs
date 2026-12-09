@@ -288,11 +288,10 @@ pub async fn formation_member_client(
     pane: &TargetId,
     session: &SessionId,
 ) -> Result<Client, Failure> {
-    let server = settings.server_url.as_ref().ok_or(Failure::Client {
-        error: ClientError::InvalidConfiguration,
-        retry_command: None,
-        inspect_command: None,
-    })?;
+    let server = settings
+        .server_url
+        .as_ref()
+        .ok_or(Failure::MemberConnection(ClientError::InvalidConfiguration))?;
     let worker = enrolled_worker_client(
         server.value.as_str(),
         settings.unary_deadline_ms.value.get(),

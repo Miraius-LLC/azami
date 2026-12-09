@@ -35,6 +35,7 @@ pub enum Failure {
         inspect_command: Option<String>,
     },
     OperatorConnection(ClientError),
+    MemberConnection(ClientError),
     RunEnd {
         error: ClientError,
         retry_command: String,
@@ -134,6 +135,18 @@ impl Failure {
                         "azami --version"
                     }
                     _ => "azami config explain",
+                })
+            }
+            Self::MemberConnection(error) => {
+                client_classification(*error, None, |action| match action {
+                    RecoveryAction::RestoreEnrollment => "azami worker join --help",
+                    RecoveryAction::RestoreMember
+                    | RecoveryAction::RetrySameOperation
+                    | RecoveryAction::InspectOutcome => "azami worker --help",
+                    RecoveryAction::UpdateClient | RecoveryAction::CheckVersion => {
+                        "azami --version"
+                    }
+                    RecoveryAction::InspectConfiguration => "azami config explain",
                 })
             }
             Self::RunEnd {

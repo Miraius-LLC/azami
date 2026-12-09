@@ -68,20 +68,14 @@ pub fn member_client(
 ) -> Result<Client, Failure> {
     formation_client(
         settings,
-        |_| match exchange.map_err(|error| match error {
-            ClientError::AuthenticationFailed => Failure::Worker {
-                error,
-                retry_command: None,
-            },
-            error => member_connection_failure(error),
-        })? {
+        |_| match exchange.map_err(Failure::MemberConnection)? {
             Some(credential @ Credential::Member(_)) => Ok(credential),
-            None => Err(member_connection_failure(
+            None => Err(Failure::MemberConnection(
                 ClientError::MemberCredentialRejected,
             )),
-            Some(_) => Err(member_connection_failure(ClientError::ProtocolIncompatible)),
+            Some(_) => Err(Failure::MemberConnection(ClientError::ProtocolIncompatible)),
         },
-        member_connection_failure,
+        Failure::MemberConnection,
     )
 }
 
@@ -125,14 +119,6 @@ pub async fn end_run(client: &Client, run: String, command_id: &str) -> Result<S
 
 fn shell_argument(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
-}
-
-fn member_connection_failure(error: ClientError) -> Failure {
-    Failure::Client {
-        error,
-        retry_command: None,
-        inspect_command: None,
-    }
 }
 
 /// Write the successful result using the selected terminal language or JSON.
@@ -239,7 +225,7 @@ mod tests {
 
         let report = failure.report();
         assert_eq!(report.code, "client_member_credential_rejected");
-        assert_eq!(report.next_commands, ["azami status"]);
+        assert_eq!(report.next_commands, ["azami worker --help"]);
         assert!(!report.retry_safe);
     }
 
@@ -252,24 +238,31 @@ mod tests {
         };
         let settings = resolve(ResolveInputs::default(), &environment, &invocation).unwrap();
 
-        for (result, code) in [
-            (Ok(None), "client_member_credential_rejected"),
+        for (result, code, next) in [
+            (
+                Ok(None),
+                "client_member_credential_rejected",
+                "azami worker --help",
+            ),
             (
                 Ok(Some(Credential::Client(SecretString::from(
                     "fixture-client",
                 )))),
                 "client_protocol_incompatible",
+                "azami --version",
             ),
             (
                 Ok(Some(Credential::Worker(SecretString::from(
                     "fixture-worker",
                 )))),
                 "client_protocol_incompatible",
+                "azami --version",
             ),
         ] {
             let failure = member_client(&settings, result).err().unwrap();
             let report = failure.report();
             assert_eq!(report.code, code);
+            assert_eq!(report.next_commands, [next]);
             assert!(!report.retry_safe);
             assert!(!report.message.contains("fixture-"));
         }
