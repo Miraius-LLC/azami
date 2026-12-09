@@ -102,3 +102,49 @@ fn caller_keys_support_handoff_and_read_only_lookup() {
         [("job/42".to_owned(), "mailbox:7".to_owned(), text.to_owned())],
     );
 }
+
+const DELIVERY_TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const LOOKALIKE_TOKEN: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+#[test]
+fn delivery_frame_preserves_the_body_and_reads_only_the_last_frame() {
+    use azami_message::DeliveryFrame;
+
+    let lookalike = DeliveryFrame::new("delivery:other", LOOKALIKE_TOKEN).unwrap();
+    let body = lookalike.append_to("first\r\nsecond\n");
+    let frame = DeliveryFrame::new("delivery:job/42", DELIVERY_TOKEN).unwrap();
+    let outbound = frame.append_to(&body);
+
+    assert_eq!(
+        outbound.strip_prefix(&body),
+        Some(
+            "\n\n[azami-delivery:v1 delivery:job/42 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef]"
+        ),
+    );
+    let parsed = DeliveryFrame::parse(&outbound).unwrap();
+    assert_eq!(parsed.delivery_id(), "delivery:job/42");
+    assert_eq!(parsed.correlation_token(), DELIVERY_TOKEN);
+    assert!(!format!("{parsed:?}").contains(DELIVERY_TOKEN));
+}
+
+#[test]
+fn delivery_frame_rejects_invalid_or_nonfinal_metadata() {
+    use azami_message::DeliveryFrame;
+
+    let frame = DeliveryFrame::new("delivery:job/42", DELIVERY_TOKEN).unwrap();
+    let valid = frame.append_to("body");
+    for invalid in [
+        "ordinary user input".to_owned(),
+        valid.replace(":v1", ":v2"),
+        valid.replace(DELIVERY_TOKEN, "short"),
+        valid.replace(DELIVERY_TOKEN, &DELIVERY_TOKEN.to_ascii_uppercase()),
+        valid.replace("\n\n", "\n"),
+        valid.trim_end_matches(']').to_owned(),
+        format!("{valid}\nmore text"),
+        format!("{valid}\n\n[azami-delivery:v1 delivery:other invalid]"),
+    ] {
+        assert!(DeliveryFrame::parse(&invalid).is_none());
+    }
+    assert!(DeliveryFrame::new("", DELIVERY_TOKEN).is_none());
+    assert!(DeliveryFrame::new("delivery:bad\nnode", DELIVERY_TOKEN).is_none());
+}

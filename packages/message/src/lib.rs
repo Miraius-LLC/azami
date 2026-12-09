@@ -58,3 +58,72 @@ pub trait HandoffAdapter: Send + Sync {
         deadline: Instant,
     ) -> MessageFuture<'a, HandoffOutcome>;
 }
+
+const DELIVERY_FRAME_PREFIX: &str = "[azami-delivery:v1 ";
+const DELIVERY_TOKEN_HEX_LEN: usize = 64;
+
+/// Correlation metadata for a Delivery. A matching frame alone confers no authority.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub struct DeliveryFrame<'a> {
+    delivery_id: &'a str,
+    correlation_token: &'a str,
+}
+
+impl<'a> DeliveryFrame<'a> {
+    /// Validate the single-line identifier and lowercase hex token supplied by the Worker.
+    pub fn new(delivery_id: &'a str, correlation_token: &'a str) -> Option<Self> {
+        if delivery_id.trim().is_empty()
+            || delivery_id.chars().any(char::is_control)
+            || correlation_token.len() != DELIVERY_TOKEN_HEX_LEN
+            || !correlation_token
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        {
+            return None;
+        }
+
+        Some(Self {
+            delivery_id,
+            correlation_token,
+        })
+    }
+
+    pub fn delivery_id(&self) -> &'a str {
+        self.delivery_id
+    }
+
+    /// The lowercase ASCII token used to compute the binding digest.
+    pub fn correlation_token(&self) -> &'a str {
+        self.correlation_token
+    }
+
+    /// Append one metadata line after a blank separator, preserving the input bytes.
+    ///
+    /// The returned text contains the correlation token and is only for handoff.
+    pub fn append_to(&self, text: &str) -> String {
+        format!(
+            "{text}\n\n{DELIVERY_FRAME_PREFIX}{} {}]",
+            self.delivery_id, self.correlation_token
+        )
+    }
+
+    /// Read the final frame only. Tokens embedded in the body are ordinary text.
+    pub fn parse(text: &'a str) -> Option<Self> {
+        let (before, line) = text.rsplit_once('\n')?;
+        before.strip_suffix('\n')?;
+        let fields = line
+            .strip_prefix(DELIVERY_FRAME_PREFIX)?
+            .strip_suffix(']')?;
+        let (delivery_id, correlation_token) = fields.rsplit_once(' ')?;
+        Self::new(delivery_id, correlation_token)
+    }
+}
+
+impl std::fmt::Debug for DeliveryFrame<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("DeliveryFrame")
+            .field("delivery_id", &self.delivery_id)
+            .finish_non_exhaustive()
+    }
+}
