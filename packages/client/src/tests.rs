@@ -248,6 +248,69 @@ async fn classifies_rejected_members_and_redacts_unknown_server_errors() {
 }
 
 #[tokio::test]
+async fn rejected_member_run_control_points_to_the_worker_without_replaying() {
+    use std::sync::Mutex;
+
+    use azami_protocol::azami::v1::{FORMATION_SERVICE_START_RUN_SPEC, StartRunRequest};
+
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let router =
+        Router::new()
+            .route(
+                HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure,
+                post(
+                    |State(requests): State<Arc<Mutex<Vec<&'static str>>>>, headers: HeaderMap| async move {
+                        assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture-member");
+                        requests.lock().unwrap().push("handshake");
+                        handshake_response(1, 1, 1)
+                    },
+                ),
+            )
+            .route(
+                FORMATION_SERVICE_START_RUN_SPEC.procedure,
+                post(
+                    |State(requests): State<Arc<Mutex<Vec<&'static str>>>>,
+                     headers: HeaderMap,
+                     body: Bytes| async move {
+                        assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture-member");
+                        let request = StartRunRequest::decode(&mut body.as_ref()).unwrap();
+                        assert_eq!(request.command_id, "fixture-command");
+                        requests.lock().unwrap().push("start");
+                        (
+                            StatusCode::UNAUTHORIZED,
+                            [(header::CONTENT_TYPE, "application/json")],
+                            r#"{"code":"unauthenticated","message":"Member credential rejected"}"#,
+                        )
+                    },
+                ),
+            )
+            .fallback(|State(requests): State<Arc<Mutex<Vec<&'static str>>>>| async move {
+                requests.lock().unwrap().push("unexpected RPC");
+                StatusCode::NOT_FOUND
+            })
+            .with_state(requests.clone());
+    let server = TestServer::start(router).await;
+    let client = Client::new(
+        &server.origin,
+        5_000,
+        Credential::Member(SecretString::from("fixture-member")),
+    )
+    .unwrap();
+
+    let failure = client
+        .start_run(StartRunRequest {
+            command_id: "fixture-command".to_owned(),
+            ..Default::default()
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(failure, ClientError::MemberCredentialRejected);
+    assert_eq!(failure.next_action(), super::RecoveryAction::RestoreMember);
+    assert!(!failure.retry_safe());
+    assert_eq!(*requests.lock().unwrap(), ["handshake", "start"]);
+}
+
+#[tokio::test]
 async fn rejects_a_tls_alert_without_sending_http_authorization() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
