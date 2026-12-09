@@ -597,7 +597,7 @@ async fn does_not_replay_a_possibly_dispatched_run_start_without_a_command_id() 
 }
 
 #[tokio::test]
-async fn sends_one_seating_plan_with_its_original_preconditions() {
+async fn sends_seating_preconditions_and_does_not_retry_a_command_conflict() {
     use azami_protocol::azami::v1::FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC;
 
     use super::{
@@ -642,8 +642,17 @@ async fn sends_one_seating_plan_with_its_original_preconditions() {
                     move |headers: HeaderMap, bytes: Bytes| async move {
                         assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture-credential");
                         let request = ApplySeatingPlanRequest::decode(&mut bytes.as_ref()).unwrap();
-                        assert_eq!(request, expected);
                         calls.fetch_add(1, Ordering::Relaxed);
+                        if request.seating_plan_revision != expected.seating_plan_revision {
+                            assert_eq!(request.command_id, expected.command_id);
+                            return (
+                                StatusCode::BAD_REQUEST,
+                                [(header::CONTENT_TYPE, "application/json")],
+                                r#"{"code":"failed_precondition","message":"ledger_command_conflict"}"#,
+                            )
+                                .into_response();
+                        }
+                        assert_eq!(request, expected);
                         protobuf(&ApplySeatingPlanResponse {
                             run_id: request.run_id,
                             ..Default::default()
@@ -654,12 +663,22 @@ async fn sends_one_seating_plan_with_its_original_preconditions() {
     )
     .await;
 
-    let result = client(&server.origin)
-        .apply_seating_plan(request)
-        .await
-        .unwrap();
+    let client = client(&server.origin);
+    let result = client.apply_seating_plan(request.clone()).await.unwrap();
     assert_eq!(result.run_id, "run-fixture");
     assert_eq!(calls.load(Ordering::Relaxed), 1);
+
+    let conflict = client
+        .apply_seating_plan(ApplySeatingPlanRequest {
+            seating_plan_revision: "different-seating-revision".into(),
+            ..request
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(conflict.code(), "ledger_command_conflict");
+    assert_eq!(conflict.exit_code(), 5);
+    assert!(!conflict.retry_safe());
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
 }
 
 #[tokio::test]
@@ -860,6 +879,11 @@ async fn writes_assignments_reports_and_closure_with_the_original_member_credent
         assignment_id: "assignment-fixture".into(),
         ..Default::default()
     };
+    let lost_report = SubmitReportRequest {
+        command_id: "lost-report-reply".into(),
+        ..report.clone()
+    };
+    let lost_report_attempts = Arc::new(AtomicUsize::new(0));
     let router = Router::new()
         .route(
             HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure,
@@ -889,16 +913,27 @@ async fn writes_assignments_reports_and_closure_with_the_original_member_credent
             FORMATION_SERVICE_SUBMIT_REPORT_SPEC.procedure,
             post({
                 let expected = report.clone();
-                move |headers: HeaderMap, body: Bytes| async move {
-                    assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture-member");
-                    assert_eq!(
-                        SubmitReportRequest::decode(&mut body.as_ref()).unwrap(),
-                        expected
-                    );
-                    protobuf(&SubmitReportResponse {
-                        report_id: "report-fixture".into(),
-                        ..Default::default()
-                    })
+                let lost_report = lost_report.clone();
+                let attempts = Arc::clone(&lost_report_attempts);
+                move |headers: HeaderMap, body: Bytes| {
+                    let expected = expected.clone();
+                    let lost_report = lost_report.clone();
+                    let attempts = Arc::clone(&attempts);
+                    async move {
+                        assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture-member");
+                        let request = SubmitReportRequest::decode(&mut body.as_ref()).unwrap();
+                        if request.command_id == lost_report.command_id {
+                            assert_eq!(request, lost_report);
+                            attempts.fetch_add(1, Ordering::Relaxed);
+                            // The request reached the peer, but the result is unavailable.
+                            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                        }
+                        assert_eq!(request, expected);
+                        protobuf(&SubmitReportResponse {
+                            report_id: "report-fixture".into(),
+                            ..Default::default()
+                        })
+                    }
                 }
             }),
         )
@@ -940,6 +975,10 @@ async fn writes_assignments_reports_and_closure_with_the_original_member_credent
         client.submit_report(report).await.unwrap().report_id,
         "report-fixture"
     );
+    let failure = client.submit_report(lost_report).await.unwrap_err();
+    assert_eq!(failure, ClientError::OutcomeUnknown);
+    assert!(!failure.retry_safe());
+    assert_eq!(lost_report_attempts.load(Ordering::Relaxed), 1);
     let closed = client.close_assignment(close).await.unwrap();
     assert_eq!(closed.run_id, "run-fixture");
     assert_eq!(closed.assignment_id, "assignment-fixture");

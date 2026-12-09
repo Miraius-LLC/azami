@@ -1395,14 +1395,16 @@ mod worker_connection {
             WorkerObservationOutcome::Accepted,
         );
 
-        let invoke = |args: &[&str]| {
+        let invoke_with_format = |json: bool, args: &[&str]| {
             let mut command = fixture.directory.azami();
-            command
-                .env(azami_config::CLIENT_TOKEN_ENV, OPERATOR)
-                .args(["--json", "run"])
-                .args(args);
+            command.env(azami_config::CLIENT_TOKEN_ENV, OPERATOR);
+            if json {
+                command.arg("--json");
+            }
+            command.arg("run").args(args);
             tokio::task::spawn_blocking(move || command.output().unwrap())
         };
+        let invoke = |args: &[&str]| invoke_with_format(true, args);
         // Reuse this ID after a rejected selection to show no write was sent.
         let attempt = |label: &str| {
             let assigned = format!("coordinator=owner@{label}");
@@ -1484,6 +1486,42 @@ mod worker_connection {
         .await
         .unwrap();
         assert!(seated.status.success(), "{seated:?}");
+
+        // The reverse plan is valid, but this command ID belongs to the committed plan.
+        let conflicting_plan = [
+            "seat",
+            "--run",
+            run,
+            "--command-id",
+            "seat-fixture",
+            "--vacate",
+            "tester",
+            "--seat",
+            "reviewer=reviewer-member@review desk",
+        ];
+        let terminal = invoke_with_format(false, &conflicting_plan).await.unwrap();
+        assert_eq!(terminal.status.code(), Some(5), "{terminal:?}");
+        assert!(terminal.stdout.is_empty(), "{terminal:?}");
+        super::assert_failure(
+            &terminal.stderr,
+            "ledger_command_conflict",
+            false,
+            "azami run seat --help",
+        );
+
+        let json = invoke(&conflicting_plan).await.unwrap();
+        assert_eq!(json.status.code(), Some(5), "{json:?}");
+        assert!(json.stdout.is_empty(), "{json:?}");
+        let diagnostic = String::from_utf8(json.stderr).unwrap();
+        for field in [
+            r#""code":"ledger_command_conflict""#,
+            r#""retry_safe":false"#,
+            r#""next_commands":["azami run seat --help"]"#,
+            r#""exit_code":5"#,
+        ] {
+            assert!(diagnostic.contains(field), "{diagnostic}");
+        }
+
         let view = operator
             .read_picker_view(ReadPickerViewRequest {
                 run_id: Some(run.into()),

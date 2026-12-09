@@ -127,7 +127,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
     let router = axum::Router::new()
         .nest(
             "/member",
-            formation_reads::router(Arc::clone(&lifecycle)).layer(Extension(principal)),
+            formation_reads::router(Arc::clone(&lifecycle)).layer(Extension(principal.clone())),
         )
         .nest(
             "/operator",
@@ -172,22 +172,25 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
     assert_eq!(status.formation_id, "team");
     assert_eq!(status.open_assignments, 1);
     assert!(status.delivery_receipts.is_empty());
-    let inbox_request = |run_id: &str, member_id: &str| {
+    let inbox_request = |run_id: &str, member_id: &str, after_sequence: u64| {
         ProtoCodec::encode(&ReadInboxRequest {
             run_id: run_id.into(),
             member_id: member_id.into(),
+            after_sequence,
             ..ReadInboxRequest::default()
         })
         .unwrap()
         .to_vec()
     };
-    let inbox = read("member", "ReadInbox", inbox_request("run", "member"))
+    let inbox = read("member", "ReadInbox", inbox_request("run", "member", 0))
         .await
         .unwrap();
     assert_eq!(inbox.status(), StatusCode::OK);
     let inbox: ReadInboxResponse = ProtoCodec::decode(&inbox.bytes().await.unwrap()).unwrap();
     assert_eq!(inbox.entries[0].command_id.as_deref(), Some("assign-once"));
+    assert_eq!(inbox.entries.len(), 1);
     assert!(inbox.entries[0].delivery_receipts.is_empty());
+    assert_eq!(inbox.next_after, None);
 
     let delivery = DeliveryId("delivery-task".into());
     for (event_id, transition) in [
@@ -232,7 +235,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
             .unwrap();
         let status: ReadRunStatusResponse =
             ProtoCodec::decode(&status.bytes().await.unwrap()).unwrap();
-        let inbox = read("member", "ReadInbox", inbox_request("run", "member"))
+        let inbox = read("member", "ReadInbox", inbox_request("run", "member", 0))
             .await
             .unwrap()
             .error_for_status()
@@ -382,18 +385,104 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
         (
             "member",
             "ReadInbox",
-            inbox_request("run", "another"),
+            inbox_request("run", "another", 0),
             StatusCode::FORBIDDEN,
         ),
         (
             "member",
             "ReadInbox",
-            inbox_request("elsewhere", "member"),
+            inbox_request("elsewhere", "member", 0),
             StatusCode::FORBIDDEN,
         ),
     ] {
         assert_eq!(read(caller, rpc, payload).await.unwrap().status(), code);
     }
+    const INBOX_PAGE_LIMIT: usize = 50;
+    for index in 1..=INBOX_PAGE_LIMIT {
+        let id = AssignmentId(format!("task-{index}"));
+        let command = RunCommand {
+            command_id: &id.0,
+            occurred_at: 1_450,
+            ..assign
+        };
+        let task = Assignment {
+            id: id.clone(),
+            member: member.clone(),
+            summary: "Page a committed Assignment".into(),
+            touching: vec![],
+            acceptance: vec!["Read the inbox".into()],
+        };
+        lifecycle.assign(&command, &principal, task).await.unwrap();
+        let result_id = format!("result-{}", id.0);
+        lifecycle
+            .report(
+                &RunCommand {
+                    command_id: &result_id,
+                    ..command
+                },
+                &principal,
+                &id,
+                ReportId(result_id.clone()),
+                ReportKind::Result,
+            )
+            .await
+            .unwrap();
+        storage
+            .append_run_event(&NewLedgerEvent {
+                event_id: format!("close-{}", id.0),
+                occurred_at: 1_450,
+                source_at: None,
+                actor: LedgerActor {
+                    member: Some(member.clone()),
+                    ..LedgerActor::default()
+                },
+                node_id: None,
+                command_id: None,
+                causation_id: None,
+                event: RunEvent {
+                    run: run.clone(),
+                    transition: RunTransition::CloseAssignment {
+                        by: member.clone(),
+                        assignment: id,
+                    },
+                },
+            })
+            .await
+            .unwrap();
+    }
+
+    let mut next_after = Some(0);
+    for indices in [0..INBOX_PAGE_LIMIT, INBOX_PAGE_LIMIT..INBOX_PAGE_LIMIT + 1] {
+        let after = next_after.expect("there is another inbox page");
+        let response = read("member", "ReadInbox", inbox_request("run", "member", after))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let page: ReadInboxResponse = ProtoCodec::decode(&response.bytes().await.unwrap()).unwrap();
+        assert_eq!(page.entries.len(), indices.len());
+        let mut previous_sequence = after;
+        for (index, entry) in indices.zip(&page.entries) {
+            let expected_id = if index == 0 {
+                "task".to_owned()
+            } else {
+                format!("task-{index}")
+            };
+            assert_eq!(entry.assignment_id, expected_id);
+            if index == 0 {
+                assert_eq!(entry.delivery_receipts, complete.delivery_receipts);
+            } else {
+                assert!(entry.delivery_receipts.is_empty());
+            }
+            assert!(entry.sequence > previous_sequence);
+            previous_sequence = entry.sequence;
+        }
+        assert_eq!(
+            page.next_after,
+            (page.entries.len() == INBOX_PAGE_LIMIT).then_some(previous_sequence)
+        );
+        next_after = page.next_after;
+    }
+
     storage
         .append_run_event(&NewLedgerEvent {
             event_id: "close-task".into(),
@@ -429,7 +518,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
         .unwrap();
     for (rpc, payload) in [
         ("ReadRunStatus", status_request),
-        ("ReadInbox", inbox_request("run", "member")),
+        ("ReadInbox", inbox_request("run", "member", 0)),
         ("ListAssignmentReports", report_request(String::new())),
     ] {
         let response = read("member", rpc, payload).await.unwrap();

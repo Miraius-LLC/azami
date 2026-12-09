@@ -1,4 +1,5 @@
 use azami_cli::Failure;
+use azami_client::ClientError;
 use serde_json::{json, to_value};
 
 #[test]
@@ -106,6 +107,53 @@ fn failure_kinds_have_stable_reports() {
         assert_eq!(
             report.to_string(),
             format!("{code}: {message}\nretry_safe: {retry_safe}\nnext: {next}")
+        );
+    }
+}
+
+#[test]
+fn formation_client_failures_share_the_exit_code_and_json_classification() {
+    use ClientError::{
+        AuthenticationFailed, DeadlineExceeded, EndpointRejected, InvalidConfiguration,
+        MemberCredentialRejected, OutcomeUnknown, ProtocolIncompatible, ServerErrorUnknown,
+        TlsFailed, Unavailable, WorkerPairingExpired, WorkerPairingInvalid, WorkerPairingRevoked,
+        WorkerPairingScopeMismatch,
+    };
+
+    let retry = "azami report --command-id report-fixture";
+    let inspect = "azami status --run run-fixture";
+    for (error, next) in [
+        (InvalidConfiguration, "azami config explain"),
+        (EndpointRejected, "azami config explain"),
+        (TlsFailed, "azami config explain"),
+        (AuthenticationFailed, "azami setup"),
+        (WorkerPairingInvalid, "azami setup"),
+        (WorkerPairingExpired, "azami setup"),
+        (WorkerPairingRevoked, "azami setup"),
+        (WorkerPairingScopeMismatch, "azami setup"),
+        (MemberCredentialRejected, "azami status"),
+        (ProtocolIncompatible, "azami update"),
+        (ServerErrorUnknown, "azami --version"),
+        (DeadlineExceeded, retry),
+        (Unavailable, retry),
+        (OutcomeUnknown, inspect),
+    ] {
+        let failure = Failure::Client {
+            error,
+            retry_command: Some(retry.into()),
+            inspect_command: Some(inspect.into()),
+        };
+        let report = failure.report();
+        assert_eq!(report.exit_code, error.exit_code());
+        assert_eq!(
+            to_value(&report).unwrap(),
+            json!({
+                "code": error.code(),
+                "message": failure.to_string(),
+                "retry_safe": error.retry_safe(),
+                "next_commands": [next],
+                "exit_code": error.exit_code(),
+            }),
         );
     }
 }

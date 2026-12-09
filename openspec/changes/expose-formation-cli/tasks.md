@@ -26,7 +26,8 @@
 
 - [x] 3.1 Test the Operator, current coordinator Member, and assigned Member separately. Cover first and follow-on start, recovery from rejected Member tokens without replay or actor change, stale seating after a binding or open Assignment changes, end preconditions, scoped reads, and cross-Run denial.
 - [ ] 3.2 Test command help and completion, language prefix ordering, protected credential input, identical English JSON diagnostics across display languages, and equivalent CLI and picker outcomes for shared intents.
-- [ ] 3.3 Test successful commits with missing notifications, bounded inbox paging, partial Delivery evidence, response loss, and retry with and without an idempotency guarantee. Assert that a seating command conflict and each client failure use the owning mapping for both process status and JSON.
+- [x] 3.3 Test successful commits with missing notifications, bounded inbox paging, response loss, and retry with and without an idempotency guarantee. Assert that a seating command conflict and each client failure use the owning mapping for both process status and JSON.
+- [x] 3.3.1 Test partial Delivery evidence in Run status and inbox reads before and after the Agent Hook receipt is recorded.
 - [ ] 3.4 Measure CLI startup, shared client round trips, and Ledger operations against the shared latency plan with fixed Run fixtures. Record load, sample counts, percentiles, and failures in `docs/experiments`. Measure asynchronous Delivery and interactive selection separately.
 
 ## Deferred after v0.0.2
