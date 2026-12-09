@@ -25,7 +25,12 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+azami-application.workspace = true
+azami-formation.workspace = true
 azami-mcp = { path = "../mcp" }
+azami-message = { path = "../../packages/message" }
+azami-storage.workspace = true
+tempfile = "3"
 
 [lints]
 workspace = true

@@ -366,16 +366,21 @@ dependencies = [
 name = "azami"
 version = "0.0.1"
 dependencies = [
+ "azami-application",
  "azami-cli",
  "azami-client",
  "azami-config",
  "azami-core",
+ "azami-formation",
  "azami-mcp",
+ "azami-message",
  "azami-plugin",
  "azami-plugin-herdr",
  "azami-server",
+ "azami-storage",
  "azami-worker",
  "secrecy",
+ "tempfile",
  "tokio",
  "tracing",
  "tracing-subscriber",
