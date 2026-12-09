@@ -180,8 +180,8 @@ fn has_identity_pending_detail(error: &ConnectError) -> bool {
             .ok()
             .and_then(|bytes| SeatingIssue::decode_from_slice(&bytes).ok());
         issue.is_some_and(|issue| {
-            issue.reason == SeatingIssueReason::IdentityPending.into()
-                && issue.recovery_action == SeatingRecoveryAction::InteractWithAgent.into()
+            issue.reason == SeatingIssueReason::IdentityPending
+                && issue.recovery_action == SeatingRecoveryAction::InteractWithAgent
         })
     })
 }
@@ -1301,7 +1301,11 @@ fn delivery_rpc_error(error: ConnectError) -> ClientError {
         _ => return worker_rpc_error(error),
     };
     let exit_code = if code == "invalid_arguments" { 2 } else { 5 };
-    ClientError::RunRejected(RunRejection { code, exit_code })
+    ClientError::RunRejected(RunRejection {
+        code,
+        exit_code,
+        recovery: RecoveryAction::InspectOutcome,
+    })
 }
 
 fn worker_rpc_error(error: ConnectError) -> ClientError {
