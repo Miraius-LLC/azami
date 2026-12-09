@@ -1040,6 +1040,13 @@ mod worker_connection {
         config: PathBuf,
         origin: String,
         listen: String,
+        database_directory: PathBuf,
+    }
+
+    impl Drop for ServerFixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.database_directory);
+        }
     }
 
     impl ServerFixture {
@@ -1050,7 +1057,15 @@ mod worker_connection {
             let listen = api.local_addr().unwrap().to_string();
             let health_port = health.local_addr().unwrap().port();
             let config = root.0.join("server.toml");
-            let sqlite = root.0.join("test.db");
+            // Keep durable SQLite startup I/O away from compiler output. The
+            // database stays file-backed and is reused when this server restarts.
+            let database_directory = std::env::temp_dir().join(format!(
+                "azami-{name}-{}-{}",
+                std::process::id(),
+                api.local_addr().unwrap().port(),
+            ));
+            std::fs::create_dir(&database_directory).unwrap();
+            let sqlite = database_directory.join("test.db");
             std::fs::write(
             &config,
             format!(
@@ -1066,6 +1081,7 @@ mod worker_connection {
                 config,
                 origin: format!("http://{listen}"),
                 listen,
+                database_directory,
             }
         }
 
