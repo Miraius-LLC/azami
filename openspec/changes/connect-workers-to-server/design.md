@@ -83,11 +83,13 @@ under the same OS user and can read the same owner-only credential store.
 The CLI performs the exchange in-process with the Worker credential held
 in memory. It reads the active connection generation and opaque binding revision
 before rechecking the local binding. The server rejects the exchange if
-either value changes before issuance. A short-lived, single-use proof
-ties the preparation to the exact Member binding. An IPC call to a Worker running as the
-same user would leave access to the shared store unchanged. If a deployment runs
-the Worker under a separate OS user, consider authenticated local IPC with
-the Worker credential kept exclusively in the Worker's account.
+either value changes before issuance. The server also checks that the Run
+snapshot and Worker registration are still current at issuance, using the
+ledger's write boundary. A short-lived, single-use proof ties the preparation
+to the exact Member binding. An IPC call to a Worker running as the same user
+would leave access to the shared store unchanged. If a deployment runs the
+Worker under a separate OS user, consider authenticated local IPC with the
+Worker credential kept exclusively in the Worker's account.
 
 The Worker renews credentials for the same binding automatically. After a
 Member token is rejected, the Worker verifies the intended pane and

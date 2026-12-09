@@ -1,6 +1,23 @@
 //! Durable Worker registrations and one-time pairing links.
 
+use sqlx::SqliteExecutor;
+
 use crate::{Pool, Storage};
+
+const AUTHENTICATE_WORKER: &str = "SELECT node_id FROM azami_worker_registrations
+    WHERE origin = $1 AND worker_digest = $2 AND NOT revoked";
+
+pub(super) async fn authenticate_sqlite<'c>(
+    executor: impl SqliteExecutor<'c>,
+    origin: &str,
+    worker_digest: &[u8; 32],
+) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar(AUTHENTICATE_WORKER)
+        .bind(origin)
+        .bind(worker_digest.as_slice())
+        .fetch_optional(executor)
+        .await
+}
 
 /// A redacted failure to access durable Worker registrations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,13 +129,17 @@ impl Storage {
         origin: &str,
         worker_digest: &[u8; 32],
     ) -> Result<Option<String>, WorkerRegistryError> {
-        query_worker_registry!(self, |pool| sqlx::query_scalar(
-            "SELECT node_id FROM azami_worker_registrations
-             WHERE origin = $1 AND worker_digest = $2 AND NOT revoked",
-        )
-        .bind(origin)
-        .bind(worker_digest.as_slice())
-        .fetch_optional(pool))
+        match &self.pool {
+            Pool::Sqlite(pool) => authenticate_sqlite(pool, origin, worker_digest).await,
+            Pool::Postgres(pool) => {
+                sqlx::query_scalar(AUTHENTICATE_WORKER)
+                    .bind(origin)
+                    .bind(worker_digest.as_slice())
+                    .fetch_optional(pool)
+                    .await
+            }
+        }
+        .map_err(|_| WorkerRegistryError)
     }
 
     /// Revoke an issued credential or an unredeemed pairing link.

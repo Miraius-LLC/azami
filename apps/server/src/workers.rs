@@ -37,7 +37,7 @@ use azami_protocol::{
         handshake_response,
     },
 };
-use azami_storage::{Storage, WorkerPairingOutcome};
+use azami_storage::{LedgerError, Storage, WorkerPairingOutcome};
 use connectrpc::{Encodable, RequestContext, Response, ServiceRequest, ServiceResult};
 use secrecy::{ExposeSecret as _, SecretString};
 use sha2::{Digest as _, Sha256};
@@ -373,10 +373,10 @@ impl WorkerTransport {
         &self,
         node: &str,
         binding: MemberCredentialBinding,
-    ) -> Result<MemberBinding, ConnectError> {
-        let run = self
+    ) -> Result<(MemberBinding, i64), ConnectError> {
+        let (run, sequence) = self
             .lifecycle
-            .load_run(&RunId(binding.run_id))
+            .load_run_snapshot(&RunId(binding.run_id))
             .await
             .map_err(|_| registry_unavailable())?
             .ok_or_else(member_binding_rejected)?;
@@ -386,7 +386,37 @@ impl WorkerTransport {
                     && seat.pane_id == binding.pane_id
                     && seat.session_id == binding.session_id
             })
+            .map(|seat| (seat, sequence))
             .ok_or_else(member_binding_rejected)
+    }
+
+    async fn with_current_member_seat<T>(
+        &self,
+        (origin, digest): (&str, [u8; 32]),
+        (seat, sequence): &(MemberBinding, i64),
+        operation: impl FnOnce(&str, &ObservationProjection) -> Result<T, ConnectError> + Send,
+    ) -> Result<T, ConnectError> {
+        self.storage
+            .with_member_credential_snapshot(
+                &RunId(seat.run_id.clone()),
+                *sequence,
+                &seat.node_id,
+                origin,
+                &digest,
+                || {
+                    self.connections
+                        .with_active_projection(&seat.node_id, operation)
+                        .ok_or_else(member_binding_rejected)?
+                },
+            )
+            .await
+            .map_err(|error| match error {
+                LedgerError::WorkerCredentialRejected => {
+                    ConnectError::unauthenticated("Worker credential rejected")
+                }
+                LedgerError::SeatBindingChanged => member_binding_rejected(),
+                _ => registry_unavailable(),
+            })?
     }
 
     pub(crate) async fn authenticate_member(
@@ -636,38 +666,37 @@ impl WorkerService for WorkerTransport {
         request: ServiceRequest<'_, MemberCredentialBinding>,
     ) -> ServiceResult<impl Encodable<MemberCredentialRevision> + Send + use<'a>> {
         let node = self.authenticate(&ctx).await?;
-        let seat = self
+        let snapshot = self
             .current_member_seat(&node, request.to_owned_message())
             .await?;
-        // Replay the Run before admission so other Workers can renew their leases.
-        let _admission = self.admission.lock().await;
-        if self.authenticate(&ctx).await? != node {
-            return Err(ConnectError::unauthenticated("Worker credential rejected"));
-        }
+        let seat = &snapshot.0;
         let (revision, proof) = self
-            .connections
-            .with_active_projection(&node, |generation, projection| {
-                let pending = PendingMemberCredential::prepare(&node, &seat, projection)
-                    .ok_or_else(member_binding_rejected)?;
-                let revision = MemberCredentialRevision {
-                    connection_generation: generation.to_owned(),
-                    binding_token: pending.revision().opaque_token(),
-                    ..Default::default()
-                };
-                let proof = self
-                    .members
-                    .lock()
-                    .expect("Member credentials mutex")
-                    .prepare_exchange(
-                        pending,
-                        std::time::Instant::now(),
-                        self.lifetimes.member_credential(),
-                    )
-                    .map_err(|_| registry_unavailable())?
-                    .ok_or_else(member_binding_rejected)?;
-                Ok::<_, ConnectError>((revision, proof))
-            })
-            .ok_or_else(member_binding_rejected)??;
+            .with_current_member_seat(
+                request_credential(&ctx)?,
+                &snapshot,
+                |generation, projection| {
+                    let pending = PendingMemberCredential::prepare(&node, seat, projection)
+                        .ok_or_else(member_binding_rejected)?;
+                    let revision = MemberCredentialRevision {
+                        connection_generation: generation.to_owned(),
+                        binding_token: pending.revision().opaque_token(),
+                        ..Default::default()
+                    };
+                    let proof = self
+                        .members
+                        .lock()
+                        .expect("Member credentials mutex")
+                        .prepare_exchange(
+                            pending,
+                            std::time::Instant::now(),
+                            self.lifetimes.member_credential(),
+                        )
+                        .map_err(|_| registry_unavailable())?
+                        .ok_or_else(member_binding_rejected)?;
+                    Ok::<_, ConnectError>((revision, proof))
+                },
+            )
+            .await?;
         let mut header =
             HeaderValue::from_str(proof.expose_secret()).map_err(|_| registry_unavailable())?;
         header.set_sensitive(true);
@@ -695,32 +724,34 @@ impl WorkerService for WorkerTransport {
             .revision
             .into_option()
             .ok_or_else(member_binding_rejected)?;
-        let seat = self.current_member_seat(&node, binding).await?;
-        let _admission = self.admission.lock().await;
-        if self.authenticate(&ctx).await? != node {
-            return Err(ConnectError::unauthenticated("Worker credential rejected"));
-        }
+        let snapshot = self.current_member_seat(&node, binding).await?;
+        let seat = &snapshot.0;
         let token = self
-            .connections
-            .with_active_projection(&node, |generation, projection| {
-                if generation != revision.connection_generation {
-                    return Err(member_binding_rejected());
-                }
-                let now = std::time::Instant::now();
-                let mut members = self.members.lock().expect("Member credentials mutex");
-                let authorization = members
-                    .take_preparation(&seat, proof, now)
-                    .filter(|pending| revision.binding_token == pending.revision().opaque_token())
-                    .and_then(|pending| {
-                        pending.confirm(&node, &seat, &seat, projection, now, self.lifetimes)
-                    })
-                    .ok_or_else(member_binding_rejected)?;
-                members
-                    .issue(authorization, &seat, projection, now)
-                    .map_err(|_| registry_unavailable())?
-                    .ok_or_else(member_binding_rejected)
-            })
-            .ok_or_else(member_binding_rejected)??;
+            .with_current_member_seat(
+                request_credential(&ctx)?,
+                &snapshot,
+                |generation, projection| {
+                    if generation != revision.connection_generation {
+                        return Err(member_binding_rejected());
+                    }
+                    let now = std::time::Instant::now();
+                    let mut members = self.members.lock().expect("Member credentials mutex");
+                    let authorization = members
+                        .take_preparation(seat, proof, now)
+                        .filter(|pending| {
+                            revision.binding_token == pending.revision().opaque_token()
+                        })
+                        .and_then(|pending| {
+                            pending.confirm(&node, seat, seat, projection, now, self.lifetimes)
+                        })
+                        .ok_or_else(member_binding_rejected)?;
+                    members
+                        .issue(authorization, seat, projection, now)
+                        .map_err(|_| registry_unavailable())?
+                        .ok_or_else(member_binding_rejected)
+                },
+            )
+            .await?;
         let mut header =
             HeaderValue::from_str(token.expose_secret()).map_err(|_| registry_unavailable())?;
         header.set_sensitive(true);
@@ -1259,6 +1290,59 @@ mod tests {
                 .unwrap()
                 .status(),
             StatusCode::FORBIDDEN
+        );
+        // Keep the Worker and its observations current while closing the Run
+        // between the exchange's seat read and the issuance boundary.
+        observe(&refreshed.0.connection_generation, 5, "session");
+        let preparation = prepare(verified_binding("session")).await;
+        let snapshot = transport
+            .current_member_seat("node", verified_binding("session"))
+            .await
+            .unwrap();
+        transport
+            .lifecycle
+            .end(
+                &azami_application::RunCommand {
+                    run: &RunId(snapshot.0.run_id.clone()),
+                    command_id: "end",
+                    occurred_at: 2,
+                },
+                &RunPrincipal::Operator {
+                    operator_id: "operator".into(),
+                },
+            )
+            .await
+            .unwrap();
+        let stale_seat: Result<(), _> = transport
+            .with_current_member_seat((&origin, digest(worker)), &snapshot, |_, _| {
+                panic!("an expired seat must never reach credential issuance")
+            })
+            .await;
+        assert_eq!(stale_seat.unwrap_err().code, member_binding_rejected().code);
+        let ended = exchange(worker, &preparation, verified_binding("session"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ended.status(), StatusCode::FORBIDDEN);
+        assert!(!ended.headers().contains_key(MEMBER_CREDENTIAL_HEADER));
+
+        // Revocation in storage must still win if the in-memory Node has
+        // not yet observed it.
+        assert!(
+            transport
+                .storage
+                .revoke_worker_registration("node")
+                .await
+                .unwrap()
+        );
+        let revoked: Result<(), _> = transport
+            .with_current_member_seat((&origin, digest(worker)), &snapshot, |_, _| {
+                panic!("a revoked Worker must never reach credential issuance")
+            })
+            .await;
+        assert_eq!(
+            revoked.unwrap_err().code,
+            ConnectError::unauthenticated("Worker credential rejected").code
         );
         server.abort();
         assert!(server.await.unwrap_err().is_cancelled());

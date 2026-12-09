@@ -243,16 +243,23 @@ impl RunLifecycle {
     /// Returns an error if the ledger cannot be read or its history cannot
     /// be replayed.
     pub async fn load_run(&self, run: &RunId) -> Result<Option<Run>, LoadRunError> {
-        let events: Vec<_> = self
-            .storage
-            .read_run_events(run)
-            .await?
+        Ok(self.load_run_snapshot(run).await?.map(|(run, _)| run))
+    }
+
+    /// Replays a Run and captures the final sequence of that exact history.
+    /// Use the sequence only for an equality check at the storage boundary.
+    ///
+    /// # Errors
+    /// Returns an error if the events cannot be loaded or replayed.
+    pub async fn load_run_snapshot(&self, run: &RunId) -> Result<Option<(Run, i64)>, LoadRunError> {
+        let history = self.storage.read_run_events(run).await?;
+        let Some(sequence) = history.last().map(|event| event.sequence) else {
+            return Ok(None);
+        };
+        let events: Vec<_> = history
             .into_iter()
             .map(|stored| stored.entry.event)
             .collect();
-        if events.is_empty() {
-            return Ok(None);
-        }
-        Ok(Some(Run::replay(&events)?))
+        Ok(Some((Run::replay(&events)?, sequence)))
     }
 }

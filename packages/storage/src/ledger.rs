@@ -75,6 +75,7 @@ pub enum LedgerError {
     InvalidSeatingPlan(SeatingPlanError),
     RunActorRequired,
     SeatBindingChanged,
+    WorkerCredentialRejected,
     RunEnded,
     RunHasOpenAssignments,
     TargetSessionIneligible,
@@ -101,6 +102,7 @@ impl LedgerError {
             Self::InvalidSeatingPlan(error) => error.reason.code(),
             Self::RunActorRequired => "run_actor_required",
             Self::SeatBindingChanged => "seat_binding_changed",
+            Self::WorkerCredentialRejected => "worker_credential_rejected",
             Self::RunEnded => "run_ended",
             Self::RunHasOpenAssignments => "run_has_open_assignments",
             Self::TargetSessionIneligible => "target_session_ineligible",
@@ -143,6 +145,7 @@ impl std::fmt::Display for LedgerError {
             Self::SeatBindingChanged => {
                 f.write_str("The Member's current seating binding changed.")
             }
+            Self::WorkerCredentialRejected => f.write_str("Worker credential rejected."),
             Self::RunEnded => f.write_str("The Run has ended."),
             Self::RunHasOpenAssignments => f.write_str("The Run has open Assignments."),
             Self::TargetSessionIneligible => {
@@ -329,6 +332,49 @@ impl Storage {
             Pool::Sqlite(pool) => append_command(pool, entries, write).await,
             Pool::Postgres(_) => Err(LedgerError::UnsupportedBackend(Backend::Postgres)),
         }
+    }
+
+    /// Runs a bounded Member credential operation if the Run snapshot and
+    /// authenticating Worker are still current, under the ledger writer lock.
+    /// The callback must finish synchronously and must never access storage.
+    ///
+    /// # Errors
+    /// Returns a changed seat, rejected Worker credential, or ledger failure.
+    pub async fn with_member_credential_snapshot<T>(
+        &self,
+        run: &RunId,
+        sequence: i64,
+        node: &str,
+        origin: &str,
+        worker_digest: &[u8; 32],
+        issue: impl FnOnce() -> T + Send,
+    ) -> Result<T, LedgerError> {
+        let Pool::Sqlite(pool) = &self.pool else {
+            return Err(LedgerError::UnsupportedBackend(Backend::Postgres));
+        };
+        let mut transaction = pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|_| LedgerError::Write)?;
+        let authenticated =
+            crate::workers::authenticate_sqlite(&mut *transaction, origin, worker_digest)
+                .await
+                .map_err(|_| LedgerError::Read)?;
+        if authenticated.as_deref() != Some(node) {
+            return Err(LedgerError::WorkerCredentialRejected);
+        }
+        let current: Option<i64> =
+            sqlx::query_scalar("SELECT MAX(sequence) FROM azami_ledger_events WHERE run_id = ?")
+                .bind(&run.0)
+                .fetch_one(&mut *transaction)
+                .await
+                .map_err(|_| LedgerError::Read)?;
+        if current != Some(sequence) {
+            return Err(LedgerError::SeatBindingChanged);
+        }
+        let output = issue();
+        transaction.commit().await.map_err(|_| LedgerError::Write)?;
+        Ok(output)
     }
 
     /// Loads the events of one Run in ascending ledger sequence.
