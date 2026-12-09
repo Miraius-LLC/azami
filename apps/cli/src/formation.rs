@@ -9,16 +9,17 @@ use std::{
 };
 
 use azami_client::{
-    ApplySeatingPlanRequest, Client, ClientError, Credential, EndRunRequest, ReadPickerViewRequest,
-    ReadPickerViewResponse, ReadRunStatusRequest, SeatAdd, SeatTarget, SeatVacate, SeatingChange,
-    StartRunRequest, start_run_id,
+    ApplySeatingPlanRequest, Client, ClientError, CreateAssignmentRequest, Credential,
+    EndRunRequest, ReadInboxRequest, ReadPickerViewRequest, ReadPickerViewResponse,
+    ReadRunStatusRequest, ReportKind, SeatAdd, SeatTarget, SeatVacate, SeatingChange,
+    StartRunRequest, SubmitReportRequest, start_run_id,
 };
 use azami_config::{
     CredentialKeyring, CredentialScope, CredentialStore, CredentialTarget, ResolvedSettings,
 };
 
 use azami_i18n::{Language, MessageValue};
-use clap::Subcommand;
+use clap::{Args, Subcommand, ValueEnum};
 use serde::Serialize;
 
 use crate::{
@@ -193,6 +194,29 @@ fn status_command(run: &str) -> String {
 pub async fn write_run_status(
     client: &Client,
     run: String,
+    output: impl Write,
+    json: bool,
+    language: Language,
+) -> Result<(), Failure> {
+    let command = status_command(&run);
+    write_status(client, run, command, output, json, language).await
+}
+
+pub async fn write_member_status(
+    client: &Client,
+    actor: MemberArgs,
+    output: impl Write,
+    json: bool,
+    language: Language,
+) -> Result<(), Failure> {
+    let command = actor.status_command();
+    write_status(client, actor.run, command, output, json, language).await
+}
+
+async fn write_status(
+    client: &Client,
+    run: String,
+    command: String,
     mut output: impl Write,
     json: bool,
     language: Language,
@@ -212,10 +236,7 @@ pub async fn write_run_status(
             ..Default::default()
         })
         .await
-        .map_err(|error| Failure::RunStatus {
-            error,
-            command: status_command(&run),
-        })?;
+        .map_err(|error| Failure::RunStatus { error, command })?;
     let status = Status {
         run_id: result.run_id,
         formation_id: result.formation_id,
@@ -242,6 +263,268 @@ pub async fn write_run_status(
     let message = render_run_message(language, "cli-run-status", &values)
         .unwrap_or_else(|| status.run_id.clone());
     writeln!(output, "{message}").map_err(Failure::OutputFailed)
+}
+
+/// Select the logical Member context that the Worker must verify.
+#[derive(Args)]
+pub struct MemberArgs {
+    /// Select the Run by its ID.
+    #[arg(long)]
+    pub run: String,
+    /// Select a Member context verified by the local Worker.
+    #[arg(long)]
+    pub as_member: String,
+}
+
+impl MemberArgs {
+    fn status_command(&self) -> String {
+        format!(
+            "{} --as-member={}",
+            status_command(&self.run),
+            shell_argument(&self.as_member)
+        )
+    }
+}
+
+#[derive(Args)]
+pub struct AssignArgs {
+    #[command(flatten)]
+    pub actor: MemberArgs,
+    /// Select the Member who will receive the Assignment.
+    #[arg(long)]
+    member: String,
+    /// Describe the work.
+    #[arg(long)]
+    summary: String,
+    /// Allow edits to this repository-relative path. Repeat to add paths.
+    #[arg(long)]
+    touching: Vec<String>,
+    /// State a condition for accepting the work. Repeat to add conditions.
+    #[arg(long, required = true)]
+    acceptance: Vec<String>,
+    /// Use this command ID for the write.
+    #[arg(long)]
+    command_id: Option<String>,
+}
+
+impl AssignArgs {
+    pub async fn execute(
+        self,
+        client: &Client,
+        output: impl Write,
+        json: bool,
+        language: Language,
+    ) -> Result<(), Failure> {
+        let id = self.command_id.unwrap_or_else(|| new_command_id("assign"));
+        let next = self.actor.status_command();
+        let result = client
+            .create_assignment(CreateAssignmentRequest {
+                command_id: id.clone(),
+                run_id: self.actor.run,
+                member_id: self.member,
+                summary: self.summary,
+                editable_paths: self.touching,
+                acceptance_criteria: self.acceptance,
+                ..Default::default()
+            })
+            .await
+            .map_err(|error| Failure::RunWrite {
+                error,
+                subcommand: "assign",
+                command_id: Some(id.clone()),
+                inspect_command: Some(next),
+            })?;
+        write_member_write_result(
+            output,
+            "assignment_id",
+            result.assignment_id,
+            id,
+            json,
+            language,
+        )
+    }
+}
+
+#[derive(Clone, ValueEnum)]
+enum ReportType {
+    Progress,
+    Result,
+}
+
+#[derive(Args)]
+pub struct ReportArgs {
+    #[command(flatten)]
+    pub actor: MemberArgs,
+    /// Select the Assignment by its ID.
+    #[arg(long)]
+    assignment: String,
+    /// Select progress or result. The report text is read from standard input.
+    #[arg(long)]
+    kind: ReportType,
+    /// Use this command ID for the write.
+    #[arg(long)]
+    command_id: Option<String>,
+}
+
+impl ReportArgs {
+    pub async fn execute(
+        self,
+        client: &Client,
+        mut input: impl Read,
+        output: impl Write,
+        json: bool,
+        language: Language,
+    ) -> Result<(), Failure> {
+        let mut body = String::new();
+        input
+            .read_to_string(&mut body)
+            .map_err(|_| Failure::ReportInput)?;
+        if body.trim().is_empty() {
+            return Err(Failure::ReportInput);
+        }
+        let id = self.command_id.unwrap_or_else(|| new_command_id("report"));
+        let kind = match self.kind {
+            ReportType::Progress => ReportKind::Progress,
+            ReportType::Result => ReportKind::Result,
+        };
+        let result = client
+            .submit_report(SubmitReportRequest {
+                command_id: id.clone(),
+                assignment_id: self.assignment,
+                kind: kind.into(),
+                body,
+                ..Default::default()
+            })
+            .await
+            .map_err(|error| Failure::RunWrite {
+                error,
+                subcommand: "report",
+                command_id: Some(id.clone()),
+                inspect_command: Some(self.actor.status_command()),
+            })?;
+        write_member_write_result(output, "report_id", result.report_id, id, json, language)
+    }
+}
+
+fn write_member_write_result(
+    mut output: impl Write,
+    field: &str,
+    recorded_id: String,
+    command_id: String,
+    json: bool,
+    language: Language,
+) -> Result<(), Failure> {
+    if json {
+        return write_json(
+            output,
+            &SuccessReport {
+                result: std::collections::BTreeMap::from([
+                    (field, recorded_id),
+                    ("command_id", command_id),
+                ]),
+            },
+        )
+        .map_err(Failure::OutputFailed);
+    }
+    let key = if field == "assignment_id" {
+        "cli-assigned"
+    } else {
+        "cli-reported"
+    };
+    let values = [
+        ("id", MessageValue::Text(&recorded_id)),
+        ("command", MessageValue::Text(&command_id)),
+    ];
+    let message = render_run_message(language, key, &values)
+        .unwrap_or_else(|| format!("{recorded_id} ({command_id})"));
+    writeln!(output, "{message}").map_err(Failure::OutputFailed)
+}
+
+#[derive(Args)]
+pub struct InboxArgs {
+    #[command(flatten)]
+    pub actor: MemberArgs,
+    /// Continue after the sequence returned by the previous page.
+    #[arg(long, default_value_t = 0)]
+    after: u64,
+}
+
+impl InboxArgs {
+    pub async fn execute(
+        self,
+        client: &Client,
+        mut output: impl Write,
+        json: bool,
+        language: Language,
+    ) -> Result<(), Failure> {
+        let command = format!(
+            "azami inbox --run={} --as-member={} --after={}",
+            shell_argument(&self.actor.run),
+            shell_argument(&self.actor.as_member),
+            self.after
+        );
+        let page = client
+            .read_inbox(ReadInboxRequest {
+                run_id: self.actor.run,
+                member_id: self.actor.as_member,
+                after_sequence: self.after,
+                ..Default::default()
+            })
+            .await
+            .map_err(|error| Failure::InboxRead { error, command })?;
+        if json {
+            let entries = page.entries.iter().map(|entry| {
+                let receipts = entry.delivery_receipts.iter().map(|receipt| {
+                    serde_json::json!({
+                        "delivery_id": receipt.delivery_id,
+                        "stage": receipt.stage.to_i32(),
+                        "source": receipt.source.to_i32(),
+                        "source_at": receipt.source_at.as_option().map(|at| {
+                            serde_json::json!({ "seconds": at.seconds, "nanos": at.nanos })
+                        }),
+                    })
+                }).collect::<Vec<_>>();
+                serde_json::json!({
+                    "sequence": entry.sequence,
+                    "assignment_id": entry.assignment_id,
+                    "kind": entry.kind.to_i32(),
+                    "command_id": entry.command_id,
+                    "summary": entry.summary,
+                    "touching": entry.touching,
+                    "acceptance": entry.acceptance,
+                    "delivery_receipts": receipts,
+                    "delivery_deferral": entry.delivery_deferral.as_option().map(|notice| {
+                        serde_json::json!({ "delivery_id": notice.delivery_id, "reason": notice.reason.to_i32() })
+                    }),
+                    "pending_delivery": entry.pending_delivery.as_option().map(|notice| {
+                        serde_json::json!({ "delivery_id": notice.delivery_id })
+                    }),
+                })
+            }).collect::<Vec<_>>();
+            return write_json(output, &SuccessReport {
+                result: serde_json::json!({ "entries": entries, "next_after": page.next_after }),
+            }).map_err(Failure::OutputFailed);
+        }
+        for entry in page.entries {
+            writeln!(
+                output,
+                "{} {}: {}",
+                entry.sequence, entry.assignment_id, entry.summary
+            )
+            .map_err(Failure::OutputFailed)?;
+        }
+        if let Some(after) = page.next_after {
+            let cursor = after.to_string();
+            let message = render_run_message(
+                language,
+                "cli-inbox-more",
+                &[("after", MessageValue::Text(&cursor))],
+            )
+            .unwrap_or_else(|| format!("--after={after}"));
+            writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
+        }
+        Ok(())
+    }
 }
 
 /// A desired seat identified by a Role, Member, and exact observed pane label.

@@ -195,6 +195,33 @@ fn parses_a_single_run_seating_intent_without_raw_observation_arguments() {
 }
 
 #[test]
+fn uncertain_member_writes_offer_read_only_status_for_the_same_member() {
+    let status = "azami status --run='run-1' --as-member='member-1'";
+    for command in ["assign", "report"] {
+        for (error, exit_code) in [
+            (ClientError::OutcomeUnknown, 9),
+            (ClientError::DeadlineExceeded, 7),
+            (ClientError::Unavailable, 8),
+        ] {
+            let failure = Failure::RunWrite {
+                error,
+                subcommand: command,
+                command_id: Some("write-1".into()),
+                inspect_command: Some(status.into()),
+            };
+            let json = serde_json::to_value(failure.report()).unwrap();
+            assert_eq!(json["code"], error.code());
+            assert_eq!(json["exit_code"], exit_code);
+            assert_eq!(json["retry_safe"], false);
+            assert_eq!(json["next_commands"], serde_json::json!([status]));
+            let japanese = failure.terminal_report(Language::Japanese);
+            assert_eq!(japanese.next_commands, [status]);
+            assert!(japanese.message.contains("write-1"));
+        }
+    }
+}
+
+#[test]
 fn uncertain_run_end_offers_manual_recovery_without_automatic_retry() {
     let command = "azami run end --run='run-1' --command-id='end-1'";
     let failure = Failure::RunEnd {

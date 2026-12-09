@@ -14,6 +14,11 @@ pub enum Failure {
     InvalidArguments,
     InvalidMigrationOptions,
     FormationFile(#[source] std::io::Error),
+    ReportInput,
+    InboxRead {
+        error: ClientError,
+        command: String,
+    },
     InvalidSeatingSelection {
         subcommand: &'static str,
     },
@@ -101,12 +106,24 @@ impl Failure {
                 ("invalid_arguments", false, next, 2)
             }
             Self::FormationFile(_) => ("invalid_arguments", false, "azami run start --help", 2),
-            Self::InvalidSeatingSelection { subcommand } => {
-                ("invalid_arguments", false, seating_help(subcommand), 2)
+            Self::ReportInput => ("invalid_arguments", false, "azami report --help", 2),
+            Self::InboxRead { error, command } => {
+                client_classification(*error, Some(command), |action| {
+                    run_guidance(*error, action, "azami inbox --help")
+                })
             }
-            Self::SeatingIdentityPending { subcommand } => {
-                ("seat_identity_pending", false, seating_help(subcommand), 5)
-            }
+            Self::InvalidSeatingSelection { subcommand } => (
+                "invalid_arguments",
+                false,
+                formation_write_help(subcommand),
+                2,
+            ),
+            Self::SeatingIdentityPending { subcommand } => (
+                "seat_identity_pending",
+                false,
+                formation_write_help(subcommand),
+                5,
+            ),
             Self::InvalidConfiguration { .. } => {
                 ("invalid_configuration", false, "azami config explain", 78)
             }
@@ -191,7 +208,7 @@ impl Failure {
             Self::RunWrite {
                 error, subcommand, ..
             } => client_classification(*error, None, |action| {
-                run_guidance(*error, action, seating_help(subcommand))
+                run_guidance(*error, action, formation_write_help(subcommand))
             }),
             Self::RunStatus { error, command } => {
                 client_classification(*error, Some(command), |action| {
@@ -238,6 +255,7 @@ impl Failure {
         let key = match self {
             Self::InvalidMigrationOptions => "cli-error-invalid-migrate-arguments".to_owned(),
             Self::FormationFile(_) => "cli-error-formation-file".to_owned(),
+            Self::ReportInput => "cli-error-report-input".to_owned(),
             Self::InvalidSeatingSelection { .. } => {
                 "cli-error-invalid-seating-selection".to_owned()
             }
@@ -293,9 +311,11 @@ fn run_guidance(error: ClientError, action: RecoveryAction, help: &'static str) 
     }
 }
 
-fn seating_help(subcommand: &str) -> &'static str {
+fn formation_write_help(subcommand: &str) -> &'static str {
     match subcommand {
         "start" => "azami run start --help",
+        "assign" => "azami assign --help",
+        "report" => "azami report --help",
         _ => "azami run seat --help",
     }
 }

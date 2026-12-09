@@ -149,6 +149,35 @@ fn executable_localizes_config_explain_help() {
 }
 
 #[test]
+fn executable_localizes_member_commands_without_raw_binding_options() {
+    for (command, option, english, japanese) in [
+        (
+            "assign",
+            "--acceptance",
+            "Give a Member work",
+            "作業を割り当てます",
+        ),
+        ("report", "--kind", "standard input", "標準入力"),
+        ("inbox", "--after", "previous page", "前のページ"),
+    ] {
+        for (lang, expected) in [("en", english), ("ja", japanese)] {
+            let output = Command::new(env!("CARGO_BIN_EXE_azami"))
+                .args(["--lang", lang, command, "--help"])
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            let text = String::from_utf8(output.stdout).unwrap();
+            for item in [expected, option, "--as-member", "--run"] {
+                assert!(text.contains(item), "{text}");
+            }
+            for raw in ["--pane", "--session", "--binding-revision"] {
+                assert!(!text.contains(raw), "{text}");
+            }
+        }
+    }
+}
+
+#[test]
 fn executable_localizes_run_help_from_the_command_tree() {
     let fixture = ServerConfigFixture::new("run-help");
     for (language, start, seat, end) in [
@@ -1419,6 +1448,226 @@ mod worker_connection {
         assert!(final_status.contains(run), "{final_status}");
         assert!(final_status.contains("終了済み"), "{final_status}");
 
+        server.abort();
+        assert!(server.await.unwrap_err().is_cancelled());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn coordinator_assigns_and_assignee_reads_and_reports_from_verified_panes() {
+        use std::{io::Write as _, process::Stdio};
+
+        use azami_client::{
+            ObservationSnapshot, ObservedPane, ObservedSession, WorkerObservationReport,
+        };
+        use tokio::{
+            io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},
+            net::UnixListener,
+        };
+
+        let fixture = ServerFixture::new("member-commands");
+        fixture.directory.write(
+            "xdg/azami/config.toml",
+            &format!("version = 1\nserver_url = '{}'\n", fixture.origin),
+        );
+        fixture.directory.write(
+            "formation.toml",
+            "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'review'\n",
+        );
+        let server = fixture.start().await;
+        let operator = Client::new(
+            &fixture.origin,
+            4_000,
+            Credential::Client(SecretString::from(OPERATOR)),
+        )
+        .unwrap();
+        let grant = operator.grant_worker_pairing().await.unwrap();
+        let enrollment = Client::enroll_worker(&fixture.origin, 4_000, grant.pairing_input)
+            .await
+            .unwrap();
+        let worker = Client::new(
+            &fixture.origin,
+            4_000,
+            Credential::Worker(enrollment.credential.clone()),
+        )
+        .unwrap()
+        .connect_observing_worker(report())
+        .await
+        .unwrap();
+        let target = azami_config::CredentialTarget::new(
+            &fixture.origin,
+            azami_config::CredentialScope::Worker,
+        )
+        .unwrap();
+        azami_config::CredentialStore::new(
+            Some(fixture.directory.0.join("data/azami/credentials")),
+            azami_config::OsKeyring,
+        )
+        .save_enrollment(&target, Ok(enrollment.credential))
+        .unwrap();
+
+        let panes = ["lead", "review"]
+            .into_iter()
+            .map(|name| ObservedPane {
+                pane_id: format!("{name}-pane"),
+                label: Some(name.into()),
+                session: ObservedSession {
+                    session_id: format!(r#"["fixture","claude","{name}-session"]"#),
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            })
+            .collect();
+        worker
+            .report_observations(
+                1,
+                WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
+                    panes,
+                    ..Default::default()
+                })),
+            )
+            .await
+            .unwrap();
+
+        let socket = fixture.database_directory.join("herdr.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let herdr = tokio::spawn(async move {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                tokio::spawn(async move {
+                    let mut stream = BufReader::new(stream);
+                    let mut request = String::new();
+                    stream.read_line(&mut request).await.unwrap();
+                    let response = if request.contains("events.subscribe") {
+                        r#"{"id":"observations","result":{"type":"subscription_started"}}"#
+                    } else {
+                        assert!(request.contains("session.snapshot"), "{request}");
+                        r#"{"id":"snapshot","result":{"type":"session_snapshot","snapshot":{"panes":[{"pane_id":"lead-pane","agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"lead-session"}},{"pane_id":"review-pane","agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"review-session"}}]}}}"#
+                    };
+                    stream
+                        .get_mut()
+                        .write_all(response.as_bytes())
+                        .await
+                        .unwrap();
+                    stream.get_mut().write_all(b"\n").await.unwrap();
+                    request.clear();
+                    let _ = stream.read_line(&mut request).await;
+                });
+            }
+        });
+
+        let invoke = |pane: &str, args: &[&str], body: Option<&'static str>| {
+            let mut command = fixture.directory.azami();
+            command
+                .env(azami_config::CLIENT_TOKEN_ENV, OPERATOR)
+                .env("HERDR_PANE_ID", pane)
+                .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
+                .args(["--json"])
+                .args(args)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            tokio::task::spawn_blocking(move || {
+                if let Some(body) = body {
+                    let mut child = command.stdin(Stdio::piped()).spawn().unwrap();
+                    child
+                        .stdin
+                        .take()
+                        .unwrap()
+                        .write_all(body.as_bytes())
+                        .unwrap();
+                    child.wait_with_output().unwrap()
+                } else {
+                    command.output().unwrap()
+                }
+            })
+        };
+        let start = invoke(
+            "lead-pane",
+            &[
+                "run",
+                "start",
+                "--formation",
+                "formation.toml",
+                "--command-id",
+                "member-cli",
+                "--seat",
+                "lead=leader@lead",
+                "--seat",
+                "review=reviewer@review",
+            ],
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(start.status.success(), "{start:?}");
+        let run = "run:member-cli";
+        let assign = [
+            "assign",
+            "--run",
+            run,
+            "--as-member",
+            "leader",
+            "--member",
+            "reviewer",
+            "--summary",
+            "Review the change",
+            "--acceptance",
+            "Review recorded",
+            "--command-id",
+            "assign-fixture",
+        ];
+        let wrong_pane = invoke("review-pane", &assign, None).await.unwrap();
+        assert!(!wrong_pane.status.success(), "{wrong_pane:?}");
+        assert!(wrong_pane.stdout.is_empty(), "{wrong_pane:?}");
+
+        let assigned = invoke("lead-pane", &assign, None).await.unwrap();
+        assert!(assigned.status.success(), "{assigned:?}");
+        assert!(String::from_utf8_lossy(&assigned.stdout).contains("assignment:assign-fixture"));
+
+        let inbox = invoke(
+            "review-pane",
+            &["inbox", "--run", run, "--as-member", "reviewer"],
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(inbox.status.success(), "{inbox:?}");
+        assert!(String::from_utf8_lossy(&inbox.stdout).contains("Review the change"));
+
+        let reported = invoke(
+            "review-pane",
+            &[
+                "report",
+                "--run",
+                run,
+                "--as-member",
+                "reviewer",
+                "--assignment",
+                "assignment:assign-fixture",
+                "--kind",
+                "result",
+                "--command-id",
+                "report-fixture",
+            ],
+            Some("Review complete"),
+        )
+        .await
+        .unwrap();
+        assert!(reported.status.success(), "{reported:?}");
+        assert!(String::from_utf8_lossy(&reported.stdout).contains("report:report-fixture"));
+
+        let status = invoke(
+            "review-pane",
+            &["status", "--run", run, "--as-member", "reviewer"],
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(status.status.success(), "{status:?}");
+        assert!(String::from_utf8_lossy(&status.stdout).contains(run));
+        herdr.abort();
+        assert!(herdr.await.unwrap_err().is_cancelled());
         server.abort();
         assert!(server.await.unwrap_err().is_cancelled());
     }

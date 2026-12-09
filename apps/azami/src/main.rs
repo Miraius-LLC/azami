@@ -8,8 +8,9 @@ use std::{
 };
 
 use azami_cli::{
-    Command, ConfigCommand, Failure, Language, LocalConfig, ServerCommand, SuccessReport,
-    WorkerCommand, explain_config, member_client, operator_client, write_json, write_run_status,
+    Command, ConfigCommand, Failure, Language, LocalConfig, MemberArgs, ServerCommand,
+    SuccessReport, WorkerCommand, explain_config, member_client, operator_client, write_json,
+    write_member_status, write_run_status,
 };
 use azami_client::{Client, ClientError, Credential};
 use azami_config::{
@@ -28,7 +29,12 @@ async fn main() -> ExitCode {
     let writes_result = matches!(
         invocation.command,
         Ok(Some(
-            Command::Config { .. } | Command::Run { .. } | Command::Status { .. }
+            Command::Config { .. }
+                | Command::Run { .. }
+                | Command::Status { .. }
+                | Command::Assign(_)
+                | Command::Report(_)
+                | Command::Inbox(_)
         ))
     );
     let result = match invocation.command {
@@ -119,7 +125,39 @@ async fn run(
                 .execute(&client, io::stdout().lock(), json, language)
                 .await
         }
-        Command::Status { run } => {
+        Command::Assign(args) => {
+            let client = configured_member_client(&args.actor).await?;
+            args.execute(&client, io::stdout().lock(), json, language)
+                .await
+        }
+        Command::Report(args) => {
+            let client = configured_member_client(&args.actor).await?;
+            args.execute(
+                &client,
+                io::stdin().lock(),
+                io::stdout().lock(),
+                json,
+                language,
+            )
+            .await
+        }
+        Command::Inbox(args) => {
+            let client = configured_member_client(&args.actor).await?;
+            args.execute(&client, io::stdout().lock(), json, language)
+                .await
+        }
+        Command::Status {
+            run,
+            as_member: Some(as_member),
+        } => {
+            let actor = MemberArgs { run, as_member };
+            let client = configured_member_client(&actor).await?;
+            write_member_status(&client, actor, io::stdout().lock(), json, language).await
+        }
+        Command::Status {
+            run,
+            as_member: None,
+        } => {
             let client = configured_operator_client()?;
             write_run_status(&client, run, io::stdout().lock(), json, language).await
         }
@@ -149,6 +187,69 @@ fn configured_operator_client() -> Result<Client, Failure> {
         std::env::var_os(CLIENT_TOKEN_ENV),
         io::stdin().is_terminal(),
     )
+}
+
+#[cfg(unix)]
+async fn configured_member_client(actor: &MemberArgs) -> Result<Client, Failure> {
+    let no_binding = || Failure::MemberConnection(ClientError::MemberCredentialRejected);
+    // The pane from the invoking Herdr process is a lookup key. The provider
+    // and the Worker exchange verify the current session and the server seat.
+    let pane = std::env::var("HERDR_PANE_ID")
+        .ok()
+        .filter(|pane| !pane.trim().is_empty())
+        .map(TargetId)
+        .ok_or_else(no_binding)?;
+    let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let local =
+        LocalConfig::load(xdg.as_deref(), home.as_deref()).map_err(worker_config_failure)?;
+    let environment = Environment::capture(|key| std::env::var_os(key));
+    let provider_socket = std::env::var_os(WORKER_PROVIDER_SOCKET_ENV);
+    let settings = resolve_worker(
+        local.inputs(),
+        &environment,
+        &Invocation::default(),
+        None,
+        provider_socket.as_deref().map(Path::new),
+    )
+    .map_err(worker_config_failure)?;
+    let host = azami_worker::activate_provider(
+        Some(&azami_plugin_herdr::HerdrWorkerProvider::default()),
+        &settings,
+    )
+    .map_err(|_| Failure::MemberConnection(ClientError::Unavailable))?
+    .ok_or_else(no_binding)?;
+    let observation = host
+        .observe()
+        .await
+        .map_err(|_| Failure::MemberConnection(ClientError::Unavailable))?;
+    let mut matches = observation
+        .initial
+        .panes
+        .iter()
+        .filter(|item| item.target == pane);
+    let session = matches
+        .next()
+        .and_then(|item| item.session.as_ref())
+        .filter(|session| !session.id.0.is_empty())
+        .filter(|_| matches.next().is_none())
+        .ok_or_else(no_binding)?;
+    formation_member_client(
+        &settings,
+        host.as_ref(),
+        &actor.run,
+        &actor.as_member,
+        &pane,
+        &session.id,
+    )
+    .await
+}
+
+#[cfg(not(unix))]
+async fn configured_member_client(_: &MemberArgs) -> Result<Client, Failure> {
+    Err(Failure::MemberConnection(
+        ClientError::MemberCredentialRejected,
+    ))
 }
 
 async fn run_worker(

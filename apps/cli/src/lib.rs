@@ -21,7 +21,8 @@ use clap::{FromArgMatches, Parser, Subcommand};
 pub use config::{ConfigCommand, LocalConfig, explain_config};
 pub use failure::{Failure, FailureReport};
 pub use formation::{
-    RunSubcommand, end_run, member_client, operator_client, write_run_end_result, write_run_status,
+    AssignArgs, InboxArgs, MemberArgs, ReportArgs, RunSubcommand, end_run, member_client,
+    operator_client, write_member_status, write_run_end_result, write_run_status,
 };
 pub use output::{SuccessReport, write_json};
 
@@ -46,6 +47,12 @@ struct Cli {
 
 #[derive(Subcommand)]
 pub enum Command {
+    /// Give a Member work with scope and acceptance criteria.
+    Assign(AssignArgs),
+    /// Record progress or a result for an Assignment.
+    Report(ReportArgs),
+    /// Read a page of incoming Assignment notices.
+    Inbox(InboxArgs),
     /// Run the central server.
     Server {
         /// Read server settings from this TOML file.
@@ -73,6 +80,9 @@ pub enum Command {
         /// Select the Run by its ID.
         #[arg(long)]
         run: String,
+        /// Select a Member context verified by the local Worker.
+        #[arg(long)]
+        as_member: Option<String>,
     },
     /// Inspect shared configuration.
     Config {
@@ -193,6 +203,53 @@ fn validate_command(command: Command) -> Result<Command, Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn formation_assignment_commands_keep_raw_binding_out_of_arguments() {
+        let cases: &[&[&str]] = &[
+            &[
+                "assign",
+                "--run",
+                "run-1",
+                "--as-member",
+                "lead",
+                "--member",
+                "reviewer",
+                "--summary",
+                "Review",
+                "--acceptance",
+                "Pass",
+            ],
+            &[
+                "report",
+                "--run",
+                "run-1",
+                "--as-member",
+                "reviewer",
+                "--assignment",
+                "assignment-1",
+                "--kind",
+                "result",
+            ],
+            &[
+                "inbox",
+                "--run",
+                "run-1",
+                "--as-member",
+                "reviewer",
+                "--after",
+                "7",
+            ],
+            &["status", "--run", "run-1", "--as-member", "reviewer"],
+        ];
+        for args in cases {
+            let argv = std::iter::once("azami").chain(args.iter().copied());
+            assert!(Cli::try_parse_from(argv.clone()).is_ok(), "{args:?}");
+            for option in ["--pane", "--session", "--binding-revision"] {
+                assert!(Cli::try_parse_from(argv.clone().chain([option, "raw"])).is_err());
+            }
+        }
+    }
 
     #[test]
     fn json_output_survives_a_command_parse_failure() {
