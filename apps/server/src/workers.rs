@@ -1299,32 +1299,40 @@ mod tests {
             connectrpc::codec::decode_proto(&response.bytes().await.unwrap()).unwrap();
         assert_eq!(view.seating.role_ids, ["reviewer", "coordinator"]);
         assert_eq!(view.seating.seats[0].session_id, "new-session");
-        let response = unary(
-            FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC.procedure,
-            "fixture-operator",
-        )
-        .body(
-            connectrpc::codec::encode_proto(&ApplySeatingPlanRequest {
-                command_id: "vacate-picker-fixture".into(),
-                run_id: run.0.clone(),
-                seating_plan_revision: view.seating.seating_plan_revision.clone(),
-                changes: vec![SeatingChange {
-                    action: SeatVacate {
-                        role_id: "reviewer".into(),
-                        member_id: "reviewer-member".into(),
+        let vacate = |command_id: &str| {
+            unary(
+                FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC.procedure,
+                "fixture-operator",
+            )
+            .body(
+                connectrpc::codec::encode_proto(&ApplySeatingPlanRequest {
+                    command_id: command_id.into(),
+                    run_id: run.0.clone(),
+                    seating_plan_revision: view.seating.seating_plan_revision.clone(),
+                    changes: vec![SeatingChange {
+                        action: SeatVacate {
+                            role_id: "reviewer".into(),
+                            member_id: "reviewer-member".into(),
+                            ..Default::default()
+                        }
+                        .into(),
                         ..Default::default()
-                    }
-                    .into(),
+                    }],
                     ..Default::default()
-                }],
-                ..Default::default()
-            })
-            .unwrap(),
-        )
-        .send()
-        .await
-        .unwrap();
+                })
+                .unwrap(),
+            )
+        };
+        let response = vacate("vacate-picker-fixture").send().await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
+        let event_count = storage.read_run_events(&run).await.unwrap().len();
+        let stale = vacate("stale-picker-fixture").send().await.unwrap();
+        assert_eq!(stale.status(), StatusCode::BAD_REQUEST);
+        assert!(stale.text().await.unwrap().contains("seating_plan_stale"));
+        assert_eq!(
+            storage.read_run_events(&run).await.unwrap().len(),
+            event_count
+        );
         let projected = lifecycle.load_run(&run).await.unwrap().unwrap();
         assert!(
             projected
