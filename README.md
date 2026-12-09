@@ -18,6 +18,34 @@
 coordinating coding agents. It puts team roles and work defaults in a reusable
 file so collaborators can see who does what and what counts as done.
 
+## How a Formation works
+
+A Run is one execution of a Formation. Its coordinator is a Member seated
+in the Role that assigns work and receives reports.
+
+This is the v0.0.2 single-host workflow. See the
+[acceptance steps](docs/roadmap/v0-0-2.md#v002-live-session-checks) for
+implementation status.
+
+```mermaid
+sequenceDiagram
+    participant C as Coordinator Member
+    participant S as azami server
+    participant W as Worker
+    participant M as Member in a Herdr pane
+
+    C->>S: Issue an Assignment through the CLI
+    S->>W: Offer the Delivery
+    W->>M: Deliver the Assignment Message through the native route
+    M->>S: Report the result through the CLI
+    C->>S: Read the recorded report
+```
+
+The server records Run Events in the Ledger and replays them to recover
+the Run's history after a restart. SQLite supports Formation Ledger
+reads and writes today. Formation Ledger support for PostgreSQL,
+including Supabase-hosted PostgreSQL, is planned.
+
 ## A Formation makes team roles explicit
 
 A Formation is a TOML file that defines roles, names a coordinator, and can
