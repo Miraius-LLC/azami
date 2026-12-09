@@ -155,11 +155,7 @@ async fn serve_connection(
     };
     let report = async {
         match reports {
-            Some(reports) => {
-                reports
-                    .send_until_disconnected(worker, timing.reconnect_initial_delay)
-                    .await
-            }
+            Some(reports) => reports.send_until_disconnected(worker, timing).await,
             None => pending().await,
         }
     };

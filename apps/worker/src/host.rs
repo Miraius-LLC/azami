@@ -6,7 +6,7 @@ use azami_client::{
     ObservationSnapshot, ObservedPane, ObservedSession, WorkerObservationOutcome,
     WorkerObservationReport,
 };
-use azami_config::ResolvedSettings;
+use azami_config::{ResolvedSettings, WorkerTiming};
 use azami_plugin::{
     ContinuityLost, HostUnavailable, ObservationChange, PaneObservation, WorkerHost, WorkerProvider,
 };
@@ -104,20 +104,36 @@ impl ObservationReports {
         }
     }
 
+    async fn next_report_with_retry(
+        &mut self,
+        timing: WorkerTiming,
+        mut wait: impl AsyncFnMut(Duration),
+    ) -> Result<ObservationReport, ContinuityLost> {
+        let mut delay = timing.reconnect_initial_delay;
+        loop {
+            match self.next_report().await {
+                // Keep renewing the lease while the local subscription is unavailable.
+                // Each successful report ends this retry sequence.
+                Err(ContinuityLost::Disconnected) => {
+                    wait(delay).await;
+                    delay = delay.saturating_mul(2).min(timing.reconnect_max_delay);
+                }
+                result => return result,
+            }
+        }
+    }
+
     pub(crate) async fn send_until_disconnected(
         &mut self,
         worker: &ConnectedWorker,
-        retry_delay: Duration,
+        timing: WorkerTiming,
     ) -> ClientError {
         loop {
-            let report = match self.next_report().await {
+            let report = match self
+                .next_report_with_retry(timing, tokio::time::sleep)
+                .await
+            {
                 Ok(report) => report,
-                // The generation has no current view until it reports a snapshot.
-                // Keep renewing the lease while the local subscription is unavailable.
-                Err(ContinuityLost::Disconnected) => {
-                    tokio::time::sleep(retry_delay).await;
-                    continue;
-                }
                 Err(_) => return ClientError::Unavailable,
             };
             let payload = match report.payload {
@@ -418,7 +434,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn first_available_subscription_starts_at_sequence_one() {
+    async fn subscription_retry_caps_its_delay_and_resets_after_recovery() {
         struct LateHost(Arc<Mutex<Option<ObservationSubscription>>>);
 
         impl WorkerHost for LateHost {
@@ -431,22 +447,66 @@ mod tests {
             }
         }
 
+        let timing = WorkerTiming {
+            reconnect_initial_delay: Duration::from_millis(100),
+            reconnect_max_delay: Duration::from_millis(250),
+            ..azami_config::WorkerDeployment::default().resolve().unwrap()
+        };
         let available = Arc::new(Mutex::new(None));
         let host = Box::new(LateHost(Arc::clone(&available)));
         let catalog = Arc::new(AgentCatalog::bundled().unwrap());
         let mut reports = ObservationReports::for_host(host, "generation-1".into(), catalog);
-        assert!(matches!(
-            reports.next_report().await,
-            Err(ContinuityLost::Disconnected),
-        ));
-        *available.lock().unwrap() = Some(subscription(vec![pane("late", "codex")], []));
 
-        let report = reports.next_report().await.unwrap();
-        assert_eq!(report.sequence, 1);
+        // Advance a test clock whenever the production loop would wait.
+        let mut elapsed = Duration::ZERO;
+        let mut attempts = Vec::new();
+        let mut advance = async |delay| {
+            elapsed += delay;
+            attempts.push(elapsed.as_millis());
+            match attempts.len() {
+                1..=3 => {}
+                4 => {
+                    *available.lock().unwrap() = Some(subscription(
+                        vec![pane("late", "codex")],
+                        [Err(ContinuityLost::Disconnected)],
+                    ));
+                }
+                5 => {
+                    *available.lock().unwrap() =
+                        Some(subscription(vec![pane("restored", "codex")], []));
+                }
+                _ => panic!("unexpected retry after the host became available"),
+            }
+        };
+
+        let first = reports
+            .next_report_with_retry(timing, &mut advance)
+            .await
+            .unwrap();
+        assert_eq!(first.sequence, 1);
         assert!(matches!(
-            report.payload,
+            first.payload,
             ObservationPayload::Snapshot(panes) if panes[0].pane_id == "late",
         ));
+        let lost = reports
+            .next_report_with_retry(timing, &mut advance)
+            .await
+            .unwrap();
+        assert_eq!(lost.sequence, 2);
+        assert!(matches!(
+            lost.payload,
+            ObservationPayload::ContinuityLost(ContinuityLost::Disconnected),
+        ));
+        let restored = reports
+            .next_report_with_retry(timing, advance)
+            .await
+            .unwrap();
+        assert_eq!(restored.sequence, 3);
+        assert!(matches!(
+            restored.payload,
+            ObservationPayload::Snapshot(panes) if panes[0].pane_id == "restored",
+        ));
+        assert_eq!(attempts, [100, 300, 550, 800, 900]);
     }
 
     #[tokio::test]
