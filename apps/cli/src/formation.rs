@@ -592,7 +592,7 @@ mod tests {
             assert_eq!(report.recovery_action, Some("interact_with_agent"));
             let json = serde_json::to_value(&report).unwrap();
             assert_eq!(json["recovery_action"], "interact_with_agent");
-            assert!(report.message.contains("Interact with the agent"));
+            assert!(report.message.contains("Complete one turn there"));
         }
 
         view.panes[0].freshness = ObservationFreshness::Stale.into();
