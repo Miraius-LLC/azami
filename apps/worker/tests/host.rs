@@ -6,15 +6,15 @@ use std::{
 };
 
 use azami_agent_runtime::{AgentDefinition, NativeRoute};
-use azami_config::{ConfigFile, Environment, Execution, Invocation, ResolveInputs, ServerDefaults};
+use azami_config::{Environment, Invocation, ResolveInputs};
 use azami_plugin::{
     ContinuityLost, HostFuture, HostUnavailable, ObservationChange, ObservationSnapshot,
     ObservationSubscription, ObservationUpdates, PaneObservation, ProviderSettings, SessionId,
     SessionObservation, Submission, SubmissionOutcome, TargetId, WorkerHost, WorkerProvider,
 };
 use azami_worker::{
-    ActiveHost, DeferralReason, DeliveryDisposition, DeliveryRoute, NativeDelivery,
-    WorkerObservations, route_delivery, start_host,
+    ActiveHost, DeferralReason, DeliveryDisposition, NativeDelivery, WorkerObservations,
+    route_delivery, start_host,
 };
 
 const DELIVERY_DEADLINE_MS: u64 = 75;
@@ -29,7 +29,6 @@ impl WorkerProvider for Provider {
         Ok(Box::new(Host {
             can_observe: self.can_observe,
             subscriptions: AtomicUsize::new(0),
-            submissions: AtomicUsize::new(0),
         }))
     }
 }
@@ -37,7 +36,6 @@ impl WorkerProvider for Provider {
 struct Host {
     can_observe: bool,
     subscriptions: AtomicUsize,
-    submissions: AtomicUsize,
 }
 
 impl WorkerHost for Host {
@@ -62,12 +60,8 @@ impl WorkerHost for Host {
         })))
     }
 
-    fn submit<'a>(&'a self, request: Submission<'a>) -> HostFuture<'a, SubmissionOutcome> {
-        assert_eq!(self.submissions.fetch_add(1, Ordering::Relaxed), 0);
-        assert_eq!(request.target, &TargetId("pane".into()));
-        assert_eq!(request.expected_session, &SessionId("session-1".into()));
-        assert_eq!(request.text, "fixture");
-        Box::pin(ready(SubmissionOutcome::Uncertain))
+    fn submit<'a>(&'a self, _: Submission<'a>) -> HostFuture<'a, SubmissionOutcome> {
+        panic!("the Worker must not submit text through the host")
     }
 }
 
@@ -84,15 +78,19 @@ struct UnavailableNative;
 impl NativeDelivery for UnavailableNative {
     fn submit<'a>(
         &'a self,
-        _: NativeRoute,
-        _: Submission<'a>,
+        route: NativeRoute,
+        submission: Submission<'a>,
     ) -> HostFuture<'a, SubmissionOutcome> {
+        assert_eq!(route, NativeRoute::SessionQueue);
+        assert_eq!(submission.target, &TargetId("pane".into()));
+        assert_eq!(submission.expected_session, &SessionId("session-1".into()));
+        assert_eq!(submission.text, "fixture");
         Box::pin(ready(SubmissionOutcome::Unavailable))
     }
 }
 
 #[tokio::test]
-async fn activated_host_supports_fresh_observations_and_typed_delivery() {
+async fn fresh_host_observation_supplies_the_native_delivery_target() {
     let invocation = Invocation {
         delivery_deadline_ms: NonZeroU64::new(DELIVERY_DEADLINE_MS),
         ..Invocation::default()
@@ -129,22 +127,6 @@ async fn activated_host_supports_fresh_observations_and_typed_delivery() {
         .id;
     assert_eq!(session, &SessionId("session-1".into()));
 
-    let deployment = ConfigFile {
-        path: "deployment.toml".into(),
-        settings: ServerDefaults {
-            allow_herdr: Some(true),
-            ..ServerDefaults::default()
-        },
-    };
-    let permitted_policy = azami_config::resolve(
-        ResolveInputs {
-            execution: Execution::Server(Some(&deployment)),
-            ..ResolveInputs::default()
-        },
-        &environment,
-        &invocation,
-    )
-    .unwrap();
     let agent = AgentDefinition::parse(
         r#"version = 1
 id = "fixture"
@@ -154,31 +136,21 @@ native_routes = ["session-queue"]
     )
     .unwrap();
 
-    for (policy, expected) in [
-        (
-            &default_policy,
-            DeliveryDisposition::Deferred(DeferralReason::NoEligibleRoute),
-        ),
-        (
-            &permitted_policy,
-            DeliveryDisposition::Reconcile(DeliveryRoute::Herdr),
-        ),
-    ] {
-        let disposition = route_delivery(
-            &agent,
-            &UnavailableNative,
-            Some(host.as_ref()),
-            policy,
-            Submission {
-                target: &target,
-                expected_session: session,
-                text: "fixture",
-                deadline: Instant::now() + Duration::from_secs(5),
-            },
-        )
-        .await;
-        assert_eq!(disposition, expected);
-    }
+    let disposition = route_delivery(
+        &agent,
+        &UnavailableNative,
+        Submission {
+            target: &target,
+            expected_session: session,
+            text: "fixture",
+            deadline: Instant::now() + Duration::from_secs(5),
+        },
+    )
+    .await;
+    assert_eq!(
+        disposition,
+        DeliveryDisposition::Deferred(DeferralReason::NoEligibleRoute),
+    );
 }
 
 #[tokio::test]
