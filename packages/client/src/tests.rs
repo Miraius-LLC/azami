@@ -730,7 +730,6 @@ async fn classifies_only_known_run_rejections_as_actionable() {
             "seating_plan_stale",
             "seat_binding_changed",
             "target_session_ineligible",
-            "seat_identity_pending",
             "role_occupant_changed",
             "seating_plan_conflict",
             "member_has_open_assignments",
@@ -751,7 +750,7 @@ async fn classifies_only_known_run_rejections_as_actionable() {
         assert_eq!(error.code(), code);
         assert_eq!(error.exit_code(), exit);
         assert!(!error.retry_safe());
-        if code == "seat_identity_pending" {
+        if code == "target_session_ineligible" {
             assert_eq!(error.next_action(), super::RecoveryAction::InspectOutcome);
         }
     }
@@ -786,37 +785,43 @@ fn run_rejection_reads_recovery_from_a_known_seating_detail() {
         type_url: "azami.v1.OtherIssue".into(),
         ..valid.clone()
     };
-    for (code, detail, expected) in [
+    for (wire_code, detail, code, recovery) in [
         (
-            "seat_identity_pending",
+            "target_session_ineligible",
             valid.clone(),
+            "seat_identity_pending",
             RecoveryAction::InteractWithAgent,
         ),
         (
-            "seat_identity_pending",
+            "target_session_ineligible",
             unknown,
-            RecoveryAction::InspectOutcome,
-        ),
-        (
-            "seat_identity_pending",
-            invalid,
-            RecoveryAction::InspectOutcome,
-        ),
-        (
-            "seat_identity_pending",
-            wrong_type,
+            "target_session_ineligible",
             RecoveryAction::InspectOutcome,
         ),
         (
             "target_session_ineligible",
+            invalid,
+            "target_session_ineligible",
+            RecoveryAction::InspectOutcome,
+        ),
+        (
+            "target_session_ineligible",
+            wrong_type,
+            "target_session_ineligible",
+            RecoveryAction::InspectOutcome,
+        ),
+        (
+            "seat_binding_changed",
             valid,
+            "seat_binding_changed",
             RecoveryAction::InspectOutcome,
         ),
     ] {
-        let error = ConnectError::failed_precondition(code).with_detail(detail);
+        let error = ConnectError::failed_precondition(wire_code).with_detail(detail);
         let rejection = ClientError::RunRejected(RunRejection::from_rpc(&error).unwrap());
         assert_eq!(rejection.code(), code);
-        assert_eq!(rejection.next_action(), expected);
+        assert_eq!(rejection.exit_code(), 5);
+        assert_eq!(rejection.next_action(), recovery);
         assert!(!rejection.retry_safe());
     }
 }

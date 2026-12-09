@@ -74,13 +74,13 @@ pub(crate) enum SeatingBindingRejection {
 
 impl SeatingBindingRejection {
     pub(crate) fn into_rpc_error(self) -> ConnectError {
+        let error = ConnectError::failed_precondition("target_session_ineligible");
         match self {
-            Self::IdentityPending => {
-                ConnectError::failed_precondition("seat_identity_pending").with_detail(
-                    ErrorDetail::from_message("azami.v1.SeatingIssue", &identity_pending_issue()),
-                )
-            }
-            Self::Ineligible => ConnectError::failed_precondition("target_session_ineligible"),
+            Self::IdentityPending => error.with_detail(ErrorDetail::from_message(
+                "azami.v1.SeatingIssue",
+                &identity_pending_issue(),
+            )),
+            Self::Ineligible => error,
         }
     }
 }
@@ -1935,7 +1935,7 @@ id = 'worker'
                     ..Default::default()
                 }).unwrap())
         };
-        let pending_error_json = ConnectError::failed_precondition("seat_identity_pending")
+        let pending_error_json = ConnectError::failed_precondition("target_session_ineligible")
             .with_detail(ErrorDetail::from_message(
                 "azami.v1.SeatingIssue",
                 &SeatingIssue {

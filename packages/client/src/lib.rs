@@ -131,7 +131,6 @@ impl RunRejection {
             "seating_plan_stale",
             "seat_binding_changed",
             "target_session_ineligible",
-            "seat_identity_pending",
             "role_occupant_changed",
             "seating_plan_conflict",
             "member_has_open_assignments",
@@ -153,11 +152,12 @@ impl RunRejection {
             }
             _ => return None,
         };
-        let recovery = if code == "seat_identity_pending" && has_identity_pending_detail(error) {
-            RecoveryAction::InteractWithAgent
-        } else {
-            RecoveryAction::InspectOutcome
-        };
+        let (code, recovery) =
+            if code == "target_session_ineligible" && has_identity_pending_detail(error) {
+                ("seat_identity_pending", RecoveryAction::InteractWithAgent)
+            } else {
+                (code, RecoveryAction::InspectOutcome)
+            };
         Some(Self {
             code,
             exit_code,

@@ -210,12 +210,20 @@ fixture_operator --json run start --formation "$formation_file" \
   --seat "$coordinator_seat" --seat "$member_seat" --command-id acceptance-start
 ```
 
-To exercise identity recovery, use a fresh Codex pane whose first turn
-is still pending and a unique label for that pane. Run the command above
-with its label and record the `seat_identity_pending` rejection and
-`interact_with_agent` recovery action. Complete one harmless turn in that
-pane, wait for the Worker to report the binding, and repeat the same
-command. Set `run_id` to the ID from the successful output and check the Run.
+To exercise identity recovery in a separate Run, set `member_seat` to a
+fresh Codex pane with a unique label before its first turn. Use a dedicated
+command ID for both attempts.
+
+```sh
+fixture_operator --json run start --formation "$formation_file" \
+  --seat "$coordinator_seat" --seat "$member_seat" --command-id acceptance-start-recovery
+```
+
+Record the `seat_identity_pending` rejection and `interact_with_agent`
+recovery action. Complete one harmless turn in the Codex pane, wait for
+the Worker to report the binding, and repeat the recovery command
+with the same selections and command ID. Set `run_id` to the ID from the
+successful output and check the Run.
 
 ```sh
 fixture_operator status --run "$run_id"
