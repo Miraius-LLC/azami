@@ -58,22 +58,44 @@ latency comparisons belong to the [v0.0.3 roadmap](../../roadmap/v0-0-3.md#measu
 
 ## Build and start the server
 
-**Prerequisites.** Use the [source build prerequisites](../../getting-started.md#build-from-source).
-The checkout root must be writable under `target/`. Use an unused
-`target/azami-acceptance` directory and free loopback ports 7420 and 7421.
+**Prerequisites.** Use the [source build prerequisites](../../getting-started.md#build-from-source)
+and OpenSSL to generate and hash a disposable Operator token. Use an
+unused `target/azami-acceptance` directory and free loopback ports 7420
+and 7421.
 
-**Commands.** From the checkout root in the server terminal:
+**Commands.** From the checkout root, define this helper in each
+terminal used for the fixture. It starts commands with a clean
+environment and keeps azami configuration and credentials in the fixture.
+
+```sh
+fixture="$PWD/target/azami-acceptance"
+fixture_exec() {
+  env -i PATH="$PATH" HOME="$fixture/home" \
+    XDG_CONFIG_HOME="$fixture/config" XDG_DATA_HOME="$fixture/data" "$@"
+}
+```
+
+In the server terminal, build the executable, create the private fixture,
+and configure the Operator token before starting the server. The hash is
+64 hexadecimal digits computed over the token without its trailing newline.
 
 ```sh
 cargo build --locked --package azami
 target/debug/azami --version
-mkdir -p target/azami-acceptance
-cat > target/azami-acceptance/server.toml <<'TOML'
+(
+  umask 077
+  mkdir "$fixture" || exit 1
+  mkdir "$fixture/home" "$fixture/config" "$fixture/data" || exit 1
+  token=$(openssl rand -hex 32) || exit 1
+  printf '%s\n' "$token" > "$fixture/operator-token"
+  hash=$(printf '%s' "$token" | openssl dgst -sha256 -r) || exit 1
+  cat > "$fixture/server.toml" <<TOML
 listen = "127.0.0.1:7420"
 health_port = 7421
 database_url = "sqlite://target/azami-acceptance/azami.db?mode=rwc"
+client_token_sha256 = "${hash%% *}"
 TOML
-target/debug/azami server --config target/azami-acceptance/server.toml
+) && fixture_exec target/debug/azami server --config "$fixture/server.toml"
 ```
 
 **Evidence and criterion.** Capture the build result, version output,
@@ -90,7 +112,7 @@ use the same checkout and configuration.
 **Command.** From a second terminal at the checkout root:
 
 ```sh
-target/debug/azami server --config target/azami-acceptance/server.toml --check-ready
+fixture_exec target/debug/azami server --config "$fixture/server.toml" --check-ready
 ```
 
 **Evidence and criterion.** Record the probe's output and exit status.
@@ -100,30 +122,29 @@ no Formation Event or pane observation.
 
 ## Connect the Operator and Worker
 
-**Prerequisites.** Keep the loopback server running and use an isolated
-Worker profile on the same host. Start Herdr with the fixture workspace
-before starting the Worker. The Operator enrollment CLI is unimplemented.
-To exercise Worker enrollment independently, configure the disposable
-server with the SHA-256 hash of a fixture Operator token in
-`client_token_sha256` before startup. Keep the token out of command
-arguments and recorded evidence.
+**Prerequisites.** Keep the loopback server running with the fixture
+token configured during startup. Use a separate Herdr session for the
+fixture workspace and record its socket path from `herdr status server
+--json` in that session. The Operator enrollment CLI is unimplemented.
 
-**Commands.** In the Operator terminal, run the pairing command and
-provide the fixture Operator token on standard input. The command
-requires a terminal on standard output and prints the Node ID and a
-one-use pairing credential. Omit both credentials from the record.
+**Commands.** In the Operator terminal, run the pairing command with
+the fixture token on standard input. Leave standard output attached to
+the terminal. The command prints the Node ID and a one-use pairing
+credential. Omit both credentials from the record.
 
 ```sh
-target/debug/azami worker pairing http://127.0.0.1:7420
+fixture_exec target/debug/azami worker pairing http://127.0.0.1:7420 \
+  < "$fixture/operator-token"
 ```
 
 In the Worker terminal, run the join command and provide the one-use
-pairing credential on standard input. Then start the registered Worker
-using the same local profile and the fixture Herdr session.
+pairing credential on standard input. Set `fixture_herdr_socket` to the
+socket path recorded for the fixture session. Start the registered Worker
+with that socket and the same isolated profile.
 
 ```sh
-target/debug/azami worker join http://127.0.0.1:7420
-target/debug/azami worker
+fixture_exec target/debug/azami worker join http://127.0.0.1:7420
+fixture_exec env HERDR_SOCKET_PATH="$fixture_herdr_socket" target/debug/azami worker
 ```
 
 The server exposes `ReadPickerView`. The Operator CLI command for reading
