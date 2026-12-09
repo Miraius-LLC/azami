@@ -1296,16 +1296,19 @@ mod worker_connection {
                     .unwrap();
                 assert!(request.contains("events.subscribe"), "{request}");
                 drop(not_ready);
-                let _subscription = subscribe(&listener).await;
+                subscribe(&listener).await
             };
-            tokio::select! {
+            let subscription = tokio::select! {
                 biased;
                 result = &mut server => panic!("server exited during Herdr recovery: {result:?}"),
                 status = worker.wait_for_exit() => {
                     panic!("Worker exited before Herdr recovery (explicit socket: {explicit}): {status}");
                 }
-                () = recovery => {}
-            }
+                subscription = recovery => subscription,
+            };
+            // Closing the socket first could let this Worker reconnect into the next case.
+            drop(worker);
+            drop(subscription);
         }
 
         server.abort();
