@@ -259,23 +259,13 @@ fn picker_seating(run: &Run) -> PickerSeating {
 }
 
 fn picker_revision(run: &Run) -> String {
-    // Read before any changes are selected. Keep each occupied Member's
-    // revision so confirmation can select only affected Members.
-    let mut token = format!(
-        "view:{},{}",
-        hex::encode(&run.id().0),
-        seating_revision_token(&run.seating_revision(&[])),
-    );
-    for role in &run.start_facts().definition.roles {
-        if let Some(member) = run.occupant(&role.id) {
-            let revision = run.seating_revision(&[SeatingChange::Vacate {
-                role: role.id.clone(),
-                member: member.clone(),
-            }]);
-            use std::fmt::Write as _;
-            write!(token, ",{}={}", hex::encode(&member.0), revision[1])
-                .expect("writing to a string cannot fail");
-        }
+    use std::fmt::Write as _;
+
+    let (seating, members) = run.seating_revision_snapshot();
+    let mut token = format!("view:{},{seating}", hex::encode(&run.id().0));
+    for (member, revision) in members {
+        write!(token, ",{}={revision}", hex::encode(&member.0))
+            .expect("writing to a string cannot fail");
     }
     token
 }
@@ -307,26 +297,11 @@ fn expected_seating_revision(
             Ok((member, revision.parse::<usize>().map_err(|_| invalid())?))
         })
         .collect::<Result<BTreeMap<_, _>, ConnectError>>()?;
-    let mut affected: Vec<_> = changes
-        .iter()
-        .filter_map(|change| match change {
-            SeatingChange::Add { .. } => None,
-            SeatingChange::Vacate { member, .. } | SeatingChange::Reseat { member, .. } => {
-                Some(member)
-            }
-            SeatingChange::Transfer { outgoing, .. } => Some(outgoing),
-        })
-        .collect();
-    affected.sort_unstable_by(|left, right| left.0.cmp(&right.0));
-    affected.dedup();
-    Ok(std::iter::once(seating)
-        .chain(affected.into_iter().map(|member| {
-            members
-                .get(hex::encode(&member.0).as_str())
-                .copied()
-                .unwrap_or_default()
-        }))
-        .collect())
+    Ok(Run::seating_revision_from_snapshot(
+        changes,
+        seating,
+        |member| members.get(hex::encode(&member.0).as_str()).copied(),
+    ))
 }
 
 async fn create_assignment(

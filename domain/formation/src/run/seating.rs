@@ -184,6 +184,38 @@ impl Run {
 
     /// Identifies the seating state and open work relevant to a confirmed plan.
     pub fn seating_revision(&self, changes: &[SeatingChange]) -> Vec<usize> {
+        Self::seating_revision_from_snapshot(changes, self.last_seating_change, |member| {
+            self.last_open_work_change.get(member).copied()
+        })
+    }
+
+    /// Capture seating and open-work revisions for confirmation before the
+    /// caller has selected a plan. Members appear in Formation Role order.
+    pub fn seating_revision_snapshot(&self) -> (usize, impl Iterator<Item = (&MemberId, usize)>) {
+        let members = self
+            .start_facts()
+            .definition
+            .roles
+            .iter()
+            .filter_map(|role| {
+                let member = self.occupant(&role.id)?;
+                let revision = self
+                    .last_open_work_change
+                    .get(member)
+                    .copied()
+                    .unwrap_or_default();
+                Some((member, revision))
+            });
+        (self.last_seating_change, members)
+    }
+
+    /// Build the expected revision for a plan from revisions captured at read
+    /// time. A missing Member revision represents no recorded open-work change.
+    pub fn seating_revision_from_snapshot(
+        changes: &[SeatingChange],
+        seating: usize,
+        mut open_work: impl FnMut(&MemberId) -> Option<usize>,
+    ) -> Vec<usize> {
         let mut members: Vec<_> = changes
             .iter()
             .filter_map(SeatingChange::withdrawal)
@@ -191,11 +223,11 @@ impl Run {
             .collect();
         members.sort_unstable_by(|left, right| left.0.cmp(&right.0));
         members.dedup();
-        std::iter::once(self.last_seating_change)
+        std::iter::once(seating)
             .chain(
                 members
                     .into_iter()
-                    .map(|member| self.last_open_work_change.get(member).copied().unwrap_or(0)),
+                    .map(|member| open_work(member).unwrap_or_default()),
             )
             .collect()
     }
@@ -444,5 +476,51 @@ impl Run {
             }
         }
         Ok(end)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_confirmed_revision_uses_only_unique_withdrawn_members_in_id_order() {
+        let role = RoleId("reviewer".into());
+        let binding = SeatBinding {
+            node_id: "node".into(),
+            pane_id: "pane".into(),
+            session_id: "session".into(),
+        };
+        let changes = [
+            SeatingChange::Transfer {
+                role: role.clone(),
+                outgoing: MemberId("z-member".into()),
+                successor: MemberId("successor".into()),
+                binding: binding.clone(),
+                assignments: Vec::new(),
+            },
+            SeatingChange::Add {
+                role: role.clone(),
+                member: MemberId("new-member".into()),
+                binding: binding.clone(),
+            },
+            SeatingChange::Reseat {
+                source: role.clone(),
+                destination: RoleId("tester".into()),
+                member: MemberId("a-member".into()),
+                binding,
+            },
+            SeatingChange::Vacate {
+                role,
+                member: MemberId("z-member".into()),
+            },
+        ];
+        let expected =
+            Run::seating_revision_from_snapshot(&changes, 11, |member| match member.0.as_str() {
+                "a-member" => None,
+                "z-member" => Some(7),
+                unexpected => panic!("Unexpected revision lookup for {unexpected}"),
+            });
+        assert_eq!(expected, [11, 0, 7]);
     }
 }
