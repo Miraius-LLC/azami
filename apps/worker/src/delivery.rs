@@ -2,13 +2,50 @@ use std::time::{Instant, SystemTime};
 
 use azami_agent_runtime::{AgentDefinition, NativeRoute};
 use azami_client::{
-    ClientError, ConnectedWorker, DeliveryReceipt, ReceiptSource, ReceiptStage,
-    RecordDeliveryReceiptRequest,
+    ClientError, ConnectedWorker, Delivery, DeliveryAction, DeliveryDeferralReason,
+    DeliveryReceipt, ReceiptSource, ReceiptStage, RecordDeliveryReceiptRequest,
+    ReportDeliveryDeferralRequest,
 };
 use azami_message::{HandoffAdapter, HandoffKey, HandoffOutcome};
 use azami_plugin::{
     HandoffEvidence, HostFuture, NonSubmissionReason, Submission, SubmissionOutcome,
 };
+
+/// Report an offer as pending when the Worker has no eligible native route.
+///
+/// # Errors
+/// Returns a protocol error for an invalid offer and propagates connection
+/// errors so the Worker can reconnect.
+pub async fn defer_unroutable_offer(
+    worker: &ConnectedWorker,
+    offer: Delivery,
+) -> Result<(), ClientError> {
+    match worker
+        .report_delivery_deferral(deferral_request(offer)?)
+        .await
+    {
+        Ok(_) => Ok(()),
+        Err(error @ ClientError::RunRejected(_)) => {
+            eprintln!("Delivery deferral rejected: {error}");
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn deferral_request(offer: Delivery) -> Result<ReportDeliveryDeferralRequest, ClientError> {
+    if offer.action.as_known() != Some(DeliveryAction::HandOff)
+        || offer.expected_session_id.is_empty()
+    {
+        return Err(ClientError::ProtocolIncompatible);
+    }
+    Ok(ReportDeliveryDeferralRequest {
+        command_id: format!("worker-deferred:{}", offer.delivery_id),
+        delivery_id: offer.delivery_id,
+        reason: DeliveryDeferralReason::NoEligibleNativeRoute.into(),
+        ..Default::default()
+    })
+}
 
 /// The live session adapter for a route declared in an agent definition.
 pub trait NativeDelivery: Send + Sync {
@@ -186,6 +223,45 @@ mod tests {
     use azami_plugin::{SessionId, TargetId};
 
     use super::*;
+
+    #[test]
+    fn repeated_unroutable_offers_keep_the_same_deferral_command() {
+        let offer = Delivery {
+            action: DeliveryAction::HandOff.into(),
+            delivery_id: "delivery-1".into(),
+            expected_session_id: "session-1".into(),
+            ..Default::default()
+        };
+        let first = deferral_request(offer.clone()).unwrap();
+        let repeated = deferral_request(offer).unwrap();
+
+        assert_eq!(first.command_id, "worker-deferred:delivery-1");
+        assert_eq!(repeated.command_id, first.command_id);
+        assert_eq!(first.delivery_id, "delivery-1");
+        assert_eq!(
+            first.reason.as_known(),
+            Some(DeliveryDeferralReason::NoEligibleNativeRoute)
+        );
+    }
+
+    #[test]
+    fn deferral_rejects_an_offer_without_an_expected_session_or_handoff_action() {
+        let mut offer = Delivery {
+            action: DeliveryAction::HandOff.into(),
+            ..Default::default()
+        };
+        assert!(matches!(
+            deferral_request(offer.clone()),
+            Err(ClientError::ProtocolIncompatible)
+        ));
+
+        offer.expected_session_id = "session-1".into();
+        offer.action = DeliveryAction::Reconcile.into();
+        assert!(matches!(
+            deferral_request(offer),
+            Err(ClientError::ProtocolIncompatible)
+        ));
+    }
 
     struct FakeRoute {
         outcomes: Mutex<VecDeque<SubmissionOutcome>>,

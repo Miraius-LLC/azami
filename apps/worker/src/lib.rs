@@ -9,7 +9,9 @@ mod observations;
 
 pub use catalog::product_catalog;
 pub use connection::{run_connection, run_connection_with_host};
-pub use delivery::{DeferralReason, DeliveryDisposition, NativeDelivery, route_delivery};
+pub use delivery::{
+    DeferralReason, DeliveryDisposition, NativeDelivery, defer_unroutable_offer, route_delivery,
+};
 pub use host::{ActiveHost, start_host};
 pub use member_credentials::{exchange_member_credential, request_member_credential};
 pub use observations::{WorkerObservations, verify_local_binding};
