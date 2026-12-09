@@ -183,7 +183,10 @@ async fn run_worker(
     let socket_environment = std::env::var_os(WORKER_PROVIDER_SOCKET_ENV);
     let invocation = Invocation {
         server_url: match action.as_ref() {
-            Some(WorkerCommand::Join { server }) => Some(server.clone()),
+            Some(WorkerCommand::Join { server }) => Some(
+                canonical_worker_origin(server)
+                    .ok_or_else(|| worker_failure(ClientError::EndpointRejected))?,
+            ),
             Some(WorkerCommand::Pairing { server } | WorkerCommand::Revoke { server, .. }) => {
                 // Preserve the client policy for the original CLI spelling.
                 Client::validate_endpoint(server).map_err(worker_failure)?;
@@ -202,17 +205,13 @@ async fn run_worker(
     )
     .map_err(worker_config_failure)?;
     let unary_deadline_ms = settings.unary_deadline_ms.value.get();
-    let configured_origin = settings
-        .server_url
-        .as_ref()
-        .map(|server| server.value.as_str());
+    let configured_origin = settings.server_url.as_ref().map(|server| &server.value);
     let explicit_origin =
         || configured_origin.ok_or_else(|| worker_failure(ClientError::InvalidConfiguration));
     match action {
         Some(WorkerCommand::Join { .. }) => {
             worker_deployment(deployment)?;
-            let origin = canonical_worker_origin(explicit_origin()?)
-                .ok_or_else(|| worker_failure(ClientError::EndpointRejected))?;
+            let origin = explicit_origin()?.origin().ascii_serialization();
             let target = CredentialTarget::new(&origin, CredentialScope::Worker)
                 .map_err(worker_config_failure)?;
             let issued = Client::enroll_worker(&origin, unary_deadline_ms, input_credential()?)
@@ -231,7 +230,7 @@ async fn run_worker(
                 return Err(Failure::InvalidArguments);
             }
             let client = Client::new(
-                explicit_origin()?,
+                explicit_origin()?.as_str(),
                 unary_deadline_ms,
                 Credential::Client(input_credential()?),
             )
@@ -251,7 +250,7 @@ async fn run_worker(
         }
         Some(WorkerCommand::Revoke { node, .. }) => {
             let client = Client::new(
-                explicit_origin()?,
+                explicit_origin()?.as_str(),
                 unary_deadline_ms,
                 Credential::Client(input_credential()?),
             )
@@ -260,7 +259,7 @@ async fn run_worker(
         }
         None => {
             let origin = match configured_origin {
-                Some(configured) => configured.to_owned(),
+                Some(configured) => configured.to_string(),
                 None => load_worker_origin(&origin_path).map_err(|error| {
                     if error.kind() == io::ErrorKind::NotFound {
                         worker_failure(ClientError::AuthenticationFailed)

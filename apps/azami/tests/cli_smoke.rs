@@ -844,9 +844,17 @@ fn assert_failure(stderr: &[u8], code: &str, retry_safe: bool, next: &str) {
 }
 
 #[test]
-fn worker_management_rejects_unapproved_origin_spellings_before_connecting() {
+fn worker_commands_reject_invalid_origins_before_connecting() {
     let fixture = ServerConfigFixture::new("worker-origin-spelling");
+    fixture.write("worker.toml", "[worker]\n");
     for args in [
+        &[
+            "worker",
+            "--config",
+            "worker.toml",
+            "join",
+            "http://127.0.0.1:1/path",
+        ][..],
         &["worker", "pairing", "http://127.1:4000"][..],
         &["worker", "revoke", "http://127.1:4000", "abcd"][..],
     ] {
