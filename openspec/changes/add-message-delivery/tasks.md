@@ -88,16 +88,10 @@ and 4.3.
 
 ## 4. Delivery latency and evidence
 
-- [ ] 4.1 Measure offer-to-result on the Worker and dispatch-to-Receipt
-  intervals on the server, separating route, session state, and Receipt
-  stage. Include counts for timeouts and unconfirmed results.
-  Compare controlled measurements to the provisional route budgets
-  in the design. Run deterministic behavioral tests in CI and keep
-  real-session timing advisory.
-- [ ] 4.2 Record conditions, fixtures, sample counts, percentiles, and
-  limitations under `docs/experiments/messaging/`. Link the evidence
-  from the decision record.
-- [ ] 4.3 Use the [shared single-host acceptance](../../../docs/roadmap/v0-0-2.md#v002-live-session-checks) evidence for both native routes.
+- [ ] 4.3 Use the [shared single-host acceptance](../../../docs/roadmap/v0-0-2.md#v002-live-session-checks) evidence for both native routes. Record available dispatch, handoff, and Receipt timestamps alongside route, stage, and submission evidence. Keep deterministic behavior and submission-count tests in CI.
+
+Controlled Delivery timing and recording work from tasks 4.1–4.2 moved to
+[Formation workflow measurements](../measure-formation-workflow/tasks.md#2-measure-native-delivery).
 
 ## Deferred after v0.0.2
 

@@ -63,10 +63,8 @@ part of 4.1 moved to
 [workflow localization](../localize-formation-workflow/tasks.md).
 The API server keeps typed error codes and does not render CLI messages.
 
-- [ ] 4.2 Record CLI help and Worker guidance latency with the paired
-  fixtures and budgets in the design. Verify output parity and record
-  Worker retired instructions per envelope, elapsed p50, p95, and p99,
-  A/A variation, sample counts, and the decision under `docs/experiments/`.
+Controlled CLI help and Worker guidance measurements from task 4.2
+moved to [Formation workflow measurements](../measure-formation-workflow/tasks.md#1-compare-cli-and-worker-rendering).
 
 ## Future Web UI
 

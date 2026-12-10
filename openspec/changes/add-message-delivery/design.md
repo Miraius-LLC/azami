@@ -266,35 +266,10 @@ reconnect. For the one-host v0.0.2 acceptance Run, demonstrate both
 native routes across a server restart, using recoverable evidence to
 verify one submission per Delivery. Also demonstrate visible deferral
 and a durable coordinator notice when no guaranteed route is available.
-Measure latency from the normal server and Worker entry points.
-Measure Worker-local offer-to-adapter-result with a monotonic clock.
-From one server clock, measure dispatch acceptance to persisted
-`received` and to persisted `turn_started` separately where each
-Receipt can be established. Keep queue insertion and hook-confirmed
-acceptance distinct. Count timeouts and missing Receipts separately
-from successful latency samples. Never subtract timestamps from
-different machines.
-
-Use a fixed text fixture, one in-flight Delivery, and the same
-server, Node, runtime configuration and initialized session state
-for comparable runs. Measure idle and busy sessions separately where
-the route supports both. Record the exact binaries, fixture digest,
-environment, warm-up and sample count. Report milliseconds, p50, p95
-and p99 with their sample counts and variability. Run an A/A baseline
-before attributing latency changes and compare only the same evidenced
-stage under equivalent conditions. Use these provisional p95 engineering targets for an idle, warm local
-session. They are initial budgets pending a measured baseline.
-
-| Route | Worker offer to adapter result | Server dispatch to evidenced Receipt |
-| --- | ---: | ---: |
-| Claude Code native | 250 ms | 2 s to `turn_started` |
-| Codex native queue | 250 ms | 2 s to `turn_started` |
-
-Run deterministic evidence and submission-count tests in CI. Measure
-the wall-clock budgets on a controlled host with real sessions and
-record misses. Busy sessions, unsupported routes and missing Receipts
-are reported separately. The timing numbers are advisory and do not
-gate shared CI.
+Collect available stage timestamps in the live acceptance record. Keep
+deterministic evidence and submission-count tests in CI. Controlled
+comparisons and advisory budgets moved to
+[Formation workflow measurements](../measure-formation-workflow/tasks.md#2-measure-native-delivery).
 
 For the Phase 1 acceptance in ADR 0007, verify supported Receipt
 stages separately. Each native route must show `sent` and matching
@@ -305,10 +280,9 @@ an already observed handoff without sending again. With possible input
 and no conclusive evidence, preserve the Delivery and its unknown
 outcome without submitting again.
 
-At implementation, save the method, omissions, results, and evidence
-under `docs/experiments/messaging/` following the
-[experiment guide](../../../docs/experiments/README.md#experiment-record)
-and link the result from the decision record.
+Keep route and recovery evidence with the
+[shared single-host acceptance record](../../../docs/experiments/formation/single-host-acceptance.md#assign-observe-delivery-and-report).
+The measurement follow-up owns the controlled performance records.
 
 ## Risks / Trade-offs
 

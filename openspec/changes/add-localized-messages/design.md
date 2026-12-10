@@ -290,34 +290,9 @@ and permits multiple client languages on one server.
 
 ## Verify latency and record the decision
 
-Measure CLI help from process launch through output completion, with
-separate English and Japanese samples. Apply the CLI budget to each
-language, using the same baseline invocation for both.
-Measure Worker guidance from decoded ledger facts through assembly of
-outbound bytes, before the adapter call. Compare the CLI baseline and
-candidate with the same invocation and capture output and exit status.
-Compare Worker rendering with an equivalent pre-rendered baseline using
-the same Delivery fixture, body bytes, and token. Verify byte equality
-for the Worker fixture and CLI contract parity. Record any intended
-differences in help prose.
-
-Pin revisions, fixture digests, machine and toolchain, release profile,
-cache state, and load. Measure one run at a time. Start with 30 A/A
-samples per side, then alternate at least 30 A/B samples per side.
-For Worker rendering use the median user-space retired instructions
-per envelope as the primary metric, measured with `perf stat -e
-instructions:u`. Subtract the paired pre-rendered baseline to report
-the added work in instructions per envelope. Use elapsed milliseconds
-at p50, p95, and p99 for CLI output completion and as supporting
-evidence for Worker rendering. Report sample counts and A/A spread.
-Investigate before adopting the implementation if a reproducible
-regression exceeds 5 ms at CLI p95 or if Worker rendering adds more than
-100,000 retired instructions per envelope. These initial budgets bound
-the added work before process exit or handoff. Effects within baseline
-variation are inconclusive. If counters are unavailable, leave the
-Worker CPU result unmeasured. Record the results under
-`docs/experiments/` and link the matching decision record. Web
-request latency belongs to the future localized Web implementation.
+Controlled CLI help and Worker guidance measurements moved to
+[Formation workflow measurements](../measure-formation-workflow/tasks.md#1-compare-cli-and-worker-rendering).
+Keep the current functional localization tests and guidance fixtures here.
 
 ## Migration plan
 
