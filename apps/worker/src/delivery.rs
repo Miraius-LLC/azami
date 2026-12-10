@@ -25,9 +25,9 @@ pub async fn defer_unroutable_offer(
     worker: &ConnectedWorker,
     offer: Delivery,
 ) -> Result<(), ClientError> {
-    report_offer_deferral(worker, deferral_request(offer)?)
+    OfferDeferralReason::NoEligibleRoute
+        .report(worker, offer)
         .await
-        .map(|_| ())
 }
 
 pub(crate) async fn defer_capacity_offer(
@@ -37,12 +37,7 @@ pub(crate) async fn defer_capacity_offer(
     if offer.action.as_known() != Some(DeliveryAction::HandOff) {
         return Ok(());
     }
-    report_offer_deferral(
-        worker,
-        deferral_request_with_reason(offer, DeliveryDeferralReason::WorkerAtCapacity)?,
-    )
-    .await
-    .map(|_| ())
+    OfferDeferralReason::AtCapacity.report(worker, offer).await
 }
 
 async fn report_offer_deferral(
@@ -72,14 +67,40 @@ pub(crate) fn delivery_refused(error: &ClientError) -> bool {
         )
 }
 
-fn deferral_request(offer: Delivery) -> Result<ReportDeliveryDeferralRequest, ClientError> {
-    deferral_request_with_reason(offer, DeliveryDeferralReason::NoEligibleNativeRoute)
+/// Reasons a Worker may report before requesting input admission.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OfferDeferralReason {
+    NoEligibleRoute,
+    BindingChanged,
+    AtCapacity,
 }
 
-fn deferral_request_with_reason(
+impl OfferDeferralReason {
+    /// Report the offer using its stable deferral command ID.
+    ///
+    /// # Errors
+    /// Returns a protocol error for an invalid offer and propagates
+    /// connection errors so the Worker can reconnect.
+    pub async fn report(
+        self,
+        worker: &ConnectedWorker,
+        offer: Delivery,
+    ) -> Result<(), ClientError> {
+        report_offer_deferral(worker, deferral_request(offer, self)?)
+            .await
+            .map(|_| ())
+    }
+}
+
+fn deferral_request(
     offer: Delivery,
-    reason: DeliveryDeferralReason,
+    reason: OfferDeferralReason,
 ) -> Result<ReportDeliveryDeferralRequest, ClientError> {
+    let reason = match reason {
+        OfferDeferralReason::NoEligibleRoute => DeliveryDeferralReason::NoEligibleNativeRoute,
+        OfferDeferralReason::BindingChanged => DeliveryDeferralReason::BindingChanged,
+        OfferDeferralReason::AtCapacity => DeliveryDeferralReason::WorkerAtCapacity,
+    };
     if offer.action.as_known() != Some(DeliveryAction::HandOff)
         || offer.expected_session_id.is_empty()
     {
@@ -451,23 +472,34 @@ pub(super) mod tests {
     use super::*;
 
     #[test]
-    fn repeated_unroutable_offers_keep_the_same_deferral_command() {
+    fn reportable_deferrals_keep_the_same_command_on_retry() {
         let offer = Delivery {
             action: DeliveryAction::HandOff.into(),
             delivery_id: "delivery-1".into(),
             expected_session_id: "session-1".into(),
             ..Default::default()
         };
-        let first = deferral_request(offer.clone()).unwrap();
-        let repeated = deferral_request(offer).unwrap();
-
-        assert_eq!(first.command_id, "worker-deferred:delivery-1");
-        assert_eq!(repeated.command_id, first.command_id);
-        assert_eq!(first.delivery_id, "delivery-1");
-        assert_eq!(
-            first.reason.as_known(),
-            Some(DeliveryDeferralReason::NoEligibleNativeRoute)
-        );
+        for (local, wire) in [
+            (
+                OfferDeferralReason::NoEligibleRoute,
+                DeliveryDeferralReason::NoEligibleNativeRoute,
+            ),
+            (
+                OfferDeferralReason::BindingChanged,
+                DeliveryDeferralReason::BindingChanged,
+            ),
+            (
+                OfferDeferralReason::AtCapacity,
+                DeliveryDeferralReason::WorkerAtCapacity,
+            ),
+        ] {
+            let first = deferral_request(offer.clone(), local).unwrap();
+            let repeated = deferral_request(offer.clone(), local).unwrap();
+            assert_eq!(first.command_id, "worker-deferred:delivery-1");
+            assert_eq!(repeated, first);
+            assert_eq!(first.delivery_id, "delivery-1");
+            assert_eq!(first.reason.as_known(), Some(wire));
+        }
     }
 
     #[test]
@@ -477,14 +509,14 @@ pub(super) mod tests {
             ..Default::default()
         };
         assert!(matches!(
-            deferral_request(offer.clone()),
+            deferral_request(offer.clone(), OfferDeferralReason::NoEligibleRoute),
             Err(ClientError::ProtocolIncompatible)
         ));
 
         offer.expected_session_id = "session-1".into();
         offer.action = DeliveryAction::Reconcile.into();
         assert!(matches!(
-            deferral_request(offer),
+            deferral_request(offer, OfferDeferralReason::NoEligibleRoute),
             Err(ClientError::ProtocolIncompatible)
         ));
     }

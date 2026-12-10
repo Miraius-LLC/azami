@@ -15,8 +15,8 @@ pub use connection::{
 #[cfg(unix)]
 pub use delivery::hook_receipts;
 pub use delivery::{
-    DeferralReason, DeliveryDisposition, DeliveryInputGate, NativeDelivery, defer_unroutable_offer,
-    route_delivery, select_native_route,
+    DeferralReason, DeliveryDisposition, DeliveryInputGate, NativeDelivery, OfferDeferralReason,
+    defer_unroutable_offer, route_delivery, select_native_route,
 };
 pub use host::{ActiveHost, start_host};
 pub use member_credentials::{
