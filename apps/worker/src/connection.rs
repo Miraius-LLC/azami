@@ -147,7 +147,7 @@ async fn run_connection_inner(
         tokio::select! {
             biased;
             () = stop_intake.notified() => pending().await,
-            result = receipts.collect(receive_receipt) => result,
+            result = receipts.collect(receive_receipt, timing.reconnect_initial_delay) => result,
         }
     };
     tokio::select! {
@@ -438,9 +438,16 @@ impl HookReceiptSlot {
     async fn collect(
         &self,
         mut receive: impl AsyncFnMut() -> Result<RecordDeliveryReceiptRequest, ClientError>,
+        retry_delay: Duration,
     ) -> Result<(), ClientError> {
         loop {
-            let request = receive().await?;
+            let request = match receive().await {
+                Err(error) if error.retry_safe() => {
+                    sleep(retry_delay).await;
+                    continue;
+                }
+                result => result?,
+            };
             *self.pending.lock().expect("hook Receipt slot") = Some(request);
             self.ready.notify_one();
             self.settled.notified().await;
@@ -666,6 +673,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_transient_hook_accept_error_does_not_stop_receipt_intake() {
+        let slot = HookReceiptSlot::default();
+        let expected = RecordDeliveryReceiptRequest {
+            command_id: "hook-turn-started:after-accept-error".into(),
+            ..Default::default()
+        };
+        let mut inputs = [Err(ClientError::Unavailable), Ok(expected.clone())].into_iter();
+        let intake = slot.collect(
+            async || inputs.next().expect("only two socket reads"),
+            Duration::ZERO,
+        );
+        let result = tokio::select! {
+            result = intake => result.map(|()| None),
+            () = slot.ready.notified() => Ok(slot.pending.lock().unwrap().clone()),
+        };
+        assert_eq!(result, Ok(Some(expected)));
+
+        let stopped = slot.collect(
+            async || Err(ClientError::InvalidConfiguration),
+            Duration::ZERO,
+        );
+        assert_eq!(stopped.await, Err(ClientError::InvalidConfiguration));
+    }
+
+    #[tokio::test]
     async fn an_unacknowledged_hook_receipt_is_retried_without_another_socket_read() {
         let stop = tokio::sync::Notify::new();
         let request = RecordDeliveryReceiptRequest {
@@ -674,7 +706,10 @@ mod tests {
         };
         let slot = HookReceiptSlot::default();
         let mut local_report = Some(request.clone());
-        let intake = slot.collect(async || Ok(local_report.take().expect("only one socket read")));
+        let intake = slot.collect(
+            async || Ok(local_report.take().expect("only one socket read")),
+            Duration::ZERO,
+        );
         let reconnect = async {
             let failed = forward_receipts(&stop, &slot, async |submitted| {
                 assert_eq!(submitted, request);
@@ -755,22 +790,25 @@ mod tests {
         ]
         .into_iter();
         let slot = HookReceiptSlot::default();
-        let intake = slot.collect(async || {
-            let id = offers
-                .next()
-                .expect("the accepted receipt stops the fixture");
-            Ok(RecordDeliveryReceiptRequest {
-                command_id: id.into(),
-                receipt: DeliveryReceipt {
-                    delivery_id: id.into(),
-                    stage: ReceiptStage::TurnStarted.into(),
-                    source: ReceiptSource::AgentHook.into(),
+        let intake = slot.collect(
+            async || {
+                let id = offers
+                    .next()
+                    .expect("the accepted receipt stops the fixture");
+                Ok(RecordDeliveryReceiptRequest {
+                    command_id: id.into(),
+                    receipt: DeliveryReceipt {
+                        delivery_id: id.into(),
+                        stage: ReceiptStage::TurnStarted.into(),
+                        source: ReceiptSource::AgentHook.into(),
+                        ..Default::default()
+                    }
+                    .into(),
                     ..Default::default()
-                }
-                .into(),
-                ..Default::default()
-            })
-        });
+                })
+            },
+            Duration::ZERO,
+        );
         let submit = forward_receipts(&stop, &slot, async |request| {
             let event = worker.record_delivery_receipt(request).await?;
             assert_eq!(event, "recorded");

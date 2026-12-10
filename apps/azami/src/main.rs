@@ -530,7 +530,7 @@ async fn run_worker(
                     let request = hook_listener
                         .receive(hook_deadline)
                         .await
-                        .map_err(|_| ClientError::Unavailable)?;
+                        .map_err(hook_accept_error)?;
                     if let Some(host) = host.as_deref()
                         && let Ok(Some(request)) = tokio::time::timeout(
                             hook_deadline,
@@ -572,6 +572,44 @@ async fn run_worker(
                 retry_command: deployment.is_none().then_some("azami worker"),
             })
         }
+    }
+}
+
+#[cfg(unix)]
+fn hook_accept_error(error: io::Error) -> ClientError {
+    // ENFILE and EMFILE have these values on Linux and macOS. Stable Rust
+    // does not expose the corresponding ErrorKind yet.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if matches!(error.raw_os_error(), Some(23 | 24)) {
+        return ClientError::Unavailable;
+    }
+
+    match error.kind() {
+        io::ErrorKind::Interrupted
+        | io::ErrorKind::WouldBlock
+        | io::ErrorKind::ConnectionAborted
+        | io::ErrorKind::ConnectionReset
+        | io::ErrorKind::OutOfMemory => ClientError::Unavailable,
+        _ => ClientError::InvalidConfiguration,
+    }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn hook_accept_errors_distinguish_retryable_and_fatal_failures() {
+    for kind in [io::ErrorKind::Interrupted, io::ErrorKind::ConnectionAborted] {
+        assert_eq!(hook_accept_error(kind.into()), ClientError::Unavailable);
+    }
+    assert_eq!(
+        hook_accept_error(io::ErrorKind::InvalidInput.into()),
+        ClientError::InvalidConfiguration
+    );
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    for errno in [23, 24] {
+        assert_eq!(
+            hook_accept_error(io::Error::from_raw_os_error(errno)),
+            ClientError::Unavailable
+        );
     }
 }
 
