@@ -258,7 +258,7 @@ async fn run_connections(
             () = &mut shutdown => return Ok(()),
             () = sleep(reconnect_wait(delay, timing.reconnect_max_delay)) => {}
         }
-        delay = delay.saturating_mul(2).min(timing.reconnect_max_delay);
+        delay = next_retry_delay(delay, timing.reconnect_max_delay);
     }
 }
 
@@ -651,6 +651,10 @@ fn should_reconnect(failure: ClientError) -> bool {
         || failure.code() == "worker_delivery_connection_expired"
 }
 
+pub(super) fn next_retry_delay(delay: Duration, maximum: Duration) -> Duration {
+    delay.saturating_mul(2).min(maximum)
+}
+
 fn reconnect_wait(delay: Duration, maximum: Duration) -> Duration {
     let room_ms = (maximum - delay).min(delay).as_millis() as u64;
     let jitter = RandomState::new().hash_one(()) % room_ms.saturating_add(1);
@@ -670,6 +674,31 @@ mod tests {
             },
             "generation",
         )
+    }
+
+    #[test]
+    fn retry_delay_doubles_until_the_cap_and_saturates() {
+        let maximum = Duration::from_millis(250);
+        let mut delay = Duration::from_millis(100);
+        for expected in [200, 250, 250] {
+            delay = next_retry_delay(delay, maximum);
+            assert_eq!(delay, Duration::from_millis(expected));
+        }
+        assert_eq!(
+            next_retry_delay(Duration::MAX / 2 + Duration::from_nanos(1), Duration::MAX),
+            Duration::MAX,
+        );
+    }
+
+    #[test]
+    fn reconnect_jitter_stays_within_the_current_delay_and_cap() {
+        let maximum = Duration::from_millis(250);
+        for millis in [100, 200, 250] {
+            let delay = Duration::from_millis(millis);
+            let upper = delay.saturating_mul(2).min(maximum);
+            assert!((delay..=upper).contains(&reconnect_wait(delay, maximum)));
+        }
+        assert_eq!(reconnect_wait(maximum, maximum), maximum);
     }
 
     #[tokio::test]

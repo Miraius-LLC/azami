@@ -11,7 +11,7 @@ use azami_plugin::{
     ContinuityLost, HostUnavailable, ObservationChange, PaneObservation, WorkerHost, WorkerProvider,
 };
 
-use crate::{activate_provider, observations::WorkerObservations};
+use crate::{activate_provider, connection::next_retry_delay, observations::WorkerObservations};
 
 /// An active provider and its initial local observation subscription.
 pub struct ActiveHost {
@@ -116,7 +116,7 @@ impl ObservationReports {
                 // Each successful report ends this retry sequence.
                 Err(ContinuityLost::Disconnected) => {
                     wait(delay).await;
-                    delay = delay.saturating_mul(2).min(timing.reconnect_max_delay);
+                    delay = next_retry_delay(delay, timing.reconnect_max_delay);
                 }
                 result => return result,
             }
