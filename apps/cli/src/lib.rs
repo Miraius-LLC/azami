@@ -99,8 +99,6 @@ pub enum Command {
         #[command(subcommand)]
         action: Option<WorkerCommand>,
     },
-    /// Serve the MCP endpoint over standard input and output (planned).
-    Mcp,
 }
 
 #[derive(Args)]

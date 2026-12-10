@@ -2,8 +2,7 @@
 
 These conventions describe the intended CLI. Run `azami --help` and
 `azami server --help` for the commands and options available in the
-installed executable. The Worker and MCP service commands are placeholders
-until their runtimes are wired.
+installed executable. MCP tools are planned after v0.0.2.
 
 ## Agent-first interface
 
@@ -24,9 +23,8 @@ Rank commands by how often agents use them. Put the short agent verbs first,
 followed by orchestration and then administration.
 
 Users install one executable, `azami`. Run the central server with
-`azami server`, the node worker with `azami worker`, and the MCP endpoint over
-standard input and output with `azami mcp`. These are top-level service
-subcommands. The central server serves the web UI.
+`azami server` and the node worker with `azami worker`. The central
+server will also serve the web UI.
 
 Provide a JSON output mode. Accept secrets through standard input or environment
 variables. Keep secrets out of argv. For non-interactive authentication, read
@@ -77,7 +75,7 @@ provide help, diagnosis, or manual recovery.
 | `invalid_arguments` | 2 | No | See the help command supplied with the diagnostic. Run help is available through `azami run start --help`, `azami run seat --help`, and `azami run end --help`. Status uses `azami status --help`. General and migration help are available through `azami --help` and `azami server migrate --help`. |
 | `readiness_check_failed` | 4 | Yes | See `azami server --help` and check the listener and server settings before probing again. |
 | `readiness_starting` | 16 | Yes | Wait for `Server listening`, then repeat `azami server --check-ready` with the same server settings. |
-| `not_implemented` | 69 | No | See `azami mcp --help` for the MCP placeholder. |
+| `not_implemented` | 69 | No | See `azami worker --help` for available Worker operations. |
 | `output_failed` | 74 | No | Check the output destination and inspect the command's effects before retrying. See `azami --help`. |
 | `invalid_configuration` | 78 | No | Use `azami config explain` and correct the source named in the diagnostic. |
 
@@ -140,9 +138,8 @@ for deployment files and listener overrides.
 ## Setup and remote access
 
 `azami setup` is interactive for people and fully non-interactive through flags
-or a TOML file for agents and CI. Each node installs its own skills and MCP
-registrations for Claude Code and Codex using setup or the manual install
-command. The server does not push skills to nodes.
+or a TOML file for agents and CI. Each node installs its own skills for Claude Code and Codex using setup
+or the manual install command. MCP registration follows when tools ship. The server does not push skills to nodes.
 
 Remote use over a private network is a first-class path. Setup lists a detected
 Tailscale address first among listen-address choices. Detect it using
@@ -161,8 +158,8 @@ carry the server address and a scoped token.
 | `azami update [target]` | Update one target when supplied, or azami and every external plugin when omitted. |
 
 Plugin targets include a name such as `herdr`, a local path such as `./path`,
-and `github:owner/repo[@version]`. Use `skills` for azami's own skills and
-`mcp` for provider MCP registration.
+and `github:owner/repo[@version]`. Use `skills` for azami's own skills.
+The `mcp` registration target is planned alongside the MCP tools.
 
 Nest plugin `list`, `enable`, and `disable` under `azami config`. Track
 installed plugins in a registry. Installing a plugin and enabling it are
@@ -220,7 +217,7 @@ When the server is unreachable, offer no dynamic candidates and stay silent.
 - Reject clap inputs for observable revision, session, and pane values and any generic `-c key=value` override.
 - Compare generated help and static completion with the clap definitions, then exercise the parser for listed commands and flags.
 - Check that top-level help lists agent verbs first, followed by orchestration and administration, with `completion` in the administration group and plugin controls under `config`.
-- Check that the distribution supplies one `azami` executable with `server`, `worker`, and `mcp` subcommands, then verify stdio MCP and the server's web UI entry point.
+- Check that the distribution supplies one `azami` executable with `server` and `worker` subcommands. Verify the web UI entry point when it ships.
 - Exercise each declared failure kind, checking the enum code, retry safety, next commands, and exit code.
 - Compare a failing check with timeout and resource exhaustion, and verify retries reuse the candidate and work item.
 - Submit heavy work beyond a node's concurrency limit and verify the server queues the excess.
@@ -237,10 +234,10 @@ When the server is unreachable, offer no dynamic candidates and stay silent.
 
 ## Proposed top-level subcommands
 
-These 19 entries follow the order of agent use. The frequent agent verbs come
+The frequent agent verbs come
 first, followed by orchestration. The administration group starts at `setup`.
 It includes `completion` near `doctor` and ends with the less frequently invoked
-service commands `server`, `worker`, and `mcp`.
+service commands `server` and `worker`.
 
 | Subcommand | Purpose |
 | --- | --- |
@@ -262,7 +259,6 @@ service commands `server`, `worker`, and `mcp`.
 | `doctor` | Diagnose PATH and completion and print fixes. |
 | `server` | Run the central server. |
 | `worker` | Run the node worker. |
-| `mcp` | Run the MCP endpoint over standard input and output. |
 
 ### Open questions
 

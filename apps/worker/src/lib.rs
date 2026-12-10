@@ -17,7 +17,7 @@ pub use member_credentials::{exchange_member_credential, request_member_credenti
 pub use observations::{WorkerObservations, verify_local_binding};
 
 /// Shared server failure classification for this surface.
-pub use azami_client::{ClientError as ServerFailure, RecoveryAction};
+pub use azami_client::ClientError as ServerFailure;
 
 use azami_config::ResolvedSettings;
 use azami_plugin::{HostUnavailable, ProviderSettings, WorkerHost, WorkerProvider};

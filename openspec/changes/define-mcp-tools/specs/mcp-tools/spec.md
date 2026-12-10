@@ -1,5 +1,9 @@
 # MCP tools delta
 
+## Purpose
+
+Define the Formation MCP endpoint planned after v0.0.2.
+
 ## ADDED Requirements
 
 ### Requirement: Publish the Phase 1 MCP tool allowlist

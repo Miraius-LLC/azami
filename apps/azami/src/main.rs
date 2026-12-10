@@ -179,7 +179,6 @@ async fn run(
             write_run_status(&client, run, io::stdout().lock(), json, language).await
         }
         Command::Worker { config, action } => run_worker(config.as_deref(), action, json).await,
-        Command::Mcp => Err(Failure::McpUnavailable),
     }
 }
 

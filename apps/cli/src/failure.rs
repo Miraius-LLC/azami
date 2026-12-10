@@ -41,7 +41,6 @@ pub enum Failure {
         retry_command: Option<&'static str>,
     },
     WorkerCredentialStore,
-    McpUnavailable,
     OutputFailed(#[source] std::io::Error),
     Client {
         error: ClientError,
@@ -144,14 +143,7 @@ impl Failure {
             Self::ReadinessStarting { retry_command } => {
                 ("readiness_starting", true, retry_command.as_str(), 16)
             }
-            Self::WorkerUnavailable | Self::McpUnavailable => {
-                let next = if matches!(self, Self::WorkerUnavailable) {
-                    "azami worker --help"
-                } else {
-                    "azami mcp --help"
-                };
-                ("not_implemented", false, next, 69)
-            }
+            Self::WorkerUnavailable => ("not_implemented", false, "azami worker --help", 69),
             Self::Worker {
                 error,
                 retry_command,
@@ -267,7 +259,6 @@ impl Failure {
             }
             Self::WorkerUnavailable => "cli-error-worker-not-implemented".to_owned(),
             Self::WorkerCredentialStore => "cli-error-worker-credential-store".to_owned(),
-            Self::McpUnavailable => "cli-error-mcp-not-implemented".to_owned(),
             Self::RunEnd {
                 error: ClientError::OutcomeUnknown,
                 ..

@@ -1,7 +1,7 @@
 //! Central server for the Formation ledger and its client API.
 
 pub use azami_formation as formation;
-pub use azami_storage::{MigrationFailure, MigrationRemediation, StorageError};
+pub use azami_storage::{MigrationRemediation, StorageError};
 
 mod config;
 pub mod formation_reads;

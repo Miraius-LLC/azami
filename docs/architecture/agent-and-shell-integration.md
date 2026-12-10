@@ -7,9 +7,8 @@ current development build.
 ## One executable
 
 Install and update a single `azami` executable. Run the central service
-with `azami server` and the node worker with `azami worker`. The server
-serves the Web UI. Agent providers launch `azami mcp` from the same
-executable and communicate with it over standard input and output.
+with `azami server` and the node worker with `azami worker`. The same
+executable will also provide the Web UI and the planned MCP endpoint.
 
 ## Provider usage limits
 
@@ -28,21 +27,22 @@ absolute timestamp when the time can be resolved.
 
 ## CLI, skills, and MCP
 
-The CLI is the primary interface for agents. azami also exposes tools
-through the Model Context Protocol (MCP) for providers that use it. azami
-skills teach agents when and how to use the CLI. MCP registration connects
-the provider to the `azami mcp` command.
+The CLI is the primary interface for agents. azami skills teach agents
+when and how to use it. Providers that use MCP can register the
+[planned endpoint](../../openspec/changes/define-mcp-tools/specs/mcp-tools/spec.md)
+when the tools ship after v0.0.2.
 
 Set up each node where Claude Code or Codex runs. Interactive `azami setup`
-offers to install the skills and register MCP with the chosen provider.
+will offer to install the skills and, once available, register MCP with
+the chosen provider.
 Run setup non-interactively with flags or a TOML file to make those same
 choices in automation and CI. The node running setup applies the changes
 locally.
 
 Use the same install verbs when managing these targets individually.
-Run `azami install skills` to install azami's skills and `azami install mcp`
-to register MCP. Use `azami uninstall skills` or `azami uninstall mcp` to
-remove the corresponding target. Both bundled integrations follow the
+The planned `azami install skills` and `azami uninstall skills` manage
+local skills. The MCP design uses `azami install mcp` and
+`azami uninstall mcp` to manage registration once the tools ship. Both bundled integrations follow the
 executable's version. The first run of a new version reconciles them.
 [ADR 0006](../adr/0006-plugins.md) defines the installation and update lifecycle.
 
@@ -71,11 +71,11 @@ for setup and remote access.
 
 1. With azami installed, run `azami setup` on the node where your agent runs.
 2. Choose your provider and let setup install the azami skills and register
-   MCP. Keep the default **No** at the shell prompt to leave your startup
+   MCP when available. Keep the default **No** at the shell prompt to leave your startup
    file as it is, or opt in to let setup configure it for you.
 3. Run `azami doctor` to check that the shell can find azami and that
    completion is available. Your agent can use the CLI for azami operations
-   and use MCP through the provider you registered.
+   and use MCP through the registered provider when available.
 
 ## Herdr Formation picker
 

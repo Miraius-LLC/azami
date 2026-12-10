@@ -3,7 +3,7 @@ use std::process::Command;
 #[test]
 fn executable_and_server_help_are_available() {
     for (args, entries) in [
-        (&["--help"][..], &["config", "server", "worker", "mcp"][..]),
+        (&["--help"][..], &["config", "server", "worker"][..]),
         (&["--version"][..], &["azami"][..]),
         (
             &["worker", "--help"][..],
@@ -32,6 +32,7 @@ fn executable_and_server_help_are_available() {
         );
         let help = String::from_utf8(output.stdout).expect("help should be UTF-8");
         assert!(!help.contains("--database-url"));
+        assert!(!help.split_whitespace().any(|word| word == "mcp"));
         for entry in entries {
             assert!(help.contains(entry), "azami {args:?} should list {entry}");
         }
@@ -316,52 +317,38 @@ fn executable_rejects_missing_repeated_and_misplaced_language_flags() {
 #[test]
 fn json_diagnostics_remain_english_across_display_languages() {
     let fixture = ServerConfigFixture::new("json-diagnostics");
-    for (name, status, code, english, japanese, next) in [
-        (
-            "worker",
-            12,
-            "client_authentication_failed",
-            "The server rejected the Client or Worker credential.",
-            "サーバーが Client または Worker の資格情報を拒否しました。",
-            "azami worker join --help",
-        ),
-        (
-            "mcp",
-            69,
-            "not_implemented",
-            "The MCP endpoint over standard input and output",
-            "標準入出力",
-            "azami mcp --help",
-        ),
-    ] {
-        let run = |language, json| {
-            let mut command = fixture.azami();
-            command.args(["--lang", language]);
-            if json {
-                command.arg("--json");
-            }
-            let output = command.arg(name).output().unwrap();
-            assert_eq!(output.status.code(), Some(status), "{output:?}");
-            assert!(output.stdout.is_empty(), "{output:?}");
-            String::from_utf8(output.stderr).unwrap()
-        };
+    let run = |language, json| {
+        let mut command = fixture.azami();
+        command.args(["--lang", language]);
+        if json {
+            command.arg("--json");
+        }
+        let output = command.arg("worker").output().unwrap();
+        assert_eq!(output.status.code(), Some(12), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        String::from_utf8(output.stderr).unwrap()
+    };
 
-        let en = run("en", true);
-        assert_eq!(en, run("ja", true));
-        assert!(en.starts_with('{'), "{en}");
-        assert!(en.contains(english), "{en}");
-        assert!(en.contains(&format!(r#""code":"{code}""#)), "{en}");
-        assert!(en.contains(&format!(r#""exit_code":{status}"#)), "{en}");
-        assert!(en.contains(r#""retry_safe":false"#), "{en}");
-        assert!(
-            en.contains(&format!(r#""next_commands":["{next}"]"#)),
-            "{en}"
-        );
-        let terminal = run("en", false);
-        assert!(terminal.contains(english), "{terminal}");
-        let terminal = run("ja", false);
-        assert!(terminal.contains(japanese), "{terminal}");
-    }
+    let english = "The server rejected the Client or Worker credential.";
+    let japanese = "サーバーが Client または Worker の資格情報を拒否しました。";
+    let en = run("en", true);
+    assert_eq!(en, run("ja", true));
+    assert!(en.starts_with('{'), "{en}");
+    assert!(en.contains(english), "{en}");
+    assert!(
+        en.contains(r#""code":"client_authentication_failed""#),
+        "{en}"
+    );
+    assert!(en.contains(r#""exit_code":12"#), "{en}");
+    assert!(en.contains(r#""retry_safe":false"#), "{en}");
+    assert!(
+        en.contains(r#""next_commands":["azami worker join --help"]"#),
+        "{en}"
+    );
+    let terminal = run("en", false);
+    assert!(terminal.contains(english), "{terminal}");
+    let terminal = run("ja", false);
+    assert!(terminal.contains(japanese), "{terminal}");
 }
 
 #[test]
@@ -473,7 +460,7 @@ fn rejects_api_and_health_port_conflict_before_binding() {
 }
 
 #[test]
-fn executable_reports_argument_and_unavailable_command_failures() {
+fn executable_reports_argument_and_worker_authentication_failures() {
     let fixture = ServerConfigFixture::new("process-exit-codes");
     for (args, status, code, next) in [
         (
@@ -488,7 +475,7 @@ fn executable_reports_argument_and_unavailable_command_failures() {
             "client_authentication_failed",
             "azami worker join --help",
         ),
-        (&["mcp"][..], 69, "not_implemented", "azami mcp --help"),
+        (&["mcp"][..], 2, "invalid_arguments", "azami --help"),
     ] {
         let output = fixture
             .azami()

@@ -37,7 +37,7 @@ azami-plugin = { path = "packages/plugin" }
 azami-storage = { path = "packages/storage" }
 azami-server = { path = "apps/server" }
 azami-plugin-herdr = { path = "plugins/herdr" }
-clap = { version = "4.6", features = ["derive", "env"] }
+clap = { version = "4.6", features = ["derive"] }
 sqlx = { version = "=0.9.1", default-features = false, features = ["macros", "migrate", "postgres", "runtime-tokio", "sqlite-bundled", "tls-rustls-ring-webpki"] }
 tokio = { version = "1.54", features = ["macros", "rt-multi-thread", "signal", "net", "time"] }
 axum = { version = "0.8", features = ["http2"] }

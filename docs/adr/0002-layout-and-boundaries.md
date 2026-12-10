@@ -37,8 +37,8 @@ release process generates the Homebrew formula for a separate tap repository.
 
 Install one `azami` executable. The `azami server` and `azami worker`
 subcommands start the central server and the Worker, respectively.
-`azami mcp` serves MCP over standard input and output. The server serves
-the web UI from the same executable.
+The same executable will serve the web UI through the server and
+provide an MCP endpoint over standard input and output when the tools ship.
 
 `apps/cli`, `apps/server`, `apps/worker`, and `apps/mcp` are libraries
 with the dependency boundaries below. Only the thin `azami` binary crate

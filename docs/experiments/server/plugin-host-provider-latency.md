@@ -2,7 +2,7 @@
 
 ## Questions and conditions
 
-Record the elapsed latency of the bundled Herdr provider's initial
+The historical runs recorded the elapsed latency of the bundled Herdr provider's initial
 snapshot and the local guarded submission contract as reference values.
 The snapshot fixture starts an explicit subscription and reads one pane
 from a separate Unix socket connection. The submission fixture presents a
@@ -22,15 +22,17 @@ snapshot. The submission boundary ends when the provider returns the
 fake host's result. Worker-to-server transfer, server projection, picker
 refresh, and native Herdr guarded submission require separate workloads.
 
-## Reproduce
+## Reproduce the snapshot measurement
 
 ```sh
-cargo test --locked --release -p azami-plugin-herdr measure_provider_ -- --ignored --nocapture --test-threads=1
+cargo test --locked --release -p azami-plugin-herdr measure_provider_snapshot -- --ignored --nocapture --test-threads=1
 ```
 
-The test fixtures use a single pane `w1:p1` named `fixture` and a
-matching session named `bound`. The exact wire and submission fixtures are
-defined in the tests beside the provider code.
+The snapshot uses a single pane `w1:p1` named `fixture`. The historical
+submission fixture remains reproducible at `c5a358c` with the same command
+and the filter `measure_provider_guarded_submission`. The bundled host
+reports submission as unavailable while the deadline is still open and
+reports a definitive non-submission when the deadline has expired.
 
 ## Integration cases
 
@@ -65,8 +67,8 @@ boundaries for the dependent changes.
   deferral reason in both views for a host without the guard. A confirmed
   handoff is evidence of input admission. An uncertain result requires
   reconciliation of the original attempt.
-- **Guard enforcement.** The fake host exercises a guarded handoff and a
-  session replacement at the input boundary. The native success case
+- **Guard enforcement.** The historical fake host exercised a guarded handoff
+  and a session replacement at the input boundary. The native success case
   requires a Herdr host with a documented expected-session precondition.
 
 ## Observations
@@ -107,8 +109,8 @@ starts before `WorkerObservations::subscribe` and ends after
 snapshot, Worker view construction, and the lookup. Fixture setup, pane
 equality checking, and view teardown are outside the interval.
 
-Rerun the two provider cases on the same machine with the same release
-profile, warm-up, and sample count. The provider snapshot uses the
+The historical run repeated both provider cases on the same machine with
+the same release profile, warm-up, and sample count. The provider snapshot uses the
 existing one-pane Unix socket fixture. The guarded submission fixture
 uses target `pane`, session `bound`, text `text`, and a five-second
 deadline created before each timed submission. The fake guard confirms
@@ -117,8 +119,11 @@ counts. No real input is sent.
 
 ```sh
 cargo test --locked --release -p azami-worker --test observations measure_worker_snapshot_to_current -- --ignored --exact --nocapture --test-threads=1
-cargo test --locked --release -p azami-plugin-herdr measure_provider_ -- --ignored --nocapture --test-threads=1
+cargo test --locked --release -p azami-plugin-herdr measure_provider_snapshot -- --ignored --nocapture --test-threads=1
 ```
+
+To reproduce the historical guarded submission alongside these two cases,
+use `d672c16` and the historical filter above.
 
 The test cases each discard 20 warm-up iterations and report nearest-rank
 p50, p95, and p99 from 200 samples. These timings use different fixtures
