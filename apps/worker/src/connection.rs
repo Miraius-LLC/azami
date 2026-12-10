@@ -579,7 +579,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_invalid_hook_receipt_does_not_stop_the_next_receipt() {
+    async fn refused_hook_receipts_do_not_stop_the_next_receipt() {
         let (worker, server) = crate::delivery::tests::connect_fixture_worker(vec![
             (
                 "/azami.v1.WorkerService/RecordDeliveryReceipt",
@@ -596,6 +596,13 @@ mod tests {
             ),
             (
                 "/azami.v1.WorkerService/RecordDeliveryReceipt",
+                "400 Bad Request",
+                "application/json",
+                br#"{"code":"failed_precondition","message":"ledger_event_kind_unavailable"}"#
+                    .to_vec(),
+            ),
+            (
+                "/azami.v1.WorkerService/RecordDeliveryReceipt",
                 "200 OK",
                 "application/proto",
                 b"\x0a\x08recorded".to_vec(),
@@ -604,7 +611,13 @@ mod tests {
         .await;
         use azami_client::{DeliveryReceipt, ReceiptSource, ReceiptStage};
         let stop = tokio::sync::Notify::new();
-        let mut offers = ["wrong-session", "conflicting-replay", "right-session"].into_iter();
+        let mut offers = [
+            "wrong-session",
+            "conflicting-replay",
+            "old-reader",
+            "right-session",
+        ]
+        .into_iter();
         forward_receipts(
             &stop,
             async || {

@@ -64,6 +64,7 @@ pub(crate) fn delivery_refused(error: &ClientError) -> bool {
                 | "run_ended"
                 | "delivery_destination_changed"
                 | "delivery_input_already_admitted"
+                | "ledger_event_kind_unavailable"
         )
 }
 
@@ -1491,8 +1492,7 @@ pub(super) mod tests {
         assert_eq!(deadline.persist_deferral(&worker).await, Ok(None));
         let expired = defer_capacity_offer(&worker, offer()).await.unwrap_err();
         assert_eq!(expired.code(), "worker_delivery_connection_expired");
-        let unapplied = defer_capacity_offer(&worker, offer()).await.unwrap_err();
-        assert_eq!(unapplied.code(), "ledger_event_kind_unavailable");
+        assert_eq!(defer_capacity_offer(&worker, offer()).await, Ok(()));
         server.await.unwrap();
     }
 
