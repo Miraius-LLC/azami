@@ -41,3 +41,5 @@
   ensure an old generation cannot replace the current binding.
 - [ ] 3.3 Measure the design budgets with pinned fixtures. Report route and stage timings, retries, failures, missing receipts and repeatability in `docs/experiments/`.
 - [x] 3.4 Run workspace checks and strict OpenSpec validation.
+  These checks cover the current implementation. Live acceptance and
+  measurements remain open in 3.2 and 3.3.
