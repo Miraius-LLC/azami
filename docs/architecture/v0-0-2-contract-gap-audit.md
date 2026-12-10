@@ -82,7 +82,7 @@ packaging and provide no evidence for the live Run acceptance cases.
 [picker-design]: ../../openspec/changes/add-herdr-formation-picker/design.md
 [i18n]: ../../openspec/changes/add-localized-messages/design.md
 [worker]: ../../openspec/changes/connect-workers-to-server/specs/worker-connection/spec.md
-[worker-design]: ../../openspec/changes/connect-workers-to-server/design.md#open-questions
+[worker-design]: ../../openspec/changes/connect-workers-to-server/design.md#pairing-and-the-stream
 [cli]: ../../openspec/changes/expose-formation-cli/proposal.md
 [config]: ../configuration.md
 [config-design]: ../../openspec/changes/add-shared-config/design.md
