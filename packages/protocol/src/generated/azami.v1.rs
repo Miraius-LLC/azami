@@ -718,6 +718,77 @@ impl ::buffa::Enumeration for DeliveryNonSubmissionReason {
         ]
     }
 }
+#[allow(non_camel_case_types)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[repr(i32)]
+pub enum DeliveryAbandonmentReason {
+    DELIVERY_ABANDONMENT_REASON_UNSPECIFIED = 0i32,
+    DELIVERY_ABANDONMENT_REASON_OPERATOR_REPORTED_UNKNOWN_OUTCOME = 1i32,
+}
+impl DeliveryAbandonmentReason {
+    ///Idiomatic alias for [`Self::DELIVERY_ABANDONMENT_REASON_UNSPECIFIED`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const Unspecified: Self = Self::DELIVERY_ABANDONMENT_REASON_UNSPECIFIED;
+    ///Idiomatic alias for [`Self::DELIVERY_ABANDONMENT_REASON_OPERATOR_REPORTED_UNKNOWN_OUTCOME`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const OperatorReportedUnknownOutcome: Self = Self::DELIVERY_ABANDONMENT_REASON_OPERATOR_REPORTED_UNKNOWN_OUTCOME;
+}
+impl ::core::default::Default for DeliveryAbandonmentReason {
+    fn default() -> Self {
+        Self::DELIVERY_ABANDONMENT_REASON_UNSPECIFIED
+    }
+}
+impl ::buffa::Enumeration for DeliveryAbandonmentReason {
+    fn from_i32(value: i32) -> ::core::option::Option<Self> {
+        match value {
+            0i32 => {
+                ::core::option::Option::Some(
+                    Self::DELIVERY_ABANDONMENT_REASON_UNSPECIFIED,
+                )
+            }
+            1i32 => {
+                ::core::option::Option::Some(
+                    Self::DELIVERY_ABANDONMENT_REASON_OPERATOR_REPORTED_UNKNOWN_OUTCOME,
+                )
+            }
+            _ => ::core::option::Option::None,
+        }
+    }
+    fn to_i32(&self) -> i32 {
+        *self as i32
+    }
+    fn proto_name(&self) -> &'static str {
+        match self {
+            Self::DELIVERY_ABANDONMENT_REASON_UNSPECIFIED => {
+                "DELIVERY_ABANDONMENT_REASON_UNSPECIFIED"
+            }
+            Self::DELIVERY_ABANDONMENT_REASON_OPERATOR_REPORTED_UNKNOWN_OUTCOME => {
+                "DELIVERY_ABANDONMENT_REASON_OPERATOR_REPORTED_UNKNOWN_OUTCOME"
+            }
+        }
+    }
+    fn from_proto_name(name: &str) -> ::core::option::Option<Self> {
+        match name {
+            "DELIVERY_ABANDONMENT_REASON_UNSPECIFIED" => {
+                ::core::option::Option::Some(
+                    Self::DELIVERY_ABANDONMENT_REASON_UNSPECIFIED,
+                )
+            }
+            "DELIVERY_ABANDONMENT_REASON_OPERATOR_REPORTED_UNKNOWN_OUTCOME" => {
+                ::core::option::Option::Some(
+                    Self::DELIVERY_ABANDONMENT_REASON_OPERATOR_REPORTED_UNKNOWN_OUTCOME,
+                )
+            }
+            _ => ::core::option::Option::None,
+        }
+    }
+    fn values() -> &'static [Self] {
+        &[
+            Self::DELIVERY_ABANDONMENT_REASON_UNSPECIFIED,
+            Self::DELIVERY_ABANDONMENT_REASON_OPERATOR_REPORTED_UNKNOWN_OUTCOME,
+        ]
+    }
+}
 /// The purpose of a report on an open Assignment.
 #[allow(non_camel_case_types)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -796,6 +867,7 @@ pub enum InboxEntryKind {
     INBOX_ENTRY_KIND_ASSIGNMENT_HANDED_OVER = 2i32,
     INBOX_ENTRY_KIND_DELIVERY_DEFERRED = 3i32,
     INBOX_ENTRY_KIND_DELIVERY_PENDING = 4i32,
+    INBOX_ENTRY_KIND_DELIVERY_ABANDONED = 20i32,
 }
 impl InboxEntryKind {
     ///Idiomatic alias for [`Self::INBOX_ENTRY_KIND_UNSPECIFIED`]; `Debug` prints the variant name.
@@ -813,6 +885,9 @@ impl InboxEntryKind {
     ///Idiomatic alias for [`Self::INBOX_ENTRY_KIND_DELIVERY_PENDING`]; `Debug` prints the variant name.
     #[allow(non_upper_case_globals)]
     pub const DeliveryPending: Self = Self::INBOX_ENTRY_KIND_DELIVERY_PENDING;
+    ///Idiomatic alias for [`Self::INBOX_ENTRY_KIND_DELIVERY_ABANDONED`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const DeliveryAbandoned: Self = Self::INBOX_ENTRY_KIND_DELIVERY_ABANDONED;
 }
 impl ::core::default::Default for InboxEntryKind {
     fn default() -> Self {
@@ -835,6 +910,9 @@ impl ::buffa::Enumeration for InboxEntryKind {
                 ::core::option::Option::Some(Self::INBOX_ENTRY_KIND_DELIVERY_DEFERRED)
             }
             4i32 => ::core::option::Option::Some(Self::INBOX_ENTRY_KIND_DELIVERY_PENDING),
+            20i32 => {
+                ::core::option::Option::Some(Self::INBOX_ENTRY_KIND_DELIVERY_ABANDONED)
+            }
             _ => ::core::option::Option::None,
         }
     }
@@ -855,6 +933,9 @@ impl ::buffa::Enumeration for InboxEntryKind {
             }
             Self::INBOX_ENTRY_KIND_DELIVERY_PENDING => {
                 "INBOX_ENTRY_KIND_DELIVERY_PENDING"
+            }
+            Self::INBOX_ENTRY_KIND_DELIVERY_ABANDONED => {
+                "INBOX_ENTRY_KIND_DELIVERY_ABANDONED"
             }
         }
     }
@@ -877,6 +958,9 @@ impl ::buffa::Enumeration for InboxEntryKind {
             "INBOX_ENTRY_KIND_DELIVERY_PENDING" => {
                 ::core::option::Option::Some(Self::INBOX_ENTRY_KIND_DELIVERY_PENDING)
             }
+            "INBOX_ENTRY_KIND_DELIVERY_ABANDONED" => {
+                ::core::option::Option::Some(Self::INBOX_ENTRY_KIND_DELIVERY_ABANDONED)
+            }
             _ => ::core::option::Option::None,
         }
     }
@@ -887,6 +971,7 @@ impl ::buffa::Enumeration for InboxEntryKind {
             Self::INBOX_ENTRY_KIND_ASSIGNMENT_HANDED_OVER,
             Self::INBOX_ENTRY_KIND_DELIVERY_DEFERRED,
             Self::INBOX_ENTRY_KIND_DELIVERY_PENDING,
+            Self::INBOX_ENTRY_KIND_DELIVERY_ABANDONED,
         ]
     }
 }
@@ -7249,6 +7334,167 @@ impl ::buffa::ExtensionSet for DeliveryDeferralNotice {
         &mut self.__buffa_unknown_fields
     }
 }
+/// The Operator recorded an unknown outcome after the input lease expired.
+#[derive(Clone, PartialEq, Default)]
+pub struct DeliveryAbandonmentNotice {
+    /// Field 1: `delivery_id`
+    pub delivery_id: ::buffa::alloc::string::String,
+    /// Field 2: `assignment_id`
+    pub assignment_id: ::buffa::alloc::string::String,
+    /// Field 3: `reason`
+    pub reason: ::buffa::EnumValue<DeliveryAbandonmentReason>,
+    /// The Operator's recorded explanation, without translation.
+    ///
+    /// Field 4: `detail`
+    pub detail: ::buffa::alloc::string::String,
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for DeliveryAbandonmentNotice {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("DeliveryAbandonmentNotice")
+            .field("delivery_id", &self.delivery_id)
+            .field("assignment_id", &self.assignment_id)
+            .field("reason", &self.reason)
+            .field("detail", &self.detail)
+            .finish()
+    }
+}
+impl DeliveryAbandonmentNotice {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.DeliveryAbandonmentNotice";
+}
+::buffa::impl_default_instance!(DeliveryAbandonmentNotice);
+impl ::buffa::MessageName for DeliveryAbandonmentNotice {
+    const PACKAGE: &'static str = "azami.v1";
+    const NAME: &'static str = "DeliveryAbandonmentNotice";
+    const FULL_NAME: &'static str = "azami.v1.DeliveryAbandonmentNotice";
+    const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.DeliveryAbandonmentNotice";
+}
+impl ::buffa::Message for DeliveryAbandonmentNotice {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        if !self.delivery_id.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.delivery_id) as u64;
+        }
+        if !self.assignment_id.is_empty() {
+            size
+                += 1u64 + ::buffa::types::string_encoded_len(&self.assignment_id) as u64;
+        }
+        {
+            let val = self.reason.to_i32();
+            if val != 0 {
+                size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+            }
+        }
+        if !self.detail.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.detail) as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        _cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        if !self.delivery_id.is_empty() {
+            ::buffa::types::put_string_field(1u32, &self.delivery_id, buf);
+        }
+        if !self.assignment_id.is_empty() {
+            ::buffa::types::put_string_field(2u32, &self.assignment_id, buf);
+        }
+        {
+            let val = self.reason.to_i32();
+            if val != 0 {
+                ::buffa::types::put_int32_field(3u32, val, buf);
+            }
+        }
+        if !self.detail.is_empty() {
+            ::buffa::types::put_string_field(4u32, &self.detail, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.delivery_id, buf)?;
+            }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.assignment_id, buf)?;
+            }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.reason = ::buffa::EnumValue::from(
+                    ::buffa::types::decode_int32(buf)?,
+                );
+            }
+            4u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.detail, buf)?;
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.delivery_id.clear();
+        self.assignment_id.clear();
+        self.reason = ::buffa::EnumValue::from(0);
+        self.detail.clear();
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for DeliveryAbandonmentNotice {
+    const PROTO_FQN: &'static str = "azami.v1.DeliveryAbandonmentNotice";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
 /// Requests a Run start from a TOML Formation. The server rejects invalid
 /// TOML or unknown keys with a source location and creates no Run.
 #[derive(Clone, PartialEq, Default)]
@@ -10521,6 +10767,13 @@ pub struct ReadRunStatusResponse {
     ///
     /// Field 11: `delivery_receipts`
     pub delivery_receipts: ::buffa::alloc::vec::Vec<DeliveryReceipt>,
+    /// Field 20: `abandoned_deliveries`
+    pub abandoned_deliveries: u64,
+    /// Field 21: `latest_delivery_abandonment`
+    pub latest_delivery_abandonment: ::buffa::MessageField<
+        DeliveryAbandonmentNotice,
+        ::buffa::Inline<DeliveryAbandonmentNotice>,
+    >,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -10538,6 +10791,8 @@ impl ::core::fmt::Debug for ReadRunStatusResponse {
             .field("pending_deliveries", &self.pending_deliveries)
             .field("latest_pending_delivery", &self.latest_pending_delivery)
             .field("delivery_receipts", &self.delivery_receipts)
+            .field("abandoned_deliveries", &self.abandoned_deliveries)
+            .field("latest_delivery_abandonment", &self.latest_delivery_abandonment)
             .finish()
     }
 }
@@ -10625,6 +10880,20 @@ impl ::buffa::Message for ReadRunStatusResponse {
                 += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                     + inner_size as u64;
         }
+        if self.abandoned_deliveries != 0u64 {
+            size
+                += 2u64
+                    + ::buffa::types::uint64_encoded_len(self.abandoned_deliveries)
+                        as u64;
+        }
+        if self.latest_delivery_abandonment.is_set() {
+            let __slot = __cache.reserve();
+            let inner_size = self.latest_delivery_abandonment.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 2u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -10682,6 +10951,17 @@ impl ::buffa::Message for ReadRunStatusResponse {
                 buf,
             );
             v.write_to(__cache, buf);
+        }
+        if self.abandoned_deliveries != 0u64 {
+            ::buffa::types::put_uint64_field(20u32, self.abandoned_deliveries, buf);
+        }
+        if self.latest_delivery_abandonment.is_set() {
+            ::buffa::types::put_len_delimited_header(
+                21u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            self.latest_delivery_abandonment.write_to(__cache, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -10786,6 +11066,24 @@ impl ::buffa::Message for ReadRunStatusResponse {
                 ::buffa::Message::merge_length_delimited(&mut elem, buf, ctx)?;
                 self.delivery_receipts.push(elem);
             }
+            20u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.abandoned_deliveries = ::buffa::types::decode_uint64(buf)?;
+            }
+            21u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::Message::merge_length_delimited(
+                    self.latest_delivery_abandonment.get_or_insert_default(),
+                    buf,
+                    ctx,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -10805,6 +11103,8 @@ impl ::buffa::Message for ReadRunStatusResponse {
         self.pending_deliveries = 0u64;
         self.latest_pending_delivery = ::buffa::MessageField::none();
         self.delivery_receipts.clear();
+        self.abandoned_deliveries = 0u64;
+        self.latest_delivery_abandonment = ::buffa::MessageField::none();
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -10982,6 +11282,11 @@ pub struct InboxEntry {
         DeliveryPendingNotice,
         ::buffa::Inline<DeliveryPendingNotice>,
     >,
+    /// Field 20: `delivery_abandonment`
+    pub delivery_abandonment: ::buffa::MessageField<
+        DeliveryAbandonmentNotice,
+        ::buffa::Inline<DeliveryAbandonmentNotice>,
+    >,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -10998,6 +11303,7 @@ impl ::core::fmt::Debug for InboxEntry {
             .field("delivery_receipts", &self.delivery_receipts)
             .field("delivery_deferral", &self.delivery_deferral)
             .field("pending_delivery", &self.pending_delivery)
+            .field("delivery_abandonment", &self.delivery_abandonment)
             .finish()
     }
 }
@@ -11089,6 +11395,14 @@ impl ::buffa::Message for InboxEntry {
                 += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                     + inner_size as u64;
         }
+        if self.delivery_abandonment.is_set() {
+            let __slot = __cache.reserve();
+            let inner_size = self.delivery_abandonment.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 2u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -11146,6 +11460,14 @@ impl ::buffa::Message for InboxEntry {
                 buf,
             );
             self.pending_delivery.write_to(__cache, buf);
+        }
+        if self.delivery_abandonment.is_set() {
+            ::buffa::types::put_len_delimited_header(
+                20u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            self.delivery_abandonment.write_to(__cache, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -11256,6 +11578,17 @@ impl ::buffa::Message for InboxEntry {
                     ctx,
                 )?;
             }
+            20u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::Message::merge_length_delimited(
+                    self.delivery_abandonment.get_or_insert_default(),
+                    buf,
+                    ctx,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -11274,6 +11607,7 @@ impl ::buffa::Message for InboxEntry {
         self.delivery_receipts.clear();
         self.delivery_deferral = ::buffa::MessageField::none();
         self.pending_delivery = ::buffa::MessageField::none();
+        self.delivery_abandonment = ::buffa::MessageField::none();
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -25686,6 +26020,335 @@ pub mod __buffa {
             type View<'a> = DeliveryDeferralNoticeView<'a>;
             type ViewHandle = DeliveryDeferralNoticeOwnedView;
         }
+        /// The Operator recorded an unknown outcome after the input lease expired.
+        #[derive(Clone, Debug, Default)]
+        pub struct DeliveryAbandonmentNoticeView<'a> {
+            /// Field 1: `delivery_id`
+            pub delivery_id: &'a str,
+            /// Field 2: `assignment_id`
+            pub assignment_id: &'a str,
+            /// Field 3: `reason`
+            pub reason: ::buffa::EnumValue<super::super::DeliveryAbandonmentReason>,
+            /// The Operator's recorded explanation, without translation.
+            ///
+            /// Field 4: `detail`
+            pub detail: &'a str,
+            pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
+        }
+        impl<'a> ::buffa::MessageView<'a> for DeliveryAbandonmentNoticeView<'a> {
+            type Owned = super::super::DeliveryAbandonmentNotice;
+            fn decode_view(
+                buf: &'a [u8],
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                let __limit = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_UNKNOWN_FIELD_LIMIT,
+                );
+                let __elem = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_ELEMENT_MEMORY_LIMIT,
+                );
+                <Self as ::buffa::MessageView>::decode_view_ctx(
+                    buf,
+                    ::buffa::DecodeContext::new(::buffa::RECURSION_LIMIT, &__limit)
+                        .with_element_memory(&__elem),
+                )
+            }
+            fn decode_view_with_ctx(
+                buf: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                <Self as ::buffa::MessageView>::decode_view_ctx(buf, ctx)
+            }
+            #[inline]
+            fn merge_view_field(
+                &mut self,
+                tag: ::buffa::encoding::Tag,
+                cur: &'a [u8],
+                before_tag: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<&'a [u8], ::buffa::DecodeError> {
+                let _ = ctx;
+                #[allow(unused_variables)]
+                let view = self;
+                let mut cur = cur;
+                match tag.field_number() {
+                    1u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.delivery_id = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    2u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.assignment_id = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    3u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.reason = ::buffa::EnumValue::from(
+                            ::buffa::types::decode_int32(&mut cur)?,
+                        );
+                    }
+                    4u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.detail = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    _ => {
+                        ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
+                        let span_len = before_tag.len() - cur.len();
+                        view.__buffa_unknown_fields
+                            .push_record(before_tag, span_len, ctx)?;
+                    }
+                }
+                ::core::result::Result::Ok(cur)
+            }
+            fn to_owned_message(
+                &self,
+            ) -> ::core::result::Result<
+                super::super::DeliveryAbandonmentNotice,
+                ::buffa::DecodeError,
+            > {
+                self.to_owned_from_source(None)
+            }
+            #[allow(clippy::useless_conversion, clippy::needless_update)]
+            fn to_owned_from_source(
+                &self,
+                __buffa_src: ::core::option::Option<&::buffa::bytes::Bytes>,
+            ) -> ::core::result::Result<
+                super::super::DeliveryAbandonmentNotice,
+                ::buffa::DecodeError,
+            > {
+                #[allow(unused_imports)]
+                use ::buffa::alloc::string::ToString as _;
+                let _ = __buffa_src;
+                ::core::result::Result::Ok(super::super::DeliveryAbandonmentNotice {
+                    delivery_id: self.delivery_id.to_string(),
+                    assignment_id: self.assignment_id.to_string(),
+                    reason: self.reason,
+                    detail: self.detail.to_string(),
+                    __buffa_unknown_fields: self
+                        .__buffa_unknown_fields
+                        .to_owned()?
+                        .into(),
+                    ..::core::default::Default::default()
+                })
+            }
+        }
+        impl<'a> ::buffa::ViewEncode<'a> for DeliveryAbandonmentNoticeView<'a> {
+            #[allow(clippy::needless_borrow, clippy::let_and_return)]
+            fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                let mut size = 0u64;
+                if !self.delivery_id.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(&self.delivery_id)
+                                as u64;
+                }
+                if !self.assignment_id.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(&self.assignment_id)
+                                as u64;
+                }
+                {
+                    let val = self.reason.to_i32();
+                    if val != 0 {
+                        size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+                    }
+                }
+                if !self.detail.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(&self.detail) as u64;
+                }
+                size += self.__buffa_unknown_fields.encoded_len() as u64;
+                ::buffa::saturate_size(size)
+            }
+            #[allow(clippy::needless_borrow)]
+            fn write_to(
+                &self,
+                _cache: &mut ::buffa::SizeCache,
+                buf: &mut impl ::buffa::EncodeSink,
+            ) {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                if !self.delivery_id.is_empty() {
+                    ::buffa::types::put_string_field(1u32, &self.delivery_id, buf);
+                }
+                if !self.assignment_id.is_empty() {
+                    ::buffa::types::put_string_field(2u32, &self.assignment_id, buf);
+                }
+                {
+                    let val = self.reason.to_i32();
+                    if val != 0 {
+                        ::buffa::types::put_int32_field(3u32, val, buf);
+                    }
+                }
+                if !self.detail.is_empty() {
+                    ::buffa::types::put_string_field(4u32, &self.detail, buf);
+                }
+                self.__buffa_unknown_fields.write_to(buf);
+            }
+        }
+        impl<'a> ::buffa::MessageName for DeliveryAbandonmentNoticeView<'a> {
+            const PACKAGE: &'static str = "azami.v1";
+            const NAME: &'static str = "DeliveryAbandonmentNotice";
+            const FULL_NAME: &'static str = "azami.v1.DeliveryAbandonmentNotice";
+            const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.DeliveryAbandonmentNotice";
+        }
+        ::buffa::impl_default_view_instance!(DeliveryAbandonmentNoticeView);
+        ::buffa::impl_view_reborrow!(DeliveryAbandonmentNoticeView);
+        /** Self-contained, `'static` owned view of a `DeliveryAbandonmentNotice` message.
+
+ Wraps [`::buffa::OwnedView`]`<`[`DeliveryAbandonmentNoticeView`]`<'static>>`: the decoded view and the [`::buffa::bytes::Bytes`] buffer it borrows from travel together, so the handle is `'static` and `Send + Sync` — suitable for async handlers, spawned tasks, and anywhere a `'static` bound is required.
+
+ Field accessors return borrows tied to `&self`. Use [`Self::view`] to get the full [`DeliveryAbandonmentNoticeView`] when you need struct patterns, iteration helpers, or to pass the view to lifetime-parameterised code.*/
+        #[derive(Clone, Debug)]
+        pub struct DeliveryAbandonmentNoticeOwnedView(
+            ::buffa::OwnedView<DeliveryAbandonmentNoticeView<'static>>,
+        );
+        impl DeliveryAbandonmentNoticeOwnedView {
+            /// Decode an owned view from a [`::buffa::bytes::Bytes`] buffer.
+            ///
+            /// The view borrows directly from the buffer's data; the buffer is
+            /// retained inside the returned handle.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer contains invalid
+            /// protobuf data.
+            pub fn decode(
+                bytes: ::buffa::bytes::Bytes,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    DeliveryAbandonmentNoticeOwnedView(
+                        ::buffa::OwnedView::decode(bytes)?,
+                    ),
+                )
+            }
+            /// Decode with custom [`::buffa::DecodeOptions`] (recursion limit,
+            /// max message size).
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer is invalid or
+            /// exceeds the configured limits.
+            pub fn decode_with_options(
+                bytes: ::buffa::bytes::Bytes,
+                opts: &::buffa::DecodeOptions,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    DeliveryAbandonmentNoticeOwnedView(
+                        ::buffa::OwnedView::decode_with_options(bytes, opts)?,
+                    ),
+                )
+            }
+            /// Build from an owned message via an encode → decode round-trip.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError::MessageTooLarge`] if the
+            /// message's encoded size exceeds the 2 GiB protobuf limit, or
+            /// another [`::buffa::DecodeError`] if the re-encoded bytes are
+            /// somehow invalid (should not happen for well-formed messages).
+            pub fn from_owned(
+                msg: &super::super::DeliveryAbandonmentNotice,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    DeliveryAbandonmentNoticeOwnedView(
+                        ::buffa::OwnedView::from_owned(msg)?,
+                    ),
+                )
+            }
+            /// Borrow the full [`DeliveryAbandonmentNoticeView`] with its lifetime tied to `&self`.
+            #[must_use]
+            pub fn view(&self) -> &DeliveryAbandonmentNoticeView<'_> {
+                self.0.reborrow()
+            }
+            /// Convert to the owned message type.
+            ///
+            /// Infallible: this type's constructors wire-decode their
+            /// buffer, and a view produced by wire decoding always
+            /// converts. Delegates to [`::buffa::OwnedView::to_owned_message`],
+            /// whose contract also governs handles converted from a raw
+            /// [`::buffa::OwnedView`].
+            #[must_use]
+            pub fn to_owned_message(&self) -> super::super::DeliveryAbandonmentNotice {
+                self.0.to_owned_message()
+            }
+            /// The underlying bytes buffer.
+            #[must_use]
+            pub fn bytes(&self) -> &::buffa::bytes::Bytes {
+                self.0.bytes()
+            }
+            /// Consume the handle, returning the underlying bytes buffer.
+            #[must_use]
+            pub fn into_bytes(self) -> ::buffa::bytes::Bytes {
+                self.0.into_bytes()
+            }
+            /// Field 1: `delivery_id`
+            #[must_use]
+            pub fn delivery_id(&self) -> &'_ str {
+                self.0.reborrow().delivery_id
+            }
+            /// Field 2: `assignment_id`
+            #[must_use]
+            pub fn assignment_id(&self) -> &'_ str {
+                self.0.reborrow().assignment_id
+            }
+            /// Field 3: `reason`
+            #[must_use]
+            pub fn reason(
+                &self,
+            ) -> ::buffa::EnumValue<super::super::DeliveryAbandonmentReason> {
+                self.0.reborrow().reason
+            }
+            /// The Operator's recorded explanation, without translation.
+            ///
+            /// Field 4: `detail`
+            #[must_use]
+            pub fn detail(&self) -> &'_ str {
+                self.0.reborrow().detail
+            }
+        }
+        impl ::core::convert::From<
+            ::buffa::OwnedView<DeliveryAbandonmentNoticeView<'static>>,
+        > for DeliveryAbandonmentNoticeOwnedView {
+            fn from(
+                inner: ::buffa::OwnedView<DeliveryAbandonmentNoticeView<'static>>,
+            ) -> Self {
+                DeliveryAbandonmentNoticeOwnedView(inner)
+            }
+        }
+        impl ::core::convert::From<DeliveryAbandonmentNoticeOwnedView>
+        for ::buffa::OwnedView<DeliveryAbandonmentNoticeView<'static>> {
+            fn from(wrapper: DeliveryAbandonmentNoticeOwnedView) -> Self {
+                wrapper.0
+            }
+        }
+        impl ::core::convert::AsRef<
+            ::buffa::OwnedView<DeliveryAbandonmentNoticeView<'static>>,
+        > for DeliveryAbandonmentNoticeOwnedView {
+            fn as_ref(
+                &self,
+            ) -> &::buffa::OwnedView<DeliveryAbandonmentNoticeView<'static>> {
+                &self.0
+            }
+        }
+        impl ::buffa::HasMessageView for super::super::DeliveryAbandonmentNotice {
+            type View<'a> = DeliveryAbandonmentNoticeView<'a>;
+            type ViewHandle = DeliveryAbandonmentNoticeOwnedView;
+        }
         /// Requests a Run start from a TOML Formation. The server rejects invalid
         /// TOML or unknown keys with a source location and creates no Run.
         #[derive(Clone, Debug, Default)]
@@ -32678,6 +33341,12 @@ pub mod __buffa {
                 'a,
                 super::super::__buffa::view::DeliveryReceiptView<'a>,
             >,
+            /// Field 20: `abandoned_deliveries`
+            pub abandoned_deliveries: u64,
+            /// Field 21: `latest_delivery_abandonment`
+            pub latest_delivery_abandonment: ::buffa::MessageFieldView<
+                super::super::__buffa::view::DeliveryAbandonmentNoticeView<'a>,
+            >,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for ReadRunStatusResponseView<'a> {
@@ -32826,6 +33495,40 @@ pub mod __buffa {
                             }
                         }
                     }
+                    20u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.abandoned_deliveries = ::buffa::types::decode_uint64(
+                            &mut cur,
+                        )?;
+                    }
+                    21u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __sub_ctx = ctx.descend()?;
+                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                        match view.latest_delivery_abandonment.as_mut() {
+                            Some(existing) => {
+                                ::buffa::MessageView::merge_into_view(
+                                    existing,
+                                    sub,
+                                    __sub_ctx,
+                                )?
+                            }
+                            None => {
+                                view.latest_delivery_abandonment = ::buffa::MessageFieldView::set(
+                                    <super::super::__buffa::view::DeliveryAbandonmentNoticeView as ::buffa::MessageView>::decode_view_ctx(
+                                        sub,
+                                        __sub_ctx,
+                                    )?,
+                                );
+                            }
+                        }
+                    }
                     11u32 => {
                         ::buffa::encoding::check_wire_type(
                             tag,
@@ -32912,6 +33615,19 @@ pub mod __buffa {
                         .iter()
                         .map(|v| v.to_owned_from_source(__buffa_src))
                         .collect::<::core::result::Result<_, ::buffa::DecodeError>>()?,
+                    abandoned_deliveries: self.abandoned_deliveries,
+                    latest_delivery_abandonment: match self
+                        .latest_delivery_abandonment
+                        .as_option()
+                    {
+                        Some(v) => {
+                            ::buffa::MessageField::<
+                                super::super::DeliveryAbandonmentNotice,
+                                ::buffa::Inline<super::super::DeliveryAbandonmentNotice>,
+                            >::some(v.to_owned_from_source(__buffa_src)?)
+                        }
+                        None => ::buffa::MessageField::none(),
+                    },
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -32995,6 +33711,23 @@ pub mod __buffa {
                         += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                             + inner_size as u64;
                 }
+                if self.abandoned_deliveries != 0u64 {
+                    size
+                        += 2u64
+                            + ::buffa::types::uint64_encoded_len(
+                                self.abandoned_deliveries,
+                            ) as u64;
+                }
+                if self.latest_delivery_abandonment.is_set() {
+                    let __slot = __cache.reserve();
+                    let inner_size = self
+                        .latest_delivery_abandonment
+                        .compute_size(__cache);
+                    __cache.set(__slot, inner_size);
+                    size
+                        += 2u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                            + inner_size as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -33057,6 +33790,21 @@ pub mod __buffa {
                         buf,
                     );
                     v.write_to(__cache, buf);
+                }
+                if self.abandoned_deliveries != 0u64 {
+                    ::buffa::types::put_uint64_field(
+                        20u32,
+                        self.abandoned_deliveries,
+                        buf,
+                    );
+                }
+                if self.latest_delivery_abandonment.is_set() {
+                    ::buffa::types::put_len_delimited_header(
+                        21u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    self.latest_delivery_abandonment.write_to(__cache, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -33222,6 +33970,20 @@ pub mod __buffa {
                 super::super::__buffa::view::DeliveryReceiptView<'_>,
             > {
                 &self.0.reborrow().delivery_receipts
+            }
+            /// Field 20: `abandoned_deliveries`
+            #[must_use]
+            pub fn abandoned_deliveries(&self) -> u64 {
+                self.0.reborrow().abandoned_deliveries
+            }
+            /// Field 21: `latest_delivery_abandonment`
+            #[must_use]
+            pub fn latest_delivery_abandonment(
+                &self,
+            ) -> &::buffa::MessageFieldView<
+                super::super::__buffa::view::DeliveryAbandonmentNoticeView<'_>,
+            > {
+                &self.0.reborrow().latest_delivery_abandonment
             }
         }
         impl ::core::convert::From<
@@ -33567,6 +34329,10 @@ pub mod __buffa {
             pub pending_delivery: ::buffa::MessageFieldView<
                 super::super::__buffa::view::DeliveryPendingNoticeView<'a>,
             >,
+            /// Field 20: `delivery_abandonment`
+            pub delivery_abandonment: ::buffa::MessageFieldView<
+                super::super::__buffa::view::DeliveryAbandonmentNoticeView<'a>,
+            >,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for InboxEntryView<'a> {
@@ -33692,6 +34458,31 @@ pub mod __buffa {
                             }
                         }
                     }
+                    20u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __sub_ctx = ctx.descend()?;
+                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                        match view.delivery_abandonment.as_mut() {
+                            Some(existing) => {
+                                ::buffa::MessageView::merge_into_view(
+                                    existing,
+                                    sub,
+                                    __sub_ctx,
+                                )?
+                            }
+                            None => {
+                                view.delivery_abandonment = ::buffa::MessageFieldView::set(
+                                    <super::super::__buffa::view::DeliveryAbandonmentNoticeView as ::buffa::MessageView>::decode_view_ctx(
+                                        sub,
+                                        __sub_ctx,
+                                    )?,
+                                );
+                            }
+                        }
+                    }
                     6u32 => {
                         ::buffa::encoding::check_wire_type(
                             tag,
@@ -33787,6 +34578,15 @@ pub mod __buffa {
                         }
                         None => ::buffa::MessageField::none(),
                     },
+                    delivery_abandonment: match self.delivery_abandonment.as_option() {
+                        Some(v) => {
+                            ::buffa::MessageField::<
+                                super::super::DeliveryAbandonmentNotice,
+                                ::buffa::Inline<super::super::DeliveryAbandonmentNotice>,
+                            >::some(v.to_owned_from_source(__buffa_src)?)
+                        }
+                        None => ::buffa::MessageField::none(),
+                    },
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -33856,6 +34656,14 @@ pub mod __buffa {
                         += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                             + inner_size as u64;
                 }
+                if self.delivery_abandonment.is_set() {
+                    let __slot = __cache.reserve();
+                    let inner_size = self.delivery_abandonment.compute_size(__cache);
+                    __cache.set(__slot, inner_size);
+                    size
+                        += 2u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                            + inner_size as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -33914,6 +34722,14 @@ pub mod __buffa {
                         buf,
                     );
                     self.pending_delivery.write_to(__cache, buf);
+                }
+                if self.delivery_abandonment.is_set() {
+                    ::buffa::types::put_len_delimited_header(
+                        20u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    self.delivery_abandonment.write_to(__cache, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -34072,6 +34888,15 @@ pub mod __buffa {
                 super::super::__buffa::view::DeliveryPendingNoticeView<'_>,
             > {
                 &self.0.reborrow().pending_delivery
+            }
+            /// Field 20: `delivery_abandonment`
+            #[must_use]
+            pub fn delivery_abandonment(
+                &self,
+            ) -> &::buffa::MessageFieldView<
+                super::super::__buffa::view::DeliveryAbandonmentNoticeView<'_>,
+            > {
+                &self.0.reborrow().delivery_abandonment
             }
         }
         impl ::core::convert::From<::buffa::OwnedView<InboxEntryView<'static>>>
@@ -37932,6 +38757,10 @@ pub use self::__buffa::view::DeliveryPendingNoticeOwnedView;
 pub use self::__buffa::view::DeliveryDeferralNoticeView;
 #[doc(inline)]
 pub use self::__buffa::view::DeliveryDeferralNoticeOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::DeliveryAbandonmentNoticeView;
+#[doc(inline)]
+pub use self::__buffa::view::DeliveryAbandonmentNoticeOwnedView;
 #[doc(inline)]
 pub use self::__buffa::view::StartRunRequestView;
 #[doc(inline)]

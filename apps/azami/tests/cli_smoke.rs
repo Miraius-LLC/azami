@@ -2333,10 +2333,18 @@ mod worker_connection {
         assert_eq!(offer.delivery_id, "delivery:assign-fixture");
 
         let pending = operator_status().await;
+        let coordinator_inbox = ["inbox", "--run", run, "--as-member", "leader"];
+        let pending_ja =
+            invoke_with_format("lead-pane", &["--lang", "ja"], &coordinator_inbox, None)
+                .await
+                .unwrap();
+        assert!(pending_ja.status.success(), "{pending_ja:?}");
+        let pending_ja = String::from_utf8(pending_ja.stdout).unwrap();
+        assert!(pending_ja.contains("保留"), "{pending_ja}");
         for field in [
             r#""pending_deliveries":1"#,
             r#""deferred_deliveries":0"#,
-            r#""latest_pending_delivery":{"delivery_id":"delivery:assign-fixture","assignment_id":"assignment:assign-fixture"}"#,
+            r#""latest_pending_delivery":{"delivery_id":"delivery:assign-fixture","assignment_id":"assignment:assign-fixture","reason_code":"handoff_outcome_unknown"}"#,
         ] {
             assert!(pending.contains(field), "{pending}");
         }
@@ -2353,7 +2361,7 @@ mod worker_connection {
             .unwrap();
         let deferred = operator_status().await;
         let latest_deferral = format!(
-            r#""latest_delivery_deferral":{{"delivery_id":"delivery:assign-fixture","assignment_id":"assignment:assign-fixture","reason":{}}}"#,
+            r#""latest_delivery_deferral":{{"delivery_id":"delivery:assign-fixture","assignment_id":"assignment:assign-fixture","reason":{},"reason_code":"no_eligible_native_route"}}"#,
             reason as i32
         );
         for field in [
@@ -2662,6 +2670,49 @@ mod worker_connection {
         let replay = invoke("lead-pane", &abandon, None).await.unwrap();
         assert!(replay.status.success(), "{replay:?}");
         assert_eq!(replay.stdout, abandoned.stdout);
+        let status = operator_status().await;
+        for field in [
+            r#""abandoned_deliveries":1"#,
+            r#""reason_code":"operator_reported_unknown_outcome""#,
+            r#""detail":"The Worker could not confirm the input""#,
+        ] {
+            assert!(status.contains(field), "{status}");
+        }
+        let inbox = invoke("lead-pane", &coordinator_inbox, None).await.unwrap();
+        assert!(inbox.status.success(), "{inbox:?}");
+        let inbox = String::from_utf8(inbox.stdout).unwrap();
+        assert!(inbox.contains(r#""delivery_abandonment":{"#), "{inbox}");
+        assert!(
+            inbox.contains(r#""reason_code":"operator_reported_unknown_outcome""#),
+            "{inbox}"
+        );
+        let inbox_ja = invoke_with_format("lead-pane", &["--lang", "ja"], &coordinator_inbox, None)
+            .await
+            .unwrap();
+        assert!(inbox_ja.status.success(), "{inbox_ja:?}");
+        let inbox_ja = String::from_utf8(inbox_ja.stdout).unwrap();
+        assert!(inbox_ja.contains("放棄"), "{inbox_ja}");
+        assert!(
+            inbox_ja.contains("The Worker could not confirm the input"),
+            "{inbox_ja}"
+        );
+        let assignee_status = invoke(
+            "review-pane",
+            &["status", "--run", run, "--as-member", "reviewer"],
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(assignee_status.status.success(), "{assignee_status:?}");
+        let assignee_status = String::from_utf8(assignee_status.stdout).unwrap();
+        assert!(
+            assignee_status.contains(r#""abandoned_deliveries":0"#),
+            "{assignee_status}"
+        );
+        assert!(
+            !assignee_status.contains("The Worker could not confirm the input"),
+            "{assignee_status}"
+        );
 
         let closed = invoke(
             "lead-pane",

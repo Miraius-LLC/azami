@@ -72,6 +72,32 @@ cli-receipt-source = { $source ->
     }
 cli-delivery-receipt = Receipt { $event } for Delivery { $delivery }: { cli-receipt-stage } ({ cli-receipt-source }).
 cli-status-late-receipt = Receipt { $event } for Delivery { $delivery } was recorded after Run end: { cli-receipt-stage } ({ cli-receipt-source }).
+cli-delivery-reason = { $reason ->
+    [handoff_outcome_unknown] the handoff outcome is unknown
+    [worker_unavailable] the Worker is unavailable
+    [binding_changed] the seat binding changed
+    [no_eligible_native_route] no eligible native route was available
+    [observation_unavailable] the pane observation is unavailable
+    [worker_at_capacity] the Worker is at capacity
+    [operator_reported_unknown_outcome] the Operator recorded an unknown input outcome
+   *[other] the reason is unknown
+    }
+cli-delivery-route = { $route ->
+    [session_queue] session queue
+    [session_socket] session socket
+   *[other] unknown route
+    }
+cli-delivery-non-submission-reason = { $reason ->
+    [deadline_expired] the input deadline expired
+    [session_mismatch] the session did not match
+    [rejected_before_input] the route rejected the request before input
+    [unavailable] the route was unavailable
+   *[other] the reason is unknown
+    }
+cli-delivery-pending = Delivery { $delivery } for Assignment { $assignment } is pending: { cli-delivery-reason }.
+cli-delivery-deferred = Delivery { $delivery } for Assignment { $assignment } was deferred: { cli-delivery-reason }.
+cli-delivery-abandoned = Input for Delivery { $delivery } (Assignment { $assignment }) was abandoned: { cli-delivery-reason }. Recorded explanation: { $detail }
+cli-delivery-non-submission = Route: { cli-delivery-route }. Input was not submitted because { cli-delivery-non-submission-reason }.
 cli-command-run = Manage a Run.
 cli-command-panes = List observed panes before choosing seats.
 cli-command-start = Start a Run with its initial seating.

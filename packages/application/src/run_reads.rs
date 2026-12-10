@@ -26,6 +26,8 @@ pub struct RunStatus {
     pub latest_pending_delivery: Option<DeliveryPendingNotice>,
     pub deferred_deliveries: usize,
     pub latest_delivery_deferral: Option<DeliveryDeferralNotice>,
+    pub abandoned_deliveries: usize,
+    pub latest_delivery_abandonment: Option<DeliveryAbandonmentNotice>,
     pub delivery_receipts: Vec<DeliveryReadReceipt>,
 }
 
@@ -52,6 +54,14 @@ pub struct DeliveryDeferralNotice {
     pub non_submission: Option<DeliveryNonSubmission>,
 }
 
+/// An Operator's durable record of an unknown input outcome.
+#[derive(Debug, PartialEq, Eq)]
+pub struct DeliveryAbandonmentNotice {
+    pub delivery: DeliveryId,
+    pub assignment: AssignmentId,
+    pub detail: String,
+}
+
 /// The recorded lifecycle fact that placed work in a Member's inbox.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InboxKind {
@@ -59,6 +69,7 @@ pub enum InboxKind {
     AssignmentHandedOver,
     DeliveryDeferred,
     DeliveryPending,
+    DeliveryAbandoned,
 }
 
 /// A fact in a recipient's inbox, identified by its original ledger sequence.
@@ -73,6 +84,7 @@ pub struct InboxEntry {
     pub acceptance: Vec<String>,
     pub delivery_deferral: Option<DeliveryDeferralNotice>,
     pub pending_delivery: Option<DeliveryPendingNotice>,
+    pub delivery_abandonment: Option<DeliveryAbandonmentNotice>,
     pub delivery_receipts: Vec<DeliveryReadReceipt>,
 }
 
@@ -141,6 +153,14 @@ impl RunLifecycle {
         });
         let latest_pending_delivery = pending.next_back();
         let pending_deliveries = usize::from(latest_pending_delivery.is_some()) + pending.count();
+        let mut abandoned = events.iter().filter_map(|event| {
+            can_see_delivery_state
+                .then(|| delivery_abandonment(&run, &event.entry.event.transition))
+                .flatten()
+        });
+        let latest_delivery_abandonment = abandoned.next_back();
+        let abandoned_deliveries =
+            usize::from(latest_delivery_abandonment.is_some()) + abandoned.count();
         let delivery_receipts = if can_see_deliveries {
             events
                 .iter()
@@ -177,6 +197,8 @@ impl RunLifecycle {
             latest_pending_delivery,
             deferred_deliveries,
             latest_delivery_deferral,
+            abandoned_deliveries,
+            latest_delivery_abandonment,
             delivery_receipts,
         })
     }
@@ -338,6 +360,24 @@ fn delivery_deferral(run: &Run, transition: &RunTransition) -> Option<DeliveryDe
     })
 }
 
+fn delivery_abandonment(
+    run: &Run,
+    transition: &RunTransition,
+) -> Option<DeliveryAbandonmentNotice> {
+    let RunTransition::AbandonDeliveryInput {
+        delivery, reason, ..
+    } = transition
+    else {
+        return None;
+    };
+    let (assignment, _) = run.delivery_binding(delivery)?;
+    Some(DeliveryAbandonmentNotice {
+        delivery: delivery.clone(),
+        assignment: assignment.clone(),
+        detail: reason.clone(),
+    })
+}
+
 fn delivery_pending(run: &Run, transition: &RunTransition) -> Option<DeliveryPendingNotice> {
     let RunTransition::ReserveDeliveryOffer { delivery, .. } = transition else {
         return None;
@@ -416,6 +456,7 @@ fn inbox_entry(run: &Run, event: &LedgerEvent, recipient: &MemberId) -> Option<I
         let transition = &event.entry.event.transition;
         let deferred = delivery_deferral(run, transition);
         let pending = delivery_pending(run, transition);
+        let abandoned = delivery_abandonment(run, transition);
         let entry = deferred
             .as_ref()
             .map(|notice| (&notice.assignment, InboxKind::DeliveryDeferred))
@@ -423,6 +464,11 @@ fn inbox_entry(run: &Run, event: &LedgerEvent, recipient: &MemberId) -> Option<I
                 pending
                     .as_ref()
                     .map(|notice| (&notice.assignment, InboxKind::DeliveryPending))
+            })
+            .or_else(|| {
+                abandoned
+                    .as_ref()
+                    .map(|notice| (&notice.assignment, InboxKind::DeliveryAbandoned))
             });
         if let Some((assignment, kind)) = entry {
             return Some(InboxEntry {
@@ -435,6 +481,7 @@ fn inbox_entry(run: &Run, event: &LedgerEvent, recipient: &MemberId) -> Option<I
                 acceptance: Vec::new(),
                 delivery_deferral: deferred,
                 pending_delivery: pending,
+                delivery_abandonment: abandoned,
                 delivery_receipts: Vec::new(),
             });
         }
@@ -466,6 +513,7 @@ fn inbox_entry(run: &Run, event: &LedgerEvent, recipient: &MemberId) -> Option<I
         acceptance: work.acceptance.clone(),
         delivery_deferral: None,
         pending_delivery: None,
+        delivery_abandonment: None,
         delivery_receipts: Vec::new(),
     })
 }

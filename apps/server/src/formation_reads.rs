@@ -9,11 +9,11 @@ use azami_application::{
 };
 use azami_formation::{AssignmentId, DeliveryReceiptSource, DeliveryReceiptStage, MemberId, RunId};
 use azami_protocol::azami::v1::{
-    AssignmentReport, DeliveryDeferralNotice, DeliveryDeferralReason, DeliveryPendingNotice,
-    DeliveryReceipt, FORMATION_SERVICE_SERVICE_NAME, InboxEntry, InboxEntryKind,
-    ListAssignmentReportsRequest, ListAssignmentReportsResponse, ReadInboxRequest,
-    ReadInboxResponse, ReadRunStatusRequest, ReadRunStatusResponse, ReceiptSource, ReceiptStage,
-    ReportKind,
+    AssignmentReport, DeliveryAbandonmentNotice, DeliveryAbandonmentReason, DeliveryDeferralNotice,
+    DeliveryDeferralReason, DeliveryPendingNotice, DeliveryReceipt, FORMATION_SERVICE_SERVICE_NAME,
+    InboxEntry, InboxEntryKind, ListAssignmentReportsRequest, ListAssignmentReportsResponse,
+    ReadInboxRequest, ReadInboxResponse, ReadRunStatusRequest, ReadRunStatusResponse,
+    ReceiptSource, ReceiptStage, ReportKind,
 };
 use azami_storage::LedgerError;
 use connectrpc::{ConnectError, RequestContext, Response, ServiceResult, handler_fn};
@@ -105,6 +105,11 @@ async fn read_status(
         latest_pending_delivery: status.latest_pending_delivery.map(wire_pending).into(),
         deferred_deliveries: status.deferred_deliveries as u64,
         latest_delivery_deferral: status.latest_delivery_deferral.map(wire_deferral).into(),
+        abandoned_deliveries: status.abandoned_deliveries as u64,
+        latest_delivery_abandonment: status
+            .latest_delivery_abandonment
+            .map(wire_abandonment)
+            .into(),
         delivery_receipts: status
             .delivery_receipts
             .into_iter()
@@ -153,6 +158,18 @@ fn wire_pending(notice: azami_application::DeliveryPendingNotice) -> DeliveryPen
     DeliveryPendingNotice {
         delivery_id: notice.delivery.0,
         assignment_id: notice.assignment.0,
+        ..Default::default()
+    }
+}
+
+fn wire_abandonment(
+    notice: azami_application::DeliveryAbandonmentNotice,
+) -> DeliveryAbandonmentNotice {
+    DeliveryAbandonmentNotice {
+        delivery_id: notice.delivery.0,
+        assignment_id: notice.assignment.0,
+        reason: DeliveryAbandonmentReason::OperatorReportedUnknownOutcome.into(),
+        detail: notice.detail,
         ..Default::default()
     }
 }
@@ -222,6 +239,9 @@ async fn read_inbox(
                 }
                 azami_application::InboxKind::DeliveryDeferred => InboxEntryKind::DeliveryDeferred,
                 azami_application::InboxKind::DeliveryPending => InboxEntryKind::DeliveryPending,
+                azami_application::InboxKind::DeliveryAbandoned => {
+                    InboxEntryKind::DeliveryAbandoned
+                }
             };
             Ok(InboxEntry {
                 sequence: sequence(entry.sequence)?,
@@ -233,6 +253,7 @@ async fn read_inbox(
                 acceptance: entry.acceptance,
                 delivery_deferral: entry.delivery_deferral.map(wire_deferral).into(),
                 pending_delivery: entry.pending_delivery.map(wire_pending).into(),
+                delivery_abandonment: entry.delivery_abandonment.map(wire_abandonment).into(),
                 delivery_receipts: entry
                     .delivery_receipts
                     .into_iter()

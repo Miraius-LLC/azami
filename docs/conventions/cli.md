@@ -122,6 +122,13 @@ Each is either `null` or an object with `seconds` and `nanos`. Use
 `event_id` to correlate the Receipt with the ledger. The
 `after_run_end` flag marks Receipts recorded after Run end.
 
+Delivery notices include a stable English `reason_code` in JSON. Pending
+input uses `handoff_outcome_unknown`. A deferral can include
+`non_submission` with `route_code` and `reason_code`. A recorded
+abandonment uses `operator_reported_unknown_outcome` and carries the
+Operator's original explanation separately as `detail`. The existing
+Operator and Member read permissions determine which notices appear.
+
 A status read shows current Run state. After an uncertain start, a missing
 Run can mean the start is still in progress. After an uncertain seating
 change, the number of seated Roles alone cannot distinguish plans that

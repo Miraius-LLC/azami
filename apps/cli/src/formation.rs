@@ -10,7 +10,9 @@ use std::{
 
 use azami_client::{
     AbandonDeliveryInputRequest, ApplySeatingPlanRequest, Client, ClientError,
-    CloseAssignmentRequest, CreateAssignmentRequest, Credential, DeliveryReceipt, EndRunRequest,
+    CloseAssignmentRequest, CreateAssignmentRequest, Credential, DeliveryAbandonmentNotice,
+    DeliveryAbandonmentReason, DeliveryDeferralNotice, DeliveryDeferralReason, DeliveryNativeRoute,
+    DeliveryNonSubmissionReason, DeliveryPendingNotice, DeliveryReceipt, EndRunRequest,
     ListAssignmentReportsRequest, ObservationFreshness, PickerSeat, ReadInboxRequest,
     ReadPickerViewRequest, ReadPickerViewResponse, ReadRunStatusRequest, ReceiptSource,
     ReceiptStage, ReportKind, SeatAdd, SeatReseat, SeatTarget, SeatVacate, SeatingChange,
@@ -290,6 +292,143 @@ impl ReceiptOutput<'_> {
     }
 }
 
+#[derive(Serialize)]
+struct NonSubmissionOutput {
+    route_code: &'static str,
+    reason_code: &'static str,
+}
+
+#[derive(Serialize)]
+struct DeliveryNoticeOutput<'a> {
+    delivery_id: &'a str,
+    assignment_id: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<i32>,
+    reason_code: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    non_submission: Option<NonSubmissionOutput>,
+    #[serde(skip)]
+    message_key: &'static str,
+}
+
+impl<'a> From<&'a DeliveryPendingNotice> for DeliveryNoticeOutput<'a> {
+    fn from(notice: &'a DeliveryPendingNotice) -> Self {
+        Self {
+            delivery_id: &notice.delivery_id,
+            assignment_id: &notice.assignment_id,
+            reason: None,
+            reason_code: "handoff_outcome_unknown",
+            detail: None,
+            non_submission: None,
+            message_key: "cli-delivery-pending",
+        }
+    }
+}
+
+impl<'a> From<&'a DeliveryDeferralNotice> for DeliveryNoticeOutput<'a> {
+    fn from(notice: &'a DeliveryDeferralNotice) -> Self {
+        let reason_code = match notice.reason.as_known() {
+            Some(DeliveryDeferralReason::WorkerUnavailable) => "worker_unavailable",
+            Some(DeliveryDeferralReason::BindingChanged) => "binding_changed",
+            Some(DeliveryDeferralReason::NoEligibleNativeRoute) => "no_eligible_native_route",
+            Some(DeliveryDeferralReason::ObservationUnavailable) => "observation_unavailable",
+            Some(DeliveryDeferralReason::WorkerAtCapacity) => "worker_at_capacity",
+            Some(DeliveryDeferralReason::Unspecified) => "unspecified",
+            None => "unknown",
+        };
+        let non_submission = notice
+            .non_submission
+            .as_option()
+            .map(|details| NonSubmissionOutput {
+                route_code: match details.route.as_known() {
+                    Some(DeliveryNativeRoute::SessionQueue) => "session_queue",
+                    Some(DeliveryNativeRoute::SessionSocket) => "session_socket",
+                    Some(DeliveryNativeRoute::Unspecified) => "unspecified",
+                    None => "unknown",
+                },
+                reason_code: match details.reason.as_known() {
+                    Some(DeliveryNonSubmissionReason::DeadlineExpired) => "deadline_expired",
+                    Some(DeliveryNonSubmissionReason::SessionMismatch) => "session_mismatch",
+                    Some(DeliveryNonSubmissionReason::RejectedBeforeInput) => {
+                        "rejected_before_input"
+                    }
+                    Some(DeliveryNonSubmissionReason::Unavailable) => "unavailable",
+                    Some(DeliveryNonSubmissionReason::Unspecified) => "unspecified",
+                    None => "unknown",
+                },
+            });
+        Self {
+            delivery_id: &notice.delivery_id,
+            assignment_id: &notice.assignment_id,
+            reason: Some(notice.reason.to_i32()),
+            reason_code,
+            detail: None,
+            non_submission,
+            message_key: "cli-delivery-deferred",
+        }
+    }
+}
+
+impl<'a> From<&'a DeliveryAbandonmentNotice> for DeliveryNoticeOutput<'a> {
+    fn from(notice: &'a DeliveryAbandonmentNotice) -> Self {
+        Self {
+            delivery_id: &notice.delivery_id,
+            assignment_id: &notice.assignment_id,
+            reason: Some(notice.reason.to_i32()),
+            reason_code: match notice.reason.as_known() {
+                Some(DeliveryAbandonmentReason::OperatorReportedUnknownOutcome) => {
+                    "operator_reported_unknown_outcome"
+                }
+                Some(DeliveryAbandonmentReason::Unspecified) => "unspecified",
+                None => "unknown",
+            },
+            detail: Some(&notice.detail),
+            non_submission: None,
+            message_key: "cli-delivery-abandoned",
+        }
+    }
+}
+
+impl DeliveryNoticeOutput<'_> {
+    fn write(&self, output: &mut impl Write, language: Language) -> Result<(), Failure> {
+        let display_detail = self.detail.map(|detail| {
+            let mut escaped = String::with_capacity(detail.len());
+            for ch in detail.chars() {
+                if ch.is_control() {
+                    escaped.extend(ch.escape_default());
+                } else {
+                    escaped.push(ch);
+                }
+            }
+            escaped
+        });
+        let values = [
+            ("delivery", MessageValue::Text(self.delivery_id)),
+            ("assignment", MessageValue::Text(self.assignment_id)),
+            ("reason", MessageValue::Text(self.reason_code)),
+            (
+                "detail",
+                MessageValue::Text(display_detail.as_deref().unwrap_or_default()),
+            ),
+        ];
+        let message = render_run_message(language, self.message_key, &values)
+            .unwrap_or_else(|| format!("{}: {}", self.delivery_id, self.reason_code));
+        writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
+        if let Some(details) = &self.non_submission {
+            let values = [
+                ("route", MessageValue::Text(details.route_code)),
+                ("reason", MessageValue::Text(details.reason_code)),
+            ];
+            let message = render_run_message(language, "cli-delivery-non-submission", &values)
+                .unwrap_or_else(|| format!("{}: {}", details.route_code, details.reason_code));
+            writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
+        }
+        Ok(())
+    }
+}
+
 async fn write_status(
     client: &Client,
     run: String,
@@ -299,14 +438,6 @@ async fn write_status(
     language: Language,
 ) -> Result<(), Failure> {
     #[derive(Serialize)]
-    struct DeliveryNotice<'a> {
-        delivery_id: &'a str,
-        assignment_id: &'a str,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        reason: Option<i32>,
-    }
-
-    #[derive(Serialize)]
     struct Status<'a> {
         run_id: String,
         formation_id: String,
@@ -315,9 +446,11 @@ async fn write_status(
         open_assignments: u64,
         ledger_sequence: u64,
         pending_deliveries: u64,
-        latest_pending_delivery: Option<DeliveryNotice<'a>>,
+        latest_pending_delivery: Option<DeliveryNoticeOutput<'a>>,
         deferred_deliveries: u64,
-        latest_delivery_deferral: Option<DeliveryNotice<'a>>,
+        latest_delivery_deferral: Option<DeliveryNoticeOutput<'a>>,
+        abandoned_deliveries: u64,
+        latest_delivery_abandonment: Option<DeliveryNoticeOutput<'a>>,
         delivery_receipts: Vec<ReceiptOutput<'a>>,
     }
     let result = client
@@ -335,21 +468,20 @@ async fn write_status(
         open_assignments: result.open_assignments,
         ledger_sequence: result.ledger_sequence,
         pending_deliveries: result.pending_deliveries,
-        latest_pending_delivery: result.latest_pending_delivery.as_option().map(|notice| {
-            DeliveryNotice {
-                delivery_id: &notice.delivery_id,
-                assignment_id: &notice.assignment_id,
-                reason: None,
-            }
-        }),
+        latest_pending_delivery: result
+            .latest_pending_delivery
+            .as_option()
+            .map(DeliveryNoticeOutput::from),
         deferred_deliveries: result.deferred_deliveries,
-        latest_delivery_deferral: result.latest_delivery_deferral.as_option().map(|notice| {
-            DeliveryNotice {
-                delivery_id: &notice.delivery_id,
-                assignment_id: &notice.assignment_id,
-                reason: Some(notice.reason.to_i32()),
-            }
-        }),
+        latest_delivery_deferral: result
+            .latest_delivery_deferral
+            .as_option()
+            .map(DeliveryNoticeOutput::from),
+        abandoned_deliveries: result.abandoned_deliveries,
+        latest_delivery_abandonment: result
+            .latest_delivery_abandonment
+            .as_option()
+            .map(DeliveryNoticeOutput::from),
         delivery_receipts: result
             .delivery_receipts
             .iter()
@@ -374,6 +506,16 @@ async fn write_status(
     let message = render_run_message(language, "cli-run-status", &values)
         .unwrap_or_else(|| status.run_id.clone());
     writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
+    for notice in [
+        status.latest_pending_delivery,
+        status.latest_delivery_deferral,
+        status.latest_delivery_abandonment,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        notice.write(&mut output, language)?;
+    }
     for receipt in &status.delivery_receipts {
         receipt.write(&mut output, language)?;
     }
@@ -782,12 +924,9 @@ impl InboxArgs {
                     "touching": entry.touching,
                     "acceptance": entry.acceptance,
                     "delivery_receipts": receipts,
-                    "delivery_deferral": entry.delivery_deferral.as_option().map(|notice| {
-                        serde_json::json!({ "delivery_id": notice.delivery_id, "reason": notice.reason.to_i32() })
-                    }),
-                    "pending_delivery": entry.pending_delivery.as_option().map(|notice| {
-                        serde_json::json!({ "delivery_id": notice.delivery_id })
-                    }),
+                    "delivery_deferral": entry.delivery_deferral.as_option().map(DeliveryNoticeOutput::from),
+                    "pending_delivery": entry.pending_delivery.as_option().map(DeliveryNoticeOutput::from),
+                    "delivery_abandonment": entry.delivery_abandonment.as_option().map(DeliveryNoticeOutput::from),
                 })
             }).collect::<Vec<_>>();
             return write_json(output, &SuccessReport {
@@ -801,6 +940,25 @@ impl InboxArgs {
                 entry.sequence, entry.assignment_id, entry.summary
             )
             .map_err(Failure::OutputFailed)?;
+            for notice in [
+                entry
+                    .pending_delivery
+                    .as_option()
+                    .map(DeliveryNoticeOutput::from),
+                entry
+                    .delivery_deferral
+                    .as_option()
+                    .map(DeliveryNoticeOutput::from),
+                entry
+                    .delivery_abandonment
+                    .as_option()
+                    .map(DeliveryNoticeOutput::from),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                notice.write(&mut output, language)?;
+            }
             for receipt in &entry.delivery_receipts {
                 ReceiptOutput::from(receipt).write(&mut output, language)?;
             }
@@ -1316,6 +1474,46 @@ mod tests {
     use azami_config::{Environment, Invocation, ResolveInputs, SecretString, resolve};
 
     use super::*;
+
+    #[test]
+    fn deferral_notice_reports_the_native_route_and_non_submission_reason() {
+        let notice = DeliveryDeferralNotice {
+            delivery_id: "delivery-1".into(),
+            assignment_id: "assignment-1".into(),
+            reason: DeliveryDeferralReason::WorkerUnavailable.into(),
+            non_submission: azami_client::DeliveryNonSubmission {
+                route: DeliveryNativeRoute::SessionSocket.into(),
+                reason: DeliveryNonSubmissionReason::DeadlineExpired.into(),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        };
+        let notice = DeliveryNoticeOutput::from(&notice);
+        let json = serde_json::to_value(&notice).unwrap();
+        assert_eq!(json["reason_code"], "worker_unavailable");
+        assert_eq!(json["non_submission"]["route_code"], "session_socket");
+        assert_eq!(json["non_submission"]["reason_code"], "deadline_expired");
+
+        for (language, route, reason) in [
+            (
+                Language::English,
+                "session socket",
+                "input deadline expired",
+            ),
+            (
+                Language::Japanese,
+                "セッションソケット",
+                "入力期限が切れました",
+            ),
+        ] {
+            let mut output = Vec::new();
+            notice.write(&mut output, language).unwrap();
+            let output = String::from_utf8(output).unwrap();
+            assert!(output.contains(route), "{output}");
+            assert!(output.contains(reason), "{output}");
+        }
+    }
 
     #[test]
     fn uncertain_start_and_seating_offer_the_exact_run_for_read_only_recovery() {

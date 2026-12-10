@@ -72,6 +72,32 @@ cli-receipt-source = { $source ->
     }
 cli-delivery-receipt = Delivery { $delivery } の Receipt { $event } は { cli-receipt-stage }（{ cli-receipt-source }）です。
 cli-status-late-receipt = Delivery { $delivery } の Receipt { $event } は Run 終了後に記録されました。{ cli-receipt-stage }（{ cli-receipt-source }）。
+cli-delivery-reason = { $reason ->
+    [handoff_outcome_unknown] 引き渡し結果が不明です
+    [worker_unavailable] Worker を利用できません
+    [binding_changed] 配席の紐付けが変わりました
+    [no_eligible_native_route] 利用できるネイティブ経路がありません
+    [observation_unavailable] ペインの観測を取得できません
+    [worker_at_capacity] Worker が処理上限に達しています
+    [operator_reported_unknown_outcome] Operator が入力結果を不明として記録しました
+   *[other] 理由は不明です
+    }
+cli-delivery-route = { $route ->
+    [session_queue] セッションキュー
+    [session_socket] セッションソケット
+   *[other] 不明な経路
+    }
+cli-delivery-non-submission-reason = { $reason ->
+    [deadline_expired] 入力期限が切れました
+    [session_mismatch] セッションが一致しませんでした
+    [rejected_before_input] 経路が入力前に要求を拒否しました
+    [unavailable] 経路を利用できませんでした
+   *[other] 理由は不明です
+    }
+cli-delivery-pending = Assignment { $assignment } の Delivery { $delivery } は保留中です。{ cli-delivery-reason }。
+cli-delivery-deferred = Assignment { $assignment } の Delivery { $delivery } は延期されました。{ cli-delivery-reason }。
+cli-delivery-abandoned = Assignment { $assignment } の Delivery { $delivery } の入力は放棄されました。{ cli-delivery-reason }。記録理由は「{ $detail }」です。
+cli-delivery-non-submission = { cli-delivery-route } 経由の入力は送信されませんでした。{ cli-delivery-non-submission-reason }。
 cli-command-run = Run を操作します。
 cli-command-panes = 配席を決める前に、観測済みのペインを一覧表示します。
 cli-command-start = Run を初期配席とともに開始します。
