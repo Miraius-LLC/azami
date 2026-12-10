@@ -1,7 +1,6 @@
 use crate::{MigrationFailure, compatibility};
-use sqlx::Connection;
-use sqlx::PgPool;
 use sqlx::migrate::{Migrate, Migrator};
+use sqlx::{Connection, PgConnection, PgPool};
 use tokio::time::Instant;
 
 static MIGRATIONS: Migrator = sqlx::migrate!("./migrations/postgres");
@@ -12,6 +11,15 @@ static MIGRATIONS: Migrator = sqlx::migrate!("./migrations/postgres");
 )]
 pub(super) async fn connect(url: &str) -> Result<PgPool, sqlx::Error> {
     PgPool::connect(url).await
+}
+
+/// Serialize ledger writes until the caller's PostgreSQL transaction ends.
+pub(super) async fn lock_ledger_writer(connection: &mut PgConnection) -> Result<(), sqlx::Error> {
+    // This two-integer key is separate from SQLx's migration session lock.
+    sqlx::query("SELECT pg_advisory_xact_lock(1096433997, 1)")
+        .execute(connection)
+        .await?;
+    Ok(())
 }
 
 pub(super) async fn migrate(
@@ -36,6 +44,10 @@ async fn migrate_with(
         .map_err(|_| MigrationFailure::Apply)?;
     let mut transaction = connection
         .begin()
+        .await
+        .map_err(|_| MigrationFailure::Apply)?;
+    // Match the runtime writer lock while changing the ledger schema.
+    lock_ledger_writer(&mut transaction)
         .await
         .map_err(|_| MigrationFailure::Apply)?;
     let tables: Vec<String> = sqlx::query_scalar(
