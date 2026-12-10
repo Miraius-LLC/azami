@@ -46,8 +46,13 @@ const REQUEST_DRAIN: Duration = Duration::from_secs(9);
 const SHUTDOWN_BUDGET: Duration = Duration::from_secs(10);
 
 #[derive(Debug, thiserror::Error)]
-#[error("Timed out registering the ledger reader during {stage}")]
+#[error(
+    "Ledger reader registration timed out after {} seconds during {stage}. \
+     If the SQLite ledger is busy, wait for the active transaction to finish before retrying.",
+    .budget.as_secs()
+)]
 struct LedgerReaderRegistrationTimeout {
+    budget: Duration,
     stage: &'static str,
     #[source]
     source: tokio::time::error::Elapsed,
@@ -454,6 +459,7 @@ async fn serve_inner(
         io::Error::new(
             io::ErrorKind::TimedOut,
             LedgerReaderRegistrationTimeout {
+                budget: STARTUP_BUDGET,
                 stage: registration_stage,
                 source,
             },
@@ -551,6 +557,21 @@ async fn serve_inner(
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[tokio::test]
+    async fn ledger_reader_timeout_explains_the_wait_and_retry_condition() {
+        let source = timeout(Duration::ZERO, std::future::pending::<()>())
+            .await
+            .unwrap_err();
+        let error = LedgerReaderRegistrationTimeout {
+            budget: STARTUP_BUDGET,
+            stage: "commit",
+            source,
+        };
+        let diagnostic = error.to_string();
+        assert!(diagnostic.contains("after 10 seconds during commit"));
+        assert!(diagnostic.contains("wait for the active transaction to finish"));
+    }
 
     #[test]
     fn unix_epoch_milliseconds_truncates_submilliseconds_and_rejects_out_of_range_values() {
