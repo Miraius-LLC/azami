@@ -24,8 +24,8 @@ A Run is one execution of a Formation. Its coordinator is a Member seated
 in the Role that assigns work and receives reports.
 
 This is the target workflow for v0.0.2 on one host. See the
-[roadmap](docs/roadmap/v0-0-2.md#v002-live-session-checks) for acceptance
-status.
+[acceptance status](docs/experiments/formation/single-host-acceptance.md#acceptance-status)
+for the recorded evidence.
 
 ```mermaid
 sequenceDiagram
@@ -55,8 +55,8 @@ in with your project so the team can review and reuse the definition.
 ### A minimal example
 
 This file defines one role and names it as the coordinator. See the
-[Formation file guide](docs/formation-file.md) for additional roles, work
-defaults, and validation rules.
+[Formation file guide](docs/formation-file.md) for additional Roles,
+suggested Assignment settings, and validation rules.
 
 ```toml
 version = 1

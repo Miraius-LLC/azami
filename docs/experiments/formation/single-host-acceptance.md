@@ -3,17 +3,18 @@
 Use this protocol for the [v0.0.2 live-session checks](../../roadmap/v0-0-2.md#v002-live-session-checks).
 It defines what to collect before the live exercise is executed.
 
-The command preflight at revision `8171cd5` verified the source build,
-version output, SQLite Ledger creation, and readiness with exit 0 on
-startup and after restarting with the same Ledger.
+## Acceptance status
 
-A rehearsal at revision `eb9893a` passed startup and readiness with a
-disposable SQLite Ledger. Worker pairing and enrollment completed, and
-the server's `ReadPickerView` RPC returned two current observations from
-a paired Worker attached to an isolated Herdr workspace. The fixture
-used shell panes, so agent session bindings and Member credential
-issuance remain unconfirmed. Starting and seating a Run through the CLI
-also remains unconfirmed.
+The complete live exercise remains unconfirmed. The available evidence
+covers command preflight and a rehearsal with shell panes.
+
+| Steps | Recorded evidence | Live evidence still needed |
+| --- | --- | --- |
+| 1–2. Build, start, and check readiness | At `8171cd5`, the source build, version output, SQLite Ledger creation, and readiness succeeded. Restarting with the same Ledger also returned readiness exit 0. The `eb9893a` rehearsal passed startup and readiness with a disposable SQLite Ledger. | Record these checks on the revision used for the live exercise. |
+| 3. Connect the Operator and Worker | At `eb9893a`, Worker pairing and enrollment completed, and the server returned two current pane observations from the paired Worker. | Confirm agent session bindings and Member credential issuance with the two live sessions. |
+| 4. Start and seat the Run | CLI smoke tests use projected observations to apply initial seating and seating changes. | Confirm seating and recorded actors with the two live sessions. |
+| 5. Assign, observe delivery, and report | CLI smoke tests exercise assignment, Delivery offers, deferral, reporting, and closure. | Confirm the handoff and correlated Receipts from live sessions. |
+| 6. Verify recovery and end the Run | Automated fixtures cover receipt replay across reconnects and restarts. A CLI smoke test exercises Run end. | Confirm recovery of an in-progress Delivery in a live pane and record the Operator ending the Run. |
 
 ## Fixture and recording
 
