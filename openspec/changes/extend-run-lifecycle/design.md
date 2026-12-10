@@ -100,8 +100,10 @@ publishing the Run. The request includes the coordinator and can seat
 other Roles. Write `run_started_with_communication` and the associated
 `member_seated_with_actor` Events as one command. All new seating
 writes use the tagged actor, including additions to an existing Run.
-When a shipper Role is configured, include `shipper_role_declared` in
-the same command. Replay reads legacy `run_started` without a stored tag. The server assigns the Run and Member identifiers once.
+Replay reads legacy `run_started` without a stored tag. The server assigns
+the Run and Member identifiers once. The Shipper declaration is deferred
+after v0.0.2 (task 1.5). When that declaration is supported, include
+`shipper_role_declared` in the same command if a Shipper Role is configured.
 
 A confirmed plan can add, remove, transfer, and explicitly reseat Members.
 An addition targets a Role that is vacant at the end of withdrawals. A
@@ -166,89 +168,20 @@ committed plan's base revision from the Run prefix before the first
 Event of that plan and the same affected Members. Use the same command-result transaction for start and apply,
 and launch downstream work only after it commits.
 
-### Candidate decisions and Assignment closure
+### Assignment closure and Run completion
 
-Evaluate the fixed candidate and target ref against repository-owned
-policy. Only repository rules determine review requirements by change type.
-Decisions on policy exceptions record the applicable evidence and reasoning.
-Coordinator decisions cannot waive review required by the repository.
+The assigned Member submits reports for the coordinator. Result-only work
+closes on coordinator acceptance, with the acting Member recorded in the
+existing `assignment_closed` payload. The [manual Integration design](../record-manual-integration/design.md)
+owns Candidate evaluation, Shipper handoff, Git evidence, and code closure.
 
-A clear failure records `candidate_declined` automatically and returns the
-candidate to its Member for rework. Inconclusive evidence holds the candidate
-until it can be evaluated. A policy exception goes to the coordinator when
-the rules cannot decide it. In v0.0.2, the coordinator explicitly accepts
-each passing Candidate. After v0.0.2, `shipping.automatic` controls who
-accepts the Candidate:
-
-| Effective setting | Acceptance and handoff |
-| --- | --- |
-| On | The server records `candidate_accepted` with the policy evaluator as actor, then dispatches the authorized candidate to the effective shipper Role. |
-| Off | The coordinator explicitly accepts each passing candidate and is recorded as its actor. |
-
-Acceptance records the authorization identity, Candidate identity and fixed
-revisions, repository, and target ref. Automatic acceptance and
-handoff grant no automatic merge or push. Those operations have their own
-configuration in a later release.
-
-A deployment-level lock can constrain the server's effective
-`shipping.automatic` setting through `azami-config`. A local lock constrains
-only that person's CLI and picker actions. A local configuration cannot
-enable or disable automatic acceptance on the server.
-
-A Formation file may specify `shipper = "<role id>"` at its TOML root.
-When present it references a declared Role. The declaration identifies
-the integration Role. If omitted, the Run's coordinator Role receives
-the handoff. If a declared shipper Role is vacant, keep the authorized
-handoff pending for that Role and notify the coordinator. It resumes
-when an eligible Member is seated. Candidate authorization records the
-fixed target ref and remains separate from integration facts.
-
-In v0.0.2 the server verifies integration outcomes and writes
-`integration_landed` for a verified landing or `integration_stopped` for a
-verified terminal stop. It records the authorizing candidate and target
-ref with either fact. Landing requires Git ancestry of the candidate head
-at the configured integration tip in the same repository. Repositories
-using azami integration in v0.0.2 must use fast-forward or merge commits
-that preserve the candidate head. Squash and rebase integration belong
-to a later shipping release. A queue report or patch-equivalence check
-alone does not establish landing.
-ADR 0008 names the verified Assignment closure fact `assignment_closed`.
-The ledger encodes this fact as `assignment_closed_after_landing` to
-preserve the existing Member-attributed v1 codec. The new Event's
-`causation_id` references the verified `integration_landed` for the same
-Assignment and candidate. It records the Assignment and the landing's
-integration verifier actor. Both Events may commit together. Keep the
-existing `assignment_closed` payload with the coordinator's Member ID in
-`by` for acceptance of an Assignment without a code candidate. For an already integrated candidate the server
-records its verified Git evidence without inventing past authorization.
-
-The coordinator may withdraw outstanding integration authorization through
-`integration_withdrawn`. Record the relevant authorization and actor.
-A withdrawal blocks further integration under that authorization and
-counts as a terminal integration disposition for ending a Run once no
-action is in flight. A terminal stop or an effective withdrawal returns
-the open Assignment to its Member for rework once the integration has
-no action in flight. Keep the original candidate and target binding as
-history. Evaluate any revised candidate under repository policy and
-require fresh acceptance before acting under a new authorization. The
-Assignment remains open until verified landing provides closure evidence.
-
-The lifecycle consumes policy evaluations and Git evidence; the repository
-owns its rules and integration workflow. The modified reporting and closure requirement replaces the Phase 1
-closure rules for v0.0.2. It also replaces the patch-equivalence alternative
-for closing already integrated Assignments in the architecture guide.
-The guide's separate cleanup rule remains applicable to cleanup.
-
-### Run completion
-
-Completion records a terminal Run even if Roles are still occupied. It ends
-their active authority and leaves prior seating visible in history.
-The coordinator resolves all open Assignments and waits for a confirmed
-terminal disposition of each pending integration, including integrations
-tracked by an external queue. A blocked or unknown integration stays
-unresolved until a landing, stop, or effective withdrawal is recorded. The Run end command
-does not modify repository refs or cancel an integration. Serialize its
-prerequisite check with Assignment changes and integration admission.
+Completion records a terminal Run even if Roles are still occupied. It
+ends their active authority and leaves prior seating visible in history.
+Ordinary Run end requires closed Assignments and no unresolved Delivery
+input admission. Serialize these checks with Assignment changes and new
+admissions. Preserve unresolved admissions without reissuing input. The
+separate Integration workflow adds its own terminal-disposition check
+at the same Run end boundary.
 
 ### Event format and compatibility
 
@@ -262,13 +195,7 @@ prerequisite check with Assignment changes and integration admission.
 | `member_reseated` | Lifecycle actor, Member, source Role, destination Role | Move the same Member and session within the Run. |
 | `assignment_handed_over` | Existing handover fields | Assign the named open Assignment to the successor. |
 | `shipper_role_declared` | Declared Role | Recover the optional integration Role for the Run. |
-| `candidate_accepted` | Policy evaluator or coordinator actor, Candidate identity and fixed revisions, repository, target ref, authorization identity, policy or exception evidence | Authorize the candidate for the target ref. |
-| `candidate_declined` | Policy evaluator or coordinator actor, candidate, reason and evidence | Return the candidate for rework. |
-| `integration_landed` | Integration verifier actor, candidate, repository, target ref, observed tip, Git ancestry evidence, authorization reference when present | Record verified landing. |
-| `integration_stopped` | Integration verifier actor, candidate, repository, target ref, reason code, verified stop evidence, authorization reference | Record a terminal integration stop. |
-| `integration_withdrawn` | Coordinator actor, authorization reference | End the authorization and record withdrawal. |
 | `assignment_closed` | Existing closure payload with the coordinator Member in `by` | Replay historical closures and close non-code work on coordinator acceptance. |
-| `assignment_closed_after_landing` | Assignment, integration verifier actor, envelope causation reference | Close code work on verified landing for the same Assignment and candidate. |
 | `assignment_handed_over_by_operator` | Operator actor, Assignment, successor Member | Record explicit handover during an Operator's transfer. |
 | `run_ended` | Lifecycle actor | Mark the Run ended and expire its active seating authority. |
 
@@ -280,9 +207,7 @@ Other new Events that record an actor use the same envelope field.
 | Actor object | Use |
 | --- | --- |
 | `{"kind":"operator","operator_id":"…"}` | An authenticated Operator performs a lifecycle operation. |
-| `{"kind":"member","member_id":"…","role_id":"…","session_id":"…"}` | An authenticated coordinator Member performs a lifecycle operation or makes a candidate decision. |
-| `{"kind":"policy_evaluator"}` | The server records an automatic candidate decision under repository policy. |
-| `{"kind":"integration_verifier"}` | The server records an integration outcome it verified. |
+| `{"kind":"member","member_id":"…","role_id":"…","session_id":"…"}` | An authenticated coordinator Member performs a lifecycle operation. |
 
 The server derives the actor from the authenticated caller or its own
 operation. It records the same actor on `seating_plan_applied` and its
@@ -315,11 +240,10 @@ rejects incomplete seating or transfer batches.
 
 Schema version is per Event kind. Each new kind starts at
 `schema_version = 1`. Existing kinds keep their codecs and bytes, and
-replay preserves earlier seating and closure semantics. For new code
-closure, validate that the envelope's causation reference identifies the
-earlier landing for the same Run, Assignment, candidate, and verifier.
-Readers fail closed on
-an unsupported kind or payload version.
+replay preserves earlier seating and closure semantics. Readers fail
+closed on an unsupported kind or payload version. The
+[manual Integration design](../record-manual-integration/design.md)
+defines the causation checks for code closure.
 
 A server advertises the Event kinds and versions its generation can read
 in the deployment registry. Activate a new write kind automatically as a
@@ -380,7 +304,8 @@ which supplies concrete next commands in each report.
 | `seating_plan_stale` | 5 | No | Refresh Run state and confirm a new plan. |
 | `invalid_arguments` | 2 | No | Correct the indicated entry or plan shape and inspect command help. |
 | `target_session_ineligible` | 5 | No | Inspect session availability and select an eligible destination. |
-| `run_has_open_assignments`, `run_has_unresolved_integrations` | 5 | No | Inspect pending work and wait for or resolve the terminal disposition. |
+| `run_has_open_assignments` | 5 | No | Inspect and resolve open Assignments before ending the Run. |
+| `delivery_input_unresolved` | 5 | No | Inspect the unresolved admission and resolve it through evidence or Operator abandonment after the lease and grace period. |
 | `run_not_found` | 5 | No | Verify the Run ID and configured server origin. |
 | `run_ended` | 5 | No | Inspect Run history or start a new Run. |
 | `ledger_command_conflict` | 5 | No | Inspect the recorded result and use a fresh command ID for new intent. |
@@ -392,7 +317,7 @@ which supplies concrete next commands in each report.
 Exercise the domain transitions and command handlers separately, then run
 SQLite integration scenarios with real transactions. Cover stale occupants
 and handover sets, lost responses, interrupted writes, replay of old and new Event kinds,
-a Run end racing with integration admission, duplicate Roles or sessions,
+a Run end racing with Delivery input admission, duplicate Roles or sessions,
 an invalid later plan entry, concurrent plans for the same revision, and atomic reseats with a swap, an
 open Assignment, or an unfilled coordinator Role. Run the same transfer
 contract against normalized sessions from different adapters and compare
@@ -415,9 +340,7 @@ it. For a single host and a warmed SQLite ledger with up to 1,000
 Events per Run, use provisional p95 targets of 250 ms for start, removal,
 transfer, reseat, or applying a plan of up to 20 Role changes; 250 ms for
 ending a Run; and 100 ms for replaying a committed command result.
-Use 150 ms p95 for SQLite write-lock hold time. Measure the Git verifier
-separately with a local repository, with an initial 500 ms p95 target for
-ancestry verification through recorded closure. Record the p50 and p99
+Use 150 ms p95 for SQLite write-lock hold time. Record the p50 and p99
 alongside p95, including slower or contended fixtures. CI checks
 functional invariants and fixture integrity. Run timing measurements on
 a controlled host before release, without noisy shared-CI latency gates.

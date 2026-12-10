@@ -178,18 +178,6 @@ recorded evidence.
 - **THEN** reconnect reconciliation recovers the recorded handoff or agent evidence for the same Delivery without injecting the Message again
 - **AND** a missing result remains unresolved while the available evidence is insufficient to confirm the handoff
 
-### Requirement: Record candidate and review evidence
-
-The server SHALL retain a candidate commit and its review evidence in the
-Assignment history. Recording this evidence SHALL leave repository refs
-untouched.
-
-#### Scenario: Read the recorded evidence
-
-- **WHEN** an authorized caller records the repository, base and head commits, reviewer, verdict, and typed evidence references
-- **THEN** the coordinator and a second authorized client can retrieve the record from the ledger
-- **AND** the source and target repository refs remain at their previous commits
-
 ### Requirement: Demonstrate the Phase 1 lifecycle across three Nodes
 
 The Phase 1 acceptance Run SHALL use a single SQLite-backed server and
@@ -202,7 +190,8 @@ three Nodes on the same Tailscale tailnet.
 - **THEN** the ledger contains a resource report for each Worker handshake
 - **AND** at least one Member is seated in an existing Herdr session on each Node, with a Member in the coordinator Role and Members using both Claude Code and Codex
 - **AND** a coordinator delivers an Assignment across Nodes, receives a report, and closes the Assignment
-- **AND** a second client sees the same lifecycle history and recorded candidate and review evidence
+- **AND** a second authorized client sees the same lifecycle history and can retrieve the recorded Candidate and review evidence required by [manual Integration task 1.4](../../../record-manual-integration/tasks.md#1-resolve-candidate-policy-and-authorize-handoff)
+- **AND** recording that evidence leaves the source and target repository refs unchanged
 - **AND** separate server and Worker restart trials preserve Delivery identity and recorded evidence and demonstrate the recovery cases below
 
 #### Scenario: Recover an in-flight Delivery from recorded evidence

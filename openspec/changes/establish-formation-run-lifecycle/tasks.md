@@ -50,10 +50,11 @@
   - [x] 3.4.1 Expose result acceptance through the server and shared client.
     Verify coordinator authority, matching retries, and Run end ordering.
   - [x] 3.4.2 Expose closure in the CLI and verify the coordinator workflow.
-- [ ] 3.5 Record candidate commits and review evidence. Verify that a second
-  authorized client can retrieve the repository, base, head, reviewer,
-  verdict, and typed references and that the relevant repository refs
-  remain unchanged.
+
+Task 3.5 moved to [manual Integration tasks 1.1 and 1.4](../record-manual-integration/tasks.md#1-resolve-candidate-policy-and-authorize-handoff),
+which retain the fixed revisions, review evidence, authorized reads, and
+unchanged repository refs. The v0.0.2 result-only workflow retains
+coordinator visibility of Member reports in tasks 3.3 and 4.1.
 
 ## 4. Observation and recovery
 

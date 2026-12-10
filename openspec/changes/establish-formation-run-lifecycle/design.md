@@ -17,8 +17,10 @@ for domain vocabulary.
   the real receipt and reconnect paths with a Member on each of the three
   Nodes in the acceptance Run.
 - Defer pane spawning, session recycling, workload placement policy,
-  external plugin loading, and automatic integration. Record review evidence
-  without performing repository mutations.
+  external plugin loading, and repository Integration. The
+  [manual Integration change](../record-manual-integration/design.md)
+  owns Candidate and review evidence and preserves repository refs when
+  recording that evidence.
 
 ## Decisions
 

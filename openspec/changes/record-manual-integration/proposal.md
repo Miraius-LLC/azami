@@ -8,13 +8,15 @@ what Git verifies, and why the Assignment closes.
 
 ## What Changes
 
+- Retain fixed Candidate and review evidence for authorized reads while
+  leaving repository refs unchanged.
 - Authorize a fixed Candidate and target ref under the repository policy
   that applies at its integration base. Return clear failures to the
   Member, hold inconclusive evidence, and send policy exceptions to the
   coordinator.
 - Hand authorized Candidates to the Member seated in the Shipper Role
-  for manual integration. Support fast-forward and merge commits in
-  v0.0.2.
+  for manual integration. Support fast-forward and merge commits that
+  preserve the Candidate head.
 - Use the Worker repository-read contract for pinned policy and attributed
   Git ancestry evidence. The server records the verified Integration
   outcome. Formation records `assignment_closed_after_landing` with its
@@ -42,6 +44,8 @@ the Git operation. Automated merge and push, squash and rebase verification,
 and an independent Integration domain are deferred.
 
 This change follows the shared configuration, Worker connection, Run
-lifecycle, Formation CLI, and message delivery contracts. The Run lifecycle owns the
-Shipper Role declaration, actors, and Run end command. This change owns
-the verification and evidence used to record Integration outcomes.
+lifecycle, Formation CLI, and message delivery contracts. The Run
+lifecycle owns its actors and Run end command. The optional Shipper Role
+depends on deferred [lifecycle task 1.5](../extend-run-lifecycle/tasks.md#deferred-after-v002).
+This change owns verification, Integration outcomes, and the
+Integration-specific precondition at Run end.

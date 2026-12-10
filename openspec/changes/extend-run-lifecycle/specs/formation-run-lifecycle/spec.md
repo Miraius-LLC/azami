@@ -179,7 +179,7 @@ SHALL require a vacant Role.
 
 - **WHEN** an authorized Operator or coordinator Member transfers a Role with the exact set of open Assignments to an eligible session
 - **THEN** the successor receives a new Member identity in the same Role
-- **AND** the handover Events keep each Assignment's identity, earlier acknowledgments, reports, and integration evidence
+- **AND** the handover Events keep each Assignment's identity, earlier acknowledgments, reports, and Delivery evidence
 - **AND** the successor's acknowledgment is separate from the outgoing Member's acknowledgment
 - **AND** the outgoing Member loses authority and receives no new Delivery attempts for that Role
 
@@ -212,108 +212,43 @@ SHALL require a vacant Role.
 - **WHEN** the destination session is unavailable, is the outgoing Member's session, or is already seated in the Run
 - **THEN** the server returns `target_session_ineligible` and leaves the Role and Assignments unchanged
 
-### Requirement: Decide candidates under repository policy
+### Requirement: Record an optional Shipper Role
 
-The server SHALL evaluate each fixed candidate using the repository's
-rules, including review requirements by change type. A clear failure
-SHALL be declined for rework. Inconclusive evidence SHALL hold the
-candidate. In v0.0.2, a passing Candidate SHALL require coordinator
-acceptance. After v0.0.2, `shipping.automatic` can enable automatic
-acceptance.
+A Run started with a declared `shipper` Role SHALL retain the declaration
+for authorized handoff. An unknown Role SHALL fail Formation validation
+without creating a Run.
 
-#### Scenario: Accept and hand off a passing candidate automatically
-
-- **WHEN** automatic acceptance is available after v0.0.2, the Candidate passes repository policy, and the server's effective `shipping.automatic` setting is on
-- **THEN** the server records `candidate_accepted` with the evaluator, candidate identity and fixed revisions, repository, target ref, and authorization identity
-- **AND** it dispatches the authorized candidate to the declared shipper Role, using the coordinator Role when the Formation omits `shipper`
-
-#### Scenario: Hold handoff for a vacant shipper Role
-
-- **WHEN** the declared shipper Role is vacant when an accepted Candidate is ready for handoff
-- **THEN** the server keeps the authorized handoff pending for that Role and notifies the coordinator
-- **AND** the handoff resumes to the Role when an eligible Member is seated
-
-#### Scenario: Require manual acceptance for a passing candidate
-
-- **WHEN** a Candidate passes repository policy in v0.0.2
-- **THEN** the server requires the coordinator's acceptance and records the coordinator as the actor
-
-#### Scenario: Decline or hold a candidate under repository rules
-
-- **WHEN** a candidate fails a rule or the evidence is inconclusive
-- **THEN** the server declines it for rework or holds it, respectively
-- **AND** it records the actor and evidence for a decline
-
-#### Scenario: Respect configuration lock ownership
-
-- **WHEN** deployment and local configuration both carry locks for shipping policy
-- **THEN** the deployment lock constrains server policy
-- **AND** the local lock constrains only the Operator's own CLI and picker actions
-
-#### Scenario: Decide an exception to the rules
-
-- **WHEN** repository policy delegates the decision of an exception to the coordinator
-- **THEN** acceptance or decline records the coordinator actor and reason
-- **AND** the decision cannot waive review required by repository rules
-- **AND** a decline leaves the Assignment open for a revised candidate
-
-### Requirement: Record integration facts independently of authorization
-
-The server SHALL record verified Git landing as `integration_landed` and
-a verified terminal stop as `integration_stopped`. An optional root
-`shipper` field in the Formation definition SHALL name a declared Role.
-A coordinator SHALL be able to record `integration_withdrawn` for an
-outstanding integration authorization.
-
-#### Scenario: Start with a declared shipper Role
+#### Scenario: Start with a declared Shipper Role
 
 - **WHEN** a Run starts from a Formation that names a declared Role in its root `shipper` field
 - **THEN** the server records `shipper_role_declared` with the start command and replay recovers that Role
-- **AND** an unknown Role fails Formation validation without creating the Run
-
-#### Scenario: Verify an authorized landing
-
-- **WHEN** Git verifies the candidate head as an ancestor of the target ref's observed tip
-- **THEN** the server records `integration_landed` with the candidate, repository, target, checked tip, and verifier, referencing the authorization when one exists
-
-#### Scenario: Record that integration stopped
-
-- **WHEN** the server verifies a terminal stop after authorization
-- **THEN** it records `integration_stopped` with a reason code, verified evidence, and the authorization reference
-- **AND** it leaves the Assignment open and returns it to the assigned Member for a revised candidate
-
-#### Scenario: Withdraw outstanding integration authorization
-
-- **WHEN** the coordinator withdraws an authorization before landing
-- **THEN** the server records `integration_withdrawn` and prevents further actions under the withdrawn authorization
-- **AND** once no action remains in flight, the withdrawal satisfies the integration prerequisite for Run end and returns the open Assignment to the assigned Member for a revised candidate
-
-#### Scenario: Integrate a revised candidate after a stop or withdrawal
-
-- **WHEN** the assigned Member submits a revised candidate for the same open Assignment after the prior authorization became terminal and no integration action remains in flight
-- **THEN** the server evaluates the revised candidate under repository policy and requires a fresh acceptance before integration under that authorization
-- **AND** the prior candidate, target, and outcome remain in history without authorizing the revised candidate
-- **AND** verified landing of the revised candidate can close the Assignment and allow Run end once the other prerequisites hold
 
 ### Requirement: End a Run without abandoning work
 
-An authorized Operator or coordinator Member SHALL be able to end an active Run after all
-Assignments are closed and all integrations have a recorded terminal
-disposition. Success SHALL record `run_ended` and close lifecycle writes
-for that Run. The prerequisite check SHALL serialize with changes to
-Assignments and integration admission.
+An authorized Operator or current coordinator Member SHALL be able to end
+an active Run after its Assignments are closed and no unresolved Delivery
+input admission remains. The prerequisite checks SHALL serialize with changes to
+Assignments and admission of Delivery input. Ending a Run SHALL record
+`run_ended` and close lifecycle writes for that Run.
 
-#### Scenario: Defer ending while work is outstanding
+#### Scenario: Reject Run end with open Assignments
 
-- **WHEN** any Assignment is open or any integration is queued, active, blocked, or lacks a confirmed terminal disposition
-- **THEN** the server returns `run_has_open_assignments` or `run_has_unresolved_integrations`, as applicable
-- **AND** no Event ends the Run and no integration is canceled
+- **WHEN** an authorized caller attempts ordinary Run end while any Assignment is open
+- **THEN** the server returns `run_has_open_assignments` and records no terminal Event
+- **AND** the CLI reports exit status 5 and marks the unchanged request as unsafe to retry
+
+#### Scenario: Defer Run end while Delivery input is unresolved
+
+- **WHEN** ordinary Run end encounters an unresolved Delivery input admission
+- **THEN** the server returns `delivery_input_unresolved` with the affected Delivery ID and records no terminal Event
+- **AND** the CLI reports exit status 5 and marks the unchanged request as unsafe to retry
+- **AND** it does not submit or cancel input on behalf of the caller
 
 #### Scenario: Preserve history after ending
 
 - **WHEN** an authorized Operator or coordinator Member ends a Run with no outstanding work
-- **THEN** the ledger records one `run_ended` Event with the authenticated actor in its envelope and retains history for authorized reads
-- **AND** new seating, handover, Assignment, report, or integration commands for the ended Run return `run_ended`
+- **THEN** the Ledger records one `run_ended` Event with the authenticated actor in its envelope and retains history for authorized reads
+- **AND** new seating, handover, Assignment, and report commands for the ended Run return `run_ended`
 - **AND** no new Deliveries are dispatched and earlier evidence remains attributable to its original identities
 
 ### Requirement: Activate and replay versioned Event kinds
@@ -339,7 +274,7 @@ command batches.
 #### Scenario: Rebuild a Run containing old and new Event kinds
 
 - **WHEN** a compatible server replays the ordered history
-- **THEN** it restores the committed seating, assignments, decisions, integration history, and terminal Run state
+- **THEN** it restores the committed seating, Assignments, Delivery history, and terminal Run state
 - **AND** old Events retain their original bytes and historical meanings
 
 ### Requirement: Preserve Event actor provenance
@@ -347,8 +282,7 @@ command batches.
 New Events that record an actor SHALL use tagged provenance in the Event
 envelope. The `operator` variant SHALL carry `operator_id`. The `member`
 variant SHALL carry the authenticated coordinator's Member, Role, and
-agent session identifiers. Automated actions SHALL identify the policy
-evaluator or integration verifier as applicable.
+agent session identifiers.
 
 #### Scenario: Preserve the acting identity when seating changes
 
@@ -356,11 +290,6 @@ evaluator or integration verifier as applicable.
 - **THEN** the batch and its new seating Events record the same actor in their envelopes, determined before any seat changes
 - **AND** each new seat uses `member_seated_with_actor`, with the actor in its own envelope
 - **AND** replay preserves historical `member_seated` Events in their original representation
-
-#### Scenario: Attribute automated decisions and verified outcomes
-
-- **WHEN** the server records a policy-based decline or verifies an Integration outcome
-- **THEN** the Event records the policy evaluator or integration verifier respectively
 
 ### Requirement: Preserve command outcomes across retries
 
@@ -527,34 +456,17 @@ the previous Member.
 
 The assigned Member SHALL be able to record progress and results on an
 open Assignment. The coordinator SHALL be able to read each report.
-An Assignment with a code candidate SHALL close only when Git verifies
-that the candidate head is an ancestor of the configured integration
-ref's observed tip. Work without a code candidate SHALL close only when
-the coordinator accepts the result against its recorded criteria.
-Closure SHALL preserve reports, Receipts, and transition history.
+The result acceptance path SHALL close work without a code Candidate
+only when the coordinator accepts the result against its recorded
+criteria. Closure SHALL preserve reports, Receipts, and transition history.
+Code work follows [manual Integration](../../../record-manual-integration/specs/manual-integration/spec.md#requirement-close-a-code-assignment-with-verified-causation)
+and is ineligible for result-only closure.
 
 #### Scenario: Report progress and a result
 
 - **WHEN** the Member submits a progress report and later a result
 - **THEN** both reports appear for the coordinator against the same Assignment
 - **AND** the reports alone leave the Assignment open
-
-#### Scenario: Confirm integration before closing code work
-
-- **WHEN** Git confirms that the fixed candidate head is an ancestor of the configured integration ref's observed tip
-- **THEN** Formation records the `assignment_closed` fact defined by ADR 0008, encoded as `assignment_closed_after_landing` with `causation_id` referencing `integration_landed` for the same Assignment and candidate
-- **AND** the closure records the Assignment and the same integration verifier actor as the landing
-- **AND** the ledger preserves the candidate, ref, checked tip, verifier, and evidence
-
-#### Scenario: Leave code work open without confirmed ancestry
-
-- **WHEN** Git cannot confirm ancestry, even if the coordinator accepted the result, the queue reports integration, or the target contains equivalent patches
-- **THEN** the server keeps the Assignment open
-
-#### Scenario: Reject invalid landing causation during replay
-
-- **WHEN** replay encounters `assignment_closed_after_landing` without a causation reference to an earlier `integration_landed` for the same Run, Assignment, and candidate, or with a different verifier actor
-- **THEN** replay rejects the history and exposes no resulting closed projection
 
 #### Scenario: Accept work without a code candidate
 

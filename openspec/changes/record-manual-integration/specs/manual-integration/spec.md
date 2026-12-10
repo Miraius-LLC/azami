@@ -7,6 +7,18 @@ retain the facts needed to explain and replay Assignment closure.
 
 ## ADDED Requirements
 
+### Requirement: Record candidate and review evidence
+
+The server SHALL retain a Candidate commit and its review evidence in the
+Assignment history. Recording evidence SHALL leave repository refs
+unchanged.
+
+#### Scenario: Read the recorded evidence
+
+- **WHEN** an authorized caller records the repository, base and head commits, reviewer, verdict, and typed evidence references
+- **THEN** the coordinator and a second authorized client can retrieve the record from the Ledger
+- **AND** the source and target repository refs remain at their previous commits
+
 ### Requirement: Evaluate a fixed Candidate under repository policy
 
 The server SHALL bind a Candidate to its Run, Assignment, repository, base,
@@ -14,6 +26,8 @@ head, and target ref. It SHALL evaluate the policy at the fixed integration
 base and retain the base, policy source, and decision evidence. A file
 source SHALL include the path and verified digest. The server SHALL apply
 shipping settings from `azami-config` and server deployment locks.
+Local locks SHALL constrain the acting client's commands without
+changing the server's effective policy.
 
 #### Scenario: Return an established policy failure
 
@@ -52,9 +66,9 @@ Coordinator decisions SHALL preserve those requirements.
 ### Requirement: Authorize manual integration
 
 Formation SHALL record `candidate_accepted` for a policy-qualified Candidate
-and its fixed target ref. In v0.0.2, the coordinator SHALL accept it
-explicitly. Automatic acceptance under `shipping.automatic` is deferred
-until after v0.0.2.
+and its fixed target ref. In the manual workflow, the coordinator SHALL
+accept it explicitly. Automatic acceptance under `shipping.automatic`
+is a separate follow-up.
 
 #### Scenario: Hand off an automatically accepted Candidate
 
@@ -64,7 +78,7 @@ until after v0.0.2.
 
 #### Scenario: Await coordinator authorization
 
-- **WHEN** the Candidate passes all required gates in v0.0.2
+- **WHEN** the Candidate passes all required gates for manual Integration
 - **THEN** the Candidate awaits the coordinator's decision
 - **AND** the handoff becomes available only after the coordinator's acceptance commits
 
@@ -140,8 +154,8 @@ attempt.
 
 Verified landing SHALL require evidence that the fixed Candidate head
 is an ancestor of the observed target tip in the same repository.
-Repositories using this workflow in v0.0.2 SHALL use
-fast-forward or merge commits. Only the server verifier SHALL record verified landing or stop outcomes.
+Repositories using this workflow SHALL use fast-forward or merge
+commits that preserve the Candidate head. Only the server verifier SHALL record verified landing or stop outcomes.
 
 #### Scenario: Record a verified landing
 
@@ -151,7 +165,7 @@ fast-forward or merge commits. Only the server verifier SHALL record verified la
 
 #### Scenario: Reject substitute evidence of landing
 
-- **WHEN** a queue label, a Member report, or a patch-equivalence check indicates integration without the required ancestry evidence
+- **WHEN** a queue label, a Member report, coordinator acceptance of a result, or a patch-equivalence check suggests closure without the required ancestry evidence
 - **THEN** the server keeps the Candidate unverified and the Assignment open
 - **AND** squash or rebase history that lacks the Candidate head does not establish landing
 
@@ -206,6 +220,11 @@ remain governed by the Run lifecycle contract.
 - **THEN** Formation records `assignment_closed_after_landing` with `causation_id` pointing to the verified `integration_landed`
 - **AND** these two Ledger facts suffice to replay the Assignment's closed status
 
+#### Scenario: Reject invalid landing causation during replay
+
+- **WHEN** replay reads `assignment_closed_after_landing` without a matching earlier `integration_landed` for the same Run, Assignment, and Candidate, or with a different verifier actor
+- **THEN** replay rejects the history and exposes no resulting closed projection
+
 ### Requirement: Withdraw an authorization and reconcile uncertain work
 
 The coordinator SHALL be able to withdraw an outstanding authorization.
@@ -227,6 +246,47 @@ remains in history.
 - **WHEN** the server restarts or loses a response after a possibly effective Git operation
 - **THEN** it reconstructs pending work from the Ledger and observes the bound target before admitting a retry
 - **AND** unchanged valid authorization can be reused once the earlier effect is known
+
+#### Scenario: Authorize a revised Candidate after a stop or withdrawal
+
+- **WHEN** the assigned Member submits a revised Candidate after a prior stop or withdrawal and no action under the previous authorization remains in flight
+- **THEN** the server evaluates the revised Candidate under its repository policy and requires fresh acceptance
+- **AND** the prior authorization, Candidate, and outcome remain in history without authorizing the revised work
+
+### Requirement: Evaluate Integration disposition during Run end
+
+A Run with admitted Integration work SHALL require a recorded terminal
+disposition before it ends. The server SHALL serialize this check with
+Integration admission and the existing lifecycle checks.
+
+#### Scenario: Defer ending when Integration is unresolved
+
+- **WHEN** Integration is queued, active, blocked, or lacks a confirmed terminal disposition
+- **THEN** the server returns `run_has_unresolved_integrations` without recording `run_ended`
+- **AND** the CLI exits with status 5, indicates that an unchanged retry is unsafe, and directs the caller to inspect the affected Run and resolve its Integration disposition
+- **AND** the server leaves the authorization and repository unchanged
+
+#### Scenario: End after Integration settles
+
+- **WHEN** all Integration has a recorded terminal disposition and the Assignment and Delivery prerequisites hold
+- **THEN** the lifecycle may end the Run, retaining the verified evidence for authorized reads
+- **AND** the server rejects new Integration admissions for the ended Run
+
+### Requirement: Attribute Candidate and Integration Events
+
+The Event envelope's `actor` SHALL distinguish automatic policy evaluation,
+server verification, and an authenticated coordinator decision.
+Automatic policy decisions SHALL use `{"kind":"policy_evaluator"}`.
+Verified Integration outcomes and their code closure SHALL use
+`{"kind":"integration_verifier"}`.
+An authenticated coordinator decision SHALL use the existing `member`
+actor variant with its Member, Role, and session identifiers.
+
+#### Scenario: Attribute policy decisions and verified outcomes
+
+- **WHEN** the server records an automated Candidate decision or verifies an Integration outcome
+- **THEN** the Ledger records the corresponding evaluator or verifier actor in the Event envelope
+- **AND** a coordinator decision retains the authenticated Member actor
 
 ### Requirement: Activate and replay new integration events safely
 

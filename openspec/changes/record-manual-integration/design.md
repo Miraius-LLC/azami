@@ -3,7 +3,7 @@
 ## Context
 
 Formation owns the work and its authorization. A Member seated in the
-Shipper Role operates Git. In v0.0.2, the server verifies the outcome
+Shipper Role operates Git. The server verifies the outcome
 using evidence from a paired Worker and records the facts needed by the
 Run lifecycle. The Worker connection, shared configuration, Run lifecycle,
 Formation CLI, and message delivery contracts supply the existing
@@ -32,6 +32,11 @@ for the separation of acceptance, outcomes, and closure.
 
 ### Evaluate policy at the fixed base
 
+Store the reviewer, verdict, and typed evidence references with the
+Candidate's fixed repository, base, and head. The coordinator and another
+authorized client can retrieve that immutable record without changing
+repository refs.
+
 The Candidate retains a fixed repository, base, head, and target ref for
 authorization. The server requests the repository policy paths registered by
 `add-shared-config` at the fixed integration base. The resolver uses global
@@ -47,7 +52,7 @@ repository policy alone.
 | A rule clearly fails | Record `candidate_declined` as an evaluator action and return the failure to the Member. |
 | Evidence cannot support a conclusion | Keep the Candidate pending and identify the missing or inconclusive evidence. |
 | Applicable rules cannot resolve the case | Refer the exception to the coordinator with the evidence and preserve the repository review gate. |
-| Requirements pass | Record explicit coordinator acceptance in v0.0.2. Automatic acceptance under `shipping.automatic` follows in a later release. |
+| Requirements pass | Record explicit coordinator acceptance. Automatic acceptance under `shipping.automatic` is a separate follow-up. |
 
 Use the coordinator Role when the Formation omits `shipper`. If the
 declared Shipper Role is vacant, retain the pending authorization and
@@ -96,6 +101,13 @@ repository assertion belongs to a later integration capability.
 
 ### Record correlated facts
 
+Use the Event envelope's tagged actor for all new Candidate and
+Integration Events. Use `{"kind":"policy_evaluator"}` for automated
+Candidate decisions, `{"kind":"integration_verifier"}` for verified
+outcomes and their code closure, and the existing `member` variant
+with the authenticated Member, Role, and session IDs for coordinator
+decisions.
+
 | Event | Writer and minimum evidence |
 | --- | --- |
 | `candidate_accepted` | Formation records the evaluator or coordinator, fixed Candidate and target, policy revision, and decision evidence. Its event ID is the authorization reference. |
@@ -121,9 +133,19 @@ After resumption, reconstruct pending handoffs and authorized work
 from persisted history. Before retrying a potentially effective
 operation, resolve the same target again and reconcile the outcome.
 Withdrawal prevents new actions under the withdrawn authorization.
-Work already in flight is reconciled before ending the Run. A resolved withdrawal satisfies the Integration prerequisite for Run end
-and returns the open Assignment to its assigned Member. The existing
-Assignment prerequisite still applies.
+Work already in flight is reconciled before ending the Run. Check
+terminal Integration disposition under the same serialization as Run end
+and Integration admission. A resolved withdrawal satisfies the
+Integration prerequisite and returns the open Assignment to its assigned
+Member. The lifecycle's Assignment and Delivery input checks still apply.
+
+| Failure code | Exit | Retry safe | Next action |
+| --- | ---: | --- | --- |
+| `run_has_unresolved_integrations` | 5 | No | Inspect the pending Integration and wait for or resolve its terminal disposition before trying Run end again. |
+
+Use the shared CLI classification for this failure in human and JSON
+output. The next action must point to an available inspection command for
+the affected Run.
 
 Use per-kind version 1 payloads for new records and the shared
 deployment registry for write activation. Enable each kind after all
@@ -141,8 +163,9 @@ and dependent work.
   compare the relevant state when committing the result.
 - Operator wait includes repository checks, CI, review, and intervention.
   Measure Git verification and Ledger recording separately from those
-  waits. Use the Integration budget and fixture in the shared latency
-  plan in `extend-run-lifecycle`. Run deterministic fixture and replay
+  waits. Use a fixed small local repository and an initial 500 ms p95
+  target from ancestry verification through recorded closure. Run
+  deterministic fixture and replay
   checks in CI. Measure latency on a controlled host and record the
   pinned fixtures, sample counts, p50, p95, p99, and failures under
   `docs/experiments/formation/`. Record any adoption decision in its

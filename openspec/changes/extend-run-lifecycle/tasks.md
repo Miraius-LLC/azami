@@ -1,6 +1,6 @@
 ## Prerequisite
 
-- [ ] Apply the main spec updates from `formation-toml`, then `add-shared-config`, and from `establish-formation-run-lifecycle` before archiving this change. Preserve the host validation of `[workflow]` alongside the optional shipper Role.
+- [ ] Apply the main spec updates from `formation-toml`, then `add-shared-config`, and from `establish-formation-run-lifecycle` before archiving this change.
 
 ## 1. Shared application and seating
 
@@ -13,28 +13,34 @@
 
 ## 2. Candidate and Run completion
 
-- [ ] 2.1 Implement repository-owned review rules, pass and fail outcomes, inconclusive holds, and coordinator exceptions. Require coordinator acceptance for eligible Candidates. Record target refs and attributed decisions.
-- [ ] 2.2 Validate the optional root shipper Role. Cover coordinator fallback and pending handoff for a vacant declared Role. Verify landing and stop facts, record withdrawal, and test that stop and withdrawal permit a revised candidate with fresh acceptance. Test that replay requires matching landed causation and verifier provenance for code closure.
 - [x] 2.3 Add ledger commands to record tagged Run termination and to write Assignments and reports against an expected Member seat binding. Check the binding and open Assignments in the write transaction.
 - [x] 2.3.1 Connect the Assignment, Report, and Run termination ledger commands to the shared authorization policy in the application layer.
 - [x] 2.3.2 Fence old Deliveries with a one-time input admission and verify terminal and unresolved-input cases.
-- [ ] 2.3.2a Serialize Run termination with Integration admission when verified Integrations are available.
+
+Integration admission from task 2.3.2a moved to [manual Integration task 2.5](../record-manual-integration/tasks.md#2-verify-and-record-manual-integration).
+
 - [x] 2.3.3 Store bounded report bodies separately from replay facts. Gate the versioned Event payload on reader capability, preserve metadata-only reports, and expose available content to authorized Assignment report readers.
-- [ ] 2.4 Publish the revised closure contract in the architecture guide, including the fast-forward or merge-commit repository requirement and the separate cleanup rule.
 
 ## 3. Failure handling and verification
 
 - [x] 3.1 Expose stable typed failures with actionable commands in CLI terminal and JSON output. Update the shared CLI failure classification.
 - [x] 3.2 Verify configuration and adapter boundaries with provider-neutral session fixtures.
 - [x] 3.2.1 Expose Operator input abandonment with a required reason, show the server deadline on an early rejection, and mark Receipts recorded after Run end in CLI status.
-- [ ] 3.3 Measure command, write-lock, Git verification, and replay latency on a controlled host against the provisional budgets. Publish the record and fixtures in `docs/experiments/formation/`.
+- [ ] 3.3 Measure command, write-lock, and replay latency on a controlled host against the provisional budgets. Publish the record and fixtures in `docs/experiments/formation/`.
 - [x] 3.4 Run the [SQLite replay fixture](../../../docs/experiments/formation/run-lifecycle-replay.md) for the ledger and application portion of single-host acceptance. Reopen the ledger after losing an Assignment reply and verify that command retries preserve the recorded result without appending another Event.
-- [ ] 3.4.1 Use the [shared single-host acceptance](../../../docs/roadmap/v0-0-2.md#v002-live-session-checks) for live evidence of interrupted Delivery, Receipt reconciliation, deferral, and Integration after the relevant server paths are available.
+- [ ] 3.4.1 Use the [shared single-host acceptance](../../../docs/roadmap/v0-0-2.md#v002-live-session-checks)
+  for interrupted Delivery, Receipt reconciliation, and deferral. The Git
+  Integration acceptance portion moved to manual Integration task 2.5.
 
 ## Deferred after v0.0.2
 
 - [ ] 1.1a (MCP) Serve the MCP lifecycle entry points through the shared application operations.
-- [ ] 2.1a (Automatic acceptance) Apply `shipping.automatic` with deployment and local lock scope.
+- [ ] 1.5 Validate the optional Shipper Role in the Formation definition.
+  Record `shipper_role_declared` at Run start and recover the Role
+  during replay. Preserve host validation of `[workflow]` when wiring
+  this contract. This task preserves the declaration portion of former
+  task 2.2. Track it here until the planned
+  `configure-repository-shipping-policy` change is created.
 - [ ] 2.3.2b (Post-release compatibility) Preserve Worker heartbeats during Delivery deferral when the peer lacks input admission.
 - [ ] 2.3.2c (Post-release observability) Let shared client callers recover the unresolved Delivery ID from a typed closure rejection.
 - [ ] 2.3.2d (Post-release Worker shutdown) Finish reading already accepted local hook connections before disconnecting.
@@ -42,3 +48,7 @@
 - [ ] 2.3.2f (Post-release reader registry) Keep reader codec gating conservative when the database wall clock jumps forward.
 - [ ] 2.3.2g (Post-release receipt recovery) Retain accepted hook Receipts through subscription disconnects and resume pending submissions with their original command IDs after reconnecting.
 - [ ] 2.3.2h (Post-release reader compatibility) Hold terminal Run Receipts while the reader registry blocks the event version, and continue heartbeats and unrelated Receipt processing.
+
+Candidate and Integration work from tasks 2.1, 2.2, 2.4, and 2.1a now belongs
+to [manual Integration](../record-manual-integration/tasks.md), with the
+exception of the declaration and start/replay work tracked in task 1.5.

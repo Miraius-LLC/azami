@@ -36,6 +36,6 @@ Member on another Node, and close the Assignment with its evidence intact.
 The Formation domain, application use cases, storage adapter, protocol and
 client packages, server, CLI, Worker, and bundled Herdr plugin gain work in
 the implementation phase. [ADR 0002](../../../docs/adr/0002-layout-and-boundaries.md)
-defines their dependency boundaries. Candidate and review evidence can be
-recorded as part of the workflow. Repository merges and pushes remain manual,
-and pane spawning and recycling are outside this change.
+defines their dependency boundaries. [Manual Integration](../record-manual-integration/proposal.md)
+owns Candidate and review evidence and the verified Git workflow. Pane
+spawning and recycling are outside this change.
