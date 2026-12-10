@@ -17,7 +17,7 @@ pub use config::{Config, ListenerConfigError};
 use std::io;
 use std::net::SocketAddr;
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::{
     Router,
@@ -44,6 +44,12 @@ const STARTUP_BUDGET: Duration = Duration::from_secs(10);
 const LEDGER_PROBE_BUDGET: Duration = Duration::from_secs(1);
 const REQUEST_DRAIN: Duration = Duration::from_secs(9);
 const SHUTDOWN_BUDGET: Duration = Duration::from_secs(10);
+
+fn unix_epoch_milliseconds(time: SystemTime) -> Option<i64> {
+    let elapsed = time.duration_since(UNIX_EPOCH).ok()?;
+    i64::try_from(elapsed.as_millis()).ok()
+}
+
 async fn authorize(
     State(hashes): State<TokenHashes>,
     mut request: Request,
@@ -502,6 +508,28 @@ async fn serve_inner(
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn unix_epoch_milliseconds_truncates_submilliseconds_and_rejects_out_of_range_values() {
+        assert_eq!(unix_epoch_milliseconds(UNIX_EPOCH), Some(0));
+        assert_eq!(
+            unix_epoch_milliseconds(UNIX_EPOCH + Duration::from_micros(12_345)),
+            Some(12)
+        );
+        assert_eq!(
+            unix_epoch_milliseconds(UNIX_EPOCH - Duration::from_millis(1)),
+            None
+        );
+
+        let max_millis = Duration::from_millis(i64::MAX.cast_unsigned());
+        if let Some(overflow) = UNIX_EPOCH.checked_add(max_millis + Duration::from_millis(1)) {
+            assert_eq!(
+                unix_epoch_milliseconds(overflow - Duration::from_millis(1)),
+                Some(i64::MAX)
+            );
+            assert_eq!(unix_epoch_milliseconds(overflow), None);
+        }
+    }
 
     async fn start_router(router: Router) -> (String, tokio::task::JoinHandle<io::Result<()>>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

@@ -1,10 +1,6 @@
 //! Connect entry points for authorized Formation operations.
 
-use std::{
-    collections::BTreeMap,
-    sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::{collections::BTreeMap, sync::Arc, time::SystemTime};
 
 use axum::Router;
 use azami_application::{
@@ -653,10 +649,11 @@ async fn principal(
 }
 
 fn now() -> Result<i64, ConnectError> {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .and_then(|duration| i64::try_from(duration.as_millis()).ok())
+    run_epoch_ms(SystemTime::now())
+}
+
+fn run_epoch_ms(time: SystemTime) -> Result<i64, ConnectError> {
+    crate::unix_epoch_milliseconds(time)
         .ok_or_else(|| ConnectError::internal("The server clock is unavailable"))
 }
 
@@ -777,6 +774,17 @@ pub(crate) mod tests {
     use azami_storage::{MigrationMode, Storage};
 
     use super::*;
+
+    #[test]
+    fn run_clock_error_is_internal() {
+        let epoch = std::time::UNIX_EPOCH;
+        let error = run_epoch_ms(epoch - std::time::Duration::from_millis(1)).unwrap_err();
+        assert_eq!(error.code, connectrpc::ErrorCode::Internal);
+        assert_eq!(
+            error.message.as_deref(),
+            Some("The server clock is unavailable")
+        );
+    }
 
     #[test]
     fn closure_error_identifies_the_unresolved_delivery_without_changing_the_code() {

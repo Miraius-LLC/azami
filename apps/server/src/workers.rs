@@ -3,7 +3,7 @@
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, MutexGuard},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use azami_protocol::azami::v1::{Delivery, WorkerResources};
@@ -1694,10 +1694,11 @@ fn random_identifier() -> Result<String, ConnectError> {
 }
 
 fn now_ms() -> Result<i64, ConnectError> {
-    let elapsed = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|_| registry_unavailable())?;
-    i64::try_from(elapsed.as_millis()).map_err(|_| registry_unavailable())
+    worker_epoch_ms(SystemTime::now())
+}
+
+fn worker_epoch_ms(time: SystemTime) -> Result<i64, ConnectError> {
+    crate::unix_epoch_milliseconds(time).ok_or_else(registry_unavailable)
 }
 
 fn registry_unavailable() -> ConnectError {
@@ -1708,6 +1709,17 @@ fn registry_unavailable() -> ConnectError {
 mod tests {
     use super::*;
     use futures_util::StreamExt as _;
+
+    #[test]
+    fn worker_clock_error_is_unavailable() {
+        let epoch = std::time::UNIX_EPOCH;
+        let error = worker_epoch_ms(epoch - Duration::from_millis(1)).unwrap_err();
+        assert_eq!(error.code, connectrpc::ErrorCode::Unavailable);
+        assert_eq!(
+            error.message.as_deref(),
+            Some("Worker registration is unavailable")
+        );
+    }
 
     #[test]
     fn no_binding_revision_is_returned_after_the_worker_lease_expires() {
