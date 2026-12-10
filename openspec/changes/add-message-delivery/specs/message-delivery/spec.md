@@ -185,15 +185,23 @@ and diagnostics.
 ### Requirement: Correlate agent hook Receipts
 
 Azami SHALL provide `azami install hooks` for the Claude Code and Codex
-input-acceptance hooks. Each hook SHALL report the Delivery ID,
-correlation token, and observed session ID through the Azami CLI to
-the local Worker. Only the Worker SHALL submit `RecordDeliveryReceipt`
-with hook provenance.
+input-acceptance hooks. Each hook SHALL report only the Delivery ID,
+correlation token, and observed session ID through the Azami CLI to the
+local Worker's Unix socket. The Worker SHALL accept reports only from
+peers whose operating system UID it verifies as its own. Hooks SHALL
+operate without Member credentials. Only the Worker SHALL submit
+`RecordDeliveryReceipt` with hook provenance, using its Worker
+credential.
 
 #### Scenario: Forward acceptance through the Worker
 
-- **WHEN** an authorized hook report reaches the Worker through the CLI
+- **WHEN** a hook report reaches the Worker over the local socket from a verified peer with the Worker's UID
 - **THEN** the Worker sends the Delivery ID, observed session ID, and computed digest to the server with `agent_hook` provenance
+
+#### Scenario: Reject a report from an unverified local peer
+
+- **WHEN** the Worker cannot verify the peer UID or the peer UID differs from its own
+- **THEN** the Worker discards the report without submitting a Receipt
 
 ### Requirement: Validate hook evidence through the Worker protocol
 

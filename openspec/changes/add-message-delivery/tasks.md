@@ -49,17 +49,15 @@
   Test authorized and mismatched hook reports, duplicate installation
   without overwriting unrelated hooks, and trailing token framing when
   the submitted body contains a token lookalike. Verify the Worker
-  waits for the durable binding before input, the hook can match the
-  stored digest after restart, and a different token for the same
+  waits for the durable binding before native input, the server can match
+  the stored digest after restart, and a different token for the same
   session is rejected. CLI smoke tests cover installation and forwarding
-  from the hook to the Worker's local socket.
-  The [Member-credential hook path in the design](design.md#install-hooks-that-can-report-input-acceptance)
-  remains unimplemented. The current receiver checks the local peer's
-  user ID, the Worker sends the receipt using its own credential, and the
-  server checks the durable session and token digest. Reconcile the
-  credential design before closing this task. Pre-input binding through a
-  native adapter and live receipt recovery remain pending. Resolve the
-  hook and reconnect question in ADR 0004 after fulfilling the contract.
+  from the hook to the Worker's local socket. The hook uses no Member
+  credential. The Worker checks the peer UID and submits the receipt
+  using its Worker credential. The server checks the durable session and
+  token digest. Pre-input binding through a native adapter and live
+  receipt recovery remain pending. Resolve the hook and reconnect
+  question in ADR 0004 after fulfilling the contract.
 
 ## 3. Client consistency
 

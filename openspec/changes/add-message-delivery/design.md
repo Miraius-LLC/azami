@@ -239,12 +239,13 @@ RPC with the original command ID for an already observed Receipt.
 Provide `azami install hooks` to install the Claude Code and Codex
 input-acceptance hooks while preserving unrelated hook configuration.
 When the agent accepts the input, the hook invokes the Azami CLI.
-The CLI forwards the Delivery ID, the session ID from the hook event,
-and the framed token to an authenticated local Worker endpoint.
-The Worker checks the reporting session and computes the token digest.
-Only the Worker sends `RecordDeliveryReceipt`; the provenance remains
-`agent_hook`. The hook uses its local Member credential from
-`connect-workers-to-server`. A correlation token grants no authorization.
+The CLI forwards only the Delivery ID, the session ID from the hook
+event, and the framed token over the local Worker's Unix socket. The
+Worker verifies that the socket peer has the same operating system UID,
+computes the token digest, and sends `RecordDeliveryReceipt` using its
+Worker credential with `agent_hook` provenance. The hook runs without a
+Member credential. The server checks the reported session and digest
+against the persisted Delivery binding before recording acceptance.
 
 Extend the Worker protocol additively and gate the extension on
 negotiated support under `connect-workers-to-server`. Use a distinct, idempotent
@@ -284,11 +285,12 @@ After v0.0.2, Formation's `azami_send` and `azami_inbox` MCP tools use the same
 central client intents as the CLI. The send result includes Message
 identity and the recorded Delivery outcome for that command. The
 server authorizes Run recipients and persists Message content through
-the existing ledger boundary. Use the Member credentials provided
-by `connect-workers-to-server`. Operator and Member terminology
-follows the `CONTEXT.md` update in the ADR 0008 change. MCP enables
-an agent to send or read
-without taking over the Worker or opening a native session directly.
+the existing ledger boundary. Agent-facing send and inbox operations
+use Member credentials from `connect-workers-to-server`. Hook Receipts
+use the local Worker path described above. Operator and Member
+terminology follows the `CONTEXT.md` update in the ADR 0008 change.
+MCP enables an agent to send or read without taking over the Worker
+or opening a native session directly.
 
 ## Verification plan
 
