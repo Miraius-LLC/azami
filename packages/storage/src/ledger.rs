@@ -3,8 +3,11 @@ use azami_formation::{
     DeliveryNonSubmissionReport, MemberId, ReplayError, RoleId, Run, RunEvent, RunId,
     RunTransition, SeatBinding, SeatingActor, SeatingChange, SeatingPlanError, TransitionError,
 };
-use sqlx::sqlite::SqliteRow;
-use sqlx::{FromRow, Row, Sqlite, SqliteExecutor, SqlitePool, Transaction};
+use sqlx::{
+    FromRow, PgConnection, Postgres, Row, Sqlite, SqliteConnection, SqliteExecutor, SqlitePool,
+    Transaction,
+};
+use sqlx::{postgres::PgRow, sqlite::SqliteRow};
 
 use crate::{Backend, Pool, Storage};
 
@@ -14,7 +17,7 @@ mod seating;
 mod v1;
 mod write_secrets;
 
-use event_registry::{GatedEventKind, database_time, is_gated, require_active};
+use event_registry::{GatedEventKind, is_gated};
 use report_content::ReportContent;
 use seating::{
     SeatingPreconditions, in_formation_order, is_seating_event, same_seating_actor,
@@ -24,6 +27,172 @@ use seating::{
 const SCHEMA_VERSION: i64 = 1;
 const FENCED_OFFER_VERSION: i64 = 2;
 const NATIVE_BIND_VERSION: i64 = 2;
+
+/// A connection borrowed from a ledger transaction. Helpers must execute on
+/// this connection without borrowing a pool or opening another transaction.
+pub(crate) enum LedgerConnection<'a> {
+    Sqlite(&'a mut SqliteConnection),
+    Postgres(&'a mut PgConnection),
+}
+
+enum LedgerTransaction {
+    Sqlite(Transaction<'static, Sqlite>),
+    Postgres(Transaction<'static, Postgres>),
+}
+
+impl LedgerTransaction {
+    fn connection(&mut self) -> LedgerConnection<'_> {
+        match self {
+            Self::Sqlite(transaction) => LedgerConnection::Sqlite(transaction),
+            Self::Postgres(transaction) => LedgerConnection::Postgres(transaction),
+        }
+    }
+
+    async fn finish<T>(self, outcome: Result<T, LedgerError>) -> Result<T, LedgerError> {
+        match (self, outcome.is_ok()) {
+            (Self::Sqlite(transaction), true) => transaction.commit().await,
+            (Self::Sqlite(transaction), false) => transaction.rollback().await,
+            (Self::Postgres(transaction), true) => transaction.commit().await,
+            (Self::Postgres(transaction), false) => transaction.rollback().await,
+        }
+        .map_err(|_| LedgerError::Write)?;
+        outcome
+    }
+}
+
+/// A read snapshot that does not acquire the ledger writer lock.
+pub(crate) struct LedgerReadTx(LedgerTransaction);
+
+impl LedgerReadTx {
+    pub(crate) fn connection(&mut self) -> LedgerConnection<'_> {
+        self.0.connection()
+    }
+
+    pub(crate) async fn finish<T>(self, outcome: Result<T, LedgerError>) -> Result<T, LedgerError> {
+        self.0.finish(outcome).await
+    }
+}
+
+/// An open transaction that owns the ledger writer lock.
+pub(crate) struct LedgerWriteTx(LedgerTransaction);
+
+impl LedgerWriteTx {
+    pub(crate) fn connection(&mut self) -> LedgerConnection<'_> {
+        self.0.connection()
+    }
+
+    fn sqlite_transaction(&mut self) -> Result<&mut Transaction<'static, Sqlite>, LedgerError> {
+        match &mut self.0 {
+            LedgerTransaction::Sqlite(transaction) => Ok(transaction),
+            LedgerTransaction::Postgres(_) => {
+                Err(LedgerError::UnsupportedBackend(Backend::Postgres))
+            }
+        }
+    }
+
+    fn sqlite_connection(&mut self) -> Result<&mut SqliteConnection, LedgerError> {
+        self.sqlite_transaction()
+            .map(|transaction| &mut **transaction)
+    }
+
+    /// Report a success only after commit, or wait for rollback on rejection.
+    pub(crate) async fn finish<T>(self, outcome: Result<T, LedgerError>) -> Result<T, LedgerError> {
+        self.0.finish(outcome).await
+    }
+}
+
+impl Storage {
+    pub(crate) async fn begin_ledger_read(&self) -> Result<LedgerReadTx, LedgerError> {
+        let transaction = match &self.pool {
+            Pool::Sqlite(pool) => {
+                LedgerTransaction::Sqlite(pool.begin().await.map_err(|_| LedgerError::Read)?)
+            }
+            Pool::Postgres(pool) => LedgerTransaction::Postgres(
+                pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                    .await
+                    .map_err(|_| LedgerError::Read)?,
+            ),
+        };
+        Ok(LedgerReadTx(transaction))
+    }
+
+    pub(crate) async fn begin_ledger_write(&self) -> Result<LedgerWriteTx, LedgerError> {
+        let transaction = match &self.pool {
+            Pool::Sqlite(pool) => LedgerTransaction::Sqlite(
+                pool.begin_with("BEGIN IMMEDIATE")
+                    .await
+                    .map_err(|_| LedgerError::Write)?,
+            ),
+            Pool::Postgres(pool) => {
+                let mut transaction = pool
+                    .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
+                    .await
+                    .map_err(|_| LedgerError::Write)?;
+                if crate::postgres::lock_ledger_writer(&mut transaction)
+                    .await
+                    .is_err()
+                {
+                    transaction
+                        .rollback()
+                        .await
+                        .map_err(|_| LedgerError::Write)?;
+                    return Err(LedgerError::Write);
+                }
+                LedgerTransaction::Postgres(transaction)
+            }
+        };
+        Ok(LedgerWriteTx(transaction))
+    }
+}
+
+/// Read the database wall clock after obtaining the writer lock.
+pub(crate) async fn database_time_ms(tx: &mut LedgerWriteTx) -> Result<i64, LedgerError> {
+    let time = match tx.connection() {
+        LedgerConnection::Sqlite(connection) => {
+            sqlx::query_scalar("SELECT CAST(unixepoch('subsec') * 1000 AS INTEGER)")
+                .fetch_one(connection)
+                .await
+        }
+        LedgerConnection::Postgres(connection) => {
+            sqlx::query_scalar("SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint")
+                .fetch_one(connection)
+                .await
+        }
+    };
+    time.map_err(|_| LedgerError::Read)
+}
+
+/// Reject a codec version that the reader registry has not activated.
+pub(crate) async fn require_active(
+    tx: &mut LedgerWriteTx,
+    kind: &str,
+    version: i64,
+) -> Result<(), LedgerError> {
+    const ACTIVE: &str = "SELECT EXISTS (
+        SELECT 1 FROM azami_ledger_active_events WHERE event_type = $1 AND schema_version = $2
+    )";
+    let active: bool = match tx.connection() {
+        LedgerConnection::Sqlite(connection) => {
+            sqlx::query_scalar(ACTIVE)
+                .bind(kind)
+                .bind(version)
+                .fetch_one(connection)
+                .await
+        }
+        LedgerConnection::Postgres(connection) => {
+            sqlx::query_scalar(ACTIVE)
+                .bind(kind)
+                .bind(version)
+                .fetch_one(connection)
+                .await
+        }
+    }
+    .map_err(|_| LedgerError::Read)?;
+    if !active {
+        return Err(LedgerError::EventKindUnavailable);
+    }
+    Ok(())
+}
 
 /// Actor identity captured independently of the transition facts.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -239,7 +408,17 @@ impl Storage {
             {
                 Err(LedgerError::InvalidCommand)
             }
-            Pool::Sqlite(pool) => append(pool, entry, None, None, None).await,
+            Pool::Sqlite(pool) => {
+                let mut connection = pool.acquire().await.map_err(|_| LedgerError::Write)?;
+                append(
+                    LedgerConnection::Sqlite(&mut connection),
+                    entry,
+                    None,
+                    None,
+                    None,
+                )
+                .await
+            }
             Pool::Postgres(_) => Err(LedgerError::UnsupportedBackend(Backend::Postgres)),
         }
     }
@@ -288,7 +467,7 @@ impl Storage {
             return Err(LedgerError::InvalidCommand);
         }
         append_command(
-            self.sqlite_ledger_pool()?,
+            self,
             std::slice::from_ref(entry),
             CommandWrite::WorkerEvidence { generation },
             confirm_connection,
@@ -540,18 +719,17 @@ impl Storage {
         actor: &SeatingActor,
         digest: [u8; 32],
     ) -> Result<Option<Run>, LedgerError> {
-        let Pool::Sqlite(pool) = &self.pool else {
-            return Err(LedgerError::UnsupportedBackend(Backend::Postgres));
-        };
-        let mut transaction = pool.begin().await.map_err(|_| LedgerError::Read)?;
+        self.sqlite_ledger_pool()?;
+        let mut transaction = self.begin_ledger_read().await?;
         let result = async {
-            let Some(range) = recorded_range(&mut transaction, command).await? else {
+            let Some(range) = recorded_range(transaction.connection(), command).await? else {
                 return Ok(None);
             };
             if range.run_id != run.0 {
                 return Err(LedgerError::CommandConflict);
             }
-            let history = read(&mut *transaction, run, range.last_sequence).await?;
+            let history =
+                read_run_events_through(transaction.connection(), run, range.last_sequence).await?;
             let header = history
                 .iter()
                 .find(|row| row.sequence == range.first_sequence)
@@ -571,7 +749,7 @@ impl Storage {
                 .map_err(|_| LedgerError::InvalidEvent)
         }
         .await;
-        finish_sqlite_write(transaction, result).await
+        transaction.finish(result).await
     }
 
     async fn write_command(
@@ -579,10 +757,7 @@ impl Storage {
         entries: &[NewLedgerEvent],
         write: CommandWrite<'_>,
     ) -> Result<LedgerCommandResult, LedgerError> {
-        match &self.pool {
-            Pool::Sqlite(pool) => append_command(pool, entries, write, || Ok(())).await,
-            Pool::Postgres(_) => Err(LedgerError::UnsupportedBackend(Backend::Postgres)),
-        }
+        append_command(self, entries, write, || Ok(())).await
     }
 
     /// Whether this deployment can verify a Member credential at issuance.
@@ -740,13 +915,20 @@ impl Storage {
             } else {
                 confirm_admission()?;
                 let kind = transition_fields(&entry.event.transition).0;
-                require_active(&mut transaction, kind, SCHEMA_VERSION).await?;
+                event_registry::require_active(&mut transaction, kind, SCHEMA_VERSION).await?;
                 let events: Vec<_> = history.into_iter().map(|row| row.entry.event).collect();
                 let mut projection = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
                 projection
                     .apply(&entry.event)
                     .map_err(LedgerError::DeliveryTransition)?;
-                append(&mut *transaction, &entry, None, None, None).await?;
+                append(
+                    LedgerConnection::Sqlite(&mut transaction),
+                    &entry,
+                    None,
+                    None,
+                    None,
+                )
+                .await?;
             }
             confirm_connection()?;
             Ok(Some(event_id))
@@ -810,15 +992,15 @@ impl Storage {
                 ));
             }
             // An admission must not open until its definitive outcome is writable.
-            require_active(
+            event_registry::require_active(
                 &mut transaction,
                 GatedEventKind::DeliveryInputNotSent.name(),
                 SCHEMA_VERSION,
             )
             .await?;
             let kind = GatedEventKind::DeliveryInputAdmitted.name();
-            require_active(&mut transaction, kind, SCHEMA_VERSION).await?;
-            let occurred_at = database_time(&mut transaction).await?;
+            event_registry::require_active(&mut transaction, kind, SCHEMA_VERSION).await?;
+            let occurred_at = event_registry::database_time(&mut transaction).await?;
             let abandon_after_ms = occurred_at
                 .checked_add(lease_ms)
                 .and_then(|expires| expires.checked_add(grace_ms))
@@ -853,7 +1035,7 @@ impl Storage {
             projection
                 .apply(&entry.event)
                 .map_err(LedgerError::DeliveryTransition)?;
-            append(&mut *transaction, &entry, None, None, None).await?;
+            append(LedgerConnection::Sqlite(&mut transaction), &entry, None, None, None).await?;
             // The writer excludes closure until commit. Decide admission while
             // the connection is still current, after any awaited ledger work.
             confirm_connection()?;
@@ -1147,8 +1329,8 @@ fn transition_schema_version(transition: &RunTransition) -> i64 {
     }
 }
 
-async fn append<'c>(
-    executor: impl SqliteExecutor<'c>,
+async fn append(
+    connection: LedgerConnection<'_>,
     entry: &NewLedgerEvent,
     actor: Option<&SeatingActor>,
     content: Option<&ReportContent<'_>>,
@@ -1206,33 +1388,50 @@ async fn append<'c>(
         (Some(_), Some(_)) => return Err(LedgerError::InvalidEvent),
     };
     write_secrets::validate(entry, [operator_id, member, role, session_id], &data)?;
-    sqlx::query_scalar(
-        "INSERT INTO azami_ledger_events (
+    const INSERT: &str = "INSERT INTO azami_ledger_events (
             event_id, run_id, assignment_id, event_type, schema_version, occurred_at, source_at,
             actor_member_id, actor_role_id, actor_session_id, node_id, command_id, causation_id, transition,
             actor_kind, actor_operator_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        RETURNING sequence",
-    )
-    .bind(&entry.event_id)
-    .bind(&entry.event.run.0)
-    .bind(assignment.map(|id| id.0.as_str()))
-    .bind(kind)
-    .bind(version)
-    .bind(entry.occurred_at)
-    .bind(entry.source_at)
-    .bind(member)
-    .bind(role)
-    .bind(session_id)
-    .bind(entry.node_id.as_deref())
-    .bind(entry.command_id.as_deref())
-    .bind(entry.causation_id.as_deref())
-    .bind(data)
-    .bind(actor_kind)
-    .bind(operator_id)
-    .fetch_one(executor)
-    .await
-    .map_err(|_| LedgerError::Write)
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+        RETURNING sequence";
+    macro_rules! insert {
+        ($connection:expr) => {{
+            sqlx::query_scalar(INSERT)
+                .bind(&entry.event_id)
+                .bind(&entry.event.run.0)
+                .bind(assignment.map(|id| id.0.as_str()))
+                .bind(kind)
+                .bind(version)
+                .bind(entry.occurred_at)
+                .bind(entry.source_at)
+                .bind(member)
+                .bind(role)
+                .bind(session_id)
+                .bind(entry.node_id.as_deref())
+                .bind(entry.command_id.as_deref())
+                .bind(entry.causation_id.as_deref())
+                .bind(&data)
+                .bind(actor_kind)
+                .bind(operator_id)
+                .fetch_one($connection)
+                .await
+                .map_err(|_| LedgerError::Write)
+        }};
+    }
+
+    match connection {
+        LedgerConnection::Sqlite(connection) => insert!(connection),
+        LedgerConnection::Postgres(connection) => insert!(connection),
+    }
+}
+
+/// Append a validated Worker event while retaining the caller's writer lock.
+/// The caller must check its transition, authorization and event version.
+pub(crate) async fn append_worker_event_in_write(
+    tx: &mut LedgerWriteTx,
+    event: &NewLedgerEvent,
+) -> Result<i64, LedgerError> {
+    append(tx.connection(), event, None, None, None).await
 }
 
 #[derive(FromRow)]
@@ -1243,30 +1442,38 @@ struct CommandRange {
 }
 
 async fn recorded_range(
-    transaction: &mut Transaction<'_, Sqlite>,
+    connection: LedgerConnection<'_>,
     command: &str,
 ) -> Result<Option<CommandRange>, LedgerError> {
-    let recorded = sqlx::query_as(
+    const RECORDED: &str =
         "SELECT run_id, first_sequence, last_sequence FROM azami_ledger_command_results
-         WHERE command_id = ?",
-    )
-    .bind(command)
-    .fetch_optional(&mut **transaction)
-    .await
-    .map_err(|_| LedgerError::Read)?;
-    if recorded.is_some() {
-        return Ok(recorded);
+         WHERE command_id = $1";
+    const LEGACY: &str = "SELECT run_id, sequence AS first_sequence, sequence AS last_sequence
+         FROM azami_ledger_events WHERE command_id = $1 LIMIT 2";
+
+    macro_rules! lookup {
+        ($connection:expr) => {{
+            let recorded = sqlx::query_as(RECORDED)
+                .bind(command)
+                .fetch_optional(&mut *$connection)
+                .await
+                .map_err(|_| LedgerError::Read)?;
+            if recorded.is_some() {
+                return Ok(recorded);
+            }
+            sqlx::query_as(LEGACY)
+                .bind(command)
+                .fetch_all($connection)
+                .await
+                .map_err(|_| LedgerError::Read)?
+        }};
     }
 
     // Older ledgers recorded command IDs on events without batch boundaries.
-    let legacy: Vec<CommandRange> = sqlx::query_as(
-        "SELECT run_id, sequence AS first_sequence, sequence AS last_sequence
-         FROM azami_ledger_events WHERE command_id = ? LIMIT 2",
-    )
-    .bind(command)
-    .fetch_all(&mut **transaction)
-    .await
-    .map_err(|_| LedgerError::Read)?;
+    let legacy: Vec<CommandRange> = match connection {
+        LedgerConnection::Sqlite(connection) => lookup!(connection),
+        LedgerConnection::Postgres(connection) => lookup!(connection),
+    };
     if legacy.len() > 1 {
         return Err(LedgerError::CommandConflict);
     }
@@ -1443,7 +1650,14 @@ async fn append_unkeyed_legacy_transition(
             }
             apply_single(run, entry)?;
         }
-        append(&mut *transaction, entry, None, None, None).await
+        append(
+            LedgerConnection::Sqlite(&mut transaction),
+            entry,
+            None,
+            None,
+            None,
+        )
+        .await
     }
     .await;
     match outcome {
@@ -1462,11 +1676,12 @@ async fn append_unkeyed_legacy_transition(
 }
 
 async fn append_command(
-    pool: &SqlitePool,
+    storage: &Storage,
     entries: &[NewLedgerEvent],
     write: CommandWrite<'_>,
     confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
 ) -> Result<LedgerCommandResult, LedgerError> {
+    storage.sqlite_ledger_pool()?;
     if entries.iter().any(|entry| {
         matches!(
             entry.event.transition,
@@ -1492,19 +1707,14 @@ async fn append_command(
     }
 
     // Serialize command lookup, validation, and insertion with every ledger writer.
-    let mut transaction = pool
-        .begin_with("BEGIN IMMEDIATE")
-        .await
-        .map_err(|_| LedgerError::Write)?;
+    let mut transaction = storage.begin_ledger_write().await?;
     let outcome = append_in_transaction(&mut transaction, entries, first, command, write).await;
-    finish_sqlite_write(
-        transaction,
-        outcome.and_then(|result| {
+    transaction
+        .finish(outcome.and_then(|result| {
             confirm_connection()?;
             Ok(result)
-        }),
-    )
-    .await
+        }))
+        .await
 }
 
 async fn finish_sqlite_write<T>(
@@ -1529,7 +1739,7 @@ async fn finish_sqlite_write<T>(
 }
 
 async fn append_in_transaction(
-    transaction: &mut Transaction<'_, Sqlite>,
+    transaction: &mut LedgerWriteTx,
     entries: &[NewLedgerEvent],
     first: &NewLedgerEvent,
     command: &str,
@@ -1541,7 +1751,7 @@ async fn append_in_transaction(
     let formation_order = matches!(write, CommandWrite::Seating(_));
     let intent_digest = write.seating_intent();
     if let RunTransition::BindDeliverySession { delivery, .. } = &first.event.transition {
-        let history = read(&mut **transaction, run, i64::MAX).await?;
+        let history = read_run_events_through(transaction.connection(), run, i64::MAX).await?;
         let projection = Run::replay(
             &history
                 .into_iter()
@@ -1557,14 +1767,14 @@ async fn append_in_transaction(
             ));
         }
     }
-    if let Some(range) = recorded_range(transaction, command).await? {
+    if let Some(range) = recorded_range(transaction.connection(), command).await? {
         if let CommandWrite::BoundMember { expected, .. } = &write
             && matches!(
                 first.event.transition,
                 RunTransition::CloseAssignment { .. }
             )
         {
-            let history = read(&mut **transaction, run, i64::MAX).await?;
+            let history = read_run_events_through(transaction.connection(), run, i64::MAX).await?;
             let projection = Run::replay(
                 &history
                     .into_iter()
@@ -1603,7 +1813,7 @@ async fn append_in_transaction(
     let mut adjusted;
     let entries = match &first.event.transition {
         RunTransition::AbandonDeliveryInput { .. } => {
-            let now = database_time(transaction).await?;
+            let now = database_time_ms(transaction).await?;
             adjusted = first.clone();
             adjusted.occurred_at = now;
             if let RunTransition::AbandonDeliveryInput { checked_at_ms, .. } =
@@ -1619,7 +1829,7 @@ async fn append_in_transaction(
             )
             .bind(&run.0)
             .bind(GatedEventKind::RunEnded.name())
-            .fetch_one(&mut **transaction)
+            .fetch_one(transaction.sqlite_connection()?)
             .await
             .map_err(|_| LedgerError::Read)?;
             adjusted = first.clone();
@@ -1798,9 +2008,18 @@ async fn append_in_transaction(
                 RunTransition::SeatingPlanApplied { .. }
             )
         });
-        let sequence = append(&mut **transaction, entry, actor, content.as_ref(), intent).await?;
+        let sequence = append(
+            transaction.connection(),
+            entry,
+            actor,
+            content.as_ref(),
+            intent,
+        )
+        .await?;
         if let Some(content) = content.as_ref() {
-            content.insert(transaction, sequence).await?;
+            content
+                .insert(transaction.sqlite_transaction()?, sequence)
+                .await?;
         }
         sequences.push(sequence);
     }
@@ -1812,7 +2031,7 @@ async fn append_in_transaction(
     .bind(&run.0)
     .bind(sequences.first())
     .bind(sequences.last())
-    .execute(&mut **transaction)
+    .execute(transaction.sqlite_connection()?)
     .await
     .map_err(|_| LedgerError::Write)?;
     Ok(LedgerCommandResult {
@@ -1854,14 +2073,14 @@ fn assignment_delivery(
 }
 
 async fn project_command(
-    transaction: &mut Transaction<'_, Sqlite>,
+    transaction: &mut LedgerWriteTx,
     entries: &[NewLedgerEvent],
     first: &NewLedgerEvent,
     write: CommandWrite<'_>,
     assignment_delivery: bool,
 ) -> Result<Run, LedgerError> {
     let run = &first.event.run;
-    let rows = read(&mut **transaction, run, i64::MAX).await?;
+    let rows = read_run_events_through(transaction.connection(), run, i64::MAX).await?;
     let lease = match (write.lease_check(), &first.event.transition) {
         (
             Some(check),
@@ -1998,14 +2217,14 @@ fn matches_seating_intent(
 }
 
 async fn reoffer_unadmitted_delivery(
-    transaction: &mut Transaction<'_, Sqlite>,
+    transaction: &mut LedgerWriteTx,
     original: &NewLedgerEvent,
     command: &str,
     caller: &SeatBinding,
     reserve: DeliveryReservation<'_>,
 ) -> Result<(), LedgerError> {
     let mut projection = Run::replay(
-        &read(&mut **transaction, &original.event.run, i64::MAX)
+        &read_run_events_through(transaction.connection(), &original.event.run, i64::MAX)
             .await?
             .into_iter()
             .map(|row| row.entry.event)
@@ -2050,7 +2269,7 @@ async fn reoffer_unadmitted_delivery(
     }
     let entry = NewLedgerEvent {
         event_id: format!("delivery-reoffer:{command}:{generation}"),
-        occurred_at: database_time(transaction).await?,
+        occurred_at: database_time_ms(transaction).await?,
         source_at: None,
         actor: LedgerActor::default(),
         node_id: Some(destination.node_id.clone()),
@@ -2068,12 +2287,12 @@ async fn reoffer_unadmitted_delivery(
     projection
         .apply(&entry.event)
         .map_err(LedgerError::DeliveryTransition)?;
-    append(&mut **transaction, &entry, None, None, None).await?;
+    append_worker_event_in_write(transaction, &entry).await?;
     Ok(())
 }
 
 async fn replay_result(
-    transaction: &mut Transaction<'_, Sqlite>,
+    transaction: &mut LedgerWriteTx,
     command: &str,
     entries: &[NewLedgerEvent],
     write: &mut CommandWrite<'_>,
@@ -2086,7 +2305,8 @@ async fn replay_result(
     if range.run_id != run.0 {
         return Err(LedgerError::CommandConflict);
     }
-    let history = read(&mut **transaction, run, range.last_sequence).await?;
+    let history =
+        read_run_events_through(transaction.connection(), run, range.last_sequence).await?;
     let batch = history.partition_point(|row| row.sequence < range.first_sequence);
     let recorded = &history[batch..];
     if recorded.first().map(|row| row.sequence) != Some(range.first_sequence)
@@ -2196,30 +2416,37 @@ struct EventRow {
     actor_operator_id: Option<String>,
 }
 
-impl FromRow<'_, SqliteRow> for EventRow {
-    fn from_row(row: &SqliteRow) -> Result<Self, sqlx::Error> {
-        // Match the fixed projection in read without a name lookup per column.
-        Ok(Self {
-            sequence: row.try_get(0)?,
-            event_id: row.try_get(1)?,
-            run_id: row.try_get(2)?,
-            assignment_id: row.try_get(3)?,
-            event_type: row.try_get(4)?,
-            schema_version: row.try_get(5)?,
-            occurred_at: row.try_get(6)?,
-            source_at: row.try_get(7)?,
-            actor_member_id: row.try_get(8)?,
-            actor_role_id: row.try_get(9)?,
-            actor_session_id: row.try_get(10)?,
-            node_id: row.try_get(11)?,
-            command_id: row.try_get(12)?,
-            causation_id: row.try_get(13)?,
-            transition: row.try_get(14)?,
-            actor_kind: row.try_get(15)?,
-            actor_operator_id: row.try_get(16)?,
-        })
-    }
+macro_rules! event_row {
+    ($row:ty) => {
+        impl FromRow<'_, $row> for EventRow {
+            fn from_row(row: &$row) -> Result<Self, sqlx::Error> {
+                // Match the fixed projection in read without a name lookup per column.
+                Ok(Self {
+                    sequence: row.try_get(0)?,
+                    event_id: row.try_get(1)?,
+                    run_id: row.try_get(2)?,
+                    assignment_id: row.try_get(3)?,
+                    event_type: row.try_get(4)?,
+                    schema_version: row.try_get(5)?,
+                    occurred_at: row.try_get(6)?,
+                    source_at: row.try_get(7)?,
+                    actor_member_id: row.try_get(8)?,
+                    actor_role_id: row.try_get(9)?,
+                    actor_session_id: row.try_get(10)?,
+                    node_id: row.try_get(11)?,
+                    command_id: row.try_get(12)?,
+                    causation_id: row.try_get(13)?,
+                    transition: row.try_get(14)?,
+                    actor_kind: row.try_get(15)?,
+                    actor_operator_id: row.try_get(16)?,
+                })
+            }
+        }
+    };
 }
+
+event_row!(SqliteRow);
+event_row!(PgRow);
 
 impl EventRow {
     fn decode_event_facts(&self) -> Result<RunTransition, LedgerError> {
@@ -2340,31 +2567,96 @@ impl EventRow {
     }
 }
 
+const READ_THROUGH: &str =
+    "SELECT sequence, event_id, run_id, assignment_id, event_type, schema_version,
+        occurred_at, source_at, actor_member_id, actor_role_id, actor_session_id, node_id,
+        command_id, causation_id, transition, actor_kind, actor_operator_id
+     FROM azami_ledger_events
+     WHERE run_id = $1 AND sequence <= $2
+     ORDER BY sequence";
+
 async fn read<'c>(
     executor: impl SqliteExecutor<'c>,
     run: &RunId,
     last_sequence: i64,
 ) -> Result<Vec<LedgerEvent>, LedgerError> {
-    // Keep this projection in the order used by EventRow::from_row.
-    let rows: Vec<EventRow> = sqlx::query_as(
-        "SELECT sequence, event_id, run_id, assignment_id, event_type, schema_version,
-            occurred_at, source_at, actor_member_id, actor_role_id, actor_session_id, node_id,
-            command_id, causation_id, transition, actor_kind, actor_operator_id
-         FROM azami_ledger_events
-         WHERE run_id = ? AND sequence <= ?
-         ORDER BY sequence",
-    )
-    .bind(&run.0)
-    .bind(last_sequence)
-    .fetch_all(executor)
-    .await
-    .map_err(|_| LedgerError::Read)?;
+    let rows = sqlx::query_as(READ_THROUGH)
+        .bind(&run.0)
+        .bind(last_sequence)
+        .fetch_all(executor)
+        .await
+        .map_err(|_| LedgerError::Read)?;
+    decode_history(rows)
+}
+
+/// Read committed history through a sequence boundary in the supplied transaction.
+pub(crate) async fn read_run_events_through(
+    connection: LedgerConnection<'_>,
+    run: &RunId,
+    last_sequence: i64,
+) -> Result<Vec<LedgerEvent>, LedgerError> {
+    match connection {
+        LedgerConnection::Sqlite(connection) => read(connection, run, last_sequence).await,
+        LedgerConnection::Postgres(connection) => {
+            let rows = sqlx::query_as(READ_THROUGH)
+                .bind(&run.0)
+                .bind(last_sequence)
+                .fetch_all(connection)
+                .await
+                .map_err(|_| LedgerError::Read)?;
+            decode_history(rows)
+        }
+    }
+}
+
+fn decode_history(rows: Vec<EventRow>) -> Result<Vec<LedgerEvent>, LedgerError> {
     let events = rows
         .into_iter()
         .map(EventRow::decode)
         .collect::<Result<Vec<_>, _>>()?;
     validate_seating_envelopes(&events)?;
     Ok(events)
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn ledger_transaction_boundary_reads_and_rolls_back_on_the_same_connection() {
+    let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+    storage
+        .migrate(crate::MigrationMode::Explicit)
+        .await
+        .unwrap();
+
+    let mut write = storage.begin_ledger_write().await.unwrap();
+    let LedgerConnection::Sqlite(sqlite) = write.connection() else {
+        panic!("the SQLite fixture must use a SQLite transaction");
+    };
+    sqlx::query("CREATE TABLE ledger_boundary_test (id INTEGER)")
+        .execute(sqlite)
+        .await
+        .unwrap();
+    assert!(database_time_ms(&mut write).await.unwrap() > 0);
+    assert_eq!(
+        require_active(&mut write, "not_activated", 1).await,
+        Err(LedgerError::EventKindUnavailable),
+    );
+    assert_eq!(
+        write.finish::<()>(Err(LedgerError::InvalidCommand)).await,
+        Err(LedgerError::InvalidCommand),
+    );
+
+    let mut read = storage.begin_ledger_read().await.unwrap();
+    let LedgerConnection::Sqlite(sqlite) = read.connection() else {
+        panic!("the SQLite fixture must use a SQLite snapshot");
+    };
+    let table_exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name = 'ledger_boundary_test')",
+    )
+    .fetch_one(sqlite)
+    .await
+    .unwrap();
+    assert!(!table_exists);
+    read.finish(Ok(())).await.unwrap();
 }
 
 #[cfg(test)]

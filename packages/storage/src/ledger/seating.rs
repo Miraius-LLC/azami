@@ -3,9 +3,8 @@
 use serde::{Deserialize, Serialize};
 
 use azami_formation::{Run, RunEvent, RunTransition, SeatBinding, SeatingActor};
-use sqlx::{Sqlite, Transaction};
 
-use super::{LedgerError, LedgerEvent, NewLedgerEvent, read, v1};
+use super::{LedgerError, LedgerEvent, LedgerWriteTx, NewLedgerEvent, read_run_events_through, v1};
 
 pub(super) const INTENT_VERSION: i64 = 3;
 
@@ -57,7 +56,7 @@ pub(super) struct SeatingPreconditions<'a> {
 }
 
 pub(super) async fn validate_seating(
-    transaction: &mut Transaction<'_, Sqlite>,
+    transaction: &mut LedgerWriteTx,
     entries: &[NewLedgerEvent],
     history: &[RunEvent],
     mut preconditions: SeatingPreconditions<'_>,
@@ -81,11 +80,12 @@ pub(super) async fn validate_seating(
                     None,
                 ) => operator_id == authenticated && !authenticated.is_empty(),
                 (SeatingActor::Member { .. }, Some(source)) => {
-                    let source_history: Vec<_> = read(&mut **transaction, source, i64::MAX)
-                        .await?
-                        .into_iter()
-                        .map(|row| row.entry.event)
-                        .collect();
+                    let source_history: Vec<_> =
+                        read_run_events_through(transaction.connection(), source, i64::MAX)
+                            .await?
+                            .into_iter()
+                            .map(|row| row.entry.event)
+                            .collect();
                     Run::replay(&source_history).is_ok_and(|run| {
                         run.operator_id() == Some(operator_id)
                             && run.start_facts().definition.id == start.definition.id
