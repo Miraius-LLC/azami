@@ -1690,7 +1690,8 @@ mod worker_connection {
         use std::{io::Write as _, process::Stdio};
 
         use azami_client::{
-            ObservationSnapshot, ObservedPane, ObservedSession, WorkerObservationReport,
+            DeliveryDeferralReason, ObservationSnapshot, ObservedPane, ObservedSession,
+            ReportDeliveryDeferralRequest, WorkerObservationReport,
         };
         use tokio::{
             io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},
@@ -1723,6 +1724,7 @@ mod worker_connection {
             Credential::Worker(enrollment.credential.clone()),
         )
         .unwrap()
+        .with_delivery_offers()
         .connect_observing_worker(report())
         .await
         .unwrap();
@@ -1834,6 +1836,24 @@ mod worker_connection {
         .unwrap();
         assert!(start.status.success(), "{start:?}");
         let run = "run:member-cli";
+        let operator_status = async || {
+            let output = invoke("lead-pane", &["status", "--run", run], None)
+                .await
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stdout).unwrap()
+        };
+        let empty = operator_status().await;
+        for field in [
+            r#""pending_deliveries":0"#,
+            r#""deferred_deliveries":0"#,
+            r#""latest_pending_delivery":null"#,
+            r#""latest_delivery_deferral":null"#,
+        ] {
+            assert!(empty.contains(field), "{empty}");
+        }
+
+        let mut offers = worker.subscribe_deliveries().await.unwrap();
         let assign = [
             "assign",
             "--run",
@@ -1856,6 +1876,46 @@ mod worker_connection {
         let assigned = invoke("lead-pane", &assign, None).await.unwrap();
         assert!(assigned.status.success(), "{assigned:?}");
         assert!(String::from_utf8_lossy(&assigned.stdout).contains("assignment:assign-fixture"));
+
+        let offer = timeout(Duration::from_secs(2), offers.receive())
+            .await
+            .expect("the Worker should receive a Delivery offer")
+            .unwrap()
+            .unwrap();
+        assert_eq!(offer.delivery_id, "delivery:assign-fixture");
+
+        let pending = operator_status().await;
+        for field in [
+            r#""pending_deliveries":1"#,
+            r#""deferred_deliveries":0"#,
+            r#""latest_pending_delivery":{"delivery_id":"delivery:assign-fixture","assignment_id":"assignment:assign-fixture"}"#,
+        ] {
+            assert!(pending.contains(field), "{pending}");
+        }
+
+        let reason = DeliveryDeferralReason::NoEligibleNativeRoute;
+        worker
+            .report_delivery_deferral(ReportDeliveryDeferralRequest {
+                command_id: "defer-fixture".into(),
+                delivery_id: offer.delivery_id.clone(),
+                reason: reason.into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let deferred = operator_status().await;
+        let latest_deferral = format!(
+            r#""latest_delivery_deferral":{{"delivery_id":"delivery:assign-fixture","assignment_id":"assignment:assign-fixture","reason":{}}}"#,
+            reason as i32
+        );
+        for field in [
+            r#""pending_deliveries":0"#,
+            r#""latest_pending_delivery":null"#,
+            r#""deferred_deliveries":1"#,
+            &latest_deferral,
+        ] {
+            assert!(deferred.contains(field), "{deferred}");
+        }
 
         let inbox = invoke(
             "review-pane",

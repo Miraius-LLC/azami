@@ -222,13 +222,25 @@ async fn write_status(
     language: Language,
 ) -> Result<(), Failure> {
     #[derive(Serialize)]
-    struct Status {
+    struct DeliveryNotice<'a> {
+        delivery_id: &'a str,
+        assignment_id: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<i32>,
+    }
+
+    #[derive(Serialize)]
+    struct Status<'a> {
         run_id: String,
         formation_id: String,
         ended: bool,
         seated_roles: u64,
         open_assignments: u64,
         ledger_sequence: u64,
+        pending_deliveries: u64,
+        latest_pending_delivery: Option<DeliveryNotice<'a>>,
+        deferred_deliveries: u64,
+        latest_delivery_deferral: Option<DeliveryNotice<'a>>,
     }
     let result = client
         .read_run_status(ReadRunStatusRequest {
@@ -244,6 +256,22 @@ async fn write_status(
         seated_roles: result.seated_roles,
         open_assignments: result.open_assignments,
         ledger_sequence: result.ledger_sequence,
+        pending_deliveries: result.pending_deliveries,
+        latest_pending_delivery: result.latest_pending_delivery.as_option().map(|notice| {
+            DeliveryNotice {
+                delivery_id: &notice.delivery_id,
+                assignment_id: &notice.assignment_id,
+                reason: None,
+            }
+        }),
+        deferred_deliveries: result.deferred_deliveries,
+        latest_delivery_deferral: result.latest_delivery_deferral.as_option().map(|notice| {
+            DeliveryNotice {
+                delivery_id: &notice.delivery_id,
+                assignment_id: &notice.assignment_id,
+                reason: Some(notice.reason.to_i32()),
+            }
+        }),
     };
     if json {
         return write_json(output, &SuccessReport { result: status })
