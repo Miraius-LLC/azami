@@ -3,11 +3,14 @@
 use std::sync::RwLock;
 use std::time::Duration;
 
-use sqlx::{Sqlite, SqlitePool, Transaction};
+use sqlx::{Sqlite, Transaction};
 use tokio::time::Instant;
 
-use super::{LedgerError, NATIVE_BIND_VERSION, SCHEMA_VERSION, report_content, seating};
-use crate::{Pool, Storage};
+use super::{
+    LedgerConnection, LedgerError, LedgerWriteTx, NATIVE_BIND_VERSION, SCHEMA_VERSION,
+    database_time_ms, report_content, seating,
+};
+use crate::{Backend, Pool, Storage};
 
 const LEASE: Duration = Duration::from_secs(30);
 
@@ -96,17 +99,15 @@ pub(super) fn is_gated(kind: &str, version: i64) -> bool {
             && GatedEventKind::ALL.iter().any(|event| event.name() == kind))
 }
 
-/// A running server's SQLite reader registration.
+/// A running server's ledger reader registration.
 pub struct LedgerReaderLease {
-    pool: SqlitePool,
+    storage: Storage,
     id: String,
-    local_deadline: RwLock<Instant>,
+    local_deadline: RwLock<Option<Instant>>,
 }
 
 impl Storage {
     /// Admit this server with the Event codecs it supports.
-    ///
-    /// PostgreSQL does not yet host the Formation ledger and returns `None`.
     ///
     /// # Errors
     ///
@@ -124,9 +125,6 @@ impl Storage {
         &self,
         progress: impl FnMut(&'static str),
     ) -> Result<Option<LedgerReaderLease>, LedgerError> {
-        let Pool::Sqlite(pool) = &self.pool else {
-            return Ok(None);
-        };
         // Baseline Events are always readable. The registry records the pairs
         // whose activation can change deployment compatibility.
         let readable: Vec<_> = GatedEventKind::ALL
@@ -148,11 +146,20 @@ impl Storage {
                 ),
             ])
             .collect();
-        advertise(pool, &readable, progress).await.map(Some)
+        advertise(self, &readable, progress).await.map(Some)
     }
 }
 
 impl LedgerReaderLease {
+    /// The backend that holds this registration.
+    #[must_use]
+    pub const fn backend(&self) -> Backend {
+        match &self.storage.pool {
+            Pool::Sqlite(_) => Backend::Sqlite,
+            Pool::Postgres(_) => Backend::Postgres,
+        }
+    }
+
     /// How often a serving instance should refresh its registration.
     #[must_use]
     pub const fn renewal_interval(&self) -> Duration {
@@ -164,7 +171,7 @@ impl LedgerReaderLease {
     pub fn is_current(&self) -> bool {
         self.local_deadline
             .read()
-            .is_ok_and(|deadline| Instant::now() < *deadline)
+            .is_ok_and(|deadline| deadline.is_some_and(|deadline| Instant::now() < deadline))
     }
 
     /// Refresh this registration and reevaluate pending Event activations.
@@ -177,27 +184,46 @@ impl LedgerReaderLease {
         if !self.is_current() {
             return Err(LedgerError::ReaderLeaseExpired);
         }
-        let mut transaction = begin(&self.pool).await?;
-        let now = database_time(&mut transaction).await?;
-        let result = sqlx::query(
-            "UPDATE azami_ledger_readers SET expires_at = ?
-             WHERE id = ? AND expires_at > ?",
-        )
-        .bind(now + lease_millis())
-        .bind(&self.id)
-        .bind(now)
-        .execute(&mut *transaction)
-        .await
-        .map_err(|_| LedgerError::Write)?;
-        if result.rows_affected() != 1 {
-            return Err(LedgerError::ReaderLeaseExpired);
+        let mut transaction = self.storage.begin_ledger_write().await?;
+        let outcome = async {
+            const RENEW: &str = "UPDATE azami_ledger_readers SET expires_at = $1
+                                 WHERE id = $2 AND expires_at > $3";
+            let now = database_time_ms(&mut transaction).await?;
+            let expires = now.checked_add(lease_millis()).ok_or(LedgerError::Write)?;
+            let updated = match transaction.connection() {
+                LedgerConnection::Sqlite(connection) => sqlx::query(RENEW)
+                    .bind(expires)
+                    .bind(&self.id)
+                    .bind(now)
+                    .execute(connection)
+                    .await
+                    .map(|result| result.rows_affected()),
+                LedgerConnection::Postgres(connection) => sqlx::query(RENEW)
+                    .bind(expires)
+                    .bind(&self.id)
+                    .bind(now)
+                    .execute(connection)
+                    .await
+                    .map(|result| result.rows_affected()),
+            }
+            .map_err(|_| LedgerError::Write)?;
+            if updated != 1 {
+                return Err(LedgerError::ReaderLeaseExpired);
+            }
+            activate(&mut transaction, now).await
         }
-        activate(&mut transaction, now).await?;
-        transaction.commit().await.map_err(|_| LedgerError::Write)?;
-        *self
+        .await;
+        transaction.finish(outcome).await?;
+        let mut deadline = self
             .local_deadline
             .write()
-            .map_err(|_| LedgerError::Write)? = requested_at + LEASE;
+            .map_err(|_| LedgerError::Write)?;
+        let current_deadline = deadline.as_mut().ok_or(LedgerError::ReaderLeaseExpired)?;
+        let renewed_deadline = requested_at + LEASE;
+        if Instant::now() >= renewed_deadline {
+            return Err(LedgerError::ReaderLeaseExpired);
+        }
+        *current_deadline = (*current_deadline).max(renewed_deadline);
         Ok(())
     }
 
@@ -207,87 +233,173 @@ impl LedgerReaderLease {
     ///
     /// Returns an error if the database cannot remove the registration.
     pub async fn retire(&self) -> Result<(), LedgerError> {
-        let mut transaction = begin(&self.pool).await?;
-        sqlx::query("DELETE FROM azami_ledger_readers WHERE id = ?")
-            .bind(&self.id)
-            .execute(&mut *transaction)
-            .await
+        *self
+            .local_deadline
+            .write()
+            .map_err(|_| LedgerError::Write)? = None;
+        let mut transaction = self.storage.begin_ledger_write().await?;
+        let outcome = async {
+            const RETIRE: &str = "DELETE FROM azami_ledger_readers WHERE id = $1";
+            match transaction.connection() {
+                LedgerConnection::Sqlite(connection) => sqlx::query(RETIRE)
+                    .bind(&self.id)
+                    .execute(connection)
+                    .await
+                    .map(|_| ()),
+                LedgerConnection::Postgres(connection) => sqlx::query(RETIRE)
+                    .bind(&self.id)
+                    .execute(connection)
+                    .await
+                    .map(|_| ()),
+            }
             .map_err(|_| LedgerError::Write)?;
-        let now = database_time(&mut transaction).await?;
-        activate(&mut transaction, now).await?;
-        transaction.commit().await.map_err(|_| LedgerError::Write)
+            let now = database_time_ms(&mut transaction).await?;
+            activate(&mut transaction, now).await
+        }
+        .await;
+        transaction.finish(outcome).await
     }
 }
 
 async fn advertise(
-    pool: &SqlitePool,
+    storage: &Storage,
     readable: &[(&str, i64)],
     mut progress: impl FnMut(&'static str),
 ) -> Result<LedgerReaderLease, LedgerError> {
     let requested_at = Instant::now();
-    progress("begin_write_transaction");
-    let mut transaction = begin(pool).await?;
-    progress("check_active_event_versions");
     let readable = serde_json::to_string(readable).map_err(|_| LedgerError::Write)?;
-    let unsupported: bool = sqlx::query_scalar(
-        "SELECT EXISTS (
-            SELECT 1 FROM azami_ledger_active_events AS active
-            WHERE NOT EXISTS (
-                SELECT 1 FROM json_each(?) AS supported
-                WHERE json_extract(supported.value, '$[0]') = active.event_type
-                  AND json_extract(supported.value, '$[1]') = active.schema_version
-            )
-        )",
-    )
-    .bind(&readable)
-    .fetch_one(&mut *transaction)
-    .await
-    .map_err(|_| LedgerError::Read)?;
-    if unsupported {
-        return Err(LedgerError::ReaderIncompatible);
-    }
+    progress("begin_write_transaction");
+    let mut transaction = storage.begin_ledger_write().await?;
+    let outcome = async {
+        progress("check_active_event_versions");
+        let unsupported: bool = match transaction.connection() {
+            LedgerConnection::Sqlite(connection) => {
+                sqlx::query_scalar(
+                    "SELECT EXISTS (
+                    SELECT 1 FROM azami_ledger_active_events AS active
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM json_each($1) AS supported
+                        WHERE json_extract(supported.value, '$[0]') = active.event_type
+                          AND json_extract(supported.value, '$[1]') = active.schema_version
+                    )
+                )",
+                )
+                .bind(&readable)
+                .fetch_one(connection)
+                .await
+            }
+            LedgerConnection::Postgres(connection) => {
+                sqlx::query_scalar(
+                    "SELECT EXISTS (
+                    SELECT 1 FROM azami_ledger_active_events AS active
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM jsonb_array_elements($1::text::jsonb) AS supported(pair)
+                        WHERE supported.pair ->> 0 = active.event_type
+                          AND (supported.pair ->> 1)::bigint = active.schema_version
+                    )
+                )",
+                )
+                .bind(&readable)
+                .fetch_one(connection)
+                .await
+            }
+        }
+        .map_err(|_| LedgerError::Read)?;
+        if unsupported {
+            return Err(LedgerError::ReaderIncompatible);
+        }
 
-    progress("insert_reader");
-    let now = database_time(&mut transaction).await?;
-    let id: String = sqlx::query_scalar(
-        "INSERT INTO azami_ledger_readers (id, expires_at, readable_events)
-         VALUES (lower(hex(randomblob(16))), ?, ?) RETURNING id",
-    )
-    .bind(now + lease_millis())
-    .bind(readable)
-    .fetch_one(&mut *transaction)
-    .await
-    .map_err(|_| LedgerError::Write)?;
-    progress("activate_event_versions");
-    activate(&mut transaction, now).await?;
-    progress("commit");
-    transaction.commit().await.map_err(|_| LedgerError::Write)?;
+        progress("insert_reader");
+        let now = database_time_ms(&mut transaction).await?;
+        let expires = now.checked_add(lease_millis()).ok_or(LedgerError::Write)?;
+        let id: String = match transaction.connection() {
+            LedgerConnection::Sqlite(connection) => {
+                sqlx::query_scalar(
+                    "INSERT INTO azami_ledger_readers (id, expires_at, readable_events)
+                 VALUES (lower(hex(randomblob(16))), $1, $2) RETURNING id",
+                )
+                .bind(expires)
+                .bind(&readable)
+                .fetch_one(connection)
+                .await
+            }
+            LedgerConnection::Postgres(connection) => {
+                sqlx::query_scalar(
+                    "INSERT INTO azami_ledger_readers (id, expires_at, readable_events)
+                 VALUES (gen_random_uuid()::text, $1, $2::text::jsonb) RETURNING id",
+                )
+                .bind(expires)
+                .bind(&readable)
+                .fetch_one(connection)
+                .await
+            }
+        }
+        .map_err(|_| LedgerError::Write)?;
+        progress("activate_event_versions");
+        activate(&mut transaction, now).await?;
+        progress("commit");
+        Ok(id)
+    }
+    .await;
+    let id = transaction.finish(outcome).await?;
+    let local_deadline = requested_at + LEASE;
+    if Instant::now() >= local_deadline {
+        return Err(LedgerError::ReaderLeaseExpired);
+    }
+    let pool = match &storage.pool {
+        Pool::Sqlite(pool) => Pool::Sqlite(pool.clone()),
+        Pool::Postgres(pool) => Pool::Postgres(pool.clone()),
+    };
     Ok(LedgerReaderLease {
-        pool: pool.clone(),
+        storage: Storage { pool },
         id,
-        local_deadline: RwLock::new(requested_at + LEASE),
+        local_deadline: RwLock::new(Some(local_deadline)),
     })
 }
 
-async fn activate(transaction: &mut Transaction<'_, Sqlite>, now: i64) -> Result<(), LedgerError> {
-    sqlx::query("DELETE FROM azami_ledger_readers WHERE expires_at <= ?")
-        .bind(now)
-        .execute(&mut **transaction)
-        .await
-        .map_err(|_| LedgerError::Write)?;
+async fn activate(transaction: &mut LedgerWriteTx, now: i64) -> Result<(), LedgerError> {
+    const PRUNE: &str = "DELETE FROM azami_ledger_readers WHERE expires_at <= $1";
 
-    // Form a union of the live advertisements, then keep only pairs that
-    // occur in every live advertisement. Activated pairs remain durable.
-    sqlx::query(
-        "INSERT OR IGNORE INTO azami_ledger_active_events (event_type, schema_version)
-         SELECT json_extract(supported.value, '$[0]'), json_extract(supported.value, '$[1]')
-         FROM azami_ledger_readers AS reader, json_each(reader.readable_events) AS supported
-         GROUP BY 1, 2
-         HAVING COUNT(DISTINCT reader.id) = (SELECT COUNT(*) FROM azami_ledger_readers)",
-    )
-    .execute(&mut **transaction)
-    .await
-    .map_err(|_| LedgerError::Write)?;
+    // Activate only the intersection of live reader advertisements.
+    // Persisted activations are monotonic even after all readers retire.
+    match transaction.connection() {
+        LedgerConnection::Sqlite(connection) => {
+            sqlx::query(PRUNE)
+                .bind(now)
+                .execute(&mut *connection)
+                .await
+                .map_err(|_| LedgerError::Write)?;
+            sqlx::query(
+                "INSERT OR IGNORE INTO azami_ledger_active_events (event_type, schema_version)
+                 SELECT json_extract(supported.value, '$[0]'), json_extract(supported.value, '$[1]')
+                 FROM azami_ledger_readers AS reader, json_each(reader.readable_events) AS supported
+                 GROUP BY 1, 2
+                 HAVING COUNT(DISTINCT reader.id) = (SELECT COUNT(*) FROM azami_ledger_readers)",
+            )
+            .execute(connection)
+            .await
+            .map_err(|_| LedgerError::Write)?;
+        }
+        LedgerConnection::Postgres(connection) => {
+            sqlx::query(PRUNE)
+                .bind(now)
+                .execute(&mut *connection)
+                .await
+                .map_err(|_| LedgerError::Write)?;
+            sqlx::query(
+                "INSERT INTO azami_ledger_active_events (event_type, schema_version)
+                 SELECT supported.pair ->> 0, (supported.pair ->> 1)::bigint
+                 FROM azami_ledger_readers AS reader
+                 CROSS JOIN LATERAL jsonb_array_elements(reader.readable_events) AS supported(pair)
+                 GROUP BY 1, 2
+                 HAVING COUNT(DISTINCT reader.id) = (SELECT COUNT(*) FROM azami_ledger_readers)
+                 ON CONFLICT (event_type, schema_version) DO NOTHING",
+            )
+            .execute(connection)
+            .await
+            .map_err(|_| LedgerError::Write)?;
+        }
+    }
     Ok(())
 }
 
@@ -312,12 +424,6 @@ pub(super) async fn require_active(
     Ok(())
 }
 
-async fn begin(pool: &SqlitePool) -> Result<Transaction<'_, Sqlite>, LedgerError> {
-    pool.begin_with("BEGIN IMMEDIATE")
-        .await
-        .map_err(|_| LedgerError::Write)
-}
-
 pub(super) async fn database_time(
     transaction: &mut Transaction<'_, Sqlite>,
 ) -> Result<i64, LedgerError> {
@@ -328,21 +434,36 @@ pub(super) async fn database_time(
 }
 
 fn lease_millis() -> i64 {
-    i64::try_from(LEASE.as_millis()).expect("lease duration fits in SQLite INTEGER")
+    i64::try_from(LEASE.as_millis()).expect("lease duration fits in i64 milliseconds")
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::require_active as require_gate;
     use super::*;
     use crate::MigrationMode;
+
+    #[tokio::test]
+    async fn retired_reader_stops_serving_and_cannot_be_renewed() {
+        let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+        storage.migrate(MigrationMode::Explicit).await.unwrap();
+        reader_lease_lifecycle(&storage).await;
+    }
+
+    async fn reader_lease_lifecycle(storage: &Storage) {
+        let reader = storage.register_ledger_reader().await.unwrap().unwrap();
+        assert!(reader.is_current());
+        assert_eq!(reader.renewal_interval(), Duration::from_secs(10));
+        assert_eq!(reader.renew().await, Ok(()));
+        assert_eq!(reader.retire().await, Ok(()));
+        assert!(!reader.is_current());
+        assert_eq!(reader.renew().await, Err(LedgerError::ReaderLeaseExpired));
+    }
 
     #[tokio::test]
     async fn version_one_delivery_events_wait_for_readers_with_the_new_codecs() {
         let storage = Storage::connect("sqlite://:memory:").await.unwrap();
         storage.migrate(MigrationMode::Explicit).await.unwrap();
-        let Pool::Sqlite(pool) = &storage.pool else {
-            unreachable!();
-        };
         let delivery = [
             GatedEventKind::DeliveryRegistered.name(),
             GatedEventKind::DeliverySessionBound.name(),
@@ -362,7 +483,9 @@ mod tests {
             .map(|kind| (kind, SCHEMA_VERSION))
             .chain([(report_content::KIND, report_content::VERSION)])
             .collect();
-        let older = advertise(pool, &old_capabilities, |_| {}).await.unwrap();
+        let older = advertise(&storage, &old_capabilities, |_| {})
+            .await
+            .unwrap();
         let mut stages = Vec::new();
         let _newer = storage
             .register_ledger_reader_with_progress(|stage| stages.push(stage))
@@ -380,23 +503,23 @@ mod tests {
             ],
         );
 
-        let mut transaction = begin(pool).await.unwrap();
+        let mut transaction = storage.begin_ledger_write().await.unwrap();
         for kind in delivery {
             assert_eq!(
-                require_active(&mut transaction, kind, 1).await,
+                require_gate(&mut transaction, kind, 1).await,
                 Err(LedgerError::EventKindUnavailable),
             );
         }
-        transaction.commit().await.unwrap();
+        transaction.finish(Ok(())).await.unwrap();
         older.retire().await.unwrap();
 
-        let mut transaction = begin(pool).await.unwrap();
+        let mut transaction = storage.begin_ledger_write().await.unwrap();
         for kind in delivery {
-            assert_eq!(require_active(&mut transaction, kind, 1).await, Ok(()));
+            assert_eq!(require_gate(&mut transaction, kind, 1).await, Ok(()));
         }
-        transaction.commit().await.unwrap();
+        transaction.finish(Ok(())).await.unwrap();
         assert!(matches!(
-            advertise(pool, &old_capabilities, |_| {}).await,
+            advertise(&storage, &old_capabilities, |_| {}).await,
             Err(LedgerError::ReaderIncompatible)
         ));
     }
@@ -405,23 +528,20 @@ mod tests {
     async fn old_readers_block_fenced_reservations_until_they_retire() {
         let storage = Storage::connect("sqlite://:memory:").await.unwrap();
         storage.migrate(MigrationMode::Explicit).await.unwrap();
-        let Pool::Sqlite(pool) = &storage.pool else {
-            unreachable!();
-        };
         let legacy_kind = GatedEventKind::DeliveryOfferReserved.name();
         let fenced_kind = GatedEventKind::DeliveryFencedOfferReserved.name();
-        let legacy = advertise(pool, &[(legacy_kind, SCHEMA_VERSION)], |_| {})
+        let legacy = advertise(&storage, &[(legacy_kind, SCHEMA_VERSION)], |_| {})
             .await
             .unwrap();
         let _current = storage.register_ledger_reader().await.unwrap();
 
-        let mut transaction = begin(pool).await.unwrap();
+        let mut transaction = storage.begin_ledger_write().await.unwrap();
         assert_eq!(
-            require_active(&mut transaction, legacy_kind, SCHEMA_VERSION).await,
+            require_gate(&mut transaction, legacy_kind, SCHEMA_VERSION).await,
             Ok(())
         );
         assert_eq!(
-            require_active(
+            require_gate(
                 &mut transaction,
                 fenced_kind,
                 super::super::FENCED_OFFER_VERSION
@@ -429,12 +549,12 @@ mod tests {
             .await,
             Err(LedgerError::EventKindUnavailable)
         );
-        transaction.commit().await.unwrap();
+        transaction.finish(Ok(())).await.unwrap();
 
         legacy.retire().await.unwrap();
-        let mut transaction = begin(pool).await.unwrap();
+        let mut transaction = storage.begin_ledger_write().await.unwrap();
         assert_eq!(
-            require_active(
+            require_gate(
                 &mut transaction,
                 fenced_kind,
                 super::super::FENCED_OFFER_VERSION
@@ -442,9 +562,9 @@ mod tests {
             .await,
             Ok(())
         );
-        transaction.commit().await.unwrap();
+        transaction.finish(Ok(())).await.unwrap();
         assert!(matches!(
-            advertise(pool, &[(legacy_kind, SCHEMA_VERSION)], |_| {}).await,
+            advertise(&storage, &[(legacy_kind, SCHEMA_VERSION)], |_| {}).await,
             Err(LedgerError::ReaderIncompatible)
         ));
     }
@@ -453,9 +573,6 @@ mod tests {
     async fn an_old_delivery_reader_allows_binding_but_blocks_input_admission() {
         let storage = Storage::connect("sqlite://:memory:").await.unwrap();
         storage.migrate(MigrationMode::Explicit).await.unwrap();
-        let Pool::Sqlite(pool) = &storage.pool else {
-            unreachable!();
-        };
         let readable: Vec<_> = GatedEventKind::ALL
             .into_iter()
             .filter(|kind| {
@@ -469,11 +586,11 @@ mod tests {
             })
             .map(|kind| (kind.name(), SCHEMA_VERSION))
             .collect();
-        let _old = advertise(pool, &readable, |_| {}).await.unwrap();
+        let _old = advertise(&storage, &readable, |_| {}).await.unwrap();
         let _current = storage.register_ledger_reader().await.unwrap();
-        let mut transaction = begin(pool).await.unwrap();
+        let mut transaction = storage.begin_ledger_write().await.unwrap();
         assert_eq!(
-            require_active(
+            require_gate(
                 &mut transaction,
                 GatedEventKind::DeliverySessionBound.name(),
                 SCHEMA_VERSION,
@@ -482,7 +599,7 @@ mod tests {
             Ok(())
         );
         assert_eq!(
-            require_active(
+            require_gate(
                 &mut transaction,
                 GatedEventKind::DeliveryInputAdmitted.name(),
                 SCHEMA_VERSION,
@@ -490,55 +607,108 @@ mod tests {
             .await,
             Err(LedgerError::EventKindUnavailable)
         );
-        transaction.rollback().await.unwrap();
+        transaction.finish(Ok(())).await.unwrap();
     }
 
     #[tokio::test]
     async fn activates_only_the_versions_every_live_reader_can_read() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("registry.sqlite");
-        let storage = Storage::connect(&format!("sqlite://{}?mode=rwc", path.display()))
-            .await
-            .unwrap();
+        let storage = Storage::connect("sqlite://:memory:").await.unwrap();
         storage.migrate(MigrationMode::Explicit).await.unwrap();
-        let Pool::Sqlite(pool) = &storage.pool else {
-            unreachable!();
-        };
+        reader_activation_contract(&storage).await;
+    }
+
+    async fn reader_activation_contract(storage: &Storage) {
         let kind = report_content::KIND;
-        let older = advertise(pool, &[(kind, 1)], |_| {}).await.unwrap();
-        let newer = advertise(pool, &[(kind, 1), (kind, 2)], |_| {})
+        let older = advertise(storage, &[(kind, 1)], |_| {}).await.unwrap();
+        let newer = advertise(storage, &[(kind, 1), (kind, 2)], |_| {})
             .await
             .unwrap();
-        let mut transaction = begin(pool).await.unwrap();
-        assert_eq!(require_active(&mut transaction, kind, 1).await, Ok(()));
+        let mut transaction = storage.begin_ledger_write().await.unwrap();
+        assert_eq!(require_gate(&mut transaction, kind, 1).await, Ok(()));
         assert_eq!(
-            require_active(&mut transaction, kind, 2).await,
+            require_gate(&mut transaction, kind, 2).await,
             Err(LedgerError::EventKindUnavailable),
         );
-        transaction.commit().await.unwrap();
+        transaction.finish(Ok(())).await.unwrap();
 
         // An expired instance no longer blocks activation, and its original
         // registration cannot be reused by a resumed process.
-        sqlx::query("UPDATE azami_ledger_readers SET expires_at = 0 WHERE id = ?")
-            .bind(&older.id)
-            .execute(pool)
-            .await
-            .unwrap();
+        let mut expired = storage.begin_ledger_write().await.unwrap();
+        const EXPIRE: &str = "UPDATE azami_ledger_readers SET expires_at = 0 WHERE id = $1";
+        match expired.connection() {
+            LedgerConnection::Sqlite(connection) => sqlx::query(EXPIRE)
+                .bind(&older.id)
+                .execute(connection)
+                .await
+                .map(|_| ()),
+            LedgerConnection::Postgres(connection) => sqlx::query(EXPIRE)
+                .bind(&older.id)
+                .execute(connection)
+                .await
+                .map(|_| ()),
+        }
+        .unwrap();
+        expired.finish(Ok(())).await.unwrap();
         assert_eq!(older.renew().await, Err(LedgerError::ReaderLeaseExpired));
         newer.renew().await.unwrap();
         newer.retire().await.unwrap();
 
-        let mut transaction = begin(pool).await.unwrap();
-        assert_eq!(require_active(&mut transaction, kind, 2).await, Ok(()));
-        transaction.commit().await.unwrap();
+        let mut transaction = storage.begin_ledger_write().await.unwrap();
+        assert_eq!(require_gate(&mut transaction, kind, 2).await, Ok(()));
+        transaction.finish(Ok(())).await.unwrap();
         assert!(matches!(
-            advertise(pool, &[(kind, 1)], |_| {}).await,
+            advertise(storage, &[(kind, 1)], |_| {}).await,
             Err(LedgerError::ReaderIncompatible)
         ));
         assert!(
-            advertise(pool, &[(kind, 1), (kind, 2)], |_| {})
+            advertise(storage, &[(kind, 1), (kind, 2)], |_| {})
                 .await
                 .is_ok()
         );
+    }
+    #[tokio::test]
+    #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+    async fn postgres_reader_activates_only_versions_supported_by_live_readers() {
+        with_postgres_schema(reader_activation_contract).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+    async fn postgres_retired_reader_stops_serving_and_cannot_be_renewed() {
+        with_postgres_schema(reader_lease_lifecycle).await;
+    }
+
+    async fn with_postgres_schema(run: impl AsyncFnOnce(&Storage)) {
+        let url = std::env::var("AZAMI_TEST_POSTGRES_URL")
+            .expect("the PostgreSQL CI step supplies a disposable database URL");
+        assert_eq!(crate::Backend::from_url(&url), Ok(crate::Backend::Postgres));
+        let admin = crate::postgres::connect(&url).await.unwrap();
+        let schema: String =
+            sqlx::query_scalar("SELECT 'registry_' || replace(gen_random_uuid()::text, '-', '')")
+                .fetch_one(&admin)
+                .await
+                .unwrap();
+        // SQL identifiers cannot be bound. Restrict the generated name to the
+        // prefix and the hexadecimal UUID before interpolating it.
+        let suffix = schema.strip_prefix("registry_").unwrap();
+        assert_eq!(suffix.len(), 32);
+        assert!(suffix.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
+            .execute(&admin)
+            .await
+            .unwrap();
+        let separator = if url.contains('?') { '&' } else { '?' };
+        let scoped_url = format!("{url}{separator}options=-csearch_path%3D{schema}");
+        let storage = Storage::connect(&scoped_url).await.unwrap();
+        storage.migrate(MigrationMode::Explicit).await.unwrap();
+        run(&storage).await;
+        let Pool::Postgres(pool) = storage.pool else {
+            unreachable!();
+        };
+        pool.close().await;
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+            .execute(&admin)
+            .await
+            .unwrap();
     }
 }

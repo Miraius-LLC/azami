@@ -30,7 +30,7 @@ use axum::{
 use axum_server::{Handle, tls_rustls::RustlsConfig};
 use azami_application::RunPrincipal;
 use azami_core::{Hooks, ServerStarted};
-use azami_storage::{Backend, LedgerReaderLease, MigrationMode, Storage};
+use azami_storage::{Backend, LedgerError, LedgerReaderLease, MigrationMode, Storage};
 use secrecy::{ExposeSecret as _, SecretString};
 use sha2::{Digest as _, Sha256};
 use subtle::ConstantTimeEq as _;
@@ -174,23 +174,28 @@ fn authenticated_api(router: Router, hashes: TokenHashes) -> Router {
 }
 
 async fn require_current_reader(
-    State(reader): State<Option<Arc<LedgerReaderLease>>>,
+    State(reader): State<Arc<LedgerReaderLease>>,
     request: Request,
     next: Next,
 ) -> Result<Response, StatusCode> {
-    if reader.as_ref().is_some_and(|reader| !reader.is_current()) {
+    if !reader.is_current() {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
     Ok(next.run(request).await)
 }
 
-async fn renew_ledger_reader(reader: Option<&LedgerReaderLease>) -> io::Result<()> {
-    let Some(reader) = reader else {
-        return std::future::pending().await;
-    };
+async fn renew_ledger_reader(reader: &LedgerReaderLease) -> io::Result<()> {
     loop {
         tokio::time::sleep(reader.renewal_interval()).await;
-        reader.renew().await.map_err(io::Error::other)?;
+        let started = Instant::now();
+        let result = reader.renew().await;
+        tracing::debug!(
+            backend = ?reader.backend(),
+            elapsed_ms = started.elapsed().as_secs_f64() * 1_000.0,
+            outcome = if result.is_ok() { "renewed" } else { "failed" },
+            "Ledger reader renewal"
+        );
+        result.map_err(io::Error::other)?;
     }
 }
 
@@ -479,7 +484,8 @@ async fn serve_inner(
         )
     })?
     .map_err(io::Error::other)?
-    .map(Arc::new);
+    .map(Arc::new)
+    .ok_or_else(|| io::Error::other(LedgerError::ReaderLeaseExpired))?;
     let workers = Arc::new(
         workers::WorkerTransport::new(
             Arc::clone(&storage),
@@ -525,13 +531,16 @@ async fn serve_inner(
             }
         }
     };
+    if !reader.is_current() {
+        return Err(io::Error::other(LedgerError::ReaderLeaseExpired));
+    }
     phase.send_replace(ServerPhase::Ready);
     tracing::info!(%listen, %health_address, "Server listening");
     hooks.server_started.run(&ServerStarted {
         listen: listen.to_string(),
     });
 
-    let renew_reader = renew_ledger_reader(reader.as_deref());
+    let renew_reader = renew_ledger_reader(&reader);
     tokio::pin!(api_server, renew_reader);
     let (signal_result, renewal_stopped) = tokio::select! {
         result = &mut api_server => return result,
@@ -554,12 +563,10 @@ async fn serve_inner(
     match drained {
         Ok(result) => {
             result?;
-            if let Some(reader) = &reader {
-                timeout(LEDGER_PROBE_BUDGET, reader.retire())
-                    .await
-                    .map_err(io::Error::other)?
-                    .map_err(io::Error::other)?;
-            }
+            timeout(LEDGER_PROBE_BUDGET, reader.retire())
+                .await
+                .map_err(io::Error::other)?
+                .map_err(io::Error::other)?;
         }
         Err(_) => tracing::warn!("Shutdown deadline reached"),
     }
