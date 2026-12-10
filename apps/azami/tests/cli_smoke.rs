@@ -2588,6 +2588,7 @@ mod worker_connection {
                 delivery_id: delivery.into(),
                 session_id: session.into(),
                 token_digest: vec![7; 32],
+                native_session_id: Some("review-session".into()),
                 ..Default::default()
             })
             .await
