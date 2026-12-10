@@ -69,10 +69,25 @@ environment and keeps azami configuration and credentials in the fixture.
 
 ```sh
 fixture="$PWD/target/azami-acceptance"
+fixture_path=$PATH
 fixture_exec() {
-  env -i PATH="$PATH" HOME="$fixture/home" \
+  env -i PATH="$fixture_path" HOME="$fixture/home" \
     XDG_CONFIG_HOME="$fixture/config" XDG_DATA_HOME="$fixture/data" "$@"
 }
+```
+
+For the [optional timing procedure](single-host-acceptance-timings.md),
+resolve Python 3 before entering the fixture. If `command -v python3`
+points to a mise shim, use `mise which python3` in the normal shell to
+resolve the installed executable. Run the following in each shell that
+runs timed commands. For an unshimmed Python, use
+`fixture_python=$(command -v python3)` on the first line.
+
+```sh
+fixture_python=$(mise which python3) &&
+  test -x "$fixture_python" &&
+  fixture_path="${fixture_python%/*}:$PATH" &&
+  fixture_exec python3 --version
 ```
 
 In the server terminal, build the executable and prepare the private fixture
@@ -308,14 +323,18 @@ portions of
 [`expose-formation-cli` 1.3 and 2.1](../../../openspec/changes/expose-formation-cli/tasks.md#1-wire-formation-operations).
 
 **Commands.** Use `fixture_operator` from the previous step in the
-fixture's Operator terminal. Set `formation_file` to the fixture Formation TOML and `coordinator_seat`
-and `member_seat` to the two selections in `ROLE=MEMBER@LABEL` form.
+fixture's Operator terminal. Set `formation_file` to the fixture
+Formation TOML. Set `coordinator_seat` and `member_seat` to the two
+selections in `ROLE=MEMBER@LABEL` form.
 Use each pane's unique label.
 
 ```sh
 fixture_operator --json run start --formation "$formation_file" \
   --seat "$coordinator_seat" --seat "$member_seat" --command-id acceptance-start
 ```
+
+Set `run_id` to `.result.run_id` from the successful start. Keep this
+ID for the Assignment and Role swap in the next step.
 
 To exercise identity recovery in a separate Run, split the fixture
 workspace again and start a fresh Codex agent. Use the same Herdr
@@ -331,12 +350,15 @@ fixture_herdr agent start acceptance-codex-recovery --kind codex --pane "$recove
 
 In the Herdr control terminal, run
 `fixture_agent_identity acceptance-codex-recovery` and check that the
-new pane is `unreported`. In the Operator terminal, select its label in
-`member_seat`. Use a dedicated command ID for this recovery case.
+new pane is `unreported`. From the Operator terminal, wait until
+`fixture_operator --json run panes` shows the pane as `current` with a
+`null` binding revision. Select its label in `recovery_seat`, using the
+same Role and Member IDs as in `member_seat`. Use a dedicated command ID
+for this recovery case.
 
 ```sh
 fixture_operator --json run start --formation "$formation_file" \
-  --seat "$coordinator_seat" --seat "$member_seat" --command-id acceptance-start-recovery
+  --seat "$coordinator_seat" --seat "$recovery_seat" --command-id acceptance-start-recovery
 ```
 
 Record the `seat_identity_pending` rejection and `interact_with_agent`
@@ -356,21 +378,47 @@ fixture_herdr agent prompt acceptance-codex-recovery \
 fixture_agent_identity acceptance-codex-recovery
 ```
 
-Once the local identity is `reported`, repeat the recovery command with
-the same selections and command ID in the Operator terminal. If the
-CLI still returns `seat_identity_pending`, wait for the next Worker
+Once the local identity is `reported`, check `run panes` again. When
+the current pane has a binding revision, repeat the recovery command
+from the Operator terminal with the same selections and command ID. If
+the CLI still returns `seat_identity_pending`, wait for the next Worker
 observation and repeat the same command without sending another prompt.
 A successful seating confirms the server can resolve the verified
-binding. Set `run_id` to the ID from the successful output and check the
-Run.
+binding. Set `recovery_run_id` to the ID from the successful output
+and check that Run.
 
 ```sh
-fixture_operator status --run "$run_id"
+fixture_operator status --run "$recovery_run_id"
 ```
 
-For a separate seating edit, use `azami run seat` with the existing Run
-ID and a new command ID. Exercise the same recovery with a fresh Codex
-pane when it is the target of a seating addition.
+For a separate seating edit, replace the assignee of an occupied Role
+with no open Assignments. Set `member_role` to that Role ID and
+`replacement_seat` to the new `ROLE=MEMBER@LABEL` selection for the
+same Role, using a different eligible pane. Vacate the old seat and add
+the replacement in the same plan:
+
+```sh
+fixture_operator --json run seat --run "$recovery_run_id" \
+  --vacate "$member_role" --seat "$replacement_seat" \
+  --command-id acceptance-replace-seat
+fixture_operator --json status --run "$recovery_run_id"
+```
+
+If the replacement is a fresh Codex pane, exercise the same pending
+recovery. Retry the same seating command after the identity is reported.
+
+To swap two occupied Roles, use both `--reseat SOURCE=DESTINATION`
+arguments in one plan. For example, with `lead` as the coordinator Role
+and `review` as the other Role, use the command below after closing all
+Assignments in the original Run. Substitute the actual Role IDs from
+the Formation definition. Each Member keeps their current pane and
+session, and the Member moved into the coordinator Role coordinates
+the next Assignment.
+
+```sh
+fixture_operator --json run seat --run "$run_id" \
+  --reseat lead=review --reseat review=lead --command-id acceptance-swap-roles
+```
 
 **Evidence and criterion.** Keep the CLI result, Run ID, tagged
 `run_started_with_communication` and `member_seated_with_actor` Events,
@@ -394,11 +442,84 @@ dispatch Assignments to the Worker and the
 native handoff and Receipt paths must be reachable. Task 2.4 is needed
 to verify turn start from matching agent-side hook evidence.
 
-**Commands. Planned.** As the coordinator, assign a distinguishable task
-and read its recorded outcome. As the receiving Member, report a result.
-After settling the Assignment, swap the Roles with the Operator CLI
-and repeat with the other runtime as target. Use result-only Assignments
-so coordinator closure does not depend on code Integration.
+**Commands.** Use the seated coordinator and assignee Member IDs as
+`coordinator_member` and `assignee_member`. Set `coordinator_pane`
+and `assignee_pane` to the corresponding pane IDs returned by Herdr,
+using the binding currently seated in each Role. Run Member commands
+from the fixture's Herdr control terminal. Set `run_id` there to the
+original Run ID recorded in the Operator terminal, and define
+`fixture_exec` there. Resolve the socket for the current terminal:
+
+```sh
+fixture_herdr_socket=$(fixture_herdr status server --json |
+  jq -er --arg session "$fixture_herdr_session" \
+    'select(.running and .session == $session) | .socket')
+test -S "$fixture_herdr_socket"
+```
+
+Continue only if the socket check succeeds.
+
+```sh
+fixture_member() {
+  fixture_pane=$1
+  shift
+  fixture_exec env AZAMI_SERVER_URL=http://127.0.0.1:7420 \
+    HERDR_PANE_ID="$fixture_pane" HERDR_SOCKET_PATH="$fixture_herdr_socket" \
+    target/debug/azami "$@"
+}
+fixture_member "$coordinator_pane" --json assign --run "$run_id" \
+  --as-member "$coordinator_member" --member "$assignee_member" \
+  --summary 'Reply with the fixture result ACCEPTANCE-ONE.' \
+  --acceptance 'The assignee reports ACCEPTANCE-ONE.' \
+  --command-id acceptance-assign-one
+```
+
+Record the Assignment ID from `.result.assignment_id` and set
+`assignment_id` to that value.
+
+Inspect Run-level Delivery counts and the latest notices from the
+Operator terminal after issuing the Assignment. The latest notices
+include the Delivery and Assignment IDs. A deferred notice includes
+its reason code. Correlate the notice with the Assignment ID, since
+these fields describe the latest notices in the Run.
+
+```sh
+fixture_operator --json status --run "$run_id" |
+  jq '.result | {pending_deliveries, latest_pending_delivery,
+                 deferred_deliveries, latest_delivery_deferral}'
+```
+
+Read the assignee's notice, then submit
+the actual observed result on standard input. The example report body
+below assumes that the assignee observed the expected result.
+
+```sh
+fixture_member "$assignee_pane" --json inbox --run "$run_id" \
+  --as-member "$assignee_member"
+printf '%s\n' 'ACCEPTANCE-ONE' |
+  fixture_member "$assignee_pane" --json report --run "$run_id" \
+    --as-member "$assignee_member" --assignment "$assignment_id" \
+    --kind result --command-id acceptance-report-one
+fixture_member "$coordinator_pane" --json inbox --run "$run_id" \
+  --as-member "$coordinator_member"
+```
+
+Use the coordinator inbox JSON to inspect notices for a particular
+Assignment. When the coordinator accepts the result, close the
+Assignment from the coordinator's pane context:
+
+```sh
+fixture_member "$coordinator_pane" --json assign close "$assignment_id" \
+  --run "$run_id" --as-member "$coordinator_member" \
+  --command-id acceptance-close-one
+```
+
+Use the [Role swap](#start-and-seat-the-run) from the Operator terminal
+after the first Assignment is closed. In the Herdr control terminal,
+swap the values of `coordinator_member` and `assignee_member`, and
+swap the values of `coordinator_pane` and `assignee_pane` to match the
+new seating. Repeat assign, report, and close with new command IDs and
+a distinct payload such as `ACCEPTANCE-TWO`.
 
 **Evidence and criterion.** For both routes, capture the Assignment and
 report CLI results, the `assignment_issued` and `assignment_reported`
