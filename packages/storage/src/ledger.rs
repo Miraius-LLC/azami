@@ -142,19 +142,15 @@ impl Storage {
 
 /// Read the database wall clock after obtaining the writer lock.
 pub(crate) async fn database_time_ms(tx: &mut LedgerWriteTx) -> Result<i64, LedgerError> {
-    let time = match tx.connection() {
-        LedgerConnection::Sqlite(connection) => {
-            sqlx::query_scalar("SELECT CAST(unixepoch('subsec') * 1000 AS INTEGER)")
-                .fetch_one(connection)
-                .await
-        }
-        LedgerConnection::Postgres(connection) => {
+    match &mut tx.0 {
+        LedgerTransaction::Sqlite(transaction) => event_registry::database_time(transaction).await,
+        LedgerTransaction::Postgres(transaction) => {
             sqlx::query_scalar("SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint")
-                .fetch_one(connection)
+                .fetch_one(&mut **transaction)
                 .await
+                .map_err(|_| LedgerError::Read)
         }
-    };
-    time.map_err(|_| LedgerError::Read)
+    }
 }
 
 /// Reject a codec version that the reader registry has not activated.
