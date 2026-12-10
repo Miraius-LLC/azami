@@ -20,7 +20,11 @@
   to seat Members from a Formation file, and `azami run seat` to change
   seats or swap two Roles in one operation. Refresh and confirm a stale
   seating plan. If the agent session is still pending, complete one turn
-  in that pane, then refresh seating.
+  in that pane, then refresh seating. To recover a recorded seating result,
+  repeat the same Run, explicit `--command-id`, and selection. For commands
+  recorded with intent tracking, the server checks the original selection
+  before resolving current pane labels. A changed selection with the same
+  ID is rejected.
 - From a Worker-verified pane, the coordinator can give a Member work
   with `azami assign` and accept a result with `azami assign close`.
   Members in verified panes can read notices with `azami inbox` and
@@ -28,16 +32,21 @@
   recorded reports for an Assignment you can access, with pagination
   and JSON output.
 - Use `azami status --run` to see counts of seated Roles and open
-  Assignments. Status JSON also shows counts and the latest notice for
-  pending and deferred deliveries. Recorded delivery receipts appear in
-  the Member's inbox JSON. Status also marks receipts recorded after
-  the Run ended.
+  Assignments and the latest pending, deferred, and abandoned Delivery
+  notices. Status JSON also includes Delivery counts. The notices explain
+  why input is unresolved or deferred and include the Operator's
+  explanation for an abandonment. JSON gives stable reason codes.
+- Status and inbox show recorded Receipts within the caller's access.
+  Receipt JSON includes the ledger Event ID, stage and source codes, and
+  the observation and recording times when available. Receipts recorded
+  after a Run ends carry an `after_run_end` flag.
 - Workers obtain permission before sending input to the current pane
   session. An unresolved input attempt can block Assignment closure,
   handover, or Run end. Once the lease and grace period expire, the
   Operator can use `azami run abandon-input` with the Delivery ID and a
-  reason to record the outcome as unknown. End the Run separately
-  with `azami run end` once it meets the closure conditions.
+  reason to record the outcome as unknown. A rejection before the deadline
+  can show the earliest time to abandon input. End the Run separately with
+  `azami run end` once it meets the closure conditions.
 
 ### Workers and agent hooks
 
@@ -49,13 +58,23 @@
   `azami worker join` when no server address is configured. An explicit
   address takes precedence and uses only the Worker credential enrolled
   for that server.
+- An enrolled Worker can deliver to an eligible Codex session queue
+  through Herdr. On Linux it can also use a Claude Code session socket.
+  The Worker defers delivery when it has no eligible route. A completed
+  transport write leaves the outcome unconfirmed until matching hook
+  evidence is recorded for the verified native session.
 - Use `azami install hooks` to add delivery receipt hooks to Claude Code
   and Codex while preserving existing hooks. If Claude Code was configured
   and the Codex update fails, the command reports which change took effect.
-- On Unix, the Worker and agent hooks share a short per-user receipt socket
-  path when there is no absolute `XDG_RUNTIME_DIR`. If the configured path
+  Prompt submission continues if a receipt hook fails or times out.
+- On Unix, the Worker and agent hooks use
+  `$XDG_RUNTIME_DIR/azami-hooks/receipt.sock` when the runtime directory is
+  absolute, or `/tmp/azami-<UID>-hooks/receipt.sock` otherwise. If the path
   exceeds the Unix socket limit, the Worker reports it and suggests using
   a shorter runtime directory or the default.
+- During a rolling ledger upgrade, the Worker stays connected when an older
+  reader prevents a Delivery event from being recorded. The Worker logs the
+  refusal and continues handling later deliveries and receipts.
 
 ### CLI and configuration
 
@@ -86,8 +105,11 @@
   enrollment and startup report invalid connection timing before obtaining
   credentials.
 - Readiness checks distinguish a server that is still starting
-  (`readiness_starting`, exit status 16) from a failed probe, so automation
-  can wait and retry during startup.
+  (`readiness_starting`, exit status 16) from a failed probe
+  (`readiness_check_failed`, exit status 4). The server library preserves
+  typed probe failures for health client setup, transport, and unexpected
+  HTTP status. The CLI logs the cause and uses the same error code and retry
+  guidance for failed probes.
 - SQLite ledger command conflicts and migration rejections finish rolling
   back before returning the error, releasing the write lock for the next
   operation.
