@@ -780,7 +780,12 @@ async fn receipts_replay_once_and_keep_hook_proof_separate_from_pane_handoff() {
         occurred_at,
     };
     let node = &binding.node_id;
-    let evidence = || DeliveryReceiptEvidence::AgentHook(hook.clone());
+    let evidence = || {
+        DeliveryReceiptEvidence::AgentHook(DeliveryHookEvidence {
+            session_id: "native-session".into(),
+            ..hook.clone()
+        })
+    };
     assert!(matches!(
         f.lifecycle
             .record_delivery_receipt("another-node", &receipt(4), None, evidence())
@@ -802,12 +807,12 @@ async fn receipts_replay_once_and_keep_hook_proof_separate_from_pane_handoff() {
     };
     let bound = f
         .lifecycle
-        .bind_delivery_session(node, &bind, hook.clone())
+        .bind_delivery_session(node, &bind, hook.clone(), Some("native-session".into()))
         .await
         .unwrap();
     assert_eq!(
         f.lifecycle
-            .bind_delivery_session(node, &bind, hook.clone())
+            .bind_delivery_session(node, &bind, hook.clone(), Some("native-session".into()))
             .await
             .unwrap(),
         bound
@@ -842,8 +847,8 @@ async fn receipts_replay_once_and_keep_hook_proof_separate_from_pane_handoff() {
         event_id,
     );
     let wrong_digest = DeliveryReceiptEvidence::AgentHook(DeliveryHookEvidence {
+        session_id: "native-session".into(),
         token_digest: [8; 32],
-        ..hook
     });
     assert!(matches!(
         f.lifecycle
@@ -919,6 +924,7 @@ async fn reserved_delivery_with_result() -> (Fixture, AssignmentId, DeliveryId, 
                 session_id: "session-worker".into(),
                 token_digest: [7; 32],
             },
+            Some("native-session".into()),
         )
         .await
         .unwrap();

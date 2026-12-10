@@ -5909,6 +5909,10 @@ pub struct BindDeliverySessionRequest {
     pub token_digest: ::buffa::alloc::vec::Vec<u8>,
     /// Field 5: `connection_generation`
     pub connection_generation: ::buffa::alloc::string::String,
+    /// The runtime-issued session ID expected from the agent hook.
+    ///
+    /// Field 6: `native_session_id`
+    pub native_session_id: ::core::option::Option<::buffa::alloc::string::String>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -5920,6 +5924,7 @@ impl ::core::fmt::Debug for BindDeliverySessionRequest {
             .field("session_id", &self.session_id)
             .field("token_digest", &self.token_digest)
             .field("connection_generation", &self.connection_generation)
+            .field("native_session_id", &self.native_session_id)
             .finish()
     }
 }
@@ -5929,6 +5934,18 @@ impl BindDeliverySessionRequest {
     ///
     /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
     pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.BindDeliverySessionRequest";
+}
+impl BindDeliverySessionRequest {
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::native_session_id`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_native_session_id(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.native_session_id = Some(value.into());
+        self
+    }
 }
 ::buffa::impl_default_instance!(BindDeliverySessionRequest);
 impl ::buffa::MessageName for BindDeliverySessionRequest {
@@ -5968,6 +5985,9 @@ impl ::buffa::Message for BindDeliverySessionRequest {
                     + ::buffa::types::string_encoded_len(&self.connection_generation)
                         as u64;
         }
+        if let Some(ref v) = self.native_session_id {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -5992,6 +6012,9 @@ impl ::buffa::Message for BindDeliverySessionRequest {
         }
         if !self.connection_generation.is_empty() {
             ::buffa::types::put_string_field(5u32, &self.connection_generation, buf);
+        }
+        if let Some(ref v) = self.native_session_id {
+            ::buffa::types::put_string_field(6u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -6041,6 +6064,18 @@ impl ::buffa::Message for BindDeliverySessionRequest {
                 )?;
                 ::buffa::types::merge_string(&mut self.connection_generation, buf)?;
             }
+            6u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .native_session_id
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -6054,6 +6089,7 @@ impl ::buffa::Message for BindDeliverySessionRequest {
         self.session_id.clear();
         self.token_digest.clear();
         self.connection_generation.clear();
+        self.native_session_id = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -22903,6 +22939,10 @@ pub mod __buffa {
             pub token_digest: &'a [u8],
             /// Field 5: `connection_generation`
             pub connection_generation: &'a str,
+            /// The runtime-issued session ID expected from the agent hook.
+            ///
+            /// Field 6: `native_session_id`
+            pub native_session_id: ::core::option::Option<&'a str>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for BindDeliverySessionRequestView<'a> {
@@ -22978,6 +23018,15 @@ pub mod __buffa {
                             &mut cur,
                         )?;
                     }
+                    6u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.native_session_id = Some(
+                            ::buffa::types::borrow_str(&mut cur)?,
+                        );
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -23012,6 +23061,7 @@ pub mod __buffa {
                     session_id: self.session_id.to_string(),
                     token_digest: (self.token_digest).to_vec(),
                     connection_generation: self.connection_generation.to_string(),
+                    native_session_id: self.native_session_id.map(|s| s.to_string()),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -23057,6 +23107,9 @@ pub mod __buffa {
                                 &self.connection_generation,
                             ) as u64;
                 }
+                if let Some(ref v) = self.native_session_id {
+                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -23090,6 +23143,9 @@ pub mod __buffa {
                         &self.connection_generation,
                         buf,
                     );
+                }
+                if let Some(ref v) = self.native_session_id {
+                    ::buffa::types::put_string_field(6u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -23216,6 +23272,13 @@ pub mod __buffa {
             #[must_use]
             pub fn connection_generation(&self) -> &'_ str {
                 self.0.reborrow().connection_generation
+            }
+            /// The runtime-issued session ID expected from the agent hook.
+            ///
+            /// Field 6: `native_session_id`
+            #[must_use]
+            pub fn native_session_id(&self) -> ::core::option::Option<&'_ str> {
+                self.0.reborrow().native_session_id
             }
         }
         impl ::core::convert::From<

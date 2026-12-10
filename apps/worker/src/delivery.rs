@@ -511,23 +511,19 @@ pub mod native_input {
         (matches.next().is_none() && &session.binding == binding).then_some(session)
     }
 
-    /// Translate the hook's runtime identity to the observed binding. The
-    /// server still checks the binding and token against the durable Bind.
-    pub async fn bind_hook_receipt(
+    /// Accept a hook only when its raw session ID identifies one live session.
+    /// The server compares that raw ID and token against the durable Bind.
+    pub async fn validate_hook_receipt(
         host: &dyn WorkerHost,
-        mut request: RecordDeliveryReceiptRequest,
+        request: RecordDeliveryReceiptRequest,
     ) -> Option<RecordDeliveryReceiptRequest> {
-        let evidence = request.hook_evidence.as_option_mut()?;
+        let evidence = request.hook_evidence.as_option()?;
         let sessions = host.native_sessions().await.ok()?;
         let mut matches = sessions
-            .into_iter()
+            .iter()
             .filter(|session| session.id == evidence.session_id);
-        let session = matches.next()?;
-        if matches.next().is_some() {
-            return None;
-        }
-        evidence.session_id = session.binding.0;
-        Some(request)
+        matches.next()?;
+        matches.next().is_none().then_some(request)
     }
 
     /// Resolve one route and request its one-time permission only after Bind.
@@ -627,12 +623,20 @@ pub mod native_input {
                 command_id: format!("worker-bind:{}", offer.delivery_id),
                 delivery_id: offer.delivery_id.clone(),
                 session_id: binding.0.clone(),
+                native_session_id: Some(selected.identity.id.clone()),
                 token_digest: Sha256::digest(token.as_bytes()).to_vec(),
                 ..Default::default()
             };
-            let event = until(deadline, worker.bind_delivery_session(bind))
-                .await
-                .ok_or(ClientError::OutcomeUnknown)??;
+            let event = match until(deadline, worker.bind_delivery_session(bind)).await {
+                Some(Ok(event)) => event,
+                // A previous offer may have saved a different token for
+                // this same Delivery. It is evidence-only from here on.
+                Some(Err(error)) if error.code() == "ledger_command_conflict" => {
+                    return Err(ClientError::OutcomeUnknown);
+                }
+                Some(Err(error)) => return Err(error),
+                None => return Err(ClientError::OutcomeUnknown),
+            };
             until(
                 deadline,
                 worker.begin_delivery_input(&offer.delivery_id, &binding.0, &event),
@@ -964,7 +968,13 @@ exit 1
         }
 
         #[tokio::test]
-        async fn refused_admission_and_changed_target_leave_codex_input_untouched() {
+        async fn conflicts_refusals_and_changed_targets_leave_codex_input_untouched() {
+            let already_bound = (
+                "/azami.v1.WorkerService/BindDeliverySession",
+                "409 Conflict",
+                "application/json",
+                br#"{"code":"already_exists","message":"ledger_command_conflict"}"#.to_vec(),
+            );
             let denied = (
                 "/azami.v1.WorkerService/BeginDeliveryInput",
                 "400 Bad Request",
@@ -982,6 +992,7 @@ exit 1
             let program = queue_fixture(dir.path());
 
             for (replace, responses) in [
+                (false, vec![already_bound]),
                 (false, vec![bind_ack(), denied]),
                 (true, vec![bind_ack(), admit(), deferral]),
             ] {
@@ -1076,7 +1087,7 @@ exit 1
         }
 
         #[tokio::test]
-        async fn hook_identity_maps_only_the_exact_observed_session() {
+        async fn hook_identity_preserves_only_an_exact_observed_session() {
             let host = Host {
                 agent: "codex",
                 socket: None,
@@ -1093,14 +1104,20 @@ exit 1
                 ..Default::default()
             };
             assert!(
-                bind_hook_receipt(&host, request("replacement"))
+                validate_hook_receipt(&host, request("replacement"))
                     .await
                     .is_none()
             );
-            assert!(bind_hook_receipt(&host, request(BINDING)).await.is_none());
-            let request = bind_hook_receipt(&host, request(SESSION)).await.unwrap();
+            assert!(
+                validate_hook_receipt(&host, request(BINDING))
+                    .await
+                    .is_none()
+            );
+            let request = validate_hook_receipt(&host, request(SESSION))
+                .await
+                .unwrap();
             let evidence = request.hook_evidence.as_option().unwrap();
-            assert_eq!(evidence.session_id, BINDING);
+            assert_eq!(evidence.session_id, SESSION);
             assert_eq!(evidence.token_digest, vec![7; 32]);
         }
     }

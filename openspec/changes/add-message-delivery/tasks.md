@@ -33,6 +33,9 @@
   Codex queue for a verified thread and the Claude Code session socket when
   the local provider and peer establish its ownership. Treat a completed
   transport write as unconfirmed until a matching hook reports evidence.
+  Store the provider-verified native session ID in the Bind separately
+  from the opaque destination binding. Keep older Bind events readable
+  without using them to approve new input or hook receipts.
 - [ ] 2.2 Use the [shared single-host acceptance](../../../docs/roadmap/v0-0-2.md#v002-live-session-checks) for live evidence.
   In delivery fixtures, cover native unavailability, pre-input rejection,
   stale or busy sessions, and ambiguous timeouts. Repeat `HAND_OFF` after

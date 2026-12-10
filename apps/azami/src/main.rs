@@ -507,7 +507,7 @@ async fn run_worker(
                     if let Some(host) = host.as_deref()
                         && let Ok(Some(request)) = tokio::time::timeout(
                             hook_deadline,
-                            azami_worker::native_input::bind_hook_receipt(host, request),
+                            azami_worker::native_input::validate_hook_receipt(host, request),
                         )
                         .await
                     {

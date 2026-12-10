@@ -67,8 +67,9 @@ impl RunLifecycle {
         node_id: &str,
         command: &DeliveryCommand<'_>,
         evidence: DeliveryHookEvidence,
+        native_session_id: Option<String>,
     ) -> Result<String, DeliveryReceiptError> {
-        self.bind_delivery_session_checked(node_id, command, evidence, || Ok(()))
+        self.bind_delivery_session_checked(node_id, command, evidence, native_session_id, || Ok(()))
             .await
     }
 
@@ -81,12 +82,14 @@ impl RunLifecycle {
         node_id: &str,
         command: &DeliveryCommand<'_>,
         evidence: DeliveryHookEvidence,
+        native_session_id: Option<String>,
         confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<String, DeliveryReceiptError> {
         self.write_delivery_command(node_id, command, None, confirm_connection, |_| {
             RunTransition::BindDeliverySession {
                 delivery: command.delivery.clone(),
                 evidence,
+                native_session_id,
             }
         })
         .await

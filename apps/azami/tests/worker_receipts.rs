@@ -124,6 +124,7 @@ async fn native_hook_receipt_matches_the_canonical_id_and_preserves_the_ledger_b
             command_id: "test-bind".into(),
             delivery_id: DELIVERY.into(),
             session_id: SESSION.into(),
+            native_session_id: Some(NATIVE_SESSION.into()),
             token_digest: vec![3; 32],
             ..Default::default()
         })
@@ -147,8 +148,14 @@ async fn native_hook_receipt_matches_the_canonical_id_and_preserves_the_ledger_b
         .into(),
         ..Default::default()
     };
-    let normalize = |request| azami_worker::native_input::bind_hook_receipt(&Provider, request);
+    let normalize = |request| azami_worker::native_input::validate_hook_receipt(&Provider, request);
     assert!(normalize(receipt(SESSION, 3)).await.is_none());
+    assert!(
+        worker
+            .record_delivery_receipt(receipt(SESSION, 3))
+            .await
+            .is_err()
+    );
     assert!(normalize(receipt("replacement", 3)).await.is_none());
     let wrong_token = normalize(receipt(NATIVE_SESSION, 4)).await.unwrap();
     assert!(worker.record_delivery_receipt(wrong_token).await.is_err());

@@ -126,31 +126,37 @@ fn claude_socket(process_id: u32) -> Option<NativeSocket> {
         })
         .collect();
     let sockets = fs::read_to_string("/proc/net/unix").ok()?;
-    let mut candidates = sockets.lines().filter_map(|line| {
-        let mut fields = line.split_whitespace();
-        let inode = fields.nth(6)?.parse().ok()?;
-        let path = Path::new(fields.next()?);
-        if fields.next().is_some() || !inodes.contains(&inode) || !path.is_absolute() {
-            return None;
-        }
-        let directory = path.parent()?.file_name()?.to_str()?;
-        let name = path.file_stem()?.to_str()?;
-        let numeric =
-            |value: &str| !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit());
-        if !(directory == "cc-socks" || directory.strip_prefix("cc-socks-").is_some_and(numeric))
-            || path.extension()?.to_str()? != "sock"
-            || !numeric(name)
-            || !fs::symlink_metadata(path).ok()?.file_type().is_socket()
-        {
-            return None;
-        }
-        Some(path.to_path_buf())
-    });
-    let path = candidates.next()?;
-    candidates
-        .next()
-        .is_none()
-        .then_some(NativeSocket { path, process_id })
+    let candidates: BTreeSet<_> = sockets
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let inode = fields.nth(6)?.parse().ok()?;
+            let path = Path::new(fields.next()?);
+            if fields.next().is_some() || !inodes.contains(&inode) || !path.is_absolute() {
+                return None;
+            }
+            let directory = path.parent()?.file_name()?.to_str()?;
+            let name = path.file_stem()?.to_str()?;
+            let numeric =
+                |value: &str| !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit());
+            if !(directory == "cc-socks"
+                || directory.strip_prefix("cc-socks-").is_some_and(numeric))
+                || path.extension()?.to_str()? != "sock"
+                || !numeric(name)
+                || !fs::symlink_metadata(path).ok()?.file_type().is_socket()
+            {
+                return None;
+            }
+            Some(path.to_path_buf())
+        })
+        .collect();
+    if candidates.len() != 1 {
+        return None;
+    }
+    Some(NativeSocket {
+        path: candidates.into_iter().next()?,
+        process_id,
+    })
 }
 
 #[cfg(test)]

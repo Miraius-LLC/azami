@@ -137,13 +137,19 @@ pub struct DeliveryInputAdmission {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+struct BoundDeliveryHook {
+    binding: DeliveryHookEvidence,
+    native_session_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct DeliveryState {
     assignment: AssignmentId,
     assignment_generation: usize,
     deferred: Option<DeliveryDeferralReason>,
     offered_generation: Option<String>,
     destination: SeatBinding,
-    hook: Option<DeliveryHookEvidence>,
+    hook: Option<BoundDeliveryHook>,
     input: Option<DeliveryInputAdmission>,
     input_abandoned: bool,
     receipts: Vec<DeliveryReceiptRecord>,
@@ -225,6 +231,7 @@ pub enum RunTransition {
     BindDeliverySession {
         delivery: DeliveryId,
         evidence: DeliveryHookEvidence,
+        native_session_id: Option<String>,
     },
     RecordDeliveryReceipt {
         delivery: DeliveryId,
@@ -527,7 +534,8 @@ impl Run {
                 continue;
             }
 
-            run.apply(event).map_err(|source| invalid(index, source))?;
+            run.apply_event(event, true)
+                .map_err(|source| invalid(index, source))?;
             index += 1;
         }
         Ok(run)
@@ -541,6 +549,10 @@ impl Run {
 
     /// Validates and applies an Event. Rejected Events leave the Run unchanged.
     pub fn apply(&mut self, event: &RunEvent) -> Result<(), TransitionError> {
+        self.apply_event(event, false)
+    }
+
+    fn apply_event(&mut self, event: &RunEvent, replaying: bool) -> Result<(), TransitionError> {
         if event.run != self.id {
             return Err(TransitionError::WrongRun);
         }
@@ -556,7 +568,7 @@ impl Run {
             _ => None,
         };
         let previous = assignment.and_then(|id| self.open_member(id)).cloned();
-        self.apply_transition(&event.transition)?;
+        self.apply_transition(&event.transition, replaying)?;
         let current = assignment.and_then(|id| self.open_member(id)).cloned();
         if previous != current {
             for member in previous.into_iter().chain(current) {
@@ -570,7 +582,11 @@ impl Run {
         Ok(())
     }
 
-    fn apply_transition(&mut self, transition: &RunTransition) -> Result<(), TransitionError> {
+    fn apply_transition(
+        &mut self,
+        transition: &RunTransition,
+        replaying: bool,
+    ) -> Result<(), TransitionError> {
         match transition {
             RunTransition::Start(_) | RunTransition::StartWithSeating { .. } => {
                 Err(TransitionError::AlreadyStarted)
@@ -621,18 +637,20 @@ impl Run {
                 generation,
                 reason,
             } => self.defer_delivery(delivery, generation.as_deref(), *reason),
-            RunTransition::BindDeliverySession { delivery, evidence } => {
-                self.bind_delivery_session(delivery, evidence)
-            }
+            RunTransition::BindDeliverySession {
+                delivery,
+                evidence,
+                native_session_id,
+            } => self.bind_delivery_session(delivery, evidence, native_session_id.as_deref()),
             RunTransition::RecordDeliveryReceipt {
                 delivery,
                 receipt,
                 hook_evidence,
-            } => self.record_delivery_receipt(delivery, receipt, hook_evidence.as_ref()),
+            } => self.record_delivery_receipt(delivery, receipt, hook_evidence.as_ref(), replaying),
             RunTransition::AdmitDeliveryInput {
                 delivery,
                 admission,
-            } => self.admit_delivery_input(delivery, admission),
+            } => self.admit_delivery_input(delivery, admission, replaying),
             RunTransition::ConfirmDeliveryNoInput {
                 delivery,
                 generation,
@@ -797,6 +815,7 @@ impl Run {
         &mut self,
         delivery: &DeliveryId,
         admission: &DeliveryInputAdmission,
+        replaying: bool,
     ) -> Result<(), TransitionError> {
         let state = self
             .deliveries
@@ -815,8 +834,10 @@ impl Run {
         if assignment.generation != state.assignment_generation
             || self.seat_bindings.get(&assignment.assignment.member) != Some(&state.destination)
             || state.destination.session_id != admission.expected_session_id
-            || state.hook.as_ref().map(|hook| hook.session_id.as_str())
-                != Some(admission.expected_session_id.as_str())
+            || !state.hook.as_ref().is_some_and(|hook| {
+                hook.binding.session_id == admission.expected_session_id
+                    && (replaying || hook.native_session_id.is_some())
+            })
             || admission.bind_event_id.trim().is_empty()
         {
             return Err(TransitionError::InvalidDeliveryDestination);
@@ -894,6 +915,7 @@ impl Run {
         &mut self,
         delivery: &DeliveryId,
         evidence: &DeliveryHookEvidence,
+        native_session_id: Option<&str>,
     ) -> Result<(), TransitionError> {
         let state = self
             .deliveries
@@ -902,13 +924,18 @@ impl Run {
         if state.deferred.is_some() {
             return Err(TransitionError::DeliveryOutcomeRecorded);
         }
-        if state.destination.session_id != evidence.session_id {
+        if state.destination.session_id != evidence.session_id
+            || native_session_id.is_some_and(|id| id.trim().is_empty())
+        {
             return Err(TransitionError::InvalidReceiptEvidence);
         }
         if state.hook.is_some() {
             return Err(TransitionError::DeliveryAlreadyBound);
         }
-        state.hook = Some(evidence.clone());
+        state.hook = Some(BoundDeliveryHook {
+            binding: evidence.clone(),
+            native_session_id: native_session_id.map(str::to_owned),
+        });
         Ok(())
     }
 
@@ -917,6 +944,7 @@ impl Run {
         delivery: &DeliveryId,
         receipt: &DeliveryReceiptRecord,
         hook_evidence: Option<&DeliveryHookEvidence>,
+        replaying: bool,
     ) -> Result<(), TransitionError> {
         let state = self
             .deliveries
@@ -931,7 +959,17 @@ impl Run {
         let verified = match (receipt.stage, receipt.source, hook_evidence) {
             (DeliveryReceiptStage::Received, DeliveryReceiptSource::Worker, None) => true,
             (DeliveryReceiptStage::TurnStarted, DeliveryReceiptSource::AgentHook, Some(hook)) => {
-                state.hook.as_ref() == Some(hook)
+                state.hook.as_ref().is_some_and(|bound| {
+                    // Old receipts remain readable, but an old Bind does
+                    // not establish native identity for a new hook receipt.
+                    let session = match bound.native_session_id.as_deref() {
+                        Some(native) => Some(native),
+                        None if replaying => Some(bound.binding.session_id.as_str()),
+                        None => None,
+                    };
+                    session == Some(hook.session_id.as_str())
+                        && bound.binding.token_digest == hook.token_digest
+                })
             }
             _ => false,
         };

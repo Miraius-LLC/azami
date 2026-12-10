@@ -138,6 +138,8 @@ enum Payload {
     DeliverySessionBound {
         delivery_id: String,
         evidence: HookEvidence,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        native_session_id: Option<String>,
     },
     #[serde(rename = "delivery_offer_reserved")]
     DeliveryOfferReserved {
@@ -435,12 +437,15 @@ impl From<&RunTransition> for Payload {
                 assignment_id: assignment.0.clone(),
                 destination: destination.into(),
             },
-            RunTransition::BindDeliverySession { delivery, evidence } => {
-                Self::DeliverySessionBound {
-                    delivery_id: delivery.0.clone(),
-                    evidence: evidence.into(),
-                }
-            }
+            RunTransition::BindDeliverySession {
+                delivery,
+                evidence,
+                native_session_id,
+            } => Self::DeliverySessionBound {
+                delivery_id: delivery.0.clone(),
+                evidence: evidence.into(),
+                native_session_id: native_session_id.clone(),
+            },
             RunTransition::ReserveDeliveryOffer {
                 delivery,
                 generation,
@@ -629,9 +634,11 @@ impl Payload {
             Payload::DeliverySessionBound {
                 delivery_id,
                 evidence,
+                native_session_id,
             } => BindDeliverySession {
                 delivery: DeliveryId(delivery_id),
                 evidence: evidence.into(),
+                native_session_id,
             },
             Payload::DeliveryOfferReserved {
                 delivery,

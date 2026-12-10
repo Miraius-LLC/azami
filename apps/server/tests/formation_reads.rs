@@ -301,6 +301,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
             &binding.node_id,
             &receipt_command("bind", 1_300),
             hook.clone(),
+            Some("native-session".into()),
         )
         .await
         .unwrap();
@@ -309,7 +310,10 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
             &binding.node_id,
             &receipt_command("hook-started", 1_400),
             None,
-            DeliveryReceiptEvidence::AgentHook(hook),
+            DeliveryReceiptEvidence::AgentHook(DeliveryHookEvidence {
+                session_id: "native-session".into(),
+                ..hook
+            }),
         )
         .await
         .unwrap();

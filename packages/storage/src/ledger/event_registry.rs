@@ -6,7 +6,7 @@ use std::time::Duration;
 use sqlx::{Sqlite, SqlitePool, Transaction};
 use tokio::time::Instant;
 
-use super::{LedgerError, SCHEMA_VERSION, report_content};
+use super::{LedgerError, NATIVE_BIND_VERSION, SCHEMA_VERSION, report_content};
 use crate::{Pool, Storage};
 
 const LEASE: Duration = Duration::from_secs(30);
@@ -86,7 +86,9 @@ pub(super) fn is_gated(kind: &str, version: i64) -> bool {
     if kind == report_content::KIND && version == report_content::VERSION {
         return true;
     }
-    GatedEventKind::ALL.iter().any(|event| event.name() == kind)
+    (kind == GatedEventKind::DeliverySessionBound.name() && version == NATIVE_BIND_VERSION)
+        || (version == SCHEMA_VERSION
+            && GatedEventKind::ALL.iter().any(|event| event.name() == kind))
 }
 
 /// A running server's SQLite reader registration.
@@ -113,7 +115,13 @@ impl Storage {
         let readable: Vec<_> = GatedEventKind::ALL
             .into_iter()
             .map(|kind| (kind.name(), SCHEMA_VERSION))
-            .chain([(report_content::KIND, report_content::VERSION)])
+            .chain([
+                (report_content::KIND, report_content::VERSION),
+                (
+                    GatedEventKind::DeliverySessionBound.name(),
+                    NATIVE_BIND_VERSION,
+                ),
+            ])
             .collect();
         advertise(pool, &readable).await.map(Some)
     }

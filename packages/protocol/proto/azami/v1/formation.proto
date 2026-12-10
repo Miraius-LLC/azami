@@ -463,6 +463,8 @@ message BindDeliverySessionRequest {
   // The 32-byte SHA-256 digest. Keep the plaintext token on the Node.
   bytes token_digest = 4;
   string connection_generation = 5;
+  // The runtime-issued session ID expected from the agent hook.
+  optional string native_session_id = 6;
 }
 
 message BindDeliverySessionResponse {

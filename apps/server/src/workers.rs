@@ -671,10 +671,16 @@ impl WorkerService for WorkerTransport {
         let evidence = hook_evidence(request.session_id, &request.token_digest)?;
         let event_id = self
             .lifecycle
-            .bind_delivery_session_checked(&node, &command, evidence, || {
-                self.connections
-                    .confirm_delivery_generation(&node, &request.connection_generation)
-            })
+            .bind_delivery_session_checked(
+                &node,
+                &command,
+                evidence,
+                request.native_session_id,
+                || {
+                    self.connections
+                        .confirm_delivery_generation(&node, &request.connection_generation)
+                },
+            )
             .await
             .map_err(delivery_receipt_error)?;
         Response::ok(BindDeliverySessionResponse {
@@ -2950,6 +2956,7 @@ id = 'worker'
                     session_id: "session".into(),
                     token_digest: [7; 32],
                 },
+                Some("native-session".into()),
             )
             .await
             .unwrap();

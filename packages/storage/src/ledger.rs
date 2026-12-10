@@ -22,6 +22,7 @@ use seating::{
 };
 
 const SCHEMA_VERSION: i64 = 1;
+const NATIVE_BIND_VERSION: i64 = 2;
 
 /// Actor identity captured independently of the transition facts.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -674,7 +675,7 @@ impl Storage {
                 row.entry.event_id == bind_event_id
                     && row.entry.node_id.as_deref() == Some(node)
                     && matches!(&row.entry.event.transition,
-                        RunTransition::BindDeliverySession { delivery: bound, evidence }
+                        RunTransition::BindDeliverySession { delivery: bound, evidence, native_session_id: Some(_) }
                             if bound == delivery && evidence.session_id == expected_session_id)
             });
             if !bind_matches {
@@ -1002,6 +1003,16 @@ fn matching_delivery_retry(recorded: &NewLedgerEvent, retry: &NewLedgerEvent) ->
     }
 }
 
+fn transition_schema_version(transition: &RunTransition) -> i64 {
+    match transition {
+        RunTransition::BindDeliverySession {
+            native_session_id: Some(_),
+            ..
+        } => NATIVE_BIND_VERSION,
+        _ => SCHEMA_VERSION,
+    }
+}
+
 async fn append<'c>(
     executor: impl SqliteExecutor<'c>,
     entry: &NewLedgerEvent,
@@ -1052,7 +1063,7 @@ async fn append<'c>(
     let facts = v1::encode(transition).map_err(|_| LedgerError::Write)?;
     let (version, data) = match content {
         Some(content) => (report_content::VERSION, content.encode(&facts)?),
-        None => (SCHEMA_VERSION, facts),
+        None => (transition_schema_version(transition), facts),
     };
     write_secrets::validate(entry, [operator_id, member, role, session_id], &data)?;
     sqlx::query_scalar(
@@ -1465,7 +1476,7 @@ async fn append_in_transaction(
         let version = if content.as_ref().is_some() {
             report_content::VERSION
         } else {
-            SCHEMA_VERSION
+            transition_schema_version(&entry.event.transition)
         };
         if is_gated(kind, version) && kinds.insert((kind, version)) {
             require_active(transaction, kind, version).await?;
@@ -1885,18 +1896,28 @@ impl FromRow<'_, SqliteRow> for EventRow {
 }
 
 impl EventRow {
+    fn decode_event_facts(&self) -> Result<RunTransition, LedgerError> {
+        let transition = v1::decode_event(
+            &self.transition,
+            &self.event_id,
+            self.occurred_at,
+            self.source_at,
+        )
+        .map_err(|_| LedgerError::InvalidEvent)?;
+        if transition_schema_version(&transition) != self.schema_version {
+            return Err(LedgerError::InvalidEvent);
+        }
+        Ok(transition)
+    }
+
     fn decode(self) -> Result<LedgerEvent, LedgerError> {
         let (transition, report_body_digest) = match self.schema_version {
-            SCHEMA_VERSION => (
-                v1::decode_event(
-                    &self.transition,
-                    &self.event_id,
-                    self.occurred_at,
-                    self.source_at,
-                )
-                .map_err(|_| LedgerError::InvalidEvent)?,
-                None,
-            ),
+            SCHEMA_VERSION => (self.decode_event_facts()?, None),
+            NATIVE_BIND_VERSION
+                if self.event_type == GatedEventKind::DeliverySessionBound.name() =>
+            {
+                (self.decode_event_facts()?, None)
+            }
             report_content::VERSION if self.event_type == report_content::KIND => {
                 let (transition, digest) = report_content::decode(&self.transition)?;
                 (transition, Some(digest))
