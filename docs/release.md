@@ -112,6 +112,19 @@ publication.
    entries from `Unreleased`. Leave entries for future versions in
    `Unreleased` and keep the published tag at its original commit.
 
+## First public release
+
+Complete the [Phase 1 acceptance Run and public release audit](adr/0007-phase-1-scope-and-central-server.md#public-release-audit)
+and obtain release approval before making the repository public.
+
+- Enable private vulnerability reporting and verify that **Report a vulnerability**
+  appears on the repository's Advisories page, as described in [SECURITY.md](../SECURITY.md).
+- Verify the issue forms and pull request template on the default branch.
+  Check that the README logo is legible in light and dark mode on GitHub for iOS.
+- After publication, verify public access to the repository, tag, release notes,
+  downloads, and checksums. When stdio MCP and the server-hosted Web UI ship,
+  include both in the installed-artifact smoke tests.
+
 ## Release assets
 
 The workflow publishes these archives and their corresponding
