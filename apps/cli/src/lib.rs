@@ -8,6 +8,7 @@ pub mod formation_picker;
 mod help;
 mod output;
 mod presentation;
+mod seating_target;
 
 use std::{
     ffi::{OsStr, OsString},

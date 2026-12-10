@@ -1,0 +1,167 @@
+//! Seating targets derived from the server's pane observations.
+
+use azami_client::{
+    ObservationFreshness, PickerPaneObservation, ReadPickerViewResponse, SeatingIssue,
+    SeatingIssueReason, SeatingRecoveryAction,
+};
+
+/// Pane identity and the precondition supplied by the server for its binding.
+#[derive(Clone)]
+pub struct PaneTarget {
+    pub node_id: String,
+    pub pane_id: String,
+    pub session_id: Option<String>,
+    pub binding_revision: Option<String>,
+}
+
+pub(crate) fn observed_target(observation: &PickerPaneObservation) -> Option<PaneTarget> {
+    let pane = observation.pane.as_option()?;
+    let session = pane.session.as_option();
+    let current = session.is_some() && observation.freshness == ObservationFreshness::Current;
+    Some(PaneTarget {
+        node_id: observation.node_id.clone(),
+        pane_id: pane.pane_id.clone(),
+        session_id: session.map(|session| session.session_id.clone()),
+        binding_revision: observation.binding_revision.clone().filter(|_| current),
+    })
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum TargetSelectionError {
+    #[error("the label does not identify one verified seating target")]
+    Invalid,
+    #[error("the agent session has not been reported")]
+    IdentityPending,
+}
+
+/// Resolve an exact label against the same observed targets the picker uses.
+pub(crate) fn target_by_label(
+    view: &ReadPickerViewResponse,
+    label: &str,
+) -> Result<PaneTarget, TargetSelectionError> {
+    let mut matches = view.panes.iter().filter(|observation| {
+        observation
+            .pane
+            .as_option()
+            .and_then(|pane| pane.label.as_deref())
+            == Some(label)
+    });
+    let observation = matches.next().ok_or(TargetSelectionError::Invalid)?;
+    if matches.next().is_some() {
+        return Err(TargetSelectionError::Invalid);
+    }
+    let target = observed_target(observation).ok_or(TargetSelectionError::Invalid)?;
+    if observation.freshness == ObservationFreshness::Current
+        && target.session_id.is_none()
+        && observation
+            .seating_issue
+            .as_option()
+            .is_some_and(identity_pending)
+    {
+        return Err(TargetSelectionError::IdentityPending);
+    }
+    target
+        .binding_revision
+        .is_some()
+        .then_some(target)
+        .ok_or(TargetSelectionError::Invalid)
+}
+
+pub(crate) fn identity_pending(issue: &SeatingIssue) -> bool {
+    issue.reason.as_known() == Some(SeatingIssueReason::IdentityPending)
+        && issue.recovery_action.as_known() == Some(SeatingRecoveryAction::InteractWithAgent)
+}
+
+#[cfg(test)]
+mod tests {
+    use azami_client::{ObservedPane, ObservedSession};
+
+    use super::*;
+
+    #[test]
+    fn exact_labels_preserve_binding_and_rejection_precedence() {
+        let current = PickerPaneObservation {
+            node_id: "node".into(),
+            pane: ObservedPane {
+                pane_id: "pane".into(),
+                label: Some("Editor".into()),
+                session: ObservedSession {
+                    session_id: "session".into(),
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            }
+            .into(),
+            freshness: ObservationFreshness::Current.into(),
+            binding_revision: Some("binding-revision".into()),
+            ..Default::default()
+        };
+        let mut pending = current.clone();
+        pending.pane = ObservedPane {
+            session: Default::default(),
+            ..pending.pane.as_option().unwrap().clone()
+        }
+        .into();
+        pending.seating_issue = SeatingIssue {
+            reason: SeatingIssueReason::IdentityPending.into(),
+            recovery_action: SeatingRecoveryAction::InteractWithAgent.into(),
+            ..Default::default()
+        }
+        .into();
+        let mut stale_pending = pending.clone();
+        stale_pending.freshness = ObservationFreshness::Stale.into();
+        let stale = PickerPaneObservation {
+            freshness: ObservationFreshness::Stale.into(),
+            ..current.clone()
+        };
+        let mut missing_revision = current.clone();
+        missing_revision.binding_revision = None;
+
+        for (name, panes, expected) in [
+            ("no match", vec![], "invalid"),
+            (
+                "duplicate before pending",
+                vec![pending.clone(), current.clone()],
+                "invalid",
+            ),
+            ("stale before pending", vec![stale_pending], "invalid"),
+            ("stale with revision", vec![stale.clone()], "invalid"),
+            (
+                "pending before missing verified binding",
+                vec![pending],
+                "pending",
+            ),
+            (
+                "current without revision",
+                vec![missing_revision],
+                "invalid",
+            ),
+        ] {
+            let view = ReadPickerViewResponse {
+                panes,
+                ..Default::default()
+            };
+            let outcome = match target_by_label(&view, "Editor") {
+                Err(TargetSelectionError::Invalid) => "invalid",
+                Err(TargetSelectionError::IdentityPending) => "pending",
+                Ok(_) => "accepted",
+            };
+            assert_eq!(outcome, expected, "{name}");
+        }
+
+        let view = ReadPickerViewResponse {
+            panes: vec![current],
+            ..Default::default()
+        };
+        let target = target_by_label(&view, "Editor").unwrap();
+        assert_eq!(target.node_id, "node");
+        assert_eq!(target.pane_id, "pane");
+        assert_eq!(target.session_id.as_deref(), Some("session"));
+        assert_eq!(target.binding_revision.as_deref(), Some("binding-revision"));
+
+        let stale_target = observed_target(&stale).unwrap();
+        assert_eq!(stale_target.session_id.as_deref(), Some("session"));
+        assert_eq!(stale_target.binding_revision, None);
+    }
+}

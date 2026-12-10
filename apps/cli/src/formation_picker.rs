@@ -3,12 +3,12 @@
 mod server;
 mod text;
 
-pub(crate) use server::{TargetSelectionError, target_by_label};
+pub use crate::seating_target::PaneTarget;
 pub use text::PickerText;
 
 use std::collections::HashSet;
 
-use azami_client::{ObservationFreshness, SeatingIssue, SeatingIssueReason, SeatingRecoveryAction};
+use azami_client::{ObservationFreshness, SeatingIssue};
 use thiserror::Error;
 
 /// Accepts a confirmed draft at the Run command boundary.
@@ -41,15 +41,6 @@ pub struct Pane {
     pub activity: Option<String>,
     pub role: Option<usize>,
     pub seating_issue: Option<SeatingIssue>,
-}
-
-/// Pane identity and the precondition supplied by the server for its binding.
-#[derive(Clone)]
-pub struct PaneTarget {
-    pub node_id: String,
-    pub pane_id: String,
-    pub session_id: Option<String>,
-    pub binding_revision: Option<String>,
 }
 
 #[derive(Clone)]
@@ -106,11 +97,6 @@ pub struct Row<'a> {
     pub role: Option<&'a str>,
     pub focused: bool,
     pub seating_issue: Option<&'a SeatingIssue>,
-}
-
-fn identity_pending(issue: &SeatingIssue) -> bool {
-    issue.reason.as_known() == Some(SeatingIssueReason::IdentityPending)
-        && issue.recovery_action.as_known() == Some(SeatingRecoveryAction::InteractWithAgent)
 }
 
 pub struct Picker<'a, C> {

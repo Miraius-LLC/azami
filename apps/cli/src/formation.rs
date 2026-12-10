@@ -25,7 +25,7 @@ use serde::Serialize;
 use crate::{
     Failure, SuccessReport,
     catalog::cached_product_catalog,
-    formation_picker::{TargetSelectionError, target_by_label},
+    seating_target::{TargetSelectionError, target_by_label},
     write_json,
 };
 

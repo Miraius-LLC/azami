@@ -2,7 +2,9 @@ use std::fmt::Write as _;
 
 use azami_i18n::{Catalog, CatalogError, Language, MessageValue};
 
-use super::{Picker, PickerClient, Run, identity_pending};
+use crate::seating_target::identity_pending;
+
+use super::{Picker, PickerClient, Run};
 
 /// The picker catalog for the language resolved by the caller.
 pub struct PickerText(Catalog);
