@@ -1,6 +1,6 @@
 [package]
 name = "azami-web"
-description = "Web dashboard, server-rendered with Topcoat."
+description = "Reserved for the planned Web dashboard."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
