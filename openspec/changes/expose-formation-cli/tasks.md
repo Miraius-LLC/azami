@@ -36,7 +36,9 @@
 - [x] 3.3 Test successful commits with missing notifications, bounded inbox paging, response loss, and retry with and without an idempotency guarantee. Assert that a seating command conflict and each client failure use the owning mapping for both process status and JSON.
 - [x] 3.3.1 Test partial Delivery evidence in Run status and inbox reads before and after the Agent Hook receipt is recorded.
 - [x] 3.3.2 Recover identical seating intent after a Role is vacated without appending events. Cover changed intents, legacy records, and reader admission.
-- [ ] 3.4 Measure CLI startup, shared client round trips, and Ledger operations against the shared latency plan with fixed Run fixtures. Record load, sample counts, percentiles, and failures in `docs/experiments`. Measure asynchronous Delivery and interactive selection separately.
+
+Controlled measurements from task 3.4 moved to
+[Formation CLI measurements](../measure-formation-workflow/tasks.md#4-measure-formation-cli-operations).
 
 ## Deferred after v0.0.2
 

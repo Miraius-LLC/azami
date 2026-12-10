@@ -39,7 +39,8 @@
 - [ ] 3.2 Use the [shared single-host acceptance](../../../docs/roadmap/v0-0-2.md#v002-live-session-checks) for live evidence.
   In Worker connection fixtures, reject a stale target after reconnect and
   ensure an old generation cannot replace the current binding.
-- [ ] 3.3 Measure the design budgets with pinned fixtures. Report route and stage timings, retries, failures, missing receipts and repeatability in `docs/experiments/`.
 - [x] 3.4 Run workspace checks and strict OpenSpec validation.
-  These checks cover the current implementation. Live acceptance and
-  measurements remain open in 3.2 and 3.3.
+  These checks cover the current implementation. Live acceptance remains open in 3.2.
+
+Controlled measurements from task 3.3 moved to
+[Worker connection measurements](../measure-formation-workflow/tasks.md#3-measure-worker-connections-and-projections).

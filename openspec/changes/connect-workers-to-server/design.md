@@ -238,13 +238,9 @@ targets and do not describe measured performance.
 | Delivery | Worker receives offer to adapter outcome, and server accepts dispatch to a persisted available Receipt | 100 ms for Worker overhead excluding host I/O, 500 ms for server-local elapsed time on a responsive fixture |
 | Reconnect | Server ready again to Worker stream restored and fresh snapshot visible | 3 s |
 
-Record p50, p95, p99, warm-up, sample counts, load, fixtures, versions,
-topology and timeout counts under `docs/experiments/`. Measure stage
-durations on one monotonic clock per process. Correlate cross-process
-stages by operation ID and measure end-to-end on a controlled observer's
-clock. Separate native and terminal routes, cold and warm runs, and
-missing-receipt outcomes. Keep deterministic correctness cases in CI.
-Establish repeatability before applying a wall-clock CI threshold.
+The [Worker connection measurements](../measure-formation-workflow/tasks.md#3-measure-worker-connections-and-projections)
+define how to evaluate these targets. Keep deterministic correctness
+cases in CI.
 
 ## Risks / Trade-offs
 

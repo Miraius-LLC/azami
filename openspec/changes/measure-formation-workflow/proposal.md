@@ -9,8 +9,9 @@ about latency.
 
 ## What changes
 
-- Track controlled timing for CLI help, Worker guidance, and native
-  Message Delivery, including the existing provisional budgets.
+- Track controlled timing for CLI help and operations, Worker guidance
+  and connections, and native Message Delivery. Use the existing
+  provisional budgets where defined.
 - Retain live acceptance and deterministic behavior checks in the
   owning changes. Keep timing advisory for shared CI.
 - Record inputs, conditions, limitations, and results under the

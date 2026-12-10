@@ -121,6 +121,6 @@ mapping per failure and derive both the process status and JSON
   Revalidate current authority and seating preconditions server-side.
 - Lost responses can conceal a successful mutation. Preserve the
   command identity and expose a recorded outcome where available.
-- Measure parsing, shared client calls, and Ledger reads or writes
-  separately from human selection and asynchronous Delivery. Record
-  reproducible results in the experiments using the shared latency plan.
+- Use the [Formation CLI measurement plan](../measure-formation-workflow/tasks.md#4-measure-formation-cli-operations)
+  to isolate startup, shared client calls, and Ledger operations from
+  human selection and asynchronous Delivery.

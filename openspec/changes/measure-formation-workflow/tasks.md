@@ -58,3 +58,47 @@ records the evidence behind the route choices.
   the evidence from the decision record. Keep the timing advisory.
   Deterministic stage and submission-count tests stay in CI, and live
   route and recovery evidence stays in the Delivery acceptance checklist.
+
+## 3. Measure Worker connections and projections
+
+Source is `connect-workers-to-server` task 3.3 and its
+[provisional Worker budgets](../connect-workers-to-server/design.md).
+
+- [ ] 3.1 Evaluate the design's Worker connect, observation projection,
+  repository read, Delivery overhead, and reconnect targets on a
+  controlled single-host fixture with one paired Worker and a warm server.
+  Use a warm local checkout and a 64 KiB blob for the repository-read
+  target once authorized reads are available. For Delivery, apply the
+  Worker overhead target with host I/O excluded, and report the
+  server-local Receipt timing separately. Section 2 covers the native
+  adapter result and evidenced turn start.
+- [ ] 3.2 Pin the fixture, versions, and topology. Record warm-up, load,
+  sample counts, p50, p95, p99, retries, failures, timeouts,
+  missing Receipts, and repeatability under `docs/experiments/`.
+  Distinguish cold and warm runs and separate native and terminal routes.
+  Measure stage durations on one monotonic clock per process. Correlate
+  cross-process stages by operation ID and use a controlled observer's
+  clock for end-to-end elapsed time. Establish repeatability before
+  applying a wall-clock CI threshold.
+
+## 4. Measure Formation CLI operations
+
+Source is `expose-formation-cli` task 3.4 and its
+[CLI design](../expose-formation-cli/design.md). The
+[CLI presentation record](../../../docs/experiments/config/cli-presentation-startup.md)
+provides startup evidence for help output.
+
+- [ ] 4.1 Use fixed Run fixtures to measure CLI startup and parsing,
+  shared client round trips, and Ledger reads and writes separately.
+  Distinguish synchronous CLI timings from asynchronous Delivery and
+  interactive selection. Use section 2 for native Delivery timing.
+- [ ] 4.2 Record fixtures, load, sample counts, p50, p95, p99, and
+  failures under `docs/experiments/` with the reproducible command
+  lines and measurement boundaries.
+- [ ] 4.3 Measure interactive selection as a separate series with a fixed
+  set of choices and a repeatable selection procedure. Time the interval
+  from the choices first being shown to confirmation of the selection.
+  Record the elapsed p50, p95, p99, sample counts, and failures separately
+  from synchronous CLI operations and asynchronous Delivery under
+  `docs/experiments/`. Count cancellations separately from completed
+  selections.
