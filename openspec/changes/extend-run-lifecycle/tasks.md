@@ -42,7 +42,10 @@ Integration admission from task 2.3.2a moved to [manual Integration task 2.5](..
 - [ ] 2.3.2e (Post-release concurrency) Isolate Worker heartbeat processing from other Nodes waiting for the Delivery writer.
 - [ ] 2.3.2f (Post-release reader registry) Keep reader codec gating conservative when the database wall clock jumps forward.
 - [ ] 2.3.2h (Post-release reader compatibility) Hold terminal Run Receipts while the reader registry blocks the event version, and continue heartbeats and unrelated Receipt processing.
-- [ ] 2.3.2i (v0.0.3 receipt durability) Persist accepted hook Receipts across Worker process restarts and replay them with their original command IDs. When evidence is unavailable after a restart, leave the outcome unknown and do not repeat input.
+
+### v0.0.3 Receipt durability
+
+- [ ] 2.3.2i Implement [Worker hook Receipt durability](design.md#v003-worker-hook-receipt-durability) after 2.3.2h and reuse its refusal classification. Persist validated hook Receipts in a bounded local queue with one file per pending Receipt. After a Worker process restart, replay the original command ID and evidence. Verify crash boundaries, deduplication, corruption handling, and progress for unrelated Receipts. If evidence is unavailable, leave the outcome unknown without repeating native input.
 
 Former task 1.5 (Shipper declaration, start/replay, and host workflow
 validation) moved to

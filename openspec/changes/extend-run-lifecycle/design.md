@@ -456,3 +456,86 @@ Delivery input admission.
 
 The native evidence reconciliation follow-up owns issuing and handling `RECONCILE` offers.
 The Operator status and Member inbox CLI follow-up owns displaying routes, reasons, and receipts recorded after the Run ends.
+
+### v0.0.3 Worker hook Receipt durability
+
+The Worker retains a validated hook Receipt in a bounded local queue,
+with one file per pending Receipt in its persistent data directory. The
+Server Ledger remains authoritative. An immediate Server RPC alone
+would leave a gap between reading the hook and committing the Receipt
+when the connection or Worker fails. The local queue uses the existing
+Receipt RPC and Ledger schema.
+
+#### Save before sending
+
+1. Apply the existing peer UID, complete-frame, and unique live native
+   session checks before admitting a hook report to the queue. Reserve
+   capacity before taking another report. The namespace belongs to the
+   configured Server origin and the enrolled Node. Use the enrollment
+   identity to select it and verify that identity against the
+   authenticated connection before replay. Evidence without a known
+   matching identity stays local.
+2. Keep the original command ID, Delivery ID, source and stage, native
+   session ID, token digest, and original source timestamp when present.
+   Include a format version, bounded length, and checksum to detect
+   corruption. The file contains no hook body, raw token, credential,
+   or connection generation.
+3. Serialize writes under exclusive ownership of the queue. In an
+   owner-only directory, create an exclusive temporary file on the
+   same filesystem. Write the complete record, sync the file, atomically
+   rename it into place without replacing an existing entry, and sync
+   the directory. Sync newly created directory entries in their parent
+   directories. Only then make the record available to the sender.
+   Queue limits cover record count and bytes. If capacity or a sync
+   fails, preserve existing entries, stop taking more reports as
+   needed, and surface a typed diagnostic. Apply backpressure to
+   Receipt intake independently of the heartbeat.
+4. Coalesce an identical pending record for the same command ID.
+   A conflicting record cannot replace the original. Surface the
+   conflict and isolate the conflicting evidence. A temporary file
+   left before publication is not a replay candidate. If no valid
+   evidence survived a process stop, the Delivery outcome stays unknown.
+
+This is a process-restart contract. Guarantees for sudden power loss
+depend on filesystem, operating system, and hardware behavior and
+require separate verification.
+
+#### Recover and settle
+
+- Reopen the verified queue on startup. Reject partial, corrupt,
+  unsupported, or incorrectly owned records. Check ownership, file
+  type, and bounds before reading, and do not follow symlinks. Keep
+  suspect records out of the sender and report their disposition
+  without logging their contents.
+- Use the authenticated connection for the same origin and Node with
+  Receipt support. Send only the saved Receipt RPC, retaining its
+  original command ID and evidence. The client attaches the current
+  connection generation. The saved session is the observation at
+  admission to the queue. A later pane change does not rewrite it.
+  The Server still verifies the Node, current generation, original
+  durable Bind, and token digest.
+- An identical committed command returns the original Event ID.
+  A conflicting command is rejected, and a Delivery cannot record the
+  same Receipt stage twice. Remove a pending file after confirming
+  success and its Event ID, then sync the directory. A crash after
+  Server commit and before local removal can cause another RPC with
+  the same command ID and at most one Ledger Event.
+- Implement task 2.3.2h first and reuse its refusal classification.
+  Retain the record on timeout, disconnect, generation expiry, or a
+  temporary reader-registry gate. Back off per record and allow other
+  ready Receipts and heartbeats to proceed. A permanent evidence
+  rejection or command conflict is visible and stops automatic replay
+  of that record. Bound quarantined data separately from queued
+  Receipts.
+- Recovery cannot obtain a new input permit or call the native adapter.
+  Evidence accepted after termination follows the existing late Receipt
+  rules. If evidence is unavailable or rejected, leave the result
+  unknown where the Ledger has no other confirmed outcome.
+
+Exercise these boundaries with Worker process termination before
+publication, after publication, after Server commit with a lost reply,
+and around local removal. Cover a new connection generation, a
+different Node, identical and conflicting submissions, corrupt records,
+capacity and sync failures, reader-gate recovery with unrelated
+Receipts, and late evidence after Run termination. Require at most one
+Ledger Receipt for each stage and zero additional native submissions.
