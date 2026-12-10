@@ -173,7 +173,8 @@ deployment restriction to the default branch, and administrator bypass
 disabled. Set the repository variable `AZAMI_ENABLE_IMAGE_PUBLISH` to
 `true` after approval. The publish job also requires an approved review
 for that environment in the run's GitHub approval history before it can
-log in to the registry. Dispatch a new run to retry a failed release.
+log in to the registry. The checked image artifact expires after one day.
+Dispatch a new run if the artifact expires or publication fails.
 GHCR may create the package as private. Public visibility and an anonymous pull of
 the recorded tag and digest are separate release checks.
 

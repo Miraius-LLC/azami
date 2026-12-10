@@ -140,8 +140,9 @@ SHALL use its own configured port, different from the effective API port.
 
 #### Scenario: Publish the API through the reference Compose deployment
 - **WHEN** the operator uses the reference Compose deployment
-- **THEN** Compose supplies its selected port to both the server and the host-to-container port mapping
-- **AND** it uses port 7420 when no other port is selected
+- **THEN** Compose uses the selected container port for the server and the port mapping target
+- **AND** it maps the independently selected host port to that target
+- **AND** it defaults each port to 7420 when the operator does not select it
 
 #### Scenario: Reject an invalid runtime port
 - **WHEN** `PORT` is present but is outside the range 1 through 65535 or
