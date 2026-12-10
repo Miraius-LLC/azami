@@ -2,6 +2,8 @@
 
 ## v0.0.2
 
-- [ ] Pass all six steps of the [single-host acceptance protocol](docs/experiments/formation/single-host-acceptance.md) with live Claude Code and Codex panes in Herdr, and record the matching Receipts, Member reports, recovery, and Run end evidence.
+- [x] Pass the six [single-host acceptance checks with SQLite](docs/experiments/formation/single-host-acceptance.md#acceptance-status).
+- [ ] Implement the PostgreSQL 19 Formation Ledger and pass the same contract tests on SQLite and on a disposable PostgreSQL 19 service in CI.
+- [ ] Run the [second-machine Worker acceptance check](docs/experiments/formation/single-host-acceptance.md#second-machine-worker-acceptance) with a PostgreSQL 19 Ledger. Connect directly over TLS using a publicly trusted server certificate. For a tailnet deployment, use a certificate issued through Tailscale. In both server and Worker placements, deliver an Assignment to each live Claude Code and Codex pane in Herdr and record matching Receipts and Member reports.
 - [ ] [Rehearse the v0.0.2 release](docs/release.md#rehearse-without-publishing) by checking the artifact plan, validating the release version, and previewing the release notes.
 - [ ] After release approval, [publish v0.0.2](docs/release.md#prepare-and-publish-later-releases), verify the tag, notes, Linux and macOS archives and checksums, then smoke-test the installed CLI, server, and Worker via the archive, Homebrew, and mise.

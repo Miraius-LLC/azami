@@ -1,16 +1,19 @@
-# Single-host Formation acceptance protocol
+# Formation acceptance protocol
 
 Use this protocol for the [v0.0.2 live-session checks](../../roadmap/v0-0-2.md#v002-live-session-checks).
-It defines what to collect before the live exercise is executed.
+This protocol covers the single-host exercise and the
+[second-machine Worker exercise](#second-machine-worker-acceptance).
 
 ## Acceptance status
 
-The recorded single-host path passed Steps 1–5 in the
+The recorded single-host SQLite path passed Steps 1–5 in the
 [isolated retest](#isolated-retest-on-develop-at-ada3f52b). The
 [recovery retest](#isolated-recovery-retest-at-11179531) passed all four
 Step 6 cases and recorded the Operator ending the Run. The separate
 replacement-seat example and standalone `sent` and `received`
-Receipts remain unconfirmed.
+Receipts remain unconfirmed. The
+[second-machine Worker check](#second-machine-worker-acceptance) uses
+a PostgreSQL 19 Ledger and is pending in both placements.
 
 ## Fixture and recording
 
@@ -49,7 +52,7 @@ when its operation or required evidence is unavailable, and name the
 missing prerequisite or observation. Use **not applicable** for an
 evidence column outside that step's scope. Keep an unsupported Receipt
 stage unconfirmed even if the observed Delivery passes its verified
-checks. The Run passes acceptance when all six steps pass. Put any
+checks. The single-host Run passes when all six steps pass. Put any
 observed route and stage times beside their source and units. Controlled
 latency comparisons belong to the [v0.0.3 roadmap](../../roadmap/v0-0-3.md#measurements).
 
@@ -786,3 +789,42 @@ current again.
 The Claude Code pane received none of this retest's Assignment bodies.
 The earlier isolated retest records positive Claude Code Delivery
 evidence for Step 5.
+
+## Second-machine Worker acceptance
+
+The second-machine check is pending. Run it twice, exchanging the central
+server and Worker roles between the two machines. In each Run, use
+separate live Herdr panes for the coordinator and both assignees on the
+Worker machine, plus a separate Operator terminal. Use a fresh
+PostgreSQL 19 Ledger for each Run and apply the evidence criteria in
+[Fixture and recording](#fixture-and-recording). Use a Formation
+definition with a coordinator Role and one assignee Role for each
+agent. Seat the coordinator and the two assignees before assigning
+work to the two Worker panes.
+
+Both machines need eligible native Delivery routes for Claude Code
+and Codex when serving as the Worker. Check the
+[known Delivery limitations](../../release/v0-0-2.md#known-limitations)
+before the exercise. If either route is unavailable, record the missing
+capability and leave that placement unconfirmed.
+
+Configure the central server for direct HTTPS with a certificate from
+a public CA. On a tailnet, use a certificate issued through Tailscale.
+Configure the Worker to connect to the server's HTTPS origin using the
+name covered by the certificate. Use ordinary certificate verification
+and authenticate the Worker through the pairing flow.
+
+Start and seat a Run after the server observes the panes. From the
+coordinator Role, assign distinct work to the Claude Code and Codex
+Members. For each Assignment, confirm delivery to the intended pane, a matching Receipt in the
+Ledger, and a result reported by that Member through the CLI. The
+check passes when all three observations are recorded for both Members
+with each machine serving as the Worker.
+
+Distinguish the two Runs in the published evidence by the order of the
+exercise. Record the relevant Run, Assignment, Delivery, Receipt, and
+report identifiers with neutral pane aliases. Omit machine names,
+operating systems, and hostnames.
+
+Record detailed setup and observed results in the separate experiment
+record when the exercise runs.
