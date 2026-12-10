@@ -2591,12 +2591,6 @@ async fn hook_receipt_sends_only_framed_metadata_to_the_local_worker() {
     let _cleanup = SocketFixture(runtime.clone());
     std::fs::create_dir(&runtime).unwrap();
     let listener = Listener::bind(&socket).unwrap();
-    let (submitted, mut requests) = tokio::sync::mpsc::unbounded_channel();
-    let serve = tokio::spawn(
-        listener.serve(Duration::from_secs(2), async move |request| {
-            submitted.send(request).unwrap();
-        }),
-    );
     let mut child = fixture
         .azami()
         .args(["hook-receipt", "--json"])
@@ -2618,6 +2612,13 @@ async fn hook_receipt_sends_only_framed_metadata_to_the_local_worker() {
         .unwrap();
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success() && output.stdout.is_empty() && output.stderr.is_empty());
+    // The bound socket queues the connection until the hook has exited.
+    let (submitted, mut requests) = tokio::sync::mpsc::unbounded_channel();
+    let serve = tokio::spawn(
+        listener.serve(Duration::from_secs(2), async move |request| {
+            submitted.send(request).unwrap();
+        }),
+    );
     let request = tokio::time::timeout(Duration::from_secs(2), requests.recv())
         .await
         .expect("Worker did not receive the hook submission")

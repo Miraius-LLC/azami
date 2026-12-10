@@ -475,9 +475,22 @@ pub mod hook_receipts {
         Some(directory.join("receipt.sock"))
     }
 
+    #[cfg(target_os = "macos")]
+    fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
+        // The connection's UID remains available after the sender exits.
+        nix::unistd::getpeereid(stream)
+            .map(|(uid, _)| uid.as_raw())
+            .map_err(|error| io::Error::from_raw_os_error(error as i32))
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
+        stream.peer_cred().map(|peer| peer.uid())
+    }
+
     fn local_uid() -> io::Result<u32> {
         let (local, _peer) = UnixStream::pair()?;
-        Ok(local.peer_cred()?.uid())
+        peer_uid(&local)
     }
 
     /// A serialization boundary that carries neither the prompt nor a credential.
@@ -522,7 +535,7 @@ pub mod hook_receipts {
     }
 
     fn is_same_user(stream: &UnixStream, uid: u32) -> bool {
-        stream.peer_cred().is_ok_and(|peer| peer.uid() == uid)
+        peer_uid(stream).is_ok_and(|peer| peer == uid)
     }
 
     /// An owner-only listener with one Worker process holding the endpoint.

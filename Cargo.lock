@@ -518,6 +518,7 @@ dependencies = [
  "azami-i18n",
  "azami-message",
  "azami-plugin",
+ "nix",
  "serde",
  "serde_json",
  "sha2 0.11.3",
