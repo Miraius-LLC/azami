@@ -121,3 +121,116 @@ does not measure a successful network operation.
 | Stage 1 raw samples | `d6493fa7b2e627aee2332ab4ec6311ca3b802787a08c788739ae43c5bb699135` |
 | Stage 2 executable | `8e41b3eeba8514e9eb41211d4d7b7551a3489325e4e8648f16d098647ab59248` |
 | Stage 2 raw samples | `b8cf2497197c53e2df3fa773bff826aa072865449119225246b4c9633996fb49` |
+
+## Release latency survey, second pass
+
+The survey measures the complete CLI entry point at `f8db144`.
+It uses the first survey's Formation and two-seat Worker observation
+fixture, a disposable SQLite file on tmpfs, a loopback HTTP server
+with four Tokio worker threads, and a transparent timing proxy.
+No native terminal delivery or TLS runs in this fixture. Both
+executables use locked release builds with warmed page caches.
+
+Run one CLI invocation at a time. Each fixed command has 100
+pairs per A/A and A/B series after five warm-up pairs. A/B retains
+the original `TOKIO_WORKER_THREADS=1` setting for arm B. The
+optimized executable selects its short-lived runtime itself, so
+this setting does not isolate a runtime change at `f8db144`.
+Use the default arm for the survey of each command. The 100
+distinct Assignment creations grow the same Run in sequence.
+The separate picker measurement issues 100 requests after that
+growth, including a fresh connection and the complete response.
+
+Measure from process launch to the first captured output byte.
+Measure HTTP time from the first request bytes to the first
+response bytes at the proxy. Sum each invocation's HTTP round
+trips before calculating percentiles. Each interval has its own
+distribution. The pre-HTTP interval also includes connection
+preparation and local work such as configuration resolution.
+
+The first survey's Worker lease was not renewed. To compare
+revisions with the same lease behavior, rerun `3e0e7ef` as the
+control in the same queue slot as `f8db144`. The corrected
+harness records both sides of the successful Worker handshake,
+waits for the first periodic heartbeat before sampling, and
+records the timestamp and success count of every renewal. The
+handshake times bracket the lease's initial establishment from
+the client perspective. Heartbeat traffic is counted separately
+from CLI request and response samples.
+
+### Observed response times
+
+Both runs completed on the same AMD Ryzen 9 9955HX with 32 logical
+CPUs, Linux 7.3.6-3-cachyos, Rust 1.100.1, and Python 3.15.3. The
+Formation and observation digests matched. Each run recorded 3,300
+CLI invocations. The renewed control recorded 7,300 HTTP round trips
+and the second pass recorded 8,100, all with HTTP 200. The
+800 additional round trips are the two requests per `run panes`
+invocation in the four measured arms. The direct picker reads
+are separate from these counts.
+
+| Revision | Handshake request → success (UTC, 2026-12-10) | First periodic renewal, UTC | Sample start, UTC | Successful renewals |
+| --- | --- | --- | --- | ---: |
+| `3e0e7ef` renewed control | 18:04:51.784 → 18:04:51.795 | 18:04:59.832 | 18:04:59.832 | 18 total, 17 periodic |
+| `f8db144` | 18:07:15.116 → 18:07:15.119 | 18:07:23.138 | 18:07:23.139 | 8 total, 7 periodic |
+
+The lease timeout was 60 seconds. Each run had a successful initial
+renewal and one successful periodic renewal before sampling. The
+periodic interval was eight seconds.
+
+Measurements below are p50 / p95 / p99 in milliseconds with
+100 invocations per row at `f8db144`. The fixed commands use
+the default A/B arm. The final row is the separate API workload.
+
+| Operation | First output | Before first HTTP request | Summed HTTP round trips |
+| --- | ---: | ---: | ---: |
+| `--help` | 3.272 / 7.197 / 8.144 | — | 0 requests |
+| `--version` | 3.029 / 6.176 / 9.156 | — | 0 requests |
+| `config explain` | 3.674 / 8.173 / 11.850 | — | 0 requests |
+| Operator `status` | 9.853 / 14.974 / 17.800 | 6.298 / 9.007 / 11.149 | 1.878 / 4.081 / 7.794 |
+| Member `status` | 15.804 / 32.663 / 51.275 | 5.904 / 11.261 / 22.390 | 5.898 / 12.148 / 20.954 |
+| `run panes` | 6.741 / 12.047 / 18.858 | 4.884 / 7.497 / 11.303 | 0.729 / 1.724 / 2.832 |
+| `assign`, replay | 17.936 / 28.754 / 35.066 | 6.064 / 8.905 / 10.321 | 7.256 / 12.898 / 15.875 |
+| `assign`, new | 32.790 / 79.913 / 98.438 | 4.881 / 14.763 / 22.713 | 23.474 / 41.734 / 62.859 |
+| Member `inbox` | 21.595 / 34.207 / 41.088 | 6.894 / 10.176 / 12.245 | 8.587 / 15.500 / 22.371 |
+| Picker API with a selected Run | — | — | 6.467 / 9.168 / 9.488 (includes connection and full response) |
+
+The fixed workloads preserved output bytes and exits within each
+run. Across revisions the exit status and the ordered RPC sequence
+matched for every CLI workload except `run panes`. The old command
+returned exit 2 without HTTP. The current command returned exit 0
+after Handshake and ReadPickerView. The command now reads the pane
+inventory without selecting a Run. The separate picker workload
+selects the grown Run and also returns seating.
+
+The one-minute load bands for the displayed control operations
+were 68.60–87.48, and those for the second pass were 46.68–56.03.
+No displayed operation had overlapping load bands across runs.
+The earlier historical run also lacks successful periodic
+renewals. These conditions leave no like-for-like elapsed-time
+comparison with the first pass.
+
+### Follow-up candidates
+
+- Measure the pure local `config explain` path before considering
+  a synchronous dispatch. Its first output median was 3.674 ms
+  and it made no HTTP requests. Preserve resolution precedence,
+  redaction, language, output bytes, and exit status.
+- Measure pane inventory at larger Node and pane counts. The new
+  `run panes` request's ReadPickerView RTT was 0.302 ms at the
+  median with two panes, so the small fixture does not establish
+  a need for optimization. Preserve pane IDs, labels, freshness,
+  binding revisions, and ordering when evaluating any change.
+
+### Second-pass checksums
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Renewed control CLI samples | `066274137eb46b34c2b8593c0a04082606fd0f6619eb8ec2934001cd4679bb80` |
+| Renewed control HTTP samples | `d2b5b3b717f23c067ee241f3b143bfef656814d5ff19cf83b10b6920a0b503a5` |
+| Renewed control heartbeat log | `f9e3275cec6564d2dc113ac1ab731554deb2d7eaf4080afca1a4814b927cc633` |
+| Second-pass executable | `a67b69afefa047545e4d7ee890dae89e577b0017db4a5df6de43cb3701c8c800` |
+| Second-pass CLI samples | `9fa0661214178127d9c11a839df8bc125b3b49b679169c21e6c1de27940bb6bf` |
+| Second-pass HTTP samples | `76b77e29d7ddadaee2ad1146b7d984f5157dea60f811989fa43dbe68de87c90a` |
+| Second-pass heartbeat log | `9b8c8db61d2faa1b21b739405b7becfb2319bbd9bc00287b628bdb4bb7001919` |
+| Second-pass direct picker timings | `16fd967e5d7ebc4129299a6e8205d01d1f861bacd42617b1a638794507699418` |
