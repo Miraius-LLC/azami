@@ -20,7 +20,9 @@ use azami_config::{
     user_config_path,
 };
 use azami_plugin::{SessionId, TargetId, WorkerHost};
-use azami_server::{ListenerConfigError, MigrationRemediation, ReadinessStatus, StorageError};
+use azami_server::{
+    ListenerConfigError, MigrationRemediation, ReadinessError, ReadinessStatus, StorageError,
+};
 use secrecy::{ExposeSecret as _, SecretString};
 
 fn main() -> ExitCode {
@@ -115,11 +117,11 @@ async fn run(
                 .init();
             let config_path = config.as_deref();
             let config = azami_server::Config::load(config_path, listen, bind_address)
-                .map_err(|error| log_server_failure(error, false))?;
+                .map_err(log_server_failure)?;
             if let Some(ServerCommand::Migrate) = action {
                 azami_server::migrate(config)
                     .await
-                    .map_err(|error| log_server_failure(error, false))?;
+                    .map_err(log_server_failure)?;
                 tracing::info!("Ledger migrations are complete");
                 return Ok(());
             }
@@ -129,7 +131,7 @@ async fn run(
                     Ok(ReadinessStatus::Starting) => Err(Failure::ReadinessStarting {
                         retry_command: readiness_retry_command(config_path),
                     }),
-                    Err(error) => Err(log_server_failure(error, true)),
+                    Err(error) => Err(log_readiness_failure(&error)),
                 };
             }
 
@@ -137,7 +139,7 @@ async fn run(
             let hooks = azami_core::Hooks::with_plugins(&[&herdr]);
             azami_server::serve(config, &hooks)
                 .await
-                .map_err(|error| log_server_failure(error, false))
+                .map_err(log_server_failure)
         }
         Command::Config {
             action: ConfigCommand::Explain,
@@ -659,19 +661,27 @@ fn readiness_retry_command(config: Option<&Path>) -> String {
     }
 }
 
-fn log_server_failure(error: io::Error, readiness_probe: bool) -> Failure {
+fn log_readiness_failure(error: &ReadinessError) -> Failure {
+    let failure = match error {
+        ReadinessError::ClientSetup(_)
+        | ReadinessError::Transport(_)
+        | ReadinessError::UnexpectedStatus(_) => Failure::ReadinessCheckFailed,
+    };
+    let report = failure.report();
+    let code = report.code;
+    tracing::error!(%code, %error, retryable = report.retry_safe, next = report.next_commands[0]);
+    failure
+}
+
+fn log_server_failure(error: io::Error) -> Failure {
     let cause = error.get_ref();
     let migration = match cause.and_then(|cause| cause.downcast_ref::<StorageError>()) {
         Some(StorageError::Migrate(_, failure)) => Some(failure),
         _ => None,
     };
-    let failure = if readiness_probe {
-        Failure::ReadinessCheckFailed
-    } else {
-        Failure::ServerFailed {
-            migration_required: migration
-                .is_some_and(|failure| failure.remediation() == MigrationRemediation::RunMigration),
-        }
+    let failure = Failure::ServerFailed {
+        migration_required: migration
+            .is_some_and(|failure| failure.remediation() == MigrationRemediation::RunMigration),
     };
     let report = failure.report();
     let code = if let Some(migration) = migration {

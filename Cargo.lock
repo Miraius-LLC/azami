@@ -486,6 +486,7 @@ dependencies = [
  "secrecy",
  "sha2 0.11.3",
  "subtle",
+ "thiserror",
  "tokio",
  "tracing",
 ]
