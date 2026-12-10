@@ -15,9 +15,9 @@ without making help depend on operational configuration.
 - Load one versioned repository policy file for v0.0.2. Define Formation
   selection and Member guidance, communication and artifact language,
   shipping, review by change type, and check selection.
-- Resolve repository policy above global defaults and below Formation
-  policy and invocation options. Keep permission-sensitive overrides
-  subject to separate server-deployment and local-user locks and keep presentation language personal.
+- Resolve and explain repository policy and typed layer inputs. Keep
+  personal presentation language separate. Runtime policy enforcement is
+  tracked in [repository shipping policy](../configure-repository-shipping-policy/proposal.md).
 - Define diagnostics with file positions and an origin-aware
   `azami config explain` command.
 - Resolve credentials through designated inputs and protected storage
@@ -38,8 +38,6 @@ without making help depend on operational configuration.
 
 ### Modified Capabilities
 
-- `formation-definition`: Accept an optional workflow policy table in
-  version 1 and pass it to the host for configuration validation.
 - `cli-failures`: Classify invalid shared configuration with a stable code
   and exit status.
 

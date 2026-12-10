@@ -11,9 +11,9 @@ integration and make each public effective value traceable to its source.
 
 For each registered setting, the resolver SHALL consider permitted layers
 from lowest to highest: built-in defaults, system TOML, user TOML,
-repository policy, Formation policy, registered environment variables,
-and explicit command options. Each setting SHALL declare its permitted
-layers. System TOML SHALL use `/etc/azami/config.toml` and the user file
+repository policy, an explicitly supplied typed Formation policy input,
+registered environment variables, and explicit command options. Each
+setting SHALL declare its permitted layers. System TOML SHALL use `/etc/azami/config.toml` and the user file
 SHALL use XDG discovery. Personal display and server deployment follow
 their scoped requirements.
 
@@ -98,33 +98,27 @@ personal settings, and unknown keys in repository policy.
 
 ### Requirement: Resolve policy by owning section
 
-Workflow settings SHALL follow the shared layer order and use only
-explicitly registered environment variables or options. Version 1 SHALL register
-`language`, `formation`, `guidance`, `shipping`, `shipping.review`, and
-`shipping.checks` sections with their owning features. Unset keys SHALL
-inherit defaults. Verification selection SHALL be replaced as a whole.
-Policy SHALL preserve existing execution and integration gates.
+The shared resolver SHALL parse and explain registered `language`,
+`formation`, `guidance`, and `shipping` settings, including
+`shipping.review` and `shipping.checks`. Unset keys inherit defaults.
+Check selection is replaced as a whole.
 
-#### Scenario: Override a global default
+#### Scenario: Explain a repository override
 
-- **WHEN** server defaults permit automatic shipping and a repository sets `shipping.automatic = false`
-- **THEN** the coordinator accepts candidates individually and explain shows the repository file as the source
+- **WHEN** a repository-aware configuration explanation reads a supported repository setting that overrides a global default
+- **THEN** the repository value and its source are reported
 
-#### Scenario: Apply Formation and invocation overrides
+### Requirement: Validate a supplied Formation workflow table
 
-- **WHEN** the Formation selects a verification policy more specific than the repository default and the invocation supplies an unlocked override
-- **THEN** the invocation wins, and omitting that override uses the Formation policy before the repository or global default
+The configuration validator SHALL parse a version 1 Formation TOML
+source supplied by its caller. If `[workflow]` is absent, it SHALL
+supply no Formation policy layer. A supplied table SHALL validate
+registered types and scopes and report errors at the source location.
 
-#### Scenario: Evaluate mixed change types
+#### Scenario: Reject a disallowed key in supplied workflow settings
 
-- **WHEN** a candidate includes a change type requiring review or a change that the repository cannot classify
-- **THEN** any classified review-required change keeps that requirement
-- **AND** an unclassified change requires independent review and is referred to the coordinator as a policy exception
-
-#### Scenario: Fall back to all checks
-
-- **WHEN** no selection applies or one changed path cannot be classified
-- **THEN** verification runs the effective full suite identified by the verification policy
+- **WHEN** the caller supplies a Formation TOML source whose workflow settings contain a lock or a nested Formation reference
+- **THEN** the configuration validator returns a located error and no typed layer
 
 ### Requirement: Select one verification mode
 
@@ -133,7 +127,7 @@ MAY use `selector` or `rules`, but not both. The resolver SHALL ignore
 `.azami/verify.toml`. The effective full suite is the resolved
 `shipping.checks.full_suite` or, if unset, the repository's registered
 full check entry point. If the full suite is required and
-no entry point exists, verification SHALL stop.
+no entry point exists, verification selection SHALL return a blocker.
 
 #### Scenario: Reject a selector and rules together
 
@@ -143,70 +137,7 @@ no entry point exists, verification SHALL stop.
 #### Scenario: Run the declared full suite
 
 - **WHEN** verification rules do not classify one changed path and the policy declares a full suite
-- **THEN** verification runs the declared full suite
-
-### Requirement: Constrain permission-sensitive overrides
-
-Server deployment and local user settings MAY declare `policy.locked_keys`.
-A server deployment lock SHALL constrain server policy.
-A local user lock SHALL constrain only that user's CLI and picker actions.
-Version 1 SHALL support locking `shipping.automatic`,
-`shipping.review.required_by_change_type`, and `shipping.checks`.
-A review lock SHALL preserve the repository result without introducing a
-review policy in the lock source.
-
-#### Scenario: Keep local locks local
-
-- **WHEN** automatic acceptance is available after v0.0.2 and a user locks it off locally while server policy permits it
-- **THEN** the user's CLI and picker actions remain constrained
-- **AND** the server's automatic acceptance policy is unaffected
-
-#### Scenario: Reject a conflicting automatic acceptance setting
-
-- **WHEN** a server deployment locks `shipping.automatic` off and repository policy tries to enable it
-- **THEN** the resolver rejects the conflicting configuration
-
-### Requirement: Reject weaker review or check requirements
-
-A higher layer SHALL NOT omit a locked required check or replace a
-locked full suite with selected checks. It MAY add stricter check
-requirements. The resolver SHALL reject a replacement selector when it
-cannot establish that locked check requirements are retained.
-
-#### Scenario: Try to weaken verification
-
-- **WHEN** a Formation attempts to omit a locked check
-- **THEN** the resolver identifies the locked setting and rejects the override
-
-### Requirement: Apply repository review policy without a waiver
-
-Only the repository policy at the candidate's integration base SHALL
-classify review requirements by change type.
-`shipping.review.required_by_change_type` SHALL be rejected in system,
-user, server deployment, Formation, environment, and option inputs.
-A coordinator declaration SHALL NOT waive review.
-Unclassified changes SHALL require independent review and SHALL be
-referred to the coordinator as policy exceptions.
-
-#### Scenario: Reject a review waiver from the invocation
-
-- **WHEN** repository policy requires review for a change type and an invocation tries to waive it
-- **THEN** the repository requirement remains in force
-
-### Requirement: Apply the candidate acceptance mode
-
-In v0.0.2, the coordinator SHALL decide whether to accept each
-eligible Candidate. Formation records the acceptance and hands the
-Candidate to the Shipper Role. Merge and push remain manual.
-Automatic acceptance under `shipping.automatic` follows after v0.0.2.
-In v0.0.2, configuration explain can report the resolved value and its
-origin. The value does not activate automatic acceptance.
-
-#### Scenario: Accept and hand off an eligible candidate
-
-- **WHEN** a Candidate satisfies the applicable repository requirements and the coordinator accepts it in v0.0.2
-- **THEN** Formation records `candidate_accepted` and hands the candidate to the shipper Role
-- **AND** merge and push are left to the manual integration workflow
+- **THEN** verification selection returns the declared full-suite entry point
 
 ### Requirement: Require a guaranteed Message Delivery route
 
@@ -250,53 +181,6 @@ language field. Both repository values SHALL be language tags such as
 - **WHEN** two users select different presentation languages for the same repository
 - **THEN** their interfaces use their respective language preferences
 - **AND** the Formation applies the same repository communication and artifact rules for both
-
-### Requirement: Load a referenced Formation definition
-
-Repository policy MAY set `formation.definition` to a Formation TOML
-file relative to the Git root. An explicit Formation selection SHALL
-take precedence. The host SHALL validate the referenced definition and
-save the resolved policy and source revision for the Run. It SHALL send
-any optional Formation workflow table to the shared resolver for
-validation before creating the Run.
-
-#### Scenario: Use a repository Formation from a subdirectory
-
-- **WHEN** the selected repository's policy sets `formation.definition` and the invocation does not select another definition
-- **THEN** the host loads that definition from the Git root and applies its registered overrides
-
-### Requirement: Deliver scoped guidance to Members
-
-Policy MAY provide repository-relative Markdown references for common
-seating guidance, rules for every Assignment, and guidance keyed by Role
-ID. The host SHALL deliver common then Role guidance on seating, and
-attach the common rules to every Assignment without modifying its body.
-The host SHALL reject invalid Role IDs and references outside the selected
-repository. References SHALL resolve to regular files without following
-symbolic links.
-
-#### Scenario: Seat a Member and issue an Assignment
-
-- **WHEN** a Member takes a Role with its own guidance and the Formation issues an Assignment
-- **THEN** the Member receives common and matching Role guidance on seating
-- **AND** the Assignment includes the common rules and retains its original body
-
-#### Scenario: Reject an external guidance path
-
-- **WHEN** a guidance reference is absolute or escapes the repository
-- **THEN** validation reports the offending field and reads no external content
-
-### Requirement: Pin policy for candidate decisions
-
-The shipping workflow SHALL evaluate repository policy at the candidate's
-fixed integration base and record that revision and file path with the
-candidate evidence. Candidate changes SHALL NOT affect their own policy
-evaluation.
-
-#### Scenario: Evaluate a candidate that edits repository policy
-
-- **WHEN** a candidate changes a review rule or enables automatic shipping
-- **THEN** the current candidate is evaluated with the policy at its fixed integration base
 
 ### Requirement: Validate a versioned TOML schema
 
@@ -422,7 +306,7 @@ server or Worker and carry deployment provenance.
 #### Scenario: Explain a server deployment default
 
 - **WHEN** the server deployment file supplies `shipping.checks.full_suite` and the repository does not replace its check selection
-- **THEN** the server resolves that full suite and explain identifies its deployment source
+- **THEN** the shared resolver selects that full suite and its provenance identifies the deployment input
 
 #### Scenario: Reject an invalid Worker reconnect range
 
@@ -526,8 +410,8 @@ Explain SHALL include policy in a repository context.
 ### Requirement: Report global, server, and lock provenance
 
 Explain SHALL identify global workflow defaults by system or user file,
-server deployment values by their selected deployment file, and locked
-keys by their enforcing deployment or local user source. Lock metadata SHALL preserve the
+supplied deployment policy by its deployment source, and lock declarations
+by their deployment or local user source. Lock metadata SHALL preserve the
 winning value's origin. Explain MAY report the selected Client credential
 source kind. It SHALL omit credential values, storage locations, and
 credential identifiers.
@@ -538,10 +422,10 @@ credential identifiers.
 - **THEN** the result reports `credential_source` as `protected_file`
 - **AND** it does not report the token, its storage path, or its credential identifier
 
-#### Scenario: Explain a locked repository check setting
+#### Scenario: Explain declared lock metadata separately
 
-- **WHEN** server deployment requires the full suite and locks the check selection
-- **THEN** explain shows the winning deployment value and the server lock as separate provenance entries
+- **WHEN** the shared resolver receives deployment defaults and a declaration locking check selection
+- **THEN** its explanation keeps the winning setting's origin separate from the lock declaration's origin
 
 ### Requirement: Report failures without partial output
 

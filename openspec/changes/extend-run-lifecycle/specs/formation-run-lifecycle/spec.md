@@ -212,17 +212,6 @@ SHALL require a vacant Role.
 - **WHEN** the destination session is unavailable, is the outgoing Member's session, or is already seated in the Run
 - **THEN** the server returns `target_session_ineligible` and leaves the Role and Assignments unchanged
 
-### Requirement: Record an optional Shipper Role
-
-A Run started with a declared `shipper` Role SHALL retain the declaration
-for authorized handoff. An unknown Role SHALL fail Formation validation
-without creating a Run.
-
-#### Scenario: Start with a declared Shipper Role
-
-- **WHEN** a Run starts from a Formation that names a declared Role in its root `shipper` field
-- **THEN** the server records `shipper_role_declared` with the start command and replay recovers that Role
-
 ### Requirement: End a Run without abandoning work
 
 An authorized Operator or current coordinator Member SHALL be able to end

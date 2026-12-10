@@ -73,11 +73,11 @@ An absent file leaves the global defaults in effect. An invalid or
 unreadable file stops the operation. Reuse the versioned TOML parser
 and one-based diagnostics.
 
-Apply the declared source order to workflow settings registered for
-each layer. Repository and Formation policy can provide workflow
-settings but cannot set a personal presentation language, connection
-endpoint, or credential input. Register each policy key
-with its owner so adding a feature does not change the discovery rules:
+Resolve the settings registered for each supplied layer. Repository
+policy and typed Formation policy inputs cannot set a personal
+presentation language, connection endpoint, or credential input. The
+table describes setting types and their owners. Runtime consumers for
+Formation references, guidance, and shipping policy are tracked separately.
 
 | Section | Owner | Version 1 policy |
 | --- | --- | --- |
@@ -115,15 +115,12 @@ Here `shipper` is an ID in the selected Formation definition. The example
 does not change the user's display preferences.
 
 Version 1 user TOML accepts the registry's user-layer workflow defaults.
-The explicit server deployment file supplies server-side defaults for
-`shipping.automatic` and `shipping.checks`, above system defaults and
-below repository policy. Remote user files never supply server defaults. Overlay scalar settings and
-Role guidance by key. Replace check selection as one policy rather than
-combining rules from separate layers. Review requirements come only
-from the repository's classification of the candidate changes. There
-is no coordinator declaration that waives review. If a repository
-policy cannot classify a change, refer the exception to the coordinator
-and require independent review. See [Review requirements](../../../docs/architecture/nodes-and-checks.md#review-requirements).
+The resolver accepts separate server-side defaults for `shipping.automatic`
+and `shipping.checks`, above system defaults and below repository policy.
+Remote user files never supply server defaults. Overlay scalar settings and
+Role guidance by key. Replace check selection as one policy. Review settings
+are repository inputs to the resolver. Applying them to an actual
+Candidate is part of the repository shipping policy follow-up.
 
 A verification section can set `selector` or `rules`. Setting both is
 an error. An unconfigured selection or an unclassified path uses
@@ -131,30 +128,14 @@ an error. An unconfigured selection or an unclassified path uses
 suite when absent. Stop at preflight if neither full-suite entry point
 is available when required.
 
-### Interpret automatic shipping as acceptance and handoff
+### Separate policy settings from execution
 
-In v0.0.2, the coordinator explicitly accepts each eligible Candidate.
-The automatic path described below follows after v0.0.2.
-
-With `shipping.automatic = true`, Formation records `candidate_accepted`
-for a candidate meeting its repository requirements and hands it to the
-shipper Role. The server runs this Formation workflow. With the setting
-false, the coordinator makes the acceptance decision for each eligible
-candidate. Both paths preserve the existing review, verification, and
-integration gates. Merge and push are manual in v0.0.2. Their automation
-belongs to separate future settings.
-
-For a candidate's shipping decision, read the policy from its fixed
-integration base, not from its head or a dirty worktree. Record the
-revision and chosen path with the evidence. This lets an integrated policy
-change affect subsequent candidates without letting a candidate exempt
-itself. Policy selects checks through the existing execution boundary and
-does not confer permissions. Repository check settings live only in `[shipping.checks]`.
-The resolver does not read the old `.azami/verify.toml` path. Existing repository selectors continue to receive a fixed
-`base..head` range.
-[ADR 0008](../../../docs/adr/0008-separate-formation-from-integration.md)
-defines Candidate acceptance, Integration, and Assignment closure. This
-change defines how to select and resolve the policy inputs for acceptance.
+The resolver accepts and explains `shipping.automatic` and review and
+check settings. Hosts must wire those values to Candidate decisions.
+[Repository shipping policy](../configure-repository-shipping-policy/tasks.md)
+tracks reading policy at the fixed Integration base, enforcement and
+check execution. [Manual Integration](../record-manual-integration/proposal.md)
+defines the corresponding acceptance, handoff, and Git outcome records.
 
 ### Keep presentation, communication, and artifact languages independent
 
@@ -171,55 +152,22 @@ tags. It cannot set a presentation language. Keep user-provided content
 and identifiers as received. Deliver the two repository language rules as
 guidance to Members rather than translating Message or Assignment bodies.
 
-### Resolve Formation references and deliver guidance
+### Keep references and typed Formation policy at the host boundary
 
-Keep `[formation]` for definition selection. It is evaluated before the
-selected definition contributes its `[workflow]` overlay, so the two
-operations can remain independent. An explicit Formation selection
-overrides `formation.definition`.
-Resolve that path and guidance paths from the selected repository root,
-including when the policy file is under `.config/`. Accept regular files
-of the declared type confined to the repository. Reject absolute paths,
-traversal, symbolic links, missing files, and unknown Role IDs when resolving
-the policy. Read the referenced content at the selected revision. The
-Formation parser owns validation of the definition and its Role IDs.
-Version 1 accepts an optional `[workflow]` table whose permitted
-subtables are `[workflow.language]`, `[workflow.guidance]`,
-`[workflow.shipping]` and `[workflow.shipping.checks]`. The pure parser recognizes the table and
-preserves its content and locations. The host submits it to
-`azami-config`, which validates the registered scope and types and
-resolves the overlay. The table permits workflow settings only. A
-definition cannot use it to select another Formation, declare a lock,
-or set review classification. The two packages have no dependency edge. For example, `[workflow.shipping]` applies to the
-same key as `[shipping]` in repository policy.
+The shared resolver parses `formation.definition` and guidance references
+as settings. Its configuration validator can parse a standalone
+`[workflow]` table from Formation TOML and return a typed layer with
+source positions. The resolver can accept that layer when supplied by a
+caller. The Formation domain and configuration crate remain independent.
+[Repository shipping policy](../configure-repository-shipping-policy/tasks.md)
+tracks connecting the Formation parser and host, resolving references,
+recording policy provenance at Run start, and delivering guidance.
 
-The host records the resolved policy and source revision at Run start.
-When a Member is seated, deliver the common seating guidance, then the
-guidance for that Member's Role. When issuing an Assignment, attach the
-common Assignment rules and leave the issuer's body intact. Seating a new
-Member in the same Role delivers that Role's guidance to the new Member.
-Missing optional guidance contributes nothing. Treat Markdown as delivered
-text and keep access checks and command execution in their existing
-boundaries.
+### Explain lock declarations
 
-### Constrain permission-sensitive overrides
-
-Set `policy.locked_keys` in the server deployment settings to constrain
-server policy. A lock on `shipping.automatic` constrains automatic
-acceptance once that behavior is available after v0.0.2. Set it in the user's local settings
-to constrain that person's own CLI and picker actions. Each operation
-applies the lock for its execution context. A local lock cannot change
-server policy, and a deployment lock cannot change the local resolver's
-personal policy.
-
-Protect `shipping.automatic` against an unauthorized override. For
-locked review and check keys, reject changes that weaken applicable
-requirements. A review lock preserves the repository classification and
-adds no exemption. A check lock prevents omission of a required suite
-or check. Reject a replacement selector that cannot demonstrate
-preservation. If the lock source does not provide a permitted policy
-value, use the inherited value as the baseline. Report the locking
-source in explain.
+The shared resolver reports `policy.locked_keys` declarations separately
+from the origins of effective settings. [Repository shipping policy](../configure-repository-shipping-policy/tasks.md)
+tracks enforcing each lock in its deployment or local-user context.
 
 ### Keep authorization and transport in their owning features
 
@@ -364,7 +312,7 @@ Repository policy appears only when the invocation has a repository
 context, together with the winning system, user, repository, Formation,
 environment, option, or default source. Use `global` for system/user
 workflow defaults with a layer and file identifier, `server` for a
-deployment file, and `lock` for the constraint. Keep the effective
+deployment source, and `lock` for the declared constraint. Keep the effective
 value's winning source alongside lock metadata. JSON uses stable keys and source identifiers,
 independently of the terminal language. For a configured server origin,
 the explanation can identify the selected Client credential source by kind

@@ -49,8 +49,8 @@
   fixed refs, and fresh coordinator acceptance.
 - `extend-run-lifecycle` 2.2 → 1.3, 2.2–2.3, and 3.1–3.3: Shipper handoff,
   vacancy and fallback, verified causation, stops, and withdrawal. The
-  Formation declaration and start/replay portion is tracked in lifecycle
-  task 1.5 under [Deferred after v0.0.2](../extend-run-lifecycle/tasks.md#deferred-after-v002).
+  Formation declaration and start/replay portion is tracked in
+  [repository shipping policy task 1.2](../configure-repository-shipping-policy/tasks.md#1-wire-formation-policy-inputs).
 - `extend-run-lifecycle` 2.4 → 3.5: published closure and cleanup contract.
 - `extend-run-lifecycle` 2.1a → 1.3a and 3.1a: policy-qualified automatic
   acceptance and deployment locks, without automated Git writes.

@@ -2,7 +2,10 @@
 
 The [configuration requirements](specs/shared-config/spec.md) define
 precedence and validation. System and user are the global layers.
-Repository and Formation are workflow layers. Invocation options and
+Repository and typed Formation inputs are workflow layers. The tables
+describe the resolver schema and provenance. The host wiring and
+enforcement of Formation overrides, Candidate policy, and locks is
+tracked in [repository shipping policy](../configure-repository-shipping-policy/tasks.md). Invocation options and
 environment variables apply only to keys registered for those sources.
 Unknown keys are rejected in each TOML schema. The owner column names
 the feature that defines the value's meaning and validation.
@@ -49,8 +52,8 @@ for when the Worker can use Herdr text handoff.
 to the Shipper Role after v0.0.2. In v0.0.2 the key resolves normally
 for configuration explanation, and the coordinator accepts eligible
 Candidates. Repository review classification cannot be overridden by a
-Formation or invocation. Server locks constrain automatic acceptance.
-Local user locks constrain that person's CLI and picker actions.
+Formation or invocation. Server locks will constrain automatic acceptance.
+Local user locks will constrain that person's CLI and picker actions once the follow-up is implemented.
 The server deployment schema accepts its own `[policy]` section and
 can supply server-side defaults for `shipping.automatic` and
 `shipping.checks`. These values override system defaults for the server

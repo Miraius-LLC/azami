@@ -35,12 +35,6 @@ Integration admission from task 2.3.2a moved to [manual Integration task 2.5](..
 ## Deferred after v0.0.2
 
 - [ ] 1.1a (MCP) Serve the MCP lifecycle entry points through the shared application operations.
-- [ ] 1.5 Validate the optional Shipper Role in the Formation definition.
-  Record `shipper_role_declared` at Run start and recover the Role
-  during replay. Preserve host validation of `[workflow]` when wiring
-  this contract. This task preserves the declaration portion of former
-  task 2.2. Track it here until the planned
-  `configure-repository-shipping-policy` change is created.
 - [ ] 2.3.2b (Post-release compatibility) Preserve Worker heartbeats during Delivery deferral when the peer lacks input admission.
 - [ ] 2.3.2c (Post-release observability) Let shared client callers recover the unresolved Delivery ID from a typed closure rejection.
 - [ ] 2.3.2d (Post-release Worker shutdown) Finish reading already accepted local hook connections before disconnecting.
@@ -49,6 +43,8 @@ Integration admission from task 2.3.2a moved to [manual Integration task 2.5](..
 - [ ] 2.3.2g (Post-release receipt recovery) Retain accepted hook Receipts through subscription disconnects and resume pending submissions with their original command IDs after reconnecting.
 - [ ] 2.3.2h (Post-release reader compatibility) Hold terminal Run Receipts while the reader registry blocks the event version, and continue heartbeats and unrelated Receipt processing.
 
-Candidate and Integration work from tasks 2.1, 2.2, 2.4, and 2.1a now belongs
-to [manual Integration](../record-manual-integration/tasks.md), with the
-exception of the declaration and start/replay work tracked in task 1.5.
+Former task 1.5 (Shipper declaration, start/replay, and host workflow
+validation) moved to
+[repository shipping policy task 1.2](../configure-repository-shipping-policy/tasks.md#1-wire-formation-policy-inputs).
+The remaining Candidate and Integration work from tasks 2.1, 2.2, 2.4,
+and 2.1a belongs to [manual Integration](../record-manual-integration/tasks.md).

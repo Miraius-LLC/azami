@@ -101,9 +101,9 @@ other Roles. Write `run_started_with_communication` and the associated
 `member_seated_with_actor` Events as one command. All new seating
 writes use the tagged actor, including additions to an existing Run.
 Replay reads legacy `run_started` without a stored tag. The server assigns
-the Run and Member identifiers once. The Shipper declaration is deferred
-after v0.0.2 (task 1.5). When that declaration is supported, include
-`shipper_role_declared` in the same command if a Shipper Role is configured.
+the Run and Member identifiers once. The optional Shipper declaration
+and its start/replay record are tracked in
+[repository shipping policy](../configure-repository-shipping-policy/tasks.md#1-wire-formation-policy-inputs).
 
 A confirmed plan can add, remove, transfer, and explicitly reseat Members.
 An addition targets a Role that is vacant at the end of withdrawals. A
@@ -194,7 +194,6 @@ at the same Run end boundary.
 | `member_transferred` | Lifecycle actor, Role, outgoing Member, successor Member and session identity | Replace the occupant and transfer Role authority. |
 | `member_reseated` | Lifecycle actor, Member, source Role, destination Role | Move the same Member and session within the Run. |
 | `assignment_handed_over` | Existing handover fields | Assign the named open Assignment to the successor. |
-| `shipper_role_declared` | Declared Role | Recover the optional integration Role for the Run. |
 | `assignment_closed` | Existing closure payload with the coordinator Member in `by` | Replay historical closures and close non-code work on coordinator acceptance. |
 | `assignment_handed_over_by_operator` | Operator actor, Assignment, successor Member | Record explicit handover during an Operator's transfer. |
 | `run_ended` | Lifecycle actor | Mark the Run ended and expire its active seating authority. |

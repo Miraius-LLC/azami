@@ -30,9 +30,6 @@ make the final state recoverable after restart.
 
 ### Modified Capabilities
 
-- `formation-definition`: Accept an optional root Shipper Role after
-  v0.0.2. Task 1.5 tracks the declaration and its start/replay contract.
-
 - `formation-run-lifecycle`: Add explicit commands for leaving a Role,
   transferring a Role and its open work, and ending a Run.
 
