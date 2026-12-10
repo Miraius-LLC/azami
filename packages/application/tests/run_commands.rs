@@ -526,14 +526,18 @@ async fn assigns_and_reports_only_for_the_authorized_current_member() {
         command_id: "new-close",
         ..retry
     };
-    assert!(matches!(
-        lifecycle
-            .close_assignment(&new_close, &leader, &assignment.id)
-            .await,
-        Err(RunCommandError::Ledger(LedgerError::AssignmentClosure(
-            azami_formation::TransitionError::AssignmentClosed
-        )))
-    ));
+    let rejected = lifecycle
+        .close_assignment(&new_close, &leader, &assignment.id)
+        .await;
+    assert!(
+        matches!(
+            rejected,
+            Err(RunCommandError::Ledger(LedgerError::AssignmentClosure(
+                TransitionError::AssignmentClosed
+            )))
+        ),
+        "expected the already-closed rejection after a command ID conflict, got {rejected:?}"
+    );
     let settled_history = storage.read_run_events(&run).await.unwrap();
     assert_eq!(settled_history.len(), events.len() + 1);
     let RunPrincipal::Member {

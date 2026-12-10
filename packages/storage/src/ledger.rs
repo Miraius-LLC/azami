@@ -415,25 +415,28 @@ impl Storage {
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(|_| LedgerError::Write)?;
-        let authenticated =
-            crate::workers::authenticate_sqlite(&mut *transaction, origin, worker_digest)
-                .await
-                .map_err(|_| LedgerError::Read)?;
-        if authenticated.as_deref() != Some(node) {
-            return Err(LedgerError::WorkerCredentialRejected);
+        let outcome = async {
+            let authenticated =
+                crate::workers::authenticate_sqlite(&mut *transaction, origin, worker_digest)
+                    .await
+                    .map_err(|_| LedgerError::Read)?;
+            if authenticated.as_deref() != Some(node) {
+                return Err(LedgerError::WorkerCredentialRejected);
+            }
+            let current: Option<i64> = sqlx::query_scalar(
+                "SELECT MAX(sequence) FROM azami_ledger_events WHERE run_id = ?",
+            )
+            .bind(&run.0)
+            .fetch_one(&mut *transaction)
+            .await
+            .map_err(|_| LedgerError::Read)?;
+            if current != Some(sequence) {
+                return Err(LedgerError::SeatBindingChanged);
+            }
+            Ok(issue())
         }
-        let current: Option<i64> =
-            sqlx::query_scalar("SELECT MAX(sequence) FROM azami_ledger_events WHERE run_id = ?")
-                .bind(&run.0)
-                .fetch_one(&mut *transaction)
-                .await
-                .map_err(|_| LedgerError::Read)?;
-        if current != Some(sequence) {
-            return Err(LedgerError::SeatBindingChanged);
-        }
-        let output = issue();
-        transaction.commit().await.map_err(|_| LedgerError::Write)?;
-        Ok(output)
+        .await;
+        finish_sqlite_write(transaction, outcome).await
     }
 
     /// Records one Worker deferral per Delivery, independent of caller command IDs.
@@ -498,21 +501,7 @@ impl Storage {
             Ok(Some(event_id))
         }
         .await;
-        match outcome {
-            Ok(event_id) => {
-                transaction.commit().await.map_err(|_| LedgerError::Write)?;
-                Ok(event_id)
-            }
-            Err(rejected) => {
-                // The next writer may get a different pooled connection. Wait
-                // for SQLite to release the write transaction before returning.
-                transaction
-                    .rollback()
-                    .await
-                    .map_err(|_| LedgerError::Write)?;
-                Err(rejected)
-            }
-        }
+        finish_sqlite_write(transaction, outcome).await
     }
 
     /// Finds an existing Delivery in the authenticated Worker's Node.
@@ -923,7 +912,7 @@ fn apply_single(mut run: Run, entry: &NewLedgerEvent) -> Result<Run, LedgerError
 async fn append_command(
     pool: &SqlitePool,
     entries: &[NewLedgerEvent],
-    mut write: CommandWrite<'_>,
+    write: CommandWrite<'_>,
 ) -> Result<LedgerCommandResult, LedgerError> {
     let first = entries.first().ok_or(LedgerError::InvalidCommand)?;
     let command = first
@@ -932,9 +921,7 @@ async fn append_command(
         .filter(|id| !id.trim().is_empty())
         .ok_or(LedgerError::InvalidCommand)?;
     let run = &first.event.run;
-    let content = write.take_content();
     let actor = write.actor();
-    let formation_order = matches!(write, CommandWrite::Seating(_));
     if entries.iter().any(|entry| {
         entry.command_id.as_deref() != Some(command)
             || &entry.event.run != run
@@ -948,14 +935,50 @@ async fn append_command(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|_| LedgerError::Write)?;
-    if let Some(range) = recorded_range(&mut transaction, command).await? {
+    let outcome = append_in_transaction(&mut transaction, entries, first, command, write).await;
+    finish_sqlite_write(transaction, outcome).await
+}
+
+async fn finish_sqlite_write<T>(
+    transaction: Transaction<'_, Sqlite>,
+    outcome: Result<T, LedgerError>,
+) -> Result<T, LedgerError> {
+    match outcome {
+        Ok(result) => {
+            transaction.commit().await.map_err(|_| LedgerError::Write)?;
+            Ok(result)
+        }
+        Err(rejected) => {
+            // Release the SQLite writer before a subsequent operation can
+            // use a different pooled connection.
+            transaction
+                .rollback()
+                .await
+                .map_err(|_| LedgerError::Write)?;
+            Err(rejected)
+        }
+    }
+}
+
+async fn append_in_transaction(
+    transaction: &mut Transaction<'_, Sqlite>,
+    entries: &[NewLedgerEvent],
+    first: &NewLedgerEvent,
+    command: &str,
+    mut write: CommandWrite<'_>,
+) -> Result<LedgerCommandResult, LedgerError> {
+    let run = &first.event.run;
+    let content = write.take_content();
+    let actor = write.actor();
+    let formation_order = matches!(write, CommandWrite::Seating(_));
+    if let Some(range) = recorded_range(transaction, command).await? {
         if let CommandWrite::BoundMember { expected, .. } = &write
             && matches!(
                 first.event.transition,
                 RunTransition::CloseAssignment { .. }
             )
         {
-            let history = read(&mut *transaction, run, i64::MAX).await?;
+            let history = read(&mut **transaction, run, i64::MAX).await?;
             let projection = Run::replay(
                 &history
                     .into_iter()
@@ -971,8 +994,8 @@ async fn append_command(
                 expected,
             )?;
         }
-        let result = replay_result(
-            &mut transaction,
+        return replay_result(
+            transaction,
             command,
             entries,
             actor,
@@ -980,9 +1003,7 @@ async fn append_command(
             range,
             write.reserves_delivery(),
         )
-        .await?;
-        transaction.commit().await.map_err(|_| LedgerError::Write)?;
-        return Ok(result);
+        .await;
     }
 
     if entries.iter().any(|entry| {
@@ -1008,13 +1029,13 @@ async fn append_command(
             SCHEMA_VERSION
         };
         if is_gated(kind, version) && kinds.insert((kind, version)) {
-            require_active(&mut transaction, kind, version).await?;
+            require_active(transaction, kind, version).await?;
         }
     }
 
     let reserve_delivery = write.take_delivery_reservation();
     let mut projection = project_command(
-        &mut transaction,
+        transaction,
         entries,
         first,
         write,
@@ -1027,7 +1048,7 @@ async fn append_command(
             GatedEventKind::DeliveryDeferred,
             GatedEventKind::DeliveryOfferReserved,
         ] {
-            require_active(&mut transaction, event.name(), SCHEMA_VERSION).await?;
+            require_active(transaction, event.name(), SCHEMA_VERSION).await?;
         }
         let registration = assignment_delivery(first, command, &projection)?;
         let RunTransition::RegisterDelivery {
@@ -1075,9 +1096,9 @@ async fn append_command(
     };
     let mut sequences = Vec::with_capacity(entries.len());
     for entry in entries.into_iter().chain(delivery_events.iter().flatten()) {
-        let sequence = append(&mut *transaction, entry, actor, content.as_ref()).await?;
+        let sequence = append(&mut **transaction, entry, actor, content.as_ref()).await?;
         if let Some(content) = content.as_ref() {
-            content.insert(&mut transaction, sequence).await?;
+            content.insert(transaction, sequence).await?;
         }
         sequences.push(sequence);
     }
@@ -1089,10 +1110,9 @@ async fn append_command(
     .bind(&run.0)
     .bind(sequences.first())
     .bind(sequences.last())
-    .execute(&mut *transaction)
+    .execute(&mut **transaction)
     .await
     .map_err(|_| LedgerError::Write)?;
-    transaction.commit().await.map_err(|_| LedgerError::Write)?;
     Ok(LedgerCommandResult {
         sequences,
         projection,
@@ -1495,12 +1515,46 @@ async fn only_the_sqlite_ledger_supports_member_credentials() {
 
 #[cfg(test)]
 #[tokio::test]
-async fn rejected_worker_deferral_waits_for_writer_rollback() {
-    use azami_formation::Assignment;
+async fn rejected_ledger_writes_wait_for_writer_rollback() {
+    use azami_formation::{Assignment, Report, ReportId, ReportKind};
     use std::future::{Future, poll_fn};
     use std::sync::{Arc, mpsc};
     use std::task::Poll;
     use tokio::sync::Notify;
+
+    async fn observe_rollback<T>(
+        pool: &SqlitePool,
+        rejected: impl Future<Output = T>,
+    ) -> (bool, T) {
+        let rollback_entered = Arc::new(Notify::new());
+        let (finish_rollback, release) = mpsc::channel();
+        let mut connection = pool.acquire().await.unwrap();
+        connection.lock_handle().await.unwrap().set_rollback_hook({
+            let entered = Arc::clone(&rollback_entered);
+            move || {
+                entered.notify_one();
+                let _ = release.recv();
+            }
+        });
+        drop(connection);
+
+        tokio::pin!(rejected);
+        let returned_early = tokio::select! {
+            biased;
+            value = &mut rejected => Some(value),
+            () = rollback_entered.notified() => {
+                poll_fn(|cx| Poll::Ready(match rejected.as_mut().poll(cx) {
+                    Poll::Ready(value) => Some(value),
+                    Poll::Pending => None,
+                })).await
+            }
+        };
+        finish_rollback.send(()).unwrap();
+        match returned_early {
+            Some(result) => (true, result),
+            None => (false, rejected.await),
+        }
+    }
 
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("deferral.sqlite");
@@ -1598,12 +1652,12 @@ async fn rejected_worker_deferral_waits_for_writer_rollback() {
                 &event(
                     "assign",
                     "assign",
-                    actor,
+                    actor.clone(),
                     RunTransition::IssueAssignment {
                         by: member.clone(),
                         assignment: Assignment {
                             id: AssignmentId("task".into()),
-                            member,
+                            member: member.clone(),
                             summary: "Check the fixture".into(),
                             touching: vec![],
                             acceptance: vec!["Pass the check".into()],
@@ -1616,45 +1670,22 @@ async fn rejected_worker_deferral_waits_for_writer_rollback() {
             .await
             .unwrap();
 
-        let rollback_entered = Arc::new(Notify::new());
-        let (finish_rollback, release) = mpsc::channel();
-        let mut connection = pool.acquire().await.unwrap();
-        connection.lock_handle().await.unwrap().set_rollback_hook({
-            let entered = Arc::clone(&rollback_entered);
-            move || {
-                entered.notify_one();
-                let _ = release.recv();
-            }
-        });
-        drop(connection);
-
         let delivery = DeliveryId("delivery:assign".into());
         let reason = DeliveryDeferralReason::NoEligibleNativeRoute;
-        let rejected = storage.append_worker_delivery_deferral(
-            &delivery,
-            "node",
-            "wrong-generation",
-            reason,
-            2,
-        );
-        tokio::pin!(rejected);
-        let returned_early = tokio::select! {
-            biased;
-            value = &mut rejected => Some(value),
-            () = rollback_entered.notified() => {
-                poll_fn(|cx| Poll::Ready(match rejected.as_mut().poll(cx) {
-                    Poll::Ready(value) => Some(value),
-                    Poll::Pending => None,
-                })).await
-            }
-        };
-        finish_rollback.send(()).unwrap();
-        let rejection = if let Some(result) = returned_early {
-            early_rejections.push(url);
-            result
-        } else {
-            rejected.await
-        };
+        let (returned_early, rejection) = observe_rollback(
+            &pool,
+            storage.append_worker_delivery_deferral(
+                &delivery,
+                "node",
+                "wrong-generation",
+                reason,
+                2,
+            ),
+        )
+        .await;
+        if returned_early {
+            early_rejections.push(("deferral", url.clone()));
+        }
         assert_eq!(
             rejection,
             Err(LedgerError::DeliveryTransition(
@@ -1674,6 +1705,92 @@ async fn rejected_worker_deferral_waits_for_writer_rollback() {
                 .unwrap(),
             Some("worker-delivery-deferral:delivery:assign".into())
         );
+
+        let assignment = AssignmentId("task".into());
+        let report = event(
+            "report",
+            "report",
+            actor.clone(),
+            RunTransition::RecordReport {
+                assignment: assignment.clone(),
+                report: Report {
+                    id: ReportId("result".into()),
+                    kind: ReportKind::Result,
+                    by: member.clone(),
+                },
+            },
+        );
+        storage
+            .append_bound_member_command(&report, &binding)
+            .await
+            .unwrap();
+        let close = |command, assignment| {
+            event(
+                command,
+                command,
+                actor.clone(),
+                RunTransition::CloseAssignment {
+                    by: member.clone(),
+                    assignment,
+                },
+            )
+        };
+        storage
+            .append_bound_member_command(&close("close", assignment.clone()), &binding)
+            .await
+            .unwrap();
+        let conflicting_retry = close("close", AssignmentId("different".into()));
+        let (returned_early, rejection) = observe_rollback(
+            &pool,
+            storage.append_bound_member_command(&conflicting_retry, &binding),
+        )
+        .await;
+        if returned_early {
+            early_rejections.push(("closure replay conflict", url.clone()));
+        }
+        assert_eq!(rejection, Err(LedgerError::CommandConflict));
+        let new_close = close("new-close", assignment);
+        assert_eq!(
+            storage
+                .append_bound_member_command(&new_close, &binding)
+                .await,
+            Err(LedgerError::AssignmentClosure(
+                TransitionError::AssignmentClosed
+            ))
+        );
+
+        let origin = "https://worker.example.test";
+        let pairing_digest = [1; 32];
+        let worker_digest = [2; 32];
+        assert!(
+            storage
+                .create_worker_pairing("node", origin, &pairing_digest, 10)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            storage
+                .redeem_worker_pairing(origin, &pairing_digest, &worker_digest, 1)
+                .await
+                .unwrap(),
+            crate::workers::WorkerPairingOutcome::Enrolled("node".into())
+        );
+        for (digest, expected) in [
+            ([0; 32], LedgerError::WorkerCredentialRejected),
+            (worker_digest, LedgerError::SeatBindingChanged),
+        ] {
+            let (returned_early, rejection) = observe_rollback(
+                &pool,
+                storage.with_member_credential_snapshot(&run, 0, "node", origin, &digest, || {
+                    panic!("a rejected credential snapshot must not issue a credential");
+                }),
+            )
+            .await;
+            if returned_early {
+                early_rejections.push((expected.code(), url.clone()));
+            }
+            assert_eq!(rejection, Err::<(), _>(expected));
+        }
     }
     assert!(
         early_rejections.is_empty(),
