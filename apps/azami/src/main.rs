@@ -544,8 +544,16 @@ pub async fn formation_member_client(
         session,
         std::time::Duration::from_millis(settings.unary_deadline_ms.value.get()),
     )
-    .await;
-    member_client(settings, exchange)
+    .await
+    .map_err(|error| match error {
+        azami_worker::MemberCredentialExchangeError::ObservationTimedOut => {
+            Failure::MemberPreparationTimedOut
+        }
+        azami_worker::MemberCredentialExchangeError::Client(error) => {
+            Failure::MemberConnection(error)
+        }
+    })?;
+    member_client(settings, Ok(exchange))
 }
 
 fn enrolled_worker_client(origin: &str, unary_deadline_ms: u64) -> Result<Client, Failure> {

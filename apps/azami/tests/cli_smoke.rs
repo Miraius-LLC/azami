@@ -2175,26 +2175,52 @@ mod worker_connection {
         assert!(output.status.success(), "{output:?}");
         assert!(snapshot_delays.lock().unwrap().is_empty());
 
-        // The first observation succeeds. The fresh observation after the
-        // server prepares the credential is the one that exceeds its deadline.
-        snapshot_delays
-            .lock()
-            .unwrap()
-            .extend([Duration::ZERO, Duration::from_secs(4)]);
-        let output = timeout(
-            Duration::from_secs(3),
-            invoke("lead-pane", &member_status, None),
-        )
-        .await
-        .expect("rechecking the Herdr binding should have its own deadline")
-        .unwrap();
-        assert_eq!(output.status.code(), Some(7), "{output:?}");
-        assert!(snapshot_delays.lock().unwrap().is_empty());
-        assert!(
-            String::from_utf8_lossy(&output.stderr)
-                .contains(r#""code":"client_deadline_exceeded""#),
-            "{output:?}"
-        );
+        let english = "Preparing the Member credential timed out. Check the local Herdr session and the Worker connection.";
+        let japanese = "Member 資格情報の準備がタイムアウトしました。ローカルの Herdr セッションと Worker の接続を確認してください。";
+        for (language, json, message) in [
+            ("en", false, english),
+            ("ja", false, japanese),
+            ("ja", true, english),
+        ] {
+            // The observation after the server prepares the credential stalls.
+            snapshot_delays
+                .lock()
+                .unwrap()
+                .extend([Duration::ZERO, Duration::from_secs(4)]);
+            let mut prefix = vec!["--lang", language];
+            if json {
+                prefix.push("--json");
+            }
+            let output = timeout(
+                Duration::from_secs(3),
+                invoke_with_format("lead-pane", &prefix, &member_status, None),
+            )
+            .await
+            .expect("rechecking the Herdr binding should have its own deadline")
+            .unwrap();
+            assert_eq!(output.status.code(), Some(7), "{output:?}");
+            assert!(output.stdout.is_empty(), "{output:?}");
+            assert!(snapshot_delays.lock().unwrap().is_empty());
+            let stderr = std::str::from_utf8(&output.stderr).unwrap();
+            if json {
+                for field in [
+                    r#""code":"client_deadline_exceeded""#,
+                    r#""retry_safe":false"#,
+                    r#""next_commands":["azami worker --help"]"#,
+                    r#""exit_code":7"#,
+                    &format!(r#""message":"{message}""#),
+                ] {
+                    assert!(stderr.contains(field), "{stderr}");
+                }
+            } else {
+                assert_eq!(
+                    stderr,
+                    format!(
+                        "client_deadline_exceeded: {message}\nretry_safe: false\nnext: azami worker --help\n"
+                    ),
+                );
+            }
+        }
 
         let mut offers = worker.subscribe_deliveries().await.unwrap();
         let assign = [

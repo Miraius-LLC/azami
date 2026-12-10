@@ -5,6 +5,21 @@ use azami_plugin::{SessionId, TargetId, WorkerHost};
 
 use crate::observations::verify_local_binding;
 
+/// A failure while preparing or exchanging a Member credential.
+#[derive(Debug)]
+pub enum MemberCredentialExchangeError {
+    /// The local provider did not finish verifying the binding before its deadline.
+    ObservationTimedOut,
+    /// A failure classified by the shared client.
+    Client(ClientError),
+}
+
+impl From<ClientError> for MemberCredentialExchangeError {
+    fn from(error: ClientError) -> Self {
+        Self::Client(error)
+    }
+}
+
 /// Exchange a freshly verified local binding for the same Member's credential.
 ///
 /// Recovery calls this function again with the original Run and binding. It
@@ -18,7 +33,7 @@ pub async fn exchange_member_credential(
     pane: &TargetId,
     session: &SessionId,
     observation_deadline: Duration,
-) -> Result<Option<Credential>, ClientError> {
+) -> Result<Option<Credential>, MemberCredentialExchangeError> {
     let binding = MemberCredentialBinding {
         run_id: run_id.to_owned(),
         member_id: member_id.to_owned(),
@@ -33,7 +48,7 @@ pub async fn exchange_member_credential(
         verify_local_binding(host, pane, session),
     )
     .await
-    .map_err(|_| ClientError::DeadlineExceeded)?
+    .map_err(|_| MemberCredentialExchangeError::ObservationTimedOut)?
     .map_err(|_| ClientError::Unavailable)?;
     if !verified {
         return Ok(None);
@@ -43,6 +58,7 @@ pub async fn exchange_member_credential(
             .exchange_member_credential(binding, revision)
             .await?,
     )
+    .map_err(Into::into)
 }
 
 /// Request or recover a Member credential for the same authorized local

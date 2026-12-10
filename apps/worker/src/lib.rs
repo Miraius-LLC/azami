@@ -19,7 +19,9 @@ pub use delivery::{
     route_delivery, select_native_route,
 };
 pub use host::{ActiveHost, start_host};
-pub use member_credentials::{exchange_member_credential, request_member_credential};
+pub use member_credentials::{
+    MemberCredentialExchangeError, exchange_member_credential, request_member_credential,
+};
 pub use observations::{WorkerObservations, verify_local_binding};
 
 /// Shared server failure classification for this surface.
