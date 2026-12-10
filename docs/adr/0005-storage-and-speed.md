@@ -46,20 +46,12 @@ PostgreSQL supports connections and migrations, including with a direct
 Supabase connection. The Formation ledger operations on PostgreSQL remain
 pending.
 
-Store the [Phase 1 event envelope and facts](0004-delivery-and-state.md#phase-1-ledger-data)
-on every backend. The append-only event table is the source of truth.
-Use UUIDv7 for event and command IDs. Use the ledger's global sequence
-number to order events across nodes. Update current-state projections in
-the same transaction as the event append. Test that replay of the event
-table rebuilds those projections.
-
-Store message and report bodies and raw failure reason text in a separate
-content table with a digest, redaction state, and retention class. Redact
-secrets before writing. Content bodies may expire according to their
-retention class. Retain run and assignment metadata indefinitely, and
-keep the events sufficient to rebuild projections after content expires.
-Storage adapters implement full-text search for bounded `azami recall`
-results. Plugins handle exports for external analysis.
+All Ledger backends follow the [Event envelope, Projection, and retention
+contract in ADR 0004](0004-delivery-and-state.md#phase-1-ledger-data).
+The original identifier design chose UUIDv7. The v0.0.2 command contract
+uses opaque client-chosen Command IDs, including CLI-generated IDs with
+an operation prefix. See the [glossary](../../CONTEXT.md#clients-and-workers)
+for the retry contract.
 
 Use maintained libraries for general-purpose capabilities. Azami defines
 the event envelope, projections, and database-row leases because they
@@ -98,7 +90,7 @@ The `clap` command definitions are the CLI specification. Derive help and
 shell completion from those definitions. Evaluate spec-first tooling
 such as `jdx/usage` during CLI implementation.
 
-#### Phase 1
+#### Baseline in use
 
 | Component | Purpose |
 | --- | --- |
@@ -110,17 +102,14 @@ such as `jdx/usage` during CLI implementation.
 | `subtle` | Compare bearer token hashes in constant time. |
 | `rustls` | Provide TLS for remote connections. |
 | `axum-server` | Serve the axum application over TLS. |
-| `sysinfo` | Collect Node resource measurements for Worker reports. |
 | `prometheus-client` | Serve metrics at `/metrics` with typed label sets that exclude identifiers. |
-| `turmoil` | Test restarts and network partitions with deterministic simulations. |
 | `proptest` | Generate lifecycle histories to verify deterministic ledger replay in tests. |
 | `toml` | Parse TOML configuration. |
 | `serde_spanned` | Keep source spans for configuration validation errors. |
 | `thiserror` | Define typed errors that map to stable error codes. |
-| `keyring-core` | Store client tokens through the operating system's credential store. |
-| `atomic-write-file` | Write the private token file atomically. |
+| `keyring` 3 | Use the operating system credential store where available. |
 | `cargo-deny` | Check dependency licenses and security advisories. |
-| `uuid` with UUIDv7 | Generate IDs for Events and commands. |
+| `cargo-dist` | Build release archives and checksums. See the [release guide](../release.md). |
 
 The Worker interacts with Herdr through its public OpenRPC API and JSON
 Schema. Read the agent status reported with OSC 7501 through that API.
@@ -132,7 +121,9 @@ scraping. [Herdr's API and program status documentation](https://herdr.dev/core/
 | Component | Purpose |
 | --- | --- |
 | `clap_complete` | Generate static shell completion from the CLI definitions. |
-| `cargo-dist` | Build archives and checksums for GitHub Releases. |
+| `sysinfo` | Proposed collection of fuller Node resource measurements. |
+| `turmoil` | Proposed deterministic restart and network-partition simulation. |
+| `atomic-write-file` | Proposed helper for writing private credential files atomically. |
 | `rmcp` | Implement the MCP surface in `apps/mcp`. |
 | `cargo-semver-checks` | Check compatibility of the public `azami-plugin` crate across releases. |
 

@@ -37,8 +37,9 @@ release process generates the Homebrew formula for a separate tap repository.
 
 Install one `azami` executable. The `azami server` and `azami worker`
 subcommands start the central server and the Worker, respectively.
-The same executable will serve the web UI through the server and
-provide an MCP endpoint over standard input and output when the tools ship.
+The same executable will serve the Web UI through the server and
+provide an MCP endpoint over standard input and output when those surfaces
+ship. Both are planned in v0.0.2.
 
 `apps/cli`, `apps/server`, `apps/worker`, and `apps/mcp` are libraries
 with the dependency boundaries below. Only the thin `azami` binary crate
@@ -49,11 +50,11 @@ the web UI, and bundled plugins.
 
 | Crate | Responsibility |
 | --- | --- |
-| `apps/azami` | Assemble the executable and wire the applications, Web UI, and bundled providers together. |
-| `apps/cli` | Present command-line operations and host the interactive picker. |
-| `apps/mcp` | Expose central server operations as MCP tools. |
+| `apps/azami` | Assemble the executable and wire the available application surfaces and bundled providers. |
+| `apps/cli` | Present command-line operations. Hosts the planned interactive picker. |
+| `apps/mcp` | Reserved for exposing central server operations as MCP tools. |
 | `apps/server` | Own the central API, authenticated request and Worker connection boundaries, and observation projection. |
-| `apps/web` | Present central server data and operations through the Web UI. |
+| `apps/web` | Reserved for presenting central server data and operations through the Web UI. |
 | `apps/worker` | Maintain the Node's connection and carry out local observations, evidence collection, and delivery for the server. |
 | `packages/agent-runtime` | Define and validate agent runtime descriptors. |
 | `packages/application` | Run authenticated Formation use cases and coordinate domain transitions, persistence, and hooks. |
@@ -66,7 +67,7 @@ the web UI, and bundled plugins.
 | `packages/protocol` | Define and generate the central API types, services, and protocol versions. |
 | `packages/storage` | Provide transactions and SQLite or PostgreSQL adapters for the deployment's single database. |
 | `domain/formation` | Own the pure Formation vocabulary, models, and invariants. |
-| `plugins/herdr` | Implement native Herdr I/O and provide the manifest for Herdr actions. |
+| `plugins/herdr` | Implement Herdr I/O and register the bundled startup action. The UI manifest is planned. |
 
 [ADR 0005](0005-storage-and-speed.md) defines the storage boundary, including
 direct PostgreSQL connections for Supabase. [ADR 0006](0006-plugins.md)
@@ -90,10 +91,10 @@ decisions and durable Formation state.
 
 ### CLI and picker
 
-The CLI command handlers and picker use the server's projections and Run
-commands through the shared client. Command handlers own arguments and
+The CLI command handlers use the server's projections and Run commands
+through the shared client. The planned picker uses the same boundary. Command handlers own arguments and
 terminal output. The picker owns its editable draft, keyboard input, and
-confirmation. The CLI can launch the picker through an entry point. Each
+confirmation. The design provides a CLI entry point for the picker. Each
 uses shared client operations directly, without importing the other's
 handlers or view resolution. The server decides whether a submitted
 command can update a Run.

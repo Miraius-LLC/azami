@@ -13,10 +13,10 @@ Phase 1 because they cannot be reconstructed after the fact.
 ### Worker and delivery
 
 A Worker is a thin daemon on a Node. It observes terminal panes,
-delivers messages from the server, and returns receipts. The server owns
-the ledger, assignments, and decisions about when to wake agents. The
-server handles liveness through heartbeats, lease expiry, and loss
-detection. A Watchdog plugin handles deeper diagnosis and recovery policy.
+accepts Deliveries from the server, and returns Receipts. The server owns
+the Ledger, Assignments, and wake decisions. Heartbeats and Lease expiry
+support liveness detection. A planned Watchdog plugin owns deeper diagnosis
+and recovery policy.
 
 Workers connect outbound to the server. Deliveries arrive on a Connect
 server stream. Workers send receipts and observations via unary calls and
@@ -39,22 +39,25 @@ agent accepted the input.
 
 ### Updates and leases
 
-Repositories, nodes, plugins, and allow lists are registry data in the
-database. Changes take effect on the next request without a restart.
+The registry design stores Repositories, Nodes, plugins, and allowlists
+in the database and applies changes on the next request. v0.0.2 keeps
+the current Worker connection Lease in the server registry. See
+[Nodes and checks](../architecture/nodes-and-checks.md) for current
+Worker reports and the planned capacity Leases.
 Rolling replacement of a server or worker requires no global drain.
 The ledger preserves in-flight work, the handshake handles supported
 version skew, and reconnecting workers reconcile interrupted deliveries.
 Replacing a server while assignments and deliveries are in flight must
 preserve them without loss or duplication.
 
-A lease is a database row with a holder identity and an expiry. Anyone
-can inspect who holds it and when it expires. Expired leases are released
-automatically.
+The planned capacity Lease is a database row with an inspectable holder
+identity and expiry. Expired Leases are released automatically.
 
 ### Load, failure, and preflight
 
-Reserve node resources for heavy work such as builds, tests, and checks.
-The server enforces a concurrency limit per node and queues excess work.
+The [check execution design](../architecture/nodes-and-checks.md) reserves
+Node resources for heavy work and owns the queuing rules. This is planned
+for a later phase.
 
 A failing test or check, a timeout, and resource exhaustion have distinct
 result codes. Timeouts and resource exhaustion are retryable. Either can
@@ -68,7 +71,12 @@ continue while it is in effect.
 
 ### Phase 1 ledger data
 
-1. **Common event envelope.** Every backend stores the same fields:
+This section records the target Ledger contract. The
+[v0.0.2 roadmap](../roadmap/v0-0-2.md) describes release scope, and
+[ADR 0005](0005-storage-and-speed.md#ledger-and-retention) records backend
+availability.
+
+1. **Common Event envelope.** The schema is shared across backends:
    `event_id`, a global sequence number, `run_id`, `assignment_id`, type,
    `schema_version`, `occurred_at` from the server clock, `source_at` from
    the source clock, actor (Member, Role, and agent session identifiers),
@@ -93,15 +101,18 @@ continue while it is in effect.
 6. **Candidate and review evidence.** Record the repository, base and head
    commits, reviewer, verdict, and typed evidence references. Record
    which checks ran and why they were selected.
-7. **Node resource history.** Retain resource reports as a time series
-   with one event per handshake.
+7. **Node resource history.** The planned durable history retains one Event
+   per handshake. Current observations are described in
+   [Nodes and checks](../architecture/nodes-and-checks.md).
 8. **Usage.** Record token and time usage with `known`, `unknown`, or
    `not_applicable` status and a confidence level. Keep the record even
    when all values are unknown.
-9. **Content and retention.** Keep message and report bodies in a separate
+9. **Content and retention.** Keep Message and report bodies in a separate
    content table with a digest, redaction state, and retention class.
-   Bodies may expire under their retention policy. Run and assignment
-   metadata are retained indefinitely.
+   Bodies may expire under their retention policy. Run and Assignment
+   metadata are retained indefinitely. v0.0.2 stores report bodies in
+   dedicated content storage. General Message and failure-reason retention
+   are planned.
 10. **Versions at run start.** Record the azami version, Formation
     definition digest, and policy version for before-and-after comparisons.
 
@@ -112,9 +123,9 @@ the CLI, web UI, or a hook.
 
 Redact secrets before writing. Store neither raw arguments, environment
 variables, nor raw provider responses. Agents search history with the
-top-level `azami recall <text>` command and receive bounded JSON. Storage
-adapters handle full-text search. Plugins handle exports such as OTLP
-and JSONL.
+planned top-level `azami recall <text>` command and receive bounded JSON.
+Storage adapters own the planned full-text search. Plugins own future
+exports such as OTLP and JSONL.
 
 ## Alternatives
 

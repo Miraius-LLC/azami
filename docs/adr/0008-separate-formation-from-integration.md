@@ -10,6 +10,13 @@ without taking the coordinator away from people and active work.
 
 ## Decision
 
+The division between Formation and Integration is the architectural
+decision. The original release design below assigned Candidate acceptance
+and manual Integration evidence to v0.0.2. Those operations remain
+planned as of v0.0.2. See the [release roadmap](../roadmap/v0-0-2.md)
+and the [manual Integration tasks](../../openspec/changes/record-manual-integration/tasks.md)
+for implementation scope.
+
 ### Domain boundaries
 
 Formation owns Roles, Members, Runs, Assignments, reports, and the acceptance
@@ -31,7 +38,7 @@ The handoff keeps three kinds of Ledger records distinct.
 | Record | Event and responsibility |
 | --- | --- |
 | Candidate acceptance | Formation publishes `candidate_accepted` to authorize Integration. It identifies the Candidate, its fixed revisions, the repository, the target ref, and the authorization. |
-| Integration outcome | The integration side records `integration_landed` with the verified target revision or `integration_stopped` with a reason code when intervention is needed. In v0.0.2 the server records the outcome from its verification. |
+| Integration outcome | The integration side records `integration_landed` with the verified target revision or `integration_stopped` with a reason code when intervention is needed. In the first manual workflow the server records the outcome from its verification. |
 | Assignment closure | Formation records the `assignment_closed` fact for a verified landing. The Ledger kind is `assignment_closed_after_landing`, whose `causation_id` references the `integration_landed` Event. The existing `assignment_closed` Ledger kind retains its Member-attributed v1 payload. |
 
 Formation tracks the Assignment from the outcome. Integration uses the
@@ -47,10 +54,10 @@ selection and supersedes the separate verification file in the original
 ADR 0007 design.
 Formation applies the policy as follows.
 
-- In v0.0.2, the coordinator decides whether to accept each eligible
-  Candidate. After v0.0.2, when the evidence satisfies policy and
-  `shipping.automatic` is on, Formation can record `candidate_accepted`
-  and hand the Candidate to the shipper automatically.
+- In the planned manual workflow, the coordinator decides whether to
+  accept each eligible Candidate. A subsequent automatic workflow can
+  record `candidate_accepted` when the evidence satisfies policy and
+  `shipping.automatic` is on, and hand the Candidate to the Shipper Member.
 - Reject automatically and return the result to the Member when the
   evidence establishes a policy failure.
 - Keep the Candidate pending while evidence is unavailable or
@@ -65,13 +72,12 @@ When automatic acceptance becomes available after v0.0.2, the server
 deployment can lock `shipping.automatic` to govern it. Local configuration
 locks apply only to the user's own CLI or picker actions.
 
-The shipper Role is a Formation Role. An agent or an automated service
-can occupy it as a Member. In v0.0.2, a Member in this Role performs the
-integration. azami records the Candidate, check results, and Git
-confirmation that it is integrated in the Ledger. The separate Integration
-domain is deferred. In v0.0.2,
-repositories using azami for Integration must use fast-forward merges or
-merge commits so the Candidate head remains in the target's history.
+The Shipper Role is a Formation Role. An agent or an automated service
+can occupy it as a Member. In the planned manual workflow, a Shipper
+Member performs Integration. azami records the Candidate, check results,
+and verified landing in the Ledger. The separate Integration domain
+is deferred. The manual workflow requires fast-forward merges or merge
+commits so the Candidate head remains in the target's history.
 Squash and rebase integration are deferred to a later version of the
 integration domain. Automated merge and push operations are also deferred
 and will have a separate configuration key.
@@ -113,5 +119,5 @@ changes.
   behind the coordinator. Automatic acceptance delegates routine decisions
   to the policy, with coordinator decisions for exceptions. Deployments
   can opt into per-Candidate acceptance by disabling `shipping.automatic`
-  once automatic acceptance is available. v0.0.2 uses per-Candidate
-  coordinator acceptance while automatic acceptance is deferred.
+  once automatic acceptance is available. The manual design uses
+  per-Candidate coordinator acceptance.

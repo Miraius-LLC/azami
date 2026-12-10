@@ -30,13 +30,9 @@ authentication requirements also apply on a tailnet.
 [ADR 0003](0003-protocol-transport-and-auth.md#authentication-and-remote-access)
 describes listen-address selection, enrollment, and certificates.
 
-Workers report capabilities and available resources during the handshake.
-These reports let the server treat the Nodes as one resource pool. Over
-time, the same deployment can use several computers as a compute cluster
-for agent placement, builds, and tests. The server reserves capacity and
-applies per-Node concurrency limits when placing heavy work.
-[Nodes and checks](../architecture/nodes-and-checks.md) describes resource
-reports, reservations, and queuing.
+Worker handshakes support the planned shared Node pool. See
+[Nodes and checks](../architecture/nodes-and-checks.md) for current resource
+reports and the design for reservations, placement, and queuing.
 
 ### Phase 1 scope
 
@@ -46,21 +42,18 @@ spawning after attachment works. Spawning is a prerequisite for recycling
 sessions through azami. [ADR 0006](0006-plugins.md) defines the bundled
 plugin contract.
 
-The shipping workflow records the candidate commit and review evidence.
-Merging and pushing remain manual in Phase 1. The merge queue belongs to
-[Phase 4](../architecture/nodes-and-checks.md#merge-queue).
+The Phase 1 shipping design records Candidate revisions and review evidence
+while merging and pushing remain manual. See [ADR 0008](0008-separate-formation-from-integration.md)
+for implementation status and [Phase 4](../architecture/nodes-and-checks.md#merge-queue)
+for the planned merge queue.
 
 ### Check selection and plugin workloads
 
-Each repository defines check selection in the checks section of the
-[repository policy](../configuration.md#repository-policy), as described in
-[ADR 0008](0008-separate-formation-from-integration.md). The policy can
-select a repository tool that takes a fixed `base..head` range or map
-changed paths to commands. If check selection is unconfigured or
-a change falls outside the classification, run the repository's full check
-suite and continue verification. The ledger records which checks ran and why.
+Repository policy governs the planned check selection. See
 [Nodes and checks](../architecture/nodes-and-checks.md#how-checks-are-selected-and-run)
-describes selection, execution, and retry behavior.
+for selectors, the full-suite fallback, and evidence recording. See
+[ADR 0008](0008-separate-formation-from-integration.md) for the role of
+that policy in Candidate acceptance.
 
 Plugins define other compute workloads, such as running matches or
 training models. azami provides resource reservations, leases, and process
@@ -71,8 +64,10 @@ mechanisms.
 
 ### Phase 1 acceptance
 
-Use one deployment with a SQLite ledger. Complete the following checks
-with one Run across three Nodes on the same tailnet.
+These are criteria for the broader Phase 1 milestone. The
+[v0.0.2 roadmap](../roadmap/v0-0-2.md#acceptance-and-latency) owns the
+single-host release checks. Use one deployment with a SQLite Ledger
+and one Run across three Nodes on the same tailnet for this milestone.
 
 | Check | Passing evidence |
 | --- | --- |
@@ -82,7 +77,7 @@ with one Run across three Nodes on the same tailnet.
 | Deliver work and report back | Deliver an Assignment across Nodes and verify both Claude Code and Codex native routes. For each route, the ledger records dispatch and matching agent-hook evidence of turn start. Record a pane-handoff Receipt when Worker evidence establishes it. A Member's report reaches the coordinator and is recorded against the Assignment. |
 | Observe from a second client | An independently connected client sees the same Run, Member placements, Assignment state, Receipts, and report. |
 | Recover from either restart | Restart the server and a Worker in separate trials while work is in flight. The Run continues after reconnect, and each Assignment, Delivery, and report retains its identity and recorded evidence. Complete handoff once when prior evidence proves no input occurred. Reconcile a confirmed handoff without resubmitting. If input may have occurred and evidence is inconclusive, keep the outcome visibly unconfirmed and submit no additional input. |
-| Record shipping evidence | A candidate commit and its review evidence can be retrieved from the ledger. Recording them leaves the repository refs at their previous commits. |
+| Record shipping evidence | A Candidate and its review evidence can be retrieved from the Ledger. Recording them leaves the repository refs at their previous commits. This criterion belongs to the planned [manual Integration work](../../openspec/changes/record-manual-integration/tasks.md). |
 
 #### Public release audit
 

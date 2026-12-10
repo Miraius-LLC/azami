@@ -17,16 +17,17 @@ remain planned.
 
 ### Hooks and manifest
 
-The core exposes named hooks in two forms, following the WordPress model.
+The design has two kinds of named hooks, following the WordPress model.
 
-- **Actions** react to events such as `member.lost` and `delivery.received`.
-- **Filters** receive a value as it passes through the core, such as a
-  delivery message or a node placement, and return the value the core uses.
+- **Actions** react to Events. v0.0.2 exposes the Server startup action.
+  Member loss and Delivery Receipt actions are proposed hook points.
+- **Filters** are planned. A filter receives a value such as a Message or
+  a Node placement and returns the value the core uses.
 
 Plugins depend only on the public hook and versioned wire contracts. They
 extend azami through these contracts without patching the core.
 
-Every plugin has an `azami-plugin.toml` manifest declaring its ID, version,
+The planned `azami-plugin.toml` manifest declares its ID, version,
 minimum azami version (`min_azami_version`), supported platforms,
 execution location (`runs_on`, either `server` or `node`), hooks, filters,
 and required permissions. Each filter declares a `timeout` and an
@@ -35,18 +36,18 @@ operation when the filter fails.
 
 ### Loading and activation
 
-Phase 1 fixes the manifest format and public hook contract and uses both
-for bundled plugins. `plugins/herdr` is the official Herdr integration
-for Formation. It is written in Rust and compiled into azami. Bundled
-plugins use the same manifest and hooks as other plugins.
+Phase 1 calls for bundled plugins to use the same manifest and hooks as
+other plugins. In v0.0.2, the Rust provider at `plugins/herdr` is compiled
+into azami and uses the public hook contract. Its manifest and registration
+lifecycle are planned.
 
 Phase 2 adds user-authored drop-in plugins under
 `~/.config/azami/plugins/<id>/`. These plugins can be written in any
 language. azami launches them as external processes and exchanges
 versioned JSON messages with them.
 
-The plugin registry tracks installations. Installation and permission to
-run are separate steps. A plugin runs only after explicit enablement,
+The planned plugin registry tracks installations. Installation and
+permission to run are separate steps. A plugin runs only after explicit enablement,
 because a server-side filter can stop a delivery. Use `azami config plugin list`
 to inspect installed plugins, `azami config plugin enable <id>` to enable one,
 and `azami config plugin disable <id>` to disable one.
@@ -72,6 +73,10 @@ language or renderer. Bundled plugins follow the
 [workspace dependency rules](0002-layout-and-boundaries.md#workspace-dependency-rules).
 
 ### Installation and updates
+
+In v0.0.2, `azami install hooks` is available for
+[Delivery Receipt hooks](../architecture/agent-and-shell-integration.md#delivery-receipt-hooks).
+The following commands and lifecycle describe the planned plugin manager.
 
 `azami install <target>` installs a target, `azami uninstall <target>`
 removes it, and `azami update <target>` updates one target. A target can

@@ -48,23 +48,21 @@ for a fresh snapshot when it cannot apply updates in sequence.
 
 ### Authentication and remote access
 
-`azami setup` issues separate bearer tokens for clients and workers. The
-server stores only token hashes and compares them in constant time. On any
-non-loopback address, the server requires TLS and refuses to start without
-authentication.
+The server stores only token hashes and compares them in constant time.
+Non-loopback listeners require TLS and authentication. This applies on a
+tailnet as well, where a Tailscale certificate can supply the TLS identity.
+See [server remote access](../operations/server.md#remote-access) for the
+current deployment instructions and [credential storage](../configuration.md#keep-credentials-separate)
+for Client and Worker credential handling.
 
-Client token storage defaults to Auto. It uses the keyring when available
-and otherwise writes a file with mode `0600` atomically. Non-interactive
-clients read tokens from `AZAMI_TOKEN` or standard input. Command-line
-arguments never carry tokens. Long-running workers use the file. Wrap
-secrets in a redacting type to keep them out of logs.
-
-When selecting a listen address, `azami setup` lists the Tailscale address
-first if it detects one via `tailscale ip` or the `100.64.0.0/10` range.
-A tailnet listener meets the same TLS requirement using the certificate
-Tailscale issues for its MagicDNS name via `tailscale cert`. Outside Tailscale,
-the operator supplies the certificate. Clients and workers enroll through
-revocable pairing links that bundle the server address and a scoped token.
+In v0.0.2, an Operator issues one-time Worker pairing input with
+`azami worker pairing`. A Worker enrolls with `azami worker join`, and the
+Operator can revoke a Worker registration with `azami worker revoke`.
+The [Worker connection contract](../../openspec/changes/connect-workers-to-server/specs/worker-connection/spec.md)
+defines issuance, expiry, redemption, and revocation. Interactive
+`azami setup`, automatic Tailscale address selection, and Client pairing
+are planned. The design selects a detected Tailscale address first in setup
+and uses scoped credentials for enrollment.
 
 ### Rolling replacement
 
@@ -91,4 +89,5 @@ or duplicates.
 ## Open questions
 
 - Which receipts and ledger entries are exchanged during delivery reconciliation?
-- What are the pairing-link format, expiry, and revocation semantics?
+- What pairing input and revocation semantics should the future Client
+  enrollment flow use? The Worker contract defines these for Worker pairing.
