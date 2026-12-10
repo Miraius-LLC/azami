@@ -2,6 +2,68 @@
 
 > See the Git history for older details.
 
+## Unreleased
+
+### Upgrading from v0.0.1
+
+- The server no longer automatically reads `.azami/config.toml` from the
+  working directory. Before upgrading a deployment that relied on that
+  lookup, move the file to a protected location and select it with
+  `--config` or `AZAMI_CONFIG`. Use the same configuration for startup,
+  migration, and readiness checks so the server continues to use the
+  intended listener and ledger. See [server configuration files](docs/operations/server.md#configuration-files).
+
+### Formation
+
+- Inspect the Herdr panes reported by enrolled Workers
+  with `azami run panes` before starting a Run. Use `azami run start`
+  to seat Members from a Formation file, and `azami run seat` to change
+  seats or swap two Roles in one operation. Refresh and confirm a stale
+  seating plan. If the agent session is still pending, complete one turn
+  in that pane, then refresh seating.
+- From a Worker-verified pane, the coordinator can give a Member work
+  with `azami assign` and accept a result with `azami assign close`.
+  Members in verified panes can read notices with `azami inbox` and
+  submit reports with `azami report`.
+- Use `azami status --run` to see counts of seated Roles and open
+  Assignments. Status JSON also shows counts and the latest notice for
+  pending and deferred deliveries. Recorded delivery receipts appear in
+  the Member's inbox JSON.
+- End a Run with `azami run end` once its Assignments are settled. If a
+  start or seating request has an uncertain result, inspect the Run
+  before trying another write.
+
+### Workers and agent hooks
+
+- Pair a Worker with a server using a one-time input through
+  `azami worker pairing` and `azami worker join`. Operators can revoke
+  a Worker with `azami worker revoke`. An enrolled Worker reconnects to
+  the server and resumes reporting pane observations when Herdr returns.
+- Use `azami install hooks` to add delivery receipt hooks to Claude Code
+  and Codex while preserving existing hooks.
+
+### CLI and configuration
+
+- Display help and version information without starting the asynchronous
+  runtime.
+- Choose English or Japanese for CLI help and human-readable diagnostics.
+  Use `--json` to read supported results and structured errors, including
+  an error code, retry guidance, and a suggested next step.
+- Run `azami config explain` to see effective settings and their sources
+  without contacting the server. Set the server address and display
+  language in a versioned user configuration file. The explanation can
+  show the credential source and omits token values, storage paths, and
+  credential identifiers.
+
+### Fixes
+
+- Readiness checks distinguish a server that is still starting
+  (`readiness_starting`, exit status 16) from a failed probe, so automation
+  can wait and retry during startup.
+- SQLite ledger command conflicts and migration rejections finish rolling
+  back before returning the error, releasing the write lock for the next
+  operation.
+
 ## 2026-12
 
 - **Reduce development build work (2026-12-07/⏳)**: Set `debug = 1` for the development profile. Keep the existing Rust cache policy in CI after comparing it with a shared key.
