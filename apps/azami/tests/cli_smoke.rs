@@ -2367,7 +2367,12 @@ mod worker_connection {
                 .unwrap()
                 .path();
             std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o644)).unwrap();
-            let unsafe_store = fixture.directory.azami().arg("worker").output().unwrap();
+            let unsafe_store = fixture
+                .directory
+                .azami()
+                .args(["--lang", "en", "worker"])
+                .output()
+                .unwrap();
             assert_eq!(unsafe_store.status.code(), Some(78), "{unsafe_store:?}");
             super::assert_failure(
                 &unsafe_store.stderr,
