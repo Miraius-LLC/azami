@@ -108,6 +108,18 @@ impl Storage {
     ///
     /// Returns an error if an activated Event is unreadable or registration fails.
     pub async fn register_ledger_reader(&self) -> Result<Option<LedgerReaderLease>, LedgerError> {
+        self.register_ledger_reader_with_progress(|_| {}).await
+    }
+
+    /// Admit a reader and report each stage before its database work begins.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if an activated Event is unreadable or registration fails.
+    pub async fn register_ledger_reader_with_progress(
+        &self,
+        progress: impl FnMut(&'static str),
+    ) -> Result<Option<LedgerReaderLease>, LedgerError> {
         let Pool::Sqlite(pool) = &self.pool else {
             return Ok(None);
         };
@@ -128,7 +140,7 @@ impl Storage {
                 ),
             ])
             .collect();
-        advertise(pool, &readable).await.map(Some)
+        advertise(pool, &readable, progress).await.map(Some)
     }
 }
 
@@ -202,9 +214,12 @@ impl LedgerReaderLease {
 async fn advertise(
     pool: &SqlitePool,
     readable: &[(&str, i64)],
+    mut progress: impl FnMut(&'static str),
 ) -> Result<LedgerReaderLease, LedgerError> {
     let requested_at = Instant::now();
+    progress("begin_write_transaction");
     let mut transaction = begin(pool).await?;
+    progress("check_active_event_versions");
     let readable = serde_json::to_string(readable).map_err(|_| LedgerError::Write)?;
     let unsupported: bool = sqlx::query_scalar(
         "SELECT EXISTS (
@@ -224,6 +239,7 @@ async fn advertise(
         return Err(LedgerError::ReaderIncompatible);
     }
 
+    progress("insert_reader");
     let now = database_time(&mut transaction).await?;
     let id: String = sqlx::query_scalar(
         "INSERT INTO azami_ledger_readers (id, expires_at, readable_events)
@@ -234,7 +250,9 @@ async fn advertise(
     .fetch_one(&mut *transaction)
     .await
     .map_err(|_| LedgerError::Write)?;
+    progress("activate_event_versions");
     activate(&mut transaction, now).await?;
+    progress("commit");
     transaction.commit().await.map_err(|_| LedgerError::Write)?;
     Ok(LedgerReaderLease {
         pool: pool.clone(),
@@ -336,8 +354,23 @@ mod tests {
             .map(|kind| (kind, SCHEMA_VERSION))
             .chain([(report_content::KIND, report_content::VERSION)])
             .collect();
-        let older = advertise(pool, &old_capabilities).await.unwrap();
-        let _newer = storage.register_ledger_reader().await.unwrap().unwrap();
+        let older = advertise(pool, &old_capabilities, |_| {}).await.unwrap();
+        let mut stages = Vec::new();
+        let _newer = storage
+            .register_ledger_reader_with_progress(|stage| stages.push(stage))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            stages,
+            [
+                "begin_write_transaction",
+                "check_active_event_versions",
+                "insert_reader",
+                "activate_event_versions",
+                "commit",
+            ],
+        );
 
         let mut transaction = begin(pool).await.unwrap();
         for kind in delivery {
@@ -355,7 +388,7 @@ mod tests {
         }
         transaction.commit().await.unwrap();
         assert!(matches!(
-            advertise(pool, &old_capabilities).await,
+            advertise(pool, &old_capabilities, |_| {}).await,
             Err(LedgerError::ReaderIncompatible)
         ));
     }
@@ -380,7 +413,7 @@ mod tests {
             })
             .map(|kind| (kind.name(), SCHEMA_VERSION))
             .collect();
-        let _old = advertise(pool, &readable).await.unwrap();
+        let _old = advertise(pool, &readable, |_| {}).await.unwrap();
         let _current = storage.register_ledger_reader().await.unwrap();
         let mut transaction = begin(pool).await.unwrap();
         assert_eq!(
@@ -416,8 +449,10 @@ mod tests {
             unreachable!();
         };
         let kind = report_content::KIND;
-        let older = advertise(pool, &[(kind, 1)]).await.unwrap();
-        let newer = advertise(pool, &[(kind, 1), (kind, 2)]).await.unwrap();
+        let older = advertise(pool, &[(kind, 1)], |_| {}).await.unwrap();
+        let newer = advertise(pool, &[(kind, 1), (kind, 2)], |_| {})
+            .await
+            .unwrap();
         let mut transaction = begin(pool).await.unwrap();
         assert_eq!(require_active(&mut transaction, kind, 1).await, Ok(()));
         assert_eq!(
@@ -441,9 +476,13 @@ mod tests {
         assert_eq!(require_active(&mut transaction, kind, 2).await, Ok(()));
         transaction.commit().await.unwrap();
         assert!(matches!(
-            advertise(pool, &[(kind, 1)]).await,
+            advertise(pool, &[(kind, 1)], |_| {}).await,
             Err(LedgerError::ReaderIncompatible)
         ));
-        assert!(advertise(pool, &[(kind, 1), (kind, 2)]).await.is_ok());
+        assert!(
+            advertise(pool, &[(kind, 1), (kind, 2)], |_| {})
+                .await
+                .is_ok()
+        );
     }
 }

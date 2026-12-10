@@ -45,6 +45,14 @@ const LEDGER_PROBE_BUDGET: Duration = Duration::from_secs(1);
 const REQUEST_DRAIN: Duration = Duration::from_secs(9);
 const SHUTDOWN_BUDGET: Duration = Duration::from_secs(10);
 
+#[derive(Debug, thiserror::Error)]
+#[error("Timed out registering the ledger reader during {stage}")]
+struct LedgerReaderRegistrationTimeout {
+    stage: &'static str,
+    #[source]
+    source: tokio::time::error::Elapsed,
+}
+
 fn unix_epoch_milliseconds(time: SystemTime) -> Option<i64> {
     let elapsed = time.duration_since(UNIX_EPOCH).ok()?;
     i64::try_from(elapsed.as_millis()).ok()
@@ -432,11 +440,27 @@ async fn serve_inner(
     let api_handle: Handle<SocketAddr> = Handle::new();
     let api_handle_for_server = api_handle.clone();
     let listener = listener.into_std()?;
-    let reader = timeout(STARTUP_BUDGET, storage.register_ledger_reader())
-        .await
-        .map_err(io::Error::other)?
-        .map_err(io::Error::other)?
-        .map(Arc::new);
+    tracing::info!("Registering the ledger reader");
+    let mut registration_stage = "starting";
+    let reader = timeout(
+        STARTUP_BUDGET,
+        storage.register_ledger_reader_with_progress(|stage| {
+            registration_stage = stage;
+            tracing::debug!(stage, "Ledger reader registration progress");
+        }),
+    )
+    .await
+    .map_err(|source| {
+        io::Error::new(
+            io::ErrorKind::TimedOut,
+            LedgerReaderRegistrationTimeout {
+                stage: registration_stage,
+                source,
+            },
+        )
+    })?
+    .map_err(io::Error::other)?
+    .map(Arc::new);
     let workers = Arc::new(
         workers::WorkerTransport::new(
             Arc::clone(&storage),
