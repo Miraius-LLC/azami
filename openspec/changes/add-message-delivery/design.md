@@ -96,7 +96,7 @@ The sibling `add-localized-messages` change puts locale-independent
 message keys and named scalar values in `packages/i18n` (`azami-i18n`).
 It also owns locale selection, catalog validation, and formatting.
 `azami-message` handles text handoff and evidence. The Worker depends
-on `azami-i18n` for guidance rendering. Keep Formation and
+on `azami-i18n` for its embedded guidance catalog. Keep Formation and
 Herdr types, Role wording, and display rendering in their callers.
 The reusable APIs do not depend on either `domain/formation` or
 `plugins/herdr`.
@@ -112,29 +112,16 @@ independent language choices:
 | Deliverables | `[language].artifact` in the repository's `azami.toml` | Code, comments, documentation, and commit messages. |
 
 The repository's `[language]` table contains `communication` and
-`artifact` as language tags such as `ja` and `en`. Its format and
-resolution belong to `add-shared-config`. Users of the same repository
-can use different presentation languages through their personal
-settings. `extend-run-lifecycle` defines the Run events, the stored
-Run-start communication tag, and lifecycle actor provenance. The
-Delivery record stores the message key and named arguments for
-Azami-authored Member guidance. Any new Delivery event type starts
-at `schema_version: 1`. Read the communication tag from the existing
-Run. `add-localized-messages` owns the `azami-i18n` catalog and Worker
-rendering. API error facts, Receipts, and operational logs remain
-locale-independent.
+`artifact` language tags. Shared configuration owns their schema and
+resolution. Presentation is personal. API error facts, Receipts, and
+operational logs remain locale-independent.
 
-The localization contract defines the English rendering fallback for a
-missing or unsupported recorded tag. If resolution of the guidance key
-or named arguments fails, record a typed deferral before any input.
-The stored body and guidance remain available for a compatible Worker
-or corrected input under the normal Delivery retry rules.
-
-Compose the outbound text in order: rendered shared guidance if
-applicable, the submitted body verbatim, then a separately framed
-correlation token. Preserve the body and its line endings as supplied.
-Treat the token as transport metadata and leave it out of the stored
-Message body. Use the same envelope on both native routes.
+Use the same native envelope on both routes: the submitted body verbatim,
+including its line endings, followed by a separately framed correlation
+token. The token is transport metadata outside the stored Message body.
+The [workflow localization follow-up](../localize-formation-workflow/tasks.md)
+tracks persisted Member guidance, Run tag usage, and safe rendering before
+input. All new Delivery event types start at `schema_version: 1`.
 
 ### Issue and offer an Assignment Delivery
 

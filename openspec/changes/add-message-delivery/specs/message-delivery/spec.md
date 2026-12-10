@@ -222,9 +222,9 @@ binding. Existing Worker evidence for `received` remains valid.
 
 ### Requirement: Preserve the outbound text envelope
 
-The Worker SHALL compose the delivered text in this order: rendered
-shared guidance if applicable, the verbatim submitted body, and a
-separately framed correlation token bound to the Delivery and session.
+The Worker SHALL compose the native Delivery envelope from the verbatim
+submitted body and a trailing, separately framed correlation token
+bound to the Delivery and session.
 The token SHALL remain outside the ledger Message body.
 
 #### Scenario: Carry body text that resembles a token
@@ -256,39 +256,7 @@ language tags in the
 [repository policy](../../../../../docs/configuration.md#repository-policy).
 Presentation language SHALL resolve independently through personal settings.
 
-#### Scenario: View one Formation in different presentation languages
+#### Scenario: Preserve the submitted body when a reader changes language
 
-- **WHEN** two users choose different presentation languages for the same repository
-- **THEN** each surface renders its own interface language
-- **AND** both users see the same submitted Message, Assignment, and report bodies
-
-### Requirement: Record Member guidance with the Delivery
-
-The Delivery record SHALL store the message key and named arguments
-for Azami-authored seating notices and shared Assignment instructions.
-Any new Delivery event type SHALL start at `schema_version: 1`.
-Consume the Run-start communication tag from `extend-run-lifecycle`
-and use the catalog and rendering owned by `add-localized-messages`.
-
-#### Scenario: Read guidance from a recorded Delivery
-
-- **WHEN** a Delivery with Azami-authored guidance is read again after a Worker reconnect
-- **THEN** it supplies the original key and named arguments to the renderer without changing the submitted body
-
-#### Scenario: Generate guidance for a repository with its own language policy
-
-- **WHEN** Azami prepares a seating notice or shared Assignment instructions for a repository with `communication = "ja"` and `artifact = "en"` in its `[language]` table
-- **THEN** the Worker renders the notice or instructions in Japanese using the Run tag
-- **AND** English remains the repository policy for code, comments, documentation, and commit messages
-
-
-#### Scenario: Defer when the Worker cannot render recorded guidance
-
-- **WHEN** the Worker cannot decode the guidance or the renderer rejects its key or arguments
-- **THEN** the Worker records a typed deferral without submitting any portion of the envelope
-- **AND** it retains the stored guidance and the original submitted body
-
-#### Scenario: Preserve the communication language of an active Run
-
-- **WHEN** the repository communication setting changes after Run start
-- **THEN** the Worker continues to render that Run's guidance using its recorded communication tag
+- **WHEN** a reader changes its presentation language before reading a recorded Message
+- **THEN** the submitted Message body remains unchanged

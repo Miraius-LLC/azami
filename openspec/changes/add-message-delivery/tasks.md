@@ -77,16 +77,12 @@ and 4.3.
 - [ ] 3.1 Verify that CLI send intents preserve command identity,
   the original Message body, and the recorded Delivery outcome.
   Use Member credentials from `connect-workers-to-server`.
-- [ ] 3.2 Check picker and localization boundaries. Preserve canonical
-  runtime names, locale-independent API facts, and caller-owned rendering.
-  Cover two users with different display languages in the same
-  repository, verbatim agent text, and Azami-authored guidance using
-  the Run-start communication tag even after repository settings
-  change. Verify that replay exposes the original guidance key and
-  named arguments from the Delivery record. Start any new Delivery
-  event type at `schema_version: 1`. Verify the text envelope order
-  with the renderer from `add-localized-messages`. Test a typed
-  deferral with zero submitted input when guidance rendering fails.
+- [ ] 3.2 Keep native Delivery evidence independent of presentation
+  language. Verify canonical runtime names, typed route and Receipt facts,
+  caller-owned rendering, and the verbatim submitted body. New Delivery
+  events start at `schema_version: 1`. Recorded guidance arguments,
+  rendering deferral, cross-language parity, and picker display moved to
+  [workflow localization](../localize-formation-workflow/tasks.md).
 - [ ] 3.3 Run the workspace check and document the evidence each route
   can produce, including how to diagnose an unknown capability.
 

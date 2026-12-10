@@ -5,30 +5,17 @@ stable data for scripts and shared servers.
 
 ## ADDED Requirements
 
-### Requirement: Localize human-readable client messages
+### Requirement: Localize human-readable CLI messages
 
-The CLI and the Herdr Formation picker SHALL present Azami-authored messages
-in English or Japanese using one shared translation catalog. User-supplied
-text and identifiers SHALL retain their original values.
+The CLI SHALL render its Azami-authored messages in English or Japanese
+with the shared catalog. It SHALL preserve user-supplied text, protocol
+identifiers, and command syntax.
 
-#### Scenario: Open the picker and CLI in Japanese
+#### Scenario: Use the CLI in Japanese
 
-- **WHEN** the CLI and the Herdr Formation picker resolve to Japanese
-- **THEN** CLI help, diagnostics, and status text and the picker's labels, prompts, and feedback use Japanese messages
-- **AND** Formation names and CLI command syntax retain their original values
-
-### Requirement: Keep presentation language independent of repository policies
-
-Presentation language SHALL be a per-user or per-request preference with
-no repository configuration key. Client renderers SHALL resolve it
-independently of repository communication and artifact policies and
-preserve Message, Assignment, and report text.
-
-#### Scenario: View one repository in different languages
-
-- **WHEN** two users choose English and Japanese presentation languages for the same repository, which sets communication and artifact languages
-- **THEN** each user sees Azami controls in the selected presentation language
-- **AND** both see the same Message, Assignment, and report text and share the same repository policies
+- **WHEN** the CLI resolves its presentation language to Japanese
+- **THEN** localized help and supported terminal diagnostics use Japanese
+- **AND** user content and command syntax retain their original values
 
 ### Requirement: Localize CLI help before parsing the command
 
@@ -121,79 +108,19 @@ OS or browser list, clients SHALL skip unsupported values, `C`, and
 - **THEN** the client renders English
 - **AND** the client also renders English when every source is empty or unset
 
-### Requirement: Render server errors on the client
+### Requirement: Keep CLI failure classification independent of language
 
-Server application error details SHALL consist of the stable error code
-and named interpolation values. The CLI and Herdr Formation picker
-SHALL render server errors using their own resolved language and the shared
-catalog. The server SHALL leave error translation to clients.
+Server application errors SHALL expose typed codes and details
+independently of the client's presentation language. The CLI SHALL use
+the shared client's classification of those facts. Terminal and JSON
+rendering SHALL preserve the resulting CLI code and recovery guidance
+across presentation languages.
 
-#### Scenario: Use one server from clients with different languages
+#### Scenario: Render a seating rejection that requires identity confirmation
 
-- **WHEN** an English client and a Japanese client receive the same server error
-- **THEN** they receive the same code and interpolation values
-- **AND** each client renders the error in its own language
-
-### Requirement: Render shared Member guidance using the Run communication tag
-
-The Worker SHALL render Azami-authored Member guidance with the message
-key and named values recorded for the Delivery and the communication tag
-recorded at Run start. The API server SHALL supply the facts independently
-of locale. The Worker SHALL
-apply the Message delivery envelope and preserve the submitted body.
-
-#### Scenario: Render guidance with the recorded Run language
-
-- **WHEN** Japanese communication was recorded at Run start and the Worker receives shared instructions with a body
-- **THEN** the Worker renders the common guidance in Japanese, followed by the verbatim body and the separately framed correlation token
-- **AND** the same Run uses Japanese guidance after a repository configuration change
-
-#### Scenario: Render guidance for a Run recorded without a communication tag
-
-- **WHEN** the Worker renders Azami-authored guidance for a Run recorded before the communication tag was introduced
-- **THEN** it uses English for the guidance and preserves the submitted body verbatim
-- **AND** the original Run record remains unchanged
-
-#### Scenario: Render guidance for a Run whose language has no supported catalog
-
-- **WHEN** the Worker reads a valid recorded communication tag that resolves to no supported language
-- **THEN** it uses English for Azami-authored guidance
-- **AND** it preserves the recorded tag and submitted body
-
-### Requirement: Preserve persisted guidance contracts
-
-The guidance catalog SHALL retain recorded keys and their required argument
-names and types while the associated Delivery records remain readable.
-An incompatible argument contract SHALL use a new key.
-
-#### Scenario: Render previously recorded guidance after a catalog update
-
-- **WHEN** the Worker renders a readable Delivery recorded before a new guidance key was added
-- **THEN** the previous key and argument contract still render the guidance
-
-#### Scenario: Defer when the Worker cannot render recorded guidance safely
-
-- **WHEN** a Worker receives an undecodable representation, an unknown key, a missing required argument, or an argument of the wrong type
-- **THEN** it reports a structured deferral before any body is handed off
-- **AND** the recorded key, arguments, and body remain available for compatible rendering
-
-#### Scenario: Display a deferred Delivery in the viewer's language
-
-- **WHEN** a client reads a Delivery deferred because no eligible native route or guarded host route was available
-- **THEN** it renders the recorded pending outcome in the viewer's language
-- **AND** the recorded facts are the same across presentation languages
-
-### Requirement: Localize labels for recorded lifecycle actors
-
-A human-facing client SHALL render the label for the recorded lifecycle
-actor in its presentation language and preserve the recorded actor kind and
-identity.
-
-#### Scenario: Compare labels for an operator and a coordinator Member
-
-- **WHEN** a client displays lifecycle Events attributed to an operator and to a coordinator Member
-- **THEN** each event displays the localized label for its recorded actor kind
-- **AND** changing the presentation language preserves the recorded actor kind and identity
+- **WHEN** the server returns `target_session_ineligible` with recognized pending-identity details
+- **THEN** the shared client classifies the failure as `seat_identity_pending` with guidance to interact with the agent
+- **AND** the CLI preserves that code and recovery guidance in English and Japanese terminal output and in JSON
 
 ### Requirement: Expose reusable localization and message values
 
@@ -233,22 +160,3 @@ next commands, stream routing, and exit codes across language choices.
 - **WHEN** equivalent operations use English and Japanese presentation settings with the same input and server state
 - **THEN** `--json` uses identical keys, codes, and diagnostic text in both cases
 - **AND** English log messages, event names, and structured log fields do not vary with the selected presentation language
-
-### Requirement: Reuse localization when the Web UI adds localized presentation
-
-When the Web UI adds localized presentation, it SHALL use the shared
-catalog and select the viewer's explicit presentation preference before
-the ordered browser preferences from `Accept-Language`. The Web
-presentation layer SHALL translate
-server error facts with the request's selected language.
-
-#### Scenario: Use the Web UI browser language
-
-- **WHEN** a viewer has no explicit preference and requests the localized Web UI with `Accept-Language: ja-JP,en;q=0.5`
-- **THEN** the Web presentation layer renders Japanese HTML even if the API server runs with an English locale
-- **AND** an English request can receive English HTML from the same deployment
-
-#### Scenario: Prefer an explicit Web presentation language
-
-- **WHEN** a viewer explicitly selects English and the browser prefers Japanese
-- **THEN** the Web presentation layer renders English for that viewer

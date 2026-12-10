@@ -10,8 +10,10 @@ renderings describe the same failure and supply the same corrective action.
 
 ## Goals and scope
 
-Ship CLI and Herdr Formation picker localization in v0.0.2. Define the Web
-UI integration point for later use. The catalog covers Azami-authored
+Ship native CLI localization in v0.0.2. The
+[workflow localization follow-up](../localize-formation-workflow/tasks.md)
+tracks the remaining picker, typed server payload, and Worker wiring.
+The Web rendering design is retained for later use. The catalog covers Azami-authored
 language, including help descriptions, prompts, labels, statuses, and
 diagnostics. User content, command and flag spellings, and protocol
 identifiers pass through as data.
@@ -231,68 +233,29 @@ to return structured data. Keep this metadata out of operational hook
 inputs and server error facts. Document and test the handoff with the
 future external presentation protocol.
 
-### Render Member guidance before handing off a Message
+### Keep Worker catalog validation separate from Delivery input
 
-The Worker reads the Run's communication tag from the start Event owned
-by `extend-run-lifecycle`. It reads the message key and named arguments
-for Azami-authored seating notices and shared Assignment instructions
-from the Delivery record owned by `add-message-delivery`. The Worker
-embeds the shared product catalog and passes it to `azami-i18n` to render
-guidance using the recorded Run tag.
-Changes to the effective communication policy affect later Runs. Display language and
-artifact language do not enter this rendering path. The server supplies
-the recorded facts and keeps API errors, Receipts, and logs independent
-of language. For a Run recorded before the communication tag was
-introduced, or whose recorded tag resolves to no supported language,
-use English for Azami-authored guidance. Leave the historical
-Run record and submitted body intact.
+The Worker embeds the shared catalog. The
+[catalog fixture](../../../apps/worker/src/catalog.rs) verifies the
+guidance message with named values in English and Japanese. The Message
+delivery contract preserves the submitted body and separately framed
+correlation token. Binding and handoff evidence stay with Delivery.
 
-A key used in persisted guidance and its required argument names and
-types remain supported for as long as the corresponding Delivery records
-are readable. A change to an argument contract uses a new key. The
-Worker defers before handoff when it cannot decode the guidance or when
-the key is unknown, a required value is missing, or a value has the wrong
-type. It returns a structured failure reason through the Delivery path
-without sending a partial envelope or changing the record's input.
-Retry requires a compatible Worker or corrected input and follows the
-Delivery change's retry contract.
+The [workflow localization follow-up](../localize-formation-workflow/tasks.md)
+tracks reading the recorded Run tag and persisted guidance values before
+adding them to the live envelope. Failed guidance rendering must stop
+before any input when that connection exists. Actor kinds and identities
+stay in the lifecycle Event, independent of display labels.
 
-The Worker uses the envelope defined by `add-message-delivery`: rendered
-shared guidance when applicable, the submitted body verbatim, then a
-separately framed correlation token bound to the Delivery and session.
-The body retains its original line endings. The token stays outside the
-stored Message body. Runtime selection and pane handoff stay in the
-Message and adapter paths.
+### Render typed error codes at the client boundary
 
-Use the same rendered envelope for the native Claude Code and Codex
-routes in v0.0.2 acceptance. The Herdr route requires a host-enforced
-expected-session precondition, tracked by the delivery change as an
-upstream dependency. If the host lacks that capability and no native
-route can hand off, the delivery path records a visible deferral and
-notifies the coordinator. The notification's framing and language policy
-belong to `add-message-delivery`. Render the recorded outcome in status
-and inbox views from its typed facts using the viewer's display language.
-
-For seating, Run start, and Run end, localize the label for the actor
-recorded by the lifecycle Event. Preserve the identity and actor kind
-provided by `extend-run-lifecycle`, which owns the actor provenance and
-lifecycle Events. Use the [Operator and coordinator Member terminology](../../../CONTEXT.md#formation)
-from the domain glossary and preserve the separation described by
-[ADR 0008](../../../docs/adr/0008-separate-formation-from-integration.md).
-`connect-workers-to-server` owns Member token issuance and binding to
-the Worker-verified pane and session.
-
-### Transport error facts and render them at the edge
-
-For an application error, the server returns a canonical code and named,
-typed interpolation values approved for display. Transport status continues
-to follow its existing contract. The server keeps operating logs in
-English. Renderers resolve the code to a catalog entry, apply the values,
-and use a generic localized diagnostic with the original code when a
-server code is unknown or a required interpolation value is missing or
-has an incompatible type. Never send raw driver errors or
-secrets as interpolation values. Renderers escape values for the target
-surface.
+The server keeps error codes, typed details, and operational logs
+locale-independent. The shared client classifies those facts before
+the CLI renders a diagnostic. Presentation preserves the resulting
+code and recovery action. Approved
+named interpolation values in server error details, and client handling
+of unknown or incompatible values, belong to the workflow localization
+follow-up.
 
 Derive CLI classification, retry safety, next commands, and exit status
 from the existing typed failure mapping. Render terminal prose in the

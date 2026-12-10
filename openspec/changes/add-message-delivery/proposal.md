@@ -19,8 +19,8 @@ happened and avoid duplicate input.
 - Add `azami install hooks` and correlate agent acceptance with the
   original Delivery and session.
 - Expose deferred delivery through ledger-backed status or inbox.
-  Store Member guidance keys and named arguments in the Delivery
-  record for the Worker renderer supplied by `add-localized-messages`.
+  Recorded guidance and Worker rendering during live Delivery are
+  tracked in [workflow localization](../localize-formation-workflow/proposal.md).
 - Extend the Worker protocol with durable correlation binding and
   Receipt evidence. Keep reconciliation read-only with respect to
   agent input.
@@ -47,6 +47,6 @@ packages, and their workspace dependency rules. It uses the existing
 server ledger and receipt RPC. Implementation follows the public plugin
 crate rename and the configuration and client changes. Use
 `extend-plugin-host-services` and `connect-workers-to-server` at the
-Worker boundary. Consume the Run tag and rendering contracts from
-`extend-run-lifecycle` and `add-localized-messages`. Status and inbox
+Worker boundary. The workflow localization follow-up tracks the Run
+tag and recorded guidance inputs. Status and inbox
 follow `expose-formation-cli` and provide outcomes to the picker.

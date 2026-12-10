@@ -1,10 +1,7 @@
 # Tasks
 
-The locale resolver and catalog can be developed independently. Before
-integrating client configuration, implement the display preference API
-and language policy schema from `add-shared-config` in `azami-config`.
-Then wire the shared lookup into the CLI and picker and verify the
-repository-policy scenarios.
+The locale resolver and catalog are shared by the CLI and Worker's
+catalog fixtures. The workflow follow-up tracks host and protocol wiring.
 
 ## 1. Shared messages and preference resolution
 
@@ -37,11 +34,6 @@ repository-policy scenarios.
   edges to `azami-i18n`. Test that `azami-i18n` cannot reach Formation
   or Herdr and that the API server cannot reach `azami-i18n` transitively.
 - [x] 1.5b Document the localization dependency rules in ADR 0002.
-- [ ] 1.6 Verify the integration with `add-shared-config`: use
-  the resolved `language.communication` and `language.artifact` policies.
-  Test two display languages with the same resolved policy and verify
-  that both renderers preserve stored text.
-
 ## 2. CLI and Herdr presentation
 
 - [x] 2.1 Add a leading `--lang` prefix and `AZAMI_LANG` support. Apply
@@ -51,46 +43,26 @@ repository-policy scenarios.
   produces a usage error without selecting its language, including
   when it follows another root option. Document precedence, syntax, and
   English fallback when the user configuration cannot be read.
-- [ ] 2.2 Render the Herdr Formation picker's labels, prompts, and feedback
-  in the CLI invoked by the Herdr UI manifest. Test both languages and verify
-  that the selected Formation identity and user-authored text stay intact.
-- [ ] 2.3 Update the CLI conventions and the `Actionable failure reports`
-  requirement introduced by `define-cli-failures` before merging or
-  archiving the localized capability. Define parity as the
-  same message identity and arguments in both renderings. Compare code, retry
-  safety, next commands, stream routing, and exit status across languages.
-  Verify that `--json` and logs use canonical English output, and that
-  formatting adds no directional marks to literal values.
+- [x] 2.3.1 Exercise localized CLI failure output from the same failure
+  value, with stable code, retry safety, next command, and exit status.
+  Keep JSON diagnostic text in English. See
+  [failure report tests](../../../apps/cli/tests/failure_reports.rs) and
+  [shared renderer tests](../../../apps/cli/src/failure/tests.rs).
 
-## 3. Server errors
+## 4. Worker catalog
 
-- [ ] 3.1 Send the stable error code and approved named values in server
-  error details. Regenerate protocol code for the schema change and
-  verify compatibility. Exercise a locale-independent error payload
-  containing no localized prose or sensitive data.
-- [ ] 3.2 Render the same server error facts in English and Japanese on
-  clients using one server. Test an unknown code and a known code with
-  missing or incompatible values. Verify the generic localized diagnostic
-  retains the original code.
+- [x] 4.1.1 Exercise the embedded Worker guidance catalog in English and
+  Japanese with a named value in a
+  [Worker fixture](../../../apps/worker/src/catalog.rs). The recorded
+  guidance envelope and live handoff are separate from this fixture.
 
-## 4. Worker guidance and measurement
+## Deferred after v0.0.2
 
-- [ ] 4.1 Exercise rendering with fixtures for Run language from
-  `extend-run-lifecycle` and Delivery keys and arguments from
-  `add-message-delivery`. Wire these inputs when the respective changes
-  provide their contracts. Test Japanese and
-  English guidance, a repository policy change after Run start, and the
-  order of guidance, verbatim body with original line endings, and token.
-  Verify that the client localizes a recorded deferral without changing
-  its facts. Native route and notification acceptance belong to
-  `add-message-delivery`.
-  Verify English guidance with a historical Run fixture that lacks a
-  communication tag and with a valid but unsupported recorded tag.
-  Keep compatibility fixtures for previously recorded keys and argument
-  contracts. Verify structured deferral without handoff for an
-  undecodable representation, an unknown key, a missing required
-  argument, and an incompatible argument type. Exercise display of the recorded operator and coordinator
-  Member actors once the lifecycle events expose that provenance.
+Tasks 1.6, 2.2, the remaining part of 2.3, 3.1–3.2, and the remaining
+part of 4.1 moved to
+[workflow localization](../localize-formation-workflow/tasks.md).
+The API server keeps typed error codes and does not render CLI messages.
+
 - [ ] 4.2 Record CLI help and Worker guidance latency with the paired
   fixtures and budgets in the design. Verify output parity and record
   Worker retired instructions per envelope, elapsed p50, p95, and p99,
@@ -105,8 +77,9 @@ repository-policy scenarios.
 - Verify explicit viewer preference takes precedence over browser
   languages. Verify request-local rendering from `Accept-Language` in Japanese and
   English against one API server, including missing and unsupported
-  preferences. Keep English machine output. Verify cacheable responses
-  vary by the browser's language header.
+  preferences. Translate server facts in the request's language even
+  when the API server uses a different locale. Keep English machine
+  output. Verify cacheable responses vary by the browser's language header.
 
 ## Future external plugin presentation
 
