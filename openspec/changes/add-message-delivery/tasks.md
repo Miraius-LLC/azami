@@ -51,9 +51,13 @@
   the submitted body contains a token lookalike. Verify the Worker
   waits for the durable binding before input, the hook can match the
   stored digest after restart, and a different token for the same
-  session is rejected. Route evidence through the local Worker using
-  the reporting session credential. Resolve the hook and
-  reconnect question in ADR 0004 after the contract is implemented.
+  session is rejected. The hook forwards the session and token over the
+  same-user local socket. The Worker sends the receipt using its Worker
+  credential, and the server checks the durable session and token digest.
+  The installer and local receipt path are covered by CLI smoke tests.
+  Pre-input binding through a native adapter and live receipt recovery
+  remain pending. Resolve the hook and reconnect question in ADR 0004
+  after the contract is implemented.
 
 ## 3. Client consistency
 

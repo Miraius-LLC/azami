@@ -8,11 +8,13 @@
   rules, and next actions. Wire the CLI and Worker. Keep Herdr behind the host contract.
   The shared client and surface failure classification are implemented.
   Command dispatch awaits the server RPCs and resolved credentials.
-- [x] 1.3 Add scoped enrollment to the shared client. Accept a protected pairing
+- [ ] 1.3 Add scoped enrollment to the shared client. Accept a protected pairing
   input and return the confirmed origin, scope, and protected credential.
   The CLI and Worker own persistence and retrieval through the existing
   `azami-config` credential store. Operator enrollment also requires server
   support for issuing and redeeming Client-scoped pairing inputs.
+  Worker enrollment and persistence are implemented. The server rejects
+  Client-scoped pairing, and the Operator uses a configured Client token.
 - [ ] 1.4 Wire the CLI-hosted picker to server observations through the shared
   client. Carry the affected binding revisions in seating proposals and coordinate
   the server freshness check with `add-herdr-formation-picker`.
@@ -28,12 +30,13 @@
   authentication, compatibility, and unknown server failures.
   Client tests cover the connection and redaction behavior. CLI mapping tests
   cover typed connection failures independently of command dispatch.
-- [x] 2.2 Exercise lost responses after commit, unsafe retries and conflicts,
+- [ ] 2.2 Exercise lost responses after commit, unsafe retries and conflicts,
   deadline exhaustion, and equivalent CLI and MCP failure classification.
   Verify that an uncertain mutation without resend safety has no retry or
   retry command. Assert the distinct CLI exit status for each client failure.
   The conflict regression covers a non-retryable Connect response. Preserving
-  typed Ledger conflict details remains part of task 1.2.
+  typed Ledger conflict details remains part of task 1.2. MCP failure
+  parity remains pending with the [MCP tools](../define-mcp-tools/tasks.md).
 - [x] 2.3 Exercise successful enrollment and rejection for invalid,
   revoked, expired, and wrong-scope pairing inputs at the shared client
   boundary with a loopback Connect peer.

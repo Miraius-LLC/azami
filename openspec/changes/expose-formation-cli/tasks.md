@@ -5,9 +5,9 @@
 - [x] 1.1.1 Define typed Run intents and shared authorization in `packages/application`. Pass the authenticated Client or Worker principal to server handlers.
 - [x] 1.1.2 The Run lifecycle implementation owns Assignment, report, and Run end writes. Reuse 1.1.1 and verify the actor and current binding in the ledger transaction.
 - [x] 1.2.1 Build the CLI’s Operator client from shared settings and the protected Client credential store. Pass the credential through to server authorization so the Run actor comes from the authenticated identity.
-- [ ] 1.2.2 Use Worker-issued Member tokens for the verified local binding. Check current Run, Role, and Assignment authority and preserve Member actor provenance.
+- [x] 1.2.2 Use Worker-issued Member tokens for the verified local binding. Check current Run, Role, and Assignment authority and preserve Member actor provenance.
   Assign, report, inbox, and Member status exchange the invoking pane’s current observation for a Worker-issued Member credential. Save successful enrollment results through `CredentialStore::save_enrollment` when the shared client enrollment API is available.
-- [ ] 1.3 Reuse picker observation resolution for start and seating. Submit all seating in one operation under the Run lifecycle preconditions.
+- [x] 1.3 Reuse picker observation resolution for start and seating. Submit all seating in one operation under the Run lifecycle preconditions.
   Operator start and seating use the picker observation view and submit one write with its preconditions.
 - [x] 1.4.1 Project authorized Ledger-backed Run status and bounded Member inbox pages in the application layer.
 - [x] 1.4.2 Connect the protocol, server, and shared client to the projections. Include stored report bodies and available Delivery evidence, preserve command identity, and recover through the shared client retry rules.

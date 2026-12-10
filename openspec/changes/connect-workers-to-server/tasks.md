@@ -40,4 +40,4 @@
   In Worker connection fixtures, reject a stale target after reconnect and
   ensure an old generation cannot replace the current binding.
 - [ ] 3.3 Measure the design budgets with pinned fixtures. Report route and stage timings, retries, failures, missing receipts and repeatability in `docs/experiments/`.
-- [ ] 3.4 Run workspace checks and strict OpenSpec validation.
+- [x] 3.4 Run workspace checks and strict OpenSpec validation.

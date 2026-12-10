@@ -20,7 +20,7 @@
 - [ ] 2.1 Expose Run start and lookup through the application, server,
   and CLI. Test that the CLI returns one stable Run ID and all three start
   version facts, and that an invalid Formation creates no Run.
-- [ ] 2.2 Connect enrolled Workers to the server over the shared protocol.
+- [x] 2.2 Connect enrolled Workers to the server over the shared protocol.
   Test the outbound handshake, one resource report per handshake, and
   availability of the delivery stream and unary receipt calls using
   scoped credentials.
@@ -34,7 +34,7 @@
 
 ## 3. Assignment delivery, reporting, and closure
 
-- [ ] 3.1 Implement Assignment creation and dispatch from the coordinator.
+- [x] 3.1 Implement Assignment creation and dispatch from the coordinator.
   Verify that a valid request records one Assignment and one Delivery
   to the seated Member, and that invalid and duplicate requests produce
   no additional Delivery.
@@ -44,7 +44,7 @@
 - [ ] 3.3 Implement the Member's acknowledgment and progress and result
   reports. Verify their separate Events, visibility to the coordinator, and
   idempotent retry of a report after a lost response.
-- [ ] 3.4 Implement coordinator closure through the same server API and
+- [x] 3.4 Implement coordinator closure through the same server API and
   CLI. Verify that closure updates the projection, retains earlier evidence,
   and rejects a caller without the coordinator's authority.
   - [x] 3.4.1 Expose result acceptance through the server and shared client.
