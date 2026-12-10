@@ -1,22 +1,39 @@
 //! Durable Worker registrations and one-time pairing links.
 
-use sqlx::SqliteExecutor;
-
-use crate::{Pool, Storage};
+use crate::{
+    Pool, Storage,
+    ledger::{LedgerConnection, LedgerError, LedgerWriteTx},
+};
 
 const AUTHENTICATE_WORKER: &str = "SELECT node_id FROM azami_worker_registrations
     WHERE origin = $1 AND worker_digest = $2 AND NOT revoked";
 
-pub(super) async fn authenticate_sqlite<'c>(
-    executor: impl SqliteExecutor<'c>,
+macro_rules! query_worker_connection {
+    ($connection:expr, |$executor:ident| $query:expr) => {
+        match $connection {
+            LedgerConnection::Sqlite($executor) => $query.await,
+            LedgerConnection::Postgres($executor) => $query.await,
+        }
+    };
+}
+
+pub(super) async fn require_worker(
+    transaction: &mut LedgerWriteTx,
+    node: &str,
     origin: &str,
-    worker_digest: &[u8; 32],
-) -> Result<Option<String>, sqlx::Error> {
-    sqlx::query_scalar(AUTHENTICATE_WORKER)
-        .bind(origin)
-        .bind(worker_digest.as_slice())
-        .fetch_optional(executor)
-        .await
+    digest: &[u8; 32],
+) -> Result<(), LedgerError> {
+    let authenticated = query_worker_connection!(transaction.connection(), |connection| {
+        sqlx::query_scalar::<_, String>(AUTHENTICATE_WORKER)
+            .bind(origin)
+            .bind(digest.as_slice())
+            .fetch_optional(connection)
+    })
+    .map_err(|_| LedgerError::Read)?;
+    if authenticated.as_deref() != Some(node) {
+        return Err(LedgerError::WorkerCredentialRejected);
+    }
+    Ok(())
 }
 
 /// A redacted failure to access durable Worker registrations.
@@ -62,20 +79,29 @@ impl Storage {
         pairing_digest: &[u8; 32],
         expires_at_ms: i64,
     ) -> Result<bool, WorkerRegistryError> {
-        Ok(
-            query_worker_registry!(self, |pool| sqlx::query_scalar::<_, String>(
+        let mut transaction = self
+            .begin_ledger_write()
+            .await
+            .map_err(|_| WorkerRegistryError)?;
+        let result = query_worker_connection!(transaction.connection(), |connection| {
+            sqlx::query_scalar::<_, String>(
                 "INSERT INTO azami_worker_registrations
                 (node_id, origin, pairing_digest, pairing_expires_at_ms)
-             VALUES ($1, $2, $3, $4) ON CONFLICT (node_id) DO NOTHING
-             RETURNING node_id",
+                 VALUES ($1, $2, $3, $4) ON CONFLICT (node_id) DO NOTHING
+                 RETURNING node_id",
             )
             .bind(node_id)
             .bind(origin)
             .bind(pairing_digest.as_slice())
             .bind(expires_at_ms)
-            .fetch_optional(pool))?
-            .is_some(),
-        )
+            .fetch_optional(connection)
+        })
+        .map(|node| node.is_some())
+        .map_err(|_| LedgerError::Write);
+        transaction
+            .finish(result)
+            .await
+            .map_err(|_| WorkerRegistryError)
     }
 
     /// Consume a valid link and bind its Node to the new Worker credential digest.
@@ -89,35 +115,52 @@ impl Storage {
         worker_digest: &[u8; 32],
         now_ms: i64,
     ) -> Result<WorkerPairingOutcome, WorkerRegistryError> {
-        let node = query_worker_registry!(self, |pool| sqlx::query_scalar(
-            "UPDATE azami_worker_registrations
-             SET worker_digest = $1, pairing_digest = NULL
-             WHERE origin = $2 AND pairing_digest = $3 AND pairing_expires_at_ms > $4
-                 AND NOT revoked
-             RETURNING node_id",
-        )
-        .bind(worker_digest.as_slice())
-        .bind(origin)
-        .bind(pairing_digest.as_slice())
-        .bind(now_ms)
-        .fetch_optional(pool))?;
-        if let Some(node) = node {
-            return Ok(WorkerPairingOutcome::Enrolled(node));
-        }
+        let mut transaction = self
+            .begin_ledger_write()
+            .await
+            .map_err(|_| WorkerRegistryError)?;
+        let result = async {
+            let node = query_worker_connection!(transaction.connection(), |connection| {
+                sqlx::query_scalar(
+                    "UPDATE azami_worker_registrations
+                 SET worker_digest = $1, pairing_digest = NULL
+                 WHERE origin = $2 AND pairing_digest = $3 AND pairing_expires_at_ms > $4
+                     AND NOT revoked
+                 RETURNING node_id",
+                )
+                .bind(worker_digest.as_slice())
+                .bind(origin)
+                .bind(pairing_digest.as_slice())
+                .bind(now_ms)
+                .fetch_optional(connection)
+            })
+            .map_err(|_| LedgerError::Write)?;
+            if let Some(node) = node {
+                return Ok(WorkerPairingOutcome::Enrolled(node));
+            }
 
-        let reason = query_worker_registry!(self, |pool| sqlx::query_scalar::<_, i32>(
-            "SELECT CASE WHEN revoked THEN 1 WHEN pairing_expires_at_ms <= $3 THEN 2 ELSE 0 END
-             FROM azami_worker_registrations WHERE origin = $1 AND pairing_digest = $2",
-        )
-        .bind(origin)
-        .bind(pairing_digest.as_slice())
-        .bind(now_ms)
-        .fetch_optional(pool))?;
-        Ok(match reason {
-            Some(1) => WorkerPairingOutcome::Revoked,
-            Some(2) => WorkerPairingOutcome::Expired,
-            _ => WorkerPairingOutcome::Invalid,
-        })
+            let reason = query_worker_connection!(transaction.connection(), |connection| {
+                sqlx::query_scalar::<_, i32>(
+                "SELECT CASE WHEN revoked THEN 1 WHEN pairing_expires_at_ms <= $3 THEN 2 ELSE 0 END
+                 FROM azami_worker_registrations WHERE origin = $1 AND pairing_digest = $2",
+            )
+            .bind(origin)
+            .bind(pairing_digest.as_slice())
+            .bind(now_ms)
+            .fetch_optional(connection)
+            })
+            .map_err(|_| LedgerError::Read)?;
+            Ok(match reason {
+                Some(1) => WorkerPairingOutcome::Revoked,
+                Some(2) => WorkerPairingOutcome::Expired,
+                _ => WorkerPairingOutcome::Invalid,
+            })
+        }
+        .await;
+        transaction
+            .finish(result)
+            .await
+            .map_err(|_| WorkerRegistryError)
     }
 
     /// Find the authenticating Node for a credential digest on this origin.
@@ -129,17 +172,10 @@ impl Storage {
         origin: &str,
         worker_digest: &[u8; 32],
     ) -> Result<Option<String>, WorkerRegistryError> {
-        match &self.pool {
-            Pool::Sqlite(pool) => authenticate_sqlite(pool, origin, worker_digest).await,
-            Pool::Postgres(pool) => {
-                sqlx::query_scalar(AUTHENTICATE_WORKER)
-                    .bind(origin)
-                    .bind(worker_digest.as_slice())
-                    .fetch_optional(pool)
-                    .await
-            }
-        }
-        .map_err(|_| WorkerRegistryError)
+        query_worker_registry!(self, |pool| sqlx::query_scalar(AUTHENTICATE_WORKER)
+            .bind(origin)
+            .bind(worker_digest.as_slice())
+            .fetch_optional(pool))
     }
 
     /// Revoke an issued credential or an unredeemed pairing link.
@@ -150,16 +186,25 @@ impl Storage {
         &self,
         node_id: &str,
     ) -> Result<bool, WorkerRegistryError> {
-        Ok(
-            query_worker_registry!(self, |pool| sqlx::query_scalar::<_, String>(
+        let mut transaction = self
+            .begin_ledger_write()
+            .await
+            .map_err(|_| WorkerRegistryError)?;
+        let result = query_worker_connection!(transaction.connection(), |connection| {
+            sqlx::query_scalar::<_, String>(
                 "UPDATE azami_worker_registrations
-             SET revoked = TRUE, worker_digest = NULL
-             WHERE node_id = $1 AND NOT revoked
-             RETURNING node_id",
+                 SET revoked = TRUE, worker_digest = NULL
+                 WHERE node_id = $1 AND NOT revoked
+                 RETURNING node_id",
             )
             .bind(node_id)
-            .fetch_optional(pool))?
-            .is_some(),
-        )
+            .fetch_optional(connection)
+        })
+        .map(|node| node.is_some())
+        .map_err(|_| LedgerError::Write);
+        transaction
+            .finish(result)
+            .await
+            .map_err(|_| WorkerRegistryError)
     }
 }

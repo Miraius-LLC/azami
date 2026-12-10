@@ -166,19 +166,15 @@ pub(crate) async fn require_active(
     const ACTIVE: &str = "SELECT EXISTS (
         SELECT 1 FROM azami_ledger_active_events WHERE event_type = $1 AND schema_version = $2
     )";
-    let active: bool = match tx.connection() {
-        LedgerConnection::Sqlite(connection) => {
-            sqlx::query_scalar(ACTIVE)
-                .bind(kind)
-                .bind(version)
-                .fetch_one(connection)
-                .await
+    let active: bool = match &mut tx.0 {
+        LedgerTransaction::Sqlite(transaction) => {
+            return event_registry::require_active(transaction, kind, version).await;
         }
-        LedgerConnection::Postgres(connection) => {
+        LedgerTransaction::Postgres(transaction) => {
             sqlx::query_scalar(ACTIVE)
                 .bind(kind)
                 .bind(version)
-                .fetch_one(connection)
+                .fetch_one(&mut **transaction)
                 .await
         }
     }
@@ -443,6 +439,26 @@ impl Storage {
         generation: Option<&str>,
         confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<LedgerCommandResult, LedgerError> {
+        self.append_worker_delivery_evidence_with_credential(
+            entry,
+            generation,
+            None,
+            confirm_connection,
+        )
+        .await
+    }
+
+    /// Records Worker evidence and revalidates the supplied credential inside the write.
+    ///
+    /// # Errors
+    /// Returns an error if authentication, validation, or the ledger write fails.
+    pub async fn append_worker_delivery_evidence_with_credential(
+        &self,
+        entry: &NewLedgerEvent,
+        generation: Option<&str>,
+        credential: Option<WorkerCredential<'_>>,
+        confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
+    ) -> Result<LedgerCommandResult, LedgerError> {
         if !matches!(
             entry.event.transition,
             RunTransition::BindDeliverySession { .. } | RunTransition::RecordDeliveryReceipt { .. }
@@ -452,7 +468,10 @@ impl Storage {
         append_command(
             self,
             std::slice::from_ref(entry),
-            CommandWrite::WorkerEvidence { generation },
+            CommandWrite::WorkerEvidence {
+                generation,
+                credential,
+            },
             confirm_connection,
         )
         .await
@@ -776,25 +795,25 @@ impl Storage {
         worker_digest: &[u8; 32],
         issue: impl FnOnce() -> T + Send,
     ) -> Result<T, LedgerError> {
-        let mut transaction = self
-            .sqlite_ledger_pool()?
-            .begin_with("BEGIN IMMEDIATE")
-            .await
-            .map_err(|_| LedgerError::Write)?;
+        let mut transaction = self.begin_ledger_write().await?;
         let outcome = async {
-            let authenticated =
-                crate::workers::authenticate_sqlite(&mut *transaction, origin, worker_digest)
-                    .await
-                    .map_err(|_| LedgerError::Read)?;
-            if authenticated.as_deref() != Some(node) {
-                return Err(LedgerError::WorkerCredentialRejected);
+            crate::workers::require_worker(&mut transaction, node, origin, worker_digest).await?;
+            const CURRENT_SEQUENCE: &str =
+                "SELECT MAX(sequence) FROM azami_ledger_events WHERE run_id = $1";
+            let current: Option<i64> = match transaction.connection() {
+                LedgerConnection::Sqlite(connection) => {
+                    sqlx::query_scalar(CURRENT_SEQUENCE)
+                        .bind(&run.0)
+                        .fetch_one(connection)
+                        .await
+                }
+                LedgerConnection::Postgres(connection) => {
+                    sqlx::query_scalar(CURRENT_SEQUENCE)
+                        .bind(&run.0)
+                        .fetch_one(connection)
+                        .await
+                }
             }
-            let current: Option<i64> = sqlx::query_scalar(
-                "SELECT MAX(sequence) FROM azami_ledger_events WHERE run_id = ?",
-            )
-            .bind(&run.0)
-            .fetch_one(&mut *transaction)
-            .await
             .map_err(|_| LedgerError::Read)?;
             if current != Some(sequence) {
                 return Err(LedgerError::SeatBindingChanged);
@@ -802,7 +821,7 @@ impl Storage {
             Ok(issue())
         }
         .await;
-        finish_sqlite_write(transaction, outcome).await
+        transaction.finish(outcome).await
     }
 
     /// Records one Worker deferral per Delivery, independent of caller command IDs.
@@ -819,15 +838,39 @@ impl Storage {
         non_submission: Option<DeliveryNonSubmissionReport<'_>>,
         confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<Option<String>, LedgerError> {
+        self.append_worker_deferral_with_credential(
+            delivery,
+            worker,
+            reason,
+            occurred_at,
+            (non_submission, None),
+            confirm_connection,
+        )
+        .await
+    }
+
+    /// Records a deferral after revalidating the supplied Worker credential.
+    ///
+    /// # Errors
+    /// Returns an error if authentication, validation, or the ledger write fails.
+    pub async fn append_worker_deferral_with_credential(
+        &self,
+        delivery: &DeliveryId,
+        worker: (&str, &str),
+        reason: DeliveryDeferralReason,
+        occurred_at: i64,
+        (non_submission, credential): WorkerDeferralEvidence<'_>,
+        confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
+    ) -> Result<Option<String>, LedgerError> {
         let (node, generation) = worker;
         let admission_event_id = non_submission.and_then(|report| report.admission_event_id);
-        let mut transaction = self
-            .sqlite_ledger_pool()?
-            .begin_with("BEGIN IMMEDIATE")
-            .await
-            .map_err(|_| LedgerError::Write)?;
+        let mut transaction = self.begin_ledger_write().await?;
         let outcome = async {
-            let Some(run) = delivery_run_for_node(&mut *transaction, delivery, node).await? else {
+            if let Some((origin, digest)) = credential {
+                crate::workers::require_worker(&mut transaction, node, origin, digest).await?;
+            }
+            let Some(run) = delivery_run_for_node(transaction.connection(), delivery, node).await?
+            else {
                 return Ok(None);
             };
             let event_id = format!("worker-delivery-deferral:{}", delivery.0);
@@ -859,7 +902,7 @@ impl Storage {
                     },
                 },
             };
-            let history = read(&mut *transaction, &run, i64::MAX).await?;
+            let history = read_run_events_through(transaction.connection(), &run, i64::MAX).await?;
             let confirm_admission = || {
                 if let Some(id) = admission_event_id
                     && !history.iter().any(|row| {
@@ -897,26 +940,19 @@ impl Storage {
             } else {
                 confirm_admission()?;
                 let kind = transition_fields(&entry.event.transition).0;
-                event_registry::require_active(&mut transaction, kind, SCHEMA_VERSION).await?;
+                require_active(&mut transaction, kind, SCHEMA_VERSION).await?;
                 let events: Vec<_> = history.into_iter().map(|row| row.entry.event).collect();
                 let mut projection = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
                 projection
                     .apply(&entry.event)
                     .map_err(LedgerError::DeliveryTransition)?;
-                append(
-                    LedgerConnection::Sqlite(&mut transaction),
-                    &entry,
-                    None,
-                    None,
-                    None,
-                )
-                .await?;
+                append_worker_event_in_write(&mut transaction, &entry).await?;
             }
             confirm_connection()?;
             Ok(Some(event_id))
         }
         .await;
-        finish_sqlite_write(transaction, outcome).await
+        transaction.finish(outcome).await
     }
 
     /// Consumes the sole input admission after verifying the saved Bind Event.
@@ -932,24 +968,47 @@ impl Storage {
         (lease_ms, grace_ms): (i64, i64),
         confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<Option<String>, LedgerError> {
+        self.append_delivery_input_with_credential(
+            delivery,
+            node,
+            binding,
+            (lease_ms, grace_ms),
+            None,
+            confirm_connection,
+        )
+        .await
+    }
+
+    /// Admits fenced input after revalidating the supplied Worker credential.
+    ///
+    /// # Errors
+    /// Returns an error if authentication, validation, or the ledger write fails.
+    pub async fn append_delivery_input_with_credential(
+        &self,
+        delivery: &DeliveryId,
+        node: &str,
+        binding: DeliveryInputBinding<'_>,
+        (lease_ms, grace_ms): (i64, i64),
+        credential: Option<WorkerCredential<'_>>,
+        confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
+    ) -> Result<Option<String>, LedgerError> {
         let DeliveryInputBinding {
             generation,
             expected_session_id,
             bind_event_id,
         } = binding;
-        let mut transaction = self
-            .sqlite_ledger_pool()?
-            .begin_with("BEGIN IMMEDIATE")
-            .await
-            .map_err(|_| LedgerError::Write)?;
+        let mut transaction = self.begin_ledger_write().await?;
         let outcome = async {
-            let Some(run) = delivery_run_for_node(&mut *transaction, delivery, node).await? else {
+            if let Some((origin, digest)) = credential {
+                crate::workers::require_worker(&mut transaction, node, origin, digest).await?;
+            }
+            let Some(run) = delivery_run_for_node(transaction.connection(), delivery, node).await? else {
                 return Ok(None);
             };
             if lease_ms <= 0 || grace_ms < 0 {
                 return Err(LedgerError::InvalidCommand);
             }
-            let history = read(&mut *transaction, &run, i64::MAX).await?;
+            let history = read_run_events_through(transaction.connection(), &run, i64::MAX).await?;
             let bind_matches = history
                 .iter()
                 .rev()
@@ -974,19 +1033,19 @@ impl Storage {
                 ));
             }
             // An admission must not open until its definitive outcome is writable.
-            event_registry::require_active(
+            require_active(
                 &mut transaction,
                 GatedEventKind::DeliveryInputNotSent.name(),
                 SCHEMA_VERSION,
             )
             .await?;
             let kind = GatedEventKind::DeliveryInputAdmitted.name();
-            event_registry::require_active(&mut transaction, kind, SCHEMA_VERSION).await?;
-            let occurred_at = event_registry::database_time(&mut transaction).await?;
+            require_active(&mut transaction, kind, SCHEMA_VERSION).await?;
+            let occurred_at = database_time_ms(&mut transaction).await?;
             let abandon_after_ms = occurred_at
                 .checked_add(lease_ms)
                 .and_then(|expires| expires.checked_add(grace_ms))
-                // SQLite rounds down to milliseconds. Keep the first whole
+                // The database time rounds down to milliseconds. Keep the first whole
                 // millisecond strictly past the lease even with zero grace.
                 .and_then(|expires| expires.checked_add(1))
                 .ok_or(LedgerError::InvalidCommand)?;
@@ -1017,26 +1076,14 @@ impl Storage {
             projection
                 .apply(&entry.event)
                 .map_err(LedgerError::DeliveryTransition)?;
-            append(LedgerConnection::Sqlite(&mut transaction), &entry, None, None, None).await?;
+            append_worker_event_in_write(&mut transaction, &entry).await?;
             // The writer excludes closure until commit. Decide admission while
             // the connection is still current, after any awaited ledger work.
             confirm_connection()?;
             Ok(Some(event_id))
         }
         .await;
-        match outcome {
-            Ok(event_id) => {
-                transaction.commit().await.map_err(|_| LedgerError::Write)?;
-                Ok(event_id)
-            }
-            Err(rejected) => {
-                transaction
-                    .rollback()
-                    .await
-                    .map_err(|_| LedgerError::Write)?;
-                Err(rejected)
-            }
-        }
+        transaction.finish(outcome).await
     }
 
     /// Finds an existing Delivery in the authenticated Worker's Node.
@@ -1048,7 +1095,9 @@ impl Storage {
         delivery: &DeliveryId,
         node_id: &str,
     ) -> Result<Option<RunId>, LedgerError> {
-        delivery_run_for_node(self.sqlite_ledger_pool()?, delivery, node_id).await
+        let mut transaction = self.begin_ledger_read().await?;
+        let result = delivery_run_for_node(transaction.connection(), delivery, node_id).await;
+        transaction.finish(result).await
     }
 
     /// Loads the events of one Run in ascending ledger sequence.
@@ -1070,20 +1119,32 @@ impl Storage {
     }
 }
 
-async fn delivery_run_for_node<'c>(
-    reader: impl SqliteExecutor<'c>,
+async fn delivery_run_for_node(
+    connection: LedgerConnection<'_>,
     delivery: &DeliveryId,
     node_id: &str,
 ) -> Result<Option<RunId>, LedgerError> {
-    sqlx::query_scalar::<_, String>(
-        "SELECT run_id FROM azami_ledger_events
-             WHERE event_id = ? AND event_type = ? AND node_id = ?",
-    )
-    .bind(&delivery.0)
-    .bind(GatedEventKind::DeliveryRegistered.name())
-    .bind(node_id)
-    .fetch_optional(reader)
-    .await
+    const DESTINATION_RUN: &str = "SELECT run_id FROM azami_ledger_events
+        WHERE event_id = $1 AND event_type = $2 AND node_id = $3";
+    let kind = GatedEventKind::DeliveryRegistered.name();
+    match connection {
+        LedgerConnection::Sqlite(connection) => {
+            sqlx::query_scalar::<_, String>(DESTINATION_RUN)
+                .bind(&delivery.0)
+                .bind(kind)
+                .bind(node_id)
+                .fetch_optional(connection)
+                .await
+        }
+        LedgerConnection::Postgres(connection) => {
+            sqlx::query_scalar::<_, String>(DESTINATION_RUN)
+                .bind(&delivery.0)
+                .bind(kind)
+                .bind(node_id)
+                .fetch_optional(connection)
+                .await
+        }
+    }
     .map(|run| run.map(RunId))
     .map_err(|_| LedgerError::Read)
 }
@@ -1467,6 +1528,12 @@ async fn recorded_range(
     Ok(legacy.into_iter().next())
 }
 
+type WorkerCredential<'a> = (&'a str, &'a [u8; 32]);
+type WorkerDeferralEvidence<'a> = (
+    Option<DeliveryNonSubmissionReport<'a>>,
+    Option<WorkerCredential<'a>>,
+);
+
 type InputLeaseCheck<'a> = &'a (dyn Fn(i64, i64, i64) -> Result<(), LedgerError> + Sync);
 
 type DeliveryReservation<'a> = &'a mut (
@@ -1478,6 +1545,7 @@ enum CommandWrite<'a> {
     Regular,
     WorkerEvidence {
         generation: Option<&'a str>,
+        credential: Option<WorkerCredential<'a>>,
     },
     Seating(SeatingPreconditions<'a>),
     BoundMember {
@@ -1666,9 +1734,6 @@ async fn append_command(
     write: CommandWrite<'_>,
     confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
 ) -> Result<LedgerCommandResult, LedgerError> {
-    if matches!(&write, CommandWrite::WorkerEvidence { .. }) {
-        storage.sqlite_ledger_pool()?;
-    }
     if entries.iter().any(|entry| {
         matches!(
             entry.event.transition,
@@ -1704,27 +1769,6 @@ async fn append_command(
         .await
 }
 
-async fn finish_sqlite_write<T>(
-    transaction: Transaction<'_, Sqlite>,
-    outcome: Result<T, LedgerError>,
-) -> Result<T, LedgerError> {
-    match outcome {
-        Ok(result) => {
-            transaction.commit().await.map_err(|_| LedgerError::Write)?;
-            Ok(result)
-        }
-        Err(rejected) => {
-            // Release the SQLite writer before a subsequent operation can
-            // use a different pooled connection.
-            transaction
-                .rollback()
-                .await
-                .map_err(|_| LedgerError::Write)?;
-            Err(rejected)
-        }
-    }
-}
-
 async fn append_in_transaction(
     transaction: &mut LedgerWriteTx,
     entries: &[NewLedgerEvent],
@@ -1737,6 +1781,31 @@ async fn append_in_transaction(
     let actor = write.actor();
     let formation_order = matches!(write, CommandWrite::Seating(_));
     let intent_digest = write.seating_intent();
+    if let CommandWrite::WorkerEvidence {
+        credential: Some((origin, digest)),
+        ..
+    } = &write
+    {
+        let node = first
+            .node_id
+            .as_deref()
+            .ok_or(LedgerError::WorkerCredentialRejected)?;
+        crate::workers::require_worker(transaction, node, origin, digest).await?;
+        let delivery = match &first.event.transition {
+            RunTransition::BindDeliverySession { delivery, .. }
+            | RunTransition::RecordDeliveryReceipt { delivery, .. } => delivery,
+            _ => return Err(LedgerError::InvalidCommand),
+        };
+        if delivery_run_for_node(transaction.connection(), delivery, node)
+            .await?
+            .as_ref()
+            != Some(run)
+        {
+            return Err(LedgerError::DeliveryTransition(
+                TransitionError::InvalidDeliveryDestination,
+            ));
+        }
+    }
     if let RunTransition::BindDeliverySession { delivery, .. } = &first.event.transition {
         let history = read_run_events_through(transaction.connection(), run, i64::MAX).await?;
         let projection = Run::replay(
@@ -1747,7 +1816,7 @@ async fn append_in_transaction(
         )
         .map_err(|_| LedgerError::InvalidEvent)?;
         if let Some(current) = projection.fenced_delivery_generation(delivery)
-            && !matches!(&write, CommandWrite::WorkerEvidence { generation: Some(generation) } if *generation == current)
+            && !matches!(&write, CommandWrite::WorkerEvidence { generation: Some(generation), .. } if *generation == current)
         {
             return Err(LedgerError::DeliveryTransition(
                 TransitionError::DeliveryOfferGenerationMismatch,
@@ -2897,6 +2966,300 @@ mod core_contract {
             .collect();
         assert_eq!(sequences, [started.sequences, written.sequences].concat());
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn sqlite_worker_delivery_fence_and_credentials() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("worker-fence.db");
+    let storage = Storage::connect(&format!("sqlite://{}?mode=rwc", path.display()))
+        .await
+        .unwrap();
+    worker_delivery_fence_contract(storage).await;
+}
+
+#[cfg(test)]
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_worker_delivery_fence_and_credentials() {
+    let url = std::env::var("AZAMI_TEST_POSTGRES_URL")
+        .expect("The PostgreSQL CI step must supply its disposable database URL.");
+    let control = Storage::connect(&url).await.unwrap();
+    let Pool::Postgres(pool) = &control.pool else {
+        panic!("the CI service must use PostgreSQL");
+    };
+    // Keep the seeded activation gates out of the registry and E2E fixtures.
+    sqlx::query("CREATE SCHEMA azami_worker_fence_contract")
+        .execute(pool)
+        .await
+        .unwrap();
+    let options = url
+        .parse::<sqlx::postgres::PgConnectOptions>()
+        .unwrap()
+        .options([("search_path", "azami_worker_fence_contract")]);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "This storage test isolates its fixture in a disposable schema."
+    )]
+    let fixture_pool = sqlx::PgPool::connect_with(options).await.unwrap();
+    worker_delivery_fence_contract(Storage {
+        pool: Pool::Postgres(fixture_pool),
+    })
+    .await;
+    sqlx::query("DROP SCHEMA azami_worker_fence_contract CASCADE")
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+#[cfg(test)]
+async fn worker_delivery_fence_contract(storage: Storage) {
+    use azami_formation::{Assignment, DeliveryHookEvidence};
+
+    storage
+        .migrate(crate::MigrationMode::Explicit)
+        .await
+        .unwrap();
+    let run = RunId("worker-fence-run".into());
+    let member = MemberId("lead-member".into());
+    let role = RoleId("lead".into());
+    let binding = SeatBinding {
+        node_id: "worker-fence-node".into(),
+        pane_id: "pane".into(),
+        session_id: "session".into(),
+    };
+    let origin = "https://worker-fence.example.test";
+    let digest = [23; 32];
+    assert!(
+        storage
+            .create_worker_pairing(&binding.node_id, origin, &[22; 32], 10)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        storage
+            .redeem_worker_pairing(origin, &[22; 32], &digest, 1)
+            .await
+            .unwrap(),
+        crate::workers::WorkerPairingOutcome::Enrolled(binding.node_id.clone()),
+    );
+    let event = |id: &str, actor, transition| NewLedgerEvent {
+        event_id: id.into(),
+        occurred_at: 1,
+        source_at: None,
+        actor,
+        node_id: None,
+        command_id: Some(id.into()),
+        causation_id: None,
+        event: RunEvent {
+            run: run.clone(),
+            transition,
+        },
+    };
+    let mut write = storage.begin_ledger_write().await.unwrap();
+    // Seed the reader gates and Run without enabling the incomplete PostgreSQL
+    // server capability or depending on the seating and registry ports.
+    for (kind, version) in [
+        (GatedEventKind::DeliveryRegistered, SCHEMA_VERSION),
+        (GatedEventKind::DeliveryCapacityDeferred, SCHEMA_VERSION),
+        (
+            GatedEventKind::DeliveryFencedOfferReserved,
+            FENCED_OFFER_VERSION,
+        ),
+        (GatedEventKind::DeliverySessionBound, NATIVE_BIND_VERSION),
+        (GatedEventKind::DeliveryInputAdmitted, SCHEMA_VERSION),
+        (GatedEventKind::DeliveryInputNotSent, SCHEMA_VERSION),
+        (GatedEventKind::DeliveryDeferred, SCHEMA_VERSION),
+        (GatedEventKind::DeliveryOfferReserved, SCHEMA_VERSION),
+    ] {
+        const ADD_GATE: &str = "INSERT INTO azami_ledger_active_events
+            (event_type, schema_version) VALUES ($1, $2) ON CONFLICT DO NOTHING";
+        match write.connection() {
+            LedgerConnection::Sqlite(conn) => sqlx::query(ADD_GATE)
+                .bind(kind.name())
+                .bind(version)
+                .execute(conn)
+                .await
+                .map(|_| ()),
+            LedgerConnection::Postgres(conn) => sqlx::query(ADD_GATE)
+                .bind(kind.name())
+                .bind(version)
+                .execute(conn)
+                .await
+                .map(|_| ()),
+        }
+        .unwrap();
+    }
+    let first = include_str!("../tests/fixtures/ledger-v1.jsonl")
+        .lines()
+        .next()
+        .unwrap();
+    let RunTransition::Start(start) = v1::decode(first).unwrap() else {
+        panic!("fixture starts a Run");
+    };
+    let operator = SeatingActor::Operator {
+        operator_id: "operator".into(),
+    };
+    for mut entry in [
+        event(
+            "worker-fence-start",
+            LedgerActor::default(),
+            RunTransition::StartWithSeating {
+                start,
+                operator_id: "operator".into(),
+                communication_tag: None,
+                source_run: None,
+                seats: 1,
+            },
+        ),
+        event(
+            "worker-fence-seat",
+            LedgerActor::default(),
+            RunTransition::ChangeSeat(SeatingChange::Add {
+                role: role.clone(),
+                member: member.clone(),
+                binding: binding.clone(),
+            }),
+        ),
+    ] {
+        entry.command_id = Some("worker-fence-start".into());
+        append(write.connection(), &entry, Some(&operator), None, None)
+            .await
+            .unwrap();
+    }
+    write.finish(Ok(())).await.unwrap();
+
+    let assign = event(
+        "worker-fence-assign",
+        LedgerActor {
+            member: Some(member.clone()),
+            role: Some(role),
+            session_id: Some(binding.session_id.clone()),
+        },
+        RunTransition::IssueAssignment {
+            by: member.clone(),
+            assignment: Assignment {
+                id: AssignmentId("worker-fence-assignment".into()),
+                member,
+                summary: "Check the Worker fence".into(),
+                touching: vec![],
+                acceptance: vec!["Admit input once".into()],
+            },
+        },
+    );
+    storage
+        .append_assignment_fenced_delivery(&assign, &binding, |_, _| {
+            Ok(("generation".into(), true))
+        })
+        .await
+        .unwrap();
+
+    let delivery = DeliveryId("delivery:worker-fence-assign".into());
+    let mut bind = event(
+        "worker-fence-bind",
+        LedgerActor::default(),
+        RunTransition::BindDeliverySession {
+            delivery: delivery.clone(),
+            evidence: DeliveryHookEvidence {
+                session_id: binding.session_id.clone(),
+                token_digest: [24; 32],
+            },
+            native_session_id: Some("native-session".into()),
+        },
+    );
+    bind.node_id = Some(binding.node_id.clone());
+    bind.causation_id = Some(delivery.0.clone());
+    let credential = Some((origin, &digest));
+    assert!(matches!(
+        storage
+            .append_worker_delivery_evidence_with_credential(&bind, Some("old"), credential, || Ok(
+                ()
+            ))
+            .await,
+        Err(LedgerError::DeliveryTransition(
+            TransitionError::DeliveryOfferGenerationMismatch
+        )),
+    ));
+    assert!(matches!(
+        storage
+            .append_worker_deferral_with_credential(
+                &delivery,
+                (&binding.node_id, "old"),
+                DeliveryDeferralReason::NoEligibleNativeRoute,
+                2,
+                (None, credential),
+                || Ok(()),
+            )
+            .await,
+        Err(LedgerError::DeliveryTransition(
+            TransitionError::DeliveryOfferGenerationMismatch
+        )),
+    ));
+    let saved = storage
+        .append_worker_delivery_evidence_with_credential(
+            &bind,
+            Some("generation"),
+            credential,
+            || Ok(()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        storage
+            .with_member_credential_snapshot(
+                &run,
+                saved.sequences[0],
+                &binding.node_id,
+                origin,
+                &digest,
+                || "issued"
+            )
+            .await,
+        Ok("issued")
+    );
+
+    let admit = || {
+        storage.append_delivery_input_with_credential(
+            &delivery,
+            &binding.node_id,
+            DeliveryInputBinding {
+                generation: "generation",
+                expected_session_id: &binding.session_id,
+                bind_event_id: &bind.event_id,
+            },
+            (60_000, 0),
+            credential,
+            || Ok(()),
+        )
+    };
+    let (left, right) = tokio::join!(admit(), admit());
+    let (accepted, rejected) = if left.is_ok() {
+        (left, right)
+    } else {
+        (right, left)
+    };
+    assert!(accepted.unwrap().is_some());
+    assert_eq!(
+        rejected,
+        Err(LedgerError::DeliveryTransition(
+            TransitionError::DeliveryInputAlreadyAdmitted
+        ))
+    );
+    storage
+        .append_assignment_fenced_delivery(&assign, &binding, |_, _| {
+            panic!("admitted input cannot be reoffered")
+        })
+        .await
+        .unwrap();
+
+    assert!(
+        storage
+            .revoke_worker_registration(&binding.node_id)
+            .await
+            .unwrap()
+    );
+    assert_eq!(admit().await, Err(LedgerError::WorkerCredentialRejected));
 }
 
 #[cfg(test)]

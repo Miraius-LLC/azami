@@ -57,6 +57,9 @@ pub enum DeliveryReceiptError {
     Ledger(#[from] LedgerError),
 }
 
+type WorkerCredential<'a> = (&'a str, &'a [u8; 32]);
+type DeliveryWorker<'a> = (&'a str, Option<WorkerCredential<'a>>);
+
 impl RunLifecycle {
     /// Persists hook correlation for an existing Delivery before handoff.
     ///
@@ -109,8 +112,32 @@ impl RunLifecycle {
         generation: Option<&str>,
         confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<String, DeliveryReceiptError> {
+        self.bind_delivery_session_with_credential(
+            (node_id, None),
+            command,
+            evidence,
+            native_session_id,
+            generation,
+            confirm_connection,
+        )
+        .await
+    }
+
+    /// Revalidates the supplied Worker credential in the ledger transaction.
+    ///
+    /// # Errors
+    /// Returns a credential, delivery, connection, or ledger failure.
+    pub async fn bind_delivery_session_with_credential(
+        &self,
+        (node_id, credential): DeliveryWorker<'_>,
+        command: &DeliveryCommand<'_>,
+        evidence: DeliveryHookEvidence,
+        native_session_id: Option<String>,
+        generation: Option<&str>,
+        confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
+    ) -> Result<String, DeliveryReceiptError> {
         self.write_delivery_command(
-            node_id,
+            (node_id, credential),
             command,
             (None, generation),
             confirm_connection,
@@ -150,6 +177,28 @@ impl RunLifecycle {
         evidence: DeliveryReceiptEvidence,
         confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<String, DeliveryReceiptError> {
+        self.record_delivery_receipt_with_credential(
+            (node_id, None),
+            command,
+            source_at,
+            evidence,
+            confirm_connection,
+        )
+        .await
+    }
+
+    /// Revalidates the supplied Worker credential in the ledger transaction.
+    ///
+    /// # Errors
+    /// Returns a credential, delivery, connection, or ledger failure.
+    pub async fn record_delivery_receipt_with_credential(
+        &self,
+        (node_id, credential): DeliveryWorker<'_>,
+        command: &DeliveryCommand<'_>,
+        source_at: Option<i64>,
+        evidence: DeliveryReceiptEvidence,
+        confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
+    ) -> Result<String, DeliveryReceiptError> {
         let (stage, source, hook_evidence) = match evidence {
             DeliveryReceiptEvidence::PaneHandoff => (
                 DeliveryReceiptStage::Received,
@@ -163,7 +212,7 @@ impl RunLifecycle {
             ),
         };
         self.write_delivery_command(
-            node_id,
+            (node_id, credential),
             command,
             (source_at, None),
             confirm_connection,
@@ -214,16 +263,40 @@ impl RunLifecycle {
         non_submission: Option<DeliveryNonSubmissionReport<'_>>,
         confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<String, DeliveryReceiptError> {
+        self.defer_delivery_with_credential(
+            (node_id, None),
+            command,
+            generation,
+            reason,
+            non_submission,
+            confirm_connection,
+        )
+        .await
+    }
+
+    /// Revalidates the supplied Worker credential in the ledger transaction.
+    ///
+    /// # Errors
+    /// Returns a credential, delivery, connection, or ledger failure.
+    pub async fn defer_delivery_with_credential(
+        &self,
+        (node_id, credential): DeliveryWorker<'_>,
+        command: &DeliveryCommand<'_>,
+        generation: &str,
+        reason: DeliveryDeferralReason,
+        non_submission: Option<DeliveryNonSubmissionReport<'_>>,
+        confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
+    ) -> Result<String, DeliveryReceiptError> {
         if command.command_id.trim().is_empty() || command.delivery.0.trim().is_empty() {
             return Err(DeliveryReceiptError::InvalidCommand);
         }
         self.storage
-            .append_worker_delivery_deferral(
+            .append_worker_deferral_with_credential(
                 command.delivery,
                 (node_id, generation),
                 reason,
                 command.occurred_at,
-                non_submission,
+                (non_submission, credential),
                 confirm_connection,
             )
             .await?
@@ -232,7 +305,7 @@ impl RunLifecycle {
 
     async fn write_delivery_command(
         &self,
-        node_id: &str,
+        (node_id, credential): DeliveryWorker<'_>,
         command: &DeliveryCommand<'_>,
         (source_at, generation): (Option<i64>, Option<&str>),
         confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
@@ -261,7 +334,12 @@ impl RunLifecycle {
             },
         };
         self.storage
-            .append_worker_delivery_evidence_for_offer(&entry, generation, confirm_connection)
+            .append_worker_delivery_evidence_with_credential(
+                &entry,
+                generation,
+                credential,
+                confirm_connection,
+            )
             .await?;
         Ok(event_id)
     }

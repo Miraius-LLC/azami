@@ -209,8 +209,16 @@ impl WorkerTransport {
 
     async fn authenticate(&self, ctx: &RequestContext) -> Result<String, ConnectError> {
         let (origin, credential) = request_credential(ctx)?;
+        self.authenticate_credential(origin, &credential).await
+    }
+
+    async fn authenticate_credential(
+        &self,
+        origin: &str,
+        digest: &[u8; 32],
+    ) -> Result<String, ConnectError> {
         self.storage
-            .authenticate_worker(origin, &credential)
+            .authenticate_worker(origin, digest)
             .await
             .map_err(|_| registry_unavailable())?
             .ok_or_else(|| ConnectError::unauthenticated("Worker credential rejected"))
@@ -659,7 +667,8 @@ impl WorkerService for WorkerTransport {
         request: ServiceRequest<'_, BindDeliverySessionRequest>,
     ) -> ServiceResult<impl Encodable<BindDeliverySessionResponse> + Send + use<'a>> {
         let _admission = self.admission.lock().await;
-        let node = self.authenticate(&ctx).await?;
+        let (origin, digest) = request_credential(&ctx)?;
+        let node = self.authenticate_credential(origin, &digest).await?;
         let request = request.to_owned_message();
         self.connections
             .require_receipt_connection(&node, &request.connection_generation, true)?;
@@ -672,8 +681,8 @@ impl WorkerService for WorkerTransport {
         let evidence = hook_evidence(request.session_id, &request.token_digest)?;
         let event_id = self
             .lifecycle
-            .bind_delivery_session_for_offer(
-                &node,
+            .bind_delivery_session_with_credential(
+                (&node, Some((origin, &digest))),
                 &command,
                 evidence,
                 request.native_session_id,
@@ -697,7 +706,8 @@ impl WorkerService for WorkerTransport {
         request: ServiceRequest<'_, BeginDeliveryInputRequest>,
     ) -> ServiceResult<impl Encodable<BeginDeliveryInputResponse> + Send + use<'a>> {
         let _admission = self.admission.lock().await;
-        let node = self.authenticate(&ctx).await?;
+        let (origin, digest) = request_credential(&ctx)?;
+        let node = self.authenticate_credential(origin, &digest).await?;
         let request = request.to_owned_message();
         if !self
             .connections
@@ -722,7 +732,7 @@ impl WorkerService for WorkerTransport {
         let delivery = DeliveryId(request.delivery_id);
         let committed = self
             .storage
-            .append_delivery_input_admission(
+            .append_delivery_input_with_credential(
                 &delivery,
                 &node,
                 DeliveryInputBinding {
@@ -731,6 +741,7 @@ impl WorkerService for WorkerTransport {
                     bind_event_id: &request.bind_event_id,
                 },
                 timing,
+                Some((origin, &digest)),
                 || {
                     self.connections
                         .confirm_input_subscription(&node, &request.connection_generation)
@@ -762,7 +773,8 @@ impl WorkerService for WorkerTransport {
         request: ServiceRequest<'_, ReportDeliveryDeferralRequest>,
     ) -> ServiceResult<impl Encodable<ReportDeliveryDeferralResponse> + Send + use<'a>> {
         let _admission = self.admission.lock().await;
-        let node = self.authenticate(&ctx).await?;
+        let (origin, digest) = request_credential(&ctx)?;
+        let node = self.authenticate_credential(origin, &digest).await?;
         let request = request.to_owned_message();
         if !self
             .connections
@@ -835,8 +847,8 @@ impl WorkerService for WorkerTransport {
         };
         let event_id = self
             .lifecycle
-            .defer_delivery_checked(
-                &node,
+            .defer_delivery_with_credential(
+                (&node, Some((origin, &digest))),
                 &command,
                 &request.connection_generation,
                 reason,
@@ -863,7 +875,8 @@ impl WorkerService for WorkerTransport {
         request: ServiceRequest<'_, RecordDeliveryReceiptRequest>,
     ) -> ServiceResult<impl Encodable<RecordDeliveryReceiptResponse> + Send + use<'a>> {
         let _admission = self.admission.lock().await;
-        let node = self.authenticate(&ctx).await?;
+        let (origin, digest) = request_credential(&ctx)?;
+        let node = self.authenticate_credential(origin, &digest).await?;
         let request = request.to_owned_message();
         let generation = request
             .connection_generation
@@ -923,10 +936,16 @@ impl WorkerService for WorkerTransport {
         };
         let event_id = self
             .lifecycle
-            .record_delivery_receipt_checked(&node, &command, source_at, evidence, || {
-                self.connections
-                    .confirm_delivery_generation(&node, generation)
-            })
+            .record_delivery_receipt_with_credential(
+                (&node, Some((origin, &digest))),
+                &command,
+                source_at,
+                evidence,
+                || {
+                    self.connections
+                        .confirm_delivery_generation(&node, generation)
+                },
+            )
             .await
             .map_err(|error| match error {
                 DeliveryReceiptError::Ledger(LedgerError::DeliveryTransition(
@@ -972,6 +991,9 @@ fn delivery_receipt_error(error: DeliveryReceiptError) -> ConnectError {
             | LedgerError::EventKindUnavailable
             | LedgerError::WorkerDeliveryConnectionExpired => {
                 ConnectError::failed_precondition(error.code())
+            }
+            LedgerError::WorkerCredentialRejected => {
+                ConnectError::unauthenticated("Worker credential rejected")
             }
             LedgerError::ContainsSecret => ConnectError::invalid_argument(error.code()),
             _ => ConnectError::unavailable("Delivery ledger is unavailable"),

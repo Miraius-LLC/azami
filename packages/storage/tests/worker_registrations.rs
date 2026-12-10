@@ -2,12 +2,18 @@ use azami_storage::{MigrationMode, Storage, WorkerPairingOutcome as Outcome};
 
 #[tokio::test]
 async fn registration_survives_reopen_and_pairing_is_consumed_only_once() {
-    let root = tempfile::tempdir().unwrap();
-    let url = format!(
-        "sqlite://{}?mode=rwc",
-        root.path().join("workers.db").display()
-    );
-    let storage = Storage::connect(&url).await.unwrap();
+    let (_root, url) = sqlite_worker_registry();
+    registration_contract(&url).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_worker_registration_survives_reopen_and_pairing_is_consumed_only_once() {
+    registration_contract(&postgres_url()).await;
+}
+
+async fn registration_contract(url: &str) {
+    let storage = Storage::connect(url).await.unwrap();
     storage.migrate(MigrationMode::Explicit).await.unwrap();
     let origin = "https://example.com";
     let pairing = [1; 32];
@@ -52,7 +58,7 @@ async fn registration_survives_reopen_and_pairing_is_consumed_only_once() {
     };
     drop(storage);
 
-    let storage = Storage::connect(&url).await.unwrap();
+    let storage = Storage::connect(url).await.unwrap();
     assert_eq!(
         storage.authenticate_worker(origin, &active).await.unwrap(),
         node
@@ -80,34 +86,54 @@ async fn registration_survives_reopen_and_pairing_is_consumed_only_once() {
 
 #[tokio::test]
 async fn expired_and_revoked_links_cannot_enroll_a_worker() {
-    let root = tempfile::tempdir().unwrap();
-    let url = format!(
-        "sqlite://{}?mode=rwc",
-        root.path().join("workers.db").display()
-    );
-    let storage = Storage::connect(&url).await.unwrap();
+    let (_root, url) = sqlite_worker_registry();
+    pairing_rejections_contract(&url).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_expired_and_revoked_links_cannot_enroll_a_worker() {
+    pairing_rejections_contract(&postgres_url()).await;
+}
+
+async fn pairing_rejections_contract(url: &str) {
+    let storage = Storage::connect(url).await.unwrap();
     storage.migrate(MigrationMode::Explicit).await.unwrap();
     let origin = "https://example.com";
     assert!(
         storage
-            .create_worker_pairing("expired", origin, &[1; 32], 5)
+            .create_worker_pairing("expired", origin, &[11; 32], 5)
             .await
             .unwrap()
     );
     assert!(
         storage
-            .create_worker_pairing("revoked", origin, &[2; 32], 20)
+            .create_worker_pairing("revoked", origin, &[12; 32], 20)
             .await
             .unwrap()
     );
     assert!(storage.revoke_worker_registration("revoked").await.unwrap());
-    for (pairing, outcome) in [([1; 32], Outcome::Expired), ([2; 32], Outcome::Revoked)] {
+    for (pairing, outcome) in [([11; 32], Outcome::Expired), ([12; 32], Outcome::Revoked)] {
         assert_eq!(
             storage
-                .redeem_worker_pairing(origin, &pairing, &[3; 32], 5)
+                .redeem_worker_pairing(origin, &pairing, &[13; 32], 5)
                 .await
                 .unwrap(),
             outcome
         );
     }
+}
+
+fn sqlite_worker_registry() -> (tempfile::TempDir, String) {
+    let root = tempfile::tempdir().unwrap();
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        root.path().join("workers.db").display()
+    );
+    (root, url)
+}
+
+fn postgres_url() -> String {
+    std::env::var("AZAMI_TEST_POSTGRES_URL")
+        .expect("The PostgreSQL CI step must supply its disposable database URL.")
 }
