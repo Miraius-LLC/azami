@@ -86,7 +86,7 @@ connection diagnostics and the Run start, seat, end, and status commands.
 | Client or Run code | Exit status | Retry safe | Next action |
 | --- | ---: | --- | --- |
 | `client_deadline_exceeded`, `client_unavailable` | 7, 8 respectively | Only when the CLI can repeat the original operation | Use the supplied retry command when `retry_safe` is true. For a start or seating write with no confirmed result, `retry_safe` is false and the CLI supplies `azami status --run` with the affected Run ID. For a connection or picker read failure, follow the command-specific help or configuration guidance supplied with the diagnostic. |
-| `client_outcome_unknown` | 9 | No | For Run start and seat, inspect the affected Run with the supplied `azami status --run` command. For Run end, a person can recover the result using the supplied `azami run end` command with the original Run ID, command ID, authenticated actor, and server deployment. |
+| `client_outcome_unknown` | 9 | No | For Run start, seat, and end, inspect the affected Run with the supplied `azami status --run` command before submitting another write. |
 | `client_endpoint_rejected`, `client_tls_failed` | 10, 11 respectively | No | Use `azami config explain` to inspect the resolved origin and settings. |
 | `client_authentication_failed` | 12 | No | For Operator and Run command diagnostics, use `azami config explain`. For Member connection enrollment guidance, see `azami worker join --help`. |
 | `client_protocol_incompatible`, `client_server_error_unknown` | 13, 14 respectively | No | Check the installed client with `azami --version`. |

@@ -68,6 +68,7 @@ pub enum Failure {
     },
     RunEnd {
         error: ClientError,
+        inspect_command: String,
         retry_command: String,
     },
     CheckFailed {
@@ -231,14 +232,15 @@ impl Failure {
                     run_guidance(*error, action, "azami status --help")
                 })
             }
-            // Preserve manual recovery with the original command ID for Run end.
             Self::RunEnd {
                 error: ClientError::OutcomeUnknown,
-                retry_command,
-            } => client_classification(ClientError::OutcomeUnknown, None, |_| retry_command),
+                inspect_command,
+                ..
+            } => client_classification(ClientError::OutcomeUnknown, None, |_| inspect_command),
             Self::RunEnd {
                 error,
                 retry_command,
+                ..
             } => client_classification(*error, Some(retry_command), |action| {
                 run_guidance(*error, action, "azami run end --help")
             }),

@@ -121,6 +121,7 @@ pub async fn end_run(client: &Client, run: String, command_id: &str) -> Result<S
         .map(|reply| reply.run_id)
         .map_err(|error| Failure::RunEnd {
             error,
+            inspect_command: status_command(&run),
             retry_command: format!(
                 "azami run end --run={} --command-id={}",
                 shell_argument(&run),

@@ -262,20 +262,22 @@ fn uncertain_member_writes_offer_read_only_status_for_the_same_member() {
 }
 
 #[test]
-fn uncertain_run_end_offers_manual_recovery_without_automatic_retry() {
+fn uncertain_run_end_guides_the_operator_to_status() {
     let command = "azami run end --run='run-1' --command-id='end-1'";
+    let status = "azami status --run='run-1'";
     let failure = Failure::RunEnd {
         error: ClientError::OutcomeUnknown,
+        inspect_command: status.into(),
         retry_command: command.into(),
     };
     let report = failure.report();
     assert_eq!(report.code, "client_outcome_unknown");
     assert_eq!(report.exit_code, 9);
     assert!(!report.retry_safe);
-    assert_eq!(report.next_commands, [command]);
-    assert!(report.message.contains("original command ID"));
+    assert_eq!(report.next_commands, [status]);
+    assert!(report.message.contains("status"));
     let japanese = failure.terminal_report(Language::Japanese);
-    assert!(japanese.message.contains("元のコマンド ID"));
+    assert!(japanese.message.contains("status"));
     assert_eq!(japanese.code, report.code);
     assert_eq!(japanese.exit_code, report.exit_code);
     assert_eq!(japanese.retry_safe, report.retry_safe);
@@ -285,7 +287,7 @@ fn uncertain_run_end_offers_manual_recovery_without_automatic_retry() {
     assert_eq!(json["code"], "client_outcome_unknown");
     assert_eq!(json["exit_code"], 9);
     assert_eq!(json["retry_safe"], false);
-    assert_eq!(json["next_commands"], serde_json::json!([command]));
+    assert_eq!(json["next_commands"], serde_json::json!([status]));
 }
 
 #[test]
@@ -297,6 +299,7 @@ fn safe_run_end_retries_preserve_the_original_command_id() {
     ] {
         let failure = Failure::RunEnd {
             error,
+            inspect_command: "azami status --run='run-1'".into(),
             retry_command: command.into(),
         };
         let report = failure.report();

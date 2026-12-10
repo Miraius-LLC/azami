@@ -176,6 +176,7 @@ fn catalogs_require_the_messages_used_by_cli_failures() {
             inspect_command: None,
         },
         Failure::RunEnd {
+            inspect_command: "azami status --run=fixture".into(),
             error: ClientError::OutcomeUnknown,
             retry_command: "azami run end".into(),
         },
