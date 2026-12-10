@@ -56,7 +56,7 @@ pub async fn run_connection_with_host(
         shutdown,
         on_connected,
         async |_, _, offer| deliver(offer).await,
-        (false, async || pending().await),
+        (false, async || pending().await, log_shutdown_diagnostic),
     )
     .await
 }
@@ -99,7 +99,7 @@ pub async fn run_connection_with_input_gate_and_receipts(
         shutdown,
         on_connected,
         async |_, gate, offer| deliver(gate, offer).await,
-        (true, receive_receipt),
+        (true, receive_receipt, log_shutdown_diagnostic),
     )
     .await
 }
@@ -120,7 +120,7 @@ pub async fn run_connection_with_worker_and_receipts(
         shutdown,
         |_| {},
         deliver,
-        (true, receive_receipt),
+        (true, receive_receipt, log_shutdown_diagnostic),
     )
     .await
 }
@@ -132,15 +132,18 @@ async fn run_connection_inner(
     shutdown: impl Future<Output = ()>,
     on_connected: impl FnMut(&ConnectedWorker),
     deliver: impl AsyncFnMut(&ConnectedWorker, &DeliveryInputGate, Delivery) -> Result<(), ClientError>,
-    (input_gate_enabled, receive_receipt): (
+    (input_gate_enabled, receive_receipt, report_shutdown): (
         bool,
         impl AsyncFnMut() -> Result<RecordDeliveryReceiptRequest, ClientError>,
+        impl FnOnce(UnconfirmedHookReceipt),
     ),
 ) -> Result<(), ClientError> {
     let receipts = HookReceiptSlot::default();
     let stop_intake = Notify::new();
+    let mut stopping = false;
     let shutdown = async {
         shutdown.await;
+        stopping = true;
         stop_intake.notify_one();
     };
     let intake = async {
@@ -150,13 +153,17 @@ async fn run_connection_inner(
             result = receipts.collect(receive_receipt, timing.reconnect_initial_delay) => result,
         }
     };
-    tokio::select! {
+    let result = tokio::select! {
         biased;
         result = run_connections(
             client, timing, host, shutdown, on_connected, deliver, (input_gate_enabled, &receipts),
         ) => result,
         result = intake => result,
+    };
+    if stopping && let Some(diagnostic) = receipts.shutdown_diagnostic() {
+        report_shutdown(diagnostic);
     }
+    result
 }
 
 async fn run_connections(
@@ -425,6 +432,18 @@ async fn serve_connection(
     ConnectionEnd::from_result(result)
 }
 
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "worker_shutdown_receipt_unconfirmed: Hook Receipt for Delivery {delivery_id:?} was not confirmed recorded before Worker shutdown"
+)]
+struct UnconfirmedHookReceipt {
+    delivery_id: String,
+}
+
+fn log_shutdown_diagnostic(diagnostic: UnconfirmedHookReceipt) {
+    eprintln!("{diagnostic}");
+}
+
 // Intake holds one complete Receipt until the server settles it. Only the
 // forwarding future is dropped when a Worker subscription disconnects.
 #[derive(Default)]
@@ -435,6 +454,14 @@ struct HookReceiptSlot {
 }
 
 impl HookReceiptSlot {
+    fn shutdown_diagnostic(&self) -> Option<UnconfirmedHookReceipt> {
+        let pending = self.pending.lock().expect("hook Receipt slot");
+        let receipt = pending.as_ref()?.receipt.as_option()?;
+        Some(UnconfirmedHookReceipt {
+            delivery_id: receipt.delivery_id.clone(),
+        })
+    }
+
     async fn collect(
         &self,
         mut receive: impl AsyncFnMut() -> Result<RecordDeliveryReceiptRequest, ClientError>,
@@ -702,6 +729,63 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn shutdown_reports_a_retained_receipt_without_waiting_for_connection() {
+        use tokio::{net::TcpListener, sync::oneshot, time::timeout};
+
+        // Leave the local endpoint open without answering the Worker handshake.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = Client::new(
+            &format!("http://{}", listener.local_addr().unwrap()),
+            30_000,
+            azami_client::Credential::Worker("fixture-worker".into()),
+        )
+        .unwrap();
+        let timing = azami_config::WorkerDeployment::default().resolve().unwrap();
+
+        for delivery_id in [Some("retained-delivery"), None] {
+            let (request_stop, stop) = oneshot::channel();
+            let mut request_stop = Some(request_stop);
+            let mut diagnostics = Vec::new();
+            let run = run_connection_inner(
+                &client,
+                timing,
+                None,
+                async { stop.await.unwrap() },
+                |_| panic!("the handshake must not complete"),
+                async |_, _, _| panic!("shutdown must not send input"),
+                (
+                    true,
+                    async || {
+                        request_stop.take().unwrap().send(()).unwrap();
+                        match delivery_id {
+                            Some(delivery_id) => Ok(RecordDeliveryReceiptRequest {
+                                receipt: azami_client::DeliveryReceipt {
+                                    delivery_id: delivery_id.into(),
+                                    ..Default::default()
+                                }
+                                .into(),
+                                ..Default::default()
+                            }),
+                            None => pending().await,
+                        }
+                    },
+                    |diagnostic| diagnostics.push(diagnostic),
+                ),
+            );
+            assert_eq!(timeout(Duration::from_secs(2), run).await, Ok(Ok(())));
+            assert_eq!(
+                diagnostics,
+                delivery_id
+                    .map(|id| UnconfirmedHookReceipt {
+                        delivery_id: id.into()
+                    })
+                    .into_iter()
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn a_transient_hook_accept_error_does_not_stop_receipt_intake() {
         let slot = HookReceiptSlot::default();
         let expected = RecordDeliveryReceiptRequest {
@@ -927,6 +1011,12 @@ mod tests {
                 };
                 let (drained, ()) = tokio::join!(drained, release_after_heartbeat);
                 assert_eq!(drained, result);
+                assert_eq!(
+                    slot.shutdown_diagnostic(),
+                    result.err().map(|_| UnconfirmedHookReceipt {
+                        delivery_id: "delivery".into(),
+                    })
+                );
             }
             std::fs::remove_file(root.join("hooks/receipt.lock")).unwrap();
             std::fs::remove_dir(root.join("hooks")).unwrap();
