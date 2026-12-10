@@ -10,11 +10,11 @@ recorded outcomes for people and agents.
 ### Requirement: Expose one Formation intent per invocation
 
 The CLI SHALL expose `assign`, `report`, `status`, and `inbox`, and SHALL
-group start, seating, and end under `run`. Each invocation SHALL express
-one intent. The CLI SHALL obtain observable pane, session, and revision
-values from the system. Explicit selectors SHALL identify the intended
-logical work or seating selection. The CLI SHALL use clap as the source
-for parsing, help, and completion.
+group pane inspection, start, seating, and end under `run`. Each
+invocation SHALL express one intent. The CLI SHALL obtain observable
+pane, session, and revision values from the system. Explicit selectors
+SHALL identify the intended logical work or seating selection. The CLI
+SHALL use clap as the source for parsing, help, and completion.
 
 #### Scenario: Resolve the caller and target without raw observations
 
@@ -45,6 +45,19 @@ check current authority. Secrets SHALL stay out of argv and output.
 
 - **WHEN** the Run's Operator uses an authorized lifecycle command
 - **THEN** its recorded actor is the Operator authenticated by the Client credential
+
+### Requirement: Inspect observed panes before starting a Run
+
+The CLI SHALL expose `run panes` to read the authorized picker view using
+the Operator's shared Client without a Run ID. It SHALL display each
+observed pane's Node ID, pane ID, label, freshness, and binding revision
+when available. JSON output SHALL put the list under `result.panes`.
+
+#### Scenario: Inspect observations without changing a Run
+
+- **WHEN** an authenticated Operator invokes `azami run panes` before starting a Run
+- **THEN** the CLI reads the server's picker view and displays the available observations
+- **AND** the command creates no Run or Ledger Event
 
 ### Requirement: Apply Run start seating and end through the lifecycle
 

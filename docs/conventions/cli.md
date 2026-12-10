@@ -72,7 +72,7 @@ provide help, diagnosis, or manual recovery.
 | CLI code | Exit status | Retry safe | Next action |
 | --- | ---: | --- | --- |
 | `server_failed` | 1 | No | See `azami server --help`. Run `azami server migrate` when the diagnostic calls for a Ledger migration. |
-| `invalid_arguments` | 2 | No | See the help command supplied with the diagnostic. Run help is available through `azami run start --help`, `azami run seat --help`, and `azami run end --help`. Status uses `azami status --help`. General and migration help are available through `azami --help` and `azami server migrate --help`. |
+| `invalid_arguments` | 2 | No | See the help command supplied with the diagnostic. Run help is available through `azami run panes --help`, `azami run start --help`, `azami run seat --help`, and `azami run end --help`. Status uses `azami status --help`. General and migration help are available through `azami --help` and `azami server migrate --help`. |
 | `readiness_check_failed` | 4 | Yes | See `azami server --help` and check the listener and server settings before probing again. |
 | `readiness_starting` | 16 | Yes | Wait for `Server listening`, then repeat `azami server --check-ready` with the same server settings. |
 | `not_implemented` | 69 | No | See `azami worker --help` for available Worker operations. |
@@ -246,7 +246,7 @@ service commands `server` and `worker`.
 | `inbox` | Read incoming messages. |
 | `status` | Inspect the current state of a Run. |
 | `recall` | Search run and assignment history by text and return bounded JSON results. |
-| `run` | Start or manage a Formation Run. |
+| `run` | Inspect observed panes, start a Formation Run, or manage an existing Run. |
 | `assign` | Give a member work with a scope and acceptance criteria, or accept the result and close an Assignment. |
 | `member` | Attach an agent in an existing pane to a Run. |
 | `node` | Inspect the nodes available to a Run. |

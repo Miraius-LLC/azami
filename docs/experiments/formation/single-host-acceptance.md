@@ -225,8 +225,34 @@ fixture_herdr_socket=$(fixture_herdr status server --json |
   fixture_exec env HERDR_SOCKET_PATH="$fixture_herdr_socket" target/debug/azami worker
 ```
 
-The server exposes `ReadPickerView`. The Operator CLI command for reading
-that view is unimplemented.
+**Connection evidence.** In the server terminal, find the new JSON log
+line with `fields.event` equal to `worker_connected`. Match
+`fields.node_id` against the Node ID from the first line of the pairing
+command. Record that Node ID and `fields.connection_generation` from the
+same log line. Use the line emitted after starting this Worker. If no
+matching line appears, keep the connection evidence **unconfirmed**.
+
+**Server observations.** In the Operator terminal, define
+`fixture_operator` and read the Picker View before starting a Run.
+
+```sh
+fixture_operator() {
+  fixture_exec sh -c '
+    export AZAMI_SERVER_URL=http://127.0.0.1:7420
+    AZAMI_TOKEN=$(cat "$1") || exit 1
+    export AZAMI_TOKEN
+    shift
+    exec target/debug/azami "$@"
+  ' sh "$fixture/operator-token" "$@"
+}
+
+fixture_operator --json run panes
+```
+
+In `result.panes`, find the rows for the two fixture pane IDs and labels.
+Both must show the enrolled Node ID, `freshness` equal to `current`,
+and a non-empty `binding_revision`. Compare the rows with the local
+Herdr listing below. Record the two binding revisions and their pane IDs.
 
 In the Herdr control terminal, define this helper and inspect the local
 agents. The listing shows whether each session ID is available.
@@ -245,16 +271,18 @@ fixture_agent_identity acceptance-codex
 ```
 
 A new Codex pane can be ready for input before Codex reports its session
-ID to Herdr. If the picker says the session is pending or Herdr shows
-it as unreported, complete one harmless turn in that pane:
+ID to Herdr. If the Picker View shows the pane as current with no
+binding revision, or Herdr reports the session as unreported, complete
+one harmless turn in that pane:
 
 ```sh
 fixture_herdr agent prompt acceptance-codex \
   'Reply exactly READY without using tools.' --wait --timeout 45000
 ```
 
-Run the local listing again after that turn. Confirm that each agent is
-in its intended pane and its session identity is reported. An agent
+Run the local listing and `fixture_operator --json run panes`
+again after that turn. Confirm that each agent is in its intended pane,
+its session identity is reported, and the server shows a binding revision. An agent
 that has finished a turn can appear as `idle` or `done`. Resolve any
 blocking interaction in the pane before proceeding. If an identity is
 still unreported, mark that binding **unconfirmed**. Keep pane contents,
@@ -268,8 +296,8 @@ live bindings match the paired Worker's current observations on the
 server. No Formation Event is required before the Run starts. A
 fixture-only projection or a Worker heartbeat without bindings leaves
 the live observation check unconfirmed. If you cannot read the server
-view through the RPC, record the server observation as unconfirmed even
-when the local listing shows both session identities.
+view with `run panes`, record the server observation as
+unconfirmed even when the local listing shows both session identities.
 
 ## Start and seat the Run
 
@@ -279,22 +307,12 @@ for atomic seating and binding checks and the Run and seating command
 portions of
 [`expose-formation-cli` 1.3 and 2.1](../../../openspec/changes/expose-formation-cli/tasks.md#1-wire-formation-operations).
 
-**Commands.** Run these commands from the fixture's Operator terminal.
-Set `formation_file` to the fixture Formation TOML and `coordinator_seat`
+**Commands.** Use `fixture_operator` from the previous step in the
+fixture's Operator terminal. Set `formation_file` to the fixture Formation TOML and `coordinator_seat`
 and `member_seat` to the two selections in `ROLE=MEMBER@LABEL` form.
 Use each pane's unique label.
 
 ```sh
-fixture_operator() {
-  fixture_exec sh -c '
-    export AZAMI_SERVER_URL=http://127.0.0.1:7420
-    AZAMI_TOKEN=$(cat "$1") || exit 1
-    export AZAMI_TOKEN
-    shift
-    exec target/debug/azami "$@"
-  ' sh "$fixture/operator-token" "$@"
-}
-
 fixture_operator --json run start --formation "$formation_file" \
   --seat "$coordinator_seat" --seat "$member_seat" --command-id acceptance-start
 ```

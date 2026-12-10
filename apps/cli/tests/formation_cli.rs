@@ -155,6 +155,18 @@ fn parses_run_end_and_derives_its_help() {
 }
 
 #[test]
+fn parses_panes_before_a_run_and_rejects_seating_options() {
+    let invocation = FormationCli::try_parse_from(["azami run", "panes"]).unwrap();
+    assert!(matches!(invocation.command, RunSubcommand::Panes));
+    for option in ["--run", "--seat", "--command-id"] {
+        assert!(FormationCli::try_parse_from(["azami run", "panes", option, "value"]).is_err());
+    }
+    let help = FormationCli::try_parse_from(["azami run", "panes", "--help"]).unwrap_err();
+    assert_eq!(help.kind(), ErrorKind::DisplayHelp);
+    assert!(help.to_string().contains("panes"));
+}
+
+#[test]
 fn parses_a_single_run_seating_intent_without_raw_observation_arguments() {
     let start = FormationCli::try_parse_from([
         "azami run",

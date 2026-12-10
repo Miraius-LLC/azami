@@ -31,9 +31,14 @@ server. CLI operations use those same contracts.
 | `azami report` | Record progress or a result for one Assignment. |
 | `azami status` | Inspect the current state of a Run. |
 | `azami inbox` | Read a bounded page of incoming notices and Messages. |
+| `azami run panes` | Inspect observed panes before choosing initial seating. |
 | `azami run start` | Start a Run with its Formation and initial seating. |
 | `azami run seat` | Apply one seating plan to an existing Run. |
 | `azami run end` | End a Run subject to its lifecycle prerequisites. |
+
+`run panes` uses the Operator's shared Client to read the picker view
+without selecting or creating a Run. It displays the server's observation
+and binding evidence for the Operator to inspect before choosing seats.
 
 Intent inputs identify work, Roles, or the desired seating. Use the
 picker's observed session choices to prepare seating. Carry affected
