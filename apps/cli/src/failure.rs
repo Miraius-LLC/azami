@@ -1,10 +1,11 @@
 use std::fmt;
 
 use azami_client::{ClientError, RecoveryAction};
-use azami_i18n::Language;
+use azami_i18n::{Language, MessageValue};
 use serde::Serialize;
 use thiserror::Error;
 
+use crate::catalog::cached_product_catalog;
 use crate::output::product_message;
 
 /// Failure categories shared by CLI commands.
@@ -256,8 +257,8 @@ impl Failure {
         }
     }
 
-    fn message(&self, code: &str, language: Language) -> String {
-        let key = match self {
+    fn message_key(&self, code: &str) -> String {
+        match self {
             Self::InvalidMigrationOptions => "cli-error-invalid-migrate-arguments".to_owned(),
             Self::FormationFile(_) => "cli-error-formation-file".to_owned(),
             Self::ReportInput => "cli-error-report-input".to_owned(),
@@ -270,8 +271,11 @@ impl Failure {
                 error: ClientError::OutcomeUnknown,
                 ..
             } => "cli-error-run-end-outcome-unknown".to_owned(),
-            _ => format!("cli-error-{}", code.replace('_', "-")),
-        };
+            _ => message_key_for_code(code),
+        }
+    }
+
+    fn contextual_message(&self) -> Option<(&'static str, [(&'static str, MessageValue<'_>); 1])> {
         if let Self::RunWrite {
             error:
                 ClientError::OutcomeUnknown | ClientError::DeadlineExceeded | ClientError::Unavailable,
@@ -279,18 +283,23 @@ impl Failure {
             ..
         } = self
         {
-            use crate::catalog::cached_product_catalog;
-            use azami_i18n::MessageValue;
-            let values = [("command", MessageValue::Text(id))];
-            let render = |language| {
-                cached_product_catalog(language)?
-                    .render("cli-error-run-write-outcome-unknown", &values)
-                    .ok()
-            };
+            Some((
+                "cli-error-run-write-outcome-unknown",
+                [("command", MessageValue::Text(id))],
+            ))
+        } else {
+            None
+        }
+    }
+
+    fn message(&self, code: &str, language: Language) -> String {
+        if let Some((key, values)) = self.contextual_message() {
+            let render = |language| cached_product_catalog(language)?.render(key, &values).ok();
             if let Some(message) = render(language).or_else(|| render(Language::English)) {
                 return message;
             }
         }
+        let key = self.message_key(code);
         let message = product_message(language, &key)
             .or_else(|| product_message(Language::English, &key))
             .unwrap_or_else(|| format!("Command failed ({code})."));
@@ -302,6 +311,10 @@ impl Failure {
             _ => message,
         }
     }
+}
+
+fn message_key_for_code(code: &str) -> String {
+    format!("cli-error-{}", code.replace('_', "-"))
 }
 
 fn run_guidance(error: ClientError, action: RecoveryAction, help: &'static str) -> &'static str {

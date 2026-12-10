@@ -124,43 +124,59 @@ pub struct RunRejection {
 }
 
 impl RunRejection {
-    fn from_rpc(error: &ConnectError) -> Option<Self> {
-        // Recognize the V1 public codes and never display arbitrary server prose.
-        const PRECONDITION_CODES: &[&str] = &[
-            "ledger_command_conflict",
-            "ledger_event_kind_unavailable",
-            "run_ended",
-            "run_has_open_assignments",
-            "assignment_not_found",
-            "assignment_already_closed",
-            "assignment_result_required",
-            "seating_plan_stale",
-            "seat_binding_changed",
-            "target_session_ineligible",
-            "role_occupant_changed",
-            "seating_plan_conflict",
-            "member_has_open_assignments",
-            "handover_set_changed",
-            "coordinator_role_required",
-        ];
+    const DIRECT_CODES: &[(ErrorCode, &'static str, u8)] = &[
+        (ErrorCode::NotFound, "run_not_found", 5),
+        (ErrorCode::PermissionDenied, "run_actor_required", 6),
+        (ErrorCode::InvalidArgument, "invalid_arguments", 2),
+    ];
+    const INELIGIBLE_SESSION: &'static str = "target_session_ineligible";
+    const IDENTITY_PENDING: &'static str = "seat_identity_pending";
 
+    const PRECONDITION_CODES: &[&'static str] = &[
+        "ledger_command_conflict",
+        "ledger_event_kind_unavailable",
+        "run_ended",
+        "run_has_open_assignments",
+        "assignment_not_found",
+        "assignment_already_closed",
+        "assignment_result_required",
+        "seating_plan_stale",
+        "seat_binding_changed",
+        Self::INELIGIBLE_SESSION,
+        "role_occupant_changed",
+        "seating_plan_conflict",
+        "member_has_open_assignments",
+        "handover_set_changed",
+        "coordinator_role_required",
+    ];
+
+    /// Stable Run rejection codes that client surfaces may display.
+    pub fn codes() -> impl Iterator<Item = &'static str> {
+        Self::DIRECT_CODES
+            .iter()
+            .map(|&(_, code, _)| code)
+            .chain(Self::PRECONDITION_CODES.iter().copied())
+            .chain([Self::IDENTITY_PENDING])
+    }
+
+    fn from_rpc(error: &ConnectError) -> Option<Self> {
         let (code, exit_code) = match error.code {
-            ErrorCode::NotFound => ("run_not_found", 5),
-            ErrorCode::PermissionDenied => ("run_actor_required", 6),
-            ErrorCode::InvalidArgument => ("invalid_arguments", 2),
             ErrorCode::FailedPrecondition => {
                 let message = error.message.as_deref()?;
-                let code = PRECONDITION_CODES
+                let code = Self::PRECONDITION_CODES
                     .iter()
                     .copied()
                     .find(|code| *code == message)?;
                 (code, 5)
             }
-            _ => return None,
+            status => Self::DIRECT_CODES
+                .iter()
+                .find(|&&(candidate, _, _)| candidate == status)
+                .map(|&(_, code, exit_code)| (code, exit_code))?,
         };
         let (code, recovery) =
-            if code == "target_session_ineligible" && has_identity_pending_detail(error) {
-                ("seat_identity_pending", RecoveryAction::InteractWithAgent)
+            if code == Self::INELIGIBLE_SESSION && has_identity_pending_detail(error) {
+                (Self::IDENTITY_PENDING, RecoveryAction::InteractWithAgent)
             } else {
                 (code, RecoveryAction::InspectOutcome)
             };

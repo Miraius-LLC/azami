@@ -85,3 +85,180 @@ fn only_offers_a_retry_when_the_caller_can_preserve_the_original_operation() {
     assert!(!report.retry_safe);
     assert_eq!(report.next_commands, ["azami status"]);
 }
+
+#[test]
+fn readiness_report_and_worker_store_diagnostics_preserve_their_outputs() {
+    for (failure, code, retry_safe, next, exit_code, english, japanese) in [
+        (
+            Failure::ReadinessStarting {
+                retry_command: "azami server --check-ready".into(),
+            },
+            "readiness_starting",
+            true,
+            "azami server --check-ready",
+            16,
+            "The server is starting. Wait for Server listening in the server log, then retry with the same settings.",
+            "サーバーは起動中です。ログに Server listening が表示されてから、同じ設定で再試行してください。",
+        ),
+        (
+            Failure::ReportInput,
+            "invalid_arguments",
+            false,
+            "azami report --help",
+            2,
+            "Provide non-empty UTF-8 report text on standard input.",
+            "空でない UTF-8 の報告本文を標準入力に渡してください。",
+        ),
+        (
+            Failure::WorkerCredentialStore,
+            "invalid_configuration",
+            false,
+            "azami worker join --help",
+            78,
+            "Use an owner-only Worker credential file and directory, or enroll this Worker again.",
+            "Worker の資格ファイルと保存先を所有者だけがアクセスできる状態にするか、Worker を再登録してください。",
+        ),
+    ] {
+        for (language, message) in [(Language::English, english), (Language::Japanese, japanese)] {
+            let report = failure.terminal_report(language);
+            assert_eq!(report.exit_code, exit_code);
+            assert_eq!(
+                report.to_string(),
+                format!("{code}: {message}\nretry_safe: {retry_safe}\nnext: {next}")
+            );
+        }
+
+        let mut output = Vec::new();
+        crate::write_json(&mut output, &failure.report()).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&output).unwrap(),
+            serde_json::json!({
+                "code": code,
+                "message": english,
+                "retry_safe": retry_safe,
+                "next_commands": [next],
+                "exit_code": exit_code,
+            }),
+        );
+    }
+}
+
+#[test]
+fn catalogs_require_the_messages_used_by_cli_failures() {
+    use azami_client::RunRejection;
+    use azami_i18n::{CatalogCheckError, check_catalogs};
+
+    let failures = [
+        Failure::InvalidArguments,
+        Failure::InvalidMigrationOptions,
+        Failure::FormationFile(std::io::ErrorKind::NotFound.into()),
+        Failure::ReportInput,
+        Failure::InvalidSeatingSelection { subcommand: "seat" },
+        Failure::SeatingIdentityPending { subcommand: "seat" },
+        Failure::InvalidConfiguration {
+            diagnostic: "setting".into(),
+        },
+        Failure::ServerFailed {
+            migration_required: false,
+        },
+        Failure::ReadinessCheckFailed,
+        Failure::ReadinessStarting {
+            retry_command: "azami server --check-ready".into(),
+        },
+        Failure::WorkerUnavailable,
+        Failure::WorkerCredentialStore,
+        Failure::OutputFailed(std::io::ErrorKind::BrokenPipe.into()),
+        Failure::RunWrite {
+            error: ClientError::OutcomeUnknown,
+            subcommand: "start",
+            command_id: Some("cmd-1".into()),
+            inspect_command: None,
+        },
+        Failure::RunEnd {
+            error: ClientError::OutcomeUnknown,
+            retry_command: "azami run end".into(),
+        },
+        Failure::CheckFailed {
+            next_command: "azami status".into(),
+        },
+        Failure::Timeout {
+            retry_command: "azami status".into(),
+        },
+        Failure::ResourceExhausted {
+            retry_command: "azami status".into(),
+        },
+    ];
+    let client_failures = [
+        ClientError::InvalidConfiguration,
+        ClientError::EndpointRejected,
+        ClientError::TlsFailed,
+        ClientError::AuthenticationFailed,
+        ClientError::WorkerPairingInvalid,
+        ClientError::WorkerPairingExpired,
+        ClientError::WorkerPairingRevoked,
+        ClientError::WorkerPairingScopeMismatch,
+        ClientError::MemberCredentialRejected,
+        ClientError::ProtocolIncompatible,
+        ClientError::ServerErrorUnknown,
+        ClientError::DeadlineExceeded,
+        ClientError::Unavailable,
+        ClientError::OutcomeUnknown,
+    ]
+    .map(|error| Failure::Client {
+        error,
+        retry_command: None,
+        inspect_command: None,
+    });
+
+    let mut messages = Vec::new();
+    for failure in failures.iter().chain(&client_failures) {
+        messages.push((failure.message_key(failure.report().code), Vec::new()));
+        if let Some((key, values)) = failure.contextual_message() {
+            messages.push((
+                key.to_owned(),
+                values.iter().map(|&(name, _)| name).collect(),
+            ));
+        }
+    }
+    messages.extend(RunRejection::codes().map(|code| (message_key_for_code(code), Vec::new())));
+    let required: Vec<_> = messages
+        .iter()
+        .map(|(key, variables)| (key.as_str(), variables.as_slice()))
+        .collect();
+
+    let english = include_str!("../../../../locales/en.ftl");
+    let japanese = include_str!("../../../../locales/ja.ftl");
+    check_catalogs(english, japanese, &required).unwrap();
+
+    // Removing both translations preserves catalog parity but breaks the diagnostic.
+    for key in [
+        "cli-error-readiness-starting",
+        "cli-error-report-input",
+        "cli-error-worker-credential-store",
+        "cli-error-run-write-outcome-unknown",
+        "cli-error-seating-plan-conflict",
+    ] {
+        let without_message = |source: &str| {
+            let entry = format!("{key} =");
+            let source_without_entry = source
+                .lines()
+                .filter(|line| !line.starts_with(&entry))
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert_eq!(
+                source_without_entry.lines().count() + 1,
+                source.lines().count()
+            );
+            source_without_entry
+        };
+        let english = without_message(english);
+        let japanese = without_message(japanese);
+        assert!(
+            matches!(
+                check_catalogs(&english, &japanese, &required),
+                Err(CatalogCheckError::RequiredMessageMismatch { key: missing }) if missing == key
+            ),
+            "both catalogs are missing {key}"
+        );
+    }
+}
