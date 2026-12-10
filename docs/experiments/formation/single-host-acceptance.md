@@ -5,17 +5,12 @@ It defines what to collect before the live exercise is executed.
 
 ## Acceptance status
 
-The complete live exercise remains unconfirmed, including live Receipts
-and recovery. Existing evidence comes from command preflight, a rehearsal
-with shell panes, and automated fixtures.
-
-| Steps | Recorded evidence | Live evidence still needed |
-| --- | --- | --- |
-| 1–2. Build, start, and check readiness | At `8171cd5`, the source build, version output, SQLite Ledger creation, and readiness succeeded. Restarting with the same Ledger also returned readiness exit 0. The `eb9893a` rehearsal passed startup and readiness with a disposable SQLite Ledger. | Record these checks on the revision used for the live exercise. |
-| 3. Connect the Operator and Worker | At `eb9893a`, Worker pairing and enrollment completed, and the server returned two current pane observations from the paired Worker. | Confirm agent session bindings and Member credential issuance with the two live sessions. |
-| 4. Start and seat the Run | CLI smoke tests use projected observations to apply initial seating and seating changes. | Confirm seating and recorded actors with the two live sessions. |
-| 5. Assign, observe delivery, and report | The Worker connects the native Codex and Claude Code routes. CLI smoke tests and Worker fixtures cover Assignment and Delivery handling, hook receipts, deferral, and closure. | Confirm native handoff and correlate each live Receipt with its source and Delivery. |
-| 6. Verify recovery and end the Run | Automated fixtures cover receipt replay across reconnects and restarts. A CLI smoke test exercises Run end. | Confirm recovery of an in-progress Delivery in a live pane and record the Operator ending the Run. |
+The recorded single-host path passed Steps 1–5 in the
+[isolated retest](#isolated-retest-on-develop-at-ada3f52b). The
+[recovery retest](#isolated-recovery-retest-at-11179531) passed all four
+Step 6 cases and recorded the Operator ending the Run. The separate
+replacement-seat example and standalone `sent` and `received`
+Receipts remain unconfirmed.
 
 ## Fixture and recording
 
@@ -753,3 +748,41 @@ The Ledger did not provide separate `sent` or `received` Receipts
 for these successful routes. The previous Ledger startup timeout did
 not recur in this retest. The remaining failure is the reserved
 Delivery that stays unknown after a successful restart.
+
+
+## Isolated recovery retest at `11179531`
+
+The four recovery cases and the Operator ending the Run passed. The
+Linux x86_64 debug build of azami 0.0.1 completed in 28.98 s. A fresh
+loopback SQLite Ledger, a paired Worker, and one Claude Code pane and
+one Codex pane were used. Both panes reported a verified binding before
+seating. The absolute path to the tested binary appeared in the receipt
+hook in each private provider configuration. Codex trusted the two fixture
+hooks.
+
+The Worker and both panes shared a private `XDG_RUNTIME_DIR` and used
+the fixture's `HOME`, `CLAUDE_CONFIG_DIR`, and `CODEX_HOME`. The
+`hook-receipt` search of the two shared settings files returned exit 1
+with empty output before and after the exercise. The shared Codex file's
+checksum matched. The shared Claude file's checksum differed. Its
+modification time preceded both receipt hook installation and the two
+provider launches. The source of that change was unverified.
+
+The server restarted on the same Ledger. An early readiness probe
+returned exit 4 while the listener was unavailable. The restarted
+server reached its listening state 11.8 ms after logging migration
+startup, and the next readiness probe exited 0. The Worker reconnected
+with a different connection generation and both pane bindings became
+current again.
+
+| Case | Evidence |
+| --- | --- |
+| Definitive non-submission | The paused Worker left `delivery:stage6-recover` reserved at event 22 with no Bind, admission, or pane input. An identical `assign` after reconnect exited 0, kept the same Assignment and Delivery IDs, and left the original command result at events 20–22. Event 23 recorded a reservation for the new connection generation. Bind 24 preceded admission 25, and Receipt 26 recorded `turn_started` from `agent_hook`. Repeating the command once more exited 0. The isolated Codex transcript contained exactly one submission and one answer for this Delivery. |
+| Confirmed handoff | `delivery:stage6-confirm` retained its existing Receipt at event 9, with `turn_started` from `agent_hook`. The same command ID returned exit 0 after restart, and the Codex transcript still contained exactly one submission. |
+| Inconclusive Receipt | The fixture withheld its private receipt socket for `delivery:stage6-inconclusive`. Its admission at event 19 survived restart without a Receipt. The same command ID returned exit 0 and the transcript contained exactly one submission across the restart. Operator abandonment initially returned exit 5 with `delivery_input_lease_active`, then exited 0 at event 39 after the deadline. |
+| No eligible native route | Removing Codex from the fixture Worker's command path yielded `no_eligible_native_route` at event 36. The coordinator's inbox reported it, and neither provider transcript contained the fixture input. |
+| Run end | The Operator's `run end` exited 0, and event 43 recorded `run_ended` with the Operator actor. The providers, Herdr session, Worker, and server exited. The private fixture was removed. |
+
+The Claude Code pane received none of this retest's Assignment bodies.
+The earlier isolated retest records positive Claude Code Delivery
+evidence for Step 5.
