@@ -217,10 +217,17 @@ fn executable_localizes_nested_assignment_close_help() {
 #[test]
 fn executable_localizes_run_help_from_the_command_tree() {
     let fixture = ServerConfigFixture::new("run-help");
-    for (language, start, seat, end) in [
-        ("en", "Start a Run", "Apply one seating plan", "End a Run"),
+    for (language, panes, start, seat, end) in [
+        (
+            "en",
+            "List observed panes before choosing seats",
+            "Start a Run",
+            "Apply one seating plan",
+            "End a Run",
+        ),
         (
             "ja",
+            "配席を決める前に、観測済みのペインを一覧表示",
             "Run を初期配席とともに開始",
             "配席計画をまとめて適用",
             "終了条件を満たした Run",
@@ -250,6 +257,14 @@ fn executable_localizes_run_help_from_the_command_tree() {
             "Inspect the current state of a Run"
         }));
         let group = help(&["--help"]);
+        assert!(
+            group
+                .lines()
+                .any(|line| { line.trim_start().starts_with("panes ") && line.contains(panes) }),
+            "{group}"
+        );
+        let panes_help = help(&["panes", "--help"]);
+        assert!(panes_help.contains(panes), "{panes_help}");
         let labels = [start, seat, end].map(|label| group.find(label).unwrap());
         assert!(labels[0] < labels[1] && labels[1] < labels[2], "{group}");
         let start_help = help(&["start", "--help"]);

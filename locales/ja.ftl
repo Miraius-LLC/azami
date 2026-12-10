@@ -42,6 +42,7 @@ cli-reported = Report { $id } を記録しました（command { $command }）。
 cli-inbox-more = 続きは --after={ $after } を指定してください。
 cli-command-status = Run の現在の状態を表示します。
 cli-command-run = Run を操作します。
+cli-command-panes = 配席を決める前に、観測済みのペインを一覧表示します。
 cli-command-start = Run を初期配席とともに開始します。
 cli-command-seat = Run に配席計画をまとめて適用します。
 cli-command-end = 終了条件を満たした Run を終了します。

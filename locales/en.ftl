@@ -42,6 +42,7 @@ cli-reported = Recorded Report { $id } (command { $command }).
 cli-inbox-more = Continue with --after={ $after }.
 cli-command-status = Inspect the current state of a Run.
 cli-command-run = Manage a Run.
+cli-command-panes = List observed panes before choosing seats.
 cli-command-start = Start a Run with its initial seating.
 cli-command-seat = Apply one seating plan to a Run.
 cli-command-end = End a Run that satisfies the closure conditions.
