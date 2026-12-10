@@ -65,6 +65,13 @@ authenticated actor of each committed command.
 - **WHEN** a Member tries to create the first Run, start a different Formation, or start after losing coordinator authority
 - **THEN** the server rejects the command without creating a Run
 
+#### Scenario: Exchange the occupants of two Roles
+
+- **GIVEN** an Operator manages an active Run with two occupied Roles eligible for reseating
+- **WHEN** the Operator invokes `azami run seat` for that Run with `--reseat first=second --reseat second=first`
+- **THEN** the CLI submits one seating plan using the current seating and binding revisions from the server view
+- **AND** the server exchanges both Roles atomically, preserving each Member's identity and session binding
+
 #### Scenario: Preserve seating preconditions
 
 - **WHEN** an Operator or current coordinator Member confirms a seating plan after an affected binding, seating, or an affected Member's open Assignments change

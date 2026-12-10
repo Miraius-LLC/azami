@@ -20,6 +20,7 @@
   clap commands, and generate completion. Verify ordering, one intent per
   invocation, and the removal of raw observations from user inputs.
   Operator start, seating, end, and status plus Member assign, report, inbox, and status have English and Japanese clap help. Uncertain starts, seating changes, assignments, and reports direct the caller to read the affected Run. Completion generation and checks are deferred to v0.0.3.
+- [x] 2.1.3 Support repeated `--reseat SOURCE=DESTINATION` selections in one Operator seating plan. Verify an atomic exchange preserves Member identity and session binding in the CLI smoke test, and cover the flag in English and Japanese help.
 - [x] 2.2 Render human output through shared i18n and support leading root `--lang`. Share JSON output types, enum codes, exit statuses, retry safety, and next actions with the existing failure contract.
 
 ## 3. Verify behavior and latency
