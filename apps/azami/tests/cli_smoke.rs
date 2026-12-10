@@ -1753,6 +1753,9 @@ mod worker_connection {
             "--seat",
             "reviewer=reviewer-member@review desk",
         ];
+        let inspection = format!("azami status --run='{run}'");
+        let before = status(&["--json"], run).await.unwrap();
+        assert!(before.status.success(), "{before:?}");
         let terminal = invoke_with_format(false, &conflicting_plan).await.unwrap();
         assert_eq!(terminal.status.code(), Some(5), "{terminal:?}");
         assert!(terminal.stdout.is_empty(), "{terminal:?}");
@@ -1760,7 +1763,7 @@ mod worker_connection {
             &terminal.stderr,
             "ledger_command_conflict",
             false,
-            "azami run seat --help",
+            &inspection,
         );
 
         let json = invoke(&conflicting_plan).await.unwrap();
@@ -1770,11 +1773,16 @@ mod worker_connection {
         for field in [
             r#""code":"ledger_command_conflict""#,
             r#""retry_safe":false"#,
-            r#""next_commands":["azami run seat --help"]"#,
             r#""exit_code":5"#,
         ] {
             assert!(diagnostic.contains(field), "{diagnostic}");
         }
+
+        let next = format!(r#""next_commands":["{inspection}"]"#);
+        assert!(diagnostic.contains(&next), "{diagnostic}");
+        let after = status(&["--json"], run).await.unwrap();
+        assert!(after.status.success(), "{after:?}");
+        assert_eq!(before.stdout, after.stdout);
 
         let view = operator
             .read_picker_view(ReadPickerViewRequest {

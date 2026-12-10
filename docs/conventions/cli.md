@@ -94,7 +94,8 @@ connection diagnostics and the Run start, seat, end, and status commands.
 | `run_actor_required` | 6 | No | Check the configured server with `azami config explain` and use an actor authorized for the Run. |
 | `run_not_found` | 5 | No | Verify the Run ID and check the resolved origin with `azami config explain`. |
 | `ledger_event_kind_unavailable` | 5 | No | Check server readiness with `azami server --check-ready` and verify that the Ledger supports the required event. |
-| `ledger_command_conflict`, `run_ended`, `run_has_open_assignments` | 5 | No | Inspect the recorded state or outstanding work before choosing a new action. Follow the diagnostic to the relevant `azami run start --help`, `azami run seat --help`, `azami run end --help`, or `azami status --help`. |
+| `ledger_command_conflict` | 5 | No | Use the supplied `azami status --run` command to inspect the requested Run before deciding what to do next. |
+| `run_ended`, `run_has_open_assignments` | 5 | No | Inspect the recorded state or outstanding work before choosing a new action. Follow the help command supplied with the diagnostic. |
 
 A status read shows current Run state. After an uncertain start, a missing
 Run can mean the start is still in progress. After an uncertain seating

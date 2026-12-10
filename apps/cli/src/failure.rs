@@ -215,13 +215,18 @@ impl Failure {
                 })
             }
             Self::RunWrite {
-                error:
-                    error @ (ClientError::OutcomeUnknown
-                    | ClientError::DeadlineExceeded
-                    | ClientError::Unavailable),
+                error,
                 inspect_command: Some(command),
                 ..
-            } => client_classification(*error, None, |_| command),
+            } if matches!(
+                error,
+                ClientError::OutcomeUnknown
+                    | ClientError::DeadlineExceeded
+                    | ClientError::Unavailable
+            ) || error.code() == "ledger_command_conflict" =>
+            {
+                client_classification(*error, None, |_| command)
+            }
             Self::RunWrite {
                 error, subcommand, ..
             } => client_classification(*error, None, |action| {
@@ -233,10 +238,14 @@ impl Failure {
                 })
             }
             Self::RunEnd {
-                error: ClientError::OutcomeUnknown,
+                error,
                 inspect_command,
                 ..
-            } => client_classification(ClientError::OutcomeUnknown, None, |_| inspect_command),
+            } if *error == ClientError::OutcomeUnknown
+                || error.code() == "ledger_command_conflict" =>
+            {
+                client_classification(*error, None, |_| inspect_command)
+            }
             Self::RunEnd {
                 error,
                 retry_command,
