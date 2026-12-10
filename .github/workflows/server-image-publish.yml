@@ -30,22 +30,30 @@ jobs:
     uses: ./.github/workflows/server-image-check.yml
     with:
       tag: ${{ inputs.tag }}
+      export_image: true
 
   publish:
     needs: check
-    if: inputs.publish && vars.AZAMI_ENABLE_IMAGE_PUBLISH == 'true'
+    if: inputs.publish && github.run_attempt == 1 && vars.AZAMI_ENABLE_IMAGE_PUBLISH == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: server-image-publish
     permissions:
+      actions: read
       packages: write
     steps:
-      - name: Require the configured release environment
+      - name: Require explicit approval for this release run
         env:
-          RELEASE_ENVIRONMENT_ENABLED: ${{ secrets.AZAMI_IMAGE_RELEASE_ENVIRONMENT }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if [[ "$RELEASE_ENVIRONMENT_ENABLED" != enabled ]]; then
-            echo "The protected image release environment must be configured by the owner" >&2
+          # An unprotected environment can start this job without a review.
+          # Approval history belongs to the run, so publishing requires a fresh dispatch.
+          approvals=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals")
+          if ! jq -e '
+            any(.[]; .state == "approved" and
+              any(.environments[]; .name == "server-image-publish"))
+          ' <<< "$approvals" >/dev/null; then
+            echo "Owner approval in the server-image-publish environment is required" >&2
             exit 1
           fi
 

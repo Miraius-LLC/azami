@@ -156,7 +156,7 @@ In another terminal, check readiness with
 ### Verify and publish a release image
 
 The [image check workflow](../../.github/workflows/server-image-check.yml)
-builds Linux amd64 images from pull requests and release tags, then checks
+builds Linux amd64 images for release tags or by manual dispatch, then checks
 the Compose inputs and runs the container against disposable PostgreSQL.
 The workflow has no registry write permission.
 
@@ -170,11 +170,11 @@ summary.
 Before enabling publication, the owner must configure the
 `server-image-publish` GitHub environment with required owner review, a
 deployment restriction to the default branch, and administrator bypass
-disabled. Set `AZAMI_IMAGE_RELEASE_ENVIRONMENT` to `enabled` as an
-environment secret and set the repository variable
-`AZAMI_ENABLE_IMAGE_PUBLISH` to `true` after approval. Keep the workflow
-disabled if the repository cannot enforce these protections. GHCR may
-create the package as private. Public visibility and an anonymous pull of
+disabled. Set the repository variable `AZAMI_ENABLE_IMAGE_PUBLISH` to
+`true` after approval. The publish job also requires an approved review
+for that environment in the run's GitHub approval history before it can
+log in to the registry. Dispatch a new run to retry a failed release.
+GHCR may create the package as private. Public visibility and an anonymous pull of
 the recorded tag and digest are separate release checks.
 
 The [deployment specification and acceptance checklist](../../openspec/changes/define-central-server-deployment/)

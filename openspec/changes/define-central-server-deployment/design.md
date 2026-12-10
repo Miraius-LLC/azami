@@ -107,8 +107,8 @@ and restarts azami to load the renewed files.
 
 ### Verify images before publishing
 
-Build the Linux amd64 image for pull requests and release tags in a workflow
-with read-only repository access. Check the Compose model and smoke-test the
+Build the Linux amd64 image on release tags or by manual dispatch in a
+workflow with read-only repository access. Check the Compose model and smoke-test the
 image against disposable PostgreSQL. Verify HTTP/2 over TLS, bearer
 authentication, readiness, and graceful shutdown.
 
@@ -116,7 +116,8 @@ Keep image publication separate from cargo-dist. The manual publish
 workflow uses the same check for the selected release tag. Export the
 tested image from the verification job so the publish job can load that
 image without rebuilding it. Keep registry writes behind the explicit
-publish input and the owner-controlled environment. Record the registry
+publish input and an approval recorded for the owner-controlled environment.
+Record the registry
 digest with the version tag to identify the artifact for deployment.
 
 ### Keep the container stateless

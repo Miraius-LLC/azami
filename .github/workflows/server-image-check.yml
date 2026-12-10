@@ -1,7 +1,12 @@
 name: Check server image
 
 on:
-  pull_request:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing azami release tag
+        required: true
+        type: string
   push:
     tags: ['v[0-9]*.[0-9]*.[0-9]*']
   workflow_call:
@@ -9,6 +14,9 @@ on:
       tag:
         required: true
         type: string
+      export_image:
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -25,7 +33,6 @@ jobs:
       RELEASE_TAG: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
     steps:
       - name: Validate release tag syntax
-        if: inputs.tag != '' || github.ref_type == 'tag'
         run: |
           if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$ ]]; then
             echo "Expected a v-prefixed release tag" >&2
@@ -38,7 +45,6 @@ jobs:
           persist-credentials: false
 
       - name: Match the release tag to the workspace version
-        if: env.RELEASE_TAG != ''
         run: |
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
           test "$RELEASE_TAG" = "v$version"
@@ -48,7 +54,7 @@ jobs:
           docker build --platform linux/amd64 --file apps/azami/Dockerfile \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$(git rev-parse HEAD)" \
-            --label "org.opencontainers.image.version=${RELEASE_TAG:-development}" \
+            --label "org.opencontainers.image.version=$RELEASE_TAG" \
             --tag azami-server:checked .
           test "$(docker image inspect --format '{{.Os}}/{{.Architecture}} {{.Config.User}}' azami-server:checked)" = 'linux/amd64 10001:10001'
 
@@ -148,11 +154,11 @@ jobs:
           test "$(docker inspect --format '{{.State.ExitCode}}' azami-smoke-api)" = '0'
 
       - name: Export the tested image for the calling release workflow
-        if: inputs.tag != ''
+        if: inputs.export_image
         run: docker save --output "$RUNNER_TEMP/server-image.tar" azami-server:checked
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        if: inputs.tag != ''
+        if: inputs.export_image
         with:
           name: server-image-amd64
           path: ${{ runner.temp }}/server-image.tar
