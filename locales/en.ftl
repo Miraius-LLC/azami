@@ -52,6 +52,13 @@ cli-assigned = Recorded Assignment { $id } (command { $command }).
 cli-reported = Recorded Report { $id } (command { $command }).
 cli-inbox-more = Continue with --after={ $after }.
 cli-command-status = Inspect the current state of a Run.
+cli-command-abandon-input = Record an unknown Delivery input outcome after its lease and grace period expire.
+cli-option-delivery = Select the Delivery by its ID.
+cli-option-reason = Record why the input outcome remains unknown.
+cli-option-abandon-input-command-id = Use a caller-chosen command ID.
+cli-delivery-input-abandoned = Recorded an unknown input outcome for Delivery { $id } (command { $command }).
+cli-next-delivery-input-abandon-at = Input can be abandoned at Unix time { $unix_ms } ms or later.
+cli-status-late-receipt = Receipt { $event } for Delivery { $delivery } was recorded after Run end.
 cli-command-run = Manage a Run.
 cli-command-panes = List observed panes before choosing seats.
 cli-command-start = Start a Run with its initial seating.

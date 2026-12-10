@@ -101,6 +101,11 @@ pub struct FailureReport<'a> {
     /// Typed manual recovery that cannot be expressed as a CLI command.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recovery_action: Option<&'static str>,
+    /// Earliest server-confirmed time at which the input may be abandoned.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub abandon_after_unix_ms: Option<i64>,
+    #[serde(skip)]
+    next_note: Option<String>,
 }
 
 impl Failure {
@@ -237,7 +242,10 @@ impl Failure {
                 ClientError::OutcomeUnknown
                     | ClientError::DeadlineExceeded
                     | ClientError::Unavailable
-            ) || error.code() == "ledger_command_conflict" =>
+            ) || matches!(
+                error.code(),
+                "ledger_command_conflict" | "delivery_input_lease_active"
+            ) =>
             {
                 client_classification(*error, None, |_| command)
             }
@@ -274,12 +282,28 @@ impl Failure {
             }
         };
 
+        let abandon_after_unix_ms = match self {
+            Self::RunWrite { error, .. } => error.delivery_input_abandon_after_unix_ms(),
+            _ => None,
+        };
+        let next_note = abandon_after_unix_ms.and_then(|deadline| {
+            let deadline = deadline.to_string();
+            let values = [("unix_ms", MessageValue::Text(&deadline))];
+            let render = |language| {
+                cached_product_catalog(language)?
+                    .render("cli-next-delivery-input-abandon-at", &values)
+                    .ok()
+            };
+            render(language).or_else(|| render(Language::English))
+        });
         FailureReport {
             code,
             message: self.message(code, language),
             retry_safe,
             next_commands: [next_command],
             exit_code,
+            abandon_after_unix_ms,
+            next_note,
             recovery_action: match self {
                 Self::SeatingIdentityPending { .. } => Some("interact_with_agent"),
                 Self::RunWrite { error, .. }
@@ -375,6 +399,7 @@ fn run_guidance(error: ClientError, action: RecoveryAction, help: &'static str) 
 fn formation_write_help(subcommand: &str) -> &'static str {
     match subcommand {
         "start" => "azami run start --help",
+        "abandon-input" => "azami run abandon-input --help",
         "assign" => "azami assign --help",
         "report" => "azami report --help",
         "close" => "azami assign close --help",
@@ -423,6 +448,9 @@ impl fmt::Display for FailureReport<'_> {
         )?;
         for command in &self.next_commands {
             write!(formatter, "\nnext: {command}")?;
+        }
+        if let Some(note) = &self.next_note {
+            write!(formatter, "\n{note}")?;
         }
         Ok(())
     }

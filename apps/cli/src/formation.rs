@@ -9,11 +9,12 @@ use std::{
 };
 
 use azami_client::{
-    ApplySeatingPlanRequest, Client, ClientError, CloseAssignmentRequest, CreateAssignmentRequest,
-    Credential, EndRunRequest, ListAssignmentReportsRequest, ObservationFreshness, PickerSeat,
-    ReadInboxRequest, ReadPickerViewRequest, ReadPickerViewResponse, ReadRunStatusRequest,
-    ReportKind, SeatAdd, SeatReseat, SeatTarget, SeatVacate, SeatingChange, StartRunRequest,
-    SubmitReportRequest, start_run_id,
+    AbandonDeliveryInputRequest, ApplySeatingPlanRequest, Client, ClientError,
+    CloseAssignmentRequest, CreateAssignmentRequest, Credential, EndRunRequest,
+    ListAssignmentReportsRequest, ObservationFreshness, PickerSeat, ReadInboxRequest,
+    ReadPickerViewRequest, ReadPickerViewResponse, ReadRunStatusRequest, ReportKind, SeatAdd,
+    SeatReseat, SeatTarget, SeatVacate, SeatingChange, StartRunRequest, SubmitReportRequest,
+    start_run_id,
 };
 use azami_config::{
     CredentialKeyring, CredentialScope, CredentialStore, CredentialTarget, ResolvedSettings,
@@ -230,6 +231,15 @@ async fn write_status(
     }
 
     #[derive(Serialize)]
+    struct Receipt {
+        delivery_id: String,
+        event_id: String,
+        stage: i32,
+        source: i32,
+        after_run_end: bool,
+    }
+
+    #[derive(Serialize)]
     struct Status<'a> {
         run_id: String,
         formation_id: String,
@@ -241,6 +251,7 @@ async fn write_status(
         latest_pending_delivery: Option<DeliveryNotice<'a>>,
         deferred_deliveries: u64,
         latest_delivery_deferral: Option<DeliveryNotice<'a>>,
+        delivery_receipts: Vec<Receipt>,
     }
     let result = client
         .read_run_status(ReadRunStatusRequest {
@@ -272,6 +283,17 @@ async fn write_status(
                 reason: Some(notice.reason.to_i32()),
             }
         }),
+        delivery_receipts: result
+            .delivery_receipts
+            .into_iter()
+            .map(|receipt| Receipt {
+                delivery_id: receipt.delivery_id,
+                event_id: receipt.event_id,
+                stage: receipt.stage.to_i32(),
+                source: receipt.source.to_i32(),
+                after_run_end: receipt.after_run_end,
+            })
+            .collect(),
     };
     if json {
         return write_json(output, &SuccessReport { result: status })
@@ -290,7 +312,21 @@ async fn write_status(
     ];
     let message = render_run_message(language, "cli-run-status", &values)
         .unwrap_or_else(|| status.run_id.clone());
-    writeln!(output, "{message}").map_err(Failure::OutputFailed)
+    writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
+    for receipt in status
+        .delivery_receipts
+        .iter()
+        .filter(|receipt| receipt.after_run_end)
+    {
+        let values = [
+            ("delivery", MessageValue::Text(&receipt.delivery_id)),
+            ("event", MessageValue::Text(&receipt.event_id)),
+        ];
+        let message = render_run_message(language, "cli-status-late-receipt", &values)
+            .unwrap_or_else(|| format!("{} ({})", receipt.delivery_id, receipt.event_id));
+        writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
+    }
+    Ok(())
 }
 
 /// Select the logical Member context that the Worker must verify.
@@ -365,7 +401,7 @@ impl AssignArgs {
                 command_id: Some(id.clone()),
                 inspect_command: Some(next),
             })?;
-        write_member_write_result(
+        write_recorded_command_result(
             output,
             ("assignment_id", "cli-assigned"),
             result.assignment_id,
@@ -433,7 +469,7 @@ impl ReportArgs {
                 command_id: Some(id.clone()),
                 inspect_command: Some(self.actor.status_command()),
             })?;
-        write_member_write_result(
+        write_recorded_command_result(
             output,
             ("report_id", "cli-reported"),
             result.report_id,
@@ -485,7 +521,7 @@ impl CloseArgs {
                 command_id: Some(id.clone()),
                 inspect_command: Some(inspect),
             })?;
-        write_member_write_result(
+        write_recorded_command_result(
             output,
             ("assignment_id", "cli-assignment-closed"),
             result.assignment_id,
@@ -618,7 +654,7 @@ fn report_kind_name(kind: Option<ReportKind>) -> &'static str {
     }
 }
 
-fn write_member_write_result(
+fn write_recorded_command_result(
     mut output: impl Write,
     (field, message_key): (&str, &str),
     recorded_id: String,
@@ -896,6 +932,21 @@ pub enum RunSubcommand {
         #[arg(long)]
         command_id: Option<String>,
     },
+    /// Record an unknown Delivery input outcome after its lease and grace period expire.
+    AbandonInput {
+        /// Select the Run by its ID.
+        #[arg(long)]
+        run: String,
+        /// Select the Delivery by its ID.
+        #[arg(long)]
+        delivery: String,
+        /// Record why the input outcome remains unknown.
+        #[arg(long, value_parser = nonblank_reason)]
+        reason: String,
+        /// Use a caller-chosen command ID.
+        #[arg(long = "command-id", id = "abandon_input_command_id")]
+        command_id: Option<String>,
+    },
     /// End a Run that satisfies the lifecycle's closure conditions.
     End {
         /// Select the Run by its ID.
@@ -961,6 +1012,38 @@ impl RunSubcommand {
                     id,
                     "cli-run-seated",
                 )
+            }
+            Self::AbandonInput {
+                run,
+                delivery,
+                reason,
+                command_id,
+            } => {
+                let id = command_id.unwrap_or_else(|| new_command_id("abandon-input"));
+                let inspect = status_command(&run);
+                let result = client
+                    .abandon_delivery_input(AbandonDeliveryInputRequest {
+                        command_id: id.clone(),
+                        run_id: run,
+                        delivery_id: delivery,
+                        reason,
+                        ..Default::default()
+                    })
+                    .await
+                    .map_err(|error| Failure::RunWrite {
+                        error,
+                        subcommand: "abandon-input",
+                        command_id: Some(id.clone()),
+                        inspect_command: Some(inspect),
+                    })?;
+                return write_recorded_command_result(
+                    output,
+                    ("delivery_id", "cli-delivery-input-abandoned"),
+                    result.delivery_id,
+                    id,
+                    json,
+                    language,
+                );
             }
             Self::End { run, command_id } => {
                 let id = command_id.unwrap_or_else(|| new_command_id("end"));
@@ -1043,6 +1126,13 @@ fn write_observed_panes(
         .map_err(Failure::OutputFailed)?;
     }
     Ok(())
+}
+
+fn nonblank_reason(value: &str) -> Result<String, &'static str> {
+    if value.trim().is_empty() {
+        return Err("Provide a non-blank reason.");
+    }
+    Ok(value.to_owned())
 }
 
 fn new_command_id(operation: &str) -> String {

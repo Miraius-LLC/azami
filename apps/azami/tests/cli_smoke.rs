@@ -271,6 +271,27 @@ fn executable_localizes_nested_assignment_close_help() {
 }
 
 #[test]
+fn executable_localizes_delivery_input_abandonment_help() {
+    for (language, expected) in [
+        ("en", "Record an unknown Delivery input outcome"),
+        ("ja", "結果が不明な Delivery の入力を記録"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_azami"))
+            .args(["--lang", language, "run", "abandon-input", "--help"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let help = String::from_utf8(output.stdout).unwrap();
+        for item in [expected, "--run", "--delivery", "--reason"] {
+            assert!(help.contains(item), "{help}");
+        }
+        for item in ["--pane", "--session", "--lease"] {
+            assert!(!help.contains(item), "{help}");
+        }
+    }
+}
+
+#[test]
 fn executable_localizes_run_help_from_the_command_tree() {
     let fixture = ServerConfigFixture::new("run-help");
     for (language, panes, start, seat, end) in [
@@ -1965,8 +1986,9 @@ mod worker_connection {
         };
 
         use azami_client::{
-            DeliveryDeferralReason, ObservationSnapshot, ObservedPane, ObservedSession,
-            ReportDeliveryDeferralRequest, WorkerObservationReport,
+            BindDeliverySessionRequest, DeliveryDeferralReason, DeliveryReceipt,
+            ObservationSnapshot, ObservedPane, ObservedSession, ReceiptSource, ReceiptStage,
+            RecordDeliveryReceiptRequest, ReportDeliveryDeferralRequest, WorkerObservationReport,
         };
         use tokio::{
             io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},
@@ -2416,6 +2438,175 @@ mod worker_connection {
         .unwrap();
         assert!(status.status.success(), "{status:?}");
         assert!(String::from_utf8_lossy(&status.stdout).contains(r#""open_assignments":0"#));
+        let mut assign_input = assign;
+        *assign_input.last_mut().unwrap() = "assign-input-fixture";
+        let assigned = invoke("lead-pane", &assign_input, None).await.unwrap();
+        assert!(assigned.status.success(), "{assigned:?}");
+        let offer = timeout(Duration::from_secs(2), offers.receive())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let delivery = offer.delivery_id.as_str();
+        assert_eq!(delivery, "delivery:assign-input-fixture");
+
+        let report = invoke(
+            "review-pane",
+            &[
+                "report",
+                "--run",
+                run,
+                "--as-member",
+                "reviewer",
+                "--assignment",
+                "assignment:assign-input-fixture",
+                "--kind",
+                "result",
+            ],
+            Some("Input outcome could not be verified"),
+        )
+        .await
+        .unwrap();
+        assert!(report.status.success(), "{report:?}");
+        let session = r#"["fixture","claude","review-session"]"#;
+        let bind = worker
+            .bind_delivery_session(BindDeliverySessionRequest {
+                command_id: "bind-input-fixture".into(),
+                delivery_id: delivery.into(),
+                session_id: session.into(),
+                token_digest: vec![7; 32],
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        worker
+            .begin_delivery_input(delivery, session, &bind)
+            .await
+            .unwrap();
+
+        let abandon = [
+            "run",
+            "abandon-input",
+            "--run",
+            run,
+            "--delivery",
+            delivery,
+            "--reason",
+            "The Worker could not confirm the input",
+            "--command-id",
+            "abandon-fixture",
+        ];
+        let (early, early_ja) = tokio::join!(
+            invoke("lead-pane", &abandon, None),
+            invoke_with_format("lead-pane", &["--lang", "ja"], &abandon, None),
+        );
+        let early = early.unwrap();
+        assert_eq!(early.status.code(), Some(5), "{early:?}");
+        assert!(early.stdout.is_empty(), "{early:?}");
+        let diagnostic = String::from_utf8(early.stderr).unwrap();
+        for field in [
+            r#""code":"delivery_input_lease_active""#,
+            r#""retry_safe":false"#,
+            r#""next_commands":["azami status --run='run:member-cli'"]"#,
+        ] {
+            assert!(diagnostic.contains(field), "{diagnostic}");
+        }
+        let deadline = diagnostic
+            .split_once(r#""abandon_after_unix_ms":"#)
+            .unwrap()
+            .1
+            .split([',', '}'])
+            .next()
+            .unwrap()
+            .parse::<u64>()
+            .unwrap();
+        let early_ja = early_ja.unwrap();
+        assert_eq!(early_ja.status.code(), Some(5), "{early_ja:?}");
+        let japanese = String::from_utf8(early_ja.stderr).unwrap();
+        assert!(
+            japanese.contains("next: azami status --run='run:member-cli'"),
+            "{japanese}"
+        );
+        let japanese_deadline = japanese
+            .lines()
+            .find_map(|line| line.strip_prefix("Unix 時刻 "))
+            .and_then(|line| line.strip_suffix(" ミリ秒以降に入力を放棄できます。"))
+            .unwrap()
+            .parse::<u64>()
+            .unwrap();
+
+        // The server projects its monotonic safety deadline onto wall time
+        // for each RPC. Use the later of the two independently reported times.
+        let now = std::time::SystemTime::now();
+        let available =
+            std::time::UNIX_EPOCH + Duration::from_millis(deadline.max(japanese_deadline));
+        let remaining = available.duration_since(now).unwrap_or_default();
+        assert!(
+            remaining <= Duration::from_millis(6_001),
+            "{diagnostic}\n{japanese}"
+        );
+        tokio::time::sleep(remaining).await;
+
+        let abandoned = invoke("lead-pane", &abandon, None).await.unwrap();
+        assert!(abandoned.status.success(), "{abandoned:?}");
+        let outcome = String::from_utf8_lossy(&abandoned.stdout);
+        assert!(
+            outcome.contains(r#""delivery_id":"delivery:assign-input-fixture""#),
+            "{outcome}"
+        );
+        let replay = invoke("lead-pane", &abandon, None).await.unwrap();
+        assert!(replay.status.success(), "{replay:?}");
+        assert_eq!(replay.stdout, abandoned.stdout);
+
+        let closed = invoke(
+            "lead-pane",
+            &[
+                "assign",
+                "close",
+                "assignment:assign-input-fixture",
+                "--run",
+                run,
+                "--as-member",
+                "leader",
+            ],
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(closed.status.success(), "{closed:?}");
+        let ended = invoke("lead-pane", &["run", "end", "--run", run], None)
+            .await
+            .unwrap();
+        assert!(ended.status.success(), "{ended:?}");
+        let late = worker
+            .record_delivery_receipt(RecordDeliveryReceiptRequest {
+                command_id: "late-input-fixture".into(),
+                receipt: DeliveryReceipt {
+                    delivery_id: delivery.into(),
+                    stage: ReceiptStage::Received.into(),
+                    source: ReceiptSource::Worker.into(),
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let status = operator_status().await;
+        assert!(status.contains(r#""after_run_end":true"#), "{status}");
+        assert!(status.contains(&late), "{status}");
+        let terminal = invoke_with_format(
+            "lead-pane",
+            &["--lang", "en"],
+            &["status", "--run", run],
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(terminal.status.success(), "{terminal:?}");
+        let status = String::from_utf8(terminal.stdout).unwrap();
+        assert!(status.contains("was recorded after Run end"), "{status}");
+
         herdr.abort();
         assert!(herdr.await.unwrap_err().is_cancelled());
         server.abort();

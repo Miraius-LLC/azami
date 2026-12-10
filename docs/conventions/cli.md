@@ -104,6 +104,17 @@ connection diagnostics and the Run start, seat, end, and status commands.
 | `ledger_command_conflict` | 5 | No | Use the supplied `azami status --run` command to inspect the requested Run before deciding what to do next. |
 | `run_ended`, `run_has_open_assignments` | 5 | No | Inspect the recorded state or outstanding work before choosing a new action. Follow the help command supplied with the diagnostic. |
 
+Use `azami run abandon-input --run <RUN> --delivery <DELIVERY> --reason <REASON>`
+to record an unknown input outcome after the server's admission lease and
+grace period expire. The reason belongs to this invocation. Use
+`azami run end --run <RUN>` separately when the Run meets its closure
+conditions. If the abandonment response is lost, inspect the affected Run
+with the supplied `azami status --run` command before deciding what to do.
+An active lease diagnostic supplies the same status command. When the server
+supplies the deadline, the terminal shows the earliest abandonment time and
+JSON reports it as `abandon_after_unix_ms`. Status marks Receipts recorded
+after Run end.
+
 A status read shows current Run state. After an uncertain start, a missing
 Run can mean the start is still in progress. After an uncertain seating
 change, the number of seated Roles alone cannot distinguish plans that

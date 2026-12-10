@@ -195,6 +195,53 @@ fn parses_panes_before_a_run_and_rejects_seating_options() {
 }
 
 #[test]
+fn abandon_input_requires_its_own_reasoned_intent() {
+    let args = [
+        "azami run",
+        "abandon-input",
+        "--run",
+        "run-1",
+        "--delivery",
+        "delivery-1",
+    ];
+    assert_eq!(
+        FormationCli::try_parse_from(args).unwrap_err().kind(),
+        ErrorKind::MissingRequiredArgument
+    );
+    assert!(
+        FormationCli::try_parse_from(args.into_iter().chain(["--reason", "worker offline"]))
+            .is_ok()
+    );
+    assert!(FormationCli::try_parse_from(args.into_iter().chain(["--reason", "  "])).is_err());
+    assert!(
+        FormationCli::try_parse_from([
+            "azami run",
+            "end",
+            "--run",
+            "run-1",
+            "--reason",
+            "worker offline",
+        ])
+        .is_err()
+    );
+}
+
+#[test]
+fn uncertain_input_abandonment_suggests_read_only_status() {
+    let status = "azami status --run='run-1'";
+    let failure = Failure::RunWrite {
+        error: ClientError::OutcomeUnknown,
+        subcommand: "abandon-input",
+        command_id: Some("abandon-input-1".into()),
+        inspect_command: Some(status.into()),
+    };
+    let report = failure.report();
+    assert_eq!(report.code, "client_outcome_unknown");
+    assert!(!report.retry_safe);
+    assert_eq!(report.next_commands, [status]);
+}
+
+#[test]
 fn parses_a_single_run_seating_intent_without_raw_observation_arguments() {
     let start = FormationCli::try_parse_from([
         "azami run",

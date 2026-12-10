@@ -52,6 +52,13 @@ cli-assigned = Assignment { $id } を記録しました（command { $command }�
 cli-reported = Report { $id } を記録しました（command { $command }）。
 cli-inbox-more = 続きは --after={ $after } を指定してください。
 cli-command-status = Run の現在の状態を表示します。
+cli-command-abandon-input = 結果が不明な Delivery の入力を記録します。入力許可の有効期間と猶予期間の満了後に実行できます。
+cli-option-delivery = Delivery を ID で指定します。
+cli-option-reason = 入力の結果が不明なままである理由を記録します。
+cli-option-abandon-input-command-id = コマンド ID を指定します。
+cli-delivery-input-abandoned = Delivery { $id } の入力結果を不明として記録しました（command { $command }）。
+cli-next-delivery-input-abandon-at = Unix 時刻 { $unix_ms } ミリ秒以降に入力を放棄できます。
+cli-status-late-receipt = Delivery { $delivery } の Receipt { $event } は Run 終了後に記録されました。
 cli-command-run = Run を操作します。
 cli-command-panes = 配席を決める前に、観測済みのペインを一覧表示します。
 cli-command-start = Run を初期配席とともに開始します。
