@@ -1160,7 +1160,7 @@ async fn client_entries_send_the_resolved_origin_and_unary_budget() {
 
 mod worker_connection {
 
-    use std::{net::TcpListener as PortReservation, path::PathBuf, time::Duration};
+    use std::{net::TcpListener, path::PathBuf, time::Duration};
 
     use azami_client::{Client, ClientError, Credential, WorkerHandshake, WorkerResources};
     use azami_core::Hooks;
@@ -1176,6 +1176,8 @@ mod worker_connection {
         config: PathBuf,
         origin: String,
         listen: String,
+        api_listener: TcpListener,
+        health_listener: TcpListener,
         database_directory: PathBuf,
     }
 
@@ -1188,8 +1190,10 @@ mod worker_connection {
     impl ServerFixture {
         fn new(name: &str) -> Self {
             let root = super::ServerConfigFixture::new(name);
-            let api = PortReservation::bind("127.0.0.1:0").unwrap();
-            let health = PortReservation::bind("127.0.0.1:0").unwrap();
+            let api = TcpListener::bind("127.0.0.1:0").unwrap();
+            let health = TcpListener::bind("127.0.0.1:0").unwrap();
+            api.set_nonblocking(true).unwrap();
+            health.set_nonblocking(true).unwrap();
             let listen = api.local_addr().unwrap().to_string();
             let health_port = health.local_addr().unwrap().port();
             let config = root.0.join("server.toml");
@@ -1217,6 +1221,8 @@ mod worker_connection {
                 config,
                 origin: format!("http://{listen}"),
                 listen,
+                api_listener: api,
+                health_listener: health,
                 database_directory,
             }
         }
@@ -1247,7 +1253,15 @@ mod worker_connection {
                     let _ = started.send(event.listen.clone());
                 }),
             );
-            let mut server = tokio::spawn(async move { azami_server::serve(config, &hooks).await });
+            // Keep the fixture's sockets bound across server restarts.
+            let api =
+                tokio::net::TcpListener::from_std(self.api_listener.try_clone().unwrap()).unwrap();
+            let health =
+                tokio::net::TcpListener::from_std(self.health_listener.try_clone().unwrap())
+                    .unwrap();
+            let mut server = tokio::spawn(async move {
+                azami_server::serve_with_listeners(config, &hooks, api, health).await
+            });
             tokio::select! {
                 biased;
                 result = &mut server => panic!("server exited before readiness: {result:?}"),
@@ -1257,6 +1271,28 @@ mod worker_connection {
             }
             server
         }
+    }
+
+    #[tokio::test]
+    async fn server_fixture_keeps_its_ports_reserved_between_starts() {
+        let fixture = ServerFixture::new("reserved-server-ports");
+        let addresses = [
+            fixture.api_listener.local_addr().unwrap(),
+            fixture.health_listener.local_addr().unwrap(),
+        ];
+        let assert_reserved = || {
+            for address in addresses {
+                let error =
+                    TcpListener::bind(address).expect_err("the fixture must retain both listeners");
+                assert_eq!(error.kind(), std::io::ErrorKind::AddrInUse);
+            }
+        };
+
+        assert_reserved();
+        let server = fixture.start().await;
+        server.abort();
+        assert!(server.await.unwrap_err().is_cancelled());
+        assert_reserved();
     }
 
     fn report() -> WorkerHandshake {

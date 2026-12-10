@@ -273,7 +273,27 @@ pub async fn migrate(mut config: Config) -> io::Result<()> {
 }
 
 /// Serve the API and loopback health probes until SIGTERM or Ctrl-C.
-pub async fn serve(mut config: Config, hooks: &Hooks) -> io::Result<()> {
+pub async fn serve(config: Config, hooks: &Hooks) -> io::Result<()> {
+    serve_inner(config, hooks, None).await
+}
+
+/// Serve using already bound API and health listeners.
+///
+/// Both listener addresses must match the configured addresses.
+pub async fn serve_with_listeners(
+    config: Config,
+    hooks: &Hooks,
+    api_listener: TcpListener,
+    health_listener: TcpListener,
+) -> io::Result<()> {
+    serve_inner(config, hooks, Some((api_listener, health_listener))).await
+}
+
+async fn serve_inner(
+    mut config: Config,
+    hooks: &Hooks,
+    listeners: Option<(TcpListener, TcpListener)>,
+) -> io::Result<()> {
     let addresses = config.api_addresses().await?;
     let health_address = config.health_address();
     if addresses
@@ -310,7 +330,17 @@ pub async fn serve(mut config: Config, hooks: &Hooks) -> io::Result<()> {
         tokio::signal::ctrl_c().await
     };
 
-    let probe_listener = TcpListener::bind(health_address).await?;
+    let (api_listener, probe_listener) = match listeners {
+        Some((api, health)) => {
+            if !addresses.contains(&api.local_addr()?) || health.local_addr()? != health_address {
+                return Err(invalid(
+                    "Bound listeners must match the configured addresses",
+                ));
+            }
+            (Some(api), health)
+        }
+        None => (None, TcpListener::bind(health_address).await?),
+    };
     let probe_handle: Handle<SocketAddr> = Handle::new();
     let (phase, probe_phase) = watch::channel(ServerPhase::Starting);
     let ledger = Arc::new(OnceLock::<Arc<Storage>>::new());
@@ -337,7 +367,10 @@ pub async fn serve(mut config: Config, hooks: &Hooks) -> io::Result<()> {
     };
     let storage = Arc::clone(ledger.get_or_init(|| Arc::new(storage)));
 
-    let listener = TcpListener::bind(&addresses[..]).await?;
+    let listener = match api_listener {
+        Some(listener) => listener,
+        None => TcpListener::bind(&addresses[..]).await?,
+    };
     let listen = listener.local_addr()?;
     let api_handle: Handle<SocketAddr> = Handle::new();
     let api_handle_for_server = api_handle.clone();
