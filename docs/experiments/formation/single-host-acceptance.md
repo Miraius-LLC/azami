@@ -5,15 +5,16 @@ It defines what to collect before the live exercise is executed.
 
 ## Acceptance status
 
-The complete live exercise remains unconfirmed. The available evidence
-covers command preflight and a rehearsal with shell panes.
+The complete live exercise remains unconfirmed, including live Receipts
+and recovery. Existing evidence comes from command preflight, a rehearsal
+with shell panes, and automated fixtures.
 
 | Steps | Recorded evidence | Live evidence still needed |
 | --- | --- | --- |
 | 1–2. Build, start, and check readiness | At `8171cd5`, the source build, version output, SQLite Ledger creation, and readiness succeeded. Restarting with the same Ledger also returned readiness exit 0. The `eb9893a` rehearsal passed startup and readiness with a disposable SQLite Ledger. | Record these checks on the revision used for the live exercise. |
 | 3. Connect the Operator and Worker | At `eb9893a`, Worker pairing and enrollment completed, and the server returned two current pane observations from the paired Worker. | Confirm agent session bindings and Member credential issuance with the two live sessions. |
 | 4. Start and seat the Run | CLI smoke tests use projected observations to apply initial seating and seating changes. | Confirm seating and recorded actors with the two live sessions. |
-| 5. Assign, observe delivery, and report | CLI smoke tests exercise assignment, Delivery offers, deferral, reporting, and closure. | Confirm the handoff and correlated Receipts from live sessions. |
+| 5. Assign, observe delivery, and report | The Worker connects the native Codex and Claude Code routes. CLI smoke tests and Worker fixtures cover Assignment and Delivery handling, hook receipts, deferral, and closure. | Confirm native handoff and correlate each live Receipt with its source and Delivery. |
 | 6. Verify recovery and end the Run | Automated fixtures cover receipt replay across reconnects and restarts. A CLI smoke test exercises Run end. | Confirm recovery of an in-progress Delivery in a live pane and record the Operator ending the Run. |
 
 ## Fixture and recording
@@ -458,12 +459,13 @@ acceptance as evidence. Keep token values out of the record.
 
 ## Assign, observe delivery, and report
 
-**Implementation status.** Live delivery to the Claude Code and Codex
-panes is unimplemented until the Worker connects the native input adapters
-to Delivery handling. The current Worker records a deferral when it has
-no eligible route. Mark live delivery and its Receipt evidence
-**unconfirmed**. Use the end-to-end sequence below after that connection
-is available.
+**Implementation status.** The Worker connects Delivery handling to the
+Codex queue for a verified thread and the Claude Code session socket when
+the local provider and peer establish socket ownership. With no eligible
+native route, expect a recorded deferral and no input. A completed native
+write alone leaves the outcome unconfirmed. Use correlated evidence to
+verify each Receipt, and record the result under
+[Acceptance status](#acceptance-status).
 
 **Prerequisites.** Use the write, Member identity, and status or inbox
 portions of

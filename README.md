@@ -23,9 +23,11 @@ file so collaborators can see who does what and what counts as done.
 A Run is one execution of a Formation. Its coordinator is a Member seated
 in the Role that assigns work and receives reports.
 
-This is the target workflow for v0.0.2 on one host. See the
+The Worker supports native input for verified Codex and Claude Code
+sessions on one host. It records a deferral when no eligible native
+route is available. The diagram shows the successful path. See the
 [acceptance status](docs/experiments/formation/single-host-acceptance.md#acceptance-status)
-for the recorded evidence.
+for the evidence needed to confirm live Receipts and recovery.
 
 ```mermaid
 sequenceDiagram
