@@ -21,7 +21,8 @@ use azami_config::{
 };
 use azami_plugin::{SessionId, TargetId, WorkerHost};
 use azami_server::{
-    ListenerConfigError, MigrationRemediation, ReadinessError, ReadinessStatus, StorageError,
+    LedgerReaderRegistrationTimeout, ListenerConfigError, MigrationRemediation, ReadinessError,
+    ReadinessStatus, StorageError,
 };
 use secrecy::{ExposeSecret as _, SecretString};
 
@@ -157,12 +158,14 @@ async fn run(
                 .log_internal_errors(!json)
                 .init();
             let config_path = config.as_deref();
+            let retry_command =
+                server_retry_command("azami server", config_path, listen.as_deref(), bind_address);
             let config = azami_server::Config::load(config_path, listen, bind_address)
-                .map_err(log_server_failure)?;
+                .map_err(|error| log_server_failure(error, None))?;
             if let Some(ServerCommand::Migrate) = action {
                 azami_server::migrate(config)
                     .await
-                    .map_err(log_server_failure)?;
+                    .map_err(|error| log_server_failure(error, None))?;
                 tracing::info!("Ledger migrations are complete");
                 return Ok(());
             }
@@ -180,7 +183,7 @@ async fn run(
             let hooks = azami_core::Hooks::with_plugins(&[&herdr]);
             azami_server::serve(config, &hooks)
                 .await
-                .map_err(log_server_failure)
+                .map_err(|error| log_server_failure(error, retry_command))
         }
         Command::Config {
             action: ConfigCommand::Explain,
@@ -741,16 +744,39 @@ fn worker_config_failure(_: impl std::error::Error) -> Failure {
 }
 
 fn readiness_retry_command(config: Option<&Path>) -> String {
-    let command = "azami server --check-ready";
-    let Some(config) = config else {
-        return command.to_owned();
+    server_retry_command("azami server --check-ready", config, None, None)
+        .unwrap_or_else(|| "azami server --help".to_owned())
+}
+
+fn server_retry_command(
+    command: &str,
+    config: Option<&Path>,
+    listen: Option<&str>,
+    bind_address: Option<std::net::IpAddr>,
+) -> Option<String> {
+    let shell_word = |value: &str| {
+        (!value.chars().any(char::is_control))
+            .then(|| format!("'{}'", value.replace('\'', "'\\''")))
     };
-    match config.to_str() {
-        Some(path) if !path.chars().any(char::is_control) => {
-            format!("{command} --config '{}'", path.replace('\'', "'\\''"))
-        }
-        _ => "azami server --help".to_owned(),
+    let mut retry = command.to_owned();
+    if let Some(config) = config {
+        let path = config.to_str()?;
+        retry.push_str(if path.starts_with('-') {
+            " --config="
+        } else {
+            " --config "
+        });
+        retry.push_str(&shell_word(path)?);
     }
+    if let Some(listen) = listen {
+        retry.push_str(" --listen ");
+        retry.push_str(&shell_word(listen)?);
+    }
+    if let Some(bind_address) = bind_address {
+        retry.push_str(" --bind-address ");
+        retry.push_str(&bind_address.to_string());
+    }
+    Some(retry)
 }
 
 fn log_readiness_failure(error: &ReadinessError) -> Failure {
@@ -765,15 +791,25 @@ fn log_readiness_failure(error: &ReadinessError) -> Failure {
     failure
 }
 
-fn log_server_failure(error: io::Error) -> Failure {
+fn log_server_failure(error: io::Error, retry_command: Option<String>) -> Failure {
     let cause = error.get_ref();
     let migration = match cause.and_then(|cause| cause.downcast_ref::<StorageError>()) {
         Some(StorageError::Migrate(_, failure)) => Some(failure),
         _ => None,
     };
-    let failure = Failure::ServerFailed {
-        migration_required: migration
-            .is_some_and(|failure| failure.remediation() == MigrationRemediation::RunMigration),
+    let failure = if let Some(timeout) =
+        cause.and_then(|cause| cause.downcast_ref::<LedgerReaderRegistrationTimeout>())
+    {
+        Failure::LedgerReaderRegistrationTimedOut {
+            stage: timeout.stage(),
+            budget_seconds: timeout.budget_seconds().to_string(),
+            retry_command,
+        }
+    } else {
+        Failure::ServerFailed {
+            migration_required: migration
+                .is_some_and(|failure| failure.remediation() == MigrationRemediation::RunMigration),
+        }
     };
     let report = failure.report();
     let code = if let Some(migration) = migration {
@@ -792,6 +828,41 @@ mod config_environment_tests {
     use std::cell::RefCell;
 
     use super::*;
+
+    #[test]
+    fn server_start_retry_preserves_explicit_configuration_and_listener() {
+        assert_eq!(
+            server_retry_command(
+                "azami server",
+                Some(Path::new("with spaces and ' quote.toml")),
+                Some("127.0.0.1:7420"),
+                None,
+            )
+            .as_deref(),
+            Some(
+                r"azami server --config 'with spaces and '\'' quote.toml' --listen '127.0.0.1:7420'"
+            ),
+        );
+        assert_eq!(
+            server_retry_command("azami server", None, None, Some("::1".parse().unwrap()))
+                .as_deref(),
+            Some("azami server --bind-address ::1"),
+        );
+        assert_eq!(
+            server_retry_command("azami server", Some(Path::new("-fixture.toml")), None, None)
+                .as_deref(),
+            Some("azami server --config='-fixture.toml'"),
+        );
+        assert!(
+            server_retry_command(
+                "azami server",
+                Some(Path::new("newline\n.toml")),
+                None,
+                None
+            )
+            .is_none()
+        );
+    }
 
     #[test]
     fn config_environment_reads_resolver_keys_after_the_prerequisite() {

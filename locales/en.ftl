@@ -129,6 +129,7 @@ cli-option-json = Write command results and diagnostics as JSON.
 cli-error-invalid-arguments = Invalid command-line arguments.
 cli-error-invalid-migrate-arguments = --check-ready cannot be used with migrate.
 cli-error-server-failed = The server command failed. Check the server log and reuse the same server settings when following the next command.
+cli-error-ledger-reader-registration-timeout = Ledger reader registration timed out after { $budget_seconds } seconds during { $stage }. If SQLite is busy, wait for the active transaction to finish, then retry with the same settings.
 cli-error-readiness-check-failed = The readiness probe failed. Check the server log and try again.
 cli-error-readiness-starting = The server is starting. Wait for Server listening in the server log, then retry with the same settings.
 cli-error-worker-not-implemented = This Worker operation is pending implementation.

@@ -129,6 +129,7 @@ cli-option-json = コマンドの結果と診断を JSON で出力します。
 cli-error-invalid-arguments = コマンドライン引数が無効です。
 cli-error-invalid-migrate-arguments = migrate と --check-ready は同時に指定できません。
 cli-error-server-failed = サーバーコマンドが失敗しました。ログを確認し、次のコマンドにも同じサーバー設定を使ってください。
+cli-error-ledger-reader-registration-timeout = 台帳の reader 登録が { $stage } の段階で { $budget_seconds } 秒の上限に達しました。SQLite が使用中の場合は、実行中のトランザクションが終了してから同じ設定で再試行してください。
 cli-error-readiness-check-failed = 準備状態の確認に失敗しました。サーバーのログを確認してから再試行してください。
 cli-error-readiness-starting = サーバーは起動中です。ログに Server listening が表示されてから、同じ設定で再試行してください。
 cli-error-worker-not-implemented = この Worker 操作は未実装です。

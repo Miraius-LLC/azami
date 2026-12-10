@@ -37,6 +37,11 @@ pub enum Failure {
     ServerFailed {
         migration_required: bool,
     },
+    LedgerReaderRegistrationTimedOut {
+        budget_seconds: String,
+        stage: &'static str,
+        retry_command: Option<String>,
+    },
     ReadinessCheckFailed,
     ReadinessStarting {
         retry_command: String,
@@ -160,6 +165,12 @@ impl Failure {
                 };
                 ("server_failed", false, next, 1)
             }
+            Self::LedgerReaderRegistrationTimedOut { retry_command, .. } => (
+                "ledger_reader_registration_timeout",
+                retry_command.is_some(),
+                retry_command.as_deref().unwrap_or("azami server --help"),
+                124,
+            ),
             Self::HookInstallFailed | Self::CodexHookInstallFailedAfterClaude => (
                 "hook_install_failed",
                 false,
@@ -320,6 +331,7 @@ impl Failure {
         match self {
             Self::InvalidMigrationOptions => "cli-error-invalid-migrate-arguments".to_owned(),
             Self::FormationFile(_) => "cli-error-formation-file".to_owned(),
+            Self::LedgerReaderRegistrationTimedOut { .. } => "cli-error-timeout".to_owned(),
             Self::ReportInput => "cli-error-report-input".to_owned(),
             Self::MissingFormationServerOrigin => {
                 "cli-error-missing-formation-server-origin".to_owned()
@@ -339,7 +351,7 @@ impl Failure {
         }
     }
 
-    fn contextual_message(&self) -> Option<(&'static str, [(&'static str, MessageValue<'_>); 1])> {
+    fn contextual_message(&self) -> Option<(&'static str, Vec<(&'static str, MessageValue<'_>)>)> {
         match self {
             Self::RunWrite {
                 error:
@@ -350,11 +362,22 @@ impl Failure {
                 ..
             } => Some((
                 "cli-error-run-write-outcome-unknown",
-                [("command", MessageValue::Text(id))],
+                vec![("command", MessageValue::Text(id))],
+            )),
+            Self::LedgerReaderRegistrationTimedOut {
+                budget_seconds,
+                stage,
+                ..
+            } => Some((
+                "cli-error-ledger-reader-registration-timeout",
+                vec![
+                    ("budget_seconds", MessageValue::Text(budget_seconds)),
+                    ("stage", MessageValue::Text(stage)),
+                ],
             )),
             Self::WorkerReceiptSocketPathTooLong { path } => Some((
                 "cli-error-worker-receipt-socket-path-too-long",
-                [("path", MessageValue::Text(path))],
+                vec![("path", MessageValue::Text(path))],
             )),
             _ => None,
         }

@@ -45,17 +45,30 @@ const LEDGER_PROBE_BUDGET: Duration = Duration::from_secs(1);
 const REQUEST_DRAIN: Duration = Duration::from_secs(9);
 const SHUTDOWN_BUDGET: Duration = Duration::from_secs(10);
 
+/// The server reached its time budget while registering a ledger reader.
 #[derive(Debug, thiserror::Error)]
 #[error(
     "Ledger reader registration timed out after {} seconds during {stage}. \
      If the SQLite ledger is busy, wait for the active transaction to finish before retrying.",
     .budget.as_secs()
 )]
-struct LedgerReaderRegistrationTimeout {
+pub struct LedgerReaderRegistrationTimeout {
     budget: Duration,
     stage: &'static str,
     #[source]
     source: tokio::time::error::Elapsed,
+}
+
+impl LedgerReaderRegistrationTimeout {
+    /// The registration time budget in seconds.
+    pub const fn budget_seconds(&self) -> u64 {
+        self.budget.as_secs()
+    }
+
+    /// The last registration stage reached before the timeout.
+    pub const fn stage(&self) -> &'static str {
+        self.stage
+    }
 }
 
 fn unix_epoch_milliseconds(time: SystemTime) -> Option<i64> {

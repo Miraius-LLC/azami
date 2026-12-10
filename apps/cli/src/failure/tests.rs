@@ -101,6 +101,19 @@ fn readiness_report_and_worker_store_diagnostics_preserve_their_outputs() {
             "サーバーは起動中です。ログに Server listening が表示されてから、同じ設定で再試行してください。",
         ),
         (
+            Failure::LedgerReaderRegistrationTimedOut {
+                budget_seconds: "10".into(),
+                stage: "commit",
+                retry_command: Some("azami server --config 'fixture.toml'".into()),
+            },
+            "ledger_reader_registration_timeout",
+            true,
+            "azami server --config 'fixture.toml'",
+            124,
+            "Ledger reader registration timed out after 10 seconds during commit. If SQLite is busy, wait for the active transaction to finish, then retry with the same settings.",
+            "台帳の reader 登録が commit の段階で 10 秒の上限に達しました。SQLite が使用中の場合は、実行中のトランザクションが終了してから同じ設定で再試行してください。",
+        ),
+        (
             Failure::ReportInput,
             "invalid_arguments",
             false,
@@ -144,6 +157,19 @@ fn readiness_report_and_worker_store_diagnostics_preserve_their_outputs() {
 }
 
 #[test]
+fn ledger_reader_timeout_does_not_offer_a_lossy_retry_command() {
+    let failure = Failure::LedgerReaderRegistrationTimedOut {
+        budget_seconds: "10".into(),
+        stage: "begin_write_transaction",
+        retry_command: None,
+    };
+    let report = failure.report();
+    assert_eq!(report.code, "ledger_reader_registration_timeout");
+    assert!(!report.retry_safe);
+    assert_eq!(report.next_commands, ["azami server --help"]);
+}
+
+#[test]
 fn catalogs_require_the_messages_used_by_cli_failures() {
     use azami_client::RunRejection;
     use azami_i18n::{CatalogCheckError, check_catalogs};
@@ -162,6 +188,11 @@ fn catalogs_require_the_messages_used_by_cli_failures() {
         },
         Failure::ServerFailed {
             migration_required: false,
+        },
+        Failure::LedgerReaderRegistrationTimedOut {
+            budget_seconds: "10".into(),
+            stage: "commit",
+            retry_command: None,
         },
         Failure::ReadinessCheckFailed,
         Failure::ReadinessStarting {
@@ -238,6 +269,7 @@ fn catalogs_require_the_messages_used_by_cli_failures() {
     // Removing both translations preserves catalog parity but breaks the diagnostic.
     for key in [
         "cli-error-readiness-starting",
+        "cli-error-ledger-reader-registration-timeout",
         "cli-error-report-input",
         "cli-error-worker-credential-store",
         "cli-error-run-write-outcome-unknown",
