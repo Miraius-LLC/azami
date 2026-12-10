@@ -188,6 +188,13 @@ Edit the draft for readers upgrading to this version.
   link the pull request or commit behind it.
 - Keep the notes free of emoji and fenced code blocks.
 
+## Known limitations in v0.0.2
+
+Codex native delivery passes the Message body and correlation token in
+process arguments that other OS users on the same host may see with
+`ps`. Do not use this route on hosts shared with other OS users. See
+[Delivery and state](adr/0004-delivery-and-state.md#known-limitations-in-v002).
+
 ## Release records
 
 Store the public record for each published version at

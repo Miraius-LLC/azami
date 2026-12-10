@@ -127,6 +127,15 @@ planned top-level `azami recall <text>` command and receive bounded JSON.
 Storage adapters own the planned full-text search. Plugins own future
 exports such as OTLP and JSONL.
 
+## Known limitations in v0.0.2
+
+The Codex native route passes the Message body and its correlation token
+as a process argument to `codex queue`. Other OS users on the same host
+may see both in `ps` while the command runs. Do not use the Codex native
+route on a host shared with other OS users. The
+[v0.0.3 roadmap](../roadmap/v0-0-3.md#codex-native-delivery) tracks a
+direct App Server connection.
+
 ## Alternatives
 
 - **Let workers own local state and decisions.** This keeps decisions

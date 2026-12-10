@@ -92,6 +92,12 @@
   back before returning the error, releasing the write lock for the next
   operation.
 
+### Known limitations
+
+- Codex native delivery passes the Message body and correlation token
+  in process arguments. Other OS users on the same host may see both
+  with `ps`. Do not use this route on hosts shared with other OS users.
+
 ## 2026-12
 
 - **Reduce development build work (2026-12-07/⏳)**: Set `debug = 1` for the development profile. Keep the existing Rust cache policy in CI after comparing it with a shared key.

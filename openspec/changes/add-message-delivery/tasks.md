@@ -105,6 +105,10 @@ and 4.3.
 
 ## Deferred after v0.0.2
 
+- [ ] 2.1b (v0.0.3, Codex) Queue input through the intended local Codex
+  App Server connection. Keep the Message body and correlation token
+  out of process arguments. Preserve the verified session binding
+  and hook receipt correlation, and test both properties.
 - [ ] 3.1a (MCP) Verify MCP uses the same send intent, command identity,
   original Message body, and recorded Delivery outcome as the CLI.
 
