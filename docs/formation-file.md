@@ -1,8 +1,8 @@
 # Formation file
 
-A Formation file is a TOML definition of the Roles available in a Run and
-the defaults for its Assignments. Each Role gives a Member a place in the Run.
-The definition can be read without starting a Run or seating Members.
+A Formation file defines the Roles available in a Run and names the
+coordinator. A Member occupies a Role when seated. The definition can be
+read without starting a Run or seating Members.
 
 ## File structure
 
@@ -12,14 +12,20 @@ The definition can be read without starting a Run or seating Members.
 | `id` | String | Required Formation ID. Use a nonblank value. |
 | `coordinator` | String | Required ID of the Role that assigns work and receives reports. Match a Role ID exactly. |
 | `[[roles]]` | Array of tables | At least one Role. Give each Role a unique, nonblank string `id`. |
-| `[assignment_defaults]` | Table | Optional defaults for Assignments created in a Run. |
-| `assignment_defaults.touching` | Array of strings | Files a Member may change. An empty list means read-only work. |
-| `assignment_defaults.acceptance` | Array of strings | Default acceptance criteria. Each Assignment needs acceptance criteria before it can close. |
+| `[assignment_defaults]` | Table | Optional proposed defaults stored with the Run definition. |
+| `assignment_defaults.touching` | Array of strings | Suggested repository-relative paths for the Assignment scope. |
+| `assignment_defaults.acceptance` | Array of strings | Suggested acceptance criteria for an Assignment. |
 
 Put `version`, `id`, and `coordinator` at the root, above the tables.
 Either defaults array can be omitted. An omitted array is empty, including
 when the entire defaults table is omitted. Unknown keys are rejected at
 the root and in both kinds of table.
+
+The v0.0.2 CLI uses the arguments supplied to `azami assign`. Supply
+`--acceptance` when creating every Assignment and repeat it for multiple
+criteria. Supply `--touching` for each editable path. Omitting
+`--touching` leaves the Assignment's edit scope empty, even if the
+Formation file contains suggested paths.
 
 ## Minimal example
 
@@ -36,9 +42,9 @@ id = "lead"
 
 ## Code review example
 
-The coordinator assigns work to an implementer and a reviewer. The
-Assignment defaults name the file in scope and the acceptance criteria
-for the work.
+The coordinator can assign work to an implementer and a reviewer. The
+definition records suggested paths and criteria. Pass them as arguments
+when creating an Assignment from the CLI.
 
 ```toml
 version = 1

@@ -23,9 +23,9 @@ file so collaborators can see who does what and what counts as done.
 A Run is one execution of a Formation. Its coordinator is a Member seated
 in the Role that assigns work and receives reports.
 
-This is the v0.0.2 single-host workflow. See the
-[acceptance steps](docs/roadmap/v0-0-2.md#v002-live-session-checks) for
-implementation status.
+This is the target workflow for v0.0.2 on one host. See the
+[roadmap](docs/roadmap/v0-0-2.md#v002-live-session-checks) for acceptance
+status.
 
 ```mermaid
 sequenceDiagram
@@ -49,9 +49,8 @@ including Supabase-hosted PostgreSQL, is planned.
 
 ## A Formation makes team roles explicit
 
-A Formation is a TOML file that defines roles, names a coordinator, and can
-set defaults for assigned work. Check it in with your project so the team can
-review and reuse the same definition.
+A Formation file defines Roles and names the coordinator in TOML. Check it
+in with your project so the team can review and reuse the definition.
 
 ### A minimal example
 
@@ -81,7 +80,6 @@ target/debug/azami --help
 ```
 
 [Start the local SQLite server and check readiness](docs/getting-started.md#start-a-local-server).
-See the [v0.0.2 acceptance steps](docs/roadmap/v0-0-2.md#v002-live-session-checks) for the Formation workflow.
 
 See the [documentation index](docs/README.md) for more guides and design
 references.

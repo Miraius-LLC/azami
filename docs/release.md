@@ -14,38 +14,12 @@ during release preparation.
 To check that the release tool is available, run
 `.config/develop-tools/resolve release release --help`.
 
-## First private release (v0.0.1)
+## v0.0.1 baseline
 
-The first release establishes a baseline in the private repository. The
-first public release requires
+The [v0.0.1 release record](release/v0-0-1.md) documents the private
+baseline. Use the [later release procedure](#prepare-and-publish-later-releases)
+for subsequent versions. The first public release requires
 [Phase 1 acceptance](adr/0007-phase-1-scope-and-central-server.md#phase-1-acceptance).
-
-1. Prepare the agreed `develop` contents for the baseline. Change the
-   workspace version in `Cargo.toml` from `0.1.0` to `0.0.1` and refresh
-   the matching workspace entries in `Cargo.lock`. Derive user-facing
-   [changelog entries](../CHANGELOG.md) from the commit subjects under
-   monthly `## YYYY-MM` headings. Mark each entry with `YYYY-MM-DD/⏳`.
-   Write the [v0.0.1 release record](release/v0-0-1.md) directly. This
-   baseline uses its curated monthly changelog and the manual tag step
-   below. Later releases generate their own dated subsections from Git
-   history.
-2. In the one-time history reset, make a single commit with no parent
-   from the prepared `develop` tree. After approval, publish that same
-   root commit on both `main` and `develop`. Carry out this transition
-   while the repository is private and coordinate it with anyone who has
-   an existing checkout.
-3. Run `.config/develop-tools/resolve release release check` to dispatch
-   the [platform check](../.github/workflows/platform-check.yml) for that
-   commit on `origin/develop` and wait for Linux and macOS to pass. Verify
-   that [CI on `main`](../.github/workflows/ci.yml) also succeeds for the
-   same root commit SHA.
-4. After all checks succeed, push only the `v0.0.1` tag for the verified
-   root commit.
-
-The release workflow also builds and uploads the assets for `v0.0.1`.
-Add the baseline notes to its GitHub Release when the workflow succeeds.
-
-Later releases follow the fast-forward process below.
 
 ## Rehearse without publishing
 

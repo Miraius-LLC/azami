@@ -85,8 +85,10 @@ for dependency advisories with cargo-deny.
 The [platform check](../.github/workflows/platform-check.yml) is a separate
 pre-release check.
 
-Renovate starts merging patch and minor updates into `develop` after CI passes
-once the v0.0.1 release brings this configuration to the default branch, `main`.
+The [Renovate configuration](../.github/renovate.json) targets `develop`
+and allows automatic merging of eligible patch and minor updates after
+CI passes. Major updates and Rust toolchain updates require manual approval
+and merging.
 
 ## Record an improvement
 

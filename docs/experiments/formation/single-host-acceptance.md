@@ -579,9 +579,11 @@ The CLI must expose status, inbox, and the end operation under
 **Commands.** Stop the server after a handoff and before the final Receipt
 is stored. Reuse the fixture, configuration, and Ledger with the
 [server start command](#build-and-start-the-server), then run the
-[readiness probe](#check-readiness). **Planned.** Use the delivered CLI to inspect
-the original work, exercise a target with no eligible route, settle
-Assignments, and end the Run as the Operator or current coordinator.
+[readiness probe](#check-readiness). Inspect the original work, exercise
+a target with no eligible route, and settle the Assignments. Then run
+`azami run end --run "$run_id"` with the Operator's credentials. The
+server also authorizes the current coordinator to end a Run they
+control. The v0.0.2 CLI exposes Run end for the Operator.
 
 **Evidence and criterion.** Record restart timing relative to handoff and
 Receipt persistence, the original and recovered identifiers, Events and
