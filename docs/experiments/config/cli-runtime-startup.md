@@ -234,3 +234,137 @@ comparison with the first pass.
 | Second-pass HTTP samples | `76b77e29d7ddadaee2ad1146b7d984f5157dea60f811989fa43dbe68de87c90a` |
 | Second-pass heartbeat log | `9b8c8db61d2faa1b21b739405b7becfb2319bbd9bc00287b628bdb4bb7001919` |
 | Second-pass direct picker timings | `16fd967e5d7ebc4129299a6e8205d01d1f861bacd42617b1a638794507699418` |
+
+## Apple Silicon first-output profile
+
+At revision `e3ef704`, build `azami` with
+`cargo build --locked --release -p azami`. Use a fresh CLI process for
+each invocation with warmed executable pages. Measure wall time from
+process launch to the first byte read from stdout. Use English help and
+version, and JSON for the three Formation reads.
+
+The fixture uses a local Server backed by disposable SQLite, an enrolled
+Worker, a Unix socket that serves a fixed two-pane Herdr observation,
+two seats, and one open Assignment. The three Formation reads must
+exit successfully. Keep the fixture credentials and raw captures private.
+Run the five cases serially and verify the output bytes against each
+case's initial invocation. Discard five warm-up invocations and retain
+100 unprofiled timings per case. In a separate pass, use samply 0.13.1
+at 2,000 Hz with 200 fresh invocations per case. The profiler samples the
+CLI processes, so elapsed time waiting on the Server, Worker, or Unix
+socket cannot be attributed from those stacks alone. The fixture uses
+loopback HTTP without TLS or native terminal delivery.
+
+The Apple Silicon macOS run took 14 seconds. Other scheduled work on the
+machine was paused. The 1-, 5-, and 15-minute load averages were
+4.74 / 8.69 / 7.57 at the start and 4.15 / 8.36 / 7.47 at the end.
+
+| Command | First output p50 / p95 / p99 (ms) | Main-thread stack samples (including the first sample of each process) |
+| --- | ---: | ---: |
+| `--help` | 3.817 / 4.156 / 4.378 | 0 |
+| `--version` | 3.793 / 4.185 / 4.879 | 0 |
+| Operator `status` | 4.511 / 5.056 / 5.305 | 204 |
+| Member `status` | 5.988 / 6.295 / 6.373 | 673 |
+| Member `inbox` | 5.988 / 6.252 / 6.604 | 692 |
+
+The capture retained 197 help process records and 200 version process
+records, but neither capture contained a stack. Operator status had
+only four main-thread stack samples after the first sample of each
+process was excluded. These three profiles cannot rank startup frames.
+The Member captures retained 473 and 492 subsequent main-thread samples
+respectively. They show CLI runtime dispatch, HTTP client construction,
+and RPC work. Worker-thread stacks frequently stopped in `kevent`;
+use the unprofiled timings for end-to-end comparisons and treat those
+stacks as evidence of polling, without assigning the whole interval
+between samples to the polling call.
+
+In the subsequent samples, the main thread was most often in a
+condition-variable wait (283 of 473 Member status samples and 305 of 492
+inbox samples). The runtime worker was most often in `kevent` (407 of
+444 and 434 of 464 subsequent samples, respectively). The first CPU
+delta includes time before the first observed frame. These figures
+describe sample coverage and stack frequency. They do not measure the
+elapsed time of an RPC or the amount of time saved by removing a frame.
+
+### Follow-up candidates
+
+1. **Member observation and credential exchange.** Member status and
+   inbox both took about 1.48 ms longer at the median than Operator
+   status. That gap gives the scale of the whole Member-specific path
+   in this fixture. The Member path resolves the local session in
+   `configured_member_client`, verifies the binding during credential
+   exchange, negotiates with the Server, and performs the requested read.
+   Separate these intervals before estimating savings. Reducing redundant
+   connection setup might recover part of the gap. Removing or weakening
+   binding verification would change the security contract. Measuring the
+   intervals is low effort. Changing the exchange or connection lifecycle
+   is a higher-effort change and requires stale-binding regression tests.
+2. **HTTP transport construction.** Client construction includes building
+   the Rustls root store even for the fixture's plain HTTP connection.
+   Rustls frames appeared in the Member captures. The current data cannot
+   isolate their wall-time cost. A small isolated timing probe can test
+   plain HTTP transport construction separately, followed by a targeted
+   change if it has a measurable effect. Any change must preserve HTTPS,
+   origin validation, and redirect behavior.
+3. **Help and version parsing.** Their first-output medians differed by
+   only 0.024 ms. The stack captures cannot establish an optimization
+   opportunity on macOS. The CLI already returns synchronously for these
+   commands. A dedicated timing probe for clap construction and help
+   localization would be low effort. Changing argument dispatch would
+   require checking help output, localization, and failure semantics.
+
+### Shared Linux comparison
+
+Run the same fixture at `e3ef704` in a shared check queue slot. The
+release build, warm-up count, sample count, and output checks match the
+macOS run. The Linux measurement took 25 seconds after queue admission.
+The 1-, 5-, and 15-minute load averages were 68.27 / 66.90 / 74.19 at
+the start and 56.08 / 64.33 / 73.16 at the end.
+
+For the separate profile pass, use `perf record -e cpu-clock:u -F 1999
+--call-graph dwarf,4096` over 200 fresh invocations per command. Count
+samples attributed to the executable, excluding the launcher shell.
+Divide the sum of the sample periods by 200 to express observed user
+CPU time per invocation. This pass does not sample off-CPU waiting
+or kernel execution.
+
+| Command | First output p50 / p95 / p99 (ms) | CLI `perf` samples | Sampled user CPU per invocation (ms) |
+| --- | ---: | ---: | ---: |
+| `--help` | 3.202 / 5.601 / 8.404 | 506 | 1.27 |
+| `--version` | 4.865 / 8.170 / 10.522 | 530 | 1.33 |
+| Operator `status` | 8.771 / 20.981 / 28.597 | 696 | 1.74 |
+| Member `status` | 15.229 / 28.215 / 30.698 | 904 | 2.26 |
+| Member `inbox` | 13.197 / 20.172 / 26.503 | 1,052 | 2.63 |
+
+The Linux loader accounted for 0.57–0.66 ms of sampled leaf user CPU
+time per invocation across the five cases. The profiler resolved the
+loader module, but most of its leaf symbols were unavailable. On Linux,
+the local commands also show clap command construction and Fluent
+localization. The inclusive `azami_cli::help::localize` samples
+correspond to about 0.06 ms of observed user CPU time per invocation
+for help and 0.07 ms for version. These are useful scales for a targeted
+experiment, given the incomplete unwinding, and are not predicted
+wall-time savings. Loader work is a larger observed cost on Linux.
+Changing linkage would carry a higher build and distribution cost and
+the current capture does not locate a specific removable loader cost.
+
+Linux Member status and inbox had median first-output gaps of 6.46 ms
+and 4.43 ms from Operator status. Their higher cost than Operator
+status is consistent with macOS. The fixture, host load, and sampling
+boundaries constrain the comparison. The Linux timings were collected
+on a busy shared machine and the macOS timings during a quiet period.
+The measurements cannot isolate an operating system effect or compare
+off-CPU time across the two profilers.
+
+
+### Decision
+
+Defer changes to the Member credential path and to clap and Fluent
+startup. Retain their measurements for a future comparison. Next,
+measure the cost of building the Rustls root store separately from
+connecting, negotiating, and reading a response. Compare elapsed times
+on the same fixture before considering an HTTP-only transport path
+that skips root-store construction. Keep the HTTPS path and its
+certificate verification behavior. Consider the change for v0.0.2 if
+the timing shows a measurable benefit and the transport change remains
+limited in scope. Otherwise, defer it.
