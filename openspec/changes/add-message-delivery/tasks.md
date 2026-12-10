@@ -74,17 +74,18 @@ and 4.3.
 
 ## 3. Client consistency
 
-- [ ] 3.1 Verify that CLI send intents preserve command identity,
-  the original Message body, and the recorded Delivery outcome.
-  Use Member credentials from `connect-workers-to-server`.
-- [ ] 3.2 Keep native Delivery evidence independent of presentation
+v0.0.2 covers Assignment delivery and Member reports. The standalone send
+intent is tracked under task 3.1 for v0.0.3.
+
+- [x] 3.2 Keep native Assignment Delivery evidence independent of presentation
   language. Verify canonical runtime names, typed route and Receipt facts,
-  caller-owned rendering, and the verbatim submitted body. New Delivery
+  and caller-owned rendering. New Delivery
   events start at `schema_version: 1`. Recorded guidance arguments,
   rendering deferral, cross-language parity, and picker display moved to
   [workflow localization](../localize-formation-workflow/tasks.md).
-- [ ] 3.3 Run the workspace check and document the evidence each route
-  can produce, including how to diagnose an unknown capability.
+- [x] 3.3 Run the workspace check and document the evidence each route
+  can produce, including how to diagnose an unknown capability. See
+  [the CLI Delivery guidance](../../../docs/conventions/cli.md#failure-codes-and-recovery).
 
 ## 4. Delivery latency and evidence
 
@@ -99,6 +100,11 @@ Controlled Delivery timing and recording work from tasks 4.1–4.2 moved to
   App Server connection. Keep the Message body and correlation token
   out of process arguments. Preserve the verified session binding
   and hook receipt correlation, and test both properties.
+- [ ] 3.1 (v0.0.3) Add a CLI and RPC send intent for an authorized Run
+  recipient using a Member credential from `connect-workers-to-server`.
+  Preserve the verbatim Message body independently of display language.
+  Verify that reusing the command ID for the same intent returns the same
+  Message ID and recorded Delivery outcome.
 - [ ] 3.1a (MCP) Verify MCP uses the same send intent, command identity,
   original Message body, and recorded Delivery outcome as the CLI.
 

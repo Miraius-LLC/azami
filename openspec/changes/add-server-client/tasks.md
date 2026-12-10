@@ -6,8 +6,9 @@
 - [ ] 1.2 Add finite call deadlines, safe same-ID retries, and typed failure
   mapping. Extend the CLI failure table with codes, exit statuses, retry
   rules, and next actions. Wire the CLI and Worker. Keep Herdr behind the host contract.
-  The shared client and surface failure classification are implemented.
-  Command dispatch awaits the server RPCs and resolved credentials.
+  - [x] Dispatch the v0.0.2 CLI and Worker operations through the server
+    RPCs with resolved credentials, finite deadlines, and classified failures.
+  - [ ] Preserve typed Ledger conflict details.
 - [ ] 1.3 Add scoped enrollment to the shared client. Accept a protected pairing
   input and return the confirmed origin, scope, and protected credential.
   The CLI and Worker own persistence and retrieval through the existing
@@ -17,10 +18,12 @@
   Client-scoped pairing, and the Operator uses a configured Client token.
 - [ ] 1.4 Wire the CLI-hosted picker to server observations through the shared
   client. Carry the affected binding revisions in seating proposals and coordinate
-  the server freshness check with `add-herdr-formation-picker`.
-- [ ] 1.5 Use the resolved endpoint and unary budget registered by
-  `add-shared-config` in all client entry points.
-  The Worker and Operator use resolved settings. Verify Member and picker when their entry points are wired.
+  the server freshness check with `add-herdr-formation-picker`. Verify that
+  the popup uses the resolved endpoint and unary budget when it is wired.
+- [x] 1.5 Use the resolved endpoint and unary budget registered by
+  `add-shared-config` for the v0.0.2 Operator, Worker, and Member entry
+  points. A loopback test verifies the configured timeout on the shared
+  client's Member status RPC after a Member credential is supplied.
 
 ## 2. Verify the contract
 

@@ -1398,6 +1398,83 @@ async fn client_entries_send_the_resolved_origin_and_unary_budget() {
 }
 
 #[tokio::test]
+async fn member_status_sends_the_resolved_unary_budget_on_the_rpc() {
+    use std::{num::NonZeroU64, time::Duration};
+
+    use azami_client::{Credential, ReadRunStatusRequest};
+    use azami_config::{Environment, Invocation, ResolveInputs, SecretString, resolve};
+    use tokio::{
+        io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
+        net::TcpListener,
+        time::timeout,
+    };
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let budget_ms = 4_321;
+    let invocation = Invocation {
+        server_url: Some(format!("http://{}", listener.local_addr().unwrap())),
+        unary_deadline_ms: NonZeroU64::new(budget_ms),
+        ..Invocation::default()
+    };
+    let environment = Environment::default();
+    let settings = resolve(ResolveInputs::default(), &environment, &invocation).unwrap();
+    let credential = Credential::Member(SecretString::from("fixture-member"));
+    let client = azami_cli::member_client(&settings, Ok(Some(credential))).unwrap();
+
+    // HandshakeResponse: the peer offers v1 only and negotiates v1.
+    let handshake = b"\x0a\x04\x08\x01\x10\x01\x10\x01";
+    let peer = async {
+        for (method, response) in [
+            ("HandshakeService/Handshake", handshake.as_slice()),
+            ("FormationService/ReadRunStatus", &[][..]),
+        ] {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut stream = BufReader::new(stream);
+            let mut line = String::new();
+            stream.read_line(&mut line).await.unwrap();
+            assert_eq!(line.trim_end(), format!("POST /azami.v1.{method} HTTP/1.1"));
+            let mut headers = std::collections::BTreeMap::new();
+            loop {
+                line.clear();
+                assert_ne!(stream.read_line(&mut line).await.unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+                let (name, value) = line.split_once(':').unwrap();
+                headers.insert(name.to_ascii_lowercase(), value.trim().to_owned());
+            }
+            assert_eq!(headers["authorization"], "Bearer fixture-member");
+            if method == "FormationService/ReadRunStatus" {
+                let remaining = headers["connect-timeout-ms"].parse::<u64>().unwrap();
+                assert!(
+                    (budget_ms / 2..=budget_ms).contains(&remaining),
+                    "expected the configured {budget_ms} ms budget, received {remaining} ms"
+                );
+            }
+            let mut body = vec![0; headers["content-length"].parse().unwrap()];
+            stream.read_exact(&mut body).await.unwrap();
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/proto\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                response.len()
+            );
+            stream.write_all(header.as_bytes()).await.unwrap();
+            stream.write_all(response).await.unwrap();
+        }
+    };
+
+    let request = ReadRunStatusRequest {
+        run_id: "fixture-run".into(),
+        ..Default::default()
+    };
+    let (result, ()) = timeout(Duration::from_secs(5), async {
+        tokio::join!(client.read_run_status(request), peer)
+    })
+    .await
+    .expect("the Member must send its status RPC to the configured endpoint");
+    result.unwrap();
+}
+
+#[tokio::test]
 async fn operator_status_obeys_its_unary_deadline() {
     use std::time::Duration;
 

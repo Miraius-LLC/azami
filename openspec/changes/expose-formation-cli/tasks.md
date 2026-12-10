@@ -16,10 +16,10 @@
 
 - [x] 2.1.1 Expose Operator Run end through clap and the shared client. Add the
   seating write RPC with the confirmed plan and binding preconditions.
-- [ ] 2.1.2 Connect seating to the authorized observation view, expose the remaining
-  clap commands, and generate completion. Verify ordering, one intent per
-  invocation, and the removal of raw observations from user inputs.
-  Operator start, seating, end, and status plus Member assign, report, inbox, and status have English and Japanese clap help. Uncertain starts, seating changes, assignments, and reports direct the caller to read the affected Run. Completion generation and checks are deferred to v0.0.3.
+- [x] 2.1.2 Connect seating to the authorized observation view and expose the remaining
+  core clap commands. Verify ordering, one intent per invocation, and the
+  removal of raw observations from user inputs.
+  Operator start, seating, end, and status plus Member assign, report, inbox, and status have English and Japanese clap help. Uncertain starts, seating changes, assignments, and reports direct the caller to read the affected Run.
 - [x] 2.1.3 Support repeated `--reseat SOURCE=DESTINATION` selections in one Operator seating plan. Verify an atomic exchange preserves Member identity and session binding in the CLI smoke test, and cover the flag in English and Japanese help.
 - [x] 2.1.4 Expose the read-only Operator pane list through `run panes`.
   Verify that it needs no Run selector, rejects seating arguments, and
@@ -32,7 +32,7 @@
 ## 3. Verify behavior and latency
 
 - [x] 3.1 Test the Operator, current coordinator Member, and assigned Member separately. Cover first and follow-on start, recovery from rejected Member tokens without replay or actor change, stale seating after a binding or open Assignment changes, end preconditions, scoped reads, and cross-Run denial.
-- [ ] 3.2 Test command help and completion, language prefix ordering, protected credential input, identical English JSON diagnostics across display languages, and equivalent CLI and picker outcomes for shared intents.
+- [x] 3.2 Test core command help, language prefix ordering, protected credential input, and identical English JSON diagnostics across display languages.
 - [x] 3.3 Test successful commits with missing notifications, bounded inbox paging, response loss, and retry with and without an idempotency guarantee. Assert that a seating command conflict and each client failure use the owning mapping for both process status and JSON.
 - [x] 3.3.1 Test partial Delivery evidence in Run status and inbox reads before and after the Agent Hook receipt is recorded.
 - [x] 3.3.2 Recover identical seating intent after a Role is vacated without appending events. Cover changed intents, legacy records, and reader admission.
@@ -42,4 +42,6 @@ Controlled measurements from task 3.4 moved to
 
 ## Deferred after v0.0.2
 
+- [ ] 2.1.2a (v0.0.3) Generate completion from the clap command tree.
 - [ ] 3.2a (MCP) Verify equivalent CLI and MCP outcomes for shared intents.
+- [ ] 3.2b (v0.0.3) Test generated completion and verify equivalent CLI and picker outcomes for shared intents.

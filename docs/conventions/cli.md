@@ -142,6 +142,17 @@ abandonment uses `operator_reported_unknown_outcome` and carries the
 Operator's original explanation separately as `detail`. The existing
 Operator and Member read permissions determine which notices appear.
 
+When the native capability is unclear, read `azami status --run <run> --json`
+and find the affected Delivery. For `no_eligible_native_route`, use
+`azami run panes --json` to locate the target node and pane and check its
+`freshness` and `binding_revision`. On the Worker host, verify that the
+target still runs the expected agent session and that its native route is
+available (Codex session queue or, on Linux, the Claude Code session socket).
+If `non_submission` is present, its route and reason distinguish an expired
+deadline, a session mismatch, an unavailable adapter, and a refusal before
+input. For `handoff_outcome_unknown`, inspect Receipts for the same Delivery
+before taking another write action.
+
 A status read shows current Run state. After an uncertain start, a missing
 Run can mean the start is still in progress. After an uncertain seating
 change, the number of seated Roles alone cannot distinguish plans that
