@@ -88,20 +88,6 @@ fixture_exec() {
 }
 ```
 
-For the [optional timing procedure](single-host-acceptance-timings.md),
-resolve Python 3 before entering the fixture. If `command -v python3`
-points to a mise shim, use `mise which python3` in the normal shell to
-resolve the installed executable. Run the following in each shell that
-runs timed commands. For an unshimmed Python, use
-`fixture_python=$(command -v python3)` on the first line.
-
-```sh
-fixture_python=$(mise which python3) &&
-  test -x "$fixture_python" &&
-  fixture_path="$PWD/target/debug:${fixture_python%/*}:$PATH" &&
-  fixture_exec python3 --version
-```
-
 In the server terminal, build the executable and prepare the private fixture
 once. The Operator token hash is 64 hexadecimal digits computed over the
 token without its trailing newline.
@@ -126,6 +112,21 @@ database_url = "sqlite://target/azami-acceptance/azami.db?mode=rwc"
 client_token_sha256 = "${hash%% *}"
 TOML
 )
+```
+
+After the private fixture and runtime directory have been created,
+for the [optional timing procedure](single-host-acceptance-timings.md),
+resolve Python 3 before entering the fixture. If `command -v python3`
+points to a mise shim, use `mise which python3` in the normal shell to
+resolve the installed executable. Run the following in each shell that
+runs timed commands. For an unshimmed Python, use
+`fixture_python=$(command -v python3)` on the first line.
+
+```sh
+fixture_python=$(mise which python3) &&
+  test -x "$fixture_python" &&
+  fixture_path="$PWD/target/debug:${fixture_python%/*}:$PATH" &&
+  fixture_exec python3 --version
 ```
 
 Start the server with the prepared configuration. Keep it running in
@@ -653,6 +654,12 @@ fixture control terminal.
 fixture_herdr session stop "$fixture_herdr_session"
 ```
 
+Stop the fixture Worker and server. Verify that the provider processes
+and any background processes they launched in the fixture have exited.
+Record the sanitized results, then remove the private fixture and the
+private runtime directory recorded in `$fixture/runtime-dir`. These
+disposable directories can contain credentials and the Ledger.
+
 ## Live exercise at `2939f8b`
 
 **Overall result: fail.** The Claude Code session answered its Assignment
@@ -684,8 +691,8 @@ The separate `sent` and `received` Receipt stages were unconfirmed.
 
 `azami install hooks` exited 0 and added one `UserPromptSubmit` handler
 to each user configuration. In the Codex review screen, the existing
-agent-room handler and the new azami handler were both trusted after
-approval. The normal Codex profile blocked the first fixture prompt
+prompt receipt handler and the new azami handler were both trusted after
+approval. The initial Codex configuration blocked the first fixture prompt
 with `invalid_arguments`. The older installed azami on the profile's
 PATH reproduced that error for `hook-receipt`. The tested build
 accepted the command. A per-launch PATH override did not resolve it.
@@ -695,11 +702,11 @@ the two hook definitions. It selected the tested azami by absolute
 path. Timing wrappers recorded only elapsed time and exit status.
 The Worker used the same `CODEX_HOME` for queue submission. Both panes
 and the Worker used the same private `XDG_RUNTIME_DIR`. At the delivered
-Codex prompt, azami took 9.83 ms and agent-room took 125.83 ms, both
-exit 0. These are single wall-clock observations of the wrapped
+Codex prompt, azami took 9.83 ms and the existing receipt handler
+took 125.83 ms. Both exited 0. These are single wall-clock observations of the wrapped
 commands. Claude hook timings were unconfirmed.
 
-Claude Code used its normal profile. The provider held the socket
+Claude Code used the initial test configuration. The provider held the socket
 message because the session bypassed permission prompts and the
 sender did not attest its permission mode. The exercise approved that
 one message in the provider UI. The missing Receipt leaves open
@@ -713,11 +720,11 @@ Both native routes produced a single pane submission and a matching
 `turn_started` Receipt. The unsubmitted reservation still produced
 zero submissions after restart and an identical command retry.
 
-The build used `ada3f52b` with the reader registration diagnostics
-applied. It included the fail-open hook change `c74c447`. The debug
+The build used `16a705a8`, based on `ada3f52b` with reader
+registration diagnostics in `e238767e` and `d8095115`. It included the fail-open hook change `c74c447`. The debug
 build completed in 47.19 s on Linux x86_64. The exercise used a fresh
 loopback SQLite Ledger and one session per provider in an isolated
-Herdr workspace. No agent-room hook was installed into this fixture.
+Herdr workspace. The fixture used only the Herdr integration and azami receipt hooks.
 
 The provider panes and Worker used the same private runtime directory.
 Both panes used a private `HOME`, `CLAUDE_CONFIG_DIR`, and `CODEX_HOME`.
