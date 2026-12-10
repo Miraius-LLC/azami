@@ -24,6 +24,9 @@
 - [x] 2.1.4 Expose the read-only Operator pane list through `run panes`.
   Verify that it needs no Run selector, rejects seating arguments, and
   presents the observation fields needed to confirm initial seating.
+- [x] 2.1.5 Read Assignment reports through `assign reports`. Exercise the
+  Coordinator's paged read before closure and keep the verified Member
+  identity and report visibility rules.
 - [x] 2.2 Render human output through shared i18n and support leading root `--lang`. Share JSON output types, enum codes, exit statuses, retry safety, and next actions with the existing failure contract.
 
 ## 3. Verify behavior and latency

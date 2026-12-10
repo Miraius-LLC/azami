@@ -22,8 +22,9 @@ use clap::{Args, FromArgMatches, Parser, Subcommand};
 pub use config::{ConfigCommand, LocalConfig, explain_config};
 pub use failure::{Failure, FailureReport};
 pub use formation::{
-    AssignArgs, CloseArgs, InboxArgs, MemberArgs, ReportArgs, RunSubcommand, end_run,
-    member_client, operator_client, write_member_status, write_run_end_result, write_run_status,
+    AssignArgs, AssignmentReportsArgs, CloseArgs, InboxArgs, MemberArgs, ReportArgs, RunSubcommand,
+    end_run, member_client, operator_client, write_member_status, write_run_end_result,
+    write_run_status,
 };
 pub use output::{SuccessReport, write_json};
 
@@ -48,7 +49,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 pub enum Command {
-    /// Give a Member work or close an Assignment after accepting its result.
+    /// Give a Member work, read its reports, or close an Assignment.
     #[command(subcommand_negates_reqs = true)]
     Assign(AssignmentCommand),
     /// Record progress or a result for an Assignment.
@@ -120,6 +121,8 @@ pub struct AssignmentCommand {
 pub enum AssignSubcommand {
     /// Accept the result and close an Assignment.
     Close(CloseArgs),
+    /// Read one page of reports for an Assignment.
+    Reports(AssignmentReportsArgs),
 }
 
 #[derive(Subcommand)]

@@ -20,6 +20,10 @@ pub enum Failure {
         error: ClientError,
         command: String,
     },
+    AssignmentReportsRead {
+        error: ClientError,
+        command: String,
+    },
     InvalidSeatingSelection {
         subcommand: &'static str,
     },
@@ -119,6 +123,11 @@ impl Failure {
             Self::InboxRead { error, command } => {
                 client_classification(*error, Some(command), |action| {
                     run_guidance(*error, action, "azami inbox --help")
+                })
+            }
+            Self::AssignmentReportsRead { error, command } => {
+                client_classification(*error, Some(command), |action| {
+                    run_guidance(*error, action, "azami assign reports --help")
                 })
             }
             Self::InvalidSeatingSelection { subcommand } => (

@@ -130,6 +130,21 @@ pending delivery, and a confirmed Receipt.
 - **WHEN** an authorized client reconnects after a pushed notification is unavailable
 - **THEN** status or inbox exposes the relevant recorded state and its available Delivery evidence
 
+### Requirement: Read recorded Assignment reports
+
+The CLI SHALL expose `azami assign reports ASSIGNMENT --run RUN
+--as-member MEMBER` as an authorized read through the shared client.
+It SHALL show reports in ledger order with their author, kind, and retained
+body. It SHALL expose the server's page token when more reports are
+available and preserve metadata when the server omits an expired body.
+
+#### Scenario: Read a result before closing an Assignment
+
+- **WHEN** the coordinator reads an Assignment after its assignee records progress and a result
+- **THEN** the CLI presents both reports in order, with their author and retained body
+- **AND** following a page token continues after the preceding page
+- **AND** reading the reports appends no Run Events
+
 ### Requirement: Preserve mutation identity across retries
 
 The CLI SHALL preserve a mutation's command ID and intent under the

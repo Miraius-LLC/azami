@@ -2010,30 +2010,34 @@ mod worker_connection {
             }
         });
 
+        let invoke_with_format =
+            |pane: &str, prefix: &[&str], args: &[&str], body: Option<&'static str>| {
+                let mut command = fixture.directory.azami();
+                command
+                    .env(azami_config::CLIENT_TOKEN_ENV, OPERATOR)
+                    .env("HERDR_PANE_ID", pane)
+                    .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
+                    .args(prefix)
+                    .args(args)
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped());
+                tokio::task::spawn_blocking(move || {
+                    if let Some(body) = body {
+                        let mut child = command.stdin(Stdio::piped()).spawn().unwrap();
+                        child
+                            .stdin
+                            .take()
+                            .unwrap()
+                            .write_all(body.as_bytes())
+                            .unwrap();
+                        child.wait_with_output().unwrap()
+                    } else {
+                        command.output().unwrap()
+                    }
+                })
+            };
         let invoke = |pane: &str, args: &[&str], body: Option<&'static str>| {
-            let mut command = fixture.directory.azami();
-            command
-                .env(azami_config::CLIENT_TOKEN_ENV, OPERATOR)
-                .env("HERDR_PANE_ID", pane)
-                .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
-                .args(["--json"])
-                .args(args)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
-            tokio::task::spawn_blocking(move || {
-                if let Some(body) = body {
-                    let mut child = command.stdin(Stdio::piped()).spawn().unwrap();
-                    child
-                        .stdin
-                        .take()
-                        .unwrap()
-                        .write_all(body.as_bytes())
-                        .unwrap();
-                    child.wait_with_output().unwrap()
-                } else {
-                    command.output().unwrap()
-                }
-            })
+            invoke_with_format(pane, &["--json"], args, body)
         };
         let start = invoke(
             "lead-pane",
@@ -2175,6 +2179,27 @@ mod worker_connection {
             "{diagnostic}"
         );
 
+        let progress = invoke(
+            "review-pane",
+            &[
+                "report",
+                "--run",
+                run,
+                "--as-member",
+                "reviewer",
+                "--assignment",
+                "assignment:assign-fixture",
+                "--kind",
+                "progress",
+                "--command-id",
+                "progress-fixture",
+            ],
+            Some("Review underway"),
+        )
+        .await
+        .unwrap();
+        assert!(progress.status.success(), "{progress:?}");
+
         let reported = invoke(
             "review-pane",
             &[
@@ -2207,6 +2232,64 @@ mod worker_connection {
         assert!(status.status.success(), "{status:?}");
         assert!(String::from_utf8_lossy(&status.stdout).contains(run));
         assert!(String::from_utf8_lossy(&status.stdout).contains(r#""open_assignments":1"#));
+
+        let history = [
+            "assign",
+            "reports",
+            "assignment:assign-fixture",
+            "--run",
+            run,
+            "--as-member",
+            "leader",
+            "--page-size",
+            "1",
+        ];
+        let before_read = operator_status().await;
+        let first = invoke("lead-pane", &history, None).await.unwrap();
+        assert!(first.status.success(), "{first:?}");
+        let first = String::from_utf8(first.stdout).unwrap();
+        for field in [
+            r#""report_id":"report:progress-fixture""#,
+            r#""member_id":"reviewer""#,
+            r#""kind":"progress""#,
+            r#""body":"Review underway""#,
+        ] {
+            assert!(first.contains(field), "{first}");
+        }
+        assert!(!first.contains("Review complete"), "{first}");
+        let token = first
+            .split_once(r#""next_page_token":""#)
+            .unwrap()
+            .1
+            .split('"')
+            .next()
+            .unwrap();
+        assert!(!token.is_empty());
+        let mut second_page = history.to_vec();
+        second_page.extend(["--page-token", token]);
+        let second = invoke("lead-pane", &second_page, None).await.unwrap();
+        assert!(second.status.success(), "{second:?}");
+        let second = String::from_utf8(second.stdout).unwrap();
+        for field in [
+            r#""report_id":"report:report-fixture""#,
+            r#""kind":"result""#,
+            r#""body":"Review complete""#,
+            r#""next_page_token":null"#,
+        ] {
+            assert!(second.contains(field), "{second}");
+        }
+        assert!(!second.contains("Review underway"), "{second}");
+        let terminal = invoke_with_format("lead-pane", &["--lang", "ja"], &second_page, None)
+            .await
+            .unwrap();
+        assert!(terminal.status.success(), "{terminal:?}");
+        let terminal = String::from_utf8(terminal.stdout).unwrap();
+        assert!(terminal.contains("結果"), "{terminal}");
+        assert!(terminal.contains("Review complete"), "{terminal}");
+        let wrong_pane = invoke("review-pane", &history, None).await.unwrap();
+        assert!(!wrong_pane.status.success(), "{wrong_pane:?}");
+        assert!(wrong_pane.stdout.is_empty(), "{wrong_pane:?}");
+        assert_eq!(before_read, operator_status().await);
 
         let unauthorized = close("review-pane", "reviewer").await.unwrap();
         assert!(!unauthorized.status.success(), "{unauthorized:?}");

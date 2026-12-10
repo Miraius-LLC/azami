@@ -175,6 +175,14 @@ async fn run(
             args.execute(&client, io::stdout().lock(), json, language)
                 .await
         }
+        Command::Assign(AssignmentCommand {
+            create: None,
+            action: Some(AssignSubcommand::Reports(args)),
+        }) => {
+            let client = configured_member_client(&args.actor).await?;
+            args.execute(&client, io::stdout().lock(), json, language)
+                .await
+        }
         Command::Assign(_) => Err(Failure::InvalidArguments),
         Command::Inbox(args) => {
             let client = configured_member_client(&args.actor).await?;

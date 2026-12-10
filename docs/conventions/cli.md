@@ -37,6 +37,13 @@ there is one. State whether the command succeeded or failed. Show history
 and listings only when requested through an explicit option. The existing
 `--json` output contract applies independently of these display rules.
 
+To read Assignment reports before accepting a result, run
+`azami assign reports ASSIGNMENT --run RUN --as-member MEMBER`.
+The command uses the Member identity verified by the local Worker.
+Reports appear in ledger order. In JSON, a missing report body is
+`null`. Use the returned `next_page_token` as `--page-token` to read
+the next page. Omit `--page-size` to use the server default.
+
 ### CLI presentation language
 
 Place `--lang` immediately after `azami`, as in

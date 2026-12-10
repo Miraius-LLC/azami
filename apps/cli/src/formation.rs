@@ -10,10 +10,10 @@ use std::{
 
 use azami_client::{
     ApplySeatingPlanRequest, Client, ClientError, CloseAssignmentRequest, CreateAssignmentRequest,
-    Credential, EndRunRequest, ObservationFreshness, PickerSeat, ReadInboxRequest,
-    ReadPickerViewRequest, ReadPickerViewResponse, ReadRunStatusRequest, ReportKind, SeatAdd,
-    SeatReseat, SeatTarget, SeatVacate, SeatingChange, StartRunRequest, SubmitReportRequest,
-    start_run_id,
+    Credential, EndRunRequest, ListAssignmentReportsRequest, ObservationFreshness, PickerSeat,
+    ReadInboxRequest, ReadPickerViewRequest, ReadPickerViewResponse, ReadRunStatusRequest,
+    ReportKind, SeatAdd, SeatReseat, SeatTarget, SeatVacate, SeatingChange, StartRunRequest,
+    SubmitReportRequest, start_run_id,
 };
 use azami_config::{
     CredentialKeyring, CredentialScope, CredentialStore, CredentialTarget, ResolvedSettings,
@@ -493,6 +493,128 @@ impl CloseArgs {
             json,
             language,
         )
+    }
+}
+
+/// Read the reports on an Assignment visible to the current Member.
+#[derive(Args)]
+pub struct AssignmentReportsArgs {
+    #[command(flatten)]
+    pub actor: MemberArgs,
+    /// Select the Assignment by its ID.
+    #[arg(value_name = "ASSIGNMENT")]
+    assignment: String,
+    /// Continue with a token returned by the previous page.
+    #[arg(long, default_value = "")]
+    page_token: String,
+    /// Set the maximum reports per page. Zero uses the server default.
+    #[arg(long, default_value_t = 0)]
+    page_size: u32,
+}
+
+impl AssignmentReportsArgs {
+    /// Render a page of the authorized Assignment's recorded reports.
+    ///
+    /// # Errors
+    ///
+    /// Returns a shared CLI diagnostic if the read or output fails.
+    pub async fn execute(
+        self,
+        client: &Client,
+        mut output: impl Write,
+        json: bool,
+        language: Language,
+    ) -> Result<(), Failure> {
+        let command = format!(
+            "azami assign reports {} --run={} --as-member={} --page-size={} --page-token={}",
+            shell_argument(&self.assignment),
+            shell_argument(&self.actor.run),
+            shell_argument(&self.actor.as_member),
+            self.page_size,
+            shell_argument(&self.page_token),
+        );
+        let page = client
+            .list_assignment_reports(ListAssignmentReportsRequest {
+                assignment_id: self.assignment,
+                run_id: self.actor.run,
+                page_token: self.page_token,
+                page_size: self.page_size,
+                ..Default::default()
+            })
+            .await
+            .map_err(|error| Failure::AssignmentReportsRead { error, command })?;
+        let next_page_token = (!page.next_page_token.is_empty()).then_some(page.next_page_token);
+        if json {
+            let reports = page
+                .reports
+                .iter()
+                .map(|report| {
+                    serde_json::json!({
+                        "assignment_id": report.assignment_id,
+                        "report_id": report.report_id,
+                        "member_id": report.member_id,
+                        "kind": report_kind_name(report.kind.as_known()),
+                        "sequence": report.sequence,
+                        "occurred_at": report.occurred_at.as_option().map(|at| {
+                            serde_json::json!({ "seconds": at.seconds, "nanos": at.nanos })
+                        }),
+                        "body": report.body,
+                    })
+                })
+                .collect::<Vec<_>>();
+            return write_json(output, &SuccessReport {
+                result: serde_json::json!({ "reports": reports, "next_page_token": next_page_token }),
+            }).map_err(Failure::OutputFailed);
+        }
+        if page.reports.is_empty() {
+            let message = render_run_message(language, "cli-assignment-reports-empty", &[])
+                .unwrap_or_else(|| "No reports recorded.".to_owned());
+            writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
+        }
+        for report in page.reports {
+            let kind = report_kind_name(report.kind.as_known());
+            let key = format!("cli-assignment-report-kind-{kind}");
+            let label = render_run_message(language, &key, &[]).unwrap_or_else(|| kind.to_owned());
+            writeln!(
+                output,
+                "{} {} ({label})",
+                report.report_id, report.member_id
+            )
+            .map_err(Failure::OutputFailed)?;
+            match report.body {
+                Some(body) => {
+                    write!(output, "{body}").map_err(Failure::OutputFailed)?;
+                    if !body.ends_with('\n') {
+                        writeln!(output).map_err(Failure::OutputFailed)?;
+                    }
+                }
+                None => {
+                    let message =
+                        render_run_message(language, "cli-assignment-report-no-body", &[])
+                            .unwrap_or_else(|| "Report body is unavailable.".to_owned());
+                    writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
+                }
+            }
+        }
+        if let Some(token) = next_page_token {
+            let token = shell_argument(&token);
+            let message = render_run_message(
+                language,
+                "cli-assignment-reports-more",
+                &[("token", MessageValue::Text(&token))],
+            )
+            .unwrap_or_else(|| format!("--page-token={token}"));
+            writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
+        }
+        Ok(())
+    }
+}
+
+fn report_kind_name(kind: Option<ReportKind>) -> &'static str {
+    match kind {
+        Some(ReportKind::Progress) => "progress",
+        Some(ReportKind::Result) => "result",
+        _ => "unknown",
     }
 }
 
