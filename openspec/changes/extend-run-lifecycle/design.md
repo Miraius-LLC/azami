@@ -502,11 +502,13 @@ require separate verification.
 
 #### Recover and settle
 
-- Reopen the verified queue on startup. Reject partial, corrupt,
-  unsupported, or incorrectly owned records. Check ownership, file
-  type, and bounds before reading, and do not follow symlinks. Keep
-  suspect records out of the sender and report their disposition
-  without logging their contents.
+- Reopen the verified queue on startup. Open entries relative to the
+  verified directory with `O_NOFOLLOW` and check ownership, file type,
+  and size on the open descriptor before reading. Keep partial,
+  corrupt, unsupported, or incorrectly owned records out of the sender.
+  Report their disposition without logging their contents. A queue for
+  a revoked or replaced enrollment stays isolated for Operator
+  disposition and is never replayed under a different Node.
 - Use the authenticated connection for the same origin and Node with
   Receipt support. Send only the saved Receipt RPC, retaining its
   original command ID and evidence. The client attaches the current
@@ -525,8 +527,12 @@ require separate verification.
   temporary reader-registry gate. Back off per record and allow other
   ready Receipts and heartbeats to proceed. A permanent evidence
   rejection or command conflict is visible and stops automatic replay
-  of that record. Bound quarantined data separately from queued
-  Receipts.
+  of that record. If the Server definitively rejects the original
+  evidence as invalid, durably mark it rejected before promoting an
+  isolated, independently validated alternative for that command.
+  Keep the original command ID and the alternative's own evidence.
+  A timeout or ledger command conflict cannot authorize promotion.
+  Bound quarantined data separately from queued Receipts.
 - Recovery cannot obtain a new input permit or call the native adapter.
   Evidence accepted after termination follows the existing late Receipt
   rules. If evidence is unavailable or rejected, leave the result
@@ -535,7 +541,7 @@ require separate verification.
 Exercise these boundaries with Worker process termination before
 publication, after publication, after Server commit with a lost reply,
 and around local removal. Cover a new connection generation, a
-different Node, identical and conflicting submissions, corrupt records,
-capacity and sync failures, reader-gate recovery with unrelated
+different Node, identical and conflicting submissions, promotion after a
+definitive evidence rejection, corrupt records, capacity and sync failures, reader-gate recovery with unrelated
 Receipts, and late evidence after Run termination. Require at most one
 Ledger Receipt for each stage and zero additional native submissions.
