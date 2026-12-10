@@ -705,3 +705,44 @@ sender did not attest its permission mode. The exercise approved that
 one message in the provider UI. The missing Receipt leaves open
 whether the cross-session release invoked the hook and whether the
 hook saw the original frame and session ID.
+
+## Isolated retest on develop at `ada3f52b`
+
+**Overall result: fail at definitive non-submission after restart.**
+Both native routes produced a single pane submission and a matching
+`turn_started` Receipt. The unsubmitted reservation still produced
+zero submissions after restart and an identical command retry.
+
+The build used `ada3f52b` with the reader registration diagnostics
+applied. It included the fail-open hook change `c74c447`. The debug
+build completed in 47.19 s on Linux x86_64. The exercise used a fresh
+loopback SQLite Ledger and one session per provider in an isolated
+Herdr workspace. No agent-room hook was installed into this fixture.
+
+The provider panes and Worker used the same private runtime directory.
+Both panes used a private `HOME`, `CLAUDE_CONFIG_DIR`, and `CODEX_HOME`.
+The providers ran in an empty fixture directory. The installer wrote
+one receipt hook per provider under that private home, using the
+absolute path to the tested binary. Codex trusted the fixture Herdr
+and receipt hooks in its isolated settings.
+
+At 05:26:06 and 05:31:05 JST on 2026-12-11,
+`grep -n hook-receipt ~/.claude/settings.json ~/.codex/hooks.json`
+returned exit 1 with empty output. SHA-256 checks of both files
+matched between the two observations.
+
+| Step or case | Result | Observation |
+| --- | --- | --- |
+| 1–4. Setup, readiness, enrollment, and seating | Pass for the exercised path | Build, readiness, pairing, join, and both Role swaps exited 0. Both isolated panes reported a canonical session ID and a binding revision. The CLI started `run:acceptance-start` with events 1–3. |
+| 5. Codex queue | Pass for the observed route | `delivery:retest-one` displayed one input and one matching answer. Event 9 recorded a single `turn_started` Receipt from `agent_hook`, 343 ms after event 6 reserved the offer. The Assignment report and closure exited 0. |
+| 5. Claude Code socket | Pass for the observed route | `delivery:retest-two` displayed one input and one matching answer. Event 20 recorded a single `turn_started` Receipt from `agent_hook`, 162 ms after event 17 reserved the offer. No peer-message approval was needed in the isolated profile. The Assignment report and closure exited 0. |
+| 6. Confirmed handoff | Pass | Restart readiness exited 0 on the first attempt. The restart took about 9 ms from the migration log to the listening log. Both Receipt event IDs were preserved. The Codex pane still showed exactly one submission for `delivery:retest-one`. |
+| 6. Inconclusive Receipt | Pass for fencing | The fixture withheld its receipt socket for `delivery:retest-unknown`. The Codex pane answered once, with input admission at event 30 and no stored Receipt. The socket was restored before restart. There was zero additional input. Operator abandonment initially rejected the unexpired lease, then succeeded at event 43 after its deadline. |
+| 6. Definitive non-submission | Fail | Pausing the fixture Worker before `assign` left `delivery:retest-recover` reserved at event 33 with no Bind, admission, or pane input. After restarting the server on the same Ledger and reconnecting the Worker, status still showed `handoff_outcome_unknown`. Retrying `assign` with the original command ID returned exit 0 and the same Assignment ID. The command still mapped to events 31–33, and pane submissions remained zero. |
+| 6. No native route | Pass | With Codex removed from the fixture Worker's command path, `delivery:retest-no-route` was deferred at event 39 with `no_eligible_native_route`. The coordinator could read it, and terminal input remained zero. |
+| 6. End | Pass | The Operator closed the Run with `run end`, exit 0, and event 45 recorded `run_ended`. The isolated provider panes, Worker, and server were stopped. |
+
+The Ledger did not provide separate `sent` or `received` Receipts
+for these successful routes. The previous Ledger startup timeout did
+not recur in this retest. The remaining failure is the reserved
+Delivery that stays unknown after a successful restart.
