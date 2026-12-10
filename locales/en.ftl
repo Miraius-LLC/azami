@@ -58,7 +58,20 @@ cli-option-reason = Record why the input outcome remains unknown.
 cli-option-abandon-input-command-id = Use a caller-chosen command ID.
 cli-delivery-input-abandoned = Recorded an unknown input outcome for Delivery { $id } (command { $command }).
 cli-next-delivery-input-abandon-at = Input can be abandoned at Unix time { $unix_ms } ms or later.
-cli-status-late-receipt = Receipt { $event } for Delivery { $delivery } was recorded after Run end.
+cli-receipt-stage = { $stage ->
+    [sent] sent
+    [received] received
+    [turn_started] turn started
+   *[other] unknown stage
+    }
+cli-receipt-source = { $source ->
+    [server] Server
+    [worker] Worker
+    [agent_hook] agent hook
+   *[other] unknown source
+    }
+cli-delivery-receipt = Receipt { $event } for Delivery { $delivery }: { cli-receipt-stage } ({ cli-receipt-source }).
+cli-status-late-receipt = Receipt { $event } for Delivery { $delivery } was recorded after Run end: { cli-receipt-stage } ({ cli-receipt-source }).
 cli-command-run = Manage a Run.
 cli-command-panes = List observed panes before choosing seats.
 cli-command-start = Start a Run with its initial seating.

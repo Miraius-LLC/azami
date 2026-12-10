@@ -227,7 +227,9 @@ impl WorkerTransport {
             .await
             .map_err(|_| registry_unavailable())?
             .ok_or_else(member_binding_rejected)?;
-        MemberBinding::from_run(&run, &MemberId(binding.member_id))
+        let member = MemberId(binding.member_id);
+        MemberBinding::from_run(&run, &member)
+            .or_else(|| MemberBinding::ended_coordinator(&run, &member))
             .filter(|seat| {
                 seat.node_id == node
                     && seat.pane_id == binding.pane_id

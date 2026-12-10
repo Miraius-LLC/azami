@@ -2700,6 +2700,14 @@ mod worker_connection {
         let status = operator_status().await;
         assert!(status.contains(r#""after_run_end":true"#), "{status}");
         assert!(status.contains(&late), "{status}");
+        for field in [
+            r#""stage_code":"received""#,
+            r#""source_code":"worker""#,
+            r#""source_at":null"#,
+            r#""occurred_at":{"seconds":"#,
+        ] {
+            assert!(status.contains(field), "{status}");
+        }
         let terminal = invoke_with_format(
             "lead-pane",
             &["--lang", "en"],
@@ -2711,6 +2719,41 @@ mod worker_connection {
         assert!(terminal.status.success(), "{terminal:?}");
         let status = String::from_utf8(terminal.stdout).unwrap();
         assert!(status.contains("was recorded after Run end"), "{status}");
+        assert!(status.contains("received"), "{status}");
+        let localized = invoke_with_format(
+            "lead-pane",
+            &["--lang", "ja"],
+            &["status", "--run", run, "--as-member", "leader"],
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(localized.status.success(), "{localized:?}");
+        let localized = String::from_utf8(localized.stdout).unwrap();
+        assert!(localized.contains("受領"), "{localized}");
+        assert!(localized.contains("Run 終了後"), "{localized}");
+
+        let other_member = invoke(
+            "review-pane",
+            &["status", "--run", run, "--as-member", "reviewer"],
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(!other_member.status.success(), "{other_member:?}");
+        assert!(other_member.stdout.is_empty(), "{other_member:?}");
+        assert!(
+            String::from_utf8_lossy(&other_member.stderr)
+                .contains(r#""code":"client_member_credential_rejected""#),
+            "{other_member:?}"
+        );
+        let ended_write = invoke("lead-pane", &assign_input, None).await.unwrap();
+        assert!(!ended_write.status.success(), "{ended_write:?}");
+        assert!(ended_write.stdout.is_empty(), "{ended_write:?}");
+        assert!(
+            String::from_utf8_lossy(&ended_write.stderr).contains(r#""code":"run_ended""#),
+            "{ended_write:?}"
+        );
 
         herdr.abort();
         assert!(herdr.await.unwrap_err().is_cancelled());

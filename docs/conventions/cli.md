@@ -112,8 +112,15 @@ conditions. If the abandonment response is lost, inspect the affected Run
 with the supplied `azami status --run` command before deciding what to do.
 An active lease diagnostic supplies the same status command. When the server
 supplies the deadline, the terminal shows the earliest abandonment time and
-JSON reports it as `abandon_after_unix_ms`. Status marks Receipts recorded
-after Run end.
+JSON reports it as `abandon_after_unix_ms`.
+
+Status and inbox display the Receipts available to the authenticated
+actor. The JSON fields `stage_code` and `source_code` give stable English
+codes alongside the corresponding protocol numbers. `source_at` is
+the observation time and `occurred_at` is the server recording time.
+Each is either `null` or an object with `seconds` and `nanos`. Use
+`event_id` to correlate the Receipt with the ledger. The
+`after_run_end` flag marks Receipts recorded after Run end.
 
 A status read shows current Run state. After an uncertain start, a missing
 Run can mean the start is still in progress. After an uncertain seating

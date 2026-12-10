@@ -10,11 +10,11 @@ use std::{
 
 use azami_client::{
     AbandonDeliveryInputRequest, ApplySeatingPlanRequest, Client, ClientError,
-    CloseAssignmentRequest, CreateAssignmentRequest, Credential, EndRunRequest,
+    CloseAssignmentRequest, CreateAssignmentRequest, Credential, DeliveryReceipt, EndRunRequest,
     ListAssignmentReportsRequest, ObservationFreshness, PickerSeat, ReadInboxRequest,
-    ReadPickerViewRequest, ReadPickerViewResponse, ReadRunStatusRequest, ReportKind, SeatAdd,
-    SeatReseat, SeatTarget, SeatVacate, SeatingChange, StartRunRequest, SubmitReportRequest,
-    start_run_id,
+    ReadPickerViewRequest, ReadPickerViewResponse, ReadRunStatusRequest, ReceiptSource,
+    ReceiptStage, ReportKind, SeatAdd, SeatReseat, SeatTarget, SeatVacate, SeatingChange,
+    StartRunRequest, SubmitReportRequest, start_run_id,
 };
 use azami_config::{
     CredentialKeyring, CredentialScope, CredentialStore, CredentialTarget, ResolvedSettings,
@@ -214,6 +214,82 @@ pub async fn write_member_status(
     write_status(client, actor.run, command, output, json, language).await
 }
 
+#[derive(Serialize)]
+struct ReceiptTimestamp {
+    seconds: i64,
+    nanos: i32,
+}
+
+#[derive(Serialize)]
+struct ReceiptOutput<'a> {
+    delivery_id: &'a str,
+    event_id: &'a str,
+    stage: i32,
+    source: i32,
+    stage_code: &'static str,
+    source_code: &'static str,
+    source_at: Option<ReceiptTimestamp>,
+    occurred_at: Option<ReceiptTimestamp>,
+    after_run_end: bool,
+}
+
+impl<'a> From<&'a DeliveryReceipt> for ReceiptOutput<'a> {
+    fn from(receipt: &'a DeliveryReceipt) -> Self {
+        Self {
+            delivery_id: &receipt.delivery_id,
+            event_id: &receipt.event_id,
+            stage: receipt.stage.to_i32(),
+            source: receipt.source.to_i32(),
+            stage_code: match receipt.stage.as_known() {
+                Some(ReceiptStage::Sent) => "sent",
+                Some(ReceiptStage::Received) => "received",
+                Some(ReceiptStage::TurnStarted) => "turn_started",
+                Some(ReceiptStage::Unspecified) => "unspecified",
+                None => "unknown",
+            },
+            source_code: match receipt.source.as_known() {
+                Some(ReceiptSource::Server) => "server",
+                Some(ReceiptSource::Worker) => "worker",
+                Some(ReceiptSource::AgentHook) => "agent_hook",
+                Some(ReceiptSource::Unspecified) => "unspecified",
+                None => "unknown",
+            },
+            source_at: receipt.source_at.as_option().map(|at| ReceiptTimestamp {
+                seconds: at.seconds,
+                nanos: at.nanos,
+            }),
+            occurred_at: receipt.occurred_at.as_option().map(|at| ReceiptTimestamp {
+                seconds: at.seconds,
+                nanos: at.nanos,
+            }),
+            after_run_end: receipt.after_run_end,
+        }
+    }
+}
+
+impl ReceiptOutput<'_> {
+    fn write(&self, output: &mut impl Write, language: Language) -> Result<(), Failure> {
+        let values = [
+            ("delivery", MessageValue::Text(self.delivery_id)),
+            ("event", MessageValue::Text(self.event_id)),
+            ("stage", MessageValue::Text(self.stage_code)),
+            ("source", MessageValue::Text(self.source_code)),
+        ];
+        let key = if self.after_run_end {
+            "cli-status-late-receipt"
+        } else {
+            "cli-delivery-receipt"
+        };
+        let message = render_run_message(language, key, &values).unwrap_or_else(|| {
+            format!(
+                "{} ({}): {} / {}",
+                self.delivery_id, self.event_id, self.stage_code, self.source_code
+            )
+        });
+        writeln!(output, "{message}").map_err(Failure::OutputFailed)
+    }
+}
+
 async fn write_status(
     client: &Client,
     run: String,
@@ -231,15 +307,6 @@ async fn write_status(
     }
 
     #[derive(Serialize)]
-    struct Receipt {
-        delivery_id: String,
-        event_id: String,
-        stage: i32,
-        source: i32,
-        after_run_end: bool,
-    }
-
-    #[derive(Serialize)]
     struct Status<'a> {
         run_id: String,
         formation_id: String,
@@ -251,7 +318,7 @@ async fn write_status(
         latest_pending_delivery: Option<DeliveryNotice<'a>>,
         deferred_deliveries: u64,
         latest_delivery_deferral: Option<DeliveryNotice<'a>>,
-        delivery_receipts: Vec<Receipt>,
+        delivery_receipts: Vec<ReceiptOutput<'a>>,
     }
     let result = client
         .read_run_status(ReadRunStatusRequest {
@@ -285,14 +352,8 @@ async fn write_status(
         }),
         delivery_receipts: result
             .delivery_receipts
-            .into_iter()
-            .map(|receipt| Receipt {
-                delivery_id: receipt.delivery_id,
-                event_id: receipt.event_id,
-                stage: receipt.stage.to_i32(),
-                source: receipt.source.to_i32(),
-                after_run_end: receipt.after_run_end,
-            })
+            .iter()
+            .map(ReceiptOutput::from)
             .collect(),
     };
     if json {
@@ -313,18 +374,8 @@ async fn write_status(
     let message = render_run_message(language, "cli-run-status", &values)
         .unwrap_or_else(|| status.run_id.clone());
     writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
-    for receipt in status
-        .delivery_receipts
-        .iter()
-        .filter(|receipt| receipt.after_run_end)
-    {
-        let values = [
-            ("delivery", MessageValue::Text(&receipt.delivery_id)),
-            ("event", MessageValue::Text(&receipt.event_id)),
-        ];
-        let message = render_run_message(language, "cli-status-late-receipt", &values)
-            .unwrap_or_else(|| format!("{} ({})", receipt.delivery_id, receipt.event_id));
-        writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
+    for receipt in &status.delivery_receipts {
+        receipt.write(&mut output, language)?;
     }
     Ok(())
 }
@@ -717,16 +768,11 @@ impl InboxArgs {
             .map_err(|error| Failure::InboxRead { error, command })?;
         if json {
             let entries = page.entries.iter().map(|entry| {
-                let receipts = entry.delivery_receipts.iter().map(|receipt| {
-                    serde_json::json!({
-                        "delivery_id": receipt.delivery_id,
-                        "stage": receipt.stage.to_i32(),
-                        "source": receipt.source.to_i32(),
-                        "source_at": receipt.source_at.as_option().map(|at| {
-                            serde_json::json!({ "seconds": at.seconds, "nanos": at.nanos })
-                        }),
-                    })
-                }).collect::<Vec<_>>();
+                let receipts = entry
+                    .delivery_receipts
+                    .iter()
+                    .map(ReceiptOutput::from)
+                    .collect::<Vec<_>>();
                 serde_json::json!({
                     "sequence": entry.sequence,
                     "assignment_id": entry.assignment_id,
@@ -755,6 +801,9 @@ impl InboxArgs {
                 entry.sequence, entry.assignment_id, entry.summary
             )
             .map_err(Failure::OutputFailed)?;
+            for receipt in &entry.delivery_receipts {
+                ReceiptOutput::from(receipt).write(&mut output, language)?;
+            }
         }
         if let Some(after) = page.next_after {
             let cursor = after.to_string();

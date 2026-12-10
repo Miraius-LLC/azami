@@ -58,7 +58,20 @@ cli-option-reason = 入力の結果が不明なままである理由を記録し
 cli-option-abandon-input-command-id = コマンド ID を指定します。
 cli-delivery-input-abandoned = Delivery { $id } の入力結果を不明として記録しました（command { $command }）。
 cli-next-delivery-input-abandon-at = Unix 時刻 { $unix_ms } ミリ秒以降に入力を放棄できます。
-cli-status-late-receipt = Delivery { $delivery } の Receipt { $event } は Run 終了後に記録されました。
+cli-receipt-stage = { $stage ->
+    [sent] 送信
+    [received] 受領
+    [turn_started] ターン開始
+   *[other] 不明な段階
+    }
+cli-receipt-source = { $source ->
+    [server] Server
+    [worker] Worker
+    [agent_hook] エージェントフック
+   *[other] 不明な記録元
+    }
+cli-delivery-receipt = Delivery { $delivery } の Receipt { $event } は { cli-receipt-stage }（{ cli-receipt-source }）です。
+cli-status-late-receipt = Delivery { $delivery } の Receipt { $event } は Run 終了後に記録されました。{ cli-receipt-stage }（{ cli-receipt-source }）。
 cli-command-run = Run を操作します。
 cli-command-panes = 配席を決める前に、観測済みのペインを一覧表示します。
 cli-command-start = Run を初期配席とともに開始します。
