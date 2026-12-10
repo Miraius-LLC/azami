@@ -117,7 +117,7 @@ jobs:
 
           docker network create azami-smoke
           docker run -d --name azami-smoke-db --network azami-smoke \
-            --env "POSTGRES_PASSWORD=$db_password" postgres:16-bookworm
+            --env "POSTGRES_PASSWORD=$db_password" postgres:19-bookworm
 
           for attempt in {1..30}; do
             if docker exec azami-smoke-db pg_isready -h 127.0.0.1 -U postgres; then
