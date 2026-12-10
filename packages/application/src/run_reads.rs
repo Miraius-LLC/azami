@@ -379,8 +379,14 @@ fn delivery_abandonment(
 }
 
 fn delivery_pending(run: &Run, transition: &RunTransition) -> Option<DeliveryPendingNotice> {
-    let RunTransition::ReserveDeliveryOffer { delivery, .. } = transition else {
-        return None;
+    let delivery = match transition {
+        RunTransition::ReserveDeliveryOffer { delivery, .. }
+        | RunTransition::ReserveFencedDeliveryOffer {
+            delivery,
+            previous_generation: None,
+            ..
+        } => delivery,
+        _ => return None,
     };
     if !run.delivery_is_pending(delivery) {
         return None;

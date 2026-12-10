@@ -94,6 +94,33 @@ async fn seated_run_in(database: &str) -> Fixture {
 
 #[tokio::test]
 async fn fenced_assignment_retry_replaces_an_unadmitted_offer_once() {
+    async fn assert_pending_notice(f: &Fixture) {
+        let status = f
+            .lifecycle
+            .read_status(&RunPrincipal::deployment_operator(), &f.run)
+            .await
+            .unwrap();
+        assert_eq!(status.pending_deliveries, 1);
+        let pending = status.latest_pending_delivery.unwrap();
+        assert_eq!(pending.delivery.0, "delivery:assign");
+        assert_eq!(pending.assignment.0, "task");
+
+        let inbox = f
+            .lifecycle
+            .read_inbox(&f.leader, &f.run, &MemberId("leader".into()), 0)
+            .await
+            .unwrap();
+        assert_eq!(inbox.entries.len(), 1);
+        assert_eq!(
+            inbox.entries[0].kind,
+            azami_application::InboxKind::DeliveryPending
+        );
+        assert_eq!(
+            inbox.entries[0].pending_delivery.as_ref().unwrap().delivery,
+            pending.delivery
+        );
+    }
+
     let f = seated_run().await;
     let assignment = Assignment {
         id: AssignmentId("task".into()),
@@ -115,6 +142,8 @@ async fn fenced_assignment_retry_replaces_an_unadmitted_offer_once() {
         })
         .await
         .unwrap();
+    assert_pending_notice(&f).await;
+
     let replay = f
         .lifecycle
         .assign_with_fenced_delivery(&command, &f.leader, assignment.clone(), |_, old| {
@@ -124,6 +153,8 @@ async fn fenced_assignment_retry_replaces_an_unadmitted_offer_once() {
         .await
         .unwrap();
     assert_eq!(replay.sequences, issued.sequences);
+    assert_pending_notice(&f).await;
+
     f.lifecycle
         .assign_with_fenced_delivery(&command, &f.leader, assignment, |_, old| {
             assert_eq!(old, Some("new"));
