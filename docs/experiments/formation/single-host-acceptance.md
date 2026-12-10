@@ -65,21 +65,26 @@ and OpenSSL to generate and hash a disposable Operator token. Use an
 unused `target/azami-acceptance` directory and free loopback ports 7420
 and 7421.
 
-**Commands.** From the checkout root, define this helper in each
-terminal used for the fixture. It starts commands with a clean
-environment and keeps azami configuration and credentials in the fixture.
-It preserves the terminal's `XDG_RUNTIME_DIR` setting for the local
-receipt socket. Use the same setting in the terminals that start the
-Herdr server and the Worker. If the OS leaves it unset, both use the
-default per-user socket.
+**Isolation draft.** Run this procedure after the hook's fail-open
+fix is present in the revision under test and the live exercise is
+authorized to resume. Start with a new fixture and private directories
+owned by the current OS user. A previous fixture may contain settings
+or credentials from an earlier exercise.
+
+From the checkout root, define this helper in each control terminal.
+The path starts with the executable built from the revision under test.
+The server, Worker, Herdr, and its panes share the private runtime
+directory. Use a short absolute path for Unix socket compatibility.
 
 ```sh
 fixture="$PWD/target/azami-acceptance"
-fixture_path=$PATH
+fixture_path="$PWD/target/debug:$PATH"
 fixture_exec() {
+  runtime=$(cat "$fixture/runtime-dir") || return 1
   env -i PATH="$fixture_path" HOME="$fixture/home" \
-    XDG_CONFIG_HOME="$fixture/config" XDG_DATA_HOME="$fixture/data" \
-    XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-}" "$@"
+    SHELL=/bin/sh CLAUDE_CONFIG_DIR="$fixture/claude" \
+    CODEX_HOME="$fixture/codex" XDG_CONFIG_HOME="$fixture/config" \
+    XDG_DATA_HOME="$fixture/data" XDG_RUNTIME_DIR="$runtime" "$@"
 }
 ```
 
@@ -93,7 +98,7 @@ runs timed commands. For an unshimmed Python, use
 ```sh
 fixture_python=$(mise which python3) &&
   test -x "$fixture_python" &&
-  fixture_path="${fixture_python%/*}:$PATH" &&
+  fixture_path="$PWD/target/debug:${fixture_python%/*}:$PATH" &&
   fixture_exec python3 --version
 ```
 
@@ -107,7 +112,10 @@ target/debug/azami --version
 (
   umask 077
   mkdir "$fixture" || exit 1
-  mkdir "$fixture/home" "$fixture/config" "$fixture/data" || exit 1
+  mkdir "$fixture/home" "$fixture/config" "$fixture/data" \
+    "$fixture/claude" "$fixture/codex" || exit 1
+  runtime=$(mktemp -d /tmp/azami-acceptance.XXXXXXXX) || exit 1
+  printf '%s\n' "$runtime" > "$fixture/runtime-dir" || exit 1
   token=$(openssl rand -hex 32) || exit 1
   printf '%s\n' "$token" > "$fixture/operator-token" || exit 1
   hash=$(printf '%s' "$token" | openssl dgst -sha256 -r) || exit 1
@@ -170,28 +178,45 @@ server URL from `AZAMI_SERVER_URL`. Keep the token out of command
 arguments and recorded evidence.
 
 **Herdr fixture panes.** Install Herdr, Claude Code, Codex, and
-`jq`. Make both agents ready for interactive use. Check the
-[Herdr integrations](https://herdr.dev/tui/docs/integrations/) before
-starting either agent. Install the Claude Code and Codex integrations if
-they are missing or outdated. These commands write hooks to the agents'
-user configuration, outside the disposable Herdr session.
+`jq` before the exercise. Prepare provider authentication inside the
+fixture using the approved local authentication procedure. Keep provider
+settings, hook trust state, and credentials in the fixture. If the
+isolated providers cannot authenticate, stop the exercise and record
+the missing prerequisite.
+
+Use the same clean environment for every Herdr command, including
+integration setup and the named Herdr server. First inspect the
+locations reported by integration status. Continue only when the
+Claude Code and Codex targets are inside the fixture directories.
+Install the integrations through the fixture environment, followed by
+the azami receipt hooks from the tested binary.
 
 ```sh
-herdr integration status
-herdr integration install claude
-herdr integration install codex
+fixture_exec herdr integration status
+# Continue only after checking both integration targets.
+fixture_exec herdr integration install claude
+fixture_exec herdr integration install codex
+fixture_exec target/debug/azami install hooks
 ```
 
-Choose an unused Herdr session name and use the same name in each
-terminal that controls the fixture, including the Worker terminal.
-Check existing names with `herdr session list`. From the checkout root,
-define this helper in those terminals:
+Before any pane launch, confirm each fixture configuration contains
+one `azami hook-receipt` entry under `UserPromptSubmit`. The settings
+paths are `$fixture/claude/settings.json` and
+`$fixture/codex/hooks.json`. Verify the settings paths are regular
+files inside their fixture directories and the directories have no
+links to shared provider settings. Check that the hook resolves the
+candidate binary. Record configuration paths, the change time, and
+hook command names. Omit credentials and prompt contents.
+
+Use an unused Herdr session name inside the fixture configuration.
+The fixture Herdr server supplies the base environment for its panes.
 
 ```sh
 fixture_herdr_session=azami-acceptance
 fixture_herdr() {
-  env -u HERDR_SOCKET_PATH herdr --session "$fixture_herdr_session" "$@"
+  fixture_exec herdr --session "$fixture_herdr_session" "$@"
 }
+fixture_exec herdr session list
 ```
 
 In a dedicated terminal, start the named server and leave it running
@@ -214,6 +239,17 @@ split=$(fixture_herdr pane split --pane "$claude_pane" --direction right \
 codex_pane=$(printf '%s\n' "$split" | jq -er '.result.pane.pane_id')
 fixture_herdr pane rename "$claude_pane" acceptance-claude
 fixture_herdr pane rename "$codex_pane" acceptance-codex
+```
+
+Before starting the providers, check each shell pane's effective
+`HOME`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `XDG_RUNTIME_DIR`, and
+`command -v azami` against the fixture. Check the Worker uses the same
+runtime directory and Codex configuration. Use the canonical
+provider executables with a fixture-local profile. Approve the new
+receipt hook through Codex review inside the fixture and record the
+selected scope.
+
+```sh
 fixture_herdr agent start acceptance-claude --kind claude --pane "$claude_pane"
 fixture_herdr agent start acceptance-codex --kind codex --pane "$codex_pane"
 ```
