@@ -3258,17 +3258,33 @@ fn config_explain_uses_defaults_without_creating_configuration_files() {
 }
 
 #[test]
+#[cfg(unix)]
 fn hook_install_preserves_handlers_and_is_idempotent() {
+    use std::{io::Write as _, os::unix::fs::PermissionsExt as _, process::Stdio};
+
     let fixture = ServerConfigFixture::new("install-hooks");
-    let original = r#"{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"other-hook"}]}],"Stop":[]},"custom":true}"#;
+    let original = r#"{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"other-hook"},{"type":"command","command":"azami hook-receipt","timeout":1}]}],"Stop":[]},"custom":true}"#;
     let paths = ["claude/settings.json", "codex/hooks.json"];
     for path in paths {
         fixture.write(path, original);
     }
+    let home = fixture.0.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    fixture.write(
+        "bin/azami",
+        "#!/bin/sh\nprintf '%s' old > old-azami-called\nexit 2\n",
+    );
+    std::fs::set_permissions(
+        fixture.0.join("bin/azami"),
+        std::fs::Permissions::from_mode(0o700),
+    )
+    .unwrap();
+    let runtime = tempfile::tempdir_in("/tmp").unwrap();
     let install = || {
         fixture
             .azami()
             .args(["install", "hooks"])
+            .env("HOME", &home)
             .env("CLAUDE_CONFIG_DIR", fixture.0.join("claude"))
             .env("CODEX_HOME", fixture.0.join("codex"))
             .output()
@@ -3277,17 +3293,60 @@ fn hook_install_preserves_handlers_and_is_idempotent() {
     let first = install();
     assert!(first.status.success(), "{:?}", first.stderr);
     let configured = paths.map(|path| std::fs::read_to_string(fixture.0.join(path)).unwrap());
-    for file in &configured {
+    let token = "a".repeat(64);
+    for (file, provider_fields) in configured.iter().zip(["", r#","turn_id":"fixture-turn""#]) {
         assert!(file.contains("other-hook"));
         assert!(file.contains("\"Stop\": []"));
         assert!(file.contains("\"custom\": true"));
-        assert_eq!(file.matches("azami hook-receipt").count(), 1);
+        assert!(!file.contains("\"azami hook-receipt\""));
+        assert_eq!(file.matches(" hook-receipt ").count(), 1);
+        assert!(file.contains(env!("CARGO_BIN_EXE_azami")));
+        let command = installed_receipt_hook(file);
+        let mut hook = Command::new("/bin/sh")
+            .args(["-c", command])
+            .env_clear()
+            .env("PATH", fixture.0.join("bin"))
+            .env("HOME", &home)
+            .env("CLAUDE_CONFIG_DIR", fixture.0.join("claude"))
+            .env("CODEX_HOME", fixture.0.join("codex"))
+            .env("XDG_RUNTIME_DIR", runtime.path())
+            .current_dir(&fixture.0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        write!(
+            hook.stdin.take().unwrap(),
+            r#"{{"hook_event_name":"UserPromptSubmit","session_id":"fixture","prompt":"hello\n\n[azami-delivery:v1 delivery:42 {token}]"{provider_fields}}}"#
+        )
+        .unwrap();
+        let output = hook.wait_with_output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(
+            output.stdout.is_empty() && output.stderr.is_empty(),
+            "{output:?}"
+        );
+        assert!(!fixture.0.join("old-azami-called").exists());
     }
     assert!(install().status.success());
     assert_eq!(
         configured,
         paths.map(|path| std::fs::read_to_string(fixture.0.join(path)).unwrap())
     );
+}
+
+#[cfg(unix)]
+fn installed_receipt_hook(settings: &str) -> &str {
+    settings
+        .lines()
+        .find_map(|line| {
+            line.trim()
+                .strip_prefix("\"command\": \"")?
+                .strip_suffix("\",")
+                .filter(|command| command.contains(" hook-receipt "))
+        })
+        .expect("installed command without JSON escapes")
 }
 
 #[test]
@@ -3299,6 +3358,7 @@ fn hook_install_does_not_replace_an_invalid_config() {
     let output = fixture
         .azami()
         .args(["install", "hooks"])
+        .env("HOME", fixture.0.join("home"))
         .env("CLAUDE_CONFIG_DIR", fixture.0.join("claude"))
         .env("CODEX_HOME", fixture.0.join("codex"))
         .output()
@@ -3316,6 +3376,69 @@ fn hook_install_does_not_replace_an_invalid_config() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn hook_receipt_fails_open_on_bad_input_and_stalled_stdin() {
+    use std::{process::Stdio, time::Duration};
+    use tokio::io::AsyncWriteExt as _;
+
+    let fixture = ServerConfigFixture::new("hook-fail-open");
+    let runtime = tempfile::tempdir_in("/tmp").unwrap();
+    let token = "a".repeat(64);
+    for (args, input, keep_stdin_open, broken_socket) in [
+        (vec!["--unexpected"], String::new(), false, false),
+        (vec![], String::from("invalid-json"), false, false),
+        (
+            vec![],
+            format!(
+                r#"{{"hook_event_name":"UserPromptSubmit","session_id":"fixture","prompt":"hello\n\n[azami-delivery:v1 delivery:42 {token}]"}}"#
+            ),
+            false,
+            false,
+        ),
+        (
+            vec![],
+            format!(
+                r#"{{"hook_event_name":"UserPromptSubmit","session_id":"fixture","turn_id":"fixture-turn","prompt":"hello\n\n[azami-delivery:v1 delivery:42 {token}]"}}"#
+            ),
+            false,
+            true,
+        ),
+        (vec![], String::from("{"), true, false),
+    ] {
+        if broken_socket {
+            std::fs::create_dir(runtime.path().join("azami-hooks")).unwrap();
+            std::fs::write(runtime.path().join("azami-hooks/receipt.sock"), "").unwrap();
+        }
+        let mut command = tokio::process::Command::from(fixture.azami());
+        let mut child = command
+            .arg("hook-receipt")
+            .args(&args)
+            .env("HOME", &fixture.0)
+            .env("CLAUDE_CONFIG_DIR", fixture.0.join("claude"))
+            .env("CODEX_HOME", fixture.0.join("codex"))
+            .env("XDG_RUNTIME_DIR", runtime.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(input.as_bytes()).await.unwrap();
+        let _held_stdin = keep_stdin_open.then_some(stdin);
+        let output = tokio::time::timeout(Duration::from_secs(3), child.wait_with_output())
+            .await
+            .expect("receipt hook must exit even when stdin is held open")
+            .unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        assert!(
+            output.stdout.is_empty() && output.stderr.is_empty(),
+            "{output:?}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn hook_receipt_sends_only_framed_metadata_to_the_local_worker() {
     use std::io::Write;
     use std::process::Stdio;
@@ -3325,31 +3448,29 @@ async fn hook_receipt_sends_only_framed_metadata_to_the_local_worker() {
     use azami_worker::hook_receipts::Listener;
 
     let fixture = ServerConfigFixture::new("hook-receipt");
-    let runtime = std::env::temp_dir().join(format!(
-        "azh-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_millis()
-    ));
-    let socket = runtime.join("azami-hooks/receipt.sock");
-    struct SocketFixture(std::path::PathBuf);
-    impl Drop for SocketFixture {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_file(self.0.join("azami-hooks/receipt.sock"));
-            let _ = std::fs::remove_file(self.0.join("azami-hooks/receipt.lock"));
-            let _ = std::fs::remove_dir(self.0.join("azami-hooks"));
-            let _ = std::fs::remove_dir(&self.0);
-        }
-    }
-    let _cleanup = SocketFixture(runtime.clone());
-    std::fs::create_dir(&runtime).unwrap();
-    let listener = Listener::bind(&socket).unwrap();
-    let mut child = fixture
+    let home = fixture.0.join("home");
+    let claude = fixture.0.join("claude");
+    let codex = fixture.0.join("codex");
+    let install = fixture
         .azami()
-        .args(["hook-receipt", "--json"])
-        .env("XDG_RUNTIME_DIR", &runtime)
+        .args(["install", "hooks"])
+        .env("HOME", &home)
+        .env("CLAUDE_CONFIG_DIR", &claude)
+        .env("CODEX_HOME", &codex)
+        .output()
+        .unwrap();
+    assert!(install.status.success(), "{install:?}");
+    let codex_settings = std::fs::read_to_string(codex.join("hooks.json")).unwrap();
+    let runtime = tempfile::tempdir_in("/tmp").unwrap();
+    let socket = runtime.path().join("azami-hooks/receipt.sock");
+    let listener = Listener::bind(&socket).unwrap();
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", installed_receipt_hook(&codex_settings)])
+        .env_clear()
+        .env("HOME", &home)
+        .env("CLAUDE_CONFIG_DIR", &claude)
+        .env("CODEX_HOME", &codex)
+        .env("XDG_RUNTIME_DIR", runtime.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -3357,7 +3478,7 @@ async fn hook_receipt_sends_only_framed_metadata_to_the_local_worker() {
         .unwrap();
     let token = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     let input = format!(
-        r#"{{"hook_event_name":"UserPromptSubmit","session_id":"observed","prompt":"private-value\n\n[azami-delivery:v1 delivery:42 {token}]"}}"#
+        r#"{{"hook_event_name":"UserPromptSubmit","session_id":"observed","turn_id":"fixture-turn","prompt":"private-value\n\n[azami-delivery:v1 delivery:42 {token}]"}}"#
     );
     child
         .stdin
@@ -3397,7 +3518,7 @@ async fn hook_receipt_sends_only_framed_metadata_to_the_local_worker() {
     let output = fixture
         .azami()
         .args(["hook-receipt", "--json"])
-        .env("XDG_RUNTIME_DIR", &runtime)
+        .env("XDG_RUNTIME_DIR", runtime.path())
         .stdin(Stdio::null())
         .output()
         .unwrap();

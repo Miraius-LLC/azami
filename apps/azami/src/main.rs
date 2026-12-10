@@ -26,6 +26,13 @@ use azami_server::{
 use secrecy::{ExposeSecret as _, SecretString};
 
 fn main() -> ExitCode {
+    if let Some(_valid) = azami_cli::hook_receipt_invocation() {
+        #[cfg(unix)]
+        if _valid {
+            run_hook_receipt();
+        }
+        return ExitCode::SUCCESS;
+    }
     let invocation = azami_cli::parse();
     if matches!(invocation.command, Ok(None)) {
         return ExitCode::SUCCESS;
@@ -42,6 +49,40 @@ fn main() -> ExitCode {
         .build()
         .expect("Failed building the runtime")
         .block_on(run_invocation(invocation))
+}
+
+#[cfg(unix)]
+fn run_hook_receipt() {
+    use std::time::Duration;
+
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        return;
+    };
+    // Keep a margin below the installed provider timeout of one second.
+    runtime.block_on(async {
+        let _ = tokio::time::timeout(Duration::from_millis(500), async {
+            let submission =
+                tokio::task::spawn_blocking(|| azami_cli::read_hook_submission(io::stdin().lock()))
+                    .await;
+            if let Ok(Some(submission)) = submission
+                && let Ok(socket) = azami_worker::hook_receipts::socket_path()
+            {
+                azami_worker::hook_receipts::forward(
+                    &socket,
+                    &submission.session_id,
+                    &submission.prompt,
+                )
+                .await;
+            }
+        })
+        .await;
+    });
+    // A provider can leave its stdin pipe open. Runtime drop would wait for
+    // the blocking reader even after the timeout.
+    runtime.shutdown_background();
 }
 
 async fn run_invocation(invocation: azami_cli::ParsedInvocation) -> ExitCode {
@@ -210,20 +251,7 @@ async fn run(
         Command::Install {
             target: azami_cli::InstallTarget::Hooks,
         } => azami_cli::install_agent_hooks(),
-        Command::HookReceipt => {
-            #[cfg(unix)]
-            if let Some(submission) = azami_cli::read_hook_submission(std::io::stdin().lock())
-                && let Ok(socket) = azami_worker::hook_receipts::socket_path()
-            {
-                azami_worker::hook_receipts::forward(
-                    &socket,
-                    &submission.session_id,
-                    &submission.prompt,
-                )
-                .await;
-            }
-            Ok(())
-        }
+        Command::HookReceipt => Ok(()),
     }
 }
 
