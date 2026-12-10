@@ -964,6 +964,62 @@ fn config_explain_reports_safe_failures_before_writing_stdout() {
 }
 
 #[test]
+fn client_entries_preserve_local_config_failure_diagnostics() {
+    let fixture = ServerConfigFixture::new("client-config-diagnostics");
+    fixture.write("home/.config/azami/config.toml", "version = 1\n");
+    fixture.write("xdg/azami/config.toml", "version = 1\nprivate-value = [\n");
+
+    let run = |args: &[&str], overrides: &[(&str, &str)]| {
+        let output = fixture
+            .azami()
+            .env("HOME", fixture.0.join("home"))
+            .env("AZAMI_SERVER_URL", "invalid-origin")
+            .envs(overrides.iter().copied())
+            .arg("--json")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        (output.status.code(), stderr)
+    };
+
+    let (status, operator) = run(&["run", "end", "--run", "fixture-run"], &[]);
+    assert_eq!(status, Some(78), "{operator}");
+    assert!(operator.contains("config.toml:2:"), "{operator}");
+
+    let (status, worker) = run(&["worker"], &[]);
+    assert_eq!(status, Some(78), "{worker}");
+    assert!(
+        worker.contains(r#""code":"invalid_configuration""#),
+        "{worker}"
+    );
+    assert!(!worker.contains("config.toml"), "{worker}");
+    assert!(!worker.contains("private-value"), "{worker}");
+
+    let (status, missing_path) = run(
+        &["worker"],
+        &[("XDG_CONFIG_HOME", "relative"), ("HOME", "")],
+    );
+    assert_eq!(status, Some(78), "{missing_path}");
+    assert_eq!(missing_path, worker);
+
+    #[cfg(unix)]
+    {
+        let member = ["inbox", "--run", "fixture-run", "--as-member", "fixture"];
+        let (status, missing_pane) = run(&member, &[]);
+        assert_eq!(status, Some(15), "{missing_pane}");
+        assert!(
+            missing_pane.contains(r#""code":"client_member_credential_rejected""#),
+            "{missing_pane}"
+        );
+        let (status, configured_pane) = run(&member, &[("HERDR_PANE_ID", "fixture-pane")]);
+        assert_eq!(status, Some(78), "{configured_pane}");
+        assert_eq!(configured_pane, worker);
+    }
+}
+
+#[test]
 fn worker_resolves_provider_socket_before_contacting_the_server() {
     let fixture = ServerConfigFixture::new("worker-provider-socket");
     fixture.write("worker.toml", "[worker]\nprovider_socket = ''\n");

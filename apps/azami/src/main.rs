@@ -200,6 +200,22 @@ async fn run(
     }
 }
 
+fn capture_config_environment<T>(
+    prepare: impl FnOnce(Option<PathBuf>, Option<PathBuf>) -> Result<T, Failure>,
+) -> Result<(T, Environment), Failure> {
+    capture_config_environment_with(|key| std::env::var_os(key), prepare)
+}
+
+fn capture_config_environment_with<T>(
+    mut read: impl FnMut(&str) -> Option<OsString>,
+    prepare: impl FnOnce(Option<PathBuf>, Option<PathBuf>) -> Result<T, Failure>,
+) -> Result<(T, Environment), Failure> {
+    let xdg = read("XDG_CONFIG_HOME").map(PathBuf::from);
+    let home = read("HOME").map(PathBuf::from);
+    let prepared = prepare(xdg, home)?;
+    Ok((prepared, Environment::capture(read)))
+}
+
 fn configured_operator_client() -> Result<Client, Failure> {
     use std::io::IsTerminal as _;
 
@@ -208,10 +224,9 @@ fn configured_operator_client() -> Result<Client, Failure> {
             diagnostic: error.to_string(),
         }
     }
-    let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let local = LocalConfig::load(xdg.as_deref(), home.as_deref()).map_err(config_failure)?;
-    let environment = Environment::capture(|key| std::env::var_os(key));
+    let (local, environment) = capture_config_environment(|xdg, home| {
+        LocalConfig::load(xdg.as_deref(), home.as_deref()).map_err(config_failure)
+    })?;
     let settings =
         resolve(local.inputs(), &environment, &Invocation::default()).map_err(config_failure)?;
     operator_client(
@@ -233,11 +248,9 @@ async fn configured_member_client(actor: &MemberArgs) -> Result<Client, Failure>
         .filter(|pane| !pane.trim().is_empty())
         .map(TargetId)
         .ok_or_else(no_binding)?;
-    let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let local =
-        LocalConfig::load(xdg.as_deref(), home.as_deref()).map_err(worker_config_failure)?;
-    let environment = Environment::capture(|key| std::env::var_os(key));
+    let (local, environment) = capture_config_environment(|xdg, home| {
+        LocalConfig::load(xdg.as_deref(), home.as_deref()).map_err(worker_config_failure)
+    })?;
     let provider_socket = std::env::var_os(WORKER_PROVIDER_SOCKET_ENV);
     let settings = resolve_worker(
         local.inputs(),
@@ -291,12 +304,11 @@ async fn run_worker(
     action: Option<WorkerCommand>,
     json: bool,
 ) -> Result<(), Failure> {
-    let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let config_path = user_config_path(xdg.as_deref(), home.as_deref())
-        .ok_or_else(|| worker_failure(ClientError::InvalidConfiguration))?;
-    let origin_path = config_path.with_file_name("worker-origin");
-    let environment = Environment::capture(|name| std::env::var_os(name));
+    let ((origin_path, xdg, home), environment) = capture_config_environment(|xdg, home| {
+        let config_path = user_config_path(xdg.as_deref(), home.as_deref())
+            .ok_or_else(|| worker_failure(ClientError::InvalidConfiguration))?;
+        Ok((config_path.with_file_name("worker-origin"), xdg, home))
+    })?;
     let local =
         LocalConfig::load(xdg.as_deref(), home.as_deref()).map_err(worker_config_failure)?;
     let loaded_deployment = if action.is_none() {
@@ -600,6 +612,65 @@ fn log_server_failure(error: io::Error, readiness_probe: bool) -> Failure {
     };
     tracing::error!(%code, %error, retryable = report.retry_safe, next = report.next_commands[0]);
     failure
+}
+
+#[cfg(test)]
+mod config_environment_tests {
+    use std::cell::RefCell;
+
+    use super::*;
+
+    #[test]
+    fn config_environment_reads_resolver_keys_after_the_prerequisite() {
+        let steps = RefCell::new(Vec::new());
+        let result = capture_config_environment_with(
+            |key| {
+                steps.borrow_mut().push(key.to_owned());
+                Some(OsString::from(key))
+            },
+            |xdg, home| {
+                assert_eq!(xdg.as_deref(), Some(Path::new("XDG_CONFIG_HOME")));
+                assert_eq!(home.as_deref(), Some(Path::new("HOME")));
+                steps.borrow_mut().push("prerequisite".to_owned());
+                Ok(())
+            },
+        );
+        assert!(result.is_ok());
+        assert_eq!(
+            steps.into_inner(),
+            [
+                "XDG_CONFIG_HOME",
+                "HOME",
+                "prerequisite",
+                "AZAMI_LANG",
+                "AZAMI_SERVER_URL",
+            ]
+        );
+    }
+
+    #[test]
+    fn config_environment_skips_resolver_keys_after_a_failed_prerequisite() {
+        let mut keys = Vec::new();
+        let result = capture_config_environment_with(
+            |key| {
+                keys.push(key.to_owned());
+                None
+            },
+            |xdg, home| {
+                assert!(xdg.is_none());
+                assert!(home.is_none());
+                Err::<(), _>(worker_failure(ClientError::InvalidConfiguration))
+            },
+        );
+        assert!(matches!(
+            result,
+            Err(Failure::Worker {
+                error: ClientError::InvalidConfiguration,
+                ..
+            })
+        ));
+        assert_eq!(keys, ["XDG_CONFIG_HOME", "HOME"]);
+    }
 }
 
 #[cfg(test)]
