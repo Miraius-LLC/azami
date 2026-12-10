@@ -51,6 +51,7 @@ pub enum Failure {
         path: String,
     },
     HookInstallFailed,
+    CodexHookInstallFailedAfterClaude,
     OutputFailed(#[source] std::io::Error),
     Client {
         error: ClientError,
@@ -154,7 +155,7 @@ impl Failure {
                 };
                 ("server_failed", false, next, 1)
             }
-            Self::HookInstallFailed => (
+            Self::HookInstallFailed | Self::CodexHookInstallFailedAfterClaude => (
                 "hook_install_failed",
                 false,
                 "azami install hooks --help",
@@ -299,6 +300,7 @@ impl Failure {
             Self::MissingFormationServerOrigin => {
                 "cli-error-missing-formation-server-origin".to_owned()
             }
+            Self::CodexHookInstallFailedAfterClaude => "cli-error-hook-install-partial".to_owned(),
             Self::MemberPreparationTimedOut => "cli-error-member-preparation-timeout".to_owned(),
             Self::InvalidSeatingSelection { .. } => {
                 "cli-error-invalid-seating-selection".to_owned()
@@ -346,9 +348,6 @@ impl Failure {
             .or_else(|| product_message(Language::English, &key))
             .unwrap_or_else(|| format!("Command failed ({code})."));
         match self {
-            Self::HookInstallFailed => {
-                "Could not safely update the Claude Code or Codex hook settings.".to_owned()
-            }
             Self::InvalidConfiguration { diagnostic } => format!("{message} {diagnostic}"),
             _ => message,
         }

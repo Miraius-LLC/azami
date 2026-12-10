@@ -421,16 +421,75 @@ pub fn install_agent_hooks() -> Result<(), Failure> {
     };
     let claude = config_home("CLAUDE_CONFIG_DIR", ".claude")?.join("settings.json");
     let codex = config_home("CODEX_HOME", ".codex")?.join("hooks.json");
-    let changes = [
-        prepare_hook_install(&claude)?,
-        prepare_hook_install(&codex)?,
-    ];
-    for (path, change) in [&claude, &codex].into_iter().zip(changes) {
-        if let Some((original, content)) = change {
-            persist_hook_install(path, original.as_deref(), &content)?;
-        }
+    install_hook_files(&claude, &codex, persist_hook_install)
+}
+
+fn install_hook_files(
+    claude: &std::path::Path,
+    codex: &std::path::Path,
+    mut persist: impl FnMut(&std::path::Path, Option<&[u8]>, &[u8]) -> Result<(), Failure>,
+) -> Result<(), Failure> {
+    let claude_change = prepare_hook_install(claude)?;
+    let codex_change = prepare_hook_install(codex)?;
+    if let Some((original, content)) = claude_change {
+        persist(claude, original.as_deref(), &content)?;
+    }
+    if let Some((original, content)) = codex_change {
+        persist(codex, original.as_deref(), &content)
+            .map_err(|_| Failure::CodexHookInstallFailedAfterClaude)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod hook_install_tests {
+    use super::*;
+
+    #[test]
+    fn hook_install_reports_partial_failure() {
+        let directory = tempfile::tempdir().unwrap();
+        let claude = directory.path().join("claude/settings.json");
+        let codex = directory.path().join("codex/hooks.json");
+        let error = install_hook_files(&claude, &codex, |path, original, content| {
+            if path == codex {
+                return Err(Failure::HookInstallFailed);
+            }
+            persist_hook_install(path, original, content)
+        })
+        .unwrap_err();
+
+        assert!(
+            std::fs::read_to_string(&claude)
+                .unwrap()
+                .contains(RECEIPT_HOOK_COMMAND)
+        );
+        assert!(!codex.exists());
+        let english = error.report();
+        assert_eq!(english.code, "hook_install_failed");
+        assert_eq!(english.exit_code, 1);
+        assert_eq!(
+            english.message,
+            "The Claude Code hook is configured. The Codex hook could not be installed."
+        );
+        assert_eq!(
+            error.terminal_report(Language::Japanese).message,
+            "Claude Code のフックは設定済みです。Codex のフックはインストールできませんでした。"
+        );
+
+        install_hook_files(&claude, &codex, persist_hook_install).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&claude)
+                .unwrap()
+                .matches(RECEIPT_HOOK_COMMAND)
+                .count(),
+            1
+        );
+        assert!(
+            std::fs::read_to_string(&codex)
+                .unwrap()
+                .contains(RECEIPT_HOOK_COMMAND)
+        );
+    }
 }
 
 fn read_hook_settings(path: &std::path::Path) -> Result<Option<Vec<u8>>, Failure> {
