@@ -78,7 +78,7 @@ that require PostgreSQL with the `postgres_` prefix and mark them ignored so
 the local workspace check can run without a database. The PostgreSQL CI step
 runs the ignored `azami-storage` library tests and selects prefixed ignored
 tests from the `azami-storage` `ledger` and `azami` `cli_smoke` binaries and
-the `azami-server` integration tests.
+the `azami-server` library tests.
 Pull requests from forks need no repository secrets.
 
 Pushes to `main` run the workspace job directly. At 16:40 UTC each day, the
