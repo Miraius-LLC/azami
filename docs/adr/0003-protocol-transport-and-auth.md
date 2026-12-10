@@ -36,9 +36,15 @@ next command to run. Use a new feature only when the peer advertises the
 corresponding capability. Ignore unknown capability identifiers.
 Protobuf schema changes are additive only.
 
-The schema defines the handshake, Worker delivery stream, and receipt
-submission. Live negotiation and a general-purpose Worker observation RPC
-are still pending.
+The current server advertises protocol version 1 as both its minimum and
+maximum. The shared client validates the negotiated version and checks the
+capabilities required by the operation.
+
+A Worker that negotiates `worker.observations` sends an initial pane
+snapshot and then ordered updates through `WorkerService.ReportObservations`.
+Each report carries the Worker connection generation and its sequence
+number. The server rejects reports from retired generations and can ask
+for a fresh snapshot when it cannot apply updates in sequence.
 
 ### Authentication and remote access
 
@@ -84,6 +90,5 @@ or duplicates.
 
 ## Open questions
 
-- What are the initial supported version bounds and capability identifiers?
 - Which receipts and ledger entries are exchanged during delivery reconciliation?
 - What are the pairing-link format, expiry, and revocation semantics?
