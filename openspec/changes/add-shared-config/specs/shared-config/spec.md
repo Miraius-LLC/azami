@@ -465,6 +465,24 @@ The store SHALL bind the credential to its server origin and scope.
 - **THEN** the resolver uses the stored Worker credential
 - **AND** a different origin or Client scope does not reuse the credential
 
+#### Scenario: Use the enrolled origin for a Member operation
+
+- **GIVEN** a Worker has enrolled and saved its server origin on this Node
+- **WHEN** a Member operation has no configured server URL
+- **THEN** the operation uses the saved origin for the Worker exchange and the resulting Member client
+- **AND** a configured server URL takes precedence without reusing the credential of a different origin
+
+#### Scenario: Reject unsupported Worker endpoint arguments
+
+- **WHEN** a Worker enrollment, pairing, or revocation command receives an endpoint rejected by the shared client
+- **THEN** it reports the endpoint rejection before reading credentials or contacting the server
+- **AND** normalizing the input does not make a rejected spelling acceptable
+
+#### Scenario: Reject invalid Worker timing before obtaining credentials
+
+- **WHEN** Worker startup or enrollment selects a deployment with a reconnect initial delay greater than its maximum delay
+- **THEN** the command reports invalid configuration before obtaining or saving credentials
+
 #### Scenario: Persist a credential without a session keyring
 
 - **WHEN** enrollment succeeds on a headless host without a session keyring

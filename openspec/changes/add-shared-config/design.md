@@ -316,6 +316,12 @@ host and is mutually exclusive with `--listen`. After resolving the
 listener, the deployment-provided `PORT` overrides the API port only.
 The health listener retains its own port.
 
+Worker startup and `worker join` read the explicit Worker deployment file
+through the same loader and validate timing overrides against the same
+defaults before obtaining credentials. Startup applies the resolved
+provider socket using the existing invocation, environment, and deployment
+order.
+
 ### Separate credentials from settings
 
 Following [ADR 0003](../../../docs/adr/0003-protocol-transport-and-auth.md#authentication-and-remote-access),
@@ -324,6 +330,14 @@ client use, a requested standard-input token takes precedence over
 `AZAMI_TOKEN`. Non-interactive clients use those inputs. Interactive
 clients can fall back to the saved credential. Worker startup uses its
 saved Worker credential.
+
+Worker startup and Member commands on that Node select the explicitly
+resolved server URL first. With no configured URL, both use the origin
+saved by a successful `worker join`. The Worker credential lookup and the
+Member credential exchange use that same selected origin. The assembly
+applies the shared client's endpoint policy before obtaining credentials.
+Explicit endpoint arguments to Worker commands are checked before URL
+normalization.
 
 After successful enrollment, persist a credential bound to the
 canonical server origin and its Client or Worker scope. An interactive

@@ -14,8 +14,8 @@ use azami_cli::{
 };
 use azami_client::{Client, ClientError, Credential};
 use azami_config::{
-    CLIENT_TOKEN_ENV, CredentialScope, CredentialStore, CredentialTarget, Environment, Invocation,
-    ResolvedSettings, WORKER_PROVIDER_SOCKET_ENV, WorkerDeployment, canonical_worker_origin,
+    CLIENT_TOKEN_ENV, CredentialScope, CredentialStore, CredentialTarget, Environment, FileLayer,
+    Invocation, Origin, Resolved, ResolvedSettings, WORKER_PROVIDER_SOCKET_ENV, WorkerDeployment,
     load_worker_deployment, load_worker_origin, resolve, resolve_worker, save_worker_origin,
     user_config_path,
 };
@@ -273,11 +273,13 @@ async fn configured_member_client(actor: &MemberArgs) -> Result<Client, Failure>
         .filter(|pane| !pane.trim().is_empty())
         .map(TargetId)
         .ok_or_else(no_binding)?;
-    let (local, environment) = capture_config_environment(|xdg, home| {
-        LocalConfig::load(xdg.as_deref(), home.as_deref()).map_err(worker_config_failure)
+    let ((local, origin_path), environment) = capture_config_environment(|xdg, home| {
+        let local =
+            LocalConfig::load(xdg.as_deref(), home.as_deref()).map_err(worker_config_failure)?;
+        Ok((local, worker_origin_path(xdg.as_deref(), home.as_deref())))
     })?;
     let provider_socket = std::env::var_os(WORKER_PROVIDER_SOCKET_ENV);
-    let settings = resolve_worker(
+    let mut settings = resolve_worker(
         local.inputs(),
         &environment,
         &Invocation::default(),
@@ -307,6 +309,7 @@ async fn configured_member_client(actor: &MemberArgs) -> Result<Client, Failure>
         .filter(|session| !session.id.0.is_empty())
         .filter(|_| matches.next().is_none())
         .ok_or_else(no_binding)?;
+    apply_saved_worker_origin(&mut settings, origin_path.as_deref())?;
     formation_member_client(
         &settings,
         host.as_ref(),
@@ -331,28 +334,20 @@ async fn run_worker(
     json: bool,
 ) -> Result<(), Failure> {
     let ((origin_path, xdg, home), environment) = capture_config_environment(|xdg, home| {
-        let config_path = user_config_path(xdg.as_deref(), home.as_deref())
+        let origin_path = worker_origin_path(xdg.as_deref(), home.as_deref())
             .ok_or_else(|| worker_failure(ClientError::InvalidConfiguration))?;
-        Ok((config_path.with_file_name("worker-origin"), xdg, home))
+        Ok((origin_path, xdg, home))
     })?;
     let local =
         LocalConfig::load(xdg.as_deref(), home.as_deref()).map_err(worker_config_failure)?;
-    let loaded_deployment = if action.is_none() {
-        deployment
-            .map(load_worker_deployment)
-            .transpose()
-            .map_err(worker_config_failure)?
-    } else {
-        None
-    };
     let socket_environment = std::env::var_os(WORKER_PROVIDER_SOCKET_ENV);
     let invocation = Invocation {
         server_url: match action.as_ref() {
-            Some(WorkerCommand::Join { server }) => Some(
-                canonical_worker_origin(server)
-                    .ok_or_else(|| worker_failure(ClientError::EndpointRejected))?,
-            ),
-            Some(WorkerCommand::Pairing { server } | WorkerCommand::Revoke { server, .. }) => {
+            Some(
+                WorkerCommand::Join { server }
+                | WorkerCommand::Pairing { server }
+                | WorkerCommand::Revoke { server, .. },
+            ) => {
                 // Preserve the client policy for the original CLI spelling.
                 Client::validate_endpoint(server).map_err(worker_failure)?;
                 Some(server.clone())
@@ -361,21 +356,43 @@ async fn run_worker(
         },
         ..Invocation::default()
     };
-    let settings = resolve_worker(
+    let loaded_deployment = match (action.as_ref(), deployment) {
+        (None | Some(WorkerCommand::Join { .. }), Some(path)) => {
+            Some(load_worker_deployment(path).map_err(worker_config_failure)?)
+        }
+        _ => None,
+    };
+    let timing = || {
+        loaded_deployment
+            .as_ref()
+            .unwrap_or(&WorkerDeployment::default())
+            .resolve()
+            .ok_or_else(|| worker_failure(ClientError::InvalidConfiguration))
+    };
+    // Enrollment validates timing. Only a running Worker selects a provider
+    // from the deployment file.
+    let provider_deployment = deployment
+        .filter(|_| action.is_none())
+        .zip(loaded_deployment.as_ref());
+    let mut settings = resolve_worker(
         local.inputs(),
         &environment,
         &invocation,
-        deployment.zip(loaded_deployment.as_ref()),
+        provider_deployment,
         socket_environment.as_deref().map(Path::new),
     )
     .map_err(worker_config_failure)?;
     let unary_deadline_ms = settings.unary_deadline_ms.value.get();
-    let configured_origin = settings.server_url.as_ref().map(|server| &server.value);
-    let explicit_origin =
-        || configured_origin.ok_or_else(|| worker_failure(ClientError::InvalidConfiguration));
+    let explicit_origin = || {
+        settings
+            .server_url
+            .as_ref()
+            .map(|server| &server.value)
+            .ok_or_else(|| worker_failure(ClientError::InvalidConfiguration))
+    };
     match action {
         Some(WorkerCommand::Join { .. }) => {
-            worker_deployment(deployment)?;
+            timing()?;
             let origin = explicit_origin()?.origin().ascii_serialization();
             let target = CredentialTarget::new(&origin, CredentialScope::Worker)
                 .map_err(worker_config_failure)?;
@@ -423,6 +440,7 @@ async fn run_worker(
             client.revoke_worker(&node).await.map_err(worker_failure)
         }
         None => {
+            let timing = timing()?;
             #[cfg(unix)]
             let receipt_socket = {
                 let path = azami_worker::hook_receipts::socket_path()
@@ -434,23 +452,13 @@ async fn run_worker(
                 })?;
                 path
             };
-            let origin = match configured_origin {
-                Some(configured) => configured.to_string(),
-                None => load_worker_origin(&origin_path).map_err(|error| {
-                    if error.kind() == io::ErrorKind::NotFound {
-                        worker_failure(ClientError::AuthenticationFailed)
-                    } else {
-                        worker_config_failure(error)
-                    }
-                })?,
-            };
-            let client = enrolled_worker_client(&origin, unary_deadline_ms)?;
-            let shutdown = worker_shutdown()?;
-            let timing = loaded_deployment
+            apply_saved_worker_origin(&mut settings, Some(&origin_path))?;
+            let origin = settings
+                .server_url
                 .as_ref()
-                .unwrap_or(&WorkerDeployment::default())
-                .resolve()
-                .ok_or_else(|| worker_failure(ClientError::InvalidConfiguration))?;
+                .ok_or_else(|| worker_failure(ClientError::AuthenticationFailed))?;
+            let client = enrolled_worker_client(origin.value.as_str(), unary_deadline_ms)?;
+            let shutdown = worker_shutdown()?;
             #[cfg(unix)]
             let host = azami_worker::activate_provider(
                 Some(&azami_plugin_herdr::HerdrWorkerProvider::default()),
@@ -557,6 +565,7 @@ pub async fn formation_member_client(
 }
 
 fn enrolled_worker_client(origin: &str, unary_deadline_ms: u64) -> Result<Client, Failure> {
+    Client::validate_endpoint(origin).map_err(worker_failure)?;
     let target =
         CredentialTarget::new(origin, CredentialScope::Worker).map_err(worker_config_failure)?;
     let credential = CredentialStore::from_environment()
@@ -571,13 +580,29 @@ fn enrolled_worker_client(origin: &str, unary_deadline_ms: u64) -> Result<Client
     .map_err(worker_failure)
 }
 
-fn worker_deployment(path: Option<&Path>) -> Result<azami_config::WorkerTiming, Failure> {
-    path.map(load_worker_deployment)
-        .transpose()
-        .map_err(worker_config_failure)?
-        .unwrap_or_else(WorkerDeployment::default)
-        .resolve()
-        .ok_or_else(|| worker_failure(ClientError::InvalidConfiguration))
+fn worker_origin_path(xdg: Option<&Path>, home: Option<&Path>) -> Option<PathBuf> {
+    user_config_path(xdg, home).map(|path| path.with_file_name("worker-origin"))
+}
+
+fn apply_saved_worker_origin<'a>(
+    settings: &mut ResolvedSettings<'a>,
+    path: Option<&'a Path>,
+) -> Result<(), Failure> {
+    if settings.server_url.is_none()
+        && let Some(path) = path
+    {
+        match load_worker_origin(path) {
+            Ok(origin) => {
+                settings.server_url = Some(Resolved {
+                    value: origin.parse().map_err(worker_config_failure)?,
+                    origin: Origin::File(FileLayer::User, path),
+                });
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(worker_config_failure(error)),
+        }
+    }
+    Ok(())
 }
 
 fn input_credential() -> Result<SecretString, Failure> {

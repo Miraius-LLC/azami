@@ -14,6 +14,9 @@
 
 - [x] 2.1 Wire the CLI and Worker to the resolver and deliver resolved
   Herdr settings through the public plugin contract.
+- [x] 2.1.1 Share the Worker and Member origin fallback and validate Worker
+  endpoint arguments consistently. Verify origin-bound credential lookup,
+  deployment timing validation, and provider socket precedence.
 - [x] 2.2.1 Expose the config-side display preference lookup, with separate
   outcomes for explicit values, missing preferences, and unavailable inputs.
   Test precedence and preserve strict operational validation.

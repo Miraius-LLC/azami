@@ -1195,23 +1195,69 @@ fn assert_failure(stderr: &[u8], code: &str, retry_safe: bool, next: &str) {
 fn worker_commands_reject_invalid_origins_before_connecting() {
     let fixture = ServerConfigFixture::new("worker-origin-spelling");
     fixture.write("worker.toml", "[worker]\n");
-    for args in [
-        &[
-            "worker",
-            "--config",
-            "worker.toml",
-            "join",
-            "http://127.0.0.1:1/path",
-        ][..],
-        &["worker", "pairing", "http://127.1:4000"][..],
-        &["worker", "revoke", "http://127.1:4000", "abcd"][..],
+    for origin in [
+        "http://127.0.0.1:1/path",
+        "http://127.1:4000",
+        "http://localhost:4000",
+        "http://192.0.2.1",
+        "https://private-value@example.com",
+        "https://example.com:0",
     ] {
-        let output = fixture.azami().args(args).output().unwrap();
-        assert_eq!(output.status.code(), Some(10), "{output:?}");
+        for args in [
+            &["worker", "--config", "worker.toml", "join", origin][..],
+            &["worker", "pairing", origin][..],
+            &["worker", "revoke", origin, "abcd"][..],
+        ] {
+            let output = fixture.azami().arg("--json").args(args).output().unwrap();
+            assert_eq!(output.status.code(), Some(10), "{args:?}: {output:?}");
+            assert!(output.stdout.is_empty(), "{output:?}");
+            let diagnostic = std::str::from_utf8(&output.stderr).unwrap();
+            assert!(
+                diagnostic.contains(r#""code":"client_endpoint_rejected""#),
+                "{diagnostic}"
+            );
+            assert!(!diagnostic.contains("private-value"), "{diagnostic}");
+        }
+    }
+    for origin in [
+        "https://example.com",
+        "http://127.0.0.1:1",
+        "http://[::1]:1",
+    ] {
+        let output = fixture
+            .azami()
+            .args(["--json", "worker", "join", origin])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(12), "{output:?}");
+    }
+}
+
+#[test]
+fn worker_start_and_join_reject_invalid_timing_before_using_credentials() {
+    let fixture = ServerConfigFixture::new("worker-invalid-timing");
+    fixture.write(
+        "worker.toml",
+        "[worker]\nreconnect_initial_delay_ms = 2000\nreconnect_max_delay_ms = 100\n",
+    );
+    for action in [&[][..], &["join", "http://127.0.0.1:1"][..]] {
+        let output = fixture
+            .azami()
+            .env("XDG_RUNTIME_DIR", std::env::temp_dir())
+            .args(["--json", "worker", "--config", "worker.toml"])
+            .args(action)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(78), "{action:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
         assert!(
-            String::from_utf8_lossy(&output.stderr).starts_with("client_endpoint_rejected: "),
+            String::from_utf8_lossy(&output.stderr).contains(r#""code":"invalid_configuration""#),
             "{output:?}"
         );
+        assert!(!fixture.0.join("xdg/azami/worker-origin").exists());
+        assert!(!fixture.0.join("data/azami/credentials").exists());
     }
 }
 
@@ -2168,6 +2214,39 @@ mod worker_connection {
         }
 
         let member_status = ["status", "--run", run, "--as-member", "leader"];
+        // An explicit origin wins even when the saved enrollment points elsewhere.
+        fixture
+            .directory
+            .write("xdg/azami/worker-origin", "https://example.com\n");
+        let explicit = invoke("lead-pane", &member_status, None).await.unwrap();
+        assert!(explicit.status.success(), "{explicit:?}");
+
+        // With no explicit origin the Member must use the same saved origin as the Worker.
+        fixture.directory.write(
+            "xdg/azami/config.toml",
+            "version = 1\n[client]\nunary_deadline_ms = 1200\n",
+        );
+        fixture
+            .directory
+            .write("xdg/azami/worker-origin", &fixture.origin);
+        let enrolled = invoke("lead-pane", &member_status, None).await.unwrap();
+        assert!(enrolled.status.success(), "{enrolled:?}");
+
+        // The saved credential belongs to the enrolled origin. An explicit
+        // selection of a different origin must not silently use that credential.
+        fixture.directory.write(
+            "xdg/azami/config.toml",
+            "version = 1\nserver_url = 'https://example.com'\n",
+        );
+        let different = invoke("lead-pane", &member_status, None).await.unwrap();
+        assert_eq!(different.status.code(), Some(12), "{different:?}");
+        fixture.directory.write(
+            "xdg/azami/config.toml",
+            &format!(
+                "version = 1\nserver_url = '{}'\n[client]\nunary_deadline_ms = 1200\n",
+                fixture.origin
+            ),
+        );
         // Each observation fits within 1200 ms, but together they take longer.
         let delay = Duration::from_millis(700);
         snapshot_delays.lock().unwrap().extend([delay, delay]);
