@@ -1,6 +1,6 @@
 use crate::{MigrationFailure, compatibility};
-use sqlx::SqlitePool;
 use sqlx::migrate::Migrator;
+use sqlx::{Sqlite, SqlitePool, Transaction};
 use tokio::time::Instant;
 
 static MIGRATIONS: Migrator = sqlx::migrate!("./migrations/sqlite");
@@ -30,11 +30,32 @@ async fn migrate_with(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|_| MigrationFailure::Apply)?;
+    match validate_and_apply(&mut transaction, migrations, deadline).await {
+        Ok(()) => transaction
+            .commit()
+            .await
+            .map_err(|_| MigrationFailure::Apply),
+        Err(failure) => {
+            // Release the SQLite writer before returning a migration rejection.
+            transaction
+                .rollback()
+                .await
+                .map_err(|_| MigrationFailure::Apply)?;
+            Err(failure)
+        }
+    }
+}
+
+async fn validate_and_apply(
+    transaction: &mut Transaction<'_, Sqlite>,
+    migrations: &Migrator,
+    deadline: Option<Instant>,
+) -> Result<(), MigrationFailure> {
     let tables: Vec<String> = sqlx::query_scalar(
         "SELECT name FROM sqlite_schema
          WHERE type IN ('table', 'view') AND name NOT GLOB 'sqlite_*'",
     )
-    .fetch_all(&mut *transaction)
+    .fetch_all(&mut **transaction)
     .await
     .map_err(|_| MigrationFailure::Apply)?;
     let relations = compatibility::Relations::classify(&tables, migrations);
@@ -48,7 +69,7 @@ async fn migrate_with(
                                 WHERE type = 'table' AND name = 'azami_ledger_events')",
         )
         .bind(compatibility::SQLITE_LEDGER_EVENTS_VERSION)
-        .fetch_one(&mut *transaction)
+        .fetch_one(&mut **transaction)
         .await
         .map_err(|_| MigrationFailure::InvalidHistory)?;
         if malformed {
@@ -65,7 +86,7 @@ async fn migrate_with(
                 CASE WHEN typeof(minimum_generation) = 'integer' THEN minimum_generation ELSE 0 END
          FROM azami_ledger_compatibility LIMIT 2",
             )
-            .fetch_all(&mut *transaction)
+            .fetch_all(&mut **transaction)
             .await
             .map_err(|_| MigrationFailure::InvalidMetadata)?,
         )
@@ -74,7 +95,7 @@ async fn migrate_with(
     };
 
     let plan = compatibility::plan(
-        &mut *transaction,
+        &mut **transaction,
         crate::Backend::Sqlite,
         migrations,
         &relations,
@@ -82,11 +103,7 @@ async fn migrate_with(
         deadline,
     )
     .await?;
-    compatibility::apply::<sqlx::Sqlite>(&mut transaction, migrations, plan).await?;
-    transaction
-        .commit()
-        .await
-        .map_err(|_| MigrationFailure::Apply)
+    compatibility::apply::<Sqlite>(transaction, migrations, plan).await
 }
 
 #[cfg(test)]
@@ -106,9 +123,20 @@ async fn verifies_sqlite_ledger_compatibility() {
 #[cfg(test)]
 #[tokio::test]
 async fn rejects_a_restore_missing_the_applied_ledger_table() {
+    use std::future::{Future, poll_fn};
+    use std::sync::{Arc, mpsc};
+    use std::task::Poll;
+    use tokio::sync::Notify;
+
     let directory = tempfile::tempdir().unwrap();
     let database = directory.path().join("restored.sqlite");
-    let pool = connect(&format!("sqlite://{}?mode=rwc", database.display()))
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "The test needs one connection to control the SQLite rollback hook."
+    )]
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect(&format!("sqlite://{}?mode=rwc", database.display()))
         .await
         .unwrap();
     migrate(&pool, None).await.unwrap();
@@ -121,10 +149,42 @@ async fn rejects_a_restore_missing_the_applied_ledger_table() {
         Some(Instant::now() + std::time::Duration::from_secs(10)),
         None,
     ] {
-        let failure = migrate(&pool, deadline)
-            .await
-            .expect_err("an applied ledger migration must have its table");
+        let rollback_entered = Arc::new(Notify::new());
+        let (release_rollback, release) = mpsc::channel();
+        let mut connection = pool.acquire().await.unwrap();
+        connection.lock_handle().await.unwrap().set_rollback_hook({
+            let entered = Arc::clone(&rollback_entered);
+            move || {
+                entered.notify_one();
+                let _ = release.recv();
+            }
+        });
+        drop(connection);
+
+        let migration = migrate(&pool, deadline);
+        tokio::pin!(migration);
+        let early_result = tokio::select! {
+            biased;
+            result = &mut migration => Some(result),
+            () = rollback_entered.notified() => {
+                poll_fn(|cx| Poll::Ready(match migration.as_mut().poll(cx) {
+                    Poll::Ready(result) => Some(result),
+                    Poll::Pending => None,
+                })).await
+            }
+        };
+        release_rollback.send(()).unwrap();
+        let returned_before_rollback = early_result.is_some();
+        let result = match early_result {
+            Some(result) => result,
+            None => migration.await,
+        };
+        let failure = result.expect_err("an applied ledger migration must have its table");
         assert_eq!(failure.code(), "ledger_schema_incomplete");
+        assert!(
+            !returned_before_rollback,
+            "the migration returned before SQLite finished its rollback"
+        );
     }
     let recorded: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 2")
