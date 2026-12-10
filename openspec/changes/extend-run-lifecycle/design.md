@@ -322,32 +322,13 @@ open Assignment, or an unfilled coordinator Role. Run the same transfer
 contract against normalized sessions from different adapters and compare
 the resulting Events and failures.
 
-Capture elapsed time at the server command entry point from request
-acceptance to durable outcome. Also record SQLite write-lock hold time
-and replay duration through the saved sequence. Use public synthetic Runs
-with small and large histories, transfers with zero, one, and many open
-Assignments, atomic starts and plans of different sizes, and replays with
-later Events. Report p50, p95, and p99,
-sample counts, and errors for each fixture. Report disjoint and competing
-Run workloads separately.
-
-Apply the [experiment contract](../../../docs/experiments/README.md).
-For existing seating and replay paths, verify equivalent outcomes and
-measure A/A variation before alternating paired A/B runs. For new commands,
-record a baseline with pinned inputs and compare later candidates against
-it. For a single host and a warmed SQLite ledger with up to 1,000
-Events per Run, use provisional p95 targets of 250 ms for start, removal,
-transfer, reseat, or applying a plan of up to 20 Role changes; 250 ms for
-ending a Run; and 100 ms for replaying a committed command result.
-Use 150 ms p95 for SQLite write-lock hold time. Record the p50 and p99
-alongside p95, including slower or contended fixtures. CI checks
-functional invariants and fixture integrity. Run timing measurements on
-a controlled host before release, without noisy shared-CI latency gates.
-
-Keep the record, safe fixtures, and publishable raw outputs in
-`docs/experiments/formation/`. Record each resulting adoption decision in
-its own file under `docs/experiments/decisions/`.
-
+The [Run lifecycle measurement plan](../measure-formation-workflow/tasks.md#5-measure-run-lifecycle)
+defines the controlled fixtures and procedure. For a single host and a
+warmed SQLite ledger with up to 1,000 Events per Run, use provisional
+p95 targets of 250 ms for start, removal, transfer, reseat, applying a plan
+of up to 20 Role changes, or ending a Run. Use 100 ms p95 to replay a
+committed command result and 150 ms p95 for SQLite write-lock hold time.
+CI checks functional invariants and fixture integrity.
 
 ### v0.0.2 acceptance on one host
 

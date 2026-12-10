@@ -162,11 +162,7 @@ and dependent work.
   closure. Bind it to the request and the recorded Candidate and
   compare the relevant state when committing the result.
 - Operator wait includes repository checks, CI, review, and intervention.
-  Measure Git verification and Ledger recording separately from those
-  waits. Use a fixed small local repository and an initial 500 ms p95
-  target from ancestry verification through recorded closure. Run
-  deterministic fixture and replay
-  checks in CI. Measure latency on a controlled host and record the
-  pinned fixtures, sample counts, p50, p95, p99, and failures under
-  `docs/experiments/formation/`. Record any adoption decision in its
-  individual file under `docs/experiments/decisions/`.
+  Keep those waits separate from the initial 500 ms p95 target from
+  ancestry verification through recorded closure in a fixed small local
+  repository. The [manual Integration measurement plan](../measure-formation-workflow/tasks.md#6-measure-manual-integration)
+  defines the procedure. Run deterministic fixture and replay checks in CI.

@@ -36,12 +36,13 @@
 - [ ] 3.1 Cover coordinator acceptance, each non-passing evaluation path, deployment locks, policy changes within a Candidate, omitted and vacant Shipper Roles, and recovery from an uncertain Delivery without a duplicate submission.
 - [ ] 3.2 Test confirmed policy absence, unavailable policy evidence, and conflicting policy files. Use fixed Git fixtures to test fast-forward, merge commits, equivalent patches without ancestry, missing history, stale or mismatched ref and ancestry evidence, and a prepared revision that preserves the reviewed range after an unrelated target advance.
 - [ ] 3.3 Test a verified stop, withdrawal with an uncertain prior effect, replay of closure with and without prior acceptance, a mismatch in closure causation or verifier actor, idempotent retries, and rolling activation with old and new event kinds.
-- [ ] 3.4 Measure Git verification and outcome recording against the Integration latency budget in this change’s design with a fixed small repository. Record fixture, load, sample counts, percentiles, and failures under `docs/experiments/formation/`. Keep deterministic cases in CI and time the fixtures on a controlled host. Track checks, CI, review, and intervention waits separately.
-
 - [ ] 3.5 Publish the architecture contract for supported fast-forward or
   merge-commit Integration, the evidence needed for code closure, and
   the separate cleanup rule. Link the fixtures for terminal outcomes
   and contradictory evidence.
+
+Controlled measurements from task 3.4 moved to the
+[manual Integration measurement plan](../measure-formation-workflow/tasks.md#6-measure-manual-integration).
 
 ## Source tasks
 

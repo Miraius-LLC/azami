@@ -102,3 +102,46 @@ provides startup evidence for help output.
   from synchronous CLI operations and asynchronous Delivery under
   `docs/experiments/`. Count cancellations separately from completed
   selections.
+
+## 5. Measure Run lifecycle
+
+Source is `extend-run-lifecycle` task 3.3 and its
+[provisional lifecycle budgets](../extend-run-lifecycle/design.md#verification-and-latency).
+The [SQLite replay record](../../../docs/experiments/formation/run-lifecycle-replay.md)
+records the functional replay checks.
+
+- [ ] 5.1 Before the v0.0.3 release, time server commands on a controlled
+  host from request acceptance to durable outcome. Record SQLite
+  write-lock hold time,
+  committed command-result replay, and replay duration through the saved
+  sequence separately. Use public synthetic Runs with small and large
+  histories, transfers with zero, one, and many open Assignments, atomic
+  starts and seating plans of different sizes, and replays with later
+  Events. Separate disjoint and competing Run workloads.
+- [ ] 5.2 Follow the [experiment contract](../../../docs/experiments/README.md).
+  For existing seating and replay paths, verify equivalent outcomes and
+  measure A/A variation before alternating paired A/B runs. For new
+  commands, pin the baseline inputs and compare later candidates against
+  that baseline. Report p50, p95, p99, sample counts, and errors for each
+  fixture, including slow and contended workloads. Evaluate the design
+  budgets on a warmed single-host SQLite Ledger. Keep shared CI focused on
+  functional invariants and fixture integrity.
+- [ ] 5.3 Publish the record, safe fixtures, and publishable raw output in
+  `docs/experiments/formation/`. Record each adoption decision in its
+  own file under `docs/experiments/decisions/`.
+
+## 6. Measure manual Integration
+
+Source is `record-manual-integration` task 3.4 and its
+[provisional Integration budget](../record-manual-integration/design.md#risks--trade-offs).
+
+- [ ] 6.1 Once the Integration path is available, use a pinned small
+  local repository on a controlled host. Measure Git verification and
+  Ledger outcome recording separately and together. Evaluate the initial
+  500 ms p95 target from ancestry verification through recorded closure.
+  Track repository checks, CI, review, and Operator intervention waits
+  separately.
+- [ ] 6.2 Publish fixture, load, sample counts, p50, p95, p99, and
+  failures in `docs/experiments/formation/`. Record each adoption
+  decision under `docs/experiments/decisions/`. Keep deterministic Git
+  fixture and replay checks with the owning change in CI.
