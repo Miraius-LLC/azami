@@ -136,7 +136,8 @@ The terms under **Avoid** can have other meanings in their own contexts.
 - **Candidate acceptance** is the Formation decision that authorizes a
   Candidate for Integration into a specified repository ref. The
   `candidate_accepted` Event records that **Integration authorization**.
-  A Shipper Member performs the Git operation in v0.0.2.
+  The planned Integration workflow leaves the Git operation to a Shipper
+  Member.
 - **Integration** is the process of verifying and landing an authorized
   Candidate on the configured repository ref, or confirming that the
   Candidate head is already in the ref's history.
@@ -150,6 +151,10 @@ The terms under **Avoid** can have other meanings in their own contexts.
   an eligible Worker. The server records the evidence and its provenance.
   Ancestry evidence ties the Candidate head to an observed integration
   target tip.
+
+The [v0.0.3 roadmap](docs/roadmap/v0-0-3.md#user-interaction-and-policy)
+tracks Candidate acceptance, the Shipper Role, verified Integration, and
+authorized repository reads as deferred work.
 
 ## Extensions and storage
 

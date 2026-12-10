@@ -165,6 +165,43 @@ fn executable_localizes_root_and_nested_help_using_display_precedence() {
 }
 
 #[test]
+fn executable_localizes_hook_install_help() {
+    let fixture = ServerConfigFixture::new("hook-install-help");
+    for (language, heading, install, hooks) in [
+        (
+            "en",
+            "Usage:",
+            "Install local agent integrations",
+            "Install delivery receipt hooks for Claude Code and Codex",
+        ),
+        (
+            "ja",
+            "使い方:",
+            "ローカルのエージェント連携をインストール",
+            "Claude Code と Codex に Delivery の Receipt を記録するフックをインストール",
+        ),
+    ] {
+        for (args, expected) in [
+            (&["install", "--help"][..], vec![install, hooks]),
+            (&["install", "hooks", "--help"][..], vec![hooks]),
+        ] {
+            let output = fixture
+                .azami()
+                .args(["--lang", language])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{args:?}: {output:?}");
+            assert!(output.stderr.is_empty(), "{args:?}: {output:?}");
+            let help = String::from_utf8(output.stdout).unwrap();
+            for text in expected.into_iter().chain([heading]) {
+                assert!(help.contains(text), "{language} {args:?}: {help}");
+            }
+        }
+    }
+}
+
+#[test]
 fn executable_localizes_config_explain_help() {
     let fixture = ServerConfigFixture::new("config-explain-help");
     for (language, config, explain, json) in [
@@ -350,7 +387,7 @@ fn executable_localizes_run_help_from_the_command_tree() {
         assert!(seat_help.contains(seat) && seat_help.contains("--vacate"));
         assert!(seat_help.contains("--reseat") && seat_help.contains("SOURCE=DESTINATION"));
         let reseat_help = if language == "ja" {
-            "現在のメンバーとセッションを別のロールに移します"
+            "現在の Member とセッションを別の Role に移します"
         } else {
             "Move the current Member and session to another Role"
         };

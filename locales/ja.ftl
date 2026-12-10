@@ -9,6 +9,8 @@ cli-command-join = 標準入力から単回ペアリング資格情報を読み�
 cli-command-pairing = Operator として単回ペアリング資格情報を発行します。
 cli-command-revoke = Operator として Worker の登録を失効させます。
 cli-command-migrate = サーバーのデータベース設定を使い、未適用の台帳マイグレーションを実行します。
+cli-command-install = ローカルのエージェント連携をインストールします。
+cli-command-hooks = Claude Code と Codex に Delivery の Receipt を記録するフックをインストールします。
 cli-command-help = コマンドのヘルプを表示します。
 cli-option-lang = 表示言語を指定します。このオプションは azami の直後に置いてください。
 cli-option-config = この TOML ファイルからサーバー設定を読み込みます。
@@ -104,9 +106,9 @@ cli-command-start = Run を初期配席とともに開始します。
 cli-command-seat = Run に配席計画をまとめて適用します。
 cli-command-end = 終了条件を満たした Run を終了します。
 cli-option-formation = この TOML ファイルから Formation 定義を読み込みます。
-cli-option-seats = 現在のペインの一意なラベルを完全一致で指定し、ロールにメンバーを配席します。追加する席ごとに指定します。
-cli-option-vacate = ロールに配席されているメンバーの席を外します。外す席ごとに指定します。
-cli-option-reseat = 現在のメンバーとセッションを別のロールに移します。ロールを交換するには、同じ計画で移動を繰り返し指定します。
+cli-option-seats = 現在のペインの一意なラベルを完全一致で指定し、Role に Member を配席します。追加する席ごとに指定します。
+cli-option-vacate = Role に配席されている Member の席を外します。外す席ごとに指定します。
+cli-option-reseat = 現在の Member とセッションを別の Role に移します。Role を交換するには、同じ計画で移動を繰り返し指定します。
 cli-option-run = ID で Run を指定します。
 cli-option-command-id = 呼び出し元が選んだコマンド ID を使います。終了結果を回収する際は元の ID を使ってください。
 cli-heading-usage = 使い方
@@ -129,7 +131,7 @@ cli-error-invalid-migrate-arguments = migrate と --check-ready は同時に指�
 cli-error-server-failed = サーバーコマンドが失敗しました。ログを確認し、次のコマンドにも同じサーバー設定を使ってください。
 cli-error-readiness-check-failed = 準備状態の確認に失敗しました。サーバーのログを確認してから再試行してください。
 cli-error-readiness-starting = サーバーは起動中です。ログに Server listening が表示されてから、同じ設定で再試行してください。
-cli-error-worker-not-implemented = Node Worker は未実装です。ADR 0007 (docs/adr/0007-phase-1-scope-and-central-server.md) を参照してください。
+cli-error-worker-not-implemented = この Worker 操作は未実装です。
 cli-error-worker-credential-store = Worker の資格ファイルと保存先を所有者だけがアクセスできる状態にするか、Worker を再登録してください。
 cli-error-worker-receipt-socket-path-too-long = Worker の受領ソケットのパスが Unix ソケットの上限を超えています。パスは { $path } です。XDG_RUNTIME_DIR を短くするか、設定を解除して既定の保存先を使ってください。
 cli-error-output-failed = 結果を書き込めませんでした。再試行する前に、出力先とコマンドの実行結果を確認してください。
@@ -156,11 +158,11 @@ cli-error-client-member-credential-rejected = サーバーが Member token を�
 cli-run-status = Run { $run }（{ $formation }）は { $ended ->
     [true] 終了済み
    *[false] 実行中
-    }です。配席済みロール { $seats } 件、未完了の割り当て { $assignments } 件、台帳の連番 { $sequence }。
+    }です。配席済みの Role は { $seats } 件、未完了の Assignment は { $assignments } 件、台帳の連番は { $sequence } です。
 cli-run-started = Run { $run } を開始しました（コマンド { $command }）。
 cli-run-seated = Run { $run } の配席を更新しました（コマンド { $command }）。
 cli-error-formation-file = Formation の TOML ファイルを読み込めませんでした。
-cli-error-invalid-seating-selection = 配席には現在のペインの一意なラベルを、席を外すには配席済みのロールを指定してください。
+cli-error-invalid-seating-selection = 配席には現在のペインの一意なラベルを、席を外すには配席済みの Role を指定してください。
 cli-error-run-write-outcome-unknown = サーバーがコマンド { $command } を記録した可能性があります。新たな書き込みの前に、案内された status コマンドで Run を確認してください。
 cli-run-ended = Run { $run } を終了しました（コマンド ID: { $command }）。
 cli-error-run-end-outcome-unknown = サーバーが Run を終了した可能性があります。新たな書き込みの前に、案内された status コマンドで Run を確認してください。

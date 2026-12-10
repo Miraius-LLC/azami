@@ -107,10 +107,10 @@ Run commands from the checkout root. Use
 [`mise install` and the setup procedure](docs/development.md#set-up-and-check-a-checkout)
 for a fresh checkout.
 
-- `mise run check` is the standalone workspace check. It runs
-  `cargo xtask check`, which can also run directly with the required tools
-  on the command path. Use the [shared-machine procedure](docs/development.md#set-up-and-check-a-checkout)
-  when a check must use a shared queue.
+- Use `mise run check` for the standalone workspace check. The
+  [checkout verification procedure](docs/development.md#set-up-and-check-a-checkout)
+  describes when record-only changes skip the full check, how to run
+  `cargo xtask check` directly, and how to use the shared queue.
 - Run `mise exec -- .config/openspec-ci validate --all --strict` when
   editing OpenSpec artifacts.
 - Regenerate protocol bindings with

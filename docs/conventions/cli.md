@@ -1,8 +1,8 @@
 # CLI conventions
 
-These conventions describe the intended CLI. Run `azami --help` and
-`azami server --help` for the commands and options available in the
-installed executable. MCP tools are planned after v0.0.2.
+Run `azami --help` and the relevant subcommand's help for the commands
+and options available in the installed executable. Planned operations
+are marked below. MCP tools are planned after v0.0.2.
 
 ## Agent-first interface
 
@@ -23,12 +23,13 @@ Rank commands by how often agents use them. Put the short agent verbs first,
 followed by orchestration and then administration.
 
 Users install one executable, `azami`. Run the central server with
-`azami server` and the node worker with `azami worker`. The central
-server will also serve the web UI.
+`azami server` and the Worker with `azami worker`. The central server
+will also serve the planned web UI.
 
-Provide a JSON output mode. Accept secrets through standard input or environment
-variables. Keep secrets out of argv. For non-interactive authentication, read
-the token from `AZAMI_TOKEN` or standard input.
+Provide a JSON output mode. Keep secrets out of argv. Non-interactive
+Operator Run commands use `AZAMI_TOKEN`. Member commands use a Member token
+obtained through the local Worker. Worker enrollment and administration
+use the standard-input forms described under [Setup and remote access](#setup-and-remote-access).
 
 ### Human-readable output
 
@@ -159,9 +160,9 @@ handler supplies its next command. A retry uses the existing candidate
 and work item. A recognized but unavailable command uses
 `not_implemented` (69, false) with that command's help invocation.
 
-Place heavy work such as builds, tests, and checks through node resource
-reservation. The server enforces a concurrency limit per node and queues work
-that exceeds the limit.
+Node resource reservations for general builds, tests, and checks are
+planned. The [Nodes and checks design](../architecture/nodes-and-checks.md)
+describes the proposed concurrency limits and queueing.
 
 ## Configuration
 
@@ -179,36 +180,26 @@ for deployment files and listener overrides.
 
 ## Setup and remote access
 
-`azami setup` is interactive for people and fully non-interactive through flags
-or a TOML file for agents and CI. Each node installs its own skills for Claude Code and Codex using setup
-or the manual install command. MCP registration follows when tools ship. The server does not push skills to nodes.
+Configure the server through its [configuration files](../operations/server.md#configuration-files)
+and supplied options. Remote listeners require TLS and authentication.
+For a Worker, run `azami worker pairing SERVER` as an Operator to issue a
+one-time pairing input and pass it on standard input to
+`azami worker join SERVER`. The `pairing` and `revoke` commands read the
+Operator's Client credential from standard input.
 
-Remote use over a private network is a first-class path. Setup lists a detected
-Tailscale address first among listen-address choices. Detect it using
-`tailscale ip` or the `100.64.0.0/10` range. Require TLS beyond loopback,
-including on a tailnet. On a tailnet, use a Tailscale certificate for the
-MagicDNS name via `tailscale cert`. Otherwise, the operator supplies the
-certificate. Workers and clients enroll through revocable pairing links that
-carry the server address and a scoped token.
+Interactive and non-interactive `azami setup`, automated Tailscale
+address selection, and Client pairing are planned. See the
+[private-network pairing proposal](../../openspec/changes/trust-private-network-certificates/proposal.md).
 
 ## Installation and updates
 
-| Command | Purpose |
-| --- | --- |
-| `azami install <target>` | Install a plugin, azami skills, MCP registration, or agent receipt hooks. |
-| `azami uninstall <target>` | Remove a plugin, azami skills, or MCP registration. |
-| `azami update [target]` | Update one target when supplied, or azami and every external plugin when omitted. |
+`azami install hooks` installs the local delivery receipt hooks for Claude
+Code and Codex. It is the available `install` target.
 
-Plugin targets include a name such as `herdr`, a local path such as `./path`,
-and `github:owner/repo[@version]`. Use `skills` for azami's own skills.
-The `mcp` registration target is planned alongside the MCP tools.
-
-Nest plugin `list`, `enable`, and `disable` under `azami config`. Track
-installed plugins in a registry. Installing a plugin and enabling it are
-separate steps. A plugin runs only after explicit enablement. Flags support
-unattended use, and prompts are limited to interactive use. The bundled Herdr
-integration is an explicit one-command case. Installing `herdr` enables the
-bundled Formation plugin and registers its UI manifest with Herdr.
+Plugin, skill, and MCP installation targets, plugin management under
+`azami config`, and the `uninstall` and `update` commands are planned.
+The [plugin lifecycle ADR](../adr/0006-plugins.md) describes how plugin
+installation and enablement will work.
 
 The `azami-plugin.toml` manifest declares `id`, `version`, `min_azami_version`,
 `platforms`, `runs_on` (server or node), hooks, and filters. Actions react to
@@ -222,36 +213,21 @@ the Herdr integration. In Phase 2, azami loads user-authored
 plugins in any language from `~/.config/azami/plugins/<id>/` as external
 processes that exchange versioned JSON.
 
-Detect azami's install channel from the executable path. For Homebrew and mise,
-`azami update` prints the corresponding package-manager command to run. For a
-direct install, verify the checksum before atomically switching the `current`
-symlink. Cache version checks for 20 hours, provide a way to disable them, and
-keep them silent in non-interactive environments and CI.
-
-Bundled items follow the azami binary's version. The first run of a new version
-reconciles the bundled Herdr plugin, azami skills, and MCP registration. Skip
-external plugin versions whose `min_azami_version` exceeds the running version.
-If an update increases a plugin's required permissions, such as by changing
-`runs_on`, require explicit re-enablement.
+The planned update flow detects the install channel, points Homebrew and
+mise users to their package managers, and verifies checksums before
+atomically switching the `current` symlink for a direct install.
+The plan calls for an opt-out 20-hour version-check cache that stays
+silent in non-interactive use and CI. The plugin lifecycle ADR covers
+bundled item reconciliation, version compatibility, and re-enablement
+when a plugin needs more permissions.
 
 ## Shell integration
 
-Leave shell startup files untouched by default. Homebrew and mise manage PATH,
-and the Homebrew formula ships completions. Direct installation puts the binary
-in `~/.local/bin` and prints the PATH line only if it is missing.
-
-Interactive setup offers to add PATH and completion to `~/.zshrc` or
-`~/.bashrc`, selected from `$SHELL`. The default answer is No. Use a marked,
-idempotent block that `azami uninstall` can remove. Non-interactive setup edits
-startup files only with `--modify-shell-rc`.
-
-`azami completion zsh|bash` prints the completion script for the selected shell.
-List this top-level command alongside the other administration commands in help.
-`azami doctor` checks PATH and completion and prints the fix. Phase 1 provides
-static completion for subcommands and flags. Dynamic completion comes next.
-It queries the central server for Formation and Run IDs, members, nodes, and
-plugins, with a short timeout and a cache. Every node sees the same candidates.
-When the server is unreachable, offer no dynamic candidates and stay silent.
+Leave shell startup files untouched by default. The
+[agent and shell integration design](../architecture/agent-and-shell-integration.md#shell-startup-and-completion)
+describes planned opt-in shell configuration, static and dynamic completion,
+and diagnostics. The `completion` command, `doctor`, and the setup flag
+`--modify-shell-rc` are planned.
 
 ## Proposed xtask checks
 
@@ -274,33 +250,24 @@ When the server is unreachable, offer no dynamic candidates and stay silent.
 - Simulate a detected tailnet address and verify listen-address ordering, TLS requirements, and revoked pairing links.
 - Once dynamic completion is available, exercise the cache and confirm silent empty results when the server is unreachable.
 
-## Proposed top-level subcommands
-
-The frequent agent verbs come
-first, followed by orchestration. The administration group starts at `setup`.
-It includes `completion` near `doctor` and ends with the less frequently invoked
-service commands `server` and `worker`.
+## Available top-level subcommands
 
 | Subcommand | Purpose |
 | --- | --- |
-| `report` | Report progress or a result on an assignment. |
-| `send` | Send a message. |
+| `assign` | Give a Member work, read Assignment reports, or close an Assignment. |
+| `report` | Report progress or a result on an Assignment. |
 | `inbox` | Read incoming messages. |
-| `status` | Inspect the current state of a Run. |
-| `recall` | Search run and assignment history by text and return bounded JSON results. |
+| `server` | Run the central server or apply pending migrations. |
 | `run` | Inspect observed panes, start a Formation Run, or manage an existing Run. |
-| `assign` | Give a member work with a scope and acceptance criteria, or accept the result and close an Assignment. |
-| `member` | Attach an agent in an existing pane to a Run. |
-| `node` | Inspect the nodes available to a Run. |
-| `setup` | Configure this node interactively or from flags or TOML. |
-| `install` | Install a plugin, azami skills, MCP registration, or agent receipt hooks. |
-| `uninstall` | Remove an installed target. |
-| `update` | Update one target or refresh azami and all external plugins. |
-| `config` | Explain effective configuration and manage plugin enablement. |
-| `completion` | Print a zsh or Bash completion script. |
-| `doctor` | Diagnose PATH and completion and print fixes. |
-| `server` | Run the central server. |
-| `worker` | Run the node worker. |
+| `status` | Inspect the current state of a Run. |
+| `config` | Explain effective configuration. |
+| `worker` | Run, enroll, or administer a Worker. |
+| `install` | Install local agent receipt hooks. |
+| `help` | Print help for a command. |
+
+The proposed command set also includes `send` for Messages, `recall` for
+history search, `member` for attaching an agent in an existing pane, and
+`node` for inspecting Nodes available to a Run.
 
 ### Open questions
 
@@ -308,8 +275,6 @@ service commands `server` and `worker`.
 - Should there be nested plugin-specific install and remove forms alongside
   the top-level verbs, and which uninstall invocation removes the shell block?
 - What are the flag names and the complete JSON output schema?
-- What precedence should future commands use when an option is available as
-  both an environment variable and a flag? How should they resolve stdin
-  and environment tokens supplied together?
-- How are pairing links passed through an allowed secret input and revoked?
+- Which future commands should expose both an environment setting and a
+  flag, or both standard input and an environment token?
 - What timeout and cache lifetime should dynamic completion use?
