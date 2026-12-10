@@ -4,6 +4,7 @@ use std::{
     sync::Arc,
 };
 
+use azami_plugin::worker::NativeSessionIdentity;
 use azami_plugin::{
     ContinuityLost, HostFuture, HostUnavailable, ObservationChange, ObservationSnapshot,
     ObservationSubscription, ObservationUpdates, PaneObservation, SessionId, SessionObservation,
@@ -146,20 +147,93 @@ async fn refresh(socket: &Path, stream: &mut Wire) -> Result<Panes, ContinuityLo
 }
 
 async fn snapshot(socket: &Path) -> Result<Panes, ContinuityLost> {
-    let mut wire = Wire::connect(socket).await?;
-    wire.request(SNAPSHOT_ID, "session.snapshot", json!({}))
-        .await?;
-    let response = wire.response(SNAPSHOT_ID, "session_snapshot").await?;
-    let snapshot: SnapshotResponse =
-        serde_json::from_value(response).map_err(|_| ContinuityLost::Gap)?;
     let mut panes = Panes::new();
-    for pane in snapshot.snapshot.panes {
+    for pane in read_snapshot(socket).await?.panes {
         let key = pane.pane_id.clone();
         if panes.insert(key, pane.into_observation()?).is_some() {
             return Err(ContinuityLost::Gap);
         }
     }
     Ok(panes)
+}
+
+async fn read_snapshot(socket: &Path) -> Result<SessionSnapshot, ContinuityLost> {
+    let mut wire = Wire::connect(socket).await?;
+    wire.request(SNAPSHOT_ID, "session.snapshot", json!({}))
+        .await?;
+    let response = wire.response(SNAPSHOT_ID, "session_snapshot").await?;
+    let snapshot: SnapshotResponse =
+        serde_json::from_value(response).map_err(|_| ContinuityLost::Gap)?;
+    Ok(snapshot.snapshot)
+}
+
+pub(crate) async fn native_sessions(
+    socket: &Path,
+) -> Result<Vec<NativeSessionIdentity>, HostUnavailable> {
+    native_identities(read_snapshot(socket).await.map_err(|_| HostUnavailable)?)
+}
+
+fn native_identities(
+    snapshot: SessionSnapshot,
+) -> Result<Vec<NativeSessionIdentity>, HostUnavailable> {
+    let mut pane_ids = std::collections::BTreeSet::new();
+    let mut identities = Vec::new();
+    for pane in snapshot.panes {
+        if pane.pane_id.is_empty() || !pane_ids.insert(pane.pane_id.clone()) {
+            return Err(HostUnavailable);
+        }
+        if let Some(session) = pane.agent_session
+            && let Some(binding) = session.binding_id()
+        {
+            identities.push(NativeSessionIdentity {
+                target: TargetId(pane.pane_id),
+                binding,
+                agent_label: session.agent,
+                id: session.value,
+            });
+        }
+    }
+    Ok(identities)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) async fn foreground_claude(
+    socket: &Path,
+    target: &TargetId,
+) -> Result<Option<u32>, HostUnavailable> {
+    #[derive(Deserialize)]
+    struct Response {
+        process_info: ProcessInfo,
+    }
+    #[derive(Deserialize)]
+    struct ProcessInfo {
+        pane_id: String,
+        foreground_processes: Vec<Process>,
+    }
+    #[derive(Deserialize)]
+    struct Process {
+        name: String,
+        pid: u32,
+    }
+    let mut wire = Wire::connect(socket).await.map_err(|_| HostUnavailable)?;
+    wire.request("process", "pane.process_info", json!({"pane_id": target.0}))
+        .await
+        .map_err(|_| HostUnavailable)?;
+    let result = wire
+        .response("process", "pane_process_info")
+        .await
+        .map_err(|_| HostUnavailable)?;
+    let response: Response = serde_json::from_value(result).map_err(|_| HostUnavailable)?;
+    if response.process_info.pane_id != target.0 {
+        return Err(HostUnavailable);
+    }
+    let mut matches = response
+        .process_info
+        .foreground_processes
+        .into_iter()
+        .filter(|process| process.name == "claude" && process.pid != 0);
+    let pid = matches.next().map(|process| process.pid);
+    Ok(pid.filter(|_| matches.next().is_none()))
 }
 
 #[derive(Deserialize)]
@@ -188,6 +262,13 @@ struct AgentSession {
     value: String,
 }
 
+impl AgentSession {
+    fn binding_id(&self) -> Option<SessionId> {
+        (self.kind == "id" && !self.value.is_empty())
+            .then(|| SessionId(json!([self.source, self.agent, self.value]).to_string()))
+    }
+}
+
 impl Pane {
     fn into_observation(self) -> Result<PaneObservation, ContinuityLost> {
         if self.pane_id.is_empty() {
@@ -196,8 +277,8 @@ impl Pane {
         // Path references can contain local paths. Only host-issued IDs cross
         // the provider boundary, with the agent and source as their namespace.
         let session = self.agent_session.and_then(|session| {
-            (session.kind == "id" && !session.value.is_empty()).then(|| SessionObservation {
-                id: SessionId(json!([session.source, &session.agent, session.value]).to_string()),
+            Some(SessionObservation {
+                id: session.binding_id()?,
                 agent_label: Some(session.agent),
                 activity: self.agent_status,
             })
@@ -288,6 +369,29 @@ mod tests {
     use tokio::{net::UnixListener, time::timeout};
 
     use super::*;
+
+    #[test]
+    fn native_identities_preserve_the_provider_binding_and_reject_duplicate_panes() {
+        let pane = |kind: &str| {
+            serde_json::from_value(json!({
+                "pane_id": "pane",
+                "agent_session": {"agent": "codex", "source": "herdr:codex", "kind": kind, "value": "session"}
+            })).unwrap()
+        };
+        let identities = |panes| native_identities(SessionSnapshot { panes });
+        let observed = Pane::into_observation(pane("id")).unwrap().session.unwrap();
+        assert_eq!(
+            identities(vec![pane("id")]).unwrap(),
+            [NativeSessionIdentity {
+                target: TargetId("pane".into()),
+                binding: observed.id,
+                agent_label: "codex".into(),
+                id: "session".into(),
+            }]
+        );
+        assert!(identities(vec![pane("path")]).unwrap().is_empty());
+        assert!(identities(vec![pane("id"), pane("id")]).is_err());
+    }
 
     async fn accept(listener: &UnixListener) -> Wire {
         let (socket, _) = listener.accept().await.unwrap();

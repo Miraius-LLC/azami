@@ -20,16 +20,19 @@
 
 ## 2. Worker handoff and reconciliation
 
-- [ ] 2.1 Bind the offered Delivery to a verified destination at the
+- [x] 2.1 Bind the offered Delivery to a verified destination at the
   Worker and connect the approved native adapters. In v0.0.2, leave the
-  Herdr text adapter unwired at route selection. Observe live versions and availability in the adapters. Compose configuration
+  Herdr text adapter unwired at route selection. Verify native capability
+  at runtime. Compose configuration
   through `azami-config` and server calls through `azami-client`.
   Evaluate `native_routes` in order and pass the resolved deadline
   and expected session to the host service. Test that the policy
   default disables Herdr and that an earlier observation cannot
   substitute for the submission guard.
-  Assignment registration, generation-scoped offers, and durable pre-input
-  deferrals are wired. The native input adapters remain to be connected.
+  Require the stored Bind acknowledgment and one-time input permit. Use the
+  Codex queue for a verified thread and the Claude Code session socket when
+  the local provider and peer establish its ownership. Treat a completed
+  transport write as unconfirmed until a matching hook reports evidence.
 - [ ] 2.2 Use the [shared single-host acceptance](../../../docs/roadmap/v0-0-2.md#v002-live-session-checks) for live evidence.
   In delivery fixtures, cover native unavailability, pre-input rejection,
   stale or busy sessions, and ambiguous timeouts. Repeat `HAND_OFF` after

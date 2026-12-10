@@ -57,12 +57,50 @@ pub trait WorkerHost: Send + Sync {
     /// Start a new subscription with its initial snapshot.
     fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>>;
 
+    /// Read current native identities without interpreting opaque bindings.
+    fn native_sessions(
+        &self,
+    ) -> HostFuture<'_, Result<Vec<NativeSessionIdentity>, HostUnavailable>> {
+        Box::pin(std::future::ready(Ok(Vec::new())))
+    }
+
+    /// Find a local socket owned by the current native target, if supported.
+    fn native_socket<'a>(
+        &'a self,
+        _target: &'a TargetId,
+    ) -> HostFuture<'a, Result<Option<NativeSocket>, HostUnavailable>> {
+        Box::pin(std::future::ready(Ok(None)))
+    }
+
     /// Attempt one submission with a host-enforced session precondition.
     ///
     /// The precondition covers both text input and any submit action. Return
     /// uncertainty when input may have been sent and the outcome cannot be
     /// confirmed. Reconciliation belongs to the caller.
     fn submit<'a>(&'a self, submission: Submission<'a>) -> HostFuture<'a, SubmissionOutcome>;
+}
+
+impl<T: WorkerHost + ?Sized> WorkerHost for std::sync::Arc<T> {
+    fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
+        (**self).observe()
+    }
+
+    fn native_sessions(
+        &self,
+    ) -> HostFuture<'_, Result<Vec<NativeSessionIdentity>, HostUnavailable>> {
+        (**self).native_sessions()
+    }
+
+    fn native_socket<'a>(
+        &'a self,
+        target: &'a TargetId,
+    ) -> HostFuture<'a, Result<Option<NativeSocket>, HostUnavailable>> {
+        (**self).native_socket(target)
+    }
+
+    fn submit<'a>(&'a self, submission: Submission<'a>) -> HostFuture<'a, SubmissionOutcome> {
+        (**self).submit(submission)
+    }
 }
 
 /// Activation or observation could not start on the host.
@@ -84,6 +122,26 @@ pub struct TargetId(pub String);
 /// An opaque session identity usable as a submission precondition.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct SessionId(pub String);
+
+/// A provider-verified native identity for a current observed binding.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NativeSessionIdentity {
+    /// Pane containing the session.
+    pub target: TargetId,
+    /// The provider's existing opaque session binding.
+    pub binding: SessionId,
+    /// The agent runtime label reported by the provider.
+    pub agent_label: String,
+    /// The runtime-issued session ID, as reported by the native hook.
+    pub id: String,
+}
+
+/// A local native socket discovered from a pane's foreground process.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NativeSocket {
+    pub path: PathBuf,
+    pub process_id: u32,
+}
 
 /// A point-in-time view and its ordered continuation.
 pub struct ObservationSubscription {

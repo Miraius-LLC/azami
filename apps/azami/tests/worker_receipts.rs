@@ -54,6 +54,118 @@ async fn receipt_replay_survives_compatible_replacement() {
     verify_receipt_recovery(Recovery::CompatibleReplacement).await;
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn native_hook_receipt_matches_the_canonical_id_and_preserves_the_ledger_binding() {
+    use azami_client::{
+        BindDeliverySessionRequest, DeliveryHookEvidence, DeliveryReceipt, ReceiptSource,
+        ReceiptStage, RecordDeliveryReceiptRequest,
+    };
+    use azami_plugin::{
+        HostFuture, HostUnavailable, ObservationSubscription, SessionId, Submission,
+        SubmissionOutcome, TargetId, WorkerHost, worker::NativeSessionIdentity,
+    };
+
+    const NATIVE_SESSION: &str = "native-runtime-session";
+    struct Provider;
+
+    impl WorkerHost for Provider {
+        fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
+            Box::pin(std::future::ready(Err(HostUnavailable)))
+        }
+        fn native_sessions(
+            &self,
+        ) -> HostFuture<'_, Result<Vec<NativeSessionIdentity>, HostUnavailable>> {
+            Box::pin(std::future::ready(Ok(vec![NativeSessionIdentity {
+                target: TargetId("pane".into()),
+                binding: SessionId(SESSION.into()),
+                agent_label: "codex".into(),
+                id: NATIVE_SESSION.into(),
+            }])))
+        }
+        fn submit<'a>(&'a self, _: Submission<'a>) -> HostFuture<'a, SubmissionOutcome> {
+            panic!("receipts never submit input")
+        }
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let api = TcpListener::bind("127.0.0.1:0").unwrap();
+    let listen = api.local_addr().unwrap();
+    let origin = format!("http://{listen}");
+    let database_url = format!(
+        "sqlite://{}?mode=rwc",
+        root.path().join("ledger.db").display()
+    );
+    let config = server_config(root.path().join("server.toml"), &database_url, listen);
+    drop(api);
+    let server = start_server(&config, listen).await;
+    let operator = Client::new(
+        &origin,
+        RPC_DEADLINE_MS,
+        Credential::Client("test-operator".into()),
+    )
+    .unwrap();
+    let pairing = operator.grant_worker_pairing().await.unwrap();
+    let enrollment = Client::enroll_worker(&origin, RPC_DEADLINE_MS, pairing.pairing_input)
+        .await
+        .unwrap();
+    let run = RunId("native-hook-run".into());
+    seed_delivery(&database_url, &run, &enrollment.node_id).await;
+    let client = Client::new(
+        &origin,
+        RPC_DEADLINE_MS,
+        Credential::Worker(enrollment.credential),
+    )
+    .unwrap();
+    let worker = client.connect_worker(handshake()).await.unwrap();
+    let subscription = worker.subscribe_deliveries().await.unwrap();
+    worker
+        .bind_delivery_session(BindDeliverySessionRequest {
+            command_id: "test-bind".into(),
+            delivery_id: DELIVERY.into(),
+            session_id: SESSION.into(),
+            token_digest: vec![3; 32],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    let receipt = |id: &str, byte: u8| RecordDeliveryReceiptRequest {
+        command_id: "hook-command".into(),
+        receipt: DeliveryReceipt {
+            delivery_id: DELIVERY.into(),
+            stage: ReceiptStage::TurnStarted.into(),
+            source: ReceiptSource::AgentHook.into(),
+            ..Default::default()
+        }
+        .into(),
+        hook_evidence: DeliveryHookEvidence {
+            session_id: id.into(),
+            token_digest: vec![byte; 32],
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    };
+    let normalize = |request| azami_worker::native_input::bind_hook_receipt(&Provider, request);
+    assert!(normalize(receipt(SESSION, 3)).await.is_none());
+    assert!(normalize(receipt("replacement", 3)).await.is_none());
+    let wrong_token = normalize(receipt(NATIVE_SESSION, 4)).await.unwrap();
+    assert!(worker.record_delivery_receipt(wrong_token).await.is_err());
+    let request = normalize(receipt(NATIVE_SESSION, 3)).await.unwrap();
+    let event = worker
+        .record_delivery_receipt(request.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        worker.record_delivery_receipt(request).await.unwrap(),
+        event
+    );
+    assert_eq!(receipt_events(&database_url, &run).await, [event]);
+    drop(subscription);
+    stop_server(server).await;
+}
+
 async fn verify_receipt_recovery(recovery: Recovery) {
     let root = tempfile::tempdir().unwrap();
     let api = TcpListener::bind("127.0.0.1:0").unwrap();

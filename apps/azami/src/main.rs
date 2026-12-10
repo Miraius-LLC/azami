@@ -473,8 +473,20 @@ async fn run_worker(
             } else {
                 None
             };
-            // The v0.0.2 host provider supplies observations. Native input adapters
-            // are not installed by this entry point.
+            #[cfg(unix)]
+            let host = host.map(std::sync::Arc::<dyn WorkerHost>::from);
+            #[cfg(unix)]
+            let observation_host = host
+                .clone()
+                .map(|host| Box::new(host) as Box<dyn WorkerHost>);
+            #[cfg(not(unix))]
+            let observation_host = host;
+            #[cfg(unix)]
+            let runtime_catalog =
+                azami_worker::native_input::runtime_catalog().map_err(worker_failure)?;
+            #[cfg(unix)]
+            let delivery_budget =
+                std::time::Duration::from_millis(settings.delivery_deadline_ms.value.get());
             let client = client.with_delivery_offers();
             let worker = std::sync::Mutex::new(None::<azami_client::ConnectedWorker>);
             #[cfg(unix)]
@@ -487,27 +499,50 @@ async fn run_worker(
             };
             let receive_receipt = async || {
                 #[cfg(unix)]
-                return hook_listener
-                    .receive(hook_deadline)
-                    .await
-                    .map_err(|_| ClientError::Unavailable);
+                loop {
+                    let request = hook_listener
+                        .receive(hook_deadline)
+                        .await
+                        .map_err(|_| ClientError::Unavailable)?;
+                    if let Some(host) = host.as_deref()
+                        && let Ok(Some(request)) = tokio::time::timeout(
+                            hook_deadline,
+                            azami_worker::native_input::bind_hook_receipt(host, request),
+                        )
+                        .await
+                    {
+                        return Ok(request);
+                    }
+                }
                 #[cfg(not(unix))]
                 std::future::pending().await
             };
             let result = azami_worker::run_connection_with_input_gate_and_receipts(
                 &client,
                 timing,
-                host,
+                observation_host,
                 shutdown,
                 |connected| {
                     *worker.lock().expect("Worker connection mutex") = Some(connected.clone());
                 },
-                async |_, delivery| {
+                async |_gate, delivery| {
                     let connected = worker
                         .lock()
                         .expect("Worker connection mutex")
                         .clone()
                         .ok_or(ClientError::ProtocolIncompatible)?;
+                    #[cfg(unix)]
+                    if let Some(host) = host.as_deref() {
+                        return azami_worker::native_input::handle_offer(
+                            host,
+                            &runtime_catalog,
+                            &connected,
+                            _gate,
+                            delivery,
+                            delivery_budget,
+                        )
+                        .await;
+                    }
                     azami_worker::defer_unroutable_offer(&connected, delivery).await
                 },
                 receive_receipt,

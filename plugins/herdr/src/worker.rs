@@ -5,6 +5,9 @@ use std::{
     time::Instant,
 };
 
+use azami_plugin::worker::NativeSessionIdentity;
+#[cfg(target_os = "linux")]
+use azami_plugin::worker::NativeSocket;
 use azami_plugin::{
     HostFuture, HostUnavailable, NonSubmissionReason, ObservationSubscription, ProviderSettings,
     Submission, SubmissionOutcome, WorkerHost, WorkerProvider,
@@ -75,6 +78,28 @@ impl WorkerHost for HerdrWorkerHost {
         Box::pin(crate::observation::observe(Arc::clone(&self.socket)))
     }
 
+    fn native_sessions(
+        &self,
+    ) -> HostFuture<'_, Result<Vec<NativeSessionIdentity>, HostUnavailable>> {
+        Box::pin(crate::observation::native_sessions(&self.socket))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn native_socket<'a>(
+        &'a self,
+        target: &'a azami_plugin::TargetId,
+    ) -> HostFuture<'a, Result<Option<NativeSocket>, HostUnavailable>> {
+        Box::pin(async move {
+            let Some(pid) = crate::observation::foreground_claude(&self.socket, target).await?
+            else {
+                return Ok(None);
+            };
+            tokio::task::spawn_blocking(move || claude_socket(pid))
+                .await
+                .map_err(|_| HostUnavailable)
+        })
+    }
+
     fn submit<'a>(&'a self, submission: Submission<'a>) -> HostFuture<'a, SubmissionOutcome> {
         // The supported Herdr socket schema provides no atomic expected-session
         // guard. A prior pane lookup or agent.wait cannot substitute for it.
@@ -86,6 +111,46 @@ impl WorkerHost for HerdrWorkerHost {
             }
         })
     }
+}
+
+#[cfg(target_os = "linux")]
+fn claude_socket(process_id: u32) -> Option<NativeSocket> {
+    use std::{collections::BTreeSet, fs, os::unix::fs::FileTypeExt};
+
+    let descriptors = fs::read_dir(format!("/proc/{process_id}/fd")).ok()?;
+    let inodes: BTreeSet<_> = descriptors
+        .filter_map(|entry| fs::read_link(entry.ok()?.path()).ok())
+        .filter_map(|link| {
+            let inode = link.to_str()?.strip_prefix("socket:[")?.strip_suffix(']')?;
+            inode.parse::<u64>().ok()
+        })
+        .collect();
+    let sockets = fs::read_to_string("/proc/net/unix").ok()?;
+    let mut candidates = sockets.lines().filter_map(|line| {
+        let mut fields = line.split_whitespace();
+        let inode = fields.nth(6)?.parse().ok()?;
+        let path = Path::new(fields.next()?);
+        if fields.next().is_some() || !inodes.contains(&inode) || !path.is_absolute() {
+            return None;
+        }
+        let directory = path.parent()?.file_name()?.to_str()?;
+        let name = path.file_stem()?.to_str()?;
+        let numeric =
+            |value: &str| !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit());
+        if !(directory == "cc-socks" || directory.strip_prefix("cc-socks-").is_some_and(numeric))
+            || path.extension()?.to_str()? != "sock"
+            || !numeric(name)
+            || !fs::symlink_metadata(path).ok()?.file_type().is_socket()
+        {
+            return None;
+        }
+        Some(path.to_path_buf())
+    });
+    let path = candidates.next()?;
+    candidates
+        .next()
+        .is_none()
+        .then_some(NativeSocket { path, process_id })
 }
 
 #[cfg(test)]

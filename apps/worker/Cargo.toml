@@ -13,11 +13,12 @@ azami-config = { path = "../../packages/config" }
 azami-i18n = { path = "../../packages/i18n" }
 azami-message = { path = "../../packages/message" }
 azami-plugin.workspace = true
+getrandom = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2.workspace = true
 thiserror = "2"
-tokio = { workspace = true, features = ["io-util", "sync"] }
+tokio = { workspace = true, features = ["io-util", "process", "sync"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 nix = { version = "0.29", features = ["socket", "user"] }
@@ -27,3 +28,6 @@ azami-i18n = { path = "../../packages/i18n" }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+tempfile = "3"

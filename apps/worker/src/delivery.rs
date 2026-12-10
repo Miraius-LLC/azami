@@ -463,6 +463,649 @@ fn classify(
     }
 }
 
+/// Native handoff through the locally observed session.
+#[cfg(unix)]
+pub mod native_input {
+    use std::{path::PathBuf, process::Stdio, time::Duration};
+
+    use azami_agent_runtime::AgentCatalog;
+    use azami_client::BindDeliverySessionRequest;
+    use azami_message::DeliveryFrame;
+    #[cfg(target_os = "linux")]
+    use azami_plugin::worker::NativeSocket;
+    use azami_plugin::{SessionId, TargetId, WorkerHost, worker::NativeSessionIdentity};
+    use sha2::{Digest, Sha256};
+    use tokio::{process::Command, time::timeout_at};
+
+    use super::*;
+
+    pub fn runtime_catalog() -> Result<AgentCatalog, ClientError> {
+        AgentCatalog::bundled().map_err(|_| ClientError::InvalidConfiguration)
+    }
+
+    pub(super) const CLAUDE_MESSAGE_PREFIX: &str =
+        "<cross-session-message from-mode=\"default\">\n";
+    pub(super) const CLAUDE_MESSAGE_SUFFIX: &str = "\n</cross-session-message>";
+
+    enum Endpoint {
+        Codex(PathBuf),
+        #[cfg(target_os = "linux")]
+        Claude(NativeSocket),
+    }
+
+    struct SelectedInput<'a> {
+        host: &'a dyn WorkerHost,
+        identity: NativeSessionIdentity,
+        endpoint: Endpoint,
+    }
+
+    fn bound_session(
+        sessions: Vec<NativeSessionIdentity>,
+        target: &TargetId,
+        binding: &SessionId,
+    ) -> Option<NativeSessionIdentity> {
+        let mut matches = sessions
+            .into_iter()
+            .filter(|session| &session.target == target);
+        let session = matches.next()?;
+        (matches.next().is_none() && &session.binding == binding).then_some(session)
+    }
+
+    /// Translate the hook's runtime identity to the observed binding. The
+    /// server still checks the binding and token against the durable Bind.
+    pub async fn bind_hook_receipt(
+        host: &dyn WorkerHost,
+        mut request: RecordDeliveryReceiptRequest,
+    ) -> Option<RecordDeliveryReceiptRequest> {
+        let evidence = request.hook_evidence.as_option_mut()?;
+        let sessions = host.native_sessions().await.ok()?;
+        let mut matches = sessions
+            .into_iter()
+            .filter(|session| session.id == evidence.session_id);
+        let session = matches.next()?;
+        if matches.next().is_some() {
+            return None;
+        }
+        evidence.session_id = session.binding.0;
+        Some(request)
+    }
+
+    /// Resolve one route and request its one-time permission only after Bind.
+    ///
+    /// # Errors
+    /// Returns invalid offers and connection failures to the Worker.
+    pub async fn handle_offer(
+        host: &dyn WorkerHost,
+        catalog: &AgentCatalog,
+        worker: &ConnectedWorker,
+        gate: &DeliveryInputGate,
+        offer: Delivery,
+        budget: Duration,
+    ) -> Result<(), ClientError> {
+        handle_offer_with(host, catalog, worker, gate, offer, budget, codex_executable).await
+    }
+
+    async fn handle_offer_with(
+        host: &dyn WorkerHost,
+        catalog: &AgentCatalog,
+        worker: &ConnectedWorker,
+        gate: &DeliveryInputGate,
+        offer: Delivery,
+        budget: Duration,
+        find_codex: impl AsyncFn(&str, Instant) -> Option<PathBuf>,
+    ) -> Result<(), ClientError> {
+        match offer.action.as_known() {
+            Some(DeliveryAction::Reconcile) => return Ok(()),
+            Some(DeliveryAction::HandOff) => {}
+            _ => return Err(ClientError::ProtocolIncompatible),
+        }
+        let target = TargetId(offer.pane_id.clone());
+        let binding = SessionId(offer.expected_session_id.clone());
+        if target.0.is_empty() || binding.0.is_empty() || offer.delivery_id.is_empty() {
+            return Err(ClientError::ProtocolIncompatible);
+        }
+        let deadline = Instant::now()
+            .checked_add(budget)
+            .ok_or(ClientError::InvalidConfiguration)?;
+        let sessions = match until(deadline, host.native_sessions()).await {
+            Some(Ok(sessions)) => sessions,
+            Some(Err(_)) => return defer_unroutable_offer(worker, offer).await,
+            None => return Ok(()),
+        };
+        let Some(identity) = bound_session(sessions, &target, &binding) else {
+            return OfferDeferralReason::BindingChanged
+                .report(worker, offer)
+                .await;
+        };
+        let Some(agent) = catalog.resolve_herdr_alias(&identity.agent_label) else {
+            return defer_unroutable_offer(worker, offer).await;
+        };
+        let mut endpoint = None;
+        let route = select_native_route(agent, async |route| {
+            endpoint = match route {
+                #[cfg(target_os = "linux")]
+                NativeRoute::SessionSocket => until(deadline, host.native_socket(&target))
+                    .await
+                    .and_then(Result::ok)
+                    .flatten()
+                    .map(Endpoint::Claude),
+                #[cfg(not(target_os = "linux"))]
+                NativeRoute::SessionSocket => None,
+                NativeRoute::SessionQueue => find_codex(&identity.id, deadline)
+                    .await
+                    .map(Endpoint::Codex),
+            };
+            endpoint.is_some()
+        })
+        .await;
+        let (Some(route), Some(endpoint)) = (route, endpoint) else {
+            if Instant::now() >= deadline {
+                return Ok(());
+            }
+            return defer_unroutable_offer(worker, offer).await;
+        };
+        let Some(message) = offer.message.as_option() else {
+            return Err(ClientError::ProtocolIncompatible);
+        };
+        let token = correlation_token()?;
+        let frame = DeliveryFrame::new(&offer.delivery_id, &token)
+            .ok_or(ClientError::ProtocolIncompatible)?;
+        let text = frame.append_to(&message.body);
+        let selected = SelectedInput {
+            host,
+            identity,
+            endpoint,
+        };
+        let request = Submission {
+            target: &target,
+            expected_session: &binding,
+            text: &text,
+            deadline,
+        };
+        let admission = async {
+            let bind = BindDeliverySessionRequest {
+                command_id: format!("worker-bind:{}", offer.delivery_id),
+                delivery_id: offer.delivery_id.clone(),
+                session_id: binding.0.clone(),
+                token_digest: Sha256::digest(token.as_bytes()).to_vec(),
+                ..Default::default()
+            };
+            let event = until(deadline, worker.bind_delivery_session(bind))
+                .await
+                .ok_or(ClientError::OutcomeUnknown)??;
+            until(
+                deadline,
+                worker.begin_delivery_input(&offer.delivery_id, &binding.0, &event),
+            )
+            .await
+            .ok_or(ClientError::OutcomeUnknown)?
+        };
+        match route_delivery(gate, &selected, route, request, admission).await {
+            Ok(Some(DeliveryDisposition::Deferred {
+                admission_event_id: None,
+                ..
+            }))
+            | Ok(None)
+            | Err(ClientError::OutcomeUnknown) => Ok(()),
+            Ok(Some(disposition)) => {
+                disposition.persist_deferral(worker).await?;
+                Ok(())
+            }
+            Err(error) if delivery_refused(&error) => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn correlation_token() -> Result<String, ClientError> {
+        use std::fmt::Write as _;
+        let mut bytes = [0u8; 32];
+        getrandom::fill(&mut bytes).map_err(|_| ClientError::InvalidConfiguration)?;
+        let mut token = String::with_capacity(64);
+        for byte in bytes {
+            write!(token, "{byte:02x}").expect("writing to a String is infallible");
+        }
+        Ok(token)
+    }
+
+    async fn until<T>(deadline: Instant, operation: impl Future<Output = T>) -> Option<T> {
+        if Instant::now() >= deadline {
+            return None;
+        }
+        timeout_at(deadline.into(), operation).await.ok()
+    }
+
+    async fn codex_executable(session: &str, deadline: Instant) -> Option<PathBuf> {
+        // The queue also accepts names. Use only native thread UUIDs so an
+        // alias cannot redirect input to another session.
+        if !uuid_shape(session) {
+            return None;
+        }
+        let executable = std::env::split_paths(&std::env::var_os("PATH")?)
+            .filter(|path| path.is_absolute())
+            .map(|path| path.join("codex"))
+            .find(|path| path.is_file())?;
+        let output = until(
+            deadline,
+            Command::new(&executable)
+                .args(["queue", "--help"])
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await?
+        .ok()?;
+        let help = std::str::from_utf8(&output.stdout).ok()?;
+        (output.status.success() && help.contains("--thread") && help.contains("--message"))
+            .then_some(executable)
+    }
+
+    fn uuid_shape(id: &str) -> bool {
+        id.len() == 36
+            && id.bytes().enumerate().all(|(index, byte)| {
+                if matches!(index, 8 | 13 | 18 | 23) {
+                    byte == b'-'
+                } else {
+                    byte.is_ascii_hexdigit()
+                }
+            })
+    }
+
+    impl NativeDelivery for SelectedInput<'_> {
+        fn submit<'a>(
+            &'a self,
+            route: NativeRoute,
+            request: Submission<'a>,
+        ) -> HostFuture<'a, SubmissionOutcome> {
+            Box::pin(async move {
+                let Some(Ok(sessions)) = until(request.deadline, self.host.native_sessions()).await
+                else {
+                    return SubmissionOutcome::Unavailable;
+                };
+                if bound_session(sessions, request.target, request.expected_session).as_ref()
+                    != Some(&self.identity)
+                {
+                    return SubmissionOutcome::DefinitiveNonSubmission(
+                        NonSubmissionReason::SessionMismatch,
+                    );
+                }
+                match (&self.endpoint, route) {
+                    (Endpoint::Codex(executable), NativeRoute::SessionQueue) => {
+                        submit_codex(executable, &self.identity.id, request).await
+                    }
+                    #[cfg(target_os = "linux")]
+                    (Endpoint::Claude(socket), NativeRoute::SessionSocket) => {
+                        submit_claude(self.host, socket, &self.identity.id, request).await
+                    }
+                    _ => SubmissionOutcome::Unavailable,
+                }
+            })
+        }
+    }
+
+    async fn submit_codex(
+        executable: &std::path::Path,
+        session: &str,
+        request: Submission<'_>,
+    ) -> SubmissionOutcome {
+        if Instant::now() >= request.deadline {
+            return SubmissionOutcome::DefinitiveNonSubmission(
+                NonSubmissionReason::DeadlineExpired,
+            );
+        }
+        let child = Command::new(executable)
+            .args(["queue", "--thread", session])
+            .arg(format!("--message={}", request.text))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn();
+        let Ok(mut child) = child else {
+            return SubmissionOutcome::DefinitiveNonSubmission(
+                NonSubmissionReason::RejectedBeforeInput,
+            );
+        };
+        let _ = until(request.deadline, child.wait()).await;
+        SubmissionOutcome::Uncertain
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn submit_claude(
+        host: &dyn WorkerHost,
+        socket: &NativeSocket,
+        session: &str,
+        request: Submission<'_>,
+    ) -> SubmissionOutcome {
+        use tokio::{io::AsyncWriteExt as _, net::UnixStream};
+        let current = until(request.deadline, host.native_socket(request.target))
+            .await
+            .and_then(Result::ok)
+            .flatten();
+        if current.as_ref() != Some(socket) {
+            return SubmissionOutcome::Unavailable;
+        }
+        let Some(Ok(mut stream)) = until(request.deadline, UnixStream::connect(&socket.path)).await
+        else {
+            return SubmissionOutcome::Unavailable;
+        };
+        let peer_matches = UnixStream::pair()
+            .ok()
+            .and_then(|(local, _)| local.peer_cred().ok())
+            .zip(stream.peer_cred().ok())
+            .is_some_and(|(local, peer)| {
+                local.uid() == peer.uid()
+                    && peer.pid().and_then(|pid| u32::try_from(pid).ok()) == Some(socket.process_id)
+            });
+        if !peer_matches {
+            return SubmissionOutcome::Unavailable;
+        }
+        let mut payload = serde_json::json!({
+            "type": "user",
+            "session_id": session,
+            "message": {
+                "role": "user",
+                "content": format!("{CLAUDE_MESSAGE_PREFIX}{}{CLAUDE_MESSAGE_SUFFIX}", request.text),
+            },
+        }).to_string();
+        payload.push('\n');
+        if Instant::now() >= request.deadline {
+            return SubmissionOutcome::DefinitiveNonSubmission(
+                NonSubmissionReason::DeadlineExpired,
+            );
+        }
+        let _ = until(request.deadline, async {
+            stream.write_all(payload.as_bytes()).await?;
+            stream.shutdown().await
+        })
+        .await;
+        SubmissionOutcome::Uncertain
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use std::sync::atomic::AtomicUsize;
+
+        use azami_client::DeliveryHookEvidence;
+        use azami_plugin::{HostUnavailable, ObservationSubscription, worker::NativeSocket};
+
+        use super::*;
+        use crate::delivery::tests::connect_fixture_worker;
+
+        const SESSION: &str = "e7393f7a-5df7-4984-a32e-5e805aa92377";
+        const BINDING: &str = "opaque-binding";
+
+        struct Host {
+            agent: &'static str,
+            socket: Option<NativeSocket>,
+            changes: AtomicUsize,
+            replace_after_selection: bool,
+        }
+
+        impl WorkerHost for Host {
+            fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
+                panic!("the native fixture uses the provider's read-only identity lookup")
+            }
+
+            fn native_sessions(
+                &self,
+            ) -> HostFuture<'_, Result<Vec<NativeSessionIdentity>, HostUnavailable>> {
+                let read = self.changes.fetch_add(1, Ordering::Relaxed);
+                let id = if self.replace_after_selection && read > 0 {
+                    "replacement"
+                } else {
+                    SESSION
+                };
+                Box::pin(std::future::ready(Ok(vec![NativeSessionIdentity {
+                    target: TargetId("pane".into()),
+                    binding: SessionId(BINDING.into()),
+                    agent_label: self.agent.into(),
+                    id: id.into(),
+                }])))
+            }
+
+            fn native_socket<'a>(
+                &'a self,
+                _: &'a TargetId,
+            ) -> HostFuture<'a, Result<Option<NativeSocket>, HostUnavailable>> {
+                Box::pin(std::future::ready(Ok(self.socket.clone())))
+            }
+
+            fn submit<'a>(&'a self, _: Submission<'a>) -> HostFuture<'a, SubmissionOutcome> {
+                panic!("Herdr text must never be called")
+            }
+        }
+
+        fn offer() -> Delivery {
+            let mut offer = Delivery {
+                action: DeliveryAction::HandOff.into(),
+                delivery_id: "delivery".into(),
+                pane_id: "pane".into(),
+                expected_session_id: BINDING.into(),
+                ..Default::default()
+            };
+            offer.message.get_or_insert_default().body = "assignment body".into();
+            offer
+        }
+
+        fn queue_fixture(directory: &std::path::Path) -> PathBuf {
+            use std::os::unix::fs::PermissionsExt as _;
+
+            let program = directory.join("codex-fixture");
+            std::fs::write(
+                &program,
+                r#"#!/bin/sh
+printf '%s\n' "$@" >> "$(dirname "$0")/transcript"
+exit 1
+"#,
+            )
+            .unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+            program
+        }
+
+        type Response = (&'static str, &'static str, &'static str, Vec<u8>);
+
+        fn bind_ack() -> Response {
+            (
+                "/azami.v1.WorkerService/BindDeliverySession",
+                "200 OK",
+                "application/proto",
+                b"\x0a\x04bind".to_vec(),
+            )
+        }
+
+        fn admit() -> Response {
+            (
+                "/azami.v1.WorkerService/BeginDeliveryInput",
+                "200 OK",
+                "application/proto",
+                b"\x10\x88\x27\x0a\x09admission".to_vec(),
+            )
+        }
+
+        #[tokio::test]
+        async fn codex_input_uses_one_approved_thread_and_does_not_retry_on_failure() {
+            let dir = tempfile::tempdir().unwrap();
+            let program = queue_fixture(dir.path());
+            let transcript = dir.path().join("transcript");
+            let (worker, server) = connect_fixture_worker(vec![bind_ack(), admit()]).await;
+            let offer = offer();
+            let gate = DeliveryInputGate::for_offer(&offer, "generation");
+            let host = Host {
+                agent: "codex",
+                socket: None,
+                changes: AtomicUsize::new(0),
+                replace_after_selection: false,
+            };
+            let catalog = runtime_catalog().unwrap();
+            for _ in 0..2 {
+                handle_offer_with(
+                    &host,
+                    &catalog,
+                    &worker,
+                    &gate,
+                    offer.clone(),
+                    Duration::from_secs(3),
+                    async |_, _| Some(program.clone()),
+                )
+                .await
+                .unwrap();
+            }
+            let written = std::fs::read_to_string(transcript).unwrap();
+            let text = written
+                .strip_prefix(&format!("queue\n--thread\n{SESSION}\n--message="))
+                .unwrap();
+            let frame = DeliveryFrame::parse(text.strip_suffix('\n').unwrap()).unwrap();
+            assert_eq!(frame.delivery_id(), "delivery");
+            assert_eq!(written.matches("--thread").count(), 1);
+            assert_eq!(written.matches("assignment body").count(), 1);
+            server.await.unwrap();
+        }
+
+        #[tokio::test]
+        async fn refused_admission_and_changed_target_leave_codex_input_untouched() {
+            let denied = (
+                "/azami.v1.WorkerService/BeginDeliveryInput",
+                "400 Bad Request",
+                "application/json",
+                br#"{"code":"failed_precondition","message":"delivery_input_already_admitted"}"#
+                    .to_vec(),
+            );
+            let deferral = (
+                "/azami.v1.WorkerService/ReportDeliveryDeferral",
+                "200 OK",
+                "application/proto",
+                b"\x0a\x08deferred".to_vec(),
+            );
+            let dir = tempfile::tempdir().unwrap();
+            let program = queue_fixture(dir.path());
+
+            for (replace, responses) in [
+                (false, vec![bind_ack(), denied]),
+                (true, vec![bind_ack(), admit(), deferral]),
+            ] {
+                let (worker, server) = connect_fixture_worker(responses).await;
+                let offer = offer();
+                let gate = DeliveryInputGate::for_offer(&offer, "generation");
+                let host = Host {
+                    agent: "codex",
+                    socket: None,
+                    changes: AtomicUsize::new(0),
+                    replace_after_selection: replace,
+                };
+                handle_offer_with(
+                    &host,
+                    &runtime_catalog().unwrap(),
+                    &worker,
+                    &gate,
+                    offer,
+                    Duration::from_secs(3),
+                    async |_, _| Some(program.clone()),
+                )
+                .await
+                .unwrap();
+                assert_eq!(
+                    host.changes.load(Ordering::Relaxed),
+                    if replace { 2 } else { 1 }
+                );
+                server.await.unwrap();
+            }
+            assert!(!dir.path().join("transcript").exists());
+        }
+
+        #[cfg(target_os = "linux")]
+        #[tokio::test]
+        async fn claude_writes_once_to_the_verified_peer_and_reconciles_without_an_ack() {
+            use tokio::{io::AsyncReadExt as _, net::UnixListener};
+
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("peer.sock");
+            let listener = UnixListener::bind(&path).unwrap();
+            let (worker, server) = connect_fixture_worker(vec![bind_ack(), admit()]).await;
+            let offer = offer();
+            let gate = DeliveryInputGate::for_offer(&offer, "generation");
+            let host = Host {
+                agent: "claude",
+                changes: AtomicUsize::new(0),
+                replace_after_selection: false,
+                socket: Some(NativeSocket {
+                    path,
+                    process_id: std::process::id(),
+                }),
+            };
+            let catalog = runtime_catalog().unwrap();
+            for _ in 0..2 {
+                handle_offer_with(
+                    &host,
+                    &catalog,
+                    &worker,
+                    &gate,
+                    offer.clone(),
+                    Duration::from_secs(3),
+                    async |_, _| panic!("Claude cannot select the queue"),
+                )
+                .await
+                .unwrap();
+            }
+            let (mut socket, _) = tokio::time::timeout(Duration::from_secs(1), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            let mut bytes = Vec::new();
+            socket.read_to_end(&mut bytes).await.unwrap();
+            let wire: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(wire["session_id"], SESSION);
+            let body = wire["message"]["content"]
+                .as_str()
+                .unwrap()
+                .strip_prefix(CLAUDE_MESSAGE_PREFIX)
+                .unwrap()
+                .strip_suffix(CLAUDE_MESSAGE_SUFFIX)
+                .unwrap();
+            assert_eq!(
+                DeliveryFrame::parse(body).unwrap().delivery_id(),
+                "delivery"
+            );
+            assert!(
+                tokio::time::timeout(Duration::from_millis(10), listener.accept())
+                    .await
+                    .is_err()
+            );
+            server.await.unwrap();
+        }
+
+        #[tokio::test]
+        async fn hook_identity_maps_only_the_exact_observed_session() {
+            let host = Host {
+                agent: "codex",
+                socket: None,
+                changes: AtomicUsize::new(0),
+                replace_after_selection: false,
+            };
+            let request = |id: &str| RecordDeliveryReceiptRequest {
+                hook_evidence: DeliveryHookEvidence {
+                    session_id: id.into(),
+                    token_digest: vec![7; 32],
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            };
+            assert!(
+                bind_hook_receipt(&host, request("replacement"))
+                    .await
+                    .is_none()
+            );
+            assert!(bind_hook_receipt(&host, request(BINDING)).await.is_none());
+            let request = bind_hook_receipt(&host, request(SESSION)).await.unwrap();
+            let evidence = request.hook_evidence.as_option().unwrap();
+            assert_eq!(evidence.session_id, BINDING);
+            assert_eq!(evidence.token_digest, vec![7; 32]);
+        }
+    }
+}
+
 #[cfg(test)]
 pub(super) mod tests {
     use std::time::{Duration, Instant};
@@ -1152,7 +1795,11 @@ pub mod hook_receipts {
 
     /// Forward a framed prompt observation to the same user's Worker, silently.
     pub async fn forward(path: &Path, session_id: &str, prompt: &str) {
-        let Some(frame) = DeliveryFrame::parse(prompt) else {
+        let message = prompt
+            .strip_prefix(super::native_input::CLAUDE_MESSAGE_PREFIX)
+            .and_then(|body| body.strip_suffix(super::native_input::CLAUDE_MESSAGE_SUFFIX))
+            .unwrap_or(prompt);
+        let Some(frame) = DeliveryFrame::parse(message) else {
             return;
         };
         if session_id.trim().is_empty() {
