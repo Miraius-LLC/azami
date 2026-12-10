@@ -183,9 +183,11 @@ for deployment files and listener overrides.
 Configure the server through its [configuration files](../operations/server.md#configuration-files)
 and supplied options. Remote listeners require TLS and authentication.
 For a Worker, run `azami worker pairing SERVER` as an Operator to issue a
-one-time pairing input and pass it on standard input to
-`azami worker join SERVER`. The `pairing` and `revoke` commands read the
-Operator's Client credential from standard input.
+one-time pairing input. Use the default output mode with standard output
+attached to a terminal. The first line is the Node ID, and the second
+line is the pairing input. Supply only the second line on standard input
+to `azami worker join SERVER`. The `pairing` and `revoke` commands read
+the Operator's Client credential from standard input.
 
 Interactive and non-interactive `azami setup`, automated Tailscale
 address selection, and Client pairing are planned. See the
@@ -256,7 +258,7 @@ and diagnostics. The `completion` command, `doctor`, and the setup flag
 | --- | --- |
 | `assign` | Give a Member work, read Assignment reports, or close an Assignment. |
 | `report` | Report progress or a result on an Assignment. |
-| `inbox` | Read incoming messages. |
+| `inbox` | Read a page of incoming Assignment notices. |
 | `server` | Run the central server or apply pending migrations. |
 | `run` | Inspect observed panes, start a Formation Run, or manage an existing Run. |
 | `status` | Inspect the current state of a Run. |
