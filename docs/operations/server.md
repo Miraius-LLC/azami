@@ -3,8 +3,8 @@
 For a first run, follow [Getting started](../getting-started.md) to build
 azami and start it with SQLite on loopback. This guide covers the current
 server startup and readiness commands and the reference Docker Compose
-configuration. The Compose build and running deployment have yet to be
-verified. Direct installation as a systemd service is planned.
+configuration. The deployment checklist tracks verification of the running
+container. Direct installation as a systemd service is planned.
 
 ## Database and startup
 
@@ -84,30 +84,99 @@ and the loopback health listener use separate ports.
 
 ## Docker Compose reference
 
-[deploy/compose.yaml](../../deploy/compose.yaml) builds the image from
-[apps/azami/Dockerfile](../../apps/azami/Dockerfile) and expects an existing
-PostgreSQL service with persistent storage. Before trying the reference
-deployment:
+Use [deploy/compose.yaml](../../deploy/compose.yaml) on a Linux amd64 Docker
+host with an external PostgreSQL service and persistent database storage.
+Obtain the release image reference, including its version tag and SHA-256
+digest, before preparing a deployment.
 
-1. Put `AZAMI_DATABASE_URL` in a protected `.env` file at the checkout root.
-2. Put the PEM certificate and key in an `azami-tls/` directory next to the
-   checkout. Grant the container service user (UID 10001) read access. Set
-   `AZAMI_TLS_CERT` and `AZAMI_TLS_KEY` in `.env` to the mounted file paths
-   under `/run/azami/tls/`.
-3. Set the token digest configuration in `.env` using
-   `AZAMI_CLIENT_TOKEN_SHA256` and `AZAMI_WORKER_TOKEN_SHA256`.
-4. The API defaults to port 7420 in direct installations and the reference
-   Compose deployment. To use a different port in Compose, set `PORT` in
-   `.env` to keep the published port and server listener aligned.
+Set these values in a Compose interpolation file, such as `deployment.env`.
+Use the registry repository, tag, and 64 hexadecimal digits from the release
+image reference.
 
-From the checkout root, the reference startup command is:
+| Variable | Value |
+| --- | --- |
+| `AZAMI_IMAGE_REPOSITORY` | Registry and repository, without the tag or digest |
+| `AZAMI_IMAGE_TAG` | Release tag |
+| `AZAMI_IMAGE_SHA256` | Digest without the `sha256:` prefix |
+| `AZAMI_SERVER_CONFIG` | Absolute path to the server's TOML file |
+| `AZAMI_TLS_DIR` | Absolute path to the PEM certificate and key directory |
+| `AZAMI_API_HOST` | Host IP for the published port, default `127.0.0.1` |
+| `AZAMI_API_PUBLISHED_PORT` | Host API port, default `7420` |
+| `AZAMI_API_PORT` | Container API port, default `7420` |
+
+Compose mounts the TOML file at `/run/azami/server.toml` and mounts the PEM
+directory at `/run/azami/tls`. Both mounts are read-only. Supply the
+`database_url`, `tls_cert`, `tls_key`, and bearer token digests in the
+deployment TOML. Use container paths for `tls_cert` and `tls_key`.
+Use the public CA's full certificate chain for the fully qualified hostname
+in the client's HTTPS URL. Grant UID/GID 10001 access to the TOML, certificate,
+and key, and restrict access to the configuration and private key.
+
+The default host bind makes the API available to a local forwarder. To
+expose it directly to authorized remote clients, set `AZAMI_API_HOST` to
+the host IP on the intended network. An external TCP forwarder can pass
+TLS through to azami, preserving certificate validation, HTTP/2 ALPN, and
+bearer authentication. Tailscale Serve in raw TCP forwarding mode is one
+example. The host operator is responsible for obtaining and renewing the
+certificate, preserving key permissions, and restarting the server to load
+renewed files.
+
+Start from the repository root, or copy the Compose file to the deployment
+host and pass its path to `-f`.
 
 ```sh
-docker compose --env-file .env -f deploy/compose.yaml up --build
+docker compose --env-file deployment.env -f deploy/compose.yaml pull
+docker compose --env-file deployment.env -f deploy/compose.yaml up -d
 ```
 
-Compose checks readiness inside the container and publishes only the API
-port. Press Ctrl+C to stop the foreground deployment. The ledger remains in
-the external PostgreSQL service. The
-[deployment specification and acceptance checklist](../../openspec/changes/define-central-server-deployment/)
-describe the remaining verification.
+Compose checks readiness inside the container. Only the API port is
+published. Stop or replace the container without removing the external
+PostgreSQL ledger. For a rollback, select the previous release tag and digest
+and follow that release's database compatibility instructions.
+
+### Build and run from source
+
+From a checkout of the desired release, build the image from the repository
+root. Use the same server TOML and certificate directory as above. The
+following example assumes an absolute `config_path` and `tls_dir`, with
+PostgreSQL reachable from the container.
+
+```sh
+docker build --platform linux/amd64 -f apps/azami/Dockerfile -t azami:local .
+docker run --rm --name azami \
+  --env AZAMI_CONFIG=/run/azami/server.toml \
+  --mount "type=bind,source=$config_path,target=/run/azami/server.toml,readonly" \
+  --mount "type=bind,source=$tls_dir,target=/run/azami/tls,readonly" \
+  --publish 127.0.0.1:7420:7420 azami:local
+```
+
+In another terminal, check readiness with
+`docker exec azami azami server --check-ready`.
+
+### Verify and publish a release image
+
+The [image check workflow](../../.github/workflows/server-image-check.yml)
+builds Linux amd64 images from pull requests and release tags, then checks
+the Compose inputs and runs the container against disposable PostgreSQL.
+The workflow has no registry write permission.
+
+The [image publish workflow](../../.github/workflows/server-image-publish.yml)
+is a separate manual workflow on the repository's default branch. Its
+`publish` input defaults to false. It builds and tests the selected release
+tag with the same check workflow. A publish run uploads the image that
+passed the smoke test and records its tag and registry digest in the job
+summary.
+
+Before enabling publication, the owner must configure the
+`server-image-publish` GitHub environment with required owner review, a
+deployment restriction to the default branch, and administrator bypass
+disabled. Set `AZAMI_IMAGE_RELEASE_ENVIRONMENT` to `enabled` as an
+environment secret and set the repository variable
+`AZAMI_ENABLE_IMAGE_PUBLISH` to `true` after approval. Keep the workflow
+disabled if the repository cannot enforce these protections. GHCR may
+create the package as private. Public visibility and an anonymous pull of
+the recorded tag and digest are separate release checks.
+
+The [deployment specification and acceptance checklist](../../openspec/changes/define-central-server-deployment/)
+track validation in a fresh deployment, including the native Worker
+connection and ledger durability.

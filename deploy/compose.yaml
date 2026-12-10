@@ -1,20 +1,28 @@
 services:
   server:
-    build:
-      context: ..
-      dockerfile: apps/azami/Dockerfile
-    env_file: ../.env
+    image: "${AZAMI_IMAGE_REPOSITORY:?Set AZAMI_IMAGE_REPOSITORY}:${AZAMI_IMAGE_TAG:?Set AZAMI_IMAGE_TAG}@sha256:${AZAMI_IMAGE_SHA256:?Set AZAMI_IMAGE_SHA256}"
+    platform: linux/amd64
     environment:
-      PORT: "${PORT:-7420}"
+      AZAMI_CONFIG: /run/azami/server.toml
+      PORT: "${AZAMI_API_PORT:-7420}"
     volumes:
       - type: bind
-        source: ../../azami-tls
+        source: ${AZAMI_SERVER_CONFIG:?Set AZAMI_SERVER_CONFIG}
+        target: /run/azami/server.toml
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${AZAMI_TLS_DIR:?Set AZAMI_TLS_DIR}
         target: /run/azami/tls
         read_only: true
         bind:
           create_host_path: false
     ports:
-      - "${PORT:-7420}:${PORT:-7420}"
+      - target: ${AZAMI_API_PORT:-7420}
+        published: "${AZAMI_API_PUBLISHED_PORT:-7420}"
+        host_ip: "${AZAMI_API_HOST:-127.0.0.1}"
+        protocol: tcp
     healthcheck:
       test: ["CMD", "azami", "server", "--check-ready"]
       interval: 5s

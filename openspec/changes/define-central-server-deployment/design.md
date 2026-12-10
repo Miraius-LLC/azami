@@ -88,30 +88,36 @@ Scraping the counters does not query the database.
 
 ### Keep Compose as the reference template
 
-Use `deploy/compose.yaml` as the reference deployment. It builds with
-`apps/azami/Dockerfile` and the repository root as its build context.
-BuildKit reads `apps/azami/Dockerfile.dockerignore` for that build. From
-the repository root, a standalone image build uses
-`docker build -f apps/azami/Dockerfile .`.
+Use `deploy/compose.yaml` to deploy the Linux amd64 release image with a
+version tag and a SHA-256 digest. Keep the [source build instructions](../../../docs/operations/server.md#build-and-run-from-source)
+explicit and use the repository root as the build context. BuildKit reads
+`apps/azami/Dockerfile.dockerignore` for that build.
 
-The reference deployment uses an existing PostgreSQL service with persistent
-storage. Supply `AZAMI_DATABASE_URL` through the operator-owned `.env` file
-in the repository root. Place a PEM certificate and key in the `azami-tls/` directory
-next to the checkout. Compose mounts it read-only at `/run/azami/tls`.
-The service runs as UID 10001, which needs read access to those files.
-Set `AZAMI_TLS_CERT` and `AZAMI_TLS_KEY` to their container paths. Supply
-separate client and Worker token digests in `AZAMI_CLIENT_TOKEN_SHA256`
-and `AZAMI_WORKER_TOKEN_SHA256`. Keep the original tokens with their
-callers. From the repository root, run
-`docker compose --env-file .env -f deploy/compose.yaml up --build`. Compose
-uses the root `.env` for port interpolation and supplies it to the service
-through `env_file`. Compose supplies the same interpolated `PORT` to the
-server and the published port mapping, defaulting to 7420.
-The health port stays inside the container.
+Supply a deployment TOML file and a PEM directory through read-only
+mounts. UID 10001 needs access to the mounted inputs. The TOML supplies the
+certificate and key paths, token digests, and the direct connection URL to
+external PostgreSQL with persistent storage. The operator selects the
+published host IP and port independently of the internal API port. The
+health port stays inside the container.
 
-The image can run on other platforms that honor this runtime contract.
-Azami's deployment guarantee covers the documented Docker Compose and
-systemd paths.
+Use a publicly trusted certificate for the client-facing hostname and
+terminate TLS in azami. A TCP forwarder can pass the TLS connection through
+without handling credentials. The deployment operator renews the certificate
+and restarts azami to load the renewed files.
+
+### Verify images before publishing
+
+Build the Linux amd64 image for pull requests and release tags in a workflow
+with read-only repository access. Check the Compose model and smoke-test the
+image against disposable PostgreSQL. Verify HTTP/2 over TLS, bearer
+authentication, readiness, and graceful shutdown.
+
+Keep image publication separate from cargo-dist. The manual publish
+workflow uses the same check for the selected release tag. Export the
+tested image from the verification job so the publish job can load that
+image without rebuilding it. Keep registry writes behind the explicit
+publish input and the owner-controlled environment. Record the registry
+digest with the version tag to identify the artifact for deployment.
 
 ### Keep the container stateless
 

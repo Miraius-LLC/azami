@@ -39,10 +39,15 @@
   - [x] Check that Compose and the standalone image build use the repository
     root as context, that the ignore file is beside the Dockerfile, and that
     the Dockerfile COPY sources resolve from the build context.
-  - [ ] When a Docker-capable VM is available, build the image with both
-    `docker compose -f deploy/compose.yaml build` and
-    `docker build -f apps/azami/Dockerfile .` from the checkout root, then
-    start the documented Compose deployment.
+  - [ ] Deploy a digest-pinned image on a Docker-capable Linux amd64 VM and
+    verify that the mounted TOML and PEM files are accessible to UID 10001.
+    Verify the documented source build from the repository root.
+  - [ ] Run the isolated Linux amd64 image check for the selected release tag
+    and capture the Compose, readiness, authentication, HTTP/2, and shutdown
+    results.
+  - [ ] After owner approval, verify that the published tag resolves to the
+    recorded digest and that the image can be pulled anonymously.
+
 - [ ] 2.2 Provide and document the direct install and systemd unit. Verify
   that the unit can access the installed binary and that the non-root service
   honors `EnvironmentFile` overrides and logs to the journal.

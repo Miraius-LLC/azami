@@ -23,6 +23,23 @@ The image build SHALL use the repository root as its build context.
 - **WHEN** an operator starts the installed systemd unit
 - **THEN** the unit starts the server with `azami server` from the installed binary
 
+### Requirement: Versioned server image delivery
+The reference Compose deployment SHALL consume a Linux amd64 image pinned
+by release tag and SHA-256 digest. The operator SHALL be able to select the
+host API address and port and provide the server TOML and certificate
+directory through read-only mounts. The project SHALL document building and
+running the image from source.
+
+#### Scenario: Deploy a pinned image
+- **WHEN** the operator supplies the release tag, digest, and deployment inputs
+- **THEN** Compose starts that image and publishes only the configured API port
+
+#### Scenario: Verify or publish a release image
+- **WHEN** the image check builds a release tag for Linux amd64
+- **THEN** it tests the container without writing to a registry
+- **AND** a separate manual workflow can publish the tested image only after
+  explicit opt-in and approval, and records its tag and digest
+
 ### Requirement: Self-contained server image
 The image SHALL include the azami binary and all runtime dependencies needed
 by the server. The host SHALL need only a compatible container runtime.
@@ -148,9 +165,9 @@ deployment paths.
 
 ### Requirement: TOML configuration with environment overrides
 The server SHALL load its base configuration from TOML and apply supported
-environment overrides afterward. Docker Compose SHALL support supplying
-those overrides through `env_file` and systemd SHALL support them through
-`EnvironmentFile`.
+environment overrides afterward. The reference Docker Compose deployment
+SHALL accept an operator-supplied TOML file and a published API port.
+systemd SHALL support environment overrides through `EnvironmentFile`.
 
 #### Scenario: Resolve an overridden setting
 - **WHEN** TOML defines a setting and the service environment overrides it
