@@ -1,9 +1,33 @@
 # Tasks
 
-## 1. Pairing interaction and trust design
+## 0. First delivery: Provisioned private CA and existing Worker enrollment
+
+- [ ] 0.1 Reconcile the first-delivery requirements with the current shared
+  client, configuration, and Worker enrollment specs before implementation.
+  Keep the short-code requirements in the follow-up.
+- [ ] 0.2 Provide a CLI-guided trust export and import. Export the configured
+  public CA certificate and exact HTTPS origin from the server side.
+  Document trusted transfer and show the origin during import. Store the
+  imported CA through azami so users can complete join without searching
+  for certificate files or editing a system trust store. Exclude private
+  keys and enrollment secrets from the trust package.
+- [ ] 0.3 Resolve imported trust for the exact HTTPS origin on Worker join
+  and reconnect. Keep certificate chain, server identity, and validity
+  checks. Verify wrong CA, hostname or IP, port, and expiry, including
+  that a failed TLS verification sends no pairing input or credential.
+  Preserve public-root and loopback behavior for other endpoints.
+- [ ] 0.4 Verify direct HTTPS from a separate Worker host without SSH
+  forwarding. Use the existing Operator token to issue a single-use
+  pairing input, join with Worker scope, confirm observations, and
+  restart the Worker to confirm the same Node and new connection
+  generation. Verify that expired or reused inputs are rejected, and
+  that revocation still removes Worker access.
+
+## 1. Follow-up: Pairing interaction and trust design
 
 - [ ] 1.1 Choose a reviewed short-code construction that binds the
   observed certificate, origin, requested scope, and fresh attempt.
+  Obtain security review before enabling pairing from untrusted TLS.
 - [ ] 1.2 Share the pairing flow between `azami login <server>` and
   `azami worker join <server>`. Implement server-owned approval from
   Web UI or authenticated `azami approve <code>`, with Operator
@@ -42,7 +66,7 @@
   ships. Describe setup, login, Worker join, and the recovery
   commands for authentication and certificate failures.
 
-## 2. Verify the UX and trust boundaries
+## 2. Follow-up: Verify the UX and trust boundaries
 
 - [ ] 2.1 Test the same command, code entry and approval, and completion on a
   public CA endpoint, Tailscale, and a LAN IP. Include an IP SAN and a
