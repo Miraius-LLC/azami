@@ -283,6 +283,21 @@ mod tests {
     }
 
     #[test]
+    fn assignment_creation_group_covers_every_creation_argument() {
+        use std::collections::BTreeSet;
+
+        let command = AssignArgs::augment_args(clap::Command::new("assign"));
+        let group = command
+            .get_groups()
+            .find(|group| Some(group.get_id().clone()) == AssignArgs::group_id())
+            .unwrap();
+        assert_eq!(
+            group.get_args().collect::<BTreeSet<_>>(),
+            command.get_arguments().map(clap::Arg::get_id).collect(),
+        );
+    }
+
+    #[test]
     fn assignment_cli_routes_only_one_intent() {
         let close = [
             "close",
