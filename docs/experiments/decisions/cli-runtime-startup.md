@@ -60,3 +60,57 @@ protocol work. Consider skipping that construction for plain HTTP in
 v0.0.2 if elapsed time improves and the transport change stays limited
 in scope. Preserve HTTPS certificate verification, validated origins,
 and redirect handling. Defer a larger change or an inconclusive result.
+
+## Plain HTTP transport and Rustls roots
+
+**Declined for v0.0.2.** The isolated measurement found a small
+first-construction cost, but did not establish a shorter CLI response.
+Changing the TLS transport path immediately before release would add
+risk to certificate verification and origin handling. Keep the current
+transport.
+
+The reproduction at `d5c457b5` measures two pairs of operations. The
+first compares loading the bundled roots into a Rustls root store with
+creating an empty store. The second compares building the current
+TLS-capable Hyper client with building a plain HTTP client with the same
+client builder settings. The runner opens no sockets. Both arms build
+and drop the measured object. This is a standalone harness, with the
+same direct transport dependencies as the application. Its separate
+lockfile resolves a different Serde patch version.
+
+Run the release harness with Rust 1.100.1, Rustls 0.23.48, and
+webpki-roots 1.0.12. Each A/A and A/B series uses 80 pairs of serial
+process launches with one timed construction each. It also uses 200
+pairs of 32 constructions per arm after 10 warm-up pairs. Alternate
+arm order and measure monotonic elapsed time inside the process.
+The preregistered screen for considering a change was a median saving
+of at least 5 µs per first construction and greater than the A/A
+95th percentile of absolute paired differences.
+
+The macOS run used macOS 27.2.1 on Apple M5 Pro (18 logical CPUs).
+The Linux run used Linux 7.3.6-3-cachyos on AMD Ryzen 9 9955HX
+(32 logical CPUs) in the shared queue. The harness did not set CPU
+affinity. One-minute load was 0.72 at entry and 2.33 at exit on macOS,
+and 28.10 at entry and 22.95 at exit on Linux. These include the harness
+build and measurement period.
+
+| Host | Operation | First construction A / B median (µs) | Paired saving median (µs) | A/A absolute difference p95 (µs) |
+| --- | --- | ---: | ---: | ---: |
+| macOS | Root store | 0.958 / 0.083 | 0.875 | 0.215 |
+| macOS | HTTP client preparation | 8.250 / 1.916 | 6.354 | 1.324 |
+| Shared Linux | Root store | 4.669 / 0.341 | 4.238 | 4.331 |
+| Shared Linux | HTTP client preparation | 44.448 / 23.745 | 18.139 | 34.763 |
+
+In batches, the paired median savings for root store and client
+preparation were 0.152 / 0.772 µs on macOS and 0.544 / 1.070 µs on
+shared Linux. The first-construction client preparation difference on
+macOS cleared the isolated screen. Its magnitude is about 0.1–0.2%
+of the earlier 4–6 ms macOS CLI first-output medians. That ratio gives
+scale without predicting the effect on a complete invocation. The
+first-construction differences on shared Linux were within the A/A
+spread.
+
+The private artifact `rustls-roots-d5c457b5/roots-measurement.tar.gz`
+contains the preregistered protocol, harness, lockfile, logs, and raw
+samples. Request access from the project maintainers. Its SHA-256 is
+`a75c96757eb9ffda42a230758dadbcbcd84836f6784e7ec4f18bbe00dcd9b604`.
