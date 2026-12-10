@@ -130,6 +130,8 @@ pub enum SeatingError {
     OpenAssignments,
     #[error("The transfer must name each open Assignment exactly once.")]
     HandoverSetChanged,
+    #[error("The Assignment has an unresolved Delivery input permit.")]
+    DeliveryInputUnresolved,
     #[error("The coordinator Role must remain occupied.")]
     CoordinatorRequired,
     #[error("The proposed pane and session cannot occupy this seat.")]
@@ -145,6 +147,7 @@ impl SeatingError {
             Self::Conflict => "seating_plan_conflict",
             Self::OpenAssignments => "member_has_open_assignments",
             Self::HandoverSetChanged => "handover_set_changed",
+            Self::DeliveryInputUnresolved => "delivery_input_unresolved",
             Self::CoordinatorRequired => "coordinator_role_required",
             Self::IneligibleSession => "target_session_ineligible",
         }
@@ -303,6 +306,15 @@ impl Run {
                             SeatingError::HandoverSetChanged,
                             missing.copied().or(extra).cloned(),
                         ));
+                    }
+                    for assignment in open {
+                        if self.require_no_unresolved_input(Some(assignment)).is_err() {
+                            return Err(reject(
+                                role,
+                                SeatingError::DeliveryInputUnresolved,
+                                Some(assignment.clone()),
+                            ));
+                        }
                     }
                 } else if let Some(assignment) = open.first() {
                     return Err(reject(

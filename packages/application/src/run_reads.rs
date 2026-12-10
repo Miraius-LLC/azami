@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 
 use azami_formation::{
-    AssignmentId, DeliveryDeferralReason, DeliveryId, DeliveryReceiptRecord, MemberId, Report, Run,
-    RunId, RunTransition,
+    AssignmentId, DeliveryDeferralReason, DeliveryId, DeliveryNonSubmission, DeliveryReceiptRecord,
+    MemberId, Report, Run, RunId, RunTransition,
 };
 use azami_storage::LedgerEvent;
 use thiserror::Error;
@@ -49,6 +49,7 @@ pub struct DeliveryDeferralNotice {
     pub delivery: DeliveryId,
     pub assignment: AssignmentId,
     pub reason: DeliveryDeferralReason,
+    pub non_submission: Option<DeliveryNonSubmission>,
 }
 
 /// The recorded lifecycle fact that placed work in a Member's inbox.
@@ -123,8 +124,10 @@ impl RunLifecycle {
         let definition = &run.start_facts().definition;
         let can_see_deliveries = matches!(principal, RunPrincipal::Operator { .. })
             || matches!(principal, RunPrincipal::Member { role, .. } if role == &definition.coordinator);
+        let ended_coordinator = run.is_ended() && matches!(principal, RunPrincipal::Member { .. });
+        let can_see_delivery_state = can_see_deliveries && !ended_coordinator;
         let mut deferrals = events.iter().filter_map(|event| {
-            can_see_deliveries
+            can_see_delivery_state
                 .then(|| delivery_deferral(&run, &event.entry.event.transition))
                 .flatten()
         });
@@ -132,7 +135,7 @@ impl RunLifecycle {
         let deferred_deliveries =
             usize::from(latest_delivery_deferral.is_some()) + deferrals.count();
         let mut pending = events.iter().filter_map(|event| {
-            can_see_deliveries
+            can_see_delivery_state
                 .then(|| delivery_pending(&run, &event.entry.event.transition))
                 .flatten()
         });
@@ -146,6 +149,7 @@ impl RunLifecycle {
                     _ => None,
                 })
                 .flat_map(|delivery| receipts_for_delivery(&run, delivery))
+                .filter(|entry| !ended_coordinator || entry.receipt.after_run_end)
                 .collect()
         } else {
             Vec::new()
@@ -296,6 +300,14 @@ impl RunLifecycle {
             .map(|event| event.entry.event.clone())
             .collect();
         let run = Run::replay(&history).map_err(LoadRunError::from)?;
+        let intent = if intent == RunIntent::Status
+            && matches!(principal, RunPrincipal::Member { .. })
+            && run.has_late_delivery_receipts()
+        {
+            RunIntent::ReadLateDeliveryReceipts
+        } else {
+            intent
+        };
         principal
             .authorize(&run, intent)
             .map_err(LoadRunError::from)?;
@@ -304,17 +316,25 @@ impl RunLifecycle {
 }
 
 fn delivery_deferral(run: &Run, transition: &RunTransition) -> Option<DeliveryDeferralNotice> {
-    let RunTransition::DeferDelivery {
-        delivery, reason, ..
-    } = transition
-    else {
-        return None;
+    let (delivery, reason, non_submission) = match transition {
+        RunTransition::DeferDelivery {
+            delivery, reason, ..
+        } => (delivery, *reason, None),
+        RunTransition::ConfirmDeliveryNoInput {
+            delivery, details, ..
+        } => (
+            delivery,
+            DeliveryDeferralReason::NoEligibleNativeRoute,
+            Some(*details),
+        ),
+        _ => return None,
     };
     let (assignment, _) = run.delivery_binding(delivery)?;
     Some(DeliveryDeferralNotice {
         delivery: delivery.clone(),
         assignment: assignment.clone(),
-        reason: *reason,
+        reason,
+        non_submission,
     })
 }
 

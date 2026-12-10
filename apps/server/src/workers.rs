@@ -22,18 +22,21 @@ use axum::{
 use azami_application::{
     DeliveryCommand, DeliveryReceiptError, DeliveryReceiptEvidence, RunLifecycle, RunPrincipal,
 };
-use azami_config::ServerCredentialLifetimes;
+use azami_config::{DeliveryInputTiming, ServerCredentialLifetimes};
 use azami_formation::{
-    DeliveryDeferralReason, DeliveryHookEvidence, DeliveryId, MemberId, RunId, SeatBinding,
+    DeliveryDeferralReason, DeliveryHookEvidence, DeliveryId, DeliveryInputBinding, MemberId,
+    RunId, SeatBinding,
 };
 use azami_protocol::{
     ENROLLMENT_CAPABILITY, ENROLLMENT_CREDENTIAL_HEADER, MEMBER_CREDENTIAL_CAPABILITY,
     MEMBER_CREDENTIAL_HEADER, MEMBER_PREPARATION_HEADER, PICKER_VIEW_CAPABILITY,
-    WORKER_CONNECTION_CAPABILITY, WORKER_DELIVERY_OFFERS_CAPABILITY,
-    WORKER_DELIVERY_RECEIPTS_CAPABILITY, WORKER_OBSERVATIONS_CAPABILITY,
+    WORKER_CONNECTION_CAPABILITY, WORKER_DELIVERY_INPUT_CAPABILITY,
+    WORKER_DELIVERY_OFFERS_CAPABILITY, WORKER_DELIVERY_RECEIPTS_CAPABILITY,
+    WORKER_OBSERVATIONS_CAPABILITY,
     azami::v1::{
-        BindDeliverySessionRequest, BindDeliverySessionResponse, EnrollRequest, EnrollResponse,
-        Enrollment, EnrollmentRejection, EnrollmentScope, EnrollmentService, EnrollmentServiceExt,
+        BeginDeliveryInputRequest, BeginDeliveryInputResponse, BindDeliverySessionRequest,
+        BindDeliverySessionResponse, EnrollRequest, EnrollResponse, Enrollment,
+        EnrollmentRejection, EnrollmentScope, EnrollmentService, EnrollmentServiceExt,
         ExchangeMemberCredentialRequest, ExchangeMemberCredentialResponse, HandshakeRejection,
         HandshakeRequest, HandshakeResponse, HandshakeService, HandshakeServiceExt,
         MemberCredentialBinding, MemberCredentialRevision, ObservationContinuityReason,
@@ -63,6 +66,7 @@ use crate::{
 /// Keeps the active generation and its observation view together for each Node.
 pub struct WorkerConnections {
     nodes: Mutex<HashMap<String, Node>>,
+    input_admissions: Mutex<HashMap<DeliveryId, Instant>>,
     lease_timeout: Duration,
 }
 
@@ -125,6 +129,7 @@ impl WorkerConnections {
     pub(crate) fn new(lease_timeout: Duration) -> Self {
         Self {
             nodes: Mutex::default(),
+            input_admissions: Mutex::default(),
             lease_timeout,
         }
     }
@@ -190,10 +195,9 @@ impl WorkerConnections {
         )))
     }
 
-    /// Offer a delivery only to the currently subscribed generation.
-    ///
-    /// The caller keeps the durable delivery pending until its outcome is known.
-    pub fn offer(&self, node_id: &str, generation: &str, delivery: Delivery) -> bool {
+    // Exercise the underlying stream in tests without an Assignment.
+    #[cfg(test)]
+    fn send_test_delivery(&self, node_id: &str, generation: &str, delivery: Delivery) -> bool {
         current(&mut self.nodes(), node_id, generation)
             .ok()
             .and_then(|connection| connection.deliveries.as_ref())
@@ -220,6 +224,13 @@ impl WorkerConnections {
                     .any(|id| id == WORKER_DELIVERY_OFFERS_CAPABILITY)
             })
             .ok_or(DeliveryDeferralReason::WorkerUnavailable)?;
+        if !connection
+            .capabilities
+            .iter()
+            .any(|id| id == WORKER_DELIVERY_INPUT_CAPABILITY)
+        {
+            return Err(DeliveryDeferralReason::NoEligibleNativeRoute);
+        }
         if !node.projection.is_current() {
             return Err(DeliveryDeferralReason::ObservationUnavailable);
         }
@@ -289,7 +300,7 @@ impl WorkerConnections {
         };
         drop(permit);
         lifecycle
-            .defer_delivery(
+            .defer_delivery_checked(
                 &destination.node_id,
                 &DeliveryCommand {
                     delivery: &delivery,
@@ -299,10 +310,17 @@ impl WorkerConnections {
                 },
                 &generation,
                 reason,
+                None,
+                || self.confirm_delivery_generation(&destination.node_id, &generation),
             )
             .await
-            .map_err(delivery_receipt_error)?;
-        Ok(())
+            .map(|_| ())
+            .or_else(|error| match error {
+                DeliveryReceiptError::Ledger(LedgerError::WorkerDeliveryConnectionExpired) => {
+                    Ok(())
+                }
+                error => Err(delivery_receipt_error(error)),
+            })
     }
 
     /// Return the resource report for a current Worker generation.
@@ -416,6 +434,93 @@ impl WorkerConnections {
         Ok(())
     }
 
+    fn note_input_admission(&self, delivery: &DeliveryId, now: Instant) {
+        self.input_admissions
+            .lock()
+            .expect("Delivery lease mutex")
+            .entry(delivery.clone())
+            .or_insert(now);
+    }
+
+    fn observe_committed_input_admission(
+        &self,
+        delivery: &DeliveryId,
+        committed: Result<Option<String>, LedgerError>,
+        now: impl FnOnce() -> Instant,
+    ) -> Result<Option<String>, LedgerError> {
+        let event = committed?;
+        if event.is_some() {
+            self.note_input_admission(delivery, now());
+        }
+        Ok(event)
+    }
+
+    pub(crate) fn forget_input_admission(&self, delivery: &DeliveryId) {
+        self.input_admissions
+            .lock()
+            .expect("Delivery lease mutex")
+            .remove(delivery);
+    }
+
+    pub(crate) fn confirm_input_lease(
+        &self,
+        delivery: &DeliveryId,
+        admitted_at: i64,
+        wall_deadline: i64,
+        wall_now: i64,
+        monotonic_now: Instant,
+    ) -> Result<(), LedgerError> {
+        let wait_ms = wall_deadline
+            .checked_sub(admitted_at)
+            .and_then(|ms| u64::try_from(ms).ok())
+            .filter(|ms| *ms > 0)
+            .ok_or(LedgerError::InvalidEvent)?;
+        let observed = *self
+            .input_admissions
+            .lock()
+            .expect("Delivery lease mutex")
+            .entry(delivery.clone())
+            .or_insert(monotonic_now);
+        // After restart, the first observation follows durable admission, so
+        // waiting a complete period is conservative for any original Worker.
+        let remaining = Duration::from_millis(wait_ms)
+            .saturating_sub(monotonic_now.saturating_duration_since(observed));
+        if remaining.is_zero() {
+            return Ok(());
+        }
+        let remaining_ms = i64::try_from(remaining.as_millis())
+            .ok()
+            .and_then(|ms| ms.checked_add(1))
+            .ok_or(LedgerError::InvalidEvent)?;
+        let abandon_after_ms = wall_now
+            .checked_add(remaining_ms)
+            .ok_or(LedgerError::InvalidEvent)?
+            .max(wall_deadline);
+        Err(LedgerError::DeliveryTransition(
+            azami_formation::TransitionError::DeliveryInputLeaseActive { abandon_after_ms },
+        ))
+    }
+
+    fn confirm_delivery_generation(&self, node: &str, generation: &str) -> Result<(), LedgerError> {
+        current(&mut self.nodes(), node, generation)
+            .map(|_| ())
+            .map_err(|_| LedgerError::WorkerDeliveryConnectionExpired)
+    }
+
+    fn confirm_input_subscription(&self, node: &str, generation: &str) -> Result<(), LedgerError> {
+        let mut nodes = self.nodes();
+        let connection = current(&mut nodes, node, generation)
+            .map_err(|_| LedgerError::WorkerDeliveryConnectionExpired)?;
+        if connection
+            .deliveries
+            .as_ref()
+            .is_none_or(mpsc::Sender::is_closed)
+        {
+            return Err(LedgerError::WorkerDeliveryConnectionExpired);
+        }
+        Ok(())
+    }
+
     fn require_receipt_connection(
         &self,
         node: &str,
@@ -423,7 +528,9 @@ impl WorkerConnections {
         requires_hook_support: bool,
     ) -> Result<(), ConnectError> {
         let mut nodes = self.nodes();
-        let connection = current(&mut nodes, node, generation)?;
+        let connection = current(&mut nodes, node, generation).map_err(|_| {
+            delivery_receipt_error(LedgerError::WorkerDeliveryConnectionExpired.into())
+        })?;
         if requires_hook_support
             && !connection
                 .capabilities
@@ -600,6 +707,36 @@ impl Drop for Subscription {
 #[derive(Clone)]
 struct RequestOrigin(String);
 
+pub(crate) enum MemberAuthFailure {
+    Rejected,
+    Unavailable,
+    RunEnded,
+}
+
+impl MemberAuthFailure {
+    pub(crate) fn rpc_error(self) -> ConnectError {
+        match self {
+            Self::Rejected => ConnectError::unauthenticated("Caller credential rejected"),
+            Self::Unavailable => {
+                ConnectError::unavailable("Member authorization state unavailable")
+            }
+            Self::RunEnded => {
+                ConnectError::unauthenticated("run_ended").with_detail(ErrorDetail::from_message(
+                    "azami.v1.MemberRunEnded",
+                    &azami_protocol::azami::v1::MemberRunEnded::default(),
+                ))
+            }
+        }
+    }
+
+    pub(crate) fn status(self) -> StatusCode {
+        match self {
+            Self::Rejected | Self::RunEnded => StatusCode::UNAUTHORIZED,
+            Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+        }
+    }
+}
+
 /// Handles the authenticated Worker protocol and its durable enrollment boundary.
 pub(crate) struct WorkerTransport {
     storage: Arc<Storage>,
@@ -607,6 +744,7 @@ pub(crate) struct WorkerTransport {
     pub(crate) lifecycle: Arc<RunLifecycle>,
     members: Mutex<MemberCredentials>,
     lifetimes: ServerCredentialLifetimes,
+    delivery_input_timing: DeliveryInputTiming,
     hashes: crate::config::TokenHashes,
     admission: tokio::sync::Mutex<()>,
 }
@@ -624,9 +762,15 @@ impl WorkerTransport {
             connections: Arc::new(WorkerConnections::new(lease_timeout)),
             members: Mutex::default(),
             lifetimes,
+            delivery_input_timing: DeliveryInputTiming::default(),
             hashes,
             admission: tokio::sync::Mutex::new(()),
         }
+    }
+
+    pub(crate) fn with_delivery_input_timing(mut self, timing: DeliveryInputTiming) -> Self {
+        self.delivery_input_timing = timing;
+        self
     }
 
     pub(crate) fn router(self: Arc<Self>, tls: bool) -> Router {
@@ -772,25 +916,27 @@ impl WorkerTransport {
     pub(crate) async fn authenticate_member(
         &self,
         headers: &HeaderMap,
-    ) -> Result<RunPrincipal, StatusCode> {
+        allow_ended_coordinator: bool,
+    ) -> Result<RunPrincipal, MemberAuthFailure> {
         let token = crate::bearer_token(headers)
             .map(SecretString::from)
-            .ok_or(StatusCode::UNAUTHORIZED)?;
+            .ok_or(MemberAuthFailure::Rejected)?;
         let binding = self
             .members
             .lock()
             .expect("Member credentials mutex")
             .binding(&token, std::time::Instant::now())
-            .ok_or(StatusCode::UNAUTHORIZED)?;
+            .ok_or(MemberAuthFailure::Rejected)?;
         let run_id = RunId(binding.run_id);
         let member = MemberId(binding.member_id);
         let run = self
             .lifecycle
             .load_run(&run_id)
             .await
-            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-            .ok_or(StatusCode::UNAUTHORIZED)?;
-        let seat = MemberBinding::from_run(&run, &member).ok_or(StatusCode::UNAUTHORIZED)?;
+            .map_err(|_| MemberAuthFailure::Unavailable)?
+            .ok_or(MemberAuthFailure::Rejected)?;
+        let seat =
+            MemberBinding::occupant_binding(&run, &member).ok_or(MemberAuthFailure::Rejected)?;
         let accepted = self
             .connections
             .with_active_projection(&seat.node_id, |_, projection| {
@@ -800,16 +946,22 @@ impl WorkerTransport {
                     .authenticate(&token, &seat, projection, std::time::Instant::now())
             });
         if accepted != Some(true) {
-            return Err(StatusCode::UNAUTHORIZED);
+            return Err(MemberAuthFailure::Rejected);
+        }
+        if run.is_ended()
+            && (!allow_ended_coordinator
+                || MemberBinding::ended_coordinator(&run, &member).is_none())
+        {
+            return Err(MemberAuthFailure::RunEnded);
         }
         let role = run
             .member_role(&member)
             .cloned()
-            .ok_or(StatusCode::UNAUTHORIZED)?;
+            .ok_or(MemberAuthFailure::Rejected)?;
         let binding = run
             .seat_binding(&member)
             .cloned()
-            .ok_or(StatusCode::UNAUTHORIZED)?;
+            .ok_or(MemberAuthFailure::Rejected)?;
         Ok(RunPrincipal::Member {
             run: run_id,
             member,
@@ -839,6 +991,7 @@ fn worker_peer(
     if delivery_receipts_supported {
         capabilities.push(WORKER_DELIVERY_RECEIPTS_CAPABILITY.to_owned());
         capabilities.push(WORKER_DELIVERY_OFFERS_CAPABILITY.to_owned());
+        capabilities.push(WORKER_DELIVERY_INPUT_CAPABILITY.to_owned());
     }
     PeerCompatibility {
         version: 1,
@@ -873,15 +1026,11 @@ impl HandshakeService for WorkerTransport {
                 .any(|capability| capability == ENROLLMENT_CAPABILITY)
                 && crate::bearer_principal(self.hashes, ctx.headers()).is_err()
             {
-                self.authenticate_member(ctx.headers())
+                // Negotiation carries no Run data. The ReadRunStatus route
+                // alone can use an ended coordinator credential afterward.
+                self.authenticate_member(ctx.headers(), true)
                     .await
-                    .map_err(|status| {
-                        if status == StatusCode::SERVICE_UNAVAILABLE {
-                            ConnectError::unavailable("Member authorization state unavailable")
-                        } else {
-                            ConnectError::unauthenticated("Caller credential rejected")
-                        }
-                    })?;
+                    .map_err(MemberAuthFailure::rpc_error)?;
             }
         }
         let rejection = |code: handshake_rejection::Code, next_command: &str| {
@@ -1167,11 +1316,79 @@ impl WorkerService for WorkerTransport {
         let evidence = hook_evidence(request.session_id, &request.token_digest)?;
         let event_id = self
             .lifecycle
-            .bind_delivery_session(&node, &command, evidence)
+            .bind_delivery_session_checked(&node, &command, evidence, || {
+                self.connections
+                    .confirm_delivery_generation(&node, &request.connection_generation)
+            })
             .await
             .map_err(delivery_receipt_error)?;
         Response::ok(BindDeliverySessionResponse {
             event_id,
+            ..Default::default()
+        })
+    }
+
+    async fn begin_delivery_input<'a>(
+        &'a self,
+        ctx: RequestContext,
+        request: ServiceRequest<'_, BeginDeliveryInputRequest>,
+    ) -> ServiceResult<impl Encodable<BeginDeliveryInputResponse> + Send + use<'a>> {
+        let _admission = self.admission.lock().await;
+        let node = self.authenticate(&ctx).await?;
+        let request = request.to_owned_message();
+        if !self
+            .connections
+            .capabilities(&node, &request.connection_generation)
+            .map_err(|_| {
+                delivery_receipt_error(LedgerError::WorkerDeliveryConnectionExpired.into())
+            })?
+            .iter()
+            .any(|capability| capability == WORKER_DELIVERY_INPUT_CAPABILITY)
+        {
+            return Err(ConnectError::failed_precondition(
+                "Worker Delivery input capability required",
+            ));
+        }
+        if request.delivery_id.trim().is_empty()
+            || request.expected_session_id.trim().is_empty()
+            || request.bind_event_id.trim().is_empty()
+        {
+            return Err(delivery_receipt_error(DeliveryReceiptError::InvalidCommand));
+        }
+        let timing = self.delivery_input_timing.millis();
+        let delivery = DeliveryId(request.delivery_id);
+        let committed = self
+            .storage
+            .append_delivery_input_admission(
+                &delivery,
+                &node,
+                DeliveryInputBinding {
+                    generation: &request.connection_generation,
+                    expected_session_id: &request.expected_session_id,
+                    bind_event_id: &request.bind_event_id,
+                },
+                timing,
+                || {
+                    self.connections
+                        .confirm_input_subscription(&node, &request.connection_generation)
+                },
+            )
+            .await;
+        // An Operator who observes the durable row first may already have
+        // started a conservative wait. Neither observation precedes commit.
+        let event_id = self
+            .connections
+            .observe_committed_input_admission(&delivery, committed, Instant::now)
+            .map_err(|error| match error {
+                LedgerError::DeliveryTransition(
+                    azami_formation::TransitionError::InvalidDeliveryDestination,
+                ) => ConnectError::failed_precondition("delivery_destination_changed"),
+                error => delivery_receipt_error(error.into()),
+            })?
+            .ok_or_else(|| delivery_receipt_error(DeliveryReceiptError::UnknownDelivery))?;
+        Response::ok(BeginDeliveryInputResponse {
+            admission_event_id: event_id,
+            validity_ms: u64::try_from(timing.0).expect("validated input lease"),
             ..Default::default()
         })
     }
@@ -1186,7 +1403,10 @@ impl WorkerService for WorkerTransport {
         let request = request.to_owned_message();
         if !self
             .connections
-            .capabilities(&node, &request.connection_generation)?
+            .capabilities(&node, &request.connection_generation)
+            .map_err(|_| {
+                delivery_receipt_error(LedgerError::WorkerDeliveryConnectionExpired.into())
+            })?
             .iter()
             .any(|id| id == WORKER_DELIVERY_OFFERS_CAPABILITY)
         {
@@ -1200,11 +1420,49 @@ impl WorkerService for WorkerTransport {
                 DeliveryDeferralReason::NoEligibleNativeRoute
             }
             Some(WireReason::BindingChanged) => DeliveryDeferralReason::BindingChanged,
+            Some(WireReason::WorkerAtCapacity) => DeliveryDeferralReason::WorkerAtCapacity,
             _ => {
                 return Err(ConnectError::invalid_argument(
                     "Invalid Delivery deferral reason",
                 ));
             }
+        };
+        let admission_event_id =
+            (!request.admission_event_id.is_empty()).then_some(request.admission_event_id.as_str());
+        let non_submission = match request.non_submission.as_option() {
+            Some(details) if reason == DeliveryDeferralReason::NoEligibleNativeRoute => {
+                use azami_formation::{
+                    DeliveryNativeRoute as Route, DeliveryNonSubmissionReason as Reason,
+                };
+                use azami_protocol::azami::v1::{
+                    DeliveryNativeRoute as WireRoute,
+                    DeliveryNonSubmissionReason as WireNonSubmission,
+                };
+                let invalid = || delivery_receipt_error(DeliveryReceiptError::InvalidCommand);
+                let route = match details.route.as_known() {
+                    Some(WireRoute::SessionQueue) => Route::SessionQueue,
+                    Some(WireRoute::SessionSocket) => Route::SessionSocket,
+                    _ => return Err(invalid()),
+                };
+                let reason = match details.reason.as_known() {
+                    Some(WireNonSubmission::DeadlineExpired) => Reason::DeadlineExpired,
+                    Some(WireNonSubmission::SessionMismatch) => Reason::SessionMismatch,
+                    Some(WireNonSubmission::RejectedBeforeInput) => Reason::RejectedBeforeInput,
+                    Some(WireNonSubmission::Unavailable) => Reason::Unavailable,
+                    _ => return Err(invalid()),
+                };
+                if admission_event_id.is_some_and(|id| id.trim().is_empty())
+                    || (admission_event_id.is_none() && reason != Reason::DeadlineExpired)
+                {
+                    return Err(invalid());
+                }
+                Some(azami_formation::DeliveryNonSubmissionReport {
+                    admission_event_id,
+                    details: azami_formation::DeliveryNonSubmission { route, reason },
+                })
+            }
+            None if admission_event_id.is_none() => None,
+            _ => return Err(delivery_receipt_error(DeliveryReceiptError::InvalidCommand)),
         };
         let id = DeliveryId(request.delivery_id);
         let command = DeliveryCommand {
@@ -1214,9 +1472,22 @@ impl WorkerService for WorkerTransport {
         };
         let event_id = self
             .lifecycle
-            .defer_delivery(&node, &command, &request.connection_generation, reason)
+            .defer_delivery_checked(
+                &node,
+                &command,
+                &request.connection_generation,
+                reason,
+                non_submission,
+                || {
+                    self.connections
+                        .confirm_delivery_generation(&node, &request.connection_generation)
+                },
+            )
             .await
             .map_err(delivery_receipt_error)?;
+        if admission_event_id.is_some() {
+            self.connections.forget_input_admission(&id);
+        }
         Response::ok(ReportDeliveryDeferralResponse {
             event_id,
             ..Default::default()
@@ -1289,9 +1560,18 @@ impl WorkerService for WorkerTransport {
         };
         let event_id = self
             .lifecycle
-            .record_delivery_receipt(&node, &command, source_at, evidence)
+            .record_delivery_receipt_checked(&node, &command, source_at, evidence, || {
+                self.connections
+                    .confirm_delivery_generation(&node, generation)
+            })
             .await
-            .map_err(delivery_receipt_error)?;
+            .map_err(|error| match error {
+                DeliveryReceiptError::Ledger(LedgerError::DeliveryTransition(
+                    azami_formation::TransitionError::InvalidReceiptEvidence,
+                )) => ConnectError::failed_precondition("delivery_receipt_evidence_invalid"),
+                error => delivery_receipt_error(error),
+            })?;
+        self.connections.forget_input_admission(&delivery);
         Response::ok(RecordDeliveryReceiptResponse {
             event_id,
             ..Default::default()
@@ -1325,7 +1605,9 @@ fn delivery_receipt_error(error: DeliveryReceiptError) -> ConnectError {
         DeliveryReceiptError::UnknownDelivery => ConnectError::not_found("Delivery is unavailable"),
         DeliveryReceiptError::Ledger(error) => match error {
             LedgerError::CommandConflict => ConnectError::already_exists(error.code()),
-            LedgerError::DeliveryTransition(_) | LedgerError::EventKindUnavailable => {
+            LedgerError::DeliveryTransition(_)
+            | LedgerError::EventKindUnavailable
+            | LedgerError::WorkerDeliveryConnectionExpired => {
                 ConnectError::failed_precondition(error.code())
             }
             LedgerError::ContainsSecret => ConnectError::invalid_argument(error.code()),
@@ -1504,6 +1786,7 @@ mod tests {
             vec![
                 WORKER_OBSERVATIONS_CAPABILITY.into(),
                 WORKER_DELIVERY_OFFERS_CAPABILITY.into(),
+                WORKER_DELIVERY_INPUT_CAPABILITY.into(),
             ],
         );
         let mut subscription = connections.subscribe("node", "generation").unwrap();
@@ -2238,6 +2521,7 @@ id = 'worker'
             vec![
                 WORKER_OBSERVATIONS_CAPABILITY.into(),
                 WORKER_DELIVERY_OFFERS_CAPABILITY.into(),
+                WORKER_DELIVERY_INPUT_CAPABILITY.into(),
             ]
         };
         transport.connections.connect(
@@ -3120,6 +3404,48 @@ id = 'worker'
         assert_eq!(ended.status(), StatusCode::FORBIDDEN);
         assert!(!ended.headers().contains_key(MEMBER_CREDENTIAL_HEADER));
 
+        for (rpc, request) in [
+            (
+                "FormationService/CreateAssignment",
+                connectrpc::codec::encode_proto(
+                    &azami_protocol::azami::v1::CreateAssignmentRequest {
+                        run_id: run_id.0.clone(),
+                        command_id: "ended-assign".into(),
+                        ..Default::default()
+                    },
+                )
+                .unwrap(),
+            ),
+            (
+                "FormationService/SubmitReport",
+                connectrpc::codec::encode_proto(&azami_protocol::azami::v1::SubmitReportRequest {
+                    assignment_id: "ended-assignment".into(),
+                    command_id: "ended-report".into(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            ),
+            (
+                "FormationService/ListAssignmentReports",
+                connectrpc::codec::encode_proto(&ListAssignmentReportsRequest {
+                    run_id: run_id.0.clone(),
+                    assignment_id: "ended-assignment".into(),
+                    ..ListAssignmentReportsRequest::default()
+                })
+                .unwrap(),
+            ),
+        ] {
+            let rejected = unary(rpc, coordinator).body(request).send().await.unwrap();
+            assert_eq!(rejected.status(), StatusCode::UNAUTHORIZED, "{rpc}");
+            let error = rejected.text().await.unwrap();
+            assert!(error.contains("run_ended"), "{rpc}: {error}");
+            assert!(error.contains("azami.v1.MemberRunEnded"), "{rpc}: {error}");
+        }
+        assert_eq!(
+            transport.storage.read_run_events(&run_id).await.unwrap(),
+            records
+        );
+
         // Revocation in storage must still win if the in-memory Node has
         // not yet observed it.
         assert!(
@@ -3144,10 +3470,30 @@ id = 'worker'
 
     #[tokio::test]
     async fn receipt_rpc_replays_an_existing_receipt_after_reconnect() {
+        delivery_worker_rpc(DeliveryWorkerRpcCase::Receipt).await;
+    }
+
+    #[tokio::test]
+    async fn deferral_rpc_requires_the_original_admission_and_replays_it_once() {
+        delivery_worker_rpc(DeliveryWorkerRpcCase::NoInput).await;
+    }
+
+    #[tokio::test]
+    async fn input_rpc_distinguishes_assignment_closure_from_run_end() {
+        delivery_worker_rpc(DeliveryWorkerRpcCase::Closure).await;
+    }
+
+    enum DeliveryWorkerRpcCase {
+        Receipt,
+        NoInput,
+        Closure,
+    }
+
+    async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
         use azami_application::{InitialSeating, RunCommand, SeatingCommand};
         use azami_formation::{
-            Assignment, AssignmentId, FormationDefinition, RoleId, RunEvent, RunStart,
-            RunTransition, SeatBinding, SeatingActor, SeatingChange,
+            Assignment, AssignmentId, FormationDefinition, ReportId, ReportKind, RoleId, RunEvent,
+            RunStart, RunTransition, SeatBinding, SeatingActor, SeatingChange,
         };
         use azami_protocol::azami::v1::{DeliveryReceipt, RecordDeliveryReceiptResponseOwnedView};
         use azami_storage::{LedgerActor, MigrationMode, NewLedgerEvent};
@@ -3207,6 +3553,12 @@ id = 'worker'
             |_| true,
         ).await.unwrap();
         let assignment = AssignmentId("assignment".into());
+        let coordinator = RunPrincipal::Member {
+            run: run.clone(),
+            member: member.clone(),
+            role,
+            binding: binding.clone(),
+        };
         transport
             .lifecycle
             .assign(
@@ -3215,12 +3567,7 @@ id = 'worker'
                     command_id: "assign",
                     occurred_at: 2,
                 },
-                &RunPrincipal::Member {
-                    run: run.clone(),
-                    member: member.clone(),
-                    role,
-                    binding: binding.clone(),
-                },
+                &coordinator,
                 Assignment {
                     id: assignment.clone(),
                     member,
@@ -3245,11 +3592,46 @@ id = 'worker'
                     run: run.clone(),
                     transition: RunTransition::RegisterDelivery {
                         delivery: delivery.clone(),
-                        assignment,
+                        assignment: assignment.clone(),
                         destination: binding,
                     },
                 },
             }])
+            .await
+            .unwrap();
+        storage
+            .append_run_command(&[NewLedgerEvent {
+                event_id: "offer".into(),
+                occurred_at: 3,
+                source_at: None,
+                actor: LedgerActor::default(),
+                node_id: Some("node".into()),
+                command_id: Some("reserve-offer".into()),
+                causation_id: None,
+                event: RunEvent {
+                    run: run.clone(),
+                    transition: RunTransition::ReserveDeliveryOffer {
+                        delivery: delivery.clone(),
+                        generation: "before".into(),
+                    },
+                },
+            }])
+            .await
+            .unwrap();
+        let bind_event_id = transport
+            .lifecycle
+            .bind_delivery_session(
+                "node",
+                &DeliveryCommand {
+                    command_id: "bind",
+                    delivery: &delivery,
+                    occurred_at: 3,
+                },
+                DeliveryHookEvidence {
+                    session_id: "session".into(),
+                    token_digest: [7; 32],
+                },
+            )
             .await
             .unwrap();
         let router = Arc::clone(&transport).router(false);
@@ -3290,9 +3672,178 @@ id = 'worker'
                 ReceiptSource::Worker.into(),
             )
         };
-        transport
-            .connections
-            .connect("node", "before", WorkerResources::default(), Vec::new());
+        transport.connections.connect(
+            "node",
+            "before",
+            WorkerResources::default(),
+            vec![
+                WORKER_DELIVERY_INPUT_CAPABILITY.into(),
+                WORKER_DELIVERY_OFFERS_CAPABILITY.into(),
+            ],
+        );
+        let begin = |session_id: &str| {
+            http.post(format!(
+                "{origin}/azami.v1.WorkerService/BeginDeliveryInput"
+            ))
+            .bearer_auth(credential)
+            .header("content-type", "application/proto")
+            .header("connect-protocol-version", "1")
+            .body(
+                connectrpc::codec::encode_proto(&BeginDeliveryInputRequest {
+                    delivery_id: delivery.0.clone(),
+                    expected_session_id: session_id.into(),
+                    connection_generation: "before".into(),
+                    bind_event_id: bind_event_id.clone(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+        };
+        assert_eq!(
+            begin("session").await.unwrap().status(),
+            StatusCode::BAD_REQUEST
+        );
+        let _subscription = transport.connections.subscribe("node", "before").unwrap();
+        assert_eq!(
+            begin("different-session").await.unwrap().status(),
+            StatusCode::BAD_REQUEST
+        );
+        if matches!(case, DeliveryWorkerRpcCase::Closure) {
+            let command = |id| RunCommand {
+                run: &run,
+                command_id: id,
+                occurred_at: 4,
+            };
+            transport
+                .lifecycle
+                .report(
+                    &command("result"),
+                    &coordinator,
+                    &assignment,
+                    ReportId("result".into()),
+                    ReportKind::Result,
+                )
+                .await
+                .unwrap();
+            transport
+                .lifecycle
+                .close_assignment(&command("close"), &coordinator, &assignment)
+                .await
+                .unwrap();
+            let closed = begin("session").await.unwrap();
+            assert_eq!(closed.status(), StatusCode::BAD_REQUEST);
+            assert!(
+                closed
+                    .text()
+                    .await
+                    .unwrap()
+                    .contains("assignment_already_closed")
+            );
+            transport
+                .lifecycle
+                .end(&command("end"), &coordinator)
+                .await
+                .unwrap();
+            let ended = begin("session").await.unwrap();
+            assert_eq!(ended.status(), StatusCode::BAD_REQUEST);
+            assert!(ended.text().await.unwrap().contains("run_ended"));
+            server.abort();
+            assert!(server.await.unwrap_err().is_cancelled());
+            return;
+        }
+        let admitted = begin("session").await.unwrap();
+        assert_eq!(admitted.status(), StatusCode::OK);
+        let admitted = azami_protocol::azami::v1::BeginDeliveryInputResponseOwnedView::decode(
+            admitted.bytes().await.unwrap(),
+        )
+        .unwrap();
+        assert!(!admitted.view().admission_event_id.is_empty());
+        assert_eq!(
+            admitted.view().validity_ms,
+            u64::try_from(transport.delivery_input_timing.millis().0).unwrap(),
+        );
+        assert_eq!(
+            begin("session").await.unwrap().status(),
+            StatusCode::BAD_REQUEST
+        );
+        if matches!(case, DeliveryWorkerRpcCase::NoInput) {
+            use azami_protocol::azami::v1::{
+                DeliveryDeferralReason as WireReason, ReportDeliveryDeferralResponseOwnedView,
+            };
+
+            let defer = |event_id: &str, reason: WireReason| {
+                http.post(format!(
+                    "{origin}/azami.v1.WorkerService/ReportDeliveryDeferral"
+                ))
+                .bearer_auth(credential)
+                .header("content-type", "application/proto")
+                .header("connect-protocol-version", "1")
+                .body(
+                    connectrpc::codec::encode_proto(&ReportDeliveryDeferralRequest {
+                        command_id: "deferral".into(),
+                        delivery_id: delivery.0.clone(),
+                        connection_generation: "before".into(),
+                        reason: reason.into(),
+                        admission_event_id: event_id.to_owned(),
+                        non_submission: azami_protocol::azami::v1::DeliveryNonSubmission {
+                            route: azami_protocol::azami::v1::DeliveryNativeRoute::SessionQueue.into(),
+                            reason: azami_protocol::azami::v1::DeliveryNonSubmissionReason::RejectedBeforeInput.into(),
+                            ..Default::default()
+                        }.into(),
+                        ..Default::default()
+                    })
+                    .unwrap(),
+                )
+                .send()
+            };
+            let reason = WireReason::NoEligibleNativeRoute;
+            let admission_id = admitted.view().admission_event_id;
+            let wrong = defer(&bind_event_id, reason).await.unwrap();
+            assert_eq!(wrong.status(), StatusCode::BAD_REQUEST);
+            assert!(
+                wrong
+                    .text()
+                    .await
+                    .unwrap()
+                    .contains("delivery_invalid_transition")
+            );
+            let wrong_reason = defer(admission_id, WireReason::BindingChanged)
+                .await
+                .unwrap();
+            assert_eq!(wrong_reason.status(), StatusCode::BAD_REQUEST);
+            assert!(
+                wrong_reason
+                    .text()
+                    .await
+                    .unwrap()
+                    .contains("Invalid Delivery command")
+            );
+
+            let first = defer(admission_id, reason)
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+            let first =
+                ReportDeliveryDeferralResponseOwnedView::decode(first.bytes().await.unwrap())
+                    .unwrap();
+            let retry = defer(admission_id, reason)
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+            let retry =
+                ReportDeliveryDeferralResponseOwnedView::decode(retry.bytes().await.unwrap())
+                    .unwrap();
+            assert_eq!(first.view().event_id, retry.view().event_id);
+            let projection = transport.lifecycle.load_run(&run).await.unwrap().unwrap();
+            assert!(!projection.delivery_is_pending(&delivery));
+            assert!(projection.delivery_receipts(&delivery).is_empty());
+            server.abort();
+            assert!(server.await.unwrap_err().is_cancelled());
+            return;
+        }
         let first = received("before").await.unwrap();
         assert_eq!(first.status(), StatusCode::OK);
         let first =
@@ -3301,10 +3852,35 @@ id = 'worker'
         transport
             .connections
             .connect("node", "after", WorkerResources::default(), Vec::new());
-        assert_eq!(
-            received("before").await.unwrap().status(),
-            StatusCode::BAD_REQUEST
-        );
+        let expired_receipt = received("before").await.unwrap();
+        let expired_bind = http
+            .post(format!(
+                "{origin}/azami.v1.WorkerService/BindDeliverySession"
+            ))
+            .bearer_auth(credential)
+            .header("content-type", "application/proto")
+            .header("connect-protocol-version", "1")
+            .body(
+                connectrpc::codec::encode_proto(&BindDeliverySessionRequest {
+                    delivery_id: delivery.0.clone(),
+                    connection_generation: "before".into(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap();
+        for rejected in [expired_receipt, expired_bind] {
+            assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+            assert!(
+                rejected
+                    .text()
+                    .await
+                    .unwrap()
+                    .contains("worker_delivery_connection_expired")
+            );
+        }
         assert_eq!(
             send(
                 "after",
@@ -3315,6 +3891,15 @@ id = 'worker'
             .unwrap()
             .status(),
             StatusCode::BAD_REQUEST,
+        );
+        let expired = begin("session").await.unwrap();
+        assert_eq!(expired.status(), StatusCode::BAD_REQUEST);
+        assert!(
+            expired
+                .text()
+                .await
+                .unwrap()
+                .contains("worker_delivery_connection_expired")
         );
         let retry = received("after").await.unwrap();
         assert_eq!(retry.status(), StatusCode::OK);
@@ -3328,6 +3913,88 @@ id = 'worker'
         assert_eq!(stored.event_id, first.view().event_id);
         server.abort();
         assert!(server.await.unwrap_err().is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn an_old_subscribed_worker_cannot_reserve_assignment_input() {
+        let connections = Arc::new(WorkerConnections::new(Duration::from_secs(30)));
+        connections.connect(
+            "node",
+            "legacy",
+            WorkerResources::default(),
+            vec![WORKER_DELIVERY_OFFERS_CAPABILITY.into()],
+        );
+        let _subscription = connections.subscribe("node", "legacy").unwrap();
+        assert!(matches!(
+            connections.reserve_assignment_offer(&SeatBinding {
+                node_id: "node".into(),
+                pane_id: "pane".into(),
+                session_id: "session".into(),
+            }),
+            Err(DeliveryDeferralReason::NoEligibleNativeRoute)
+        ));
+    }
+
+    #[test]
+    fn failed_admission_commit_does_not_start_the_next_permits_lease() {
+        let connections = WorkerConnections::new(Duration::from_secs(5));
+        let delivery = DeliveryId("delivery".into());
+        assert_eq!(
+            connections.observe_committed_input_admission(
+                &delivery,
+                Err(LedgerError::Write),
+                || panic!("a failed commit has no admission timestamp"),
+            ),
+            Err(LedgerError::Write),
+        );
+        assert_eq!(
+            connections.observe_committed_input_admission(&delivery, Ok(None), || panic!(
+                "a missing Delivery has no admission timestamp"
+            ),),
+            Ok(None),
+        );
+        let committed_at = Instant::now() + Duration::from_secs(10);
+        assert_eq!(
+            connections.observe_committed_input_admission(
+                &delivery,
+                Ok(Some("event".into())),
+                || committed_at,
+            ),
+            Ok(Some("event".into()))
+        );
+
+        let wall_clock_after_jump = 30_000;
+        let check = |now| {
+            connections.confirm_input_lease(&delivery, 10_000, 16_001, wall_clock_after_jump, now)
+        };
+        assert!(matches!(
+            check(committed_at + Duration::from_secs(1)),
+            Err(LedgerError::DeliveryTransition(
+                azami_formation::TransitionError::DeliveryInputLeaseActive { .. }
+            ))
+        ));
+        assert_eq!(check(committed_at + Duration::from_millis(6001)), Ok(()));
+    }
+
+    #[test]
+    fn wall_clock_jump_cannot_expire_a_live_or_rediscovered_input_permit() {
+        let issued = Instant::now();
+        let delivery = DeliveryId("delivery".into());
+        let original = WorkerConnections::new(Duration::from_secs(5));
+        original.note_input_admission(&delivery, issued);
+        let restarted = WorkerConnections::new(Duration::from_secs(5));
+        let rediscovered = issued + Duration::from_millis(800);
+        let wall_jump = 20_000;
+        for (connections, observed) in [(&original, issued), (&restarted, rediscovered)] {
+            let check = |now| connections.confirm_input_lease(&delivery, 100, 6101, wall_jump, now);
+            assert!(
+                matches!(check(observed), Err(LedgerError::DeliveryTransition(
+                azami_formation::TransitionError::DeliveryInputLeaseActive { abandon_after_ms }
+            )) if abandon_after_ms > wall_jump)
+            );
+            assert!(check(observed + Duration::from_millis(6000)).is_err());
+            assert_eq!(check(observed + Duration::from_millis(6001)), Ok(()));
+        }
     }
 
     #[tokio::test]
@@ -3348,9 +4015,9 @@ id = 'worker'
             [WORKER_CONNECTION_CAPABILITY]
         );
         assert_eq!(connections.resources("node", "before").unwrap(), resources);
-        assert!(!connections.offer("node", "before", Delivery::default()));
+        assert!(!connections.send_test_delivery("node", "before", Delivery::default()));
         let mut before = connections.subscribe("node", "before").unwrap();
-        assert!(connections.offer("node", "before", Delivery::default()));
+        assert!(connections.send_test_delivery("node", "before", Delivery::default()));
         connections.connect("node", "after", resources, Vec::new());
         assert!(connections.capabilities("node", "before").is_err());
         assert!(
@@ -3360,13 +4027,13 @@ id = 'worker'
                 .is_empty()
         );
         assert!(before.next().await.is_none());
-        assert!(!connections.offer("node", "before", Delivery::default()));
+        assert!(!connections.send_test_delivery("node", "before", Delivery::default()));
 
         let mut after = connections.subscribe("node", "after").unwrap();
-        assert!(connections.offer("node", "after", Delivery::default()));
+        assert!(connections.send_test_delivery("node", "after", Delivery::default()));
         assert!(after.next().await.unwrap().is_ok());
         drop(after);
-        assert!(!connections.offer("node", "after", Delivery::default()));
+        assert!(!connections.send_test_delivery("node", "after", Delivery::default()));
         assert!(connections.renew("node", "after").is_err());
     }
     #[tokio::test]
@@ -3471,7 +4138,7 @@ id = 'worker'
         connections.connect("node", "expired", WorkerResources::default(), Vec::new());
         assert!(connections.renew("node", "expired").is_err());
         assert!(connections.subscribe("node", "expired").is_err());
-        assert!(!connections.offer("node", "expired", Delivery::default()));
+        assert!(!connections.send_test_delivery("node", "expired", Delivery::default()));
     }
     #[tokio::test]
     async fn the_wrong_scope_does_not_consume_a_worker_pairing_link() {

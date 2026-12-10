@@ -46,7 +46,13 @@ pub fn router(lifecycle: Arc<RunLifecycle>) -> Router {
         .route_service("/azami.v1.FormationService/ListAssignmentReports", service)
 }
 
+#[derive(Clone)]
+pub(crate) struct EndedMember;
+
 fn principal(ctx: &RequestContext) -> Result<&RunPrincipal, ConnectError> {
+    if ctx.extensions().get::<EndedMember>().is_some() {
+        return Err(crate::workers::MemberAuthFailure::RunEnded.rpc_error());
+    }
     ctx.extensions()
         .get::<RunPrincipal>()
         .ok_or_else(|| ConnectError::unauthenticated("Formation credential required"))
@@ -123,6 +129,7 @@ fn wire_receipt(evidence: DeliveryReadReceipt) -> DeliveryReceipt {
         stage: stage.into(),
         source: source.into(),
         event_id: receipt.event_id,
+        after_run_end: receipt.after_run_end,
         ..DeliveryReceipt::default()
     };
     let recorded = wire.occurred_at.get_or_insert_default();
@@ -157,11 +164,36 @@ fn wire_deferral(notice: azami_application::DeliveryDeferralNotice) -> DeliveryD
         Reason::ObservationUnavailable => DeliveryDeferralReason::ObservationUnavailable,
         Reason::BindingChanged => DeliveryDeferralReason::BindingChanged,
         Reason::NoEligibleNativeRoute => DeliveryDeferralReason::NoEligibleNativeRoute,
+        Reason::WorkerAtCapacity => DeliveryDeferralReason::WorkerAtCapacity,
     };
+    let non_submission = notice.non_submission.map(|details| {
+        use azami_formation::{
+            DeliveryNativeRoute as Route, DeliveryNonSubmissionReason as Reason,
+        };
+        use azami_protocol::azami::v1::{
+            DeliveryNativeRoute, DeliveryNonSubmission, DeliveryNonSubmissionReason,
+        };
+        let route = match details.route {
+            Route::SessionQueue => DeliveryNativeRoute::SessionQueue,
+            Route::SessionSocket => DeliveryNativeRoute::SessionSocket,
+        };
+        let reason = match details.reason {
+            Reason::DeadlineExpired => DeliveryNonSubmissionReason::DeadlineExpired,
+            Reason::SessionMismatch => DeliveryNonSubmissionReason::SessionMismatch,
+            Reason::RejectedBeforeInput => DeliveryNonSubmissionReason::RejectedBeforeInput,
+            Reason::Unavailable => DeliveryNonSubmissionReason::Unavailable,
+        };
+        DeliveryNonSubmission {
+            route: route.into(),
+            reason: reason.into(),
+            ..Default::default()
+        }
+    });
     DeliveryDeferralNotice {
         delivery_id: notice.delivery.0,
         assignment_id: notice.assignment.0,
         reason: reason.into(),
+        non_submission: non_submission.into(),
         ..Default::default()
     }
 }

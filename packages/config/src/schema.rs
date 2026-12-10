@@ -115,6 +115,40 @@ impl ServerCredentialLifetimes {
     }
 }
 
+/// Server-side limits for one native Delivery input admission.
+#[derive(Debug, Clone, Copy)]
+pub struct DeliveryInputTiming {
+    lease_ms: i64,
+    grace_ms: i64,
+}
+
+impl Default for DeliveryInputTiming {
+    fn default() -> Self {
+        Self {
+            lease_ms: 5_000,
+            grace_ms: 1_000,
+        }
+    }
+}
+
+impl DeliveryInputTiming {
+    /// Apply deployment overrides within the supported bounds.
+    pub fn resolve(lease_ms: Option<i64>, grace_ms: Option<i64>) -> Option<Self> {
+        let defaults = Self::default();
+        let lease_ms = lease_ms.unwrap_or(defaults.lease_ms);
+        let grace_ms = grace_ms.unwrap_or(defaults.grace_ms);
+        if !(1..=60_000).contains(&lease_ms) || !(0..=60_000).contains(&grace_ms) {
+            return None;
+        }
+        Some(Self { lease_ms, grace_ms })
+    }
+
+    /// The lease and server grace period, in milliseconds.
+    pub const fn millis(self) -> (i64, i64) {
+        (self.lease_ms, self.grace_ms)
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClientConfig {
@@ -261,6 +295,8 @@ pub struct ServerFileConfig {
     pub member_credential_ttl_ms: Option<u64>,
     pub worker_pairing_link_ttl_ms: Option<u64>,
     pub worker_lease_timeout_ms: Option<NonZeroU64>,
+    pub delivery_input_lease_ms: Option<i64>,
+    pub delivery_input_grace_ms: Option<i64>,
 }
 
 impl std::fmt::Debug for ServerFileConfig {
@@ -276,6 +312,8 @@ impl ServerFileConfig {
         self.member_credential_ttl_ms.is_some()
             || self.worker_pairing_link_ttl_ms.is_some()
             || self.worker_lease_timeout_ms.is_some()
+            || self.delivery_input_lease_ms.is_some()
+            || self.delivery_input_grace_ms.is_some()
     }
 
     pub(crate) fn has_legacy_settings(&self) -> bool {

@@ -12,13 +12,15 @@ use azami_application::{
     RunLifecycle, RunPrincipal, SeatingCommand,
 };
 use azami_formation::{
-    Assignment, AssignmentId, FormationDefinition, MemberId, ReportId, ReportKind, RoleId, Run,
-    RunId, RunStart, SeatBinding, SeatingChange,
+    Assignment, AssignmentId, DeliveryId, FormationDefinition, MemberId, ReportId, ReportKind,
+    RoleId, Run, RunId, RunStart, SeatBinding, SeatingChange, TransitionError,
 };
 use azami_protocol::azami::v1::{
-    ApplySeatingPlanRequest, ApplySeatingPlanResponse, CloseAssignmentRequest,
-    CloseAssignmentResponse, CreateAssignmentRequest, CreateAssignmentResponse, Delivery,
-    DeliveryAction, EndRunRequest, EndRunResponse, FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC,
+    AbandonDeliveryInputRequest, AbandonDeliveryInputResponse, ApplySeatingPlanRequest,
+    ApplySeatingPlanResponse, CloseAssignmentRequest, CloseAssignmentResponse,
+    CreateAssignmentRequest, CreateAssignmentResponse, Delivery, DeliveryAction,
+    DeliveryInputLeaseActive, EndRunRequest, EndRunResponse,
+    FORMATION_SERVICE_ABANDON_DELIVERY_INPUT_SPEC, FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC,
     FORMATION_SERVICE_CLOSE_ASSIGNMENT_SPEC, FORMATION_SERVICE_CREATE_ASSIGNMENT_SPEC,
     FORMATION_SERVICE_END_RUN_SPEC, FORMATION_SERVICE_READ_PICKER_VIEW_SPEC,
     FORMATION_SERVICE_START_RUN_SPEC, FORMATION_SERVICE_SUBMIT_REPORT_SPEC, Message, PickerSeat,
@@ -28,7 +30,9 @@ use azami_protocol::azami::v1::{
 };
 use azami_protocol::start_run_id;
 use azami_storage::LedgerError;
-use connectrpc::{ConnectError, RequestContext, Response, ServiceResult, handler::FnHandler};
+use connectrpc::{
+    ConnectError, ErrorDetail, RequestContext, Response, ServiceResult, handler::FnHandler,
+};
 use sha2::{Digest as _, Sha256};
 
 use crate::{WorkerConnections, config::TokenHashes, workers::SeatingBindingRejection};
@@ -41,6 +45,7 @@ pub(crate) fn router(
     let start = FORMATION_SERVICE_START_RUN_SPEC;
     let view = FORMATION_SERVICE_READ_PICKER_VIEW_SPEC;
     let end = FORMATION_SERVICE_END_RUN_SPEC;
+    let abandon = FORMATION_SERVICE_ABANDON_DELIVERY_INPUT_SPEC;
     let seat = FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC;
     let assign = FORMATION_SERVICE_CREATE_ASSIGNMENT_SPEC;
     let close = FORMATION_SERVICE_CLOSE_ASSIGNMENT_SPEC;
@@ -81,6 +86,19 @@ pub(crate) fn router(
                     move |context, request| {
                         let lifecycle = Arc::clone(&lifecycle);
                         async move { end_run(&lifecycle, hashes, context, request).await }
+                    }
+                }),
+            )
+            .route(
+                abandon.service(),
+                abandon.method(),
+                FnHandler::new({
+                    let lifecycle = Arc::clone(&lifecycle);
+                    let workers = Arc::clone(&workers);
+                    move |context, request| {
+                        let lifecycle = Arc::clone(&lifecycle);
+                        let workers = Arc::clone(&workers);
+                        async move { abandon_delivery_input(&lifecycle, &workers, hashes, context, request).await }
                     }
                 }),
             )
@@ -135,6 +153,7 @@ pub(crate) fn router(
         .route_service(start.procedure, service.clone())
         .route_service(view.procedure, service.clone())
         .route_service(end.procedure, service.clone())
+        .route_service(abandon.procedure, service.clone())
         .route_service(assign.procedure, service.clone())
         .route_service(close.procedure, service.clone())
         .route_service(report.procedure, service.clone())
@@ -349,7 +368,7 @@ async fn create_assignment(
     let summary = assignment.summary.clone();
     let member = assignment.member.0.clone();
     let mut reservation = None;
-    lifecycle
+    let result = lifecycle
         .assign_with_delivery(
             &RunCommand {
                 run: &run,
@@ -367,9 +386,12 @@ async fn create_assignment(
         )
         .await
         .map_err(command_error)?;
-    if let Some((reserved, destination)) = reservation {
+    let delivery = DeliveryId(format!("delivery:{}", request.command_id));
+    if let Some((reserved, destination)) = reservation
+        && result.projection.delivery_is_pending(&delivery)
+    {
         let offer = Delivery {
-            delivery_id: format!("delivery:{}", request.command_id),
+            delivery_id: delivery.0,
             run_id: run.0.clone(),
             assignment_id: id.clone(),
             member_id: member,
@@ -583,19 +605,51 @@ async fn end_run(
     }))
 }
 
+async fn abandon_delivery_input(
+    lifecycle: &RunLifecycle,
+    workers: &WorkerConnections,
+    hashes: TokenHashes,
+    context: RequestContext,
+    request: AbandonDeliveryInputRequest,
+) -> ServiceResult<AbandonDeliveryInputResponse> {
+    let principal = principal(hashes, &context).await?;
+    let delivery = DeliveryId(request.delivery_id);
+    lifecycle
+        .abandon_delivery_input(
+            &RunCommand {
+                run: &RunId(request.run_id),
+                command_id: &request.command_id,
+                occurred_at: now()?,
+            },
+            &principal,
+            delivery.clone(),
+            request.reason,
+            |admitted_at, deadline, now| {
+                workers.confirm_input_lease(
+                    &delivery,
+                    admitted_at,
+                    deadline,
+                    now,
+                    tokio::time::Instant::now(),
+                )
+            },
+        )
+        .await
+        .map_err(command_error)?;
+    workers.forget_input_admission(&delivery);
+    Ok(Response::new(AbandonDeliveryInputResponse {
+        delivery_id: delivery.0,
+        ..Default::default()
+    }))
+}
+
 async fn principal(
     hashes: TokenHashes,
     context: &RequestContext,
 ) -> Result<azami_application::RunPrincipal, ConnectError> {
     crate::authenticated_principal(hashes, context.headers(), context.extensions())
         .await
-        .map_err(|status| {
-            if status == axum::http::StatusCode::SERVICE_UNAVAILABLE {
-                ConnectError::unavailable("Member authorization state unavailable")
-            } else {
-                ConnectError::unauthenticated("Caller credential rejected")
-            }
-        })
+        .map_err(crate::workers::MemberAuthFailure::rpc_error)
 }
 
 fn now() -> Result<i64, ConnectError> {
@@ -677,8 +731,31 @@ fn ledger_error(error: LedgerError) -> ConnectError {
             );
             error
         }
+        LedgerError::DeliveryTransition(TransitionError::DeliveryInputUnresolved {
+            ref delivery,
+        }) => {
+            ConnectError::failed_precondition(error.code()).with_detail(ErrorDetail::from_message(
+                "azami.v1.UnresolvedDeliveryInput",
+                &azami_protocol::azami::v1::UnresolvedDeliveryInput {
+                    delivery_id: delivery.0.clone(),
+                    ..Default::default()
+                },
+            ))
+        }
+        LedgerError::DeliveryTransition(TransitionError::DeliveryInputLeaseActive {
+            abandon_after_ms,
+        }) => {
+            ConnectError::failed_precondition(error.code()).with_detail(ErrorDetail::from_message(
+                "azami.v1.DeliveryInputLeaseActive",
+                &DeliveryInputLeaseActive {
+                    abandon_after_unix_ms: abandon_after_ms,
+                    ..Default::default()
+                },
+            ))
+        }
         LedgerError::CommandConflict
         | LedgerError::AssignmentClosure(_)
+        | LedgerError::DeliveryTransition(_)
         | LedgerError::RunEnded
         | LedgerError::RunHasOpenAssignments
         | LedgerError::EventKindUnavailable
@@ -700,6 +777,27 @@ pub(crate) mod tests {
     use azami_storage::{MigrationMode, Storage};
 
     use super::*;
+
+    #[test]
+    fn closure_error_identifies_the_unresolved_delivery_without_changing_the_code() {
+        let id = DeliveryId("delivery:older".into());
+        let error = ledger_error(LedgerError::DeliveryTransition(
+            TransitionError::DeliveryInputUnresolved {
+                delivery: id.clone(),
+            },
+        ));
+        assert_eq!(error.message.as_deref(), Some("delivery_input_unresolved"));
+        let expected = ErrorDetail::from_message(
+            "azami.v1.UnresolvedDeliveryInput",
+            &azami_protocol::azami::v1::UnresolvedDeliveryInput {
+                delivery_id: id.0,
+                ..Default::default()
+            },
+        );
+        assert_eq!(error.details.len(), 1);
+        assert_eq!(error.details[0].type_url, expected.type_url);
+        assert_eq!(error.details[0].value, expected.value);
+    }
 
     pub(crate) async fn assert_assignment_and_report_rpcs(
         storage: &Storage,

@@ -28,11 +28,16 @@ pub(super) enum GatedEventKind {
     DeliverySessionBound,
     DeliveryReceiptRecorded,
     DeliveryDeferred,
+    DeliveryCapacityDeferred,
     DeliveryOfferReserved,
+    DeliveryInputAdmitted,
+    DeliveryInputAbandoned,
+    DeliveryInputNotSent,
+    DeliveryReceiptAfterEnd,
 }
 
 impl GatedEventKind {
-    const ALL: [Self; 13] = [
+    const ALL: [Self; 18] = [
         Self::RunStartedWithCommunication,
         Self::RunEnded,
         Self::SeatingPlanApplied,
@@ -45,7 +50,12 @@ impl GatedEventKind {
         Self::DeliverySessionBound,
         Self::DeliveryReceiptRecorded,
         Self::DeliveryDeferred,
+        Self::DeliveryCapacityDeferred,
         Self::DeliveryOfferReserved,
+        Self::DeliveryInputAdmitted,
+        Self::DeliveryInputAbandoned,
+        Self::DeliveryInputNotSent,
+        Self::DeliveryReceiptAfterEnd,
     ];
 
     pub(super) const fn name(self) -> &'static str {
@@ -62,7 +72,12 @@ impl GatedEventKind {
             Self::DeliverySessionBound => "delivery_session_bound",
             Self::DeliveryReceiptRecorded => "delivery_receipt_recorded",
             Self::DeliveryDeferred => "delivery_deferred",
+            Self::DeliveryCapacityDeferred => "delivery_capacity_deferred",
             Self::DeliveryOfferReserved => "delivery_offer_reserved",
+            Self::DeliveryInputAdmitted => "delivery_input_admitted",
+            Self::DeliveryInputNotSent => "delivery_input_not_sent",
+            Self::DeliveryInputAbandoned => "delivery_input_abandoned",
+            Self::DeliveryReceiptAfterEnd => "delivery_receipt_after_end",
         }
     }
 }
@@ -264,7 +279,9 @@ async fn begin(pool: &SqlitePool) -> Result<Transaction<'_, Sqlite>, LedgerError
         .map_err(|_| LedgerError::Write)
 }
 
-async fn database_time(transaction: &mut Transaction<'_, Sqlite>) -> Result<i64, LedgerError> {
+pub(super) async fn database_time(
+    transaction: &mut Transaction<'_, Sqlite>,
+) -> Result<i64, LedgerError> {
     sqlx::query_scalar("SELECT CAST(unixepoch('subsec') * 1000 AS INTEGER)")
         .fetch_one(&mut **transaction)
         .await
@@ -292,7 +309,12 @@ mod tests {
             GatedEventKind::DeliverySessionBound.name(),
             GatedEventKind::DeliveryReceiptRecorded.name(),
             GatedEventKind::DeliveryDeferred.name(),
+            GatedEventKind::DeliveryCapacityDeferred.name(),
             GatedEventKind::DeliveryOfferReserved.name(),
+            GatedEventKind::DeliveryInputAdmitted.name(),
+            GatedEventKind::DeliveryInputAbandoned.name(),
+            GatedEventKind::DeliveryInputNotSent.name(),
+            GatedEventKind::DeliveryReceiptAfterEnd.name(),
         ];
         let old_capabilities: Vec<_> = GatedEventKind::ALL
             .into_iter()
@@ -323,6 +345,50 @@ mod tests {
             advertise(pool, &old_capabilities).await,
             Err(LedgerError::ReaderIncompatible)
         ));
+    }
+
+    #[tokio::test]
+    async fn an_old_delivery_reader_allows_binding_but_blocks_input_admission() {
+        let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+        storage.migrate(MigrationMode::Explicit).await.unwrap();
+        let Pool::Sqlite(pool) = &storage.pool else {
+            unreachable!();
+        };
+        let readable: Vec<_> = GatedEventKind::ALL
+            .into_iter()
+            .filter(|kind| {
+                !matches!(
+                    kind,
+                    GatedEventKind::DeliveryInputAdmitted
+                        | GatedEventKind::DeliveryInputAbandoned
+                        | GatedEventKind::DeliveryInputNotSent
+                        | GatedEventKind::DeliveryReceiptAfterEnd
+                )
+            })
+            .map(|kind| (kind.name(), SCHEMA_VERSION))
+            .collect();
+        let _old = advertise(pool, &readable).await.unwrap();
+        let _current = storage.register_ledger_reader().await.unwrap();
+        let mut transaction = begin(pool).await.unwrap();
+        assert_eq!(
+            require_active(
+                &mut transaction,
+                GatedEventKind::DeliverySessionBound.name(),
+                SCHEMA_VERSION,
+            )
+            .await,
+            Ok(())
+        );
+        assert_eq!(
+            require_active(
+                &mut transaction,
+                GatedEventKind::DeliveryInputAdmitted.name(),
+                SCHEMA_VERSION,
+            )
+            .await,
+            Err(LedgerError::EventKindUnavailable)
+        );
+        transaction.rollback().await.unwrap();
     }
 
     #[tokio::test]

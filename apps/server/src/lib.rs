@@ -49,8 +49,32 @@ async fn authorize(
     mut request: Request,
     next: Next,
 ) -> Result<Response, StatusCode> {
-    let principal =
-        authenticated_principal(hashes, request.headers(), request.extensions()).await?;
+    let headers = request.headers();
+    let extensions = request.extensions();
+    let principal = if request.uri().path()
+        == azami_protocol::azami::v1::FORMATION_SERVICE_READ_RUN_STATUS_SPEC.procedure
+    {
+        match bearer_principal(hashes, headers) {
+            Ok(principal) => principal,
+            Err(_) => workers_for_member(extensions)
+                .map_err(workers::MemberAuthFailure::status)?
+                .authenticate_member(headers, true)
+                .await
+                .map_err(workers::MemberAuthFailure::status)?,
+        }
+    } else {
+        match authenticated_principal(hashes, headers, extensions).await {
+            Ok(principal) => principal,
+            Err(workers::MemberAuthFailure::RunEnded)
+                if request.uri().path()
+                    == azami_protocol::azami::v1::FORMATION_SERVICE_LIST_ASSIGNMENT_REPORTS_SPEC.procedure =>
+            {
+                request.extensions_mut().insert(formation_reads::EndedMember);
+                return Ok(next.run(request).await);
+            }
+            Err(error) => return Err(error.status()),
+        }
+    };
     request.extensions_mut().insert(principal);
     Ok(next.run(request).await)
 }
@@ -59,16 +83,24 @@ async fn authenticated_principal(
     hashes: TokenHashes,
     headers: &axum::http::HeaderMap,
     extensions: &axum::http::Extensions,
-) -> Result<RunPrincipal, StatusCode> {
+) -> Result<RunPrincipal, workers::MemberAuthFailure> {
     match bearer_principal(hashes, headers) {
         Ok(principal) => Ok(principal),
         Err(_) => {
-            let workers = extensions
-                .get::<Arc<workers::WorkerTransport>>()
-                .ok_or(StatusCode::UNAUTHORIZED)?;
-            workers.authenticate_member(headers).await
+            workers_for_member(extensions)?
+                .authenticate_member(headers, false)
+                .await
         }
     }
+}
+
+fn workers_for_member(
+    extensions: &axum::http::Extensions,
+) -> Result<&workers::WorkerTransport, workers::MemberAuthFailure> {
+    extensions
+        .get::<Arc<workers::WorkerTransport>>()
+        .map(Arc::as_ref)
+        .ok_or(workers::MemberAuthFailure::Rejected)
 }
 
 fn bearer_principal(
@@ -380,12 +412,15 @@ async fn serve_inner(
         .map_err(io::Error::other)?
         .map_err(io::Error::other)?
         .map(Arc::new);
-    let workers = Arc::new(workers::WorkerTransport::new(
-        Arc::clone(&storage),
-        config.worker_lease_timeout(),
-        config.credential_lifetimes(),
-        config.token_hashes,
-    ));
+    let workers = Arc::new(
+        workers::WorkerTransport::new(
+            Arc::clone(&storage),
+            config.worker_lease_timeout(),
+            config.credential_lifetimes(),
+            config.token_hashes,
+        )
+        .with_delivery_input_timing(config.delivery_input_timing),
+    );
     let lifecycle = Arc::clone(&workers.lifecycle);
     let reads = authenticated_api(
         formation_reads::router(Arc::clone(&lifecycle)),

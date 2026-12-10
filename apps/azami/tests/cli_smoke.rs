@@ -1944,7 +1944,7 @@ mod worker_connection {
         )
         .unwrap()
         .with_delivery_offers()
-        .connect_observing_worker(report())
+        .connect_input_worker(report(), true)
         .await
         .unwrap();
         let target = azami_config::CredentialTarget::new(

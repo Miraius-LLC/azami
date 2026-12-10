@@ -29,10 +29,10 @@ pub use resolve::{
     resolve_display_preference, resolve_worker,
 };
 pub use schema::{
-    CheckMode, CheckRule, CheckSelection, ClientConfig, DeliveryConfig, FormationSelection,
-    Guidance, LanguagePolicy, LocalPolicy, RepositoryConfig, RepositoryShipping, ReviewPolicy,
-    ServerConfig, ServerCredentialLifetimes, ServerFileConfig, ShippingDefaults, SystemConfig,
-    UserConfig,
+    CheckMode, CheckRule, CheckSelection, ClientConfig, DeliveryConfig, DeliveryInputTiming,
+    FormationSelection, Guidance, LanguagePolicy, LocalPolicy, RepositoryConfig,
+    RepositoryShipping, ReviewPolicy, ServerConfig, ServerCredentialLifetimes, ServerFileConfig,
+    ShippingDefaults, SystemConfig, UserConfig,
 };
 use serde::{Deserialize, de::DeserializeOwned};
 use toml::Spanned;
@@ -262,6 +262,12 @@ impl ServerFileConfig {
         self.worker_lease_timeout_ms = newer
             .worker_lease_timeout_ms
             .or(self.worker_lease_timeout_ms);
+        self.delivery_input_lease_ms = newer
+            .delivery_input_lease_ms
+            .or(self.delivery_input_lease_ms);
+        self.delivery_input_grace_ms = newer
+            .delivery_input_grace_ms
+            .or(self.delivery_input_grace_ms);
         self.listen = newer.listen.or(self.listen.take());
         self.health_port = newer.health_port.or(self.health_port);
         self.database_url = newer.database_url.or(self.database_url.take());

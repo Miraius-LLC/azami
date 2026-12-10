@@ -474,15 +474,16 @@ async fn run_worker(
                     std::time::Duration::from_millis(settings.delivery_deadline_ms.value.get());
                 (listener, deadline)
             };
-            #[cfg(unix)]
-            let listener = hook_listener.serve(hook_deadline, async |request| {
-                let connected = worker.lock().expect("Worker connection mutex").clone();
-                if let Some(connected) = connected {
-                    // The server compares the evidence against the durable binding.
-                    let _ = connected.record_delivery_receipt(request).await;
-                }
-            });
-            let connection = azami_worker::run_connection_with_host(
+            let receive_receipt = async || {
+                #[cfg(unix)]
+                return hook_listener
+                    .receive(hook_deadline)
+                    .await
+                    .map_err(|_| ClientError::Unavailable);
+                #[cfg(not(unix))]
+                std::future::pending().await
+            };
+            let result = azami_worker::run_connection_with_input_gate_and_receipts(
                 &client,
                 timing,
                 host,
@@ -490,7 +491,7 @@ async fn run_worker(
                 |connected| {
                     *worker.lock().expect("Worker connection mutex") = Some(connected.clone());
                 },
-                async |delivery| {
+                async |_, delivery| {
                     let connected = worker
                         .lock()
                         .expect("Worker connection mutex")
@@ -498,14 +499,9 @@ async fn run_worker(
                         .ok_or(ClientError::ProtocolIncompatible)?;
                     azami_worker::defer_unroutable_offer(&connected, delivery).await
                 },
-            );
-            #[cfg(unix)]
-            let result = tokio::select! {
-                result = connection => result,
-                _ = listener => Err(ClientError::Unavailable),
-            };
-            #[cfg(not(unix))]
-            let result = connection.await;
+                receive_receipt,
+            )
+            .await;
             result.map_err(|error| Failure::Worker {
                 error,
                 retry_command: deployment.is_none().then_some("azami worker"),

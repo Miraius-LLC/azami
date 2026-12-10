@@ -2,18 +2,22 @@
 
 use std::{
     collections::hash_map::RandomState,
-    future::{Future, pending},
+    future::{Future, pending, poll_fn},
     hash::BuildHasher,
     pin::Pin,
     sync::Arc,
+    task::Poll,
     time::Duration,
 };
 
-use crate::host::ObservationReports;
+use crate::{
+    delivery::{DeliveryInputGate, defer_capacity_offer, defer_unroutable_offer, delivery_refused},
+    host::ObservationReports,
+};
 use azami_agent_runtime::AgentCatalog;
 use azami_client::{
-    Client, ClientError, ConnectedWorker, Delivery, DeliverySubscription, WorkerHandshake,
-    WorkerResources,
+    Client, ClientError, ConnectedWorker, Delivery, DeliveryAction, DeliverySubscription,
+    RecordDeliveryReceiptRequest, WorkerHandshake, WorkerResources,
 };
 use azami_config::WorkerTiming;
 use azami_plugin::WorkerHost;
@@ -37,10 +41,77 @@ pub async fn run_connection(
 pub async fn run_connection_with_host(
     client: &Client,
     timing: WorkerTiming,
+    host: Option<Box<dyn WorkerHost>>,
+    shutdown: impl Future<Output = ()>,
+    on_connected: impl FnMut(&ConnectedWorker),
+    mut deliver: impl AsyncFnMut(Delivery) -> Result<(), ClientError>,
+) -> Result<(), ClientError> {
+    run_connection_inner(
+        client,
+        timing,
+        host,
+        shutdown,
+        on_connected,
+        async |_, offer| deliver(offer).await,
+        (false, async || pending().await),
+    )
+    .await
+}
+
+/// Keep the Worker connected and supply a per-offer gate to native input handlers.
+pub async fn run_connection_with_input_gate(
+    client: &Client,
+    timing: WorkerTiming,
+    host: Option<Box<dyn WorkerHost>>,
+    shutdown: impl Future<Output = ()>,
+    on_connected: impl FnMut(&ConnectedWorker),
+    deliver: impl AsyncFnMut(&DeliveryInputGate, Delivery) -> Result<(), ClientError>,
+) -> Result<(), ClientError> {
+    run_connection_with_input_gate_and_receipts(
+        client,
+        timing,
+        host,
+        shutdown,
+        on_connected,
+        deliver,
+        async || pending().await,
+    )
+    .await
+}
+
+/// Supervise local receipt evidence under the same Worker subscription as input.
+pub async fn run_connection_with_input_gate_and_receipts(
+    client: &Client,
+    timing: WorkerTiming,
+    host: Option<Box<dyn WorkerHost>>,
+    shutdown: impl Future<Output = ()>,
+    on_connected: impl FnMut(&ConnectedWorker),
+    deliver: impl AsyncFnMut(&DeliveryInputGate, Delivery) -> Result<(), ClientError>,
+    receive_receipt: impl AsyncFnMut() -> Result<RecordDeliveryReceiptRequest, ClientError>,
+) -> Result<(), ClientError> {
+    run_connection_inner(
+        client,
+        timing,
+        host,
+        shutdown,
+        on_connected,
+        deliver,
+        (true, receive_receipt),
+    )
+    .await
+}
+
+async fn run_connection_inner(
+    client: &Client,
+    timing: WorkerTiming,
     mut host: Option<Box<dyn WorkerHost>>,
     shutdown: impl Future<Output = ()>,
     mut on_connected: impl FnMut(&ConnectedWorker),
-    mut deliver: impl AsyncFnMut(Delivery) -> Result<(), ClientError>,
+    mut deliver: impl AsyncFnMut(&DeliveryInputGate, Delivery) -> Result<(), ClientError>,
+    (input_gate_enabled, mut receive_receipt): (
+        bool,
+        impl AsyncFnMut() -> Result<RecordDeliveryReceiptRequest, ClientError>,
+    ),
 ) -> Result<(), ClientError> {
     tokio::pin!(shutdown);
     let mut reports: Option<ObservationReports> = None;
@@ -61,7 +132,12 @@ pub async fn run_connection_with_host(
 
     loop {
         let attempt = async {
-            let worker = if host.is_some() || reports.is_some() {
+            let reports_observations = host.is_some() || reports.is_some();
+            let worker = if input_gate_enabled {
+                client
+                    .connect_input_worker(report.clone(), reports_observations)
+                    .await?
+            } else if reports_observations {
                 client.connect_observing_worker(report.clone()).await?
             } else {
                 client.connect_worker(report.clone()).await?
@@ -101,7 +177,7 @@ pub async fn run_connection_with_host(
                     timing,
                     shutdown.as_mut(),
                     &mut renewed,
-                    &mut deliver,
+                    (&mut deliver, &mut receive_receipt),
                     observation_reports,
                 )
                 .await;
@@ -109,13 +185,13 @@ pub async fn run_connection_with_host(
                     delay = timing.reconnect_initial_delay;
                 }
                 match result {
-                    Ok(()) => return Ok(()),
-                    Err(failure) => failure,
+                    ConnectionEnd::Stopped(result) => return result,
+                    ConnectionEnd::Disconnected(failure) => failure,
                 }
             }
             Err(failure) => failure,
         };
-        if !failure.retry_safe() {
+        if !should_reconnect(failure) {
             return Err(failure);
         }
         tokio::select! {
@@ -133,9 +209,12 @@ async fn serve_connection(
     timing: WorkerTiming,
     mut shutdown: Pin<&mut impl Future<Output = ()>>,
     renewed: &mut bool,
-    deliver: &mut impl AsyncFnMut(Delivery) -> Result<(), ClientError>,
+    (deliver, receive_receipt): (
+        &mut impl AsyncFnMut(&DeliveryInputGate, Delivery) -> Result<(), ClientError>,
+        &mut impl AsyncFnMut() -> Result<RecordDeliveryReceiptRequest, ClientError>,
+    ),
     reports: Option<&mut ObservationReports>,
-) -> Result<(), ClientError> {
+) -> ConnectionEnd {
     let heartbeat = Duration::from_millis(timing.heartbeat_interval_ms.get());
     let (renewed_tx, renewed_rx) = tokio::sync::watch::channel(false);
     let renew = async {
@@ -159,51 +238,960 @@ async fn serve_connection(
             None => pending().await,
         }
     };
-    tokio::pin!(renew, report);
+    let stop_receipts = tokio::sync::Notify::new();
+    let receipts = async {
+        if worker.supports_delivery_receipts() {
+            forward_receipts(&stop_receipts, receive_receipt, async |request| {
+                worker.record_delivery_receipt(request).await.map(|_| ())
+            })
+            .await
+        } else {
+            stop_receipts.notified().await;
+            Ok(())
+        }
+    };
+    tokio::pin!(renew, report, receipts);
+    let mut queued = None;
     let result = loop {
         let offer = tokio::select! {
             biased;
             () = &mut shutdown => break Ok(()),
             error = &mut renew => break Err(error),
             error = &mut report => break Err(error),
-            offer = subscription.receive() => offer,
+            result = &mut receipts => break result,
+            offer = async {
+                match queued.take() {
+                    Some(offer) => Ok(Some(offer)),
+                    None => subscription.receive().await,
+                }
+            } => offer,
         };
         let offer = match offer {
             Ok(Some(offer)) => offer,
             Ok(None) => break Err(ClientError::Unavailable),
             Err(error) => break Err(error),
         };
-        let delivery = deliver(offer);
+        if !worker.supports_delivery_input() {
+            if offer.action.as_known() == Some(DeliveryAction::HandOff)
+                && let Err(error) = defer_unroutable_offer(worker, offer).await
+            {
+                break Err(error);
+            }
+            continue;
+        }
+        let input = DeliveryInputGate::for_offer(&offer, worker.generation());
+        let delivery = deliver(&input, offer);
         tokio::pin!(delivery);
-        let interrupted = tokio::select! {
-            biased;
-            () = &mut shutdown => DeliveryStep::Interrupted(Ok(())),
-            error = &mut renew => DeliveryStep::Interrupted(Err(error)),
-            error = &mut report => DeliveryStep::Interrupted(Err(error)),
-            result = &mut delivery => DeliveryStep::Completed(result),
+        let stop = async {
+            tokio::select! {
+                biased;
+                () = &mut shutdown => Ok(()),
+                error = &mut renew => Err(error),
+                error = &mut report => Err(error),
+                result = &mut receipts => result,
+            }
         };
+        let interrupted = supervise_delivery(
+            async || subscription.receive().await,
+            |offer| defer_capacity_offer(worker, offer),
+            stop,
+            delivery.as_mut(),
+            &input,
+            &mut queued,
+        )
+        .await;
         match interrupted {
             DeliveryStep::Completed(Ok(())) => {}
+            DeliveryStep::Completed(Err(error)) if delivery_refused(&error) => {
+                eprintln!("Delivery rejected: {error}");
+            }
             DeliveryStep::Completed(Err(error)) => break Err(error),
-            DeliveryStep::Interrupted(result) => {
-                drop(subscription);
-                let _ = delivery.await;
+            DeliveryStep::Interrupted {
+                reason,
+                completed,
+                capacity_report,
+            } => {
                 *renewed = *renewed_rx.borrow();
-                return result;
+                if reason.is_ok() {
+                    stop_receipts.notify_one();
+                    let finish_delivery = async {
+                        let (delivery, capacity) = tokio::join!(
+                            async {
+                                match completed {
+                                    Some(result) => result,
+                                    None => delivery.await,
+                                }
+                            },
+                            async {
+                                match capacity_report {
+                                    Some(report) => report.await,
+                                    None => Ok(()),
+                                }
+                            }
+                        );
+                        delivery
+                            .or_else(|error| {
+                                if delivery_refused(&error) {
+                                    Ok(())
+                                } else {
+                                    Err(error)
+                                }
+                            })
+                            .and(capacity)
+                    };
+                    return finish_delivery_interruption(
+                        Ok(()),
+                        None,
+                        drain_connection(finish_delivery, receipts, renew),
+                        subscription,
+                    )
+                    .await;
+                }
+                return finish_delivery_interruption(reason, completed, delivery, subscription)
+                    .await;
             }
         }
     };
     *renewed = *renewed_rx.borrow();
-    result
+    if result.is_ok() {
+        stop_receipts.notify_one();
+        return finish_delivery_interruption(
+            Ok(()),
+            None,
+            drain_connection(std::future::ready(Ok(())), receipts, renew),
+            subscription,
+        )
+        .await;
+    }
+    ConnectionEnd::from_result(result)
 }
 
-enum DeliveryStep {
+async fn forward_receipts(
+    stop: &tokio::sync::Notify,
+    mut receive: impl AsyncFnMut() -> Result<RecordDeliveryReceiptRequest, ClientError>,
+    mut submit: impl AsyncFnMut(RecordDeliveryReceiptRequest) -> Result<(), ClientError>,
+) -> Result<(), ClientError> {
+    loop {
+        let request = tokio::select! {
+            biased;
+            () = stop.notified() => return Ok(()),
+            request = receive() => request?,
+        };
+        match submit(request).await {
+            Err(error)
+                if delivery_refused(&error)
+                    || (matches!(error, ClientError::RunRejected(_))
+                        && matches!(
+                            error.code(),
+                            "delivery_receipt_evidence_invalid" | "ledger_command_conflict"
+                        )) =>
+            {
+                eprintln!("Hook receipt rejected: {error}");
+            }
+            result => result?,
+        }
+    }
+}
+
+async fn drain_connection(
+    delivery: impl Future<Output = Result<(), ClientError>>,
+    receipts: impl Future<Output = Result<(), ClientError>>,
+    renew: impl Future<Output = ClientError>,
+) -> Result<(), ClientError> {
+    let reports = async {
+        let (delivery, receipts) = tokio::join!(delivery, receipts);
+        delivery.and(receipts)
+    };
+    tokio::pin!(reports);
+    tokio::select! {
+        biased;
+        result = &mut reports => result,
+        error = renew => reports.await.and(Err(error)),
+    }
+}
+
+async fn finish_delivery_interruption<S>(
+    reason: Result<(), ClientError>,
+    completed: Option<Result<(), ClientError>>,
+    delivery: impl Future<Output = Result<(), ClientError>>,
+    subscription: S,
+) -> ConnectionEnd {
+    // During shutdown the current generation must remain valid until the
+    // in-flight handler finishes recording its outcome.
+    let mut subscription = Some(subscription);
+    if reason.is_err() {
+        drop(subscription.take());
+    }
+    let completed = match completed {
+        Some(result) => result,
+        None => delivery.await,
+    };
+    drop(subscription);
+    if reason.is_ok() {
+        return ConnectionEnd::Stopped(completed);
+    }
+    ConnectionEnd::from_result(interrupted_delivery_result(reason, completed))
+}
+
+enum ConnectionEnd {
+    Stopped(Result<(), ClientError>),
+    Disconnected(ClientError),
+}
+
+impl ConnectionEnd {
+    fn from_result(result: Result<(), ClientError>) -> Self {
+        match result {
+            Ok(()) => Self::Stopped(Ok(())),
+            Err(error) => Self::Disconnected(error),
+        }
+    }
+}
+
+// Hold one next offer. After an overflow deferral, probe the stream before
+// giving the handler a turn. A ready EOF closes the gate first. A further
+// offer stays in the overflow slot until its deferral has been reported.
+async fn supervise_delivery<F: Future<Output = Result<(), ClientError>>>(
+    mut receive: impl AsyncFnMut() -> Result<Option<Delivery>, ClientError>,
+    mut defer_overflow: impl FnMut(Delivery) -> F,
+    stop: impl Future<Output = Result<(), ClientError>>,
+    mut delivery: Pin<&mut impl Future<Output = Result<(), ClientError>>>,
+    input: &DeliveryInputGate,
+    queued: &mut Option<Delivery>,
+) -> DeliveryStep<F> {
+    tokio::pin!(stop);
+    let mut completed = None;
+    let mut overflow = None;
+    let mut capacity_report = None;
+    let interrupted = loop {
+        if let Some(offer) = overflow.take() {
+            let mut report = Box::pin(defer_overflow(offer));
+            let mut started = false;
+            let result = tokio::select! {
+                biased;
+                result = &mut stop => {
+                    if started && result.is_ok() {
+                        capacity_report = Some(report);
+                    }
+                    break result;
+                }
+                result = poll_fn(|cx| {
+                    started = true;
+                    report.as_mut().poll(cx)
+                }) => result,
+            };
+            if let Err(error) = result {
+                break Err(error);
+            }
+            if let Some(result) = completed {
+                return DeliveryStep::Completed(result);
+            }
+
+            let next = receive();
+            tokio::pin!(next);
+            let next = tokio::select! {
+                biased;
+                result = &mut stop => break result,
+                next = poll_fn(|cx| Poll::Ready(next.as_mut().poll(cx))) => next,
+            };
+            match next {
+                Poll::Ready(Ok(Some(offer))) => overflow = Some(offer),
+                Poll::Ready(Ok(None)) => break Err(ClientError::Unavailable),
+                Poll::Ready(Err(error)) => break Err(error),
+                Poll::Pending => {}
+            }
+            if let Poll::Ready(result) = poll_fn(|cx| Poll::Ready(delivery.as_mut().poll(cx))).await
+            {
+                if overflow.is_none() {
+                    return DeliveryStep::Completed(result);
+                }
+                completed = Some(result);
+            }
+            continue;
+        }
+
+        tokio::select! {
+            biased;
+            result = &mut stop => break result,
+            next = receive() => match next {
+                Ok(Some(offer)) if queued.is_none() => *queued = Some(offer),
+                Ok(Some(offer)) => overflow = Some(offer),
+                Ok(None) => break Err(ClientError::Unavailable),
+                Err(error) => break Err(error),
+            },
+            result = delivery.as_mut() => return DeliveryStep::Completed(result),
+        }
+    };
+    input.close();
+    DeliveryStep::Interrupted {
+        reason: interrupted,
+        completed,
+        capacity_report,
+    }
+}
+
+fn interrupted_delivery_result(
+    interruption: Result<(), ClientError>,
+    completed: Result<(), ClientError>,
+) -> Result<(), ClientError> {
+    if interruption.is_err_and(should_reconnect)
+        && completed.is_err_and(|error| !should_reconnect(error) && !delivery_refused(&error))
+    {
+        return completed;
+    }
+    interruption
+}
+
+enum DeliveryStep<F> {
     Completed(Result<(), ClientError>),
-    Interrupted(Result<(), ClientError>),
+    Interrupted {
+        reason: Result<(), ClientError>,
+        completed: Option<Result<(), ClientError>>,
+        capacity_report: Option<Pin<Box<F>>>,
+    },
+}
+
+fn should_reconnect(failure: ClientError) -> bool {
+    // This starts a new connection. It never retries the original Delivery RPC.
+    failure.retry_safe()
+        || failure == ClientError::OutcomeUnknown
+        || failure.code() == "worker_delivery_connection_expired"
 }
 
 fn reconnect_wait(delay: Duration, maximum: Duration) -> Duration {
     let room_ms = (maximum - delay).min(delay).as_millis() as u64;
     let jitter = RandomState::new().hash_one(()) % room_ms.saturating_add(1);
     delay.saturating_add(Duration::from_millis(jitter))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn handoff_gate() -> DeliveryInputGate {
+        DeliveryInputGate::for_offer(
+            &Delivery {
+                delivery_id: "first".into(),
+                action: azami_client::DeliveryAction::HandOff.into(),
+                ..Delivery::default()
+            },
+            "generation",
+        )
+    }
+
+    #[tokio::test]
+    async fn an_invalid_hook_receipt_does_not_stop_the_next_receipt() {
+        let (worker, server) = crate::delivery::tests::connect_fixture_worker(vec![
+            (
+                "/azami.v1.WorkerService/RecordDeliveryReceipt",
+                "400 Bad Request",
+                "application/json",
+                br#"{"code":"failed_precondition","message":"delivery_receipt_evidence_invalid"}"#
+                    .to_vec(),
+            ),
+            (
+                "/azami.v1.WorkerService/RecordDeliveryReceipt",
+                "409 Conflict",
+                "application/json",
+                br#"{"code":"already_exists","message":"ledger_command_conflict"}"#.to_vec(),
+            ),
+            (
+                "/azami.v1.WorkerService/RecordDeliveryReceipt",
+                "200 OK",
+                "application/proto",
+                b"\x0a\x08recorded".to_vec(),
+            ),
+        ])
+        .await;
+        use azami_client::{DeliveryReceipt, ReceiptSource, ReceiptStage};
+        let stop = tokio::sync::Notify::new();
+        let mut offers = ["wrong-session", "conflicting-replay", "right-session"].into_iter();
+        forward_receipts(
+            &stop,
+            async || {
+                let id = offers
+                    .next()
+                    .expect("the accepted receipt stops the fixture");
+                Ok(RecordDeliveryReceiptRequest {
+                    command_id: id.into(),
+                    receipt: DeliveryReceipt {
+                        delivery_id: id.into(),
+                        stage: ReceiptStage::TurnStarted.into(),
+                        source: ReceiptSource::AgentHook.into(),
+                        ..Default::default()
+                    }
+                    .into(),
+                    ..Default::default()
+                })
+            },
+            async |request| {
+                let event = worker.record_delivery_receipt(request).await?;
+                assert_eq!(event, "recorded");
+                stop.notify_one();
+                Ok(())
+            },
+        )
+        .await
+        .unwrap();
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn losing_heartbeat_during_shutdown_still_waits_for_started_reports() {
+        let (failed, failed_rx) = tokio::sync::oneshot::channel();
+        let deliver = async {
+            failed_rx.await.unwrap();
+            Err(ClientError::OutcomeUnknown)
+        };
+        let renew = async {
+            failed.send(()).unwrap();
+            ClientError::Unavailable
+        };
+        let result = drain_connection(deliver, std::future::ready(Ok(())), renew).await;
+        assert_eq!(result, Err(ClientError::OutcomeUnknown));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn shutdown_keeps_heartbeat_and_drains_the_in_flight_hook_receipt() {
+        use crate::hook_receipts::{Listener, forward};
+        use azami_message::DeliveryFrame;
+        use tokio::sync::{Notify, oneshot};
+
+        for result in [Ok(()), Err(ClientError::OutcomeUnknown)] {
+            // Leave room for the socket name under macOS's longer temporary paths.
+            let root = std::env::temp_dir().join(format!(
+                "azd-{:x}-{:x}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            let path = root.join("hooks/receipt.sock");
+            {
+                let listener = Listener::bind(&path).unwrap();
+                let prompt = DeliveryFrame::new("delivery", &"a".repeat(64))
+                    .unwrap()
+                    .append_to("prompt");
+                forward(&path, "session", &prompt).await;
+
+                let stopping = Notify::new();
+                let (started, started_rx) = oneshot::channel();
+                let (release, release_rx) = oneshot::channel();
+                let (heartbeat, heartbeat_rx) = oneshot::channel();
+                let mut started = Some(started);
+                let mut release_rx = Some(release_rx);
+                let drain = forward_receipts(
+                    &stopping,
+                    async || {
+                        listener
+                            .receive(Duration::from_secs(1))
+                            .await
+                            .map_err(|_| ClientError::Unavailable)
+                    },
+                    async |request: RecordDeliveryReceiptRequest| {
+                        assert_eq!(request.receipt.as_option().unwrap().delivery_id, "delivery");
+                        started.take().unwrap().send(()).unwrap();
+                        release_rx.take().unwrap().await.unwrap()
+                    },
+                );
+                tokio::pin!(drain, started_rx);
+                tokio::select! {
+                    result = &mut drain => panic!("hook receipt ended before shutdown: {result:?}"),
+                    result = &mut started_rx => result.unwrap(),
+                }
+                stopping.notify_one();
+                let renew = async {
+                    heartbeat.send(()).unwrap();
+                    pending::<ClientError>().await
+                };
+                let drained = drain_connection(std::future::ready(Ok(())), drain, renew);
+                let release_after_heartbeat = async {
+                    heartbeat_rx.await.unwrap();
+                    release.send(result).unwrap();
+                };
+                let (drained, ()) = tokio::join!(drained, release_after_heartbeat);
+                assert_eq!(drained, result);
+            }
+            std::fs::remove_file(root.join("hooks/receipt.lock")).unwrap();
+            std::fs::remove_dir(root.join("hooks")).unwrap();
+            std::fs::remove_dir(root).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn graceful_shutdown_drains_the_delivery_report_with_its_subscription_live() {
+        use std::cell::Cell;
+
+        struct Subscription<'a>(&'a Cell<bool>);
+        impl Drop for Subscription<'_> {
+            fn drop(&mut self) {
+                self.0.set(false);
+            }
+        }
+
+        let live = Cell::new(true);
+        let result = finish_delivery_interruption(
+            Ok(()),
+            None,
+            async {
+                assert!(live.get());
+                Err(ClientError::OutcomeUnknown)
+            },
+            Subscription(&live),
+        )
+        .await;
+        assert!(matches!(
+            result,
+            ConnectionEnd::Stopped(Err(ClientError::OutcomeUnknown))
+        ));
+        assert!(!live.get());
+    }
+
+    #[tokio::test]
+    async fn eof_wins_before_ready_input_and_keeps_the_next_offer_pending() {
+        let gate = handoff_gate();
+        let mut queued = None;
+        let mut incoming = Some(Delivery {
+            delivery_id: "next".into(),
+            ..Delivery::default()
+        });
+        let attempt = async {
+            panic!("an available EOF must close the gate before polling input");
+        };
+        tokio::pin!(attempt);
+        let outcome = supervise_delivery(
+            async || Ok(incoming.take()),
+            async |_| panic!("no offer overflows"),
+            pending(),
+            attempt.as_mut(),
+            &gate,
+            &mut queued,
+        )
+        .await;
+        assert!(matches!(
+            outcome,
+            DeliveryStep::Interrupted {
+                reason: Err(ClientError::Unavailable),
+                completed: None,
+                ..
+            }
+        ));
+        assert!(!gate.is_open());
+        assert_eq!(queued.unwrap().delivery_id, "next");
+    }
+    #[tokio::test]
+    async fn ready_eof_closes_input_and_preserves_a_ready_terminal_refusal() {
+        let gate = handoff_gate();
+        let mut queued = None;
+        let attempt = async {
+            assert!(!gate.is_open());
+            Err(ClientError::ProtocolIncompatible)
+        };
+        tokio::pin!(attempt);
+        let outcome = supervise_delivery(
+            async || Ok(None),
+            async |_| panic!("no offer overflows"),
+            pending(),
+            attempt.as_mut(),
+            &gate,
+            &mut queued,
+        )
+        .await;
+        let DeliveryStep::Interrupted {
+            reason: interruption,
+            completed: None,
+            ..
+        } = outcome
+        else {
+            panic!("EOF must be processed before the ready handler");
+        };
+        assert_eq!(interruption, Err(ClientError::Unavailable));
+        let error = interrupted_delivery_result(interruption, attempt.await).unwrap_err();
+        assert_eq!(error, ClientError::ProtocolIncompatible);
+        assert!(!error.retry_safe());
+    }
+
+    #[tokio::test]
+    async fn shutdown_during_capacity_report_ends_the_connection_after_delivery_completion() {
+        let stopping = std::cell::Cell::new(false);
+        let overflows = std::cell::Cell::new(0);
+        let gate = handoff_gate();
+        let mut queued = Some(Delivery::default());
+        let delivery = std::future::ready(Ok(()));
+        tokio::pin!(delivery);
+        let stop = poll_fn(|_| {
+            if stopping.get() {
+                Poll::Ready(Ok(()))
+            } else {
+                Poll::Pending
+            }
+        });
+        let outcome = supervise_delivery(
+            async || Ok(Some(Delivery::default())),
+            async |_| {
+                overflows.set(overflows.get() + 1);
+                if overflows.get() == 1 {
+                    return Ok(());
+                }
+                poll_fn(|cx| {
+                    if stopping.replace(true) {
+                        return Poll::Ready(Err(ClientError::OutcomeUnknown));
+                    }
+                    cx.waker().wake_by_ref();
+                    Poll::Pending
+                })
+                .await
+            },
+            stop,
+            delivery.as_mut(),
+            &gate,
+            &mut queued,
+        )
+        .await;
+
+        let DeliveryStep::Interrupted {
+            reason: Ok(()),
+            completed: Some(Ok(())),
+            capacity_report: Some(report),
+        } = outcome
+        else {
+            panic!("shutdown should preserve the in-flight capacity report");
+        };
+        assert!(!gate.is_open());
+        assert_eq!(report.await, Err(ClientError::OutcomeUnknown));
+    }
+
+    #[tokio::test]
+    async fn a_delivery_local_begin_refusal_does_not_override_eof() {
+        let (worker, server) = crate::delivery::tests::connect_fixture_worker(vec![(
+            "/azami.v1.WorkerService/BeginDeliveryInput",
+            "400 Bad Request",
+            "application/json",
+            br#"{"code":"failed_precondition","message":"delivery_destination_changed"}"#.to_vec(),
+        )])
+        .await;
+        let refusal = worker
+            .begin_delivery_input("delivery", "session", "bind")
+            .await
+            .unwrap_err();
+        assert!(delivery_refused(&refusal));
+        let result = interrupted_delivery_result(Err(ClientError::Unavailable), Err(refusal));
+        assert_eq!(result, Err(ClientError::Unavailable));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_lost_begin_response_allows_reconnect_without_retrying_admission() {
+        let gate = handoff_gate();
+        let mut queued = None;
+        let attempt = async {
+            assert!(!gate.is_open());
+            Err(ClientError::OutcomeUnknown)
+        };
+        tokio::pin!(attempt);
+        let outcome = supervise_delivery(
+            async || Ok(None),
+            async |_| panic!("no offer overflows"),
+            pending(),
+            attempt.as_mut(),
+            &gate,
+            &mut queued,
+        )
+        .await;
+        let DeliveryStep::Interrupted {
+            reason,
+            completed: None,
+            ..
+        } = outcome
+        else {
+            panic!("EOF must close the gate before draining the lost response");
+        };
+        assert!(!ClientError::OutcomeUnknown.retry_safe());
+        assert!(should_reconnect(ClientError::OutcomeUnknown));
+        let failure = interrupted_delivery_result(reason, attempt.await).unwrap_err();
+        assert!(should_reconnect(failure));
+        assert!(!gate.is_open());
+    }
+
+    #[tokio::test]
+    async fn expired_bind_and_receipt_reconnect_without_repeating_either_rpc() {
+        use azami_client::{BindDeliverySessionRequest, RecordDeliveryReceiptRequest};
+
+        let response_for = |path| {
+            (
+                path,
+                "400 Bad Request",
+                "application/json",
+                br#"{"code":"failed_precondition","message":"worker_delivery_connection_expired"}"#
+                    .to_vec(),
+            )
+        };
+        let (worker, server) = crate::delivery::tests::connect_fixture_worker(vec![
+            response_for("/azami.v1.WorkerService/BindDeliverySession"),
+            response_for("/azami.v1.WorkerService/RecordDeliveryReceipt"),
+        ])
+        .await;
+        for failure in [
+            worker
+                .bind_delivery_session(BindDeliverySessionRequest::default())
+                .await
+                .unwrap_err(),
+            worker
+                .record_delivery_receipt(RecordDeliveryReceiptRequest::default())
+                .await
+                .unwrap_err(),
+        ] {
+            assert_eq!(failure.code(), "worker_delivery_connection_expired");
+            assert!(!failure.retry_safe());
+            assert!(should_reconnect(failure));
+        }
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_expired_capacity_report_reconnects_without_retrying_delivery() {
+        let (worker, server) = crate::delivery::tests::connect_fixture_worker(vec![(
+            "/azami.v1.WorkerService/ReportDeliveryDeferral",
+            "400 Bad Request",
+            "application/json",
+            br#"{"code":"failed_precondition","message":"worker_delivery_connection_expired"}"#
+                .to_vec(),
+        )])
+        .await;
+        let gate = handoff_gate();
+        let mut queued = Some(Delivery {
+            delivery_id: "second".into(),
+            ..Delivery::default()
+        });
+        let attempt = poll_fn(|_| {
+            if gate.is_open() {
+                Poll::Pending
+            } else {
+                Poll::Ready(Ok(()))
+            }
+        });
+        tokio::pin!(attempt);
+        let outcome = supervise_delivery(
+            async || {
+                Ok(Some(Delivery {
+                    delivery_id: "third".into(),
+                    expected_session_id: "session".into(),
+                    action: azami_client::DeliveryAction::HandOff.into(),
+                    ..Delivery::default()
+                }))
+            },
+            async |offer| defer_capacity_offer(&worker, offer).await,
+            pending(),
+            attempt.as_mut(),
+            &gate,
+            &mut queued,
+        )
+        .await;
+        let DeliveryStep::Interrupted {
+            reason: interruption,
+            completed: None,
+            ..
+        } = outcome
+        else {
+            panic!("generation loss must close the input gate");
+        };
+        let error = interrupted_delivery_result(interruption, attempt.await).unwrap_err();
+        assert!(!error.retry_safe());
+        assert!(should_reconnect(error));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn eof_after_the_last_overflow_closes_the_gate_before_input_can_start() {
+        let gate = handoff_gate();
+        let mut queued = Some(Delivery::default());
+        let mut last = Some(Delivery {
+            delivery_id: "last".into(),
+            ..Delivery::default()
+        });
+        let attempt = async {
+            panic!("the queued EOF must win over an already-ready input handler");
+        };
+        tokio::pin!(attempt);
+        let outcome = supervise_delivery(
+            async || Ok(last.take()),
+            async |offer: Delivery| {
+                assert_eq!(offer.delivery_id, "last");
+                Ok(())
+            },
+            pending(),
+            attempt.as_mut(),
+            &gate,
+            &mut queued,
+        )
+        .await;
+        assert!(matches!(
+            outcome,
+            DeliveryStep::Interrupted {
+                reason: Err(ClientError::Unavailable),
+                completed: None,
+                ..
+            }
+        ));
+        assert!(!gate.is_open());
+    }
+
+    #[tokio::test]
+    async fn eof_during_capacity_reporting_closes_before_polling_the_handler_again() {
+        let gate = handoff_gate();
+        let mut queued = Some(Delivery::default());
+        let eof = std::cell::Cell::new(false);
+        let attempt = poll_fn(|_| {
+            assert!(
+                !eof.get(),
+                "EOF must close the gate before another input poll"
+            );
+            Poll::Pending::<Result<(), ClientError>>
+        });
+        tokio::pin!(attempt);
+        let outcome = supervise_delivery(
+            async || Ok((!eof.get()).then(Delivery::default)),
+            async |_| {
+                eof.set(true);
+                Ok(())
+            },
+            pending(),
+            attempt.as_mut(),
+            &gate,
+            &mut queued,
+        )
+        .await;
+        assert!(matches!(
+            outcome,
+            DeliveryStep::Interrupted {
+                reason: Err(ClientError::Unavailable),
+                completed: None,
+                ..
+            }
+        ));
+        assert!(!gate.is_open());
+    }
+
+    #[tokio::test]
+    async fn sustained_offers_cannot_starve_the_current_delivery() {
+        let gate = handoff_gate();
+        let mut queued = None;
+        let mut next_id = 2;
+        let deferrals = std::cell::RefCell::new(Vec::new());
+        let mut polls = 0;
+        let attempt = poll_fn(|_| {
+            assert!(gate.is_open());
+            polls += 1;
+            match polls {
+                1 => Poll::Pending,
+                2 => Poll::Ready(Ok(())),
+                _ => panic!("a completed delivery must not be polled again"),
+            }
+        });
+        tokio::pin!(attempt);
+        let outcome = supervise_delivery(
+            async || {
+                assert!(next_id <= 5, "offer traffic starved the current delivery");
+                let id = next_id;
+                next_id += 1;
+                Ok(Some(Delivery {
+                    delivery_id: id.to_string(),
+                    ..Delivery::default()
+                }))
+            },
+            async |offer: Delivery| {
+                deferrals.borrow_mut().push(offer.delivery_id);
+                Ok(())
+            },
+            pending(),
+            attempt.as_mut(),
+            &gate,
+            &mut queued,
+        )
+        .await;
+        assert!(matches!(outcome, DeliveryStep::Completed(Ok(()))));
+        assert_eq!(deferrals.into_inner(), ["3", "4", "5"]);
+        assert_eq!(queued.take().unwrap().delivery_id, "2");
+    }
+
+    #[tokio::test]
+    async fn a_third_offer_is_deferred_without_reconnecting_or_losing_the_second() {
+        for (status, content_type, body) in [
+            (
+                "200 OK",
+                "application/proto",
+                b"\x0a\x08deferral".as_slice(),
+            ),
+            (
+                "400 Bad Request",
+                "application/json",
+                br#"{"code":"failed_precondition","message":"run_ended"}"#.as_slice(),
+            ),
+        ] {
+            let (worker, server) = crate::delivery::tests::connect_fixture_worker(vec![(
+                "/azami.v1.WorkerService/ReportDeliveryDeferral",
+                status,
+                content_type,
+                body.to_vec(),
+            )])
+            .await;
+            exercise_capacity_with_live_subscription(&worker).await;
+            server.await.unwrap();
+        }
+    }
+
+    async fn exercise_capacity_with_live_subscription(worker: &ConnectedWorker) {
+        use std::collections::VecDeque;
+
+        let gate = handoff_gate();
+        let mut queued = None;
+        let mut incoming = VecDeque::from(["second", "third"]);
+        let attempt = async {
+            assert!(gate.is_open());
+            Ok(())
+        };
+        tokio::pin!(attempt);
+        let outcome = supervise_delivery(
+            async || match incoming.pop_front() {
+                Some(id) => Ok(Some(Delivery {
+                    delivery_id: id.into(),
+                    action: azami_client::DeliveryAction::HandOff.into(),
+                    expected_session_id: "session".into(),
+                    ..Delivery::default()
+                })),
+                None => pending().await,
+            },
+            async |offer| {
+                assert_eq!(offer.delivery_id, "third");
+                defer_capacity_offer(worker, offer).await
+            },
+            pending(),
+            attempt.as_mut(),
+            &gate,
+            &mut queued,
+        )
+        .await;
+        assert!(matches!(outcome, DeliveryStep::Completed(Ok(()))));
+        assert!(gate.is_open());
+        let second = queued.take().unwrap();
+        assert_eq!(second.delivery_id, "second");
+        let next_gate = DeliveryInputGate::for_offer(&second, worker.generation());
+        let next = async {
+            assert!(next_gate.is_open());
+            Ok(())
+        };
+        tokio::pin!(next);
+        let next_outcome = supervise_delivery(
+            async || pending().await,
+            async |_| panic!("no further offer overflows"),
+            pending(),
+            next.as_mut(),
+            &next_gate,
+            &mut queued,
+        )
+        .await;
+        assert!(matches!(next_outcome, DeliveryStep::Completed(Ok(()))));
+        assert!(queued.is_none());
+    }
 }

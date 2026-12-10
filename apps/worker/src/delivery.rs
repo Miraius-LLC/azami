@@ -1,8 +1,13 @@
-use std::time::{Instant, SystemTime};
+use std::{
+    future::Future,
+    sync::atomic::{AtomicBool, Ordering},
+    time::{Instant, SystemTime},
+};
 
 use azami_agent_runtime::{AgentDefinition, NativeRoute};
 use azami_client::{
     ClientError, ConnectedWorker, Delivery, DeliveryAction, DeliveryDeferralReason,
+    DeliveryInputPermit, DeliveryNativeRoute, DeliveryNonSubmission, DeliveryNonSubmissionReason,
     DeliveryReceipt, ReceiptSource, ReceiptStage, RecordDeliveryReceiptRequest,
     ReportDeliveryDeferralRequest,
 };
@@ -20,20 +25,61 @@ pub async fn defer_unroutable_offer(
     worker: &ConnectedWorker,
     offer: Delivery,
 ) -> Result<(), ClientError> {
-    match worker
-        .report_delivery_deferral(deferral_request(offer)?)
+    report_offer_deferral(worker, deferral_request(offer)?)
         .await
-    {
-        Ok(_) => Ok(()),
-        Err(error @ ClientError::RunRejected(_)) => {
+        .map(|_| ())
+}
+
+pub(crate) async fn defer_capacity_offer(
+    worker: &ConnectedWorker,
+    offer: Delivery,
+) -> Result<(), ClientError> {
+    if offer.action.as_known() != Some(DeliveryAction::HandOff) {
+        return Ok(());
+    }
+    report_offer_deferral(
+        worker,
+        deferral_request_with_reason(offer, DeliveryDeferralReason::WorkerAtCapacity)?,
+    )
+    .await
+    .map(|_| ())
+}
+
+async fn report_offer_deferral(
+    worker: &ConnectedWorker,
+    request: ReportDeliveryDeferralRequest,
+) -> Result<Option<String>, ClientError> {
+    match worker.report_delivery_deferral(request).await {
+        Ok(event_id) => Ok(Some(event_id)),
+        Err(error) if delivery_refused(&error) => {
             eprintln!("Delivery deferral rejected: {error}");
-            Ok(())
+            Ok(None)
         }
         Err(error) => Err(error),
     }
 }
 
+pub(crate) fn delivery_refused(error: &ClientError) -> bool {
+    matches!(error, ClientError::RunRejected(_))
+        && matches!(
+            error.code(),
+            "delivery_not_found"
+                | "delivery_outcome_recorded"
+                | "assignment_already_closed"
+                | "run_ended"
+                | "delivery_destination_changed"
+                | "delivery_input_already_admitted"
+        )
+}
+
 fn deferral_request(offer: Delivery) -> Result<ReportDeliveryDeferralRequest, ClientError> {
+    deferral_request_with_reason(offer, DeliveryDeferralReason::NoEligibleNativeRoute)
+}
+
+fn deferral_request_with_reason(
+    offer: Delivery,
+    reason: DeliveryDeferralReason,
+) -> Result<ReportDeliveryDeferralRequest, ClientError> {
     if offer.action.as_known() != Some(DeliveryAction::HandOff)
         || offer.expected_session_id.is_empty()
     {
@@ -42,9 +88,77 @@ fn deferral_request(offer: Delivery) -> Result<ReportDeliveryDeferralRequest, Cl
     Ok(ReportDeliveryDeferralRequest {
         command_id: format!("worker-deferred:{}", offer.delivery_id),
         delivery_id: offer.delivery_id,
-        reason: DeliveryDeferralReason::NoEligibleNativeRoute.into(),
+        reason: reason.into(),
         ..Default::default()
     })
+}
+
+/// The connection's permission to start one adapter call for this offer.
+pub struct DeliveryInputGate {
+    delivery_id: String,
+    connection_generation: String,
+    open: AtomicBool,
+    admission_started: AtomicBool,
+}
+
+impl DeliveryInputGate {
+    pub(crate) fn for_offer(offer: &Delivery, connection_generation: &str) -> Self {
+        Self {
+            delivery_id: offer.delivery_id.clone(),
+            connection_generation: connection_generation.to_owned(),
+            open: AtomicBool::new(offer.action.as_known() == Some(DeliveryAction::HandOff)),
+            admission_started: AtomicBool::new(false),
+        }
+    }
+
+    pub(crate) fn close(&self) {
+        self.open.store(false, Ordering::Release);
+    }
+
+    pub(crate) fn is_open(&self) -> bool {
+        self.open.load(Ordering::Acquire)
+    }
+
+    fn start(&self, deadline: Instant, now: Instant) -> bool {
+        now < deadline && self.open.swap(false, Ordering::AcqRel)
+    }
+
+    /// Consume an acknowledged permit and call at most one adapter while the
+    /// offer is live. An expired or closed gate proves that input did not start.
+    async fn submit(
+        &self,
+        permit: DeliveryInputPermit,
+        native: &dyn NativeDelivery,
+        route: NativeRoute,
+        request: Submission<'_>,
+    ) -> Option<SubmissionOutcome> {
+        let lease_deadline = permit.into_deadline(
+            &self.delivery_id,
+            &request.expected_session.0,
+            &self.connection_generation,
+        )?;
+        let deadline = request.deadline.min(lease_deadline);
+        let now = Instant::now();
+        if now >= deadline {
+            return Some(SubmissionOutcome::DefinitiveNonSubmission(
+                NonSubmissionReason::DeadlineExpired,
+            ));
+        }
+        if !self.start(deadline, now) {
+            return Some(SubmissionOutcome::Unavailable);
+        }
+        Some(
+            native
+                .submit(
+                    route,
+                    Submission {
+                        deadline,
+                        ..request
+                    },
+                )
+                .await,
+        )
+    }
 }
 
 /// The live session adapter for a route declared in an agent definition.
@@ -62,18 +176,26 @@ pub trait NativeDelivery: Send + Sync {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DeferralReason {
     DeadlineExpired,
-    NoEligibleRoute,
+    SessionMismatch,
+    RejectedBeforeInput,
+    Unavailable,
 }
 
 /// The next action for the Worker connection to report to the server.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DeliveryDisposition {
     Confirmed {
+        delivery_id: String,
         route: NativeRoute,
         evidence: HandoffEvidence,
     },
-    /// Publish a visible deferral and notify the coordinator.
-    Deferred(DeferralReason),
+    /// No input was sent, before admission or during a definitively rejected attempt.
+    Deferred {
+        route: NativeRoute,
+        reason: DeferralReason,
+        delivery_id: String,
+        admission_event_id: Option<String>,
+    },
     /// Reconcile the original attempt. Do not try another route.
     Reconcile(NativeRoute),
 }
@@ -88,19 +210,55 @@ impl DeliveryDisposition {
         &self,
         worker: &ConnectedWorker,
         command_id: &str,
-        delivery_id: &str,
     ) -> Result<Option<String>, ClientError> {
-        match self {
-            Self::Confirmed { evidence, .. } => worker
-                .record_delivery_receipt(pane_receipt(
-                    command_id,
-                    delivery_id,
-                    evidence.observed_at,
-                )?)
-                .await
-                .map(Some),
-            Self::Deferred(_) | Self::Reconcile(_) => Ok(None),
+        match self.receipt_request(command_id)? {
+            Some(request) => worker.record_delivery_receipt(request).await.map(Some),
+            None => Ok(None),
         }
+    }
+
+    fn receipt_request(
+        &self,
+        command_id: &str,
+    ) -> Result<Option<RecordDeliveryReceiptRequest>, ClientError> {
+        let Self::Confirmed {
+            delivery_id,
+            evidence,
+            ..
+        } = self
+        else {
+            return Ok(None);
+        };
+        pane_receipt(command_id, delivery_id, evidence.observed_at).map(Some)
+    }
+
+    /// Persist definitive non-submission and associate the original admission when present.
+    ///
+    /// # Errors
+    /// Returns a client error if the original connection cannot record it.
+    pub async fn persist_deferral(
+        &self,
+        worker: &ConnectedWorker,
+    ) -> Result<Option<String>, ClientError> {
+        let Self::Deferred {
+            route,
+            reason,
+            delivery_id,
+            admission_event_id,
+        } = self
+        else {
+            return Ok(None);
+        };
+        report_offer_deferral(
+            worker,
+            confirmed_non_submission_request(
+                *route,
+                *reason,
+                delivery_id,
+                admission_event_id.as_deref().unwrap_or_default(),
+            ),
+        )
+        .await
     }
 
     /// Look up proof for an earlier offer without sending input.
@@ -166,59 +324,127 @@ fn pane_receipt(
     })
 }
 
-/// Evaluate native routes in declaration order.
-///
-/// Route adapters enforce the live-session precondition and the absolute deadline.
-pub async fn route_delivery(
-    agent: &AgentDefinition,
-    native: &dyn NativeDelivery,
-    request: Submission<'_>,
-) -> DeliveryDisposition {
-    for &route in &agent.native_routes {
-        if request.deadline <= std::time::Instant::now() {
-            return DeliveryDisposition::Deferred(DeferralReason::DeadlineExpired);
+fn confirmed_non_submission_request(
+    route: NativeRoute,
+    reason: DeferralReason,
+    delivery_id: &str,
+    admission_event_id: &str,
+) -> ReportDeliveryDeferralRequest {
+    let route = match route {
+        NativeRoute::SessionQueue => DeliveryNativeRoute::SessionQueue,
+        NativeRoute::SessionSocket => DeliveryNativeRoute::SessionSocket,
+    };
+    let reason = match reason {
+        DeferralReason::DeadlineExpired => DeliveryNonSubmissionReason::DeadlineExpired,
+        DeferralReason::SessionMismatch => DeliveryNonSubmissionReason::SessionMismatch,
+        DeferralReason::RejectedBeforeInput => DeliveryNonSubmissionReason::RejectedBeforeInput,
+        DeferralReason::Unavailable => DeliveryNonSubmissionReason::Unavailable,
+    };
+    ReportDeliveryDeferralRequest {
+        command_id: format!("worker-deferred:{delivery_id}"),
+        delivery_id: delivery_id.to_owned(),
+        reason: DeliveryDeferralReason::NoEligibleNativeRoute.into(),
+        admission_event_id: admission_event_id.to_owned(),
+        non_submission: DeliveryNonSubmission {
+            route: route.into(),
+            reason: reason.into(),
+            ..Default::default()
         }
-        let attempt = Submission { ..request };
-        let outcome = native.submit(route, attempt).await;
-        if let Some(disposition) = classify(route, outcome) {
-            return disposition;
-        }
+        .into(),
+        ..Default::default()
     }
-    if request.deadline <= std::time::Instant::now() {
-        return DeliveryDisposition::Deferred(DeferralReason::DeadlineExpired);
-    }
-    DeliveryDisposition::Deferred(DeferralReason::NoEligibleRoute)
 }
 
-fn classify(route: NativeRoute, outcome: SubmissionOutcome) -> Option<DeliveryDisposition> {
-    let outcome = match outcome {
-        SubmissionOutcome::ConfirmedHandoff(evidence) => HandoffOutcome::Confirmed(evidence),
-        SubmissionOutcome::DefinitiveNonSubmission(reason) => {
-            HandoffOutcome::ProvenNonSubmission(Some(reason))
+/// Select the first declared route that independently verifies the live session.
+///
+/// The verification function must be read-only. It runs before input admission.
+pub async fn select_native_route(
+    agent: &AgentDefinition,
+    mut verify: impl AsyncFnMut(NativeRoute) -> bool,
+) -> Option<NativeRoute> {
+    for &route in &agent.native_routes {
+        if verify(route).await {
+            return Some(route);
         }
-        SubmissionOutcome::Unavailable => HandoffOutcome::ProvenNonSubmission(None),
-        _ => HandoffOutcome::Uncertain,
-    };
+    }
+    None
+}
 
-    match outcome {
-        HandoffOutcome::Confirmed(evidence) => {
-            Some(DeliveryDisposition::Confirmed { route, evidence })
+/// Run one selected native route with a server-acknowledged input permit.
+///
+/// Select the route before requesting admission. Reconciliation offers never
+/// poll the admission future. An absent disposition instructs the caller to
+/// reconcile without input.
+///
+/// # Errors
+/// Returns the admission failure unchanged so the caller can distinguish a
+/// definite refusal from an unknown outcome.
+pub async fn route_delivery(
+    gate: &DeliveryInputGate,
+    native: &dyn NativeDelivery,
+    route: NativeRoute,
+    request: Submission<'_>,
+    admission: impl Future<Output = Result<DeliveryInputPermit, ClientError>>,
+) -> Result<Option<DeliveryDisposition>, ClientError> {
+    if !gate.is_open() || gate.admission_started.load(Ordering::Acquire) {
+        return Ok(None);
+    }
+    if Instant::now() >= request.deadline {
+        return Ok(Some(DeliveryDisposition::Deferred {
+            route,
+            reason: DeferralReason::DeadlineExpired,
+            delivery_id: gate.delivery_id.clone(),
+            admission_event_id: None,
+        }));
+    }
+    if gate.admission_started.swap(true, Ordering::AcqRel) || !gate.is_open() {
+        return Ok(None);
+    }
+    let permit = admission.await?;
+    let admission_event_id = permit.admission_event_id().to_owned();
+    Ok(gate
+        .submit(permit, native, route, request)
+        .await
+        .map(|outcome| classify(route, outcome, &gate.delivery_id, &admission_event_id)))
+}
+
+fn classify(
+    route: NativeRoute,
+    outcome: SubmissionOutcome,
+    delivery_id: &str,
+    admission_event_id: &str,
+) -> DeliveryDisposition {
+    let reason = match outcome {
+        SubmissionOutcome::ConfirmedHandoff(evidence) => {
+            return DeliveryDisposition::Confirmed {
+                delivery_id: delivery_id.to_owned(),
+                route,
+                evidence,
+            };
         }
-        HandoffOutcome::ProvenNonSubmission(Some(NonSubmissionReason::DeadlineExpired)) => Some(
-            DeliveryDisposition::Deferred(DeferralReason::DeadlineExpired),
-        ),
-        HandoffOutcome::ProvenNonSubmission(_) => None,
-        HandoffOutcome::Uncertain => Some(DeliveryDisposition::Reconcile(route)),
+        SubmissionOutcome::DefinitiveNonSubmission(NonSubmissionReason::DeadlineExpired) => {
+            DeferralReason::DeadlineExpired
+        }
+        SubmissionOutcome::DefinitiveNonSubmission(NonSubmissionReason::SessionMismatch) => {
+            DeferralReason::SessionMismatch
+        }
+        SubmissionOutcome::DefinitiveNonSubmission(NonSubmissionReason::RejectedBeforeInput) => {
+            DeferralReason::RejectedBeforeInput
+        }
+        SubmissionOutcome::Unavailable => DeferralReason::Unavailable,
+        _ => return DeliveryDisposition::Reconcile(route),
+    };
+    DeliveryDisposition::Deferred {
+        route,
+        reason,
+        delivery_id: delivery_id.to_owned(),
+        admission_event_id: Some(admission_event_id.to_owned()),
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use std::{
-        collections::VecDeque,
-        sync::Mutex,
-        time::{Duration, Instant},
-    };
+pub(super) mod tests {
+    use std::time::{Duration, Instant};
 
     use azami_plugin::{SessionId, TargetId};
 
@@ -263,108 +489,424 @@ mod tests {
         ));
     }
 
-    struct FakeRoute {
-        outcomes: Mutex<VecDeque<SubmissionOutcome>>,
-        calls: Mutex<Vec<NativeRoute>>,
+    struct NoInput;
+
+    impl NativeDelivery for NoInput {
+        fn submit<'a>(
+            &'a self,
+            _: NativeRoute,
+            _: Submission<'a>,
+        ) -> HostFuture<'a, SubmissionOutcome> {
+            panic!("an admission refusal must prevent any adapter call")
+        }
     }
 
-    impl FakeRoute {
-        fn new(outcomes: impl IntoIterator<Item = SubmissionOutcome>) -> Self {
-            Self {
-                outcomes: Mutex::new(outcomes.into_iter().collect()),
-                calls: Mutex::new(Vec::new()),
+    fn handoff_gate() -> DeliveryInputGate {
+        DeliveryInputGate::for_offer(
+            &Delivery {
+                delivery_id: "delivery".into(),
+                action: DeliveryAction::HandOff.into(),
+                ..Delivery::default()
+            },
+            "generation",
+        )
+    }
+
+    #[tokio::test]
+    async fn evidence_only_and_unspecified_offers_never_request_admission_or_input() {
+        for action in [DeliveryAction::Reconcile.into(), Delivery::default().action] {
+            let gate = DeliveryInputGate::for_offer(
+                &Delivery {
+                    delivery_id: "delivery".into(),
+                    action,
+                    ..Delivery::default()
+                },
+                "generation",
+            );
+            let result = route_delivery(
+                &gate,
+                &NoInput,
+                NativeRoute::SessionQueue,
+                Submission {
+                    target: &TargetId("pane".into()),
+                    expected_session: &SessionId("session".into()),
+                    text: "text",
+                    deadline: Instant::now() + Duration::from_secs(5),
+                },
+                async { panic!("evidence-only offer must not request an input permit") },
+            )
+            .await;
+
+            assert_eq!(result, Ok(None));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_lost_begin_response_consumes_the_local_admission_attempt() {
+        let gate = handoff_gate();
+        let target = TargetId("pane".into());
+        let session = SessionId("session".into());
+        let submission = || Submission {
+            target: &target,
+            expected_session: &session,
+            text: "text",
+            deadline: Instant::now() + Duration::from_secs(5),
+        };
+        let lost = route_delivery(
+            &gate,
+            &NoInput,
+            NativeRoute::SessionQueue,
+            submission(),
+            async { Err(ClientError::OutcomeUnknown) },
+        )
+        .await;
+        assert_eq!(lost, Err(ClientError::OutcomeUnknown));
+        let retry = route_delivery(
+            &gate,
+            &NoInput,
+            NativeRoute::SessionQueue,
+            submission(),
+            async { panic!("an unknown result requires reconciliation") },
+        )
+        .await;
+        assert_eq!(retry, Ok(None));
+    }
+
+    #[tokio::test]
+    async fn an_expired_route_never_requests_an_admission() {
+        let gate = handoff_gate();
+        let outcome = route_delivery(
+            &gate,
+            &NoInput,
+            NativeRoute::SessionQueue,
+            Submission {
+                target: &TargetId("pane".into()),
+                expected_session: &SessionId("session".into()),
+                text: "text",
+                deadline: Instant::now(),
+            },
+            async { panic!("an expired request must not consume an admission") },
+        )
+        .await;
+        assert_eq!(
+            outcome,
+            Ok(Some(DeliveryDisposition::Deferred {
+                route: NativeRoute::SessionQueue,
+                reason: DeferralReason::DeadlineExpired,
+                delivery_id: "delivery".into(),
+                admission_event_id: None,
+            })),
+        );
+    }
+
+    fn append_fixture_field(message: &mut Vec<u8>, tag: u8, value: &[u8]) {
+        message.extend([tag, u8::try_from(value.len()).unwrap()]);
+        message.extend(value);
+    }
+
+    pub(crate) async fn connect_fixture_worker(
+        responses: Vec<(&'static str, &'static str, &'static str, Vec<u8>)>,
+    ) -> (ConnectedWorker, tokio::task::JoinHandle<()>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+
+        // A loopback Connect fixture returns real protobuf ACKs without
+        // exposing a constructor for permits in the client API.
+        let mut peer = vec![0x08, 1, 0x10, 1];
+        for capability in [
+            "worker.connection-generation",
+            "worker.delivery-receipts",
+            "worker.delivery-offers",
+            "worker.delivery-input",
+        ] {
+            append_fixture_field(&mut peer, 0x1a, capability.as_bytes());
+        }
+        let mut handshake = vec![0x10, 1];
+        append_fixture_field(&mut handshake, 0x0a, &peer);
+        let mut connection = Vec::new();
+        append_fixture_field(&mut connection, 0x0a, b"node");
+        append_fixture_field(&mut connection, 0x12, b"generation");
+        append_fixture_field(&mut handshake, 0x22, &connection);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let handshake = (
+                "/azami.v1.HandshakeService/Handshake",
+                "200 OK",
+                "application/proto",
+                handshake,
+            );
+            for (path, status, content_type, body) in std::iter::once(handshake).chain(responses) {
+                let (stream, _) = listener.accept().await.unwrap();
+                tokio::task::spawn_blocking(move || {
+                    let stream = stream.into_std().unwrap();
+                    stream.set_nonblocking(false).unwrap();
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(3)))
+                        .unwrap();
+                    let mut request = BufReader::new(stream);
+                    let mut line = String::new();
+                    request.read_line(&mut line).unwrap();
+                    assert_eq!(line.trim_end(), format!("POST {path} HTTP/1.1"));
+                    let mut content_length = 0;
+                    loop {
+                        line.clear();
+                        request.read_line(&mut line).unwrap();
+                        if line.trim_end().is_empty() {
+                            break;
+                        }
+                        if let Some((header, value)) = line.split_once(':')
+                            && header.eq_ignore_ascii_case("content-length")
+                        {
+                            content_length = value.trim().parse().unwrap();
+                        }
+                    }
+                    request.read_exact(&mut vec![0; content_length]).unwrap();
+                    let mut stream = request.into_inner();
+                    write!(
+                        stream,
+                        "HTTP/1.1 {status}\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                        body.len()
+                    )
+                    .unwrap();
+                    stream.write_all(&body).unwrap();
+                })
+                .await
+                .unwrap();
+            }
+        });
+
+        let client = azami_client::Client::new(
+            &origin,
+            3_000,
+            azami_client::Credential::Worker("fixture-worker".into()),
+        )
+        .unwrap()
+        .with_delivery_offers();
+        let worker = client
+            .connect_input_worker(Default::default(), false)
+            .await
+            .unwrap();
+        (worker, server)
+    }
+
+    #[tokio::test]
+    async fn an_acknowledged_admission_calls_only_the_selected_adapter_once() {
+        use std::sync::atomic::AtomicUsize;
+
+        struct RecordingAdapter(AtomicUsize);
+
+        impl NativeDelivery for RecordingAdapter {
+            fn submit<'a>(
+                &'a self,
+                route: NativeRoute,
+                request: Submission<'a>,
+            ) -> HostFuture<'a, SubmissionOutcome> {
+                assert_eq!(route, NativeRoute::SessionSocket);
+                assert_eq!(request.expected_session.0, "session");
+                assert!(Instant::now() < request.deadline);
+                self.0.fetch_add(1, Ordering::Relaxed);
+                Box::pin(std::future::ready(SubmissionOutcome::Unavailable))
             }
         }
 
-        fn attempt(&self, route: NativeRoute) -> SubmissionOutcome {
-            self.calls.lock().unwrap().push(route);
-            self.outcomes
-                .lock()
-                .unwrap()
-                .pop_front()
-                .expect("unexpected attempt")
-        }
-
-        fn calls(&self) -> Vec<NativeRoute> {
-            self.calls.lock().unwrap().clone()
-        }
-    }
-
-    impl NativeDelivery for FakeRoute {
-        fn submit<'a>(
-            &'a self,
-            route: NativeRoute,
-            _: Submission<'a>,
-        ) -> HostFuture<'a, SubmissionOutcome> {
-            Box::pin(async move { self.attempt(route) })
-        }
-    }
-
-    fn agent() -> AgentDefinition {
-        AgentDefinition::parse(
-            r#"version = 1
-id = "fixture"
-display_name = "Fixture"
-native_routes = ["session-queue", "session-socket"]
-"#,
+        let mut admission = vec![0x10, 0x88, 0x27]; // validity_ms = 5000
+        append_fixture_field(&mut admission, 0x0a, b"admission");
+        let (worker, server) = connect_fixture_worker(vec![(
+            "/azami.v1.WorkerService/BeginDeliveryInput",
+            "200 OK",
+            "application/proto",
+            admission,
+        )])
+        .await;
+        let gate = handoff_gate();
+        let adapter = RecordingAdapter(AtomicUsize::new(0));
+        let target = TargetId("pane".into());
+        let session = SessionId("session".into());
+        let submit = || Submission {
+            target: &target,
+            expected_session: &session,
+            text: "text",
+            deadline: Instant::now() + Duration::from_secs(5),
+        };
+        let disposition = route_delivery(
+            &gate,
+            &adapter,
+            NativeRoute::SessionSocket,
+            submit(),
+            worker.begin_delivery_input("delivery", "session", "bind"),
         )
-        .unwrap()
+        .await
+        .unwrap();
+        assert_eq!(
+            disposition,
+            Some(DeliveryDisposition::Deferred {
+                route: NativeRoute::SessionSocket,
+                delivery_id: "delivery".into(),
+                admission_event_id: Some("admission".into()),
+                reason: DeferralReason::Unavailable,
+            }),
+        );
+        let retry = route_delivery(
+            &gate,
+            &adapter,
+            NativeRoute::SessionQueue,
+            submit(),
+            async { panic!("a consumed gate cannot request admission again") },
+        )
+        .await
+        .unwrap();
+        assert!(retry.is_none());
+        assert_eq!(adapter.0.load(Ordering::Relaxed), 1);
+        server.await.unwrap();
     }
 
-    async fn deliver(agent: &AgentDefinition, native: &FakeRoute) -> DeliveryDisposition {
-        route_delivery(
-            agent,
-            native,
+    #[tokio::test]
+    async fn capacity_deferral_keeps_the_connection_on_a_delivery_refusal() {
+        let (worker, server) = connect_fixture_worker(
+            [
+                "run_ended",
+                "delivery_outcome_recorded",
+                "worker_delivery_connection_expired",
+                "ledger_event_kind_unavailable",
+            ]
+            .into_iter()
+            .map(|code| {
+                let body = format!(r#"{{"code":"failed_precondition","message":"{code}"}}"#);
+                (
+                    "/azami.v1.WorkerService/ReportDeliveryDeferral",
+                    "400 Bad Request",
+                    "application/json",
+                    body.into_bytes(),
+                )
+            })
+            .collect(),
+        )
+        .await;
+        let offer = || Delivery {
+            action: DeliveryAction::HandOff.into(),
+            delivery_id: "overflow".into(),
+            expected_session_id: "session".into(),
+            ..Delivery::default()
+        };
+
+        assert_eq!(defer_capacity_offer(&worker, offer()).await, Ok(()));
+        let deadline = DeliveryDisposition::Deferred {
+            route: NativeRoute::SessionQueue,
+            reason: DeferralReason::DeadlineExpired,
+            delivery_id: "overflow".into(),
+            admission_event_id: None,
+        };
+        assert_eq!(deadline.persist_deferral(&worker).await, Ok(None));
+        let expired = defer_capacity_offer(&worker, offer()).await.unwrap_err();
+        assert_eq!(expired.code(), "worker_delivery_connection_expired");
+        let unapplied = defer_capacity_offer(&worker, offer()).await.unwrap_err();
+        assert_eq!(unapplied.code(), "ledger_event_kind_unavailable");
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn rejected_admission_never_calls_the_selected_route() {
+        let gate = handoff_gate();
+        let result = route_delivery(
+            &gate,
+            &NoInput,
+            NativeRoute::SessionQueue,
             Submission {
                 target: &TargetId("pane".into()),
                 expected_session: &SessionId("session".into()),
                 text: "text",
                 deadline: Instant::now() + Duration::from_secs(5),
             },
+            std::future::ready(Err(ClientError::ProtocolIncompatible)),
         )
-        .await
+        .await;
+
+        assert_eq!(result, Err(ClientError::ProtocolIncompatible));
     }
 
-    #[tokio::test]
-    async fn bundled_agent_definitions_select_their_native_adapters() {
-        let definitions = azami_agent_runtime::bundled_definitions().unwrap();
-        for (id, route) in [
-            ("claude-code", NativeRoute::SessionSocket),
-            ("codex", NativeRoute::SessionQueue),
+    #[test]
+    fn interruption_and_expiry_prevent_an_adapter_start() {
+        let now = Instant::now();
+        let valid = now + Duration::from_secs(1);
+        let interrupted = handoff_gate();
+        interrupted.close();
+        assert!(!interrupted.start(valid, now));
+        let expired = handoff_gate();
+        assert!(!expired.start(now, now));
+        let active = handoff_gate();
+        assert!(active.start(valid, now));
+        assert!(!active.start(valid, now));
+    }
+
+    #[test]
+    fn confirmed_receipt_uses_the_delivery_from_the_consumed_permit() {
+        let evidence = HandoffEvidence {
+            receipt_id: None,
+            observed_at: None,
+        };
+        let first = classify(
+            NativeRoute::SessionQueue,
+            SubmissionOutcome::ConfirmedHandoff(evidence.clone()),
+            "delivery-a",
+            "permit-a",
+        );
+        let second = classify(
+            NativeRoute::SessionQueue,
+            SubmissionOutcome::ConfirmedHandoff(evidence),
+            "delivery-b",
+            "permit-b",
+        );
+        let first_receipt = first.receipt_request("command-b").unwrap().unwrap();
+        let second_receipt = second.receipt_request("command-a").unwrap().unwrap();
+        assert_eq!(
+            first_receipt.receipt.as_option().unwrap().delivery_id,
+            "delivery-a"
+        );
+        assert_eq!(
+            second_receipt.receipt.as_option().unwrap().delivery_id,
+            "delivery-b"
+        );
+    }
+
+    #[test]
+    fn one_route_attempt_classifies_confirmed_and_definitive_outcomes() {
+        let route = NativeRoute::SessionQueue;
+        let evidence = HandoffEvidence {
+            receipt_id: None,
+            observed_at: None,
+        };
+        assert_eq!(
+            classify(
+                route,
+                SubmissionOutcome::ConfirmedHandoff(evidence.clone()),
+                "delivery",
+                "admission"
+            ),
+            DeliveryDisposition::Confirmed {
+                delivery_id: "delivery".into(),
+                route,
+                evidence
+            },
+        );
+        for (outcome, reason) in [
+            (
+                SubmissionOutcome::DefinitiveNonSubmission(
+                    NonSubmissionReason::RejectedBeforeInput,
+                ),
+                DeferralReason::RejectedBeforeInput,
+            ),
+            (SubmissionOutcome::Unavailable, DeferralReason::Unavailable),
         ] {
-            let agent = definitions
-                .iter()
-                .find(|definition| definition.id.as_str() == id)
-                .expect("bundled runtime definition");
-            let evidence = HandoffEvidence {
-                receipt_id: None,
-                observed_at: None,
-            };
-            let native = FakeRoute::new([SubmissionOutcome::ConfirmedHandoff(evidence.clone())]);
-
             assert_eq!(
-                deliver(agent, &native).await,
-                DeliveryDisposition::Confirmed { route, evidence },
+                classify(route, outcome, "delivery", "admission"),
+                DeliveryDisposition::Deferred {
+                    route,
+                    reason,
+                    delivery_id: "delivery".into(),
+                    admission_event_id: Some("admission".into()),
+                },
             );
-            assert_eq!(native.calls(), [route]);
         }
-    }
-
-    #[tokio::test]
-    async fn exhaustive_native_non_submission_defers_for_the_coordinator() {
-        let native = FakeRoute::new([
-            SubmissionOutcome::DefinitiveNonSubmission(NonSubmissionReason::RejectedBeforeInput),
-            SubmissionOutcome::Unavailable,
-        ]);
-
-        assert_eq!(
-            deliver(&agent(), &native).await,
-            DeliveryDisposition::Deferred(DeferralReason::NoEligibleRoute)
-        );
-        assert_eq!(
-            native.calls(),
-            [NativeRoute::SessionQueue, NativeRoute::SessionSocket]
-        );
     }
 
     #[tokio::test]
@@ -422,14 +964,75 @@ native_routes = ["session-queue", "session-socket"]
     }
 
     #[tokio::test]
-    async fn possible_input_requires_reconciliation_without_fallback() {
-        let native = FakeRoute::new([SubmissionOutcome::Uncertain]);
-
+    async fn read_only_route_checks_follow_declaration_order() {
+        let agent = AgentDefinition::parse(
+            r#"version = 1
+id = "fixture"
+display_name = "Fixture"
+native_routes = ["session-queue", "session-socket"]
+"#,
+        )
+        .unwrap();
+        let mut checked = Vec::new();
+        let chosen = select_native_route(&agent, async |route| {
+            checked.push(route);
+            route == NativeRoute::SessionSocket
+        })
+        .await;
         assert_eq!(
-            deliver(&agent(), &native).await,
-            DeliveryDisposition::Reconcile(NativeRoute::SessionQueue)
+            checked,
+            [NativeRoute::SessionQueue, NativeRoute::SessionSocket]
         );
-        assert_eq!(native.calls(), [NativeRoute::SessionQueue]);
+        assert_eq!(chosen, Some(NativeRoute::SessionSocket));
+    }
+
+    #[test]
+    fn non_submission_reports_the_original_admission() {
+        let disposition = classify(
+            NativeRoute::SessionQueue,
+            SubmissionOutcome::DefinitiveNonSubmission(NonSubmissionReason::RejectedBeforeInput),
+            "delivery",
+            "admission",
+        );
+        let DeliveryDisposition::Deferred {
+            route,
+            reason,
+            delivery_id,
+            admission_event_id,
+        } = disposition
+        else {
+            panic!("the adapter established no input");
+        };
+        let request = confirmed_non_submission_request(
+            route,
+            reason,
+            &delivery_id,
+            admission_event_id.as_deref().unwrap(),
+        );
+        assert_eq!(request.delivery_id, "delivery");
+        assert_eq!(request.admission_event_id, "admission");
+        let details = request.non_submission.as_option().unwrap();
+        assert_eq!(
+            details.route.as_known(),
+            Some(DeliveryNativeRoute::SessionQueue)
+        );
+        assert_eq!(
+            details.reason.as_known(),
+            Some(DeliveryNonSubmissionReason::RejectedBeforeInput)
+        );
+        assert_eq!(
+            request.reason.as_known(),
+            Some(DeliveryDeferralReason::NoEligibleNativeRoute)
+        );
+    }
+
+    #[test]
+    fn possible_input_requires_reconciliation() {
+        let route = NativeRoute::SessionQueue;
+        assert_eq!(
+            classify(route, SubmissionOutcome::Uncertain, "delivery", "admission"),
+            DeliveryDisposition::Reconcile(route)
+        );
     }
 }
 
@@ -605,12 +1208,22 @@ pub mod hook_receipts {
             mut submit: impl AsyncFnMut(RecordDeliveryReceiptRequest),
         ) -> io::Result<()> {
             loop {
+                submit(self.receive(read_budget).await?).await;
+            }
+        }
+
+        /// Receive one verified hook report for the current Worker connection.
+        pub async fn receive(
+            &self,
+            read_budget: Duration,
+        ) -> io::Result<RecordDeliveryReceiptRequest> {
+            loop {
                 let (stream, _) = self.socket.accept().await?;
                 if !is_same_user(&stream, self.uid) {
                     continue;
                 }
                 if let Ok(Some(request)) = timeout(read_budget, read_report(stream)).await {
-                    submit(request).await;
+                    return Ok(request);
                 }
             }
         }

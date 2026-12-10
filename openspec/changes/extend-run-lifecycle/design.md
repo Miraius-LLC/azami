@@ -450,3 +450,87 @@ Keep the formal three-Node acceptance Run described in the
 [Phase 1 lifecycle specification](../establish-formation-run-lifecycle/specs/formation-run-lifecycle/spec.md#requirement-demonstrate-the-phase-1-lifecycle-across-three-nodes)
 for a later release. Its distinct Nodes, connected sessions, and
 end-to-end evidence remain part of that separate acceptance Run.
+
+## Delivery input and Run termination
+
+After saving the hook binding, a Worker requests one `BeginDeliveryInput`
+admission for the offered Delivery, expected session, and live connection
+generation. SQLite serializes the admission with Assignment closure and Run
+termination. Before committing the admission, the writer checks that its
+subscription is still live. Only generations that advertise support for
+input admission receive new Assignment offers. A saved admission with no
+outcome blocks both commands. Closing the Assignment or ending the Run
+fences reservations that have no admission.
+
+The Worker measures the lease from just before sending the request using a
+clock that advances during host suspend (Linux `CLOCK_BOOTTIME`, macOS
+`CLOCK_MONOTONIC_RAW`). At the connection gate, it bounds the adapter deadline
+by the remaining lease. A Worker without a readable suspend-aware clock
+does not request an input permit. While an offer is in flight, the Worker watches for
+the end of the subscription and holds one next offer without executing it.
+A closed subscription closes the gate before the current handler finishes.
+If the one-slot look-ahead is full, the Worker records an additional handoff
+as deferred because of Worker capacity while keeping the subscription open.
+A refusal scoped to that Delivery does not interrupt other offers. The Worker
+probes the subscription once after an overflow notification and closes the gate
+if EOF is already ready. Otherwise it polls the current handler once so that
+incoming offers cannot starve it. Generation expiry or an unknown result from a lost Delivery
+RPC response can trigger a new connection without repeating that RPC. Shutdown ends the connection even
+when the current Delivery has already completed during capacity reporting.
+Generated capacity events share the reader codec gate with direct deferral
+reports. While an old reader blocks that codec, a reservation is recorded as
+deferred for Worker unavailability without sending an offer. A failure to
+persist a capacity notice is propagated unless the Delivery is already
+unavailable, ended, or resolved. A peer without input admission receives the
+existing no-eligible-route reason because it cannot grant a compatible permit.
+Mixing intermediate development builds is outside the compatibility scope.
+Only handoff offers have an input gate that opens.
+Reconciliation and unspecified offers cannot request admission through the
+native routing path. Offers left unprocessed remain pending. Lost
+replies require reconciliation without sending input or requesting another
+admission. The Worker checks its declared routes in order without input before
+requesting admission. An expired Delivery deadline prevents that request.
+The gate checks the deadline again before calling the selected adapter. If the
+deadline expires after admission, or the adapter establishes no input, the
+original Worker reports the admission Event ID with
+the deferral. The SQLite writer verifies the Node, generation, Delivery, and
+admission, then records `delivery_input_not_sent` with the selected native
+route and typed reason. The coordinator sees those details in the deferred
+notice, and closure and termination can proceed. An ambiguous
+outcome remains unresolved. The reader registry gates the outcome codec before
+any new admission can be committed.
+
+The Operator can record an unknown outcome with a reason after the saved
+lease and the server grace period. An early request returns
+`delivery_input_lease_active` with the server's earliest abandonment time.
+The deployment settings are
+`delivery_input_lease_ms` (default 5000) and
+`delivery_input_grace_ms` (default 1000). This permits the usual closure
+commands after a Worker becomes unavailable. The deadline cannot atomically
+fence external pane input: a Worker or adapter may be suspended between its
+last deadline check and the external side effect. A receipt recorded after
+termination remains visible as late evidence and never reopens the Run.
+The final coordinator can see late receipts through Run status while its
+existing credential and observed binding remain valid. Member Assignment and
+Report RPCs reject credentials scoped to ended Runs, including retries. An
+otherwise verified Member credential receives a typed `run_ended` reason.
+This reason also applies to `ListAssignmentReports` for the final coordinator.
+
+| Path | Admission | Generation and state check | Refusal or recovery | Deterministic coverage |
+| --- | --- | --- | --- | --- |
+| Worker Bind and Receipt RPCs | Bind saves the session proof. Receipt saves existing evidence. | The server checks the authenticated generation before the request and again inside the SQLite writer. | `worker_delivery_connection_expired` calls for a fresh connection without a retry in the old generation. A current Worker can reconcile a saved receipt. | `expired_bind_and_receipt_reconnect_without_repeating_either_rpc`, `receipt_rpc_replays_an_existing_receipt_after_reconnect`, `generation_expiring_while_waiting_for_the_writer_cannot_save_delivery_evidence`, `an_invalid_hook_receipt_does_not_stop_the_next_receipt` |
+| Worker `BeginDeliveryInput` RPC after saved Bind | Creates one permit | Server checks subscription and generation before and inside the SQLite writer. The writer verifies the reservation, Bind, and Assignment handover generation. Seating cannot transfer an Assignment while its input permit is unresolved. | An expired connection, closed Assignment, ended Run, invalid binding, or consumed permit has a classified refusal. An old reader returns `ledger_event_kind_unavailable`. | `receipt_rpc_replays_an_existing_receipt_after_reconnect`, `one_admission_blocks_closure_and_end_until_receipt`, `a_reader_without_input_support_rejects_admission_after_binding`, `input_rpc_distinguishes_assignment_closure_from_run_end`, `reassigned_delivery_cannot_admit_input_at_the_original_destination` |
+| Worker native route | Consumes the acknowledged permit once | The gate checks the original Delivery, session, local deadline, and connection generation. A confirmed outcome carries the original Delivery into the receipt request. | Admission errors propagate. A known expiry with an acknowledged permit can be recorded as non-submission. A Begin attempt consumes the local admission slot. An unknown result requires reconciliation. A refused offer does not stop unrelated offers. | `an_acknowledged_admission_calls_only_the_selected_adapter_once`, `rejected_admission_never_calls_the_selected_route`, `evidence_only_and_unspecified_offers_never_request_admission_or_input`, `read_only_route_checks_follow_declaration_order`, `an_expired_route_never_requests_an_admission`, `an_expired_offer_can_be_deferred_without_an_input_admission`, `an_expired_acknowledged_permit_still_identifies_the_admission`, `an_input_permit_stays_bound_to_its_original_generation_and_session`, `interruption_and_expiry_prevent_an_adapter_start`, `a_lost_begin_response_consumes_the_local_admission_attempt`, `acknowledged_input_permit_expires_during_host_suspend`, `confirmed_receipt_uses_the_delivery_from_the_consumed_permit` |
+| Definitive adapter non-submission | Resolves the original admission without another input attempt | SQLite writer verifies the original Delivery, Node, generation, and admission Event ID | Missing or mismatched admission is refused. A confirmed deferral clears the closure constraint and is visible to the coordinator. | `non_submission_reports_the_original_admission`, `deferral_rpc_requires_the_original_admission_and_replays_it_once`, `verified_non_submission_defers_once_and_releases_closure` |
+| Worker reconnect | Old permits cannot authorize a new generation | Server checks the current subscription. Worker gates are scoped to the generation receiving the offer. | Stale generation is refused. Admitted input is not retried. | `an_old_subscribed_worker_cannot_reserve_assignment_input`, `an_expired_capacity_report_reconnects_without_retrying_delivery`, `a_lost_begin_response_allows_reconnect_without_retrying_admission`, `expired_bind_and_receipt_reconnect_without_repeating_either_rpc`, `an_input_permit_stays_bound_to_its_original_generation_and_session` |
+| Worker look-ahead at capacity | The overflow offer never requests admission | The original generation records the overflow deferral. The subscription and queued offer stay live. | `worker_at_capacity` is visible in status and inbox. | `a_third_offer_is_deferred_without_reconnecting_or_losing_the_second`, `sustained_offers_cannot_starve_the_current_delivery`, `capacity_deferral_preserves_the_first_generation_and_is_visible`, `capacity_deferral_keeps_the_connection_on_a_delivery_refusal`, `capacity_outcome_from_reservation_rolls_back_while_an_old_reader_is_live`, `capacity_deferral_preserves_an_existing_different_outcome`, `reservation_stays_visible_without_streaming_to_a_worker_during_reader_upgrade` |
+| Worker subscription EOF or shutdown | Closes the gate before the handler finishes | Connection supervisor closes the gate before polling the handler again. | An EOF triggers reconnect only if the handler has no terminal refusal. Graceful shutdown retains the subscription and heartbeat while the active Delivery handler and hook receipt RPC finish. It drains an already-started capacity report and waits for all started reports even if the heartbeat fails. It returns any report failure. | `ready_eof_closes_input_and_preserves_a_ready_terminal_refusal`, `eof_during_capacity_reporting_closes_before_polling_the_handler_again`, `eof_after_the_last_overflow_closes_the_gate_before_input_can_start`, `shutdown_during_capacity_report_ends_the_connection_after_delivery_completion`, `graceful_shutdown_drains_the_delivery_report_with_its_subscription_live`, `shutdown_keeps_heartbeat_and_drains_the_in_flight_hook_receipt`, `losing_heartbeat_during_shutdown_still_waits_for_started_reports` |
+| Public `CloseAssignment` and Run end | Open without an unresolved admission | The SQLite writer checks the persisted admission. A seating transfer uses the same check without changing ownership. Once closure wins, a later admission is refused. | `DeliveryInputUnresolved` with one affected Delivery ID, `AssignmentClosed`, or `RunEnded`, according to ordering. | `a_closed_assignment_cannot_admit_its_reserved_delivery`, `one_admission_blocks_closure_and_end_until_receipt`, `late_evidence_is_read_only_and_does_not_change_command_replays`, `input_admission_requires_the_specialized_writer_and_expires_durably`, `closure_error_identifies_the_unresolved_delivery_without_changing_the_code`, `end_identifies_the_unresolved_delivery_even_when_a_newer_offer_is_pending` |
+| Legacy single-event ledger append | Cannot insert an admission or end a Run directly | The writer checks each Receipt against the registered destination Node and validates seat replacement, Assignment closure, and handover when an admission exists. It preserves v1 payload writes for histories without admissions. | `InvalidCommand`, `InvalidReceiptEvidence`, or `DeliveryInputUnresolved`. | `input_admission_requires_the_specialized_writer_and_expires_durably`, `reads_and_writes_frozen_v1_payloads` |
+| Public `AbandonDeliveryInput` RPC | Resolves an existing admission after expiry | The owning Operator supplies a reason. The writer uses the persisted expiry and database clock. The persisted expiry rounds up beyond the SQLite millisecond boundary. The server also waits the full recorded period on a monotonic clock. After restart it starts that wait when it first observes the persisted admission. No Worker generation is required. | `delivery_input_lease_active` with the earliest allowed time. Reconciliation can still record late evidence. | `input_admission_requires_the_specialized_writer_and_expires_durably`, `an_active_input_lease_keeps_its_code_with_or_without_a_deadline_detail`, `wall_clock_jump_cannot_expire_a_live_or_rediscovered_input_permit`, `failed_admission_commit_does_not_start_the_next_permits_lease`, `late_evidence_is_read_only_and_does_not_change_command_replays` |
+
+Serialization with verified Integration admission remains separate from
+Delivery input admission.
+
+The native evidence reconciliation follow-up owns issuing and handling `RECONCILE` offers.
+The Operator status and Member inbox CLI follow-up owns displaying routes, reasons, and receipts recorded after the Run ends.

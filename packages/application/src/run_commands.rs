@@ -2,8 +2,9 @@
 
 use azami_formation::{
     Assignment, AssignmentId, DeliveryDeferralReason, DeliveryHookEvidence, DeliveryId,
-    DeliveryReceiptRecord, DeliveryReceiptSource, DeliveryReceiptStage, MemberId, Report, ReportId,
-    ReportKind, Run, RunEvent, RunId, RunTransition, SeatBinding, SeatingActor, SeatingChange,
+    DeliveryNonSubmissionReport, DeliveryReceiptRecord, DeliveryReceiptSource,
+    DeliveryReceiptStage, MemberId, Report, ReportId, ReportKind, Run, RunEvent, RunId,
+    RunTransition, SeatBinding, SeatingActor, SeatingChange,
 };
 use azami_storage::{LedgerActor, LedgerCommandResult, LedgerError, NewLedgerEvent};
 use thiserror::Error;
@@ -67,7 +68,22 @@ impl RunLifecycle {
         command: &DeliveryCommand<'_>,
         evidence: DeliveryHookEvidence,
     ) -> Result<String, DeliveryReceiptError> {
-        self.write_delivery_command(node_id, command, None, |_| {
+        self.bind_delivery_session_checked(node_id, command, evidence, || Ok(()))
+            .await
+    }
+
+    /// Revalidates the original Worker generation before committing the write.
+    ///
+    /// # Errors
+    /// Returns the ledger or connection check failure.
+    pub async fn bind_delivery_session_checked(
+        &self,
+        node_id: &str,
+        command: &DeliveryCommand<'_>,
+        evidence: DeliveryHookEvidence,
+        confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
+    ) -> Result<String, DeliveryReceiptError> {
+        self.write_delivery_command(node_id, command, None, confirm_connection, |_| {
             RunTransition::BindDeliverySession {
                 delivery: command.delivery.clone(),
                 evidence,
@@ -87,6 +103,22 @@ impl RunLifecycle {
         source_at: Option<i64>,
         evidence: DeliveryReceiptEvidence,
     ) -> Result<String, DeliveryReceiptError> {
+        self.record_delivery_receipt_checked(node_id, command, source_at, evidence, || Ok(()))
+            .await
+    }
+
+    /// Revalidates the original Worker generation before committing the write.
+    ///
+    /// # Errors
+    /// Returns the ledger or connection check failure.
+    pub async fn record_delivery_receipt_checked(
+        &self,
+        node_id: &str,
+        command: &DeliveryCommand<'_>,
+        source_at: Option<i64>,
+        evidence: DeliveryReceiptEvidence,
+        confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
+    ) -> Result<String, DeliveryReceiptError> {
         let (stage, source, hook_evidence) = match evidence {
             DeliveryReceiptEvidence::PaneHandoff => (
                 DeliveryReceiptStage::Received,
@@ -99,8 +131,12 @@ impl RunLifecycle {
                 Some(hook),
             ),
         };
-        self.write_delivery_command(node_id, command, source_at, |event_id| {
-            RunTransition::RecordDeliveryReceipt {
+        self.write_delivery_command(
+            node_id,
+            command,
+            source_at,
+            confirm_connection,
+            |event_id| RunTransition::RecordDeliveryReceipt {
                 delivery: command.delivery.clone(),
                 receipt: DeliveryReceiptRecord {
                     event_id,
@@ -108,10 +144,11 @@ impl RunLifecycle {
                     source_at,
                     stage,
                     source,
+                    after_run_end: false,
                 },
                 hook_evidence,
-            }
-        })
+            },
+        )
         .await
     }
 
@@ -125,6 +162,26 @@ impl RunLifecycle {
         command: &DeliveryCommand<'_>,
         generation: &str,
         reason: DeliveryDeferralReason,
+        non_submission: Option<DeliveryNonSubmissionReport<'_>>,
+    ) -> Result<String, DeliveryReceiptError> {
+        self.defer_delivery_checked(node_id, command, generation, reason, non_submission, || {
+            Ok(())
+        })
+        .await
+    }
+
+    /// Revalidates the original Worker generation before committing the write.
+    ///
+    /// # Errors
+    /// Returns the ledger or connection check failure.
+    pub async fn defer_delivery_checked(
+        &self,
+        node_id: &str,
+        command: &DeliveryCommand<'_>,
+        generation: &str,
+        reason: DeliveryDeferralReason,
+        non_submission: Option<DeliveryNonSubmissionReport<'_>>,
+        confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<String, DeliveryReceiptError> {
         if command.command_id.trim().is_empty() || command.delivery.0.trim().is_empty() {
             return Err(DeliveryReceiptError::InvalidCommand);
@@ -132,10 +189,11 @@ impl RunLifecycle {
         self.storage
             .append_worker_delivery_deferral(
                 command.delivery,
-                node_id,
-                generation,
+                (node_id, generation),
                 reason,
                 command.occurred_at,
+                non_submission,
+                confirm_connection,
             )
             .await?
             .ok_or(DeliveryReceiptError::UnknownDelivery)
@@ -146,6 +204,7 @@ impl RunLifecycle {
         node_id: &str,
         command: &DeliveryCommand<'_>,
         source_at: Option<i64>,
+        confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
         transition: impl FnOnce(String) -> RunTransition,
     ) -> Result<String, DeliveryReceiptError> {
         if command.command_id.trim().is_empty() || command.delivery.0.trim().is_empty() {
@@ -170,7 +229,9 @@ impl RunLifecycle {
                 transition: transition(event_id.clone()),
             },
         };
-        self.storage.append_run_command(&[entry]).await?;
+        self.storage
+            .append_worker_delivery_evidence(&entry, confirm_connection)
+            .await?;
         Ok(event_id)
     }
 
@@ -367,6 +428,39 @@ impl RunLifecycle {
             .await?)
     }
 
+    /// Resolves an admitted Delivery as unknown so the Operator can end the Run.
+    ///
+    /// # Errors
+    /// Returns a typed error for an unauthorized caller or unresolved lease.
+    pub async fn abandon_delivery_input(
+        &self,
+        command: &RunCommand<'_>,
+        principal: &RunPrincipal,
+        delivery: DeliveryId,
+        reason: String,
+        confirm_lease: impl Fn(i64, i64, i64) -> Result<(), LedgerError> + Sync,
+    ) -> Result<LedgerCommandResult, RunCommandError> {
+        if !matches!(principal, RunPrincipal::Operator { .. }) {
+            return Err(RunAuthorizationError::Denied.into());
+        }
+        let actor = self
+            .authorize_command(command, principal, RunIntent::End)
+            .await?;
+        let entry = command.event(
+            RunTransition::AbandonDeliveryInput {
+                delivery,
+                reason,
+                checked_at_ms: command.occurred_at,
+            },
+            &actor,
+            None,
+        );
+        Ok(self
+            .storage
+            .append_delivery_input_abandonment(&entry, &actor, confirm_lease)
+            .await?)
+    }
+
     async fn write_member_command(
         &self,
         command: &RunCommand<'_>,
@@ -428,11 +522,13 @@ impl RunLifecycle {
         }) {
             history.truncate(index);
         } else if recorded.is_some()
-            && history
-                .last()
-                .is_some_and(|record| record.entry.event.transition == RunTransition::End)
+            && let Some(end) = history
+                .iter()
+                .position(|record| record.entry.event.transition == RunTransition::End)
         {
-            history.pop();
+            // Receipt evidence may now follow End. Reauthorize retries in
+            // the last live state, without including any post-End evidence.
+            history.truncate(end);
         }
 
         let events: Vec<_> = history

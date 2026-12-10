@@ -74,6 +74,7 @@ pub struct DeliveryReceiptRecord {
     pub source_at: Option<i64>,
     pub stage: DeliveryReceiptStage,
     pub source: DeliveryReceiptSource,
+    pub after_run_end: bool,
 }
 
 /// Why an offered Delivery remains pending before input.
@@ -83,17 +84,78 @@ pub enum DeliveryDeferralReason {
     WorkerUnavailable,
     BindingChanged,
     NoEligibleNativeRoute,
+    WorkerAtCapacity,
     ObservationUnavailable,
+}
+
+/// A verified native route selected before the sole input attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeliveryNativeRoute {
+    SessionQueue,
+    SessionSocket,
+}
+
+/// The Worker established that the selected route sent no input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeliveryNonSubmissionReason {
+    DeadlineExpired,
+    SessionMismatch,
+    RejectedBeforeInput,
+    Unavailable,
+}
+
+/// Durable details for a verified non-submission.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DeliveryNonSubmission {
+    pub route: DeliveryNativeRoute,
+    pub reason: DeliveryNonSubmissionReason,
+}
+
+/// A report of no input, tied to its original admission when one exists.
+#[derive(Debug, Clone, Copy)]
+pub struct DeliveryNonSubmissionReport<'a> {
+    pub admission_event_id: Option<&'a str>,
+    pub details: DeliveryNonSubmission,
+}
+
+/// The live offer generation and saved binding required for admission.
+pub struct DeliveryInputBinding<'a> {
+    pub generation: &'a str,
+    pub expected_session_id: &'a str,
+    pub bind_event_id: &'a str,
+}
+
+/// Facts persisted when the only native input attempt is admitted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeliveryInputAdmission {
+    pub generation: String,
+    pub expected_session_id: String,
+    pub bind_event_id: String,
+    pub abandon_after_ms: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct DeliveryState {
     assignment: AssignmentId,
+    assignment_generation: usize,
     deferred: Option<DeliveryDeferralReason>,
     offered_generation: Option<String>,
     destination: SeatBinding,
     hook: Option<DeliveryHookEvidence>,
+    input: Option<DeliveryInputAdmission>,
+    input_abandoned: bool,
     receipts: Vec<DeliveryReceiptRecord>,
+}
+
+impl DeliveryState {
+    fn input_unresolved(&self) -> bool {
+        self.input.is_some()
+            && self.deferred.is_none()
+            && !self.input_abandoned
+            && self.receipts.is_empty()
+    }
 }
 
 /// The domain facts from a lifecycle Event.
@@ -169,6 +231,21 @@ pub enum RunTransition {
         receipt: DeliveryReceiptRecord,
         hook_evidence: Option<DeliveryHookEvidence>,
     },
+    AdmitDeliveryInput {
+        delivery: DeliveryId,
+        admission: DeliveryInputAdmission,
+    },
+    ConfirmDeliveryNoInput {
+        delivery: DeliveryId,
+        generation: String,
+        admission_event_id: Option<String>,
+        details: DeliveryNonSubmission,
+    },
+    AbandonDeliveryInput {
+        delivery: DeliveryId,
+        reason: String,
+        checked_at_ms: i64,
+    },
     /// Records the coordinator's acceptance of the result.
     CloseAssignment {
         by: MemberId,
@@ -196,7 +273,10 @@ impl RunTransition {
             | Self::ReserveDeliveryOffer { .. }
             | Self::DeferDelivery { .. }
             | Self::BindDeliverySession { .. }
-            | Self::RecordDeliveryReceipt { .. } => None,
+            | Self::RecordDeliveryReceipt { .. }
+            | Self::AdmitDeliveryInput { .. }
+            | Self::ConfirmDeliveryNoInput { .. }
+            | Self::AbandonDeliveryInput { .. } => None,
         }
     }
 }
@@ -205,6 +285,7 @@ impl RunTransition {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AssignmentState {
     assignment: Assignment,
+    generation: usize,
     acknowledged: bool,
     closed: bool,
     reports: Vec<Report>,
@@ -228,7 +309,7 @@ impl AssignmentState {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum TransitionError {
     #[error("The seating events do not form a complete valid plan.")]
     InvalidSeatingBatch,
@@ -284,6 +365,16 @@ pub enum TransitionError {
     InvalidReceiptEvidence,
     #[error("This receipt stage has already been recorded for the Delivery.")]
     DuplicateReceipt,
+    #[error("The Delivery already has an input admission.")]
+    DeliveryInputAlreadyAdmitted,
+    #[error("A Delivery has admitted input with an unresolved outcome.")]
+    DeliveryInputUnresolved { delivery: DeliveryId },
+    #[error("The Delivery has no unresolved input admission.")]
+    DeliveryInputNotUnresolved,
+    #[error("The input admission has not expired.")]
+    DeliveryInputLeaseActive { abandon_after_ms: i64 },
+    #[error("An unknown input outcome needs a reason.")]
+    DeliveryInputReasonRequired,
     #[error("The coordinator needs a result report before closing the Assignment.")]
     ResultRequired,
 }
@@ -392,6 +483,15 @@ impl Run {
             .map_or(&[], |state| state.receipts.as_slice())
     }
 
+    /// Whether the ledger contains evidence recorded after this Run ended.
+    pub fn has_late_delivery_receipts(&self) -> bool {
+        self.ended
+            && self
+                .deliveries
+                .values()
+                .any(|state| state.receipts.iter().any(|receipt| receipt.after_run_end))
+    }
+
     /// Reconstructs a Run from its Events in ledger order.
     ///
     /// An invalid history returns the first failing position as a zero-based
@@ -444,7 +544,9 @@ impl Run {
         if event.run != self.id {
             return Err(TransitionError::WrongRun);
         }
-        if self.ended {
+        if self.ended
+            && !matches!(&event.transition, RunTransition::RecordDeliveryReceipt { receipt, .. } if receipt.after_run_end)
+        {
             return Err(TransitionError::RunEnded);
         }
         let assignment = match &event.transition {
@@ -474,6 +576,7 @@ impl Run {
                 Err(TransitionError::AlreadyStarted)
             }
             RunTransition::End => {
+                self.require_no_unresolved_input(None)?;
                 if self.assignments.values().any(|state| !state.is_closed()) {
                     return Err(TransitionError::RunHasOpenAssignments);
                 }
@@ -526,8 +629,29 @@ impl Run {
                 receipt,
                 hook_evidence,
             } => self.record_delivery_receipt(delivery, receipt, hook_evidence.as_ref()),
+            RunTransition::AdmitDeliveryInput {
+                delivery,
+                admission,
+            } => self.admit_delivery_input(delivery, admission),
+            RunTransition::ConfirmDeliveryNoInput {
+                delivery,
+                generation,
+                admission_event_id,
+                details,
+            } => self.confirm_delivery_no_input(
+                delivery,
+                generation,
+                admission_event_id.as_deref(),
+                *details,
+            ),
+            RunTransition::AbandonDeliveryInput {
+                delivery,
+                reason,
+                checked_at_ms,
+            } => self.abandon_delivery_input(delivery, reason, *checked_at_ms),
             RunTransition::CloseAssignment { by, assignment } => {
                 self.require_coordinator(by)?;
+                self.require_no_unresolved_input(Some(assignment))?;
                 let state = self.open_assignment_mut(assignment)?;
                 if !state
                     .reports
@@ -548,10 +672,14 @@ impl Run {
         assignment: &AssignmentId,
         destination: &SeatBinding,
     ) -> Result<(), TransitionError> {
-        let member = self
-            .open_member(assignment)
+        let state = self
+            .assignments
+            .get(assignment)
+            .filter(|assignment| !assignment.closed)
             .ok_or(TransitionError::UnknownAssignment)?;
-        if delivery.0.trim().is_empty() || self.seat_bindings.get(member) != Some(destination) {
+        if delivery.0.trim().is_empty()
+            || self.seat_bindings.get(&state.assignment.member) != Some(destination)
+        {
             return Err(TransitionError::InvalidDeliveryDestination);
         }
         if self.deliveries.contains_key(delivery) {
@@ -561,10 +689,13 @@ impl Run {
             delivery.clone(),
             DeliveryState {
                 assignment: assignment.clone(),
+                assignment_generation: state.generation,
                 deferred: None,
                 offered_generation: None,
                 destination: destination.clone(),
                 hook: None,
+                input: None,
+                input_abandoned: false,
                 receipts: Vec::new(),
             },
         );
@@ -585,6 +716,7 @@ impl Run {
         self.deliveries.get(delivery).is_some_and(|state| {
             state.offered_generation.is_some()
                 && state.deferred.is_none()
+                && !state.input_abandoned
                 && state.receipts.is_empty()
         })
     }
@@ -629,10 +761,132 @@ impl Run {
         if generation != state.offered_generation.as_deref() {
             return Err(TransitionError::DeliveryOfferGenerationMismatch);
         }
-        if state.deferred.is_some() || !state.receipts.is_empty() {
+        if state.deferred.is_some() || !state.receipts.is_empty() || state.input.is_some() {
             return Err(TransitionError::DeliveryOutcomeRecorded);
         }
         state.deferred = Some(reason);
+        Ok(())
+    }
+
+    fn require_no_unresolved_input(
+        &self,
+        assignment: Option<&AssignmentId>,
+    ) -> Result<(), TransitionError> {
+        self.require_no_unresolved_input_for(|id| assignment.is_none_or(|target| target == id))
+    }
+
+    fn require_no_unresolved_input_for(
+        &self,
+        affected: impl Fn(&AssignmentId) -> bool,
+    ) -> Result<(), TransitionError> {
+        if let Some(delivery) = self
+            .deliveries
+            .iter()
+            .filter(|(_, state)| state.input_unresolved() && affected(&state.assignment))
+            .map(|(id, _)| id)
+            .min_by(|left, right| left.0.cmp(&right.0))
+        {
+            return Err(TransitionError::DeliveryInputUnresolved {
+                delivery: delivery.clone(),
+            });
+        }
+        Ok(())
+    }
+
+    fn admit_delivery_input(
+        &mut self,
+        delivery: &DeliveryId,
+        admission: &DeliveryInputAdmission,
+    ) -> Result<(), TransitionError> {
+        let state = self
+            .deliveries
+            .get(delivery)
+            .ok_or(TransitionError::UnknownDelivery)?;
+        let assignment = self.open_assignment(&state.assignment)?;
+        if state.input.is_some() {
+            return Err(TransitionError::DeliveryInputAlreadyAdmitted);
+        }
+        if state.deferred.is_some() || !state.receipts.is_empty() {
+            return Err(TransitionError::DeliveryOutcomeRecorded);
+        }
+        if state.offered_generation.as_deref() != Some(&admission.generation) {
+            return Err(TransitionError::DeliveryOfferGenerationMismatch);
+        }
+        if assignment.generation != state.assignment_generation
+            || self.seat_bindings.get(&assignment.assignment.member) != Some(&state.destination)
+            || state.destination.session_id != admission.expected_session_id
+            || state.hook.as_ref().map(|hook| hook.session_id.as_str())
+                != Some(admission.expected_session_id.as_str())
+            || admission.bind_event_id.trim().is_empty()
+        {
+            return Err(TransitionError::InvalidDeliveryDestination);
+        }
+        self.deliveries
+            .get_mut(delivery)
+            .expect("validated Delivery")
+            .input = Some(admission.clone());
+        Ok(())
+    }
+
+    fn confirm_delivery_no_input(
+        &mut self,
+        delivery: &DeliveryId,
+        generation: &str,
+        admission_event_id: Option<&str>,
+        details: DeliveryNonSubmission,
+    ) -> Result<(), TransitionError> {
+        if admission_event_id.is_none() {
+            if details.reason != DeliveryNonSubmissionReason::DeadlineExpired {
+                return Err(TransitionError::InvalidReceiptEvidence);
+            }
+            return self.defer_delivery(
+                delivery,
+                Some(generation),
+                DeliveryDeferralReason::NoEligibleNativeRoute,
+            );
+        }
+        let state = self
+            .deliveries
+            .get_mut(delivery)
+            .ok_or(TransitionError::UnknownDelivery)?;
+        if state.offered_generation.as_deref() != Some(generation) {
+            return Err(TransitionError::DeliveryOfferGenerationMismatch);
+        }
+        if !state.input_unresolved() {
+            return Err(if state.input.is_some() {
+                TransitionError::DeliveryOutcomeRecorded
+            } else {
+                TransitionError::DeliveryInputNotUnresolved
+            });
+        }
+        state.deferred = Some(DeliveryDeferralReason::NoEligibleNativeRoute);
+        Ok(())
+    }
+
+    fn abandon_delivery_input(
+        &mut self,
+        delivery: &DeliveryId,
+        reason: &str,
+        checked_at_ms: i64,
+    ) -> Result<(), TransitionError> {
+        if reason.trim().is_empty() {
+            return Err(TransitionError::DeliveryInputReasonRequired);
+        }
+        let state = self
+            .deliveries
+            .get_mut(delivery)
+            .ok_or(TransitionError::UnknownDelivery)?;
+        let admission = state
+            .input
+            .as_ref()
+            .filter(|_| state.input_unresolved())
+            .ok_or(TransitionError::DeliveryInputNotUnresolved)?;
+        if checked_at_ms < admission.abandon_after_ms {
+            return Err(TransitionError::DeliveryInputLeaseActive {
+                abandon_after_ms: admission.abandon_after_ms,
+            });
+        }
+        state.input_abandoned = true;
         Ok(())
     }
 
@@ -671,6 +925,9 @@ impl Run {
         if state.deferred.is_some() {
             return Err(TransitionError::DeliveryOutcomeRecorded);
         }
+        if receipt.after_run_end != self.ended {
+            return Err(TransitionError::InvalidReceiptEvidence);
+        }
         let verified = match (receipt.stage, receipt.source, hook_evidence) {
             (DeliveryReceiptStage::Received, DeliveryReceiptSource::Worker, None) => true,
             (DeliveryReceiptStage::TurnStarted, DeliveryReceiptSource::AgentHook, Some(hook)) => {
@@ -705,6 +962,11 @@ impl Run {
         if self.member_roles.contains_key(member) {
             return Err(TransitionError::DuplicateMember);
         }
+        if let Some(previous) = self.occupants.get(role) {
+            self.require_no_unresolved_input_for(|assignment| {
+                self.open_member(assignment) == Some(previous)
+            })?;
+        }
         self.member_roles.insert(member.clone(), role.clone());
         if let Some(previous) = self.occupants.insert(role.clone(), member.clone()) {
             self.seat_bindings.remove(&previous);
@@ -732,6 +994,7 @@ impl Run {
             assignment.id.clone(),
             AssignmentState {
                 assignment: assignment.clone(),
+                generation: 0,
                 acknowledged: false,
                 closed: false,
                 reports: Vec::new(),
@@ -747,6 +1010,7 @@ impl Run {
         successor: &MemberId,
     ) -> Result<(), TransitionError> {
         self.require_coordinator(by)?;
+        self.require_no_unresolved_input(Some(assignment))?;
         let previous = &self.open_assignment(assignment)?.assignment.member;
         if previous == successor
             || self
@@ -824,6 +1088,7 @@ impl Run {
 impl AssignmentState {
     fn reassign(&mut self, successor: &MemberId) {
         self.assignment.member = successor.clone();
+        self.generation += 1;
         // The recorded acknowledgment belongs to the previous assignee.
         self.acknowledged = false;
     }

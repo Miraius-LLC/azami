@@ -2,20 +2,15 @@ use std::{
     future::ready,
     num::NonZeroU64,
     sync::atomic::{AtomicUsize, Ordering},
-    time::{Duration, Instant},
 };
 
-use azami_agent_runtime::{AgentDefinition, NativeRoute};
 use azami_config::{Environment, Invocation, ResolveInputs};
 use azami_plugin::{
     ContinuityLost, HostFuture, HostUnavailable, ObservationChange, ObservationSnapshot,
     ObservationSubscription, ObservationUpdates, PaneObservation, ProviderSettings, SessionId,
     SessionObservation, Submission, SubmissionOutcome, TargetId, WorkerHost, WorkerProvider,
 };
-use azami_worker::{
-    ActiveHost, DeferralReason, DeliveryDisposition, NativeDelivery, WorkerObservations,
-    route_delivery, start_host,
-};
+use azami_worker::{ActiveHost, WorkerObservations, start_host};
 
 const DELIVERY_DEADLINE_MS: u64 = 75;
 
@@ -73,22 +68,6 @@ impl ObservationUpdates for InterruptedUpdates {
     }
 }
 
-struct UnavailableNative;
-
-impl NativeDelivery for UnavailableNative {
-    fn submit<'a>(
-        &'a self,
-        route: NativeRoute,
-        submission: Submission<'a>,
-    ) -> HostFuture<'a, SubmissionOutcome> {
-        assert_eq!(route, NativeRoute::SessionQueue);
-        assert_eq!(submission.target, &TargetId("pane".into()));
-        assert_eq!(submission.expected_session, &SessionId("session-1".into()));
-        assert_eq!(submission.text, "fixture");
-        Box::pin(ready(SubmissionOutcome::Unavailable))
-    }
-}
-
 #[tokio::test]
 async fn fresh_host_observation_supplies_the_native_delivery_target() {
     let invocation = Invocation {
@@ -126,31 +105,6 @@ async fn fresh_host_observation_supplies_the_native_delivery_target() {
         .unwrap()
         .id;
     assert_eq!(session, &SessionId("session-1".into()));
-
-    let agent = AgentDefinition::parse(
-        r#"version = 1
-id = "fixture"
-display_name = "Fixture"
-native_routes = ["session-queue"]
-"#,
-    )
-    .unwrap();
-
-    let disposition = route_delivery(
-        &agent,
-        &UnavailableNative,
-        Submission {
-            target: &target,
-            expected_session: session,
-            text: "fixture",
-            deadline: Instant::now() + Duration::from_secs(5),
-        },
-    )
-    .await;
-    assert_eq!(
-        disposition,
-        DeliveryDisposition::Deferred(DeferralReason::NoEligibleRoute),
-    );
 }
 
 #[tokio::test]

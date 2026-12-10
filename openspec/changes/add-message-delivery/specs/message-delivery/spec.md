@@ -40,12 +40,11 @@ IDs and route candidates.
 
 ### Requirement: Select a verified handoff route
 
-For `HAND_OFF`, the Worker SHALL verify the destination session and
-support Claude Code and Codex native input. It SHALL try verified
-`AgentDefinition.native_routes` in order, advancing only on evidence
-of no input. After v0.0.2, the Worker MAY use the guarded host route
-through Herdr after exhausting native routes, and only under
-`delivery.allow_herdr` and a host-enforced expected-session precondition.
+For `HAND_OFF`, the Worker SHALL support native input for Claude Code and
+Codex. It SHALL check `AgentDefinition.native_routes` in declaration order
+without sending input and select the first route verified for the live session.
+Once admission is acknowledged, the Worker SHALL call only the selected
+adapter, once.
 
 #### Scenario: Use an applicable native route
 
@@ -54,9 +53,22 @@ through Herdr after exhausting native routes, and only under
 
 #### Scenario: Use the guarded host route after a known native non-submission
 
-- **WHEN** Herdr text handoff is available after v0.0.2, native input was unavailable or rejected before any input, and the Herdr host can guarantee submission to the same live session
-- **THEN** the Worker may use the guarded host route through Herdr if the native candidates are exhausted and server deployment policy enables it
+- **WHEN** read-only checks find no eligible native route, Herdr text handoff is available after v0.0.2, and the host can guarantee submission to the same live session
+- **THEN** the Worker may select the guarded Herdr route before admission if server deployment policy enables it
 - **AND** the handoff stays associated with the same Delivery
+
+#### Scenario: Defer an offer when the Worker is at capacity
+
+- **WHEN** a Worker already holds its one next offer while processing a handoff
+- **THEN** it records any additional handoff as deferred for Worker capacity without requesting input admission
+- **AND** it keeps the current subscription and the held offer
+
+#### Scenario: Record definitive non-submission after admission
+
+- **WHEN** the selected adapter establishes that no input was sent
+- **THEN** the Worker records a deferral against the original admission
+- **AND** the coordinator can see the deferral and close the Assignment
+- **AND** the Worker does not attempt another route for that Delivery
 
 #### Scenario: Defer after an ambiguous submission
 

@@ -69,8 +69,25 @@ pub struct MemberBinding {
 impl MemberBinding {
     /// Use the current occupant and binding of a Run loaded by the server.
     pub fn from_run(run: &Run, member: &MemberId) -> Option<Self> {
+        if run.is_ended() {
+            return None;
+        }
+        Self::occupant_binding(run, member)
+    }
+
+    /// Match the last coordinator's seat for post-termination receipt reads.
+    pub(crate) fn ended_coordinator(run: &Run, member: &MemberId) -> Option<Self> {
+        if !run.has_late_delivery_receipts()
+            || run.occupant(&run.start_facts().definition.coordinator) != Some(member)
+        {
+            return None;
+        }
+        Self::occupant_binding(run, member)
+    }
+
+    pub(crate) fn occupant_binding(run: &Run, member: &MemberId) -> Option<Self> {
         let role = run.member_role(member)?;
-        if run.is_ended() || run.occupant(role) != Some(member) {
+        if run.occupant(role) != Some(member) {
             return None;
         }
         let binding = run.seat_binding(member)?;

@@ -56,11 +56,27 @@ service WorkerService {
   // Remember the session and token digest before sending input.
   rpc BindDeliverySession(BindDeliverySessionRequest) returns (BindDeliverySessionResponse);
 
+  // Consume the sole native input admission after the durable Bind ACK.
+  rpc BeginDeliveryInput(BeginDeliveryInputRequest) returns (BeginDeliveryInputResponse);
+
   // Record a verified pre-input deferral from the offered Worker generation.
   rpc ReportDeliveryDeferral(ReportDeliveryDeferralRequest) returns (ReportDeliveryDeferralResponse);
 
   // Record Worker handoff evidence or an agent-side Receipt.
   rpc RecordDeliveryReceipt(RecordDeliveryReceiptRequest) returns (RecordDeliveryReceiptResponse);
+}
+
+message BeginDeliveryInputRequest {
+  string delivery_id = 1;
+  string expected_session_id = 2;
+  string connection_generation = 3;
+  string bind_event_id = 4;
+}
+
+message BeginDeliveryInputResponse {
+  string admission_event_id = 1;
+  // The Worker measures this period from before sending the RPC.
+  uint64 validity_ms = 2;
 }
 
 message MemberCredentialBinding {
@@ -83,6 +99,9 @@ message ExchangeMemberCredentialRequest {
 
 message ExchangeMemberCredentialResponse {}
 
+// The authenticated Member's Run has ended. This detail grants no access.
+message MemberRunEnded {}
+
 // Starts Runs, creates Assignments, and exchanges Member reports.
 service FormationService {
   // Validate a TOML Formation and start a Run when it is valid.
@@ -102,6 +121,9 @@ service FormationService {
 
   // End a Run once the lifecycle permits closure.
   rpc EndRun(EndRunRequest) returns (EndRunResponse);
+
+  // Record an unknown input outcome once the admission has expired.
+  rpc AbandonDeliveryInput(AbandonDeliveryInputRequest) returns (AbandonDeliveryInputResponse);
 
   // Read a Run's committed state visible to the authenticated caller.
   rpc ReadRunStatus(ReadRunStatusRequest) returns (ReadRunStatusResponse);
@@ -429,6 +451,8 @@ message DeliveryReceipt {
   // Server-assigned Event identity and recording time, returned on reads.
   string event_id = 5;
   google.protobuf.Timestamp occurred_at = 6;
+  // This evidence was saved after the Run ended.
+  bool after_run_end = 7;
 }
 
 // Binds the original Delivery to the session and a digest before submission.
@@ -481,6 +505,26 @@ enum DeliveryDeferralReason {
   DELIVERY_DEFERRAL_REASON_BINDING_CHANGED = 2;
   DELIVERY_DEFERRAL_REASON_NO_ELIGIBLE_NATIVE_ROUTE = 3;
   DELIVERY_DEFERRAL_REASON_OBSERVATION_UNAVAILABLE = 4;
+  DELIVERY_DEFERRAL_REASON_WORKER_AT_CAPACITY = 5;
+}
+
+enum DeliveryNativeRoute {
+  DELIVERY_NATIVE_ROUTE_UNSPECIFIED = 0;
+  DELIVERY_NATIVE_ROUTE_SESSION_QUEUE = 1;
+  DELIVERY_NATIVE_ROUTE_SESSION_SOCKET = 2;
+}
+
+enum DeliveryNonSubmissionReason {
+  DELIVERY_NON_SUBMISSION_REASON_UNSPECIFIED = 0;
+  DELIVERY_NON_SUBMISSION_REASON_DEADLINE_EXPIRED = 1;
+  DELIVERY_NON_SUBMISSION_REASON_SESSION_MISMATCH = 2;
+  DELIVERY_NON_SUBMISSION_REASON_REJECTED_BEFORE_INPUT = 3;
+  DELIVERY_NON_SUBMISSION_REASON_UNAVAILABLE = 4;
+}
+
+message DeliveryNonSubmission {
+  DeliveryNativeRoute route = 1;
+  DeliveryNonSubmissionReason reason = 2;
 }
 
 message ReportDeliveryDeferralRequest {
@@ -488,6 +532,11 @@ message ReportDeliveryDeferralRequest {
   string delivery_id = 2;
   string connection_generation = 3;
   DeliveryDeferralReason reason = 4;
+  // Only for definitive non-submission after input admission.
+  // The original Worker reports this Event ID with NO_ELIGIBLE_NATIVE_ROUTE.
+  string admission_event_id = 5;
+  // Required after admission. Before admission only DEADLINE_EXPIRED is valid.
+  DeliveryNonSubmission non_submission = 6;
 }
 
 message ReportDeliveryDeferralResponse {
@@ -504,6 +553,7 @@ message DeliveryDeferralNotice {
   string delivery_id = 1;
   string assignment_id = 2;
   DeliveryDeferralReason reason = 3;
+  DeliveryNonSubmission non_submission = 4;
 }
 
 // Requests a Run start from a TOML Formation. The server rejects invalid
@@ -687,6 +737,27 @@ message EndRunRequest {
 message EndRunResponse {
   // The ended Run.
   string run_id = 1;
+}
+
+message AbandonDeliveryInputRequest {
+  string command_id = 1;
+  string run_id = 2;
+  string delivery_id = 3;
+  string reason = 4;
+}
+
+message AbandonDeliveryInputResponse {
+  string delivery_id = 1;
+}
+
+// Identifies one unresolved input preventing a Run or Assignment from closing.
+message UnresolvedDeliveryInput {
+  string delivery_id = 1;
+}
+
+// Detail for the delivery_input_lease_active rejection.
+message DeliveryInputLeaseActive {
+  int64 abandon_after_unix_ms = 1;
 }
 
 message ReadRunStatusRequest {

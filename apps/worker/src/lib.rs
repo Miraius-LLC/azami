@@ -8,11 +8,15 @@ mod member_credentials;
 mod observations;
 
 pub use catalog::product_catalog;
-pub use connection::{run_connection, run_connection_with_host};
+pub use connection::{
+    run_connection, run_connection_with_host, run_connection_with_input_gate,
+    run_connection_with_input_gate_and_receipts,
+};
 #[cfg(unix)]
 pub use delivery::hook_receipts;
 pub use delivery::{
-    DeferralReason, DeliveryDisposition, NativeDelivery, defer_unroutable_offer, route_delivery,
+    DeferralReason, DeliveryDisposition, DeliveryInputGate, NativeDelivery, defer_unroutable_offer,
+    route_delivery, select_native_route,
 };
 pub use host::{ActiveHost, start_host};
 pub use member_credentials::{exchange_member_credential, request_member_credential};

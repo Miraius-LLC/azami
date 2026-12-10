@@ -13,9 +13,11 @@ use serde::{Deserialize, Serialize};
 pub use definition::{AssignmentDefaults, FormationDefinition, FormationParseError, Role, RoleId};
 pub use run::{
     AssignmentState, DeliveryDeferralReason, DeliveryHookEvidence, DeliveryId,
-    DeliveryReceiptRecord, DeliveryReceiptSource, DeliveryReceiptStage, ReplayError, Report,
-    ReportId, ReportKind, Run, RunEvent, RunId, RunStart, RunTransition, SeatBinding, SeatingActor,
-    SeatingChange, SeatingError, SeatingPlanError, TransitionError,
+    DeliveryInputAdmission, DeliveryInputBinding, DeliveryNativeRoute, DeliveryNonSubmission,
+    DeliveryNonSubmissionReason, DeliveryNonSubmissionReport, DeliveryReceiptRecord,
+    DeliveryReceiptSource, DeliveryReceiptStage, ReplayError, Report, ReportId, ReportKind, Run,
+    RunEvent, RunId, RunStart, RunTransition, SeatBinding, SeatingActor, SeatingChange,
+    SeatingError, SeatingPlanError, TransitionError,
 };
 
 /// Identifier of a formation.

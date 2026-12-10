@@ -432,6 +432,58 @@ the coordinator SHALL be notified.
 - **THEN** the server records a visible deferred Delivery with the path and reason
 - **AND** it notifies the coordinator without injecting text into the pane
 
+### Requirement: Fence Delivery input at closure and handover
+
+A Worker SHALL obtain a durable one-time admission for the offered Delivery,
+bound session, and current connection generation before attempting native
+input. The server SHALL serialize admission with Assignment closure, Assignment
+handover, and Run termination. An unresolved admission SHALL block these
+transitions until validated evidence arrives or the Run Operator records an
+unknown outcome with a reason after the lease and grace period.
+
+#### Scenario: Closure wins before admission
+
+- **GIVEN** an offered Delivery awaiting input admission
+- **WHEN** its Assignment closes or its Run ends before admission
+- **THEN** the server rejects admission and the Worker does not call the native adapter
+
+#### Scenario: Input admission wins before a handover
+
+- **GIVEN** an Assignment has an unresolved Delivery input admission
+- **WHEN** a coordinator or Operator attempts to hand over that Assignment
+- **THEN** the server returns `delivery_input_unresolved`
+- **AND** the seating and Assignment ownership remain in their previous state
+
+#### Scenario: Closure identifies the unresolved input
+
+- **WHEN** an unresolved admission blocks a Run or Assignment closure
+- **THEN** the typed rejection detail identifies one unresolved Delivery
+
+#### Scenario: The wall clock advances before the monotonic wait finishes
+
+- **GIVEN** the server has observed a durable input admission
+- **WHEN** the wall-clock deadline passes before the monotonic lease and grace period elapse
+- **THEN** the server rejects abandonment until both deadlines have passed
+
+#### Scenario: The server first observes an admission after a restart
+
+- **GIVEN** the server has no monotonic observation for the saved admission
+- **WHEN** the Operator attempts to abandon it
+- **THEN** the server waits the full recorded period from its first observation of that admission
+
+#### Scenario: A Worker resumes after its input permit expires
+
+- **GIVEN** a Worker received a one-time input permit
+- **WHEN** the host resumes after the permit elapsed during suspend
+- **THEN** the Worker does not call the native adapter and can report definite non-submission
+
+#### Scenario: A late receipt follows an unknown outcome
+
+- **GIVEN** the Operator recorded an unknown outcome after the admission expired, and the Run ended
+- **WHEN** a Worker submits valid receipt evidence
+- **THEN** the server records and marks the evidence as received after termination
+- **AND** the Operator and authenticated final coordinator can read that evidence without reopening the Run
+
 ## MODIFIED Requirements
 
 ### Requirement: Hand over an open Assignment after a Role changes occupant

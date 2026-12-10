@@ -1,7 +1,7 @@
 use azami_formation::{
-    AssignmentId, DeliveryDeferralReason, DeliveryId, MemberId, ReplayError, RoleId, Run, RunEvent,
-    RunId, RunTransition, SeatBinding, SeatingActor, SeatingChange, SeatingPlanError,
-    TransitionError,
+    AssignmentId, DeliveryDeferralReason, DeliveryId, DeliveryInputAdmission, DeliveryInputBinding,
+    DeliveryNonSubmissionReport, MemberId, ReplayError, RoleId, Run, RunEvent, RunId,
+    RunTransition, SeatBinding, SeatingActor, SeatingChange, SeatingPlanError, TransitionError,
 };
 use sqlx::sqlite::SqliteRow;
 use sqlx::{FromRow, Row, Sqlite, SqliteExecutor, SqlitePool, Transaction};
@@ -14,7 +14,7 @@ mod seating;
 mod v1;
 mod write_secrets;
 
-use event_registry::{GatedEventKind, is_gated, require_active};
+use event_registry::{GatedEventKind, database_time, is_gated, require_active};
 use report_content::ReportContent;
 use seating::{
     SeatingPreconditions, in_formation_order, is_seating_event, same_seating_actor,
@@ -77,6 +77,7 @@ pub enum LedgerError {
     RunActorRequired,
     SeatBindingChanged,
     WorkerCredentialRejected,
+    WorkerDeliveryConnectionExpired,
     RunEnded,
     DeliveryTransition(TransitionError),
     AssignmentClosure(TransitionError),
@@ -106,7 +107,27 @@ impl LedgerError {
             Self::RunActorRequired => "run_actor_required",
             Self::SeatBindingChanged => "seat_binding_changed",
             Self::WorkerCredentialRejected => "worker_credential_rejected",
+            Self::WorkerDeliveryConnectionExpired => "worker_delivery_connection_expired",
             Self::RunEnded => "run_ended",
+            Self::DeliveryTransition(TransitionError::DeliveryInputUnresolved { .. }) => {
+                "delivery_input_unresolved"
+            }
+            Self::DeliveryTransition(TransitionError::DeliveryInputAlreadyAdmitted) => {
+                "delivery_input_already_admitted"
+            }
+            Self::DeliveryTransition(TransitionError::DeliveryInputLeaseActive { .. }) => {
+                "delivery_input_lease_active"
+            }
+            Self::DeliveryTransition(TransitionError::RunEnded) => "run_ended",
+            Self::DeliveryTransition(TransitionError::AssignmentClosed) => {
+                "assignment_already_closed"
+            }
+            Self::DeliveryTransition(TransitionError::DeliveryOutcomeRecorded) => {
+                "delivery_outcome_recorded"
+            }
+            Self::DeliveryTransition(TransitionError::DuplicateReceipt) => {
+                "delivery_outcome_recorded"
+            }
             Self::DeliveryTransition(_) => "delivery_invalid_transition",
             Self::AssignmentClosure(error) => match error {
                 TransitionError::UnknownAssignment => "assignment_not_found",
@@ -156,6 +177,9 @@ impl std::fmt::Display for LedgerError {
                 f.write_str("The Member's current seating binding changed.")
             }
             Self::WorkerCredentialRejected => f.write_str("Worker credential rejected."),
+            Self::WorkerDeliveryConnectionExpired => {
+                f.write_str("The Worker delivery subscription is no longer current.")
+            }
             Self::RunEnded => f.write_str("The Run has ended."),
             Self::DeliveryTransition(error) | Self::AssignmentClosure(error) => error.fmt(f),
             Self::RunHasOpenAssignments => f.write_str("The Run has open Assignments."),
@@ -182,7 +206,9 @@ impl Storage {
     /// Appends a lifecycle event and returns its global sequence.
     ///
     /// Events with a command ID use the single-event command path. The caller
-    /// validates events that carry no command ID.
+    /// validates events without a command ID. Seat replacement, Assignment
+    /// closure, and handover are also checked in the write transaction for
+    /// Runs with an input permit.
     ///
     /// # Errors
     ///
@@ -194,6 +220,16 @@ impl Storage {
             Pool::Sqlite(_) if entry.command_id.is_some() => {
                 let result = self.append_run_command(std::slice::from_ref(entry)).await?;
                 Ok(result.sequences[0])
+            }
+            Pool::Sqlite(pool)
+                if matches!(
+                    entry.event.transition,
+                    RunTransition::SeatMember { .. }
+                        | RunTransition::CloseAssignment { .. }
+                        | RunTransition::HandoverAssignment { .. }
+                ) =>
+            {
+                append_unkeyed_legacy_transition(pool, entry).await
             }
             Pool::Sqlite(_)
                 if is_gated(transition_fields(&entry.event.transition).0, SCHEMA_VERSION) =>
@@ -217,6 +253,30 @@ impl Storage {
         entries: &[NewLedgerEvent],
     ) -> Result<LedgerCommandResult, LedgerError> {
         self.write_command(entries, CommandWrite::Regular).await
+    }
+
+    /// Records Worker evidence while its connection generation remains current.
+    ///
+    /// # Errors
+    /// Returns a connection or ledger failure before committing evidence.
+    pub async fn append_worker_delivery_evidence(
+        &self,
+        entry: &NewLedgerEvent,
+        confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
+    ) -> Result<LedgerCommandResult, LedgerError> {
+        if !matches!(
+            entry.event.transition,
+            RunTransition::BindDeliverySession { .. } | RunTransition::RecordDeliveryReceipt { .. }
+        ) {
+            return Err(LedgerError::InvalidCommand);
+        }
+        append_command(
+            self.sqlite_ledger_pool()?,
+            std::slice::from_ref(entry),
+            CommandWrite::Regular,
+            confirm_connection,
+        )
+        .await
     }
 
     /// Writes an Assignment, report, or result acceptance from a Member.
@@ -336,7 +396,40 @@ impl Storage {
         }
         self.write_command(
             std::slice::from_ref(entry),
-            CommandWrite::End { actor, expected },
+            CommandWrite::End {
+                actor,
+                expected,
+                confirm_lease: None,
+            },
+        )
+        .await
+    }
+
+    /// Records an unknown input outcome after the input lease and grace period.
+    ///
+    /// # Errors
+    /// Returns a typed error if the Run Operator is unauthorized or the Delivery
+    /// has no expired, unresolved admission.
+    pub async fn append_delivery_input_abandonment(
+        &self,
+        entry: &NewLedgerEvent,
+        actor: &SeatingActor,
+        confirm_lease: impl Fn(i64, i64, i64) -> Result<(), LedgerError> + Sync,
+    ) -> Result<LedgerCommandResult, LedgerError> {
+        if !matches!(
+            entry.event.transition,
+            RunTransition::AbandonDeliveryInput { .. }
+        ) || !matches!(actor, SeatingActor::Operator { operator_id } if !operator_id.trim().is_empty())
+        {
+            return Err(LedgerError::InvalidCommand);
+        }
+        self.write_command(
+            std::slice::from_ref(entry),
+            CommandWrite::End {
+                actor,
+                expected: None,
+                confirm_lease: Some(&confirm_lease),
+            },
         )
         .await
     }
@@ -371,7 +464,7 @@ impl Storage {
         write: CommandWrite<'_>,
     ) -> Result<LedgerCommandResult, LedgerError> {
         match &self.pool {
-            Pool::Sqlite(pool) => append_command(pool, entries, write).await,
+            Pool::Sqlite(pool) => append_command(pool, entries, write, || Ok(())).await,
             Pool::Postgres(_) => Err(LedgerError::UnsupportedBackend(Backend::Postgres)),
         }
     }
@@ -447,11 +540,14 @@ impl Storage {
     pub async fn append_worker_delivery_deferral(
         &self,
         delivery: &DeliveryId,
-        node: &str,
-        generation: &str,
+        worker: (&str, &str),
         reason: DeliveryDeferralReason,
         occurred_at: i64,
+        non_submission: Option<DeliveryNonSubmissionReport<'_>>,
+        confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<Option<String>, LedgerError> {
+        let (node, generation) = worker;
+        let admission_event_id = non_submission.and_then(|report| report.admission_event_id);
         let mut transaction = self
             .sqlite_ledger_pool()?
             .begin_with("BEGIN IMMEDIATE")
@@ -469,28 +565,66 @@ impl Storage {
                 actor: LedgerActor::default(),
                 node_id: Some(node.to_owned()),
                 command_id: None,
-                causation_id: Some(delivery.0.clone()),
+                causation_id: Some(admission_event_id.unwrap_or(&delivery.0).to_owned()),
                 event: RunEvent {
                     run: run.clone(),
-                    transition: RunTransition::DeferDelivery {
-                        delivery: delivery.clone(),
-                        generation: Some(generation.to_owned()),
-                        reason,
+                    transition: match non_submission {
+                        Some(report) if reason == DeliveryDeferralReason::NoEligibleNativeRoute => {
+                            RunTransition::ConfirmDeliveryNoInput {
+                                delivery: delivery.clone(),
+                                generation: generation.to_owned(),
+                                admission_event_id: report.admission_event_id.map(str::to_owned),
+                                details: report.details,
+                            }
+                        }
+                        Some(_) => return Err(LedgerError::InvalidCommand),
+                        None => RunTransition::DeferDelivery {
+                            delivery: delivery.clone(),
+                            generation: Some(generation.to_owned()),
+                            reason,
+                        },
                     },
                 },
             };
             let history = read(&mut *transaction, &run, i64::MAX).await?;
+            let confirm_admission = || {
+                if let Some(id) = admission_event_id
+                    && !history.iter().any(|row| {
+                        row.entry.event_id == id
+                            && row.entry.node_id.as_deref() == Some(node)
+                            && matches!(&row.entry.event.transition,
+                                RunTransition::AdmitDeliveryInput { delivery: admitted, admission }
+                                if admitted == delivery && admission.generation == generation)
+                    })
+                {
+                    return Err(LedgerError::DeliveryTransition(
+                        TransitionError::InvalidReceiptEvidence,
+                    ));
+                }
+                Ok(())
+            };
             if let Some(prior) = history.iter().find(|row| row.entry.event_id == event_id) {
                 if !matching_delivery_retry(&prior.entry, &entry) {
+                    if prior.entry.node_id.as_deref() == Some(node)
+                        && same_worker_deferral_generation(
+                            &prior.entry.event.transition,
+                            delivery,
+                            generation,
+                        )
+                        && (is_capacity_deferral(&entry.event.transition)
+                            || is_capacity_deferral(&prior.entry.event.transition))
+                    {
+                        confirm_admission()?;
+                        return Err(LedgerError::DeliveryTransition(
+                            TransitionError::DeliveryOutcomeRecorded,
+                        ));
+                    }
                     return Err(LedgerError::CommandConflict);
                 }
             } else {
-                require_active(
-                    &mut transaction,
-                    GatedEventKind::DeliveryDeferred.name(),
-                    SCHEMA_VERSION,
-                )
-                .await?;
+                confirm_admission()?;
+                let kind = transition_fields(&entry.event.transition).0;
+                require_active(&mut transaction, kind, SCHEMA_VERSION).await?;
                 let events: Vec<_> = history.into_iter().map(|row| row.entry.event).collect();
                 let mut projection = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
                 projection
@@ -498,10 +632,120 @@ impl Storage {
                     .map_err(LedgerError::DeliveryTransition)?;
                 append(&mut *transaction, &entry, None, None).await?;
             }
+            confirm_connection()?;
             Ok(Some(event_id))
         }
         .await;
         finish_sqlite_write(transaction, outcome).await
+    }
+
+    /// Consumes the sole input admission after verifying the saved Bind Event.
+    ///
+    /// # Errors
+    /// Returns a typed rejection for a closed Assignment, a mismatched offer or
+    /// binding, or any later attempt to admit this Delivery again.
+    pub async fn append_delivery_input_admission(
+        &self,
+        delivery: &DeliveryId,
+        node: &str,
+        binding: DeliveryInputBinding<'_>,
+        (lease_ms, grace_ms): (i64, i64),
+        confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
+    ) -> Result<Option<String>, LedgerError> {
+        let DeliveryInputBinding {
+            generation,
+            expected_session_id,
+            bind_event_id,
+        } = binding;
+        let mut transaction = self
+            .sqlite_ledger_pool()?
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|_| LedgerError::Write)?;
+        let outcome = async {
+            let Some(run) = delivery_run_for_node(&mut *transaction, delivery, node).await? else {
+                return Ok(None);
+            };
+            if lease_ms <= 0 || grace_ms < 0 {
+                return Err(LedgerError::InvalidCommand);
+            }
+            let history = read(&mut *transaction, &run, i64::MAX).await?;
+            let bind_matches = history.iter().any(|row| {
+                row.entry.event_id == bind_event_id
+                    && row.entry.node_id.as_deref() == Some(node)
+                    && matches!(&row.entry.event.transition,
+                        RunTransition::BindDeliverySession { delivery: bound, evidence }
+                            if bound == delivery && evidence.session_id == expected_session_id)
+            });
+            if !bind_matches {
+                return Err(LedgerError::DeliveryTransition(
+                    TransitionError::InvalidReceiptEvidence,
+                ));
+            }
+            // An admission must not open until its definitive outcome is writable.
+            require_active(
+                &mut transaction,
+                GatedEventKind::DeliveryInputNotSent.name(),
+                SCHEMA_VERSION,
+            )
+            .await?;
+            let kind = GatedEventKind::DeliveryInputAdmitted.name();
+            require_active(&mut transaction, kind, SCHEMA_VERSION).await?;
+            let occurred_at = database_time(&mut transaction).await?;
+            let abandon_after_ms = occurred_at
+                .checked_add(lease_ms)
+                .and_then(|expires| expires.checked_add(grace_ms))
+                // SQLite rounds down to milliseconds. Keep the first whole
+                // millisecond strictly past the lease even with zero grace.
+                .and_then(|expires| expires.checked_add(1))
+                .ok_or(LedgerError::InvalidCommand)?;
+            let event_id = format!("delivery-input:{}", delivery.0);
+            let entry = NewLedgerEvent {
+                event_id: event_id.clone(),
+                occurred_at,
+                source_at: None,
+                actor: LedgerActor::default(),
+                node_id: Some(node.to_owned()),
+                command_id: None,
+                causation_id: Some(bind_event_id.to_owned()),
+                event: RunEvent {
+                    run,
+                    transition: RunTransition::AdmitDeliveryInput {
+                        delivery: delivery.clone(),
+                        admission: DeliveryInputAdmission {
+                            generation: generation.to_owned(),
+                            expected_session_id: expected_session_id.to_owned(),
+                            bind_event_id: bind_event_id.to_owned(),
+                            abandon_after_ms,
+                        },
+                    },
+                },
+            };
+            let events: Vec<_> = history.into_iter().map(|row| row.entry.event).collect();
+            let mut projection = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
+            projection
+                .apply(&entry.event)
+                .map_err(LedgerError::DeliveryTransition)?;
+            append(&mut *transaction, &entry, None, None).await?;
+            // The writer excludes closure until commit. Decide admission while
+            // the connection is still current, after any awaited ledger work.
+            confirm_connection()?;
+            Ok(Some(event_id))
+        }
+        .await;
+        match outcome {
+            Ok(event_id) => {
+                transaction.commit().await.map_err(|_| LedgerError::Write)?;
+                Ok(event_id)
+            }
+            Err(rejected) => {
+                transaction
+                    .rollback()
+                    .await
+                    .map_err(|_| LedgerError::Write)?;
+                Err(rejected)
+            }
+        }
     }
 
     /// Finds an existing Delivery in the authenticated Worker's Node.
@@ -592,12 +836,30 @@ fn transition_fields(transition: &RunTransition) -> (&'static str, Option<&Assig
         RunTransition::ReserveDeliveryOffer { .. } => {
             (GatedEventKind::DeliveryOfferReserved.name(), None)
         }
+        RunTransition::DeferDelivery {
+            reason: DeliveryDeferralReason::WorkerAtCapacity,
+            ..
+        } => (GatedEventKind::DeliveryCapacityDeferred.name(), None),
         RunTransition::DeferDelivery { .. } => (GatedEventKind::DeliveryDeferred.name(), None),
+        RunTransition::AdmitDeliveryInput { .. } => {
+            (GatedEventKind::DeliveryInputAdmitted.name(), None)
+        }
+        RunTransition::ConfirmDeliveryNoInput { .. } => {
+            (GatedEventKind::DeliveryInputNotSent.name(), None)
+        }
+        RunTransition::AbandonDeliveryInput { .. } => {
+            (GatedEventKind::DeliveryInputAbandoned.name(), None)
+        }
         RunTransition::BindDeliverySession { .. } => {
             (GatedEventKind::DeliverySessionBound.name(), None)
         }
-        RunTransition::RecordDeliveryReceipt { .. } => {
-            (GatedEventKind::DeliveryReceiptRecorded.name(), None)
+        RunTransition::RecordDeliveryReceipt { receipt, .. } => {
+            let kind = if receipt.after_run_end {
+                GatedEventKind::DeliveryReceiptAfterEnd
+            } else {
+                GatedEventKind::DeliveryReceiptRecorded
+            };
+            (kind.name(), None)
         }
         RunTransition::CloseAssignment { assignment, .. } => {
             ("assignment_closed", Some(assignment))
@@ -606,7 +868,11 @@ fn transition_fields(transition: &RunTransition) -> (&'static str, Option<&Assig
 }
 
 fn requires_lifecycle_actor(transition: &RunTransition) -> bool {
-    is_seating_event(transition) || matches!(transition, RunTransition::End)
+    is_seating_event(transition)
+        || matches!(
+            transition,
+            RunTransition::End | RunTransition::AbandonDeliveryInput { .. }
+        )
 }
 
 fn member_attribution_conflicts(transition: &RunTransition, recorded: Option<&str>) -> bool {
@@ -637,8 +903,40 @@ fn delivery_envelope_matches(
         }
         RunTransition::BindDeliverySession { .. }
         | RunTransition::ReserveDeliveryOffer { .. }
+        | RunTransition::AdmitDeliveryInput { .. }
+        | RunTransition::ConfirmDeliveryNoInput { .. }
         | RunTransition::DeferDelivery { .. } => node_id.is_some(),
         _ => true,
+    }
+}
+
+fn is_capacity_deferral(transition: &RunTransition) -> bool {
+    matches!(
+        transition,
+        RunTransition::DeferDelivery {
+            reason: DeliveryDeferralReason::WorkerAtCapacity,
+            ..
+        }
+    )
+}
+
+fn same_worker_deferral_generation(
+    transition: &RunTransition,
+    delivery: &DeliveryId,
+    generation: &str,
+) -> bool {
+    match transition {
+        RunTransition::DeferDelivery {
+            delivery: recorded_delivery,
+            generation: Some(recorded_generation),
+            ..
+        }
+        | RunTransition::ConfirmDeliveryNoInput {
+            delivery: recorded_delivery,
+            generation: recorded_generation,
+            ..
+        } => recorded_delivery == delivery && recorded_generation == generation,
+        _ => false,
     }
 }
 
@@ -678,11 +976,28 @@ fn matching_delivery_retry(recorded: &NewLedgerEvent, retry: &NewLedgerEvent) ->
             recorded.node_id == retry.node_id
                 && delivery == retry_delivery
                 && reason == retry_reason
-                && generation.is_some() == retry_generation.is_some()
+                && if *reason == DeliveryDeferralReason::WorkerAtCapacity {
+                    generation == retry_generation
+                } else {
+                    generation.is_some() == retry_generation.is_some()
+                }
         }
-        (RunTransition::BindDeliverySession { .. } | RunTransition::RegisterDelivery { .. }, _) => {
-            recorded.node_id == retry.node_id && recorded.event == retry.event
-        }
+        (
+            RunTransition::AbandonDeliveryInput {
+                delivery, reason, ..
+            },
+            RunTransition::AbandonDeliveryInput {
+                delivery: retry_delivery,
+                reason: retry_reason,
+                ..
+            },
+        ) => delivery == retry_delivery && reason == retry_reason,
+        (
+            RunTransition::BindDeliverySession { .. }
+            | RunTransition::RegisterDelivery { .. }
+            | RunTransition::ConfirmDeliveryNoInput { .. },
+            _,
+        ) => recorded.node_id == retry.node_id && recorded.event == retry.event,
         _ => recorded.event == retry.event,
     }
 }
@@ -807,6 +1122,8 @@ async fn recorded_range(
     Ok(legacy.into_iter().next())
 }
 
+type InputLeaseCheck<'a> = &'a (dyn Fn(i64, i64, i64) -> Result<(), LedgerError> + Sync);
+
 type DeliveryReservation<'a> =
     &'a mut (dyn FnMut(&SeatBinding) -> Result<String, DeliveryDeferralReason> + Send);
 
@@ -821,6 +1138,7 @@ enum CommandWrite<'a> {
     End {
         actor: &'a SeatingActor,
         expected: Option<&'a SeatBinding>,
+        confirm_lease: Option<InputLeaseCheck<'a>>,
     },
 }
 
@@ -830,6 +1148,13 @@ impl<'a> CommandWrite<'a> {
             Self::Seating(preconditions) => Some(preconditions.actor),
             Self::End { actor, .. } => Some(actor),
             Self::Regular | Self::BoundMember { .. } => None,
+        }
+    }
+
+    fn lease_check(&self) -> Option<InputLeaseCheck<'a>> {
+        match self {
+            Self::End { confirm_lease, .. } => *confirm_lease,
+            _ => None,
         }
     }
 
@@ -886,6 +1211,18 @@ fn apply_single(mut run: Run, entry: &NewLedgerEvent) -> Result<Run, LedgerError
     run.apply(&entry.event).map_err(|error| match error {
         TransitionError::RunEnded => LedgerError::RunEnded,
         TransitionError::RunHasOpenAssignments => LedgerError::RunHasOpenAssignments,
+        TransitionError::DeliveryInputNotUnresolved
+        | TransitionError::DeliveryInputLeaseActive { .. }
+        | TransitionError::DeliveryInputReasonRequired
+        | TransitionError::UnknownDelivery
+            if matches!(
+                &entry.event.transition,
+                RunTransition::AbandonDeliveryInput { .. }
+            ) =>
+        {
+            LedgerError::DeliveryTransition(error)
+        }
+        TransitionError::DeliveryInputUnresolved { .. } => LedgerError::DeliveryTransition(error),
         TransitionError::CoordinatorRequired
             if matches!(
                 entry.event.transition,
@@ -909,11 +1246,72 @@ fn apply_single(mut run: Run, entry: &NewLedgerEvent) -> Result<Run, LedgerError
     Ok(run)
 }
 
+async fn append_unkeyed_legacy_transition(
+    pool: &SqlitePool,
+    entry: &NewLedgerEvent,
+) -> Result<i64, LedgerError> {
+    let mut transaction = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|_| LedgerError::Write)?;
+    let outcome = async {
+        let has_admission: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM azami_ledger_events WHERE run_id = ? AND event_type = ?)",
+        )
+        .bind(&entry.event.run.0)
+        .bind(GatedEventKind::DeliveryInputAdmitted.name())
+        .fetch_one(&mut *transaction)
+        .await
+        .map_err(|_| LedgerError::Read)?;
+        // Legacy imports can copy individual facts without a replayable Run.
+        // Only Runs with an input admission need the additional check.
+        if has_admission {
+            let events: Vec<_> = read(&mut *transaction, &entry.event.run, i64::MAX)
+                .await?
+                .into_iter()
+                .map(|row| row.entry.event)
+                .collect();
+            let run = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
+            if member_attribution_conflicts(
+                &entry.event.transition,
+                entry.actor.member.as_ref().map(|member| member.0.as_str()),
+            ) {
+                return Err(LedgerError::InvalidEvent);
+            }
+            apply_single(run, entry)?;
+        }
+        append(&mut *transaction, entry, None, None).await
+    }
+    .await;
+    match outcome {
+        Ok(sequence) => {
+            transaction.commit().await.map_err(|_| LedgerError::Write)?;
+            Ok(sequence)
+        }
+        Err(rejected) => {
+            transaction
+                .rollback()
+                .await
+                .map_err(|_| LedgerError::Write)?;
+            Err(rejected)
+        }
+    }
+}
+
 async fn append_command(
     pool: &SqlitePool,
     entries: &[NewLedgerEvent],
     write: CommandWrite<'_>,
+    confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
 ) -> Result<LedgerCommandResult, LedgerError> {
+    if entries.iter().any(|entry| {
+        matches!(
+            entry.event.transition,
+            RunTransition::AdmitDeliveryInput { .. } | RunTransition::ConfirmDeliveryNoInput { .. }
+        )
+    }) {
+        return Err(LedgerError::InvalidCommand);
+    }
     let first = entries.first().ok_or(LedgerError::InvalidCommand)?;
     let command = first
         .command_id
@@ -936,7 +1334,14 @@ async fn append_command(
         .await
         .map_err(|_| LedgerError::Write)?;
     let outcome = append_in_transaction(&mut transaction, entries, first, command, write).await;
-    finish_sqlite_write(transaction, outcome).await
+    finish_sqlite_write(
+        transaction,
+        outcome.and_then(|result| {
+            confirm_connection()?;
+            Ok(result)
+        }),
+    )
+    .await
 }
 
 async fn finish_sqlite_write<T>(
@@ -1006,6 +1411,40 @@ async fn append_in_transaction(
         .await;
     }
 
+    let mut adjusted;
+    let entries = match &first.event.transition {
+        RunTransition::AbandonDeliveryInput { .. } => {
+            let now = database_time(transaction).await?;
+            adjusted = first.clone();
+            adjusted.occurred_at = now;
+            if let RunTransition::AbandonDeliveryInput { checked_at_ms, .. } =
+                &mut adjusted.event.transition
+            {
+                *checked_at_ms = now;
+            }
+            std::slice::from_ref(&adjusted)
+        }
+        RunTransition::RecordDeliveryReceipt { .. } if entries.len() == 1 => {
+            let ended: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM azami_ledger_events WHERE run_id = ? AND event_type = ?)",
+            )
+            .bind(&run.0)
+            .bind(GatedEventKind::RunEnded.name())
+            .fetch_one(&mut **transaction)
+            .await
+            .map_err(|_| LedgerError::Read)?;
+            adjusted = first.clone();
+            if let RunTransition::RecordDeliveryReceipt { receipt, .. } =
+                &mut adjusted.event.transition
+            {
+                receipt.after_run_end = ended;
+            }
+            std::slice::from_ref(&adjusted)
+        }
+        _ => entries,
+    };
+    let first = &entries[0];
+
     if entries.iter().any(|entry| {
         let recorded_member = match actor {
             Some(SeatingActor::Member { member, .. }) => Some(member.0.as_str()),
@@ -1042,13 +1481,30 @@ async fn append_in_transaction(
         reserve_delivery.is_some(),
     )
     .await?;
+    for entry in entries {
+        if let RunTransition::RecordDeliveryReceipt { delivery, .. } = &entry.event.transition {
+            let (_, destination) =
+                projection
+                    .delivery_binding(delivery)
+                    .ok_or(LedgerError::DeliveryTransition(
+                        TransitionError::UnknownDelivery,
+                    ))?;
+            if entry.node_id.as_deref() != Some(destination.node_id.as_str()) {
+                return Err(LedgerError::DeliveryTransition(
+                    TransitionError::InvalidReceiptEvidence,
+                ));
+            }
+        }
+    }
     let delivery_events = if let Some(reserve) = reserve_delivery {
         for event in [
             GatedEventKind::DeliveryRegistered,
             GatedEventKind::DeliveryDeferred,
             GatedEventKind::DeliveryOfferReserved,
         ] {
-            require_active(transaction, event.name(), SCHEMA_VERSION).await?;
+            if kinds.insert((event.name(), SCHEMA_VERSION)) {
+                require_active(transaction, event.name(), SCHEMA_VERSION).await?;
+            }
         }
         let registration = assignment_delivery(first, command, &projection)?;
         let RunTransition::RegisterDelivery {
@@ -1059,17 +1515,39 @@ async fn append_in_transaction(
         else {
             return Err(LedgerError::InvalidEvent);
         };
-        let transition = match reserve(destination) {
-            Ok(generation) => RunTransition::ReserveDeliveryOffer {
-                delivery: delivery.clone(),
-                generation,
-            },
-            Err(reason) => RunTransition::DeferDelivery {
-                delivery: delivery.clone(),
-                generation: None,
-                reason,
-            },
+        let defer = |reason| RunTransition::DeferDelivery {
+            delivery: delivery.clone(),
+            generation: None,
+            reason,
         };
+        let transition = match reserve(destination) {
+            Ok(generation) => {
+                match require_active(
+                    transaction,
+                    GatedEventKind::DeliveryCapacityDeferred.name(),
+                    SCHEMA_VERSION,
+                )
+                .await
+                {
+                    Ok(()) => RunTransition::ReserveDeliveryOffer {
+                        delivery: delivery.clone(),
+                        generation,
+                    },
+                    // A legacy reader can still read an ordinary deferral.
+                    // Keep the Assignment visible without streaming an offer
+                    // whose overflow cannot be recorded.
+                    Err(LedgerError::EventKindUnavailable) => {
+                        defer(DeliveryDeferralReason::WorkerUnavailable)
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            Err(reason) => defer(reason),
+        };
+        let (kind, _) = transition_fields(&transition);
+        if is_gated(kind, SCHEMA_VERSION) && kinds.insert((kind, SCHEMA_VERSION)) {
+            require_active(transaction, kind, SCHEMA_VERSION).await?;
+        }
         let outcome = NewLedgerEvent {
             event_id: format!("delivery-dispatch:{command}"),
             causation_id: Some(registration.event_id.clone()),
@@ -1159,15 +1637,37 @@ async fn project_command(
     assignment_delivery: bool,
 ) -> Result<Run, LedgerError> {
     let run = &first.event.run;
-    let mut history: Vec<_> = read(&mut **transaction, run, i64::MAX)
-        .await?
-        .into_iter()
-        .map(|row| row.entry.event)
-        .collect();
+    let rows = read(&mut **transaction, run, i64::MAX).await?;
+    let lease = match (write.lease_check(), &first.event.transition) {
+        (
+            Some(check),
+            RunTransition::AbandonDeliveryInput {
+                delivery,
+                checked_at_ms,
+                ..
+            },
+        ) => rows
+            .iter()
+            .find_map(|row| match &row.entry.event.transition {
+                RunTransition::AdmitDeliveryInput {
+                    delivery: id,
+                    admission,
+                } if id == delivery => Some((
+                    check,
+                    row.entry.occurred_at,
+                    admission.abandon_after_ms,
+                    *checked_at_ms,
+                )),
+                _ => None,
+            }),
+        _ => None,
+    };
+    let mut history: Vec<_> = rows.into_iter().map(|row| row.entry.event).collect();
     if entries.len() == 1
         && matches!(
             first.event.transition,
-            RunTransition::BindDeliverySession { .. }
+            RunTransition::SeatMember { .. }
+                | RunTransition::BindDeliverySession { .. }
                 | RunTransition::RecordDeliveryReceipt { .. }
                 | RunTransition::DeferDelivery { .. }
         )
@@ -1198,7 +1698,9 @@ async fn project_command(
             }
             apply_single(projection, first)
         }
-        CommandWrite::End { actor, expected } => {
+        CommandWrite::End {
+            actor, expected, ..
+        } => {
             let projection = Run::replay(&history).map_err(|_| LedgerError::InvalidEvent)?;
             if projection.is_ended() {
                 return Err(LedgerError::RunEnded);
@@ -1223,7 +1725,19 @@ async fn project_command(
             if !projection.can_manage_seating(actor) {
                 return Err(LedgerError::RunActorRequired);
             }
-            apply_single(projection, first)
+            let outcome = apply_single(projection, first);
+            if let Some((check, admitted_at, deadline, now)) = lease
+                && (outcome.is_ok()
+                    || matches!(
+                        outcome,
+                        Err(LedgerError::DeliveryTransition(
+                            TransitionError::DeliveryInputLeaseActive { .. }
+                        ))
+                    ))
+            {
+                check(admitted_at, deadline, now)?;
+            }
+            outcome
         }
         other => {
             if let CommandWrite::Seating(preconditions) = other {
@@ -1676,10 +2190,11 @@ async fn rejected_ledger_writes_wait_for_writer_rollback() {
             &pool,
             storage.append_worker_delivery_deferral(
                 &delivery,
-                "node",
-                "wrong-generation",
+                ("node", "wrong-generation"),
                 reason,
                 2,
+                None,
+                || Ok(()),
             ),
         )
         .await;
@@ -1696,10 +2211,11 @@ async fn rejected_ledger_writes_wait_for_writer_rollback() {
             storage
                 .append_worker_delivery_deferral(
                     &delivery,
-                    "node",
-                    "original-generation",
+                    ("node", "original-generation"),
                     reason,
-                    3
+                    3,
+                    None,
+                    || Ok(()),
                 )
                 .await
                 .unwrap(),

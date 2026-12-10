@@ -5,7 +5,8 @@ use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 
 use azami_config::{
-    SYSTEM_CONFIG_PATH, ServerCredentialLifetimes, ServerFileConfig, user_config_path,
+    DeliveryInputTiming, SYSTEM_CONFIG_PATH, ServerCredentialLifetimes, ServerFileConfig,
+    user_config_path,
 };
 use secrecy::SecretString;
 
@@ -48,6 +49,7 @@ pub struct Config {
     pub(crate) token_hashes: TokenHashes,
     credential_lifetimes: ServerCredentialLifetimes,
     worker_lease_timeout: std::time::Duration,
+    pub(crate) delivery_input_timing: DeliveryInputTiming,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -190,6 +192,11 @@ impl Config {
             token_hashes,
             credential_lifetimes,
             worker_lease_timeout: azami_config::worker_lease_timeout(file.worker_lease_timeout_ms),
+            delivery_input_timing: DeliveryInputTiming::resolve(
+                file.delivery_input_lease_ms,
+                file.delivery_input_grace_ms,
+            )
+            .ok_or_else(|| invalid("Delivery input timing is outside its supported range"))?,
         })
     }
 

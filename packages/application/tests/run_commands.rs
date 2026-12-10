@@ -1,13 +1,13 @@
 use std::sync::Arc;
 
 use azami_application::{
-    DeliveryCommand, DeliveryReceiptError, InitialSeating, RunAuthorizationError, RunCommand,
-    RunCommandError, RunLifecycle, RunPrincipal, SeatingCommand,
+    DeliveryCommand, DeliveryReceiptError, DeliveryReceiptEvidence, InitialSeating,
+    RunAuthorizationError, RunCommand, RunCommandError, RunLifecycle, RunPrincipal, SeatingCommand,
 };
 use azami_formation::{
-    Assignment, AssignmentId, DeliveryDeferralReason, DeliveryId, FormationDefinition, MemberId,
-    ReportId, ReportKind, RoleId, RunEvent, RunId, RunStart, RunTransition, SeatBinding,
-    SeatingActor, SeatingChange, TransitionError,
+    Assignment, AssignmentId, DeliveryDeferralReason, DeliveryId, DeliveryInputBinding,
+    FormationDefinition, MemberId, ReportId, ReportKind, RoleId, RunEvent, RunId, RunStart,
+    RunTransition, SeatBinding, SeatingActor, SeatingChange, TransitionError,
 };
 use azami_storage::{LedgerActor, LedgerError, MigrationMode, NewLedgerEvent, Storage};
 
@@ -259,7 +259,7 @@ async fn only_the_reserved_worker_generation_can_defer_an_offer() {
     assert!(matches!(
         fixture
             .lifecycle
-            .defer_delivery("node", &command, "next-generation", reason)
+            .defer_delivery("node", &command, "next-generation", reason, None)
             .await,
         Err(DeliveryReceiptError::Ledger(
             LedgerError::DeliveryTransition(TransitionError::DeliveryOfferGenerationMismatch)
@@ -267,13 +267,13 @@ async fn only_the_reserved_worker_generation_can_defer_an_offer() {
     ));
     let first = fixture
         .lifecycle
-        .defer_delivery("node", &command, "first-generation", reason)
+        .defer_delivery("node", &command, "first-generation", reason, None)
         .await
         .unwrap();
     assert_eq!(
         fixture
             .lifecycle
-            .defer_delivery("node", &command, "first-generation", reason)
+            .defer_delivery("node", &command, "first-generation", reason, None)
             .await
             .unwrap(),
         first
@@ -281,7 +281,7 @@ async fn only_the_reserved_worker_generation_can_defer_an_offer() {
     assert_eq!(
         fixture
             .lifecycle
-            .defer_delivery("node", &command, "next-generation", reason)
+            .defer_delivery("node", &command, "next-generation", reason, None)
             .await
             .unwrap(),
         first
@@ -879,5 +879,634 @@ async fn receipts_replay_once_and_keep_hook_proof_separate_from_pane_handoff() {
             DeliveryReceiptStage::TurnStarted,
             DeliveryReceiptStage::Received
         ],
+    );
+}
+
+async fn reserved_delivery_with_result() -> (Fixture, AssignmentId, DeliveryId, String) {
+    let f = seated_run().await;
+    let assignment = Assignment {
+        id: AssignmentId("input-task".into()),
+        member: MemberId("worker".into()),
+        summary: "Run the example".into(),
+        touching: vec![],
+        acceptance: vec!["The example runs".into()],
+    };
+    let command = |command_id| RunCommand {
+        run: &f.run,
+        command_id,
+        occurred_at: 2,
+    };
+    f.lifecycle
+        .assign_with_delivery(
+            &command("issue-input"),
+            &f.leader,
+            assignment.clone(),
+            |_| Ok("generation".into()),
+        )
+        .await
+        .unwrap();
+    let delivery = DeliveryId("delivery:issue-input".into());
+    let binding = f
+        .lifecycle
+        .bind_delivery_session(
+            "node",
+            &DeliveryCommand {
+                delivery: &delivery,
+                command_id: "bind-input",
+                occurred_at: 2,
+            },
+            azami_formation::DeliveryHookEvidence {
+                session_id: "session-worker".into(),
+                token_digest: [7; 32],
+            },
+        )
+        .await
+        .unwrap();
+    f.lifecycle
+        .report(
+            &command("input-result"),
+            &f.assignee,
+            &assignment.id,
+            ReportId("result".into()),
+            ReportKind::Result,
+        )
+        .await
+        .unwrap();
+    (f, assignment.id, delivery, binding)
+}
+
+#[tokio::test]
+async fn a_closed_assignment_cannot_admit_its_reserved_delivery() {
+    let (f, assignment, delivery, binding) = reserved_delivery_with_result().await;
+    let command = |command_id| RunCommand {
+        run: &f.run,
+        command_id,
+        occurred_at: 3,
+    };
+    f.lifecycle
+        .close_assignment(&command("close-input"), &f.leader, &assignment)
+        .await
+        .unwrap();
+    assert!(matches!(
+        f.storage
+            .append_delivery_input_admission(
+                &delivery,
+                "node",
+                DeliveryInputBinding {
+                    generation: "generation",
+                    expected_session_id: "session-worker",
+                    bind_event_id: &binding,
+                },
+                (100, 10),
+                || Ok(()),
+            )
+            .await,
+        Err(LedgerError::DeliveryTransition(
+            TransitionError::AssignmentClosed
+        ))
+    ));
+}
+
+#[tokio::test]
+async fn one_admission_blocks_closure_and_end_until_receipt() {
+    let (f, assignment, delivery, bind) = reserved_delivery_with_result().await;
+    let command = |command_id| RunCommand {
+        run: &f.run,
+        command_id,
+        occurred_at: 3,
+    };
+    let begin = |generation| {
+        f.storage.append_delivery_input_admission(
+            &delivery,
+            "node",
+            DeliveryInputBinding {
+                generation,
+                expected_session_id: "session-worker",
+                bind_event_id: &bind,
+            },
+            (60_000, 60_000),
+            || Ok(()),
+        )
+    };
+    assert!(matches!(
+        begin("another-generation").await,
+        Err(LedgerError::DeliveryTransition(
+            TransitionError::DeliveryOfferGenerationMismatch
+        ))
+    ));
+    let rejected = f
+        .storage
+        .append_delivery_input_admission(
+            &delivery,
+            "node",
+            DeliveryInputBinding {
+                generation: "generation",
+                expected_session_id: "session-worker",
+                bind_event_id: &bind,
+            },
+            (60_000, 60_000),
+            || Err(LedgerError::WorkerDeliveryConnectionExpired),
+        )
+        .await;
+    assert_eq!(rejected, Err(LedgerError::WorkerDeliveryConnectionExpired));
+    // A rejected commit must release the writer without consuming the admission.
+    let admission = begin("generation").await.unwrap().unwrap();
+    assert!(!admission.is_empty());
+    assert!(matches!(
+        begin("generation").await,
+        Err(LedgerError::DeliveryTransition(
+            TransitionError::DeliveryInputAlreadyAdmitted
+        ))
+    ));
+    for error in [
+        f.lifecycle
+            .close_assignment(&command("close"), &f.leader, &assignment)
+            .await
+            .unwrap_err(),
+        f.lifecycle
+            .end(&command("end"), &f.leader)
+            .await
+            .unwrap_err(),
+    ] {
+        assert!(matches!(
+            error,
+            RunCommandError::Ledger(LedgerError::DeliveryTransition(
+                TransitionError::DeliveryInputUnresolved { .. }
+            ))
+        ));
+    }
+    assert!(matches!(
+        f.lifecycle
+            .abandon_delivery_input(
+                &command("abandon"),
+                &RunPrincipal::deployment_operator(),
+                delivery.clone(),
+                "Unknown".into(),
+                |_, _, _| Ok(()),
+            )
+            .await,
+        Err(RunCommandError::Ledger(LedgerError::DeliveryTransition(
+            TransitionError::DeliveryInputLeaseActive { .. }
+        )))
+    ));
+    f.lifecycle
+        .record_delivery_receipt(
+            "node",
+            &DeliveryCommand {
+                delivery: &delivery,
+                command_id: "receipt",
+                occurred_at: 4,
+            },
+            None,
+            DeliveryReceiptEvidence::PaneHandoff,
+        )
+        .await
+        .unwrap();
+    f.lifecycle
+        .close_assignment(&command("close"), &f.leader, &assignment)
+        .await
+        .unwrap();
+    f.lifecycle.end(&command("end"), &f.leader).await.unwrap();
+    assert!(matches!(
+        begin("generation").await,
+        Err(LedgerError::DeliveryTransition(TransitionError::RunEnded))
+    ));
+}
+
+#[tokio::test]
+async fn end_identifies_the_unresolved_delivery_even_when_a_newer_offer_is_pending() {
+    let (f, _, delivery, bind) = reserved_delivery_with_result().await;
+    f.storage
+        .append_delivery_input_admission(
+            &delivery,
+            "node",
+            DeliveryInputBinding {
+                generation: "generation",
+                expected_session_id: "session-worker",
+                bind_event_id: &bind,
+            },
+            (60_000, 0),
+            || Ok(()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let command = |id| RunCommand {
+        run: &f.run,
+        command_id: id,
+        occurred_at: 4,
+    };
+    f.lifecycle
+        .assign_with_delivery(
+            &command("later-offer"),
+            &f.leader,
+            Assignment {
+                id: AssignmentId("later-assignment".into()),
+                member: MemberId("worker".into()),
+                summary: "A later offer".into(),
+                touching: vec![],
+                acceptance: vec!["Result".into()],
+            },
+            |_| Ok("generation".into()),
+        )
+        .await
+        .unwrap();
+    let operator = RunPrincipal::deployment_operator();
+    let status = f.lifecycle.read_status(&operator, &f.run).await.unwrap();
+    assert_eq!(status.pending_deliveries, 2);
+    assert!(matches!(
+        f.lifecycle.end(&command("end"), &operator).await,
+        Err(RunCommandError::Ledger(LedgerError::DeliveryTransition(
+            TransitionError::DeliveryInputUnresolved { delivery: blocked }
+        ))) if blocked == delivery
+    ));
+}
+
+#[tokio::test]
+async fn capacity_deferral_preserves_an_existing_different_outcome() {
+    let capacity = DeliveryDeferralReason::WorkerAtCapacity;
+    let unroutable = DeliveryDeferralReason::NoEligibleNativeRoute;
+    use azami_formation::{
+        DeliveryNativeRoute, DeliveryNonSubmission, DeliveryNonSubmissionReason,
+        DeliveryNonSubmissionReport,
+    };
+    let expired = DeliveryNonSubmissionReport {
+        admission_event_id: None,
+        details: DeliveryNonSubmission {
+            route: DeliveryNativeRoute::SessionQueue,
+            reason: DeliveryNonSubmissionReason::DeadlineExpired,
+        },
+    };
+    for (first, second) in [(unroutable, capacity), (capacity, unroutable)] {
+        let (f, _, delivery, _) = reserved_delivery_with_result().await;
+        let report = DeliveryCommand {
+            delivery: &delivery,
+            command_id: "deferral",
+            occurred_at: 4,
+        };
+        f.lifecycle
+            .defer_delivery(
+                "node",
+                &report,
+                "generation",
+                first,
+                (first == unroutable).then_some(expired),
+            )
+            .await
+            .unwrap();
+        let before = f.storage.read_run_events(&f.run).await.unwrap();
+        let capacity = f
+            .lifecycle
+            .defer_delivery(
+                "node",
+                &report,
+                "generation",
+                second,
+                (second == unroutable).then_some(expired),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            capacity,
+            azami_application::DeliveryReceiptError::Ledger(LedgerError::DeliveryTransition(
+                TransitionError::DeliveryOutcomeRecorded
+            ))
+        ));
+        assert_eq!(f.storage.read_run_events(&f.run).await.unwrap(), before);
+    }
+}
+
+#[tokio::test]
+async fn capacity_deferral_preserves_the_first_generation_and_is_visible() {
+    let (f, _, delivery, _) = reserved_delivery_with_result().await;
+    let command = DeliveryCommand {
+        delivery: &delivery,
+        command_id: "capacity",
+        occurred_at: 4,
+    };
+    let reason = DeliveryDeferralReason::WorkerAtCapacity;
+    assert!(matches!(
+        f.lifecycle
+            .defer_delivery("node", &command, "wrong", reason, None)
+            .await,
+        Err(azami_application::DeliveryReceiptError::Ledger(
+            LedgerError::DeliveryTransition(TransitionError::DeliveryOfferGenerationMismatch)
+        ))
+    ));
+    let event = f
+        .lifecycle
+        .defer_delivery("node", &command, "generation", reason, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        f.lifecycle
+            .defer_delivery("node", &command, "generation", reason, None)
+            .await
+            .unwrap(),
+        event
+    );
+    assert!(matches!(
+        f.lifecycle
+            .defer_delivery("node", &command, "wrong", reason, None)
+            .await,
+        Err(azami_application::DeliveryReceiptError::Ledger(
+            LedgerError::CommandConflict
+        ))
+    ));
+    let status = f.lifecycle.read_status(&f.leader, &f.run).await.unwrap();
+    assert_eq!(status.pending_deliveries, 0);
+    assert_eq!(status.latest_delivery_deferral.unwrap().reason, reason);
+    let inbox = f
+        .lifecycle
+        .read_inbox(&f.leader, &f.run, &MemberId("leader".into()), 0)
+        .await
+        .unwrap();
+    assert!(
+        inbox
+            .entries
+            .into_iter()
+            .filter_map(|row| row.delivery_deferral)
+            .any(|notice| notice.delivery == delivery && notice.reason == reason)
+    );
+}
+
+#[tokio::test]
+async fn an_expired_offer_can_be_deferred_without_an_input_admission() {
+    use azami_formation::{
+        DeliveryNativeRoute, DeliveryNonSubmission, DeliveryNonSubmissionReason,
+        DeliveryNonSubmissionReport,
+    };
+
+    let (f, _, delivery, _) = reserved_delivery_with_result().await;
+    let command = DeliveryCommand {
+        delivery: &delivery,
+        command_id: "expired",
+        occurred_at: 4,
+    };
+    let report = |reason| DeliveryNonSubmissionReport {
+        admission_event_id: None,
+        details: DeliveryNonSubmission {
+            route: DeliveryNativeRoute::SessionSocket,
+            reason,
+        },
+    };
+    let reason = DeliveryDeferralReason::NoEligibleNativeRoute;
+    assert!(matches!(
+        f.lifecycle
+            .defer_delivery(
+                "node",
+                &command,
+                "generation",
+                reason,
+                Some(report(DeliveryNonSubmissionReason::Unavailable))
+            )
+            .await,
+        Err(azami_application::DeliveryReceiptError::Ledger(
+            LedgerError::DeliveryTransition(TransitionError::InvalidReceiptEvidence)
+        ))
+    ));
+    let expired = report(DeliveryNonSubmissionReason::DeadlineExpired);
+    f.lifecycle
+        .defer_delivery("node", &command, "generation", reason, Some(expired))
+        .await
+        .unwrap();
+    let status = f.lifecycle.read_status(&f.leader, &f.run).await.unwrap();
+    assert_eq!(status.pending_deliveries, 0);
+    assert_eq!(
+        status.latest_delivery_deferral.unwrap().non_submission,
+        Some(expired.details)
+    );
+}
+
+#[tokio::test]
+async fn verified_non_submission_defers_once_and_releases_closure() {
+    let (f, assignment, delivery, bind) = reserved_delivery_with_result().await;
+    let admission = f
+        .storage
+        .append_delivery_input_admission(
+            &delivery,
+            "node",
+            DeliveryInputBinding {
+                generation: "generation",
+                expected_session_id: "session-worker",
+                bind_event_id: &bind,
+            },
+            (60_000, 60_000),
+            || Ok(()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let reason = DeliveryDeferralReason::NoEligibleNativeRoute;
+    let report = DeliveryCommand {
+        delivery: &delivery,
+        command_id: "no-input",
+        occurred_at: 4,
+    };
+    use azami_formation::{
+        DeliveryNativeRoute, DeliveryNonSubmission, DeliveryNonSubmissionReason,
+        DeliveryNonSubmissionReport,
+    };
+    let details = DeliveryNonSubmission {
+        route: DeliveryNativeRoute::SessionQueue,
+        reason: DeliveryNonSubmissionReason::RejectedBeforeInput,
+    };
+    let publish = async |node: &str, generation: &str, event: Option<&str>| {
+        f.lifecycle
+            .defer_delivery(
+                node,
+                &report,
+                generation,
+                reason,
+                event.map(|id| DeliveryNonSubmissionReport {
+                    admission_event_id: Some(id),
+                    details,
+                }),
+            )
+            .await
+    };
+    let command = |command_id| RunCommand {
+        run: &f.run,
+        command_id,
+        occurred_at: 5,
+    };
+    for error in [
+        publish("other-node", "generation", Some(&admission))
+            .await
+            .unwrap_err(),
+        publish("node", "new-generation", Some(&admission))
+            .await
+            .unwrap_err(),
+        publish("node", "generation", Some(&bind))
+            .await
+            .unwrap_err(),
+        publish("node", "generation", None).await.unwrap_err(),
+    ] {
+        assert!(matches!(
+            error,
+            azami_application::DeliveryReceiptError::UnknownDelivery
+                | azami_application::DeliveryReceiptError::Ledger(LedgerError::DeliveryTransition(
+                    _
+                ))
+        ));
+    }
+    assert!(matches!(
+        f.lifecycle
+            .close_assignment(&command("close"), &f.leader, &assignment)
+            .await,
+        Err(RunCommandError::Ledger(LedgerError::DeliveryTransition(
+            TransitionError::DeliveryInputUnresolved { .. }
+        )))
+    ));
+    let deferred = publish("node", "generation", Some(&admission))
+        .await
+        .unwrap();
+    assert_eq!(
+        publish("node", "generation", Some(&admission))
+            .await
+            .unwrap(),
+        deferred
+    );
+    assert!(matches!(
+        publish("node", "new-generation", Some(&admission)).await,
+        Err(azami_application::DeliveryReceiptError::Ledger(
+            LedgerError::CommandConflict
+        ))
+    ));
+    for viewer in [&f.leader, &RunPrincipal::deployment_operator()] {
+        let status = f.lifecycle.read_status(viewer, &f.run).await.unwrap();
+        assert_eq!(status.pending_deliveries, 0);
+        assert_eq!(status.deferred_deliveries, 1);
+        let notice = status.latest_delivery_deferral.unwrap();
+        assert_eq!(notice.delivery, delivery);
+        assert_eq!(notice.non_submission, Some(details));
+        assert!(status.delivery_receipts.is_empty());
+    }
+    let inbox = f
+        .lifecycle
+        .read_inbox(&f.leader, &f.run, &MemberId("leader".into()), 0)
+        .await
+        .unwrap();
+    let notices = inbox
+        .entries
+        .into_iter()
+        .filter_map(|entry| entry.delivery_deferral)
+        .collect::<Vec<_>>();
+    let [notice] = notices.as_slice() else {
+        panic!("expected one deferred notice");
+    };
+    assert_eq!(notice.delivery, delivery);
+    assert_eq!(notice.reason, reason);
+    assert_eq!(notice.non_submission, Some(details));
+    f.lifecycle
+        .close_assignment(&command("close"), &f.leader, &assignment)
+        .await
+        .unwrap();
+    f.lifecycle.end(&command("end"), &f.leader).await.unwrap();
+    assert_eq!(
+        publish("node", "generation", Some(&admission))
+            .await
+            .unwrap(),
+        deferred
+    );
+}
+
+#[tokio::test]
+async fn late_evidence_is_read_only_and_does_not_change_command_replays() {
+    let (f, assignment, delivery, bind) = reserved_delivery_with_result().await;
+    let command = |command_id| RunCommand {
+        run: &f.run,
+        command_id,
+        occurred_at: 4,
+    };
+    let operator = RunPrincipal::deployment_operator();
+    assert!(matches!(
+        f.lifecycle
+            .abandon_delivery_input(
+                &command("abandon"),
+                &f.leader,
+                delivery.clone(),
+                "Unknown".into(),
+                |_, _, _| Ok(()),
+            )
+            .await,
+        Err(RunCommandError::Authorization(
+            RunAuthorizationError::Denied
+        ))
+    ));
+    f.lifecycle
+        .close_assignment(&command("close"), &f.leader, &assignment)
+        .await
+        .unwrap();
+    f.lifecycle.end(&command("end"), &operator).await.unwrap();
+    assert_eq!(
+        f.storage
+            .append_delivery_input_admission(
+                &delivery,
+                "node",
+                DeliveryInputBinding {
+                    generation: "generation",
+                    expected_session_id: "session-worker",
+                    bind_event_id: &bind,
+                },
+                (100, 10),
+                || Ok(()),
+            )
+            .await,
+        Err(LedgerError::DeliveryTransition(TransitionError::RunEnded))
+    );
+    assert!(f.lifecycle.read_status(&f.leader, &f.run).await.is_err());
+    let receipt = f
+        .lifecycle
+        .record_delivery_receipt(
+            "node",
+            &DeliveryCommand {
+                delivery: &delivery,
+                command_id: "late",
+                occurred_at: 5,
+            },
+            None,
+            DeliveryReceiptEvidence::PaneHandoff,
+        )
+        .await
+        .unwrap();
+    f.lifecycle
+        .report(
+            &command("input-result"),
+            &f.assignee,
+            &assignment,
+            ReportId("result".into()),
+            ReportKind::Result,
+        )
+        .await
+        .unwrap();
+    f.lifecycle
+        .assign_with_delivery(
+            &command("issue-input"),
+            &f.leader,
+            Assignment {
+                id: assignment.clone(),
+                member: MemberId("worker".into()),
+                summary: "Run the example".into(),
+                touching: vec![],
+                acceptance: vec!["The example runs".into()],
+            },
+            |_| panic!("a recorded Assignment must not be dispatched again"),
+        )
+        .await
+        .unwrap();
+    for reader in [&operator, &f.leader] {
+        let status = f.lifecycle.read_status(reader, &f.run).await.unwrap();
+        assert!(status.ended);
+        assert_eq!(status.delivery_receipts.len(), 1);
+        assert_eq!(status.delivery_receipts[0].receipt.event_id, receipt);
+        assert!(status.delivery_receipts[0].receipt.after_run_end);
+    }
+    assert!(f.lifecycle.read_status(&f.assignee, &f.run).await.is_err());
+    assert!(
+        f.lifecycle
+            .read_inbox(&f.leader, &f.run, &MemberId("leader".into()), 0)
+            .await
+            .is_err()
     );
 }

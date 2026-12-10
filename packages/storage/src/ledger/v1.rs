@@ -5,9 +5,10 @@
 
 use azami_formation::{
     Assignment, AssignmentDefaults, AssignmentId, DeliveryDeferralReason, DeliveryHookEvidence,
-    DeliveryId, DeliveryReceiptRecord, DeliveryReceiptSource, DeliveryReceiptStage,
-    FormationDefinition, FormationId, MemberId, Report, ReportId, ReportKind, Role, RoleId, RunId,
-    RunStart, RunTransition, SeatBinding, SeatingChange,
+    DeliveryId, DeliveryInputAdmission, DeliveryNonSubmission, DeliveryReceiptRecord,
+    DeliveryReceiptSource, DeliveryReceiptStage, FormationDefinition, FormationId, MemberId,
+    Report, ReportId, ReportKind, Role, RoleId, RunId, RunStart, RunTransition, SeatBinding,
+    SeatingChange,
 };
 use serde::{Deserialize, Serialize};
 
@@ -149,12 +150,32 @@ enum Payload {
         generation: Option<String>,
         reason: DeliveryDeferralReason,
     },
+    #[serde(rename = "delivery_input_admitted")]
+    DeliveryInputAdmitted {
+        delivery_id: String,
+        generation: String,
+        expected_session_id: String,
+        bind_event_id: String,
+        abandon_after_ms: i64,
+    },
+    #[serde(rename = "delivery_input_not_sent")]
+    DeliveryInputNotSent {
+        delivery_id: String,
+        generation: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        admission_event_id: Option<String>,
+        details: DeliveryNonSubmission,
+    },
+    #[serde(rename = "delivery_input_abandoned")]
+    DeliveryInputAbandoned { delivery_id: String, reason: String },
     #[serde(rename = "delivery_receipt_recorded")]
     DeliveryReceiptRecorded {
         delivery_id: String,
         stage: ReceiptStage,
         source: ReceiptSource,
         hook_evidence: Option<HookEvidence>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        after_run_end: bool,
     },
     #[serde(rename = "close_assignment")]
     AssignmentClosed { by: String, assignment: String },
@@ -436,6 +457,33 @@ impl From<&RunTransition> for Payload {
                 generation: generation.clone(),
                 reason: *reason,
             },
+            RunTransition::AdmitDeliveryInput {
+                delivery,
+                admission,
+            } => Self::DeliveryInputAdmitted {
+                delivery_id: delivery.0.clone(),
+                generation: admission.generation.clone(),
+                expected_session_id: admission.expected_session_id.clone(),
+                bind_event_id: admission.bind_event_id.clone(),
+                abandon_after_ms: admission.abandon_after_ms,
+            },
+            RunTransition::ConfirmDeliveryNoInput {
+                delivery,
+                generation,
+                admission_event_id,
+                details,
+            } => Self::DeliveryInputNotSent {
+                delivery_id: delivery.0.clone(),
+                generation: generation.clone(),
+                admission_event_id: admission_event_id.clone(),
+                details: *details,
+            },
+            RunTransition::AbandonDeliveryInput {
+                delivery, reason, ..
+            } => Self::DeliveryInputAbandoned {
+                delivery_id: delivery.0.clone(),
+                reason: reason.clone(),
+            },
             RunTransition::RecordDeliveryReceipt {
                 delivery,
                 receipt,
@@ -451,6 +499,7 @@ impl From<&RunTransition> for Payload {
                     DeliveryReceiptSource::AgentHook => ReceiptSource::AgentHook,
                 },
                 hook_evidence: hook_evidence.as_ref().map(HookEvidence::from),
+                after_run_end: receipt.after_run_end,
             },
             RunTransition::CloseAssignment { by, assignment } => Self::AssignmentClosed {
                 by: by.0.clone(),
@@ -600,17 +649,53 @@ impl Payload {
                 generation,
                 reason,
             },
+            Payload::DeliveryInputAdmitted {
+                delivery_id,
+                generation,
+                expected_session_id,
+                bind_event_id,
+                abandon_after_ms,
+            } => AdmitDeliveryInput {
+                delivery: DeliveryId(delivery_id),
+                admission: DeliveryInputAdmission {
+                    generation,
+                    expected_session_id,
+                    bind_event_id,
+                    abandon_after_ms,
+                },
+            },
+            Payload::DeliveryInputNotSent {
+                delivery_id,
+                generation,
+                admission_event_id,
+                details,
+            } => ConfirmDeliveryNoInput {
+                delivery: DeliveryId(delivery_id),
+                generation,
+                admission_event_id,
+                details,
+            },
+            Payload::DeliveryInputAbandoned {
+                delivery_id,
+                reason,
+            } => AbandonDeliveryInput {
+                delivery: DeliveryId(delivery_id),
+                reason,
+                checked_at_ms: occurred_at,
+            },
             Payload::DeliveryReceiptRecorded {
                 delivery_id,
                 stage,
                 source,
                 hook_evidence,
+                after_run_end,
             } => RecordDeliveryReceipt {
                 delivery: DeliveryId(delivery_id),
                 receipt: DeliveryReceiptRecord {
                     event_id: event_id.to_owned(),
                     occurred_at,
                     source_at,
+                    after_run_end,
                     stage: match stage {
                         ReceiptStage::Received => DeliveryReceiptStage::Received,
                         ReceiptStage::TurnStarted => DeliveryReceiptStage::TurnStarted,

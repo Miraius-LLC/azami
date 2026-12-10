@@ -17,7 +17,8 @@
 - [ ] 2.2 Validate the optional root shipper Role. Cover coordinator fallback and pending handoff for a vacant declared Role. Verify landing and stop facts, record withdrawal, and test that stop and withdrawal permit a revised candidate with fresh acceptance. Test that replay requires matching landed causation and verifier provenance for code closure.
 - [x] 2.3 Add ledger commands to record tagged Run termination and to write Assignments and reports against an expected Member seat binding. Check the binding and open Assignments in the write transaction.
 - [x] 2.3.1 Connect the Assignment, Report, and Run termination ledger commands to the shared authorization policy in the application layer.
-- [ ] 2.3.2 Fence old Deliveries and serialize Run termination with integration admission once server-side Delivery dispatch and integration state are available. Verify terminal and open-work cases through server entry points.
+- [x] 2.3.2 Fence old Deliveries with a one-time input admission and verify terminal and unresolved-input cases.
+- [ ] 2.3.2a Serialize Run termination with Integration admission when verified Integrations are available.
 - [x] 2.3.3 Store bounded report bodies separately from replay facts. Gate the versioned Event payload on reader capability, preserve metadata-only reports, and expose available content to authorized Assignment report readers.
 - [ ] 2.4 Publish the revised closure contract in the architecture guide, including the fast-forward or merge-commit repository requirement and the separate cleanup rule.
 
@@ -33,3 +34,10 @@
 
 - [ ] 1.1a (MCP) Serve the MCP lifecycle entry points through the shared application operations.
 - [ ] 2.1a (Automatic acceptance) Apply `shipping.automatic` with deployment and local lock scope.
+- [ ] 2.3.2b (Post-release compatibility) Preserve Worker heartbeats during Delivery deferral when the peer lacks input admission.
+- [ ] 2.3.2c (Post-release observability) Let shared client callers recover the unresolved Delivery ID from a typed closure rejection.
+- [ ] 2.3.2d (Post-release Worker shutdown) Finish reading already accepted local hook connections before disconnecting.
+- [ ] 2.3.2e (Post-release concurrency) Isolate Worker heartbeat processing from other Nodes waiting for the Delivery writer.
+- [ ] 2.3.2f (Post-release reader registry) Keep reader codec gating conservative when the database wall clock jumps forward.
+- [ ] 2.3.2g (Post-release receipt recovery) Retain accepted hook Receipts through subscription disconnects and resume pending submissions with their original command IDs after reconnecting.
+- [ ] 2.3.2h (Post-release reader compatibility) Hold terminal Run Receipts while the reader registry blocks the event version, and continue heartbeats and unrelated Receipt processing.
