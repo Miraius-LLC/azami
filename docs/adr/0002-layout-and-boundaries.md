@@ -117,9 +117,12 @@ assembly binary wires the product libraries together.
 
 Calls from client surfaces flow through the shared client to the central
 API. The CLI, MCP, Web UI, and Worker cannot reach the server's application
-or storage crates, even through intermediate packages. The Worker uses
-the public plugin API, and the bundled Herdr provider depends only on
-that API among workspace crates. The server calls application use cases
+or storage crates, even through intermediate packages. The CLI and Worker
+may depend on `packages/config` to resolve their settings. The Worker may
+also depend on `packages/agent-runtime` for runtime definitions and on
+`packages/message` for handoff contracts. The Worker uses the public plugin
+API, and the bundled Herdr provider depends only on that API among
+workspace crates. The server calls application use cases
 and storage through their declared boundaries. The workspace check
 rejects every dependency path from the API server to `packages/i18n`.
 `azami-config` has no workspace dependencies. The Formation domain keeps
