@@ -616,3 +616,56 @@ fixture control terminal.
 ```sh
 fixture_herdr session stop "$fixture_herdr_session"
 ```
+
+## Live exercise at `2939f8b`
+
+**Overall result: fail.** The Claude Code session answered its Assignment
+without a matching `turn_started` Receipt in the Ledger. After a restart,
+a separate Delivery that had only been reserved did not reach Codex.
+
+The exercise used Linux x86_64, a debug build reporting azami 0.0.1,
+Herdr 0.9.5, Claude Code 2.1.341, and Codex 0.175.0. A loopback server,
+a fresh SQLite Ledger, one Worker, and an isolated Herdr session with
+one pane per provider were used. Sequence numbers and IDs below are
+from the disposable Ledger for `run:acceptance-start`.
+
+| Step | Result | Command and exit | Observation |
+| --- | --- | --- | --- |
+| 1. Build and start | Pass | `cargo build --locked --package azami` and `azami --version` exited 0. Started `azami server --config "$fixture/server.toml"`. | The build took 71 s. The server listened on loopback and created the SQLite Ledger. |
+| 2. Readiness | Pass | `azami server --config "$fixture/server.toml" --check-ready` exited 0. | Readiness was confirmed before dispatch and after the successful restarts. |
+| 3. Connect and observe | Pass | `azami worker pairing`, `azami worker join`, and `azami --json run panes` exited 0. | The enrolled Node matched `worker_connected` with a connection generation. Both panes were current with binding revisions. Herdr reported the canonical identities through `herdr:claude` and `herdr:codex`. |
+| 4. Start and seat | Pass for the exercised path | `azami --json run start` first exited 5 with `seat_identity_pending`. Its retry with the same command ID after the first Codex turn exited 0. The two-role `run seat --reseat` swap exited 0. | Events 1–3 recorded the Operator start and both seats. Event 12 applied the swap. Commands in the two pane contexts authenticated as their seated Members. The separate replacement-seat example was unconfirmed. |
+| 5. Codex queue | Pass for the observed route | `assign`, `inbox`, `report`, and `assign close` exited 0. | `delivery:acceptance-assign-one` was reserved at 6 and admitted at 8. Only the Codex pane showed the fixture prompt, once, and returned the matching result. Event 9 recorded exactly one `turn_started` from `agent_hook` 396 ms after reservation. The assignee reported at 10 and the coordinator closed at 11. |
+| 5. Claude Code socket | Fail | `assign`, `inbox`, and `report` exited 0. The first `assign close` exited 5 with `delivery_input_unresolved`. | `delivery:acceptance-assign-two` was reserved at 17 and admitted at 19. The pane held the peer message for approval. After restart, one approval released the original message. The transcript showed one fixture prompt and one matching answer. Event 20 recorded the assignee report. No matching hook Receipt was stored. |
+| 6. Confirmed handoff | Pass | `status` exited 0 after reconnect. | The Codex Delivery retained event 9 and its IDs. The pane still showed one submission. |
+| 6. Inconclusive Receipt | Pass for fencing | `run abandon-input` exited 5 with `delivery_input_lease_active` before the deadline, then exited 0 afterward. `assign close` then exited 0. | The Claude Delivery kept its IDs across restart, with one admission and zero additional submissions. Operator abandonment at 21 resolved the unknown outcome. |
+| 6. No native route | Pass | Started the fixture Worker with `PATH=/usr/bin:/bin`, then ran `assign`, `status`, and coordinator `inbox`, all exit 0. | `delivery:acceptance-assign-no-route` was deferred at 29 with `no_eligible_native_route` and zero pane input. |
+| 6. Definitive non-submission | Fail | Paused the fixture Worker before `assign`, stopped the server after event 34, then resumed the Worker. The first restart timed out during Ledger startup. A retry with the same configuration reached readiness, exit 0. | `delivery:acceptance-assign-recover` had a reservation but no Bind, input admission, or pane input before restart. After reconnect it retained its IDs and remained `handoff_outcome_unknown`. There were zero submissions where the criterion requires one. |
+| 6. End | Pass | The Operator ran `run end --run "$run_id" --command-id acceptance-end`, exit 0. | Event 37 recorded `run_ended` after the four Assignments were settled. The Worker, server, and isolated Herdr session were stopped. |
+
+The dispatch reservation and input admission describe server-side state.
+The separate `sent` and `received` Receipt stages were unconfirmed.
+
+`azami install hooks` exited 0 and added one `UserPromptSubmit` handler
+to each user configuration. In the Codex review screen, the existing
+agent-room handler and the new azami handler were both trusted after
+approval. The normal Codex profile blocked the first fixture prompt
+with `invalid_arguments`. The older installed azami on the profile's
+PATH reproduced that error for `hook-receipt`. The tested build
+accepted the command. A per-launch PATH override did not resolve it.
+
+The successful Codex run used an isolated `CODEX_HOME` with copies of
+the two hook definitions. It selected the tested azami by absolute
+path. Timing wrappers recorded only elapsed time and exit status.
+The Worker used the same `CODEX_HOME` for queue submission. Both panes
+and the Worker used the same private `XDG_RUNTIME_DIR`. At the delivered
+Codex prompt, azami took 9.83 ms and agent-room took 125.83 ms, both
+exit 0. These are single wall-clock observations of the wrapped
+commands. Claude hook timings were unconfirmed.
+
+Claude Code used its normal profile. The provider held the socket
+message because the session bypassed permission prompts and the
+sender did not attest its permission mode. The exercise approved that
+one message in the provider UI. The missing Receipt leaves open
+whether the cross-session release invoked the hook and whether the
+hook saw the original frame and session ID.
