@@ -248,6 +248,34 @@ async fn read_picker_view(
     request: ReadPickerViewRequest,
 ) -> ServiceResult<ReadPickerViewResponse> {
     let principal = principal(hashes, &context).await?;
+    let lookup = match (
+        request.run_id.as_ref(),
+        request.seating_command_id.as_deref(),
+        request.seating_intent.as_deref(),
+    ) {
+        (Some(run), Some(command), Some(intent)) if !command.trim().is_empty() => lifecycle
+            .read_seating_intent(
+                &RunId(run.clone()),
+                command,
+                &principal,
+                seating_intent_digest(intent)?,
+            )
+            .await
+            .map_err(command_error)?,
+        (_, None, None) => None,
+        _ => {
+            return Err(ConnectError::invalid_argument(
+                "Invalid seating command lookup",
+            ));
+        }
+    };
+    if let Some(committed) = lookup {
+        return Ok(Response::new(ReadPickerViewResponse {
+            seating: Some(picker_seating(&committed)).into(),
+            committed_seating_run_id: request.run_id,
+            ..Default::default()
+        }));
+    }
     let seating = if let Some(run_id) = request.run_id {
         let run = lifecycle
             .load_authorized_run(&principal, &RunId(run_id), RunIntent::Seat)
@@ -492,6 +520,11 @@ async fn apply_seating_plan(
 ) -> ServiceResult<ApplySeatingPlanResponse> {
     let principal = principal(hashes, &context).await?;
     let run = RunId(request.run_id);
+    let intent_digest = request
+        .seating_intent
+        .as_deref()
+        .map(seating_intent_digest)
+        .transpose()?;
     let plan = seating_changes(request.changes)?;
     let revision = expected_seating_revision(&run, &request.seating_plan_revision, &plan.changes)?;
     let mut confirmed = None;
@@ -505,6 +538,7 @@ async fn apply_seating_plan(
             &principal,
             &revision,
             &plan.changes,
+            intent_digest,
             |_| {
                 confirmed
                     .get_or_insert_with(|| workers.check_seating_bindings(&plan.targets))
@@ -520,6 +554,20 @@ async fn apply_seating_plan(
         run_id: run.0,
         ..Default::default()
     }))
+}
+
+// The versioned bytes identify the original selection. The resolved changes
+// still go through the same authorization and observation checks on first use.
+fn seating_intent_digest(intent: &[u8]) -> Result<[u8; 32], ConnectError> {
+    if intent.len() > 64 * 1024
+        || !intent.starts_with(b"[1,")
+        || std::str::from_utf8(intent).is_err()
+    {
+        return Err(ConnectError::invalid_argument(
+            "Invalid seating intent encoding",
+        ));
+    }
+    Ok(Sha256::digest(intent).into())
 }
 
 struct ConfirmedSeatingChanges {

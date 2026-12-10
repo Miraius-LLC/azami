@@ -6,7 +6,7 @@ use std::time::Duration;
 use sqlx::{Sqlite, SqlitePool, Transaction};
 use tokio::time::Instant;
 
-use super::{LedgerError, NATIVE_BIND_VERSION, SCHEMA_VERSION, report_content};
+use super::{LedgerError, NATIVE_BIND_VERSION, SCHEMA_VERSION, report_content, seating};
 use crate::{Pool, Storage};
 
 const LEASE: Duration = Duration::from_secs(30);
@@ -87,6 +87,7 @@ pub(super) fn is_gated(kind: &str, version: i64) -> bool {
         return true;
     }
     (kind == GatedEventKind::DeliverySessionBound.name() && version == NATIVE_BIND_VERSION)
+        || (kind == GatedEventKind::SeatingPlanApplied.name() && version == seating::INTENT_VERSION)
         || (version == SCHEMA_VERSION
             && GatedEventKind::ALL.iter().any(|event| event.name() == kind))
 }
@@ -117,6 +118,10 @@ impl Storage {
             .map(|kind| (kind.name(), SCHEMA_VERSION))
             .chain([
                 (report_content::KIND, report_content::VERSION),
+                (
+                    GatedEventKind::SeatingPlanApplied.name(),
+                    seating::INTENT_VERSION,
+                ),
                 (
                     GatedEventKind::DeliverySessionBound.name(),
                     NATIVE_BIND_VERSION,

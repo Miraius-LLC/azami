@@ -197,6 +197,14 @@ The CLI SHALL use the Run lifecycle mapping for
 `client_outcome_unknown`. The process exit status and JSON
 `exit_code` SHALL come from the same mapping.
 
+#### Scenario: Retry committed seating after observations change
+
+- **GIVEN** a seating command has committed with a recorded selection intent
+- **WHEN** the authorized caller repeats the same command ID, Run, and selection
+- **THEN** the CLI returns the recorded success before resolving current selections
+- **AND** the server records no additional seating events
+- **AND** a legacy record without a selection intent follows the resolved-plan replay contract
+
 #### Scenario: Reuse a command identity for changed seating
 
 - **WHEN** a caller submits a different seating plan using an already recorded command ID

@@ -687,6 +687,10 @@ message ApplySeatingPlanRequest {
   // Opaque precondition obtained from the server for the confirmed plan.
   string seating_plan_revision = 3;
   repeated SeatingChange changes = 4;
+
+  // Versioned encoding of the caller's original, unresolved seating intent.
+  // Absent for clients that retry with the same resolved changes.
+  optional bytes seating_intent = 5;
 }
 
 message ApplySeatingPlanResponse {
@@ -886,6 +890,10 @@ message AssignmentReport {
 message ReadPickerViewRequest {
   // Absent when creating a Run. Otherwise request seating for this Run.
   optional string run_id = 1;
+
+  // Both fields are present only when looking up a seating command for a Run.
+  optional string seating_command_id = 2;
+  optional bytes seating_intent = 3;
 }
 
 message ReadPickerViewResponse {
@@ -895,6 +903,9 @@ message ReadPickerViewResponse {
   // Present for a successful read of a selected Run, even with no seats.
   // An inaccessible or missing requested Run is an RPC failure.
   PickerSeating seating = 2;
+
+  // Present only when the caller's seating command was already committed.
+  optional string committed_seating_run_id = 3;
 }
 
 message PickerPaneObservation {

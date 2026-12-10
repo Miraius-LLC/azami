@@ -54,6 +54,7 @@ pub struct LedgerEvent {
     /// Tagged provenance of a lifecycle Event.
     pub seating_actor: Option<SeatingActor>,
     report_body_digest: Option<String>,
+    seating_intent_digest: Option<[u8; 32]>,
 }
 
 /// Event sequences and Run state at the end of a committed command.
@@ -237,7 +238,7 @@ impl Storage {
             {
                 Err(LedgerError::InvalidCommand)
             }
-            Pool::Sqlite(pool) => append(pool, entry, None, None).await,
+            Pool::Sqlite(pool) => append(pool, entry, None, None, None).await,
             Pool::Postgres(_) => Err(LedgerError::UnsupportedBackend(Backend::Postgres)),
         }
     }
@@ -450,13 +451,89 @@ impl Storage {
         expected_revision: Option<&[usize]>,
         binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
     ) -> Result<LedgerCommandResult, LedgerError> {
+        self.append_seating_command_with_intent(
+            entries,
+            actor,
+            expected_revision,
+            None,
+            binding_is_current,
+        )
+        .await
+    }
+
+    /// Commits a seating plan with the digest of the original selection.
+    /// # Errors
+    /// Returns a ledger error if the plan or its replay fails validation.
+    pub async fn append_seating_command_with_intent(
+        &self,
+        entries: &[NewLedgerEvent],
+        actor: &SeatingActor,
+        expected_revision: Option<&[usize]>,
+        intent_digest: Option<[u8; 32]>,
+        binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
+    ) -> Result<LedgerCommandResult, LedgerError> {
+        if intent_digest.is_some()
+            && !entries.first().is_some_and(|entry| {
+                matches!(
+                    entry.event.transition,
+                    RunTransition::SeatingPlanApplied { .. }
+                )
+            })
+        {
+            return Err(LedgerError::InvalidCommand);
+        }
         let preconditions = SeatingPreconditions {
             actor,
+            intent_digest,
             expected_revision,
             binding_is_current: Box::new(binding_is_current),
         };
         self.write_command(entries, CommandWrite::Seating(preconditions))
             .await
+    }
+
+    /// Looks up a committed seating intent for an already authorized caller.
+    /// # Errors
+    /// Returns a conflict for a different command or intent, or a ledger read error.
+    pub async fn read_seating_intent(
+        &self,
+        run: &RunId,
+        command: &str,
+        actor: &SeatingActor,
+        digest: [u8; 32],
+    ) -> Result<Option<Run>, LedgerError> {
+        let Pool::Sqlite(pool) = &self.pool else {
+            return Err(LedgerError::UnsupportedBackend(Backend::Postgres));
+        };
+        let mut transaction = pool.begin().await.map_err(|_| LedgerError::Read)?;
+        let result = async {
+            let Some(range) = recorded_range(&mut transaction, command).await? else {
+                return Ok(None);
+            };
+            if range.run_id != run.0 {
+                return Err(LedgerError::CommandConflict);
+            }
+            let history = read(&mut *transaction, run, range.last_sequence).await?;
+            let header = history
+                .iter()
+                .find(|row| row.sequence == range.first_sequence)
+                .ok_or(LedgerError::InvalidEvent)?;
+            if header.entry.command_id.as_deref() != Some(command) {
+                return Err(LedgerError::InvalidEvent);
+            }
+            if !matches_seating_intent(header, Some(actor), digest)? {
+                return Ok(None);
+            }
+            let events = history
+                .into_iter()
+                .map(|row| row.entry.event)
+                .collect::<Vec<_>>();
+            Run::replay(&events)
+                .map(Some)
+                .map_err(|_| LedgerError::InvalidEvent)
+        }
+        .await;
+        finish_sqlite_write(transaction, result).await
     }
 
     async fn write_command(
@@ -631,7 +708,7 @@ impl Storage {
                 projection
                     .apply(&entry.event)
                     .map_err(LedgerError::DeliveryTransition)?;
-                append(&mut *transaction, &entry, None, None).await?;
+                append(&mut *transaction, &entry, None, None, None).await?;
             }
             confirm_connection()?;
             Ok(Some(event_id))
@@ -727,7 +804,7 @@ impl Storage {
             projection
                 .apply(&entry.event)
                 .map_err(LedgerError::DeliveryTransition)?;
-            append(&mut *transaction, &entry, None, None).await?;
+            append(&mut *transaction, &entry, None, None, None).await?;
             // The writer excludes closure until commit. Decide admission while
             // the connection is still current, after any awaited ledger work.
             confirm_connection()?;
@@ -1018,6 +1095,7 @@ async fn append<'c>(
     entry: &NewLedgerEvent,
     actor: Option<&SeatingActor>,
     content: Option<&ReportContent<'_>>,
+    seating_intent: Option<&[u8; 32]>,
 ) -> Result<i64, LedgerError> {
     let transition = &entry.event.transition;
     if requires_lifecycle_actor(transition) != actor.is_some() {
@@ -1061,9 +1139,14 @@ async fn append<'c>(
         ),
     };
     let facts = v1::encode(transition).map_err(|_| LedgerError::Write)?;
-    let (version, data) = match content {
-        Some(content) => (report_content::VERSION, content.encode(&facts)?),
-        None => (transition_schema_version(transition), facts),
+    let (version, data) = match (content, seating_intent) {
+        (Some(content), None) => (report_content::VERSION, content.encode(&facts)?),
+        (None, Some(digest)) => (
+            seating::INTENT_VERSION,
+            seating::encode_intent(&facts, digest)?,
+        ),
+        (None, None) => (transition_schema_version(transition), facts),
+        (Some(_), Some(_)) => return Err(LedgerError::InvalidEvent),
     };
     write_secrets::validate(entry, [operator_id, member, role, session_id], &data)?;
     sqlx::query_scalar(
@@ -1154,6 +1237,13 @@ enum CommandWrite<'a> {
 }
 
 impl<'a> CommandWrite<'a> {
+    fn seating_intent(&self) -> Option<[u8; 32]> {
+        match self {
+            Self::Seating(preconditions) => preconditions.intent_digest,
+            _ => None,
+        }
+    }
+
     fn actor(&self) -> Option<&'a SeatingActor> {
         match self {
             Self::Seating(preconditions) => Some(preconditions.actor),
@@ -1291,7 +1381,7 @@ async fn append_unkeyed_legacy_transition(
             }
             apply_single(run, entry)?;
         }
-        append(&mut *transaction, entry, None, None).await
+        append(&mut *transaction, entry, None, None, None).await
     }
     .await;
     match outcome {
@@ -1387,6 +1477,7 @@ async fn append_in_transaction(
     let content = write.take_content();
     let actor = write.actor();
     let formation_order = matches!(write, CommandWrite::Seating(_));
+    let intent_digest = write.seating_intent();
     if let Some(range) = recorded_range(transaction, command).await? {
         if let CommandWrite::BoundMember { expected, .. } = &write
             && matches!(
@@ -1414,10 +1505,9 @@ async fn append_in_transaction(
             transaction,
             command,
             entries,
-            actor,
+            &mut write,
             content.as_ref(),
             range,
-            write.reserves_delivery(),
         )
         .await;
     }
@@ -1475,6 +1565,13 @@ async fn append_in_transaction(
         let (kind, _) = transition_fields(&entry.event.transition);
         let version = if content.as_ref().is_some() {
             report_content::VERSION
+        } else if intent_digest.is_some()
+            && matches!(
+                entry.event.transition,
+                RunTransition::SeatingPlanApplied { .. }
+            )
+        {
+            seating::INTENT_VERSION
         } else {
             transition_schema_version(&entry.event.transition)
         };
@@ -1585,7 +1682,13 @@ async fn append_in_transaction(
     };
     let mut sequences = Vec::with_capacity(entries.len());
     for entry in entries.into_iter().chain(delivery_events.iter().flatten()) {
-        let sequence = append(&mut **transaction, entry, actor, content.as_ref()).await?;
+        let intent = intent_digest.as_ref().filter(|_| {
+            matches!(
+                entry.event.transition,
+                RunTransition::SeatingPlanApplied { .. }
+            )
+        });
+        let sequence = append(&mut **transaction, entry, actor, content.as_ref(), intent).await?;
         if let Some(content) = content.as_ref() {
             content.insert(transaction, sequence).await?;
         }
@@ -1765,15 +1868,35 @@ async fn project_command(
     }
 }
 
+fn matches_seating_intent(
+    header: &LedgerEvent,
+    actor: Option<&SeatingActor>,
+    digest: [u8; 32],
+) -> Result<bool, LedgerError> {
+    if !matches!(
+        header.entry.event.transition,
+        RunTransition::SeatingPlanApplied { .. }
+    ) || !same_seating_actor(header.seating_actor.as_ref(), actor)
+    {
+        return Err(LedgerError::CommandConflict);
+    }
+    match header.seating_intent_digest {
+        Some(recorded) if recorded == digest => Ok(true),
+        Some(_) => Err(LedgerError::CommandConflict),
+        None => Ok(false),
+    }
+}
+
 async fn replay_result(
     transaction: &mut Transaction<'_, Sqlite>,
     command: &str,
     entries: &[NewLedgerEvent],
-    actor: Option<&SeatingActor>,
+    write: &mut CommandWrite<'_>,
     content: Option<&ReportContent<'_>>,
     range: CommandRange,
-    reserves_delivery: bool,
 ) -> Result<LedgerCommandResult, LedgerError> {
+    let actor = write.actor();
+    let intent_digest = write.seating_intent();
     let run = &entries[0].event.run;
     if range.run_id != run.0 {
         return Err(LedgerError::CommandConflict);
@@ -1791,6 +1914,17 @@ async fn replay_result(
     }
     let events: Vec<_> = history.iter().map(|row| row.entry.event.clone()).collect();
     let projection = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
+    if let Some(digest) = intent_digest
+        && matches_seating_intent(&recorded[0], actor, digest)?
+    {
+        return Ok(LedgerCommandResult {
+            sequences: recorded.iter().map(|row| row.sequence).collect(),
+            projection,
+        });
+    }
+    if recorded[0].seating_intent_digest.is_some() {
+        return Err(LedgerError::CommandConflict);
+    }
     let matching_entry = |row: &LedgerEvent, entry: &NewLedgerEvent| {
         matching_delivery_retry(&row.entry, entry)
             && row.report_body_digest.as_deref() == content.map(ReportContent::digest)
@@ -1799,7 +1933,7 @@ async fn replay_result(
                 || (row.entry.actor.member == entry.actor.member
                     && row.entry.actor.role == entry.actor.role))
     };
-    if reserves_delivery && recorded.len() > 1 {
+    if write.reserves_delivery() && recorded.len() > 1 {
         if !matching_entry(&recorded[0], &entries[0]) {
             return Err(LedgerError::CommandConflict);
         }
@@ -1911,16 +2045,22 @@ impl EventRow {
     }
 
     fn decode(self) -> Result<LedgerEvent, LedgerError> {
-        let (transition, report_body_digest) = match self.schema_version {
-            SCHEMA_VERSION => (self.decode_event_facts()?, None),
+        let (transition, report_body_digest, seating_intent_digest) = match self.schema_version {
+            SCHEMA_VERSION => (self.decode_event_facts()?, None, None),
             NATIVE_BIND_VERSION
                 if self.event_type == GatedEventKind::DeliverySessionBound.name() =>
             {
-                (self.decode_event_facts()?, None)
+                (self.decode_event_facts()?, None, None)
             }
             report_content::VERSION if self.event_type == report_content::KIND => {
                 let (transition, digest) = report_content::decode(&self.transition)?;
-                (transition, Some(digest))
+                (transition, Some(digest), None)
+            }
+            seating::INTENT_VERSION
+                if self.event_type == GatedEventKind::SeatingPlanApplied.name() =>
+            {
+                let (transition, digest) = seating::decode_intent(&self.transition)?;
+                (transition, None, Some(digest))
             }
             version => return Err(LedgerError::UnsupportedSchemaVersion(version)),
         };
@@ -1979,6 +2119,7 @@ impl EventRow {
         Ok(LedgerEvent {
             seating_actor,
             report_body_digest,
+            seating_intent_digest,
             sequence: self.sequence,
             schema_version: self.schema_version,
             entry: NewLedgerEvent {

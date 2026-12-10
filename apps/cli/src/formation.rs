@@ -1213,9 +1213,10 @@ impl RunSubcommand {
                 reseat,
                 command_id,
             } => {
+                let replay_lookup = command_id.is_some();
                 let id = command_id.unwrap_or_else(|| new_command_id("seat"));
                 (
-                    seat_run(client, &id, run, seats, vacate, reseat).await?,
+                    seat_run(client, &id, run, seats, vacate, reseat, replay_lookup).await?,
                     id,
                     "cli-run-seated",
                 )
@@ -1384,9 +1385,31 @@ async fn seat_run(
     seats: Vec<SeatSelection>,
     vacate: Vec<String>,
     reseat: Vec<ReseatSelection>,
+    replay_lookup: bool,
 ) -> Result<String, Failure> {
     let subcommand = "seat";
-    let view = picker_view(client, subcommand, Some(run.clone())).await?;
+    let intent = seating_intent(&seats, &vacate, &reseat);
+    let view = if replay_lookup {
+        client
+            .read_picker_view(ReadPickerViewRequest {
+                run_id: Some(run.clone()),
+                seating_command_id: Some(command_id.into()),
+                seating_intent: Some(intent.clone()),
+                ..Default::default()
+            })
+            .await
+            .map_err(|error| run_write_failure(error, subcommand, command_id, &run))?
+    } else {
+        picker_view(client, subcommand, Some(run.clone())).await?
+    };
+    if let Some(committed_run) = view.committed_seating_run_id.as_deref() {
+        if committed_run != run {
+            return Err(Failure::OperatorConnection(
+                ClientError::ProtocolIncompatible,
+            ));
+        }
+        return Ok(run);
+    }
     let seating = view.seating.as_option().ok_or(Failure::OperatorConnection(
         ClientError::ProtocolIncompatible,
     ))?;
@@ -1429,11 +1452,35 @@ async fn seat_run(
             run_id: run.clone(),
             changes,
             seating_plan_revision: seating.seating_plan_revision.clone(),
+            seating_intent: Some(intent),
             ..Default::default()
         })
         .await
         .map(|reply| reply.run_id)
         .map_err(|error| run_write_failure(error, subcommand, command_id, &run))
+}
+
+fn seating_intent(
+    seats: &[SeatSelection],
+    vacate: &[String],
+    reseat: &[ReseatSelection],
+) -> Vec<u8> {
+    // Keep this encoding stable across CLI releases. The server records its digest.
+    let mut adds: Vec<_> = seats
+        .iter()
+        .map(|seat| (&seat.role, &seat.member, &seat.label))
+        .collect();
+    let mut moves: Vec<_> = reseat
+        .iter()
+        .map(|seat| (&seat.source, &seat.destination))
+        .collect();
+    let mut removals: Vec<_> = vacate.iter().collect();
+    adds.sort_unstable();
+    moves.sort_unstable();
+    removals.sort_unstable();
+    serde_json::json!([1, adds, removals, moves])
+        .to_string()
+        .into_bytes()
 }
 
 async fn picker_view(

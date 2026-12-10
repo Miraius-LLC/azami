@@ -86,6 +86,12 @@ provide help, diagnosis, or manual recovery.
 | `invalid_configuration` | 78 | No | Use `azami config explain` and correct the source named in the diagnostic. |
 | `worker_receipt_socket_path_too_long` | 78 | No | Shorten `XDG_RUNTIME_DIR` or unset it to use the default. The message identifies the socket path. |
 
+For `azami run seat`, repeat the same Run, command ID, and selection to
+recover a recorded result. The server checks the stored intent before the
+CLI resolves current seats or pane labels. A changed selection using the
+same ID returns `ledger_command_conflict`. Records made before intent
+tracking still require the original resolved plan.
+
 The following shared client classifications describe Operator and Member
 connection diagnostics and the Run start, seat, end, and status commands.
 

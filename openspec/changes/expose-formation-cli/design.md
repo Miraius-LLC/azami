@@ -96,6 +96,13 @@ allowed by the shared client. Inspect recorded outcomes after uncertain
 dispatch without a resend guarantee. The recorded result and Delivery
 evidence remain distinct in command output.
 
+For seating, look up the command with the original selection before
+resolving the current seats or pane observations. The server checks the
+Run and authorized actor, then compares a digest stored atomically in
+the versioned seating plan header. A recorded match returns the prior
+result. A different selection conflicts. Historical headers without an
+intent digest still require the original resolved plan to prove a replay.
+
 Generate help and completion from clap. Human output uses the shared
 i18n renderer and leading root `--lang` option. JSON uses the shared
 English catalog for diagnostic text and keeps its fields, identifiers,

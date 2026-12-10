@@ -388,13 +388,14 @@ impl RunLifecycle {
         principal: &RunPrincipal,
         revision: &[usize],
         changes: &[SeatingChange],
+        intent_digest: Option<[u8; 32]>,
         binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
     ) -> Result<LedgerCommandResult, RunCommandError> {
         let actor = self
             .authorize_command(command, principal, RunIntent::Seat)
             .await?;
         Ok(self
-            .apply_seating_plan(
+            .apply_seating_plan_with_intent(
                 &SeatingCommand {
                     run: command.run,
                     command_id: command.command_id,
@@ -403,8 +404,28 @@ impl RunLifecycle {
                 },
                 revision,
                 changes,
+                intent_digest,
                 binding_is_current,
             )
+            .await?)
+    }
+
+    /// Looks up a seating result before resolving the current selection.
+    /// # Errors
+    /// Returns a typed authorization or ledger error, including an intent conflict.
+    pub async fn read_seating_intent(
+        &self,
+        run: &RunId,
+        command_id: &str,
+        principal: &RunPrincipal,
+        digest: [u8; 32],
+    ) -> Result<Option<Run>, RunCommandError> {
+        let actor = self
+            .authorize_run_command(run, command_id, principal, RunIntent::Seat)
+            .await?;
+        Ok(self
+            .storage
+            .read_seating_intent(run, command_id, &actor, digest)
             .await?)
     }
 
@@ -501,8 +522,19 @@ impl RunLifecycle {
         principal: &RunPrincipal,
         intent: RunIntent<'_>,
     ) -> Result<SeatingActor, RunCommandError> {
-        principal.check_run_scope(command.run)?;
-        let mut history = self.storage.read_run_events(command.run).await?;
+        self.authorize_run_command(command.run, command.command_id, principal, intent)
+            .await
+    }
+
+    async fn authorize_run_command(
+        &self,
+        run: &RunId,
+        command_id: &str,
+        principal: &RunPrincipal,
+        intent: RunIntent<'_>,
+    ) -> Result<SeatingActor, RunCommandError> {
+        principal.check_run_scope(run)?;
+        let mut history = self.storage.read_run_events(run).await?;
         if history.is_empty() {
             return Err(RunCommandError::MissingRun);
         }
@@ -510,7 +542,7 @@ impl RunLifecycle {
         // Closure always requires the current coordinator, even for a retry.
         let recorded = history
             .iter()
-            .position(|record| record.entry.command_id.as_deref() == Some(command.command_id))
+            .position(|record| record.entry.command_id.as_deref() == Some(command_id))
             .filter(|_| !matches!(intent, RunIntent::CloseAssignment));
 
         // A recorded seating plan can change its caller's own Role or binding.

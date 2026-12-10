@@ -1,9 +1,43 @@
 //! Transaction preconditions and envelope checks for seating batches.
 
+use serde::{Deserialize, Serialize};
+
 use azami_formation::{Run, RunEvent, RunTransition, SeatBinding, SeatingActor};
 use sqlx::{Sqlite, Transaction};
 
-use super::{LedgerError, LedgerEvent, NewLedgerEvent, read};
+use super::{LedgerError, LedgerEvent, NewLedgerEvent, read, v1};
+
+pub(super) const INTENT_VERSION: i64 = 3;
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IntentPayload {
+    facts: serde_json::Value,
+    intent_sha256: String,
+}
+
+pub(super) fn encode_intent(facts: &str, digest: &[u8; 32]) -> Result<String, LedgerError> {
+    let facts = serde_json::from_str(facts).map_err(|_| LedgerError::Write)?;
+    serde_json::to_string(&IntentPayload {
+        facts,
+        intent_sha256: hex::encode(digest),
+    })
+    .map_err(|_| LedgerError::Write)
+}
+
+pub(super) fn decode_intent(payload: &str) -> Result<(RunTransition, [u8; 32]), LedgerError> {
+    let payload: IntentPayload =
+        serde_json::from_str(payload).map_err(|_| LedgerError::InvalidEvent)?;
+    let mut digest = [0; 32];
+    hex::decode_to_slice(payload.intent_sha256, &mut digest)
+        .map_err(|_| LedgerError::InvalidEvent)?;
+    let facts = serde_json::to_string(&payload.facts).map_err(|_| LedgerError::InvalidEvent)?;
+    let transition = v1::decode(&facts).map_err(|_| LedgerError::InvalidEvent)?;
+    if !matches!(transition, RunTransition::SeatingPlanApplied { .. }) {
+        return Err(LedgerError::InvalidEvent);
+    }
+    Ok((transition, digest))
+}
 
 pub(super) fn is_seating_event(transition: &RunTransition) -> bool {
     matches!(
@@ -17,6 +51,7 @@ pub(super) fn is_seating_event(transition: &RunTransition) -> bool {
 
 pub(super) struct SeatingPreconditions<'a> {
     pub(super) actor: &'a SeatingActor,
+    pub(super) intent_digest: Option<[u8; 32]>,
     pub(super) expected_revision: Option<&'a [usize]>,
     pub(super) binding_is_current: Box<dyn FnMut(&SeatBinding) -> bool + Send + 'a>,
 }

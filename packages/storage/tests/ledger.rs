@@ -1373,3 +1373,112 @@ async fn input_admission_requires_the_specialized_writer_and_expires_durably() {
         .unwrap();
     assert!(!ended.projection.delivery_is_pending(&delivery));
 }
+
+#[tokio::test]
+async fn seating_intent_replays_only_the_recorded_actor_run_and_selection() {
+    for (digest, version, legacy_reader) in [
+        (None, 1, false),
+        (Some([1; 32]), 3, false),
+        (Some([1; 32]), 3, true),
+    ] {
+        let f = if legacy_reader {
+            Fixture::with_reader_support(Some(&[("member_unseated", 1)])).await
+        } else {
+            Fixture::new().await
+        };
+        let prior = f.storage.read_run_events(&f.run).await.unwrap();
+        let events: Vec<_> = prior.iter().map(|row| row.entry.event.clone()).collect();
+        let run = azami_formation::Run::replay(&events).unwrap();
+        let vacate = SeatingChange::Vacate {
+            role: RoleId("worker".into()),
+            member: f.worker.clone(),
+        };
+        let revision = run.seating_revision(std::slice::from_ref(&vacate));
+        let entries = [
+            f.event(
+                "vacate",
+                "vacate",
+                LedgerActor::default(),
+                RunTransition::SeatingPlanApplied { entries: 1 },
+            ),
+            f.event(
+                "vacate-seat",
+                "vacate",
+                LedgerActor::default(),
+                RunTransition::ChangeSeat(vacate),
+            ),
+        ];
+        let written = f
+            .storage
+            .append_seating_command_with_intent(
+                &entries,
+                &f.operator,
+                Some(&revision),
+                digest,
+                |_| true,
+            )
+            .await;
+        if legacy_reader {
+            assert_eq!(written, Err(LedgerError::EventKindUnavailable));
+            assert_eq!(f.storage.read_run_events(&f.run).await.unwrap(), prior);
+            continue;
+        }
+        let written = written.unwrap();
+        let stored = f.storage.read_run_events(&f.run).await.unwrap();
+        assert_eq!(stored[prior.len()].schema_version, version);
+        assert_eq!(stored[prior.len() + 1].schema_version, 1);
+
+        let replay = f
+            .storage
+            .read_seating_intent(&f.run, "vacate", &f.operator, [1; 32])
+            .await;
+        assert_eq!(replay, Ok(digest.map(|_| written.projection.clone())));
+        assert_eq!(
+            f.storage
+                .append_seating_command_with_intent(
+                    &entries,
+                    &f.operator,
+                    Some(&[]),
+                    Some([1; 32]),
+                    |_| unreachable!()
+                )
+                .await,
+            Ok(written.clone()),
+        );
+        if digest.is_some() {
+            for (run, actor, intent) in [
+                (RunId("other-run".into()), f.operator.clone(), [1; 32]),
+                (
+                    f.run.clone(),
+                    SeatingActor::Operator {
+                        operator_id: "other".into(),
+                    },
+                    [1; 32],
+                ),
+                (f.run.clone(), f.operator.clone(), [2; 32]),
+            ] {
+                assert_eq!(
+                    f.storage
+                        .read_seating_intent(&run, "vacate", &actor, intent)
+                        .await,
+                    Err(LedgerError::CommandConflict),
+                );
+            }
+            for changed in [None, Some([2; 32])] {
+                assert_eq!(
+                    f.storage
+                        .append_seating_command_with_intent(
+                            &entries,
+                            &f.operator,
+                            Some(&[]),
+                            changed,
+                            |_| unreachable!()
+                        )
+                        .await,
+                    Err(LedgerError::CommandConflict),
+                );
+            }
+        }
+        assert_eq!(f.storage.read_run_events(&f.run).await.unwrap(), stored);
+    }
+}

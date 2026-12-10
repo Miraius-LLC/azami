@@ -8737,6 +8737,11 @@ pub struct ApplySeatingPlanRequest {
     pub seating_plan_revision: ::buffa::alloc::string::String,
     /// Field 4: `changes`
     pub changes: ::buffa::alloc::vec::Vec<SeatingChange>,
+    /// Versioned encoding of the caller's original, unresolved seating intent.
+    /// Absent for clients that retry with the same resolved changes.
+    ///
+    /// Field 5: `seating_intent`
+    pub seating_intent: ::core::option::Option<::buffa::alloc::vec::Vec<u8>>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -8747,6 +8752,7 @@ impl ::core::fmt::Debug for ApplySeatingPlanRequest {
             .field("run_id", &self.run_id)
             .field("seating_plan_revision", &self.seating_plan_revision)
             .field("changes", &self.changes)
+            .field("seating_intent", &self.seating_intent)
             .finish()
     }
 }
@@ -8756,6 +8762,18 @@ impl ApplySeatingPlanRequest {
     ///
     /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
     pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.ApplySeatingPlanRequest";
+}
+impl ApplySeatingPlanRequest {
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::seating_intent`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_seating_intent(
+        mut self,
+        value: impl Into<::buffa::alloc::vec::Vec<u8>>,
+    ) -> Self {
+        self.seating_intent = Some(value.into());
+        self
+    }
 }
 ::buffa::impl_default_instance!(ApplySeatingPlanRequest);
 impl ::buffa::MessageName for ApplySeatingPlanRequest {
@@ -8797,6 +8815,9 @@ impl ::buffa::Message for ApplySeatingPlanRequest {
                 += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                     + inner_size as u64;
         }
+        if let Some(ref v) = self.seating_intent {
+            size += 1u64 + ::buffa::types::bytes_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -8823,6 +8844,9 @@ impl ::buffa::Message for ApplySeatingPlanRequest {
                 buf,
             );
             v.write_to(__cache, buf);
+        }
+        if let Some(ref v) = self.seating_intent {
+            ::buffa::types::put_shared_bytes_field(5u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -8870,6 +8894,18 @@ impl ::buffa::Message for ApplySeatingPlanRequest {
                 ::buffa::Message::merge_length_delimited(&mut elem, buf, ctx)?;
                 self.changes.push(elem);
             }
+            5u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_bytes(
+                    self
+                        .seating_intent
+                        .get_or_insert_with(::buffa::alloc::vec::Vec::new),
+                    buf,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -8882,6 +8918,7 @@ impl ::buffa::Message for ApplySeatingPlanRequest {
         self.run_id.clear();
         self.seating_plan_revision.clear();
         self.changes.clear();
+        self.seating_intent = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -12354,12 +12391,22 @@ pub struct ReadPickerViewRequest {
     ///
     /// Field 1: `run_id`
     pub run_id: ::core::option::Option<::buffa::alloc::string::String>,
+    /// Both fields are present only when looking up a seating command for a Run.
+    ///
+    /// Field 2: `seating_command_id`
+    pub seating_command_id: ::core::option::Option<::buffa::alloc::string::String>,
+    /// Field 3: `seating_intent`
+    pub seating_intent: ::core::option::Option<::buffa::alloc::vec::Vec<u8>>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
 impl ::core::fmt::Debug for ReadPickerViewRequest {
     fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-        f.debug_struct("ReadPickerViewRequest").field("run_id", &self.run_id).finish()
+        f.debug_struct("ReadPickerViewRequest")
+            .field("run_id", &self.run_id)
+            .field("seating_command_id", &self.seating_command_id)
+            .field("seating_intent", &self.seating_intent)
+            .finish()
     }
 }
 impl ReadPickerViewRequest {
@@ -12378,6 +12425,26 @@ impl ReadPickerViewRequest {
         value: impl Into<::buffa::alloc::string::String>,
     ) -> Self {
         self.run_id = Some(value.into());
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::seating_command_id`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_seating_command_id(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.seating_command_id = Some(value.into());
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::seating_intent`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_seating_intent(
+        mut self,
+        value: impl Into<::buffa::alloc::vec::Vec<u8>>,
+    ) -> Self {
+        self.seating_intent = Some(value.into());
         self
     }
 }
@@ -12404,6 +12471,12 @@ impl ::buffa::Message for ReadPickerViewRequest {
         if let Some(ref v) = self.run_id {
             size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
         }
+        if let Some(ref v) = self.seating_command_id {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
+        if let Some(ref v) = self.seating_intent {
+            size += 1u64 + ::buffa::types::bytes_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -12416,6 +12489,12 @@ impl ::buffa::Message for ReadPickerViewRequest {
         use ::buffa::Enumeration as _;
         if let Some(ref v) = self.run_id {
             ::buffa::types::put_string_field(1u32, v, buf);
+        }
+        if let Some(ref v) = self.seating_command_id {
+            ::buffa::types::put_string_field(2u32, v, buf);
+        }
+        if let Some(ref v) = self.seating_intent {
+            ::buffa::types::put_shared_bytes_field(3u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -12440,6 +12519,30 @@ impl ::buffa::Message for ReadPickerViewRequest {
                     buf,
                 )?;
             }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .seating_command_id
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_bytes(
+                    self
+                        .seating_intent
+                        .get_or_insert_with(::buffa::alloc::vec::Vec::new),
+                    buf,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -12449,6 +12552,8 @@ impl ::buffa::Message for ReadPickerViewRequest {
     }
     fn clear(&mut self) {
         self.run_id = ::core::option::Option::None;
+        self.seating_command_id = ::core::option::Option::None;
+        self.seating_intent = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -12472,6 +12577,10 @@ pub struct ReadPickerViewResponse {
     ///
     /// Field 2: `seating`
     pub seating: ::buffa::MessageField<PickerSeating, ::buffa::Inline<PickerSeating>>,
+    /// Present only when the caller's seating command was already committed.
+    ///
+    /// Field 3: `committed_seating_run_id`
+    pub committed_seating_run_id: ::core::option::Option<::buffa::alloc::string::String>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -12480,6 +12589,7 @@ impl ::core::fmt::Debug for ReadPickerViewResponse {
         f.debug_struct("ReadPickerViewResponse")
             .field("panes", &self.panes)
             .field("seating", &self.seating)
+            .field("committed_seating_run_id", &self.committed_seating_run_id)
             .finish()
     }
 }
@@ -12489,6 +12599,18 @@ impl ReadPickerViewResponse {
     ///
     /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
     pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.ReadPickerViewResponse";
+}
+impl ReadPickerViewResponse {
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::committed_seating_run_id`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_committed_seating_run_id(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.committed_seating_run_id = Some(value.into());
+        self
+    }
 }
 ::buffa::impl_default_instance!(ReadPickerViewResponse);
 impl ::buffa::MessageName for ReadPickerViewResponse {
@@ -12526,6 +12648,9 @@ impl ::buffa::Message for ReadPickerViewResponse {
                 += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                     + inner_size as u64;
         }
+        if let Some(ref v) = self.committed_seating_run_id {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -12551,6 +12676,9 @@ impl ::buffa::Message for ReadPickerViewResponse {
                 buf,
             );
             self.seating.write_to(__cache, buf);
+        }
+        if let Some(ref v) = self.committed_seating_run_id {
+            ::buffa::types::put_string_field(3u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -12588,6 +12716,18 @@ impl ::buffa::Message for ReadPickerViewResponse {
                     ctx,
                 )?;
             }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .committed_seating_run_id
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -12598,6 +12738,7 @@ impl ::buffa::Message for ReadPickerViewResponse {
     fn clear(&mut self) {
         self.panes.clear();
         self.seating = ::buffa::MessageField::none();
+        self.committed_seating_run_id = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -28898,6 +29039,11 @@ pub mod __buffa {
                 'a,
                 super::super::__buffa::view::SeatingChangeView<'a>,
             >,
+            /// Versioned encoding of the caller's original, unresolved seating intent.
+            /// Absent for clients that retry with the same resolved changes.
+            ///
+            /// Field 5: `seating_intent`
+            pub seating_intent: ::core::option::Option<&'a [u8]>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for ApplySeatingPlanRequestView<'a> {
@@ -28959,6 +29105,15 @@ pub mod __buffa {
                             &mut cur,
                         )?;
                     }
+                    5u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.seating_intent = Some(
+                            ::buffa::types::borrow_bytes(&mut cur)?,
+                        );
+                    }
                     4u32 => {
                         ::buffa::encoding::check_wire_type(
                             tag,
@@ -29016,6 +29171,7 @@ pub mod __buffa {
                         .iter()
                         .map(|v| v.to_owned_from_source(__buffa_src))
                         .collect::<::core::result::Result<_, ::buffa::DecodeError>>()?,
+                    seating_intent: self.seating_intent.map(|b| (b).to_vec()),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -29056,6 +29212,9 @@ pub mod __buffa {
                         += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                             + inner_size as u64;
                 }
+                if let Some(ref v) = self.seating_intent {
+                    size += 1u64 + ::buffa::types::bytes_encoded_len(v) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -29087,6 +29246,9 @@ pub mod __buffa {
                         buf,
                     );
                     v.write_to(__cache, buf);
+                }
+                if let Some(ref v) = self.seating_intent {
+                    ::buffa::types::put_shared_bytes_field(5u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -29213,6 +29375,14 @@ pub mod __buffa {
                 super::super::__buffa::view::SeatingChangeView<'_>,
             > {
                 &self.0.reborrow().changes
+            }
+            /// Versioned encoding of the caller's original, unresolved seating intent.
+            /// Absent for clients that retry with the same resolved changes.
+            ///
+            /// Field 5: `seating_intent`
+            #[must_use]
+            pub fn seating_intent(&self) -> ::core::option::Option<&'_ [u8]> {
+                self.0.reborrow().seating_intent
             }
         }
         impl ::core::convert::From<
@@ -36375,6 +36545,12 @@ pub mod __buffa {
             ///
             /// Field 1: `run_id`
             pub run_id: ::core::option::Option<&'a str>,
+            /// Both fields are present only when looking up a seating command for a Run.
+            ///
+            /// Field 2: `seating_command_id`
+            pub seating_command_id: ::core::option::Option<&'a str>,
+            /// Field 3: `seating_intent`
+            pub seating_intent: ::core::option::Option<&'a [u8]>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for ReadPickerViewRequestView<'a> {
@@ -36420,6 +36596,24 @@ pub mod __buffa {
                         )?;
                         view.run_id = Some(::buffa::types::borrow_str(&mut cur)?);
                     }
+                    2u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.seating_command_id = Some(
+                            ::buffa::types::borrow_str(&mut cur)?,
+                        );
+                    }
+                    3u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.seating_intent = Some(
+                            ::buffa::types::borrow_bytes(&mut cur)?,
+                        );
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -36450,6 +36644,8 @@ pub mod __buffa {
                 let _ = __buffa_src;
                 ::core::result::Result::Ok(super::super::ReadPickerViewRequest {
                     run_id: self.run_id.map(|s| s.to_string()),
+                    seating_command_id: self.seating_command_id.map(|s| s.to_string()),
+                    seating_intent: self.seating_intent.map(|b| (b).to_vec()),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -36467,6 +36663,12 @@ pub mod __buffa {
                 if let Some(ref v) = self.run_id {
                     size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
                 }
+                if let Some(ref v) = self.seating_command_id {
+                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
+                if let Some(ref v) = self.seating_intent {
+                    size += 1u64 + ::buffa::types::bytes_encoded_len(v) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -36480,6 +36682,12 @@ pub mod __buffa {
                 use ::buffa::Enumeration as _;
                 if let Some(ref v) = self.run_id {
                     ::buffa::types::put_string_field(1u32, v, buf);
+                }
+                if let Some(ref v) = self.seating_command_id {
+                    ::buffa::types::put_string_field(2u32, v, buf);
+                }
+                if let Some(ref v) = self.seating_intent {
+                    ::buffa::types::put_shared_bytes_field(3u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -36583,6 +36791,18 @@ pub mod __buffa {
             pub fn run_id(&self) -> ::core::option::Option<&'_ str> {
                 self.0.reborrow().run_id
             }
+            /// Both fields are present only when looking up a seating command for a Run.
+            ///
+            /// Field 2: `seating_command_id`
+            #[must_use]
+            pub fn seating_command_id(&self) -> ::core::option::Option<&'_ str> {
+                self.0.reborrow().seating_command_id
+            }
+            /// Field 3: `seating_intent`
+            #[must_use]
+            pub fn seating_intent(&self) -> ::core::option::Option<&'_ [u8]> {
+                self.0.reborrow().seating_intent
+            }
         }
         impl ::core::convert::From<
             ::buffa::OwnedView<ReadPickerViewRequestView<'static>>,
@@ -36626,6 +36846,10 @@ pub mod __buffa {
             pub seating: ::buffa::MessageFieldView<
                 super::super::__buffa::view::PickerSeatingView<'a>,
             >,
+            /// Present only when the caller's seating command was already committed.
+            ///
+            /// Field 3: `committed_seating_run_id`
+            pub committed_seating_run_id: ::core::option::Option<&'a str>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for ReadPickerViewResponseView<'a> {
@@ -36688,6 +36912,15 @@ pub mod __buffa {
                                 );
                             }
                         }
+                    }
+                    3u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.committed_seating_run_id = Some(
+                            ::buffa::types::borrow_str(&mut cur)?,
+                        );
                     }
                     1u32 => {
                         ::buffa::encoding::check_wire_type(
@@ -36752,6 +36985,9 @@ pub mod __buffa {
                         }
                         None => ::buffa::MessageField::none(),
                     },
+                    committed_seating_run_id: self
+                        .committed_seating_run_id
+                        .map(|s| s.to_string()),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -36782,6 +37018,9 @@ pub mod __buffa {
                         += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                             + inner_size as u64;
                 }
+                if let Some(ref v) = self.committed_seating_run_id {
+                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -36808,6 +37047,9 @@ pub mod __buffa {
                         buf,
                     );
                     self.seating.write_to(__cache, buf);
+                }
+                if let Some(ref v) = self.committed_seating_run_id {
+                    ::buffa::types::put_string_field(3u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -36927,6 +37169,13 @@ pub mod __buffa {
                 super::super::__buffa::view::PickerSeatingView<'_>,
             > {
                 &self.0.reborrow().seating
+            }
+            /// Present only when the caller's seating command was already committed.
+            ///
+            /// Field 3: `committed_seating_run_id`
+            #[must_use]
+            pub fn committed_seating_run_id(&self) -> ::core::option::Option<&'_ str> {
+                self.0.reborrow().committed_seating_run_id
             }
         }
         impl ::core::convert::From<

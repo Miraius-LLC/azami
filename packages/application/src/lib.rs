@@ -120,6 +120,7 @@ impl RunLifecycle {
                 .map(RunTransition::ChangeSeat)
                 .collect(),
             None,
+            None,
             binding_is_current,
         )
         .await
@@ -136,6 +137,24 @@ impl RunLifecycle {
         command: &SeatingCommand<'_>,
         expected_revision: &[usize],
         changes: &[SeatingChange],
+        binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
+    ) -> Result<LedgerCommandResult, LedgerError> {
+        self.apply_seating_plan_with_intent(
+            command,
+            expected_revision,
+            changes,
+            None,
+            binding_is_current,
+        )
+        .await
+    }
+
+    async fn apply_seating_plan_with_intent(
+        &self,
+        command: &SeatingCommand<'_>,
+        expected_revision: &[usize],
+        changes: &[SeatingChange],
+        intent_digest: Option<[u8; 32]>,
         binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
     ) -> Result<LedgerCommandResult, LedgerError> {
         let mut transitions = Vec::new();
@@ -175,6 +194,7 @@ impl RunLifecycle {
             header,
             transitions,
             Some(expected_revision),
+            intent_digest,
             binding_is_current,
         )
         .await
@@ -186,6 +206,7 @@ impl RunLifecycle {
         header: RunTransition,
         changes: Vec<RunTransition>,
         expected_revision: Option<&[usize]>,
+        intent_digest: Option<[u8; 32]>,
         binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
     ) -> Result<LedgerCommandResult, LedgerError> {
         let entries: Vec<_> = std::iter::once(header)
@@ -206,10 +227,11 @@ impl RunLifecycle {
             })
             .collect();
         self.storage
-            .append_seating_command(
+            .append_seating_command_with_intent(
                 &entries,
                 command.actor,
                 expected_revision,
+                intent_digest,
                 binding_is_current,
             )
             .await

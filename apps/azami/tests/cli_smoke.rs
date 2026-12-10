@@ -1844,7 +1844,7 @@ mod worker_connection {
             ["session-1", "session-0"]
         );
 
-        let seated = invoke(&[
+        let seating_plan = [
             "seat",
             "--run",
             run,
@@ -1854,10 +1854,18 @@ mod worker_connection {
             "reviewer",
             "--seat",
             "tester=tester-member@test desk",
-        ])
-        .await
-        .unwrap();
+        ];
+        let seated = invoke(&seating_plan).await.unwrap();
         assert!(seated.status.success(), "{seated:?}");
+
+        let committed = status(&["--json"], run).await.unwrap();
+        assert!(committed.status.success(), "{committed:?}");
+        let replayed = invoke(&seating_plan).await.unwrap();
+        assert!(replayed.status.success(), "{replayed:?}");
+        assert_eq!(seated.stdout, replayed.stdout);
+        let unchanged = status(&["--json"], run).await.unwrap();
+        assert!(unchanged.status.success(), "{unchanged:?}");
+        assert_eq!(committed.stdout, unchanged.stdout);
 
         // The reverse plan is valid, but this command ID belongs to the committed plan.
         let conflicting_plan = [
