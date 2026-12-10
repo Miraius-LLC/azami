@@ -66,13 +66,18 @@ and 7421.
 **Commands.** From the checkout root, define this helper in each
 terminal used for the fixture. It starts commands with a clean
 environment and keeps azami configuration and credentials in the fixture.
+It preserves the terminal's `XDG_RUNTIME_DIR` setting for the local
+receipt socket. Use the same setting in the terminals that start the
+Herdr server and the Worker. If the OS leaves it unset, both use the
+default per-user socket.
 
 ```sh
 fixture="$PWD/target/azami-acceptance"
 fixture_path=$PATH
 fixture_exec() {
   env -i PATH="$fixture_path" HOME="$fixture/home" \
-    XDG_CONFIG_HOME="$fixture/config" XDG_DATA_HOME="$fixture/data" "$@"
+    XDG_CONFIG_HOME="$fixture/config" XDG_DATA_HOME="$fixture/data" \
+    XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-}" "$@"
 }
 ```
 
@@ -113,8 +118,10 @@ TOML
 )
 ```
 
-Start the server with the prepared configuration. Use this same command
-when restarting the server with the existing Ledger.
+Start the server with the prepared configuration. Keep it running in
+this terminal. To restart the fixture, stop that process with Ctrl+C
+and run the same command from the checkout root. Reuse the existing
+configuration and SQLite Ledger.
 
 ```sh
 fixture_exec target/debug/azami server --config "$fixture/server.toml"
@@ -132,7 +139,8 @@ observation are not applicable here.
 Wait for the `Server listening` message in the server log, then use the
 same checkout and configuration for the probe.
 
-**Command.** From a second terminal at the checkout root:
+**Command.** From a second terminal at the checkout root, define
+`fixture` and `fixture_exec` as in the server step, then run:
 
 ```sh
 fixture_exec target/debug/azami server --config "$fixture/server.toml" --check-ready
@@ -230,7 +238,8 @@ After join succeeds, resolve the named session's socket in the Worker
 terminal itself. The command starts the Worker only when the named
 server reports a socket and that socket exists. If it fails, check that
 the Herdr server is still running and that the Worker terminal uses the
-same session name.
+same session name. Keep other Workers that use the same per-user
+receipt socket stopped during this exercise.
 
 ```sh
 fixture_herdr_socket=$(fixture_herdr status server --json |
@@ -300,7 +309,9 @@ again after that turn. Confirm that each agent is in its intended pane,
 its session identity is reported, and the server shows a binding revision. An agent
 that has finished a turn can appear as `idle` or `done`. Resolve any
 blocking interaction in the pane before proceeding. If an identity is
-still unreported, mark that binding **unconfirmed**. Keep pane contents,
+still unreported, mark that binding **unconfirmed**. If Herdr returns
+`agent_prompt_stalled`, check the pane and the two listings before
+sending more input. Keep pane contents,
 session IDs, and credentials out of the acceptance record.
 
 **Evidence and criterion.** Keep enrollment and connection results with
@@ -323,12 +334,26 @@ portions of
 [`expose-formation-cli` 1.3 and 2.1](../../../openspec/changes/expose-formation-cli/tasks.md#1-wire-formation-operations).
 
 **Commands.** Use `fixture_operator` from the previous step in the
-fixture's Operator terminal. Set `formation_file` to the fixture
-Formation TOML. Set `coordinator_seat` and `member_seat` to the two
-selections in `ROLE=MEMBER@LABEL` form.
-Use each pane's unique label.
+fixture's Operator terminal. The following example uses the unique pane
+labels from the connection step. Check both labels and binding revisions
+in `run panes` before starting the Run.
 
 ```sh
+formation_file="$fixture/formation.toml"
+cat > "$formation_file" <<'TOML'
+version = 1
+id = "acceptance"
+coordinator = "lead"
+
+[[roles]]
+id = "lead"
+
+[[roles]]
+id = "review"
+TOML
+
+coordinator_seat=lead=coordinator@acceptance-claude
+member_seat=review=assignee@acceptance-codex
 fixture_operator --json run start --formation "$formation_file" \
   --seat "$coordinator_seat" --seat "$member_seat" --command-id acceptance-start
 ```
@@ -431,6 +456,13 @@ verification, using the resulting Member identity or credential
 acceptance as evidence. Keep token values out of the record.
 
 ## Assign, observe delivery, and report
+
+**Implementation status.** Live delivery to the Claude Code and Codex
+panes is unimplemented until the Worker connects the native input adapters
+to Delivery handling. The current Worker records a deferral when it has
+no eligible route. Mark live delivery and its Receipt evidence
+**unconfirmed**. Use the end-to-end sequence below after that connection
+is available.
 
 **Prerequisites.** Use the write, Member identity, and status or inbox
 portions of
