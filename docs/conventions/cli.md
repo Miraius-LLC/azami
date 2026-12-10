@@ -82,7 +82,6 @@ provide help, diagnosis, or manual recovery.
 | `invalid_arguments` | 2 | No | See the help command supplied with the diagnostic. Run help is available through `azami run panes --help`, `azami run start --help`, `azami run seat --help`, and `azami run end --help`. Status uses `azami status --help`. General and migration help are available through `azami --help` and `azami server migrate --help`. |
 | `readiness_check_failed` | 4 | Yes | See `azami server --help` and check the listener and server settings before probing again. |
 | `readiness_starting` | 16 | Yes | Wait for `Server listening`, then repeat `azami server --check-ready` with the same server settings. |
-| `not_implemented` | 69 | No | See `azami worker --help` for available Worker operations. |
 | `output_failed` | 74 | No | Check the output destination and inspect the command's effects before retrying. See `azami --help`. |
 | `invalid_configuration` | 78 | No | Use `azami config explain` and correct the source named in the diagnostic. |
 | `worker_receipt_socket_path_too_long` | 78 | No | Shorten `XDG_RUNTIME_DIR` or unset it to use the default. The message identifies the socket path. |
@@ -145,11 +144,14 @@ before confirming new intent. An invalid Run RPC argument uses
 
 ### Load and failure classification
 
-The CLI failure type also classifies a failed check as `check_failed`
-(exit status 3, retry safety false), a timeout as `timeout` (124, true),
-and resource exhaustion as `resource_exhausted` (75, true). A check
+The [work and check failure follow-up](../../openspec/changes/define-work-check-failures/tasks.md)
+tracks four classifications that currently have report-level coverage
+and await executable command paths. A failed check uses `check_failed`
+(exit status 3, retry safety false), a timeout uses `timeout` (124, true),
+and resource exhaustion uses `resource_exhausted` (75, true). A check
 handler supplies its next command. A retry uses the existing candidate
-and work item.
+and work item. A recognized but unavailable command uses
+`not_implemented` (69, false) with that command's help invocation.
 
 Place heavy work such as builds, tests, and checks through node resource
 reservation. The server enforces a concurrency limit per node and queues work

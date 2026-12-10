@@ -1,8 +1,8 @@
 ## Context
 
-The executable currently writes structured server failure logs to standard
-output and reports unavailable commands directly. Clap formats and exits
-independently on rejected arguments.
+The executable routes failures through a shared report. Server
+operational logs remain separate from the CLI's failure reports.
+Rejected arguments use the same reporting boundary.
 
 ## Decisions
 
@@ -18,6 +18,7 @@ independently on rejected arguments.
   on standard output. Keep storage migration diagnostics in the same logs
   and carry the required migration command in the shared failure report.
   A failed probe is retry-safe after settings load. Keep command-specific
-  help for invalid combinations and unavailable commands.
-- Define the structured report now. Selecting the executable's JSON mode
-  and implementing further commands are separate changes.
+  help for invalid combinations.
+- Use the same classification for terminal and JSON reports.
+  [Work and check failure classification](../define-work-check-failures/tasks.md)
+  tracks command wiring and executable tests for the remaining categories.

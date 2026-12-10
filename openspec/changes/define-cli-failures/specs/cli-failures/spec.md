@@ -9,7 +9,6 @@ failure kind. Exit status 0 is reserved for successful outcomes.
 | --- | --- | ---: | --- |
 | Invalid arguments | `invalid_arguments` | 2 | No |
 | Server command failed | `server_failed` | 1 | No |
-| Command unavailable | `not_implemented` | 69 | No |
 | Readiness probe failed | `readiness_check_failed` | 4 | Yes |
 
 #### Scenario: Classify a failed server startup
@@ -39,22 +38,6 @@ failure kind. Exit status 0 is reserved for successful outcomes.
 - **THEN** the failure report gives `azami server migrate` and directs the operator to reuse the server settings
 - **AND** the structured server log retains the storage failure code
 
-### Requirement: Distinguish check failures from interruptions
-
-Failure reports for work SHALL distinguish completed checks from interruptions.
-
-| Failure kind | Code | Exit status | Retry safe |
-| --- | --- | ---: | --- |
-| Check failed | `check_failed` | 3 | No |
-| Work timed out | `timeout` | 124 | Yes |
-| Resources exhausted | `resource_exhausted` | 75 | Yes |
-
-#### Scenario: Recognize interrupted work
-
-- **WHEN** a timeout or resource exhaustion interrupts a work item
-- **THEN** the report uses the corresponding interruption code and marks retry as safe for the existing work item and candidate
-- **AND** a completed check with a failing result uses `check_failed`
-
 ### Requirement: Actionable failure reports
 
 A failure report SHALL provide a readable message and at least one next command
@@ -68,11 +51,6 @@ the terminal report. It SHALL use the English message for that failure.
 
 - **WHEN** the executable rejects its arguments
 - **THEN** it writes `invalid_arguments` with a help command to standard error and exits with status 2
-
-#### Scenario: Invoke an unavailable command
-
-- **WHEN** the executable recognizes a command that is unavailable
-- **THEN** it writes `not_implemented` with that command's help invocation to standard error and exits with status 69
 
 ### Requirement: Report failures writing command results
 

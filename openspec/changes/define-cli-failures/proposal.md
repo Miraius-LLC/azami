@@ -17,6 +17,6 @@ next step without interpreting diagnostic prose.
 
 ## Impact
 
-The executable reports argument, server startup, and unavailable-command
-failures consistently. The foundation defines check and interruption
-categories for later command work. Output-mode selection stays open.
+The executable reports argument, server, readiness, and output failures
+consistently. [Work and check failure classification](../define-work-check-failures/proposal.md)
+tracks execution paths that are still pending.
