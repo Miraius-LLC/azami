@@ -1,15 +1,13 @@
 use std::env;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::num::{NonZeroU16, NonZeroU64};
+use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 
 use azami_config::{
-    GlobalFileLayer, GlobalServerConfig, SYSTEM_CONFIG_PATH, ServerCredentialLifetimes,
-    parse_global_server_config, user_config_path,
+    SYSTEM_CONFIG_PATH, ServerCredentialLifetimes, ServerFileConfig, user_config_path,
 };
 use secrecy::SecretString;
-use serde::Deserialize;
 
 const DEFAULT_LISTEN: &str = "127.0.0.1:7420";
 const DEFAULT_HEALTH_PORT: u16 = 7421;
@@ -84,103 +82,6 @@ impl From<ListenerConfigError> for io::Error {
     }
 }
 
-#[derive(Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct FileConfig {
-    listen: Option<String>,
-    health_port: Option<u16>,
-    database_url: Option<String>,
-    tls_cert: Option<PathBuf>,
-    tls_key: Option<PathBuf>,
-    client_token_sha256: Option<String>,
-    worker_token_sha256: Option<String>,
-    member_credential_ttl_ms: Option<u64>,
-    worker_pairing_link_ttl_ms: Option<u64>,
-    worker_lease_timeout_ms: Option<NonZeroU64>,
-}
-
-impl FileConfig {
-    fn decode_legacy(source: &str) -> io::Result<Self> {
-        toml::from_str(source).map_err(|error: toml::de::Error| {
-            let message = error.span().map_or_else(
-                || "Invalid server TOML settings".to_owned(),
-                |span| format!("Invalid server TOML settings at byte {}", span.start),
-            );
-            io::Error::new(io::ErrorKind::InvalidInput, message)
-        })
-    }
-
-    fn read_global(path: &Path, layer: GlobalFileLayer) -> io::Result<Self> {
-        let source = match std::fs::read_to_string(path) {
-            Ok(source) => source,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(error) => return Err(read_error(error)),
-        };
-        match parse_global_server_config(path, &source, layer)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?
-        {
-            GlobalServerConfig::Legacy => {
-                let file = Self::decode_legacy(&source)?;
-                if file.member_credential_ttl_ms.is_some()
-                    || file.worker_pairing_link_ttl_ms.is_some()
-                    || file.worker_lease_timeout_ms.is_some()
-                {
-                    return Err(invalid(
-                        "Configure credential lifetimes in the server deployment file",
-                    ));
-                }
-                Ok(file)
-            }
-            GlobalServerConfig::Versioned(None) => Ok(Self::default()),
-            GlobalServerConfig::Versioned(Some(server)) => Ok(Self {
-                listen: server.listen.map(|listen| listen.to_string()),
-                health_port: server.health_port.map(NonZeroU16::get),
-                tls_cert: server.tls_cert,
-                tls_key: server.tls_key,
-                ..Self::default()
-            }),
-        }
-    }
-
-    fn load_layers(
-        system: &Path,
-        user: Option<&Path>,
-        deployment: Option<&Path>,
-    ) -> io::Result<Self> {
-        let mut file = Self::read_global(system, GlobalFileLayer::System)?;
-        if let Some(path) = user {
-            file.overlay(Self::read_global(path, GlobalFileLayer::User)?);
-        }
-        if let Some(path) = deployment {
-            let source = std::fs::read_to_string(path).map_err(read_error)?;
-            let deployment = Self::decode_legacy(&source)?;
-            file.member_credential_ttl_ms = deployment.member_credential_ttl_ms;
-            file.worker_pairing_link_ttl_ms = deployment.worker_pairing_link_ttl_ms;
-            file.worker_lease_timeout_ms = deployment.worker_lease_timeout_ms;
-            file.overlay(deployment);
-        }
-        Ok(file)
-    }
-
-    fn overlay(&mut self, newer: Self) {
-        self.listen = newer.listen.or(self.listen.take());
-        self.health_port = newer.health_port.or(self.health_port);
-        self.database_url = newer.database_url.or(self.database_url.take());
-        self.tls_cert = newer.tls_cert.or(self.tls_cert.take());
-        self.tls_key = newer.tls_key.or(self.tls_key.take());
-        self.client_token_sha256 = newer
-            .client_token_sha256
-            .or(self.client_token_sha256.take());
-        self.worker_token_sha256 = newer
-            .worker_token_sha256
-            .or(self.worker_token_sha256.take());
-    }
-}
-
-fn read_error(error: io::Error) -> io::Error {
-    io::Error::new(error.kind(), "Could not read server settings")
-}
-
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
 }
@@ -216,7 +117,7 @@ impl Config {
             xdg.as_deref().map(Path::new),
             home.as_deref().map(Path::new),
         );
-        let file = FileConfig::load_layers(
+        let file = ServerFileConfig::load_layers(
             Path::new(SYSTEM_CONFIG_PATH),
             user.as_deref(),
             explicit_path.as_deref(),
@@ -225,7 +126,7 @@ impl Config {
     }
 
     fn resolve(
-        file: FileConfig,
+        file: ServerFileConfig,
         listen: Option<String>,
         bind_address: Option<IpAddr>,
         env: impl Fn(&'static str) -> io::Result<Option<String>>,
@@ -334,16 +235,17 @@ mod tests {
 
     #[test]
     fn deployment_overrides_credential_lifetimes_within_the_bounds() {
-        let defaults = Config::resolve(FileConfig::default(), None, None, |_| Ok(None))
+        let defaults = Config::resolve(ServerFileConfig::default(), None, None, |_| Ok(None))
             .unwrap()
             .credential_lifetimes();
         assert_eq!(defaults.member_credential().as_secs(), 30 * 60);
         assert_eq!(defaults.worker_pairing_link().as_secs(), 20 * 60);
 
-        let file = FileConfig::decode_legacy(
-            "member_credential_ttl_ms = 1000\nworker_pairing_link_ttl_ms = 2000",
-        )
-        .unwrap();
+        let file = ServerFileConfig {
+            member_credential_ttl_ms: Some(1000),
+            worker_pairing_link_ttl_ms: Some(2000),
+            ..ServerFileConfig::default()
+        };
         let config = Config::resolve(file, None, None, |_| Ok(None)).unwrap();
         assert_eq!(
             config
@@ -360,11 +262,16 @@ mod tests {
             2000
         );
 
-        for source in [
-            "member_credential_ttl_ms = 0",
-            "worker_pairing_link_ttl_ms = 7200001",
+        for file in [
+            ServerFileConfig {
+                member_credential_ttl_ms: Some(0),
+                ..ServerFileConfig::default()
+            },
+            ServerFileConfig {
+                worker_pairing_link_ttl_ms: Some(7_200_001),
+                ..ServerFileConfig::default()
+            },
         ] {
-            let file = FileConfig::decode_legacy(source).unwrap();
             assert!(Config::resolve(file, None, None, |_| Ok(None)).is_err());
         }
     }
@@ -378,8 +285,8 @@ mod tests {
         let deployment = directory.join("deployment.toml");
         std::fs::write(&deployment, "worker_lease_timeout_ms = 12500").unwrap();
 
-        let default_file = FileConfig::load_layers(&system, None, None);
-        let deployed_file = FileConfig::load_layers(&system, None, Some(&deployment));
+        let default_file = ServerFileConfig::load_layers(&system, None, None);
+        let deployed_file = ServerFileConfig::load_layers(&system, None, Some(&deployment));
         std::fs::remove_file(&deployment).unwrap();
         std::fs::remove_dir(&directory).unwrap();
 
@@ -391,9 +298,79 @@ mod tests {
     }
 
     #[test]
+    fn server_settings_preserve_file_layers_and_environment_overrides() {
+        let directory =
+            std::env::temp_dir().join(format!("azami-server-config-layers-{}", std::process::id()));
+        std::fs::create_dir(&directory).unwrap();
+        let system = directory.join("system.toml");
+        let user = directory.join("user.toml");
+        let deployment = directory.join("deployment.toml");
+        let token = "ab".repeat(32);
+        std::fs::write(
+            &system,
+            format!(
+                "listen = 'localhost:7100'\nhealth_port = 7101\nclient_token_sha256 = '{token}'"
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            &user,
+            "version = 1\nlang = 'ja'\n[server]\nlisten = '127.0.0.1:7200'",
+        )
+        .unwrap();
+        std::fs::write(
+            &deployment,
+            "listen = 'localhost:7300'\nmember_credential_ttl_ms = 1000",
+        )
+        .unwrap();
+
+        let defaults = ServerFileConfig::load_layers(&system, None, None).unwrap();
+        assert_eq!(defaults.listen.as_deref(), Some("localhost:7100"));
+        let global = ServerFileConfig::load_layers(&system, Some(&user), None).unwrap();
+        assert_eq!(global.listen.as_deref(), Some("127.0.0.1:7200"));
+
+        let file = ServerFileConfig::load_layers(&system, Some(&user), Some(&deployment)).unwrap();
+        assert_eq!(file.listen.as_deref(), Some("localhost:7300"));
+        let config = Config::resolve(file, None, None, |key| {
+            Ok((key == "AZAMI_LISTEN").then(|| "localhost:7400".to_owned()))
+        })
+        .unwrap();
+        assert_eq!(config.listen, "localhost:7400");
+        assert_eq!(config.health_port, 7101);
+        assert_eq!(config.token_hashes.client, Some([0xab; 32]));
+        assert_eq!(
+            config
+                .credential_lifetimes()
+                .member_credential()
+                .as_millis(),
+            1000
+        );
+
+        std::fs::write(
+            &deployment,
+            "client_token_sha256 = ['fixture-private-value']",
+        )
+        .unwrap();
+        let error = ServerFileConfig::load_layers(&system, Some(&user), Some(&deployment))
+            .err()
+            .unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert!(
+            error
+                .to_string()
+                .starts_with("Invalid server TOML settings at byte ")
+        );
+        assert!(!format!("{error:?} {error}").contains("fixture-private-value"));
+        for path in [system, user, deployment] {
+            std::fs::remove_file(path).unwrap();
+        }
+        std::fs::remove_dir(directory).unwrap();
+    }
+
+    #[test]
     fn container_policy_refuses_sqlite_but_direct_install_accepts_it() {
         for (container, expected_error) in [(true, true), (false, false)] {
-            let mut config = Config::resolve(FileConfig::default(), None, None, |name| {
+            let mut config = Config::resolve(ServerFileConfig::default(), None, None, |name| {
                 Ok(match name {
                     "AZAMI_DATABASE_URL" => Some("sqlite://ledger.db?mode=rwc".into()),
                     "AZAMI_REQUIRE_POSTGRES" if container => Some("1".into()),
@@ -408,7 +385,11 @@ mod tests {
 
     #[tokio::test]
     async fn runtime_port_overrides_listen_flag_without_changing_health_port() {
-        let file = toml::from_str("listen = '127.0.0.1:8120'\nhealth_port = 8121").unwrap();
+        let file = ServerFileConfig {
+            listen: Some("127.0.0.1:8120".to_owned()),
+            health_port: Some(8121),
+            ..ServerFileConfig::default()
+        };
         let config = Config::resolve(file, Some("[::1]:8220".into()), None, |name| {
             Ok(match name {
                 "PORT" => Some("8320".into()),
@@ -425,9 +406,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn address_only_override_preserves_port_from_merged_toml() {
-        let mut file: FileConfig = toml::from_str("listen = '127.0.0.1:8120'").unwrap();
-        file.overlay(toml::from_str("health_port = 8121").unwrap());
+    async fn address_only_override_preserves_configured_port() {
+        let file = ServerFileConfig {
+            listen: Some("127.0.0.1:8120".to_owned()),
+            health_port: Some(8121),
+            ..ServerFileConfig::default()
+        };
         let config =
             Config::resolve(file, None, Some(Ipv4Addr::UNSPECIFIED.into()), |_| Ok(None)).unwrap();
         assert_eq!(

@@ -246,22 +246,39 @@ pub(crate) fn is_public_origin(origin: &Url) -> bool {
         && origin.fragment().is_none()
 }
 
-// Match the original server reader's field names and types. The user
-// loader discards this format as a whole, including all credential fields.
-#[derive(Deserialize)]
+/// Unversioned settings shared by legacy server files and explicit deployments.
+/// Only an explicit deployment can supply credential lifetimes and the Worker lease.
+#[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct LegacyServerFile {
-    listen: Option<String>,
-    health_port: Option<u16>,
-    tls_cert: Option<PathBuf>,
-    tls_key: Option<PathBuf>,
-    database_url: Option<String>,
-    client_token_sha256: Option<String>,
-    worker_token_sha256: Option<String>,
+pub struct ServerFileConfig {
+    pub listen: Option<String>,
+    pub health_port: Option<u16>,
+    pub database_url: Option<String>,
+    pub tls_cert: Option<PathBuf>,
+    pub tls_key: Option<PathBuf>,
+    pub client_token_sha256: Option<String>,
+    pub worker_token_sha256: Option<String>,
+    pub member_credential_ttl_ms: Option<u64>,
+    pub worker_pairing_link_ttl_ms: Option<u64>,
+    pub worker_lease_timeout_ms: Option<NonZeroU64>,
 }
 
-impl LegacyServerFile {
-    pub(crate) fn has_settings(&self) -> bool {
+impl std::fmt::Debug for ServerFileConfig {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ServerFileConfig")
+            .finish_non_exhaustive()
+    }
+}
+
+impl ServerFileConfig {
+    pub(crate) fn has_deployment_settings(&self) -> bool {
+        self.member_credential_ttl_ms.is_some()
+            || self.worker_pairing_link_ttl_ms.is_some()
+            || self.worker_lease_timeout_ms.is_some()
+    }
+
+    pub(crate) fn has_legacy_settings(&self) -> bool {
         self.listen.is_some()
             || self.health_port.is_some()
             || self.tls_cert.is_some()

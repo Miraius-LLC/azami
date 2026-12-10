@@ -269,7 +269,7 @@ fn server_sees_only_the_server_table_in_versioned_global_files() {
 }
 
 #[test]
-fn legacy_server_files_stay_opaque_to_shared_configuration() {
+fn legacy_server_files_return_decoded_settings_only_to_the_server() {
     use azami_config::{GlobalFileLayer, GlobalServerConfig, parse_global_server_config};
 
     let path = Path::new("config.toml");
@@ -280,9 +280,22 @@ fn legacy_server_files_stay_opaque_to_shared_configuration() {
     ] {
         assert!(matches!(
             decode(source).unwrap(),
-            GlobalServerConfig::Legacy
+            GlobalServerConfig::Legacy(_)
         ));
     }
+    let GlobalServerConfig::Legacy(server) = decode(
+        "listen = 'localhost:7420'\ndatabase_url = 'sqlite://fixture-private-ledger.db'\nclient_token_sha256 = 'fixture-private-value'",
+    )
+    .unwrap()
+    else {
+        panic!("expected legacy server settings");
+    };
+    assert_eq!(server.listen.as_deref(), Some("localhost:7420"));
+    assert_eq!(
+        server.client_token_sha256.as_deref(),
+        Some("fixture-private-value")
+    );
+    assert!(!format!("{server:?}").contains("fixture-private"));
     assert!(matches!(
         decode("lang = 'ja'\n"),
         Err(ConfigError::Invalid {
@@ -295,4 +308,48 @@ fn legacy_server_files_stay_opaque_to_shared_configuration() {
     let error =
         decode("version = 1\n[server]\nclient_token_sha256 = 'private-example'\n").unwrap_err();
     assert!(!format!("{error:?}").contains("private-example"));
+}
+
+#[test]
+fn versionless_server_timing_keys_keep_the_missing_version_diagnostic() {
+    use azami_config::{GlobalFileLayer, parse_global_server_config};
+
+    let path = Path::new("config.toml");
+    let fixture = tempfile::tempdir().unwrap();
+    let user_path = fixture.path().join("azami/config.toml");
+    std::fs::create_dir_all(user_path.parent().unwrap()).unwrap();
+
+    for timing in [
+        "member_credential_ttl_ms = 1000",
+        "worker_pairing_link_ttl_ms = 2000",
+        "worker_lease_timeout_ms = 12500",
+    ] {
+        let source = format!("client_token_sha256 = 'fixture-private-value'\n{timing}\n");
+        std::fs::write(&user_path, &source).unwrap();
+        let client = load_user_config(Some(fixture.path()), None).err().unwrap();
+        let system = parse_global_server_config(path, &source, GlobalFileLayer::System)
+            .err()
+            .unwrap();
+        let user = parse_global_server_config(path, &source, GlobalFileLayer::User)
+            .err()
+            .unwrap();
+
+        for error in [client, system, user] {
+            assert!(matches!(
+                error,
+                ConfigError::Invalid {
+                    kind: InvalidConfig::MissingVersion,
+                    line: 1,
+                    column: 1,
+                    ..
+                }
+            ));
+            assert!(
+                error
+                    .to_string()
+                    .ends_with(":1:1: Add the required integer version = 1.")
+            );
+            assert!(!format!("{error:?} {error}").contains("fixture-private-value"));
+        }
+    }
 }

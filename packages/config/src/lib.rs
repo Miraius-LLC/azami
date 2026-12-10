@@ -10,6 +10,7 @@ mod worker_deployment;
 use std::{
     error::Error,
     fmt, fs, io,
+    num::NonZeroU16,
     path::{Path, PathBuf},
 };
 
@@ -27,11 +28,11 @@ pub use resolve::{
     WORKER_PROVIDER_SOCKET_ENV, WorkflowOptions, WorkflowValues, resolve,
     resolve_display_preference, resolve_worker,
 };
-use schema::LegacyServerFile;
 pub use schema::{
     CheckMode, CheckRule, CheckSelection, ClientConfig, DeliveryConfig, FormationSelection,
     Guidance, LanguagePolicy, LocalPolicy, RepositoryConfig, RepositoryShipping, ReviewPolicy,
-    ServerConfig, ServerCredentialLifetimes, ShippingDefaults, SystemConfig, UserConfig,
+    ServerConfig, ServerCredentialLifetimes, ServerFileConfig, ShippingDefaults, SystemConfig,
+    UserConfig,
 };
 use serde::{Deserialize, de::DeserializeOwned};
 use toml::Spanned;
@@ -169,22 +170,23 @@ pub enum GlobalFileLayer {
 /// The server-facing projection of a global configuration file.
 #[derive(Debug)]
 pub enum GlobalServerConfig {
-    /// The server owns the original unversioned format, including credential fields.
-    Legacy,
+    /// Unversioned server settings, including the legacy credential fields.
+    Legacy(ServerFileConfig),
     /// Only the server table is returned from the shared versioned envelope.
     Versioned(Option<ServerConfig>),
 }
 
 /// Validate a global file and return the settings visible to the server.
-/// Legacy values stay in the server's original parser.
 pub fn parse_global_server_config(
     path: &Path,
     source: &str,
     layer: GlobalFileLayer,
 ) -> Result<GlobalServerConfig, ConfigError> {
     let version = decode::<VersionHeader>(path, source)?.version;
-    if version.is_none() && toml::from_str::<LegacyServerFile>(source).is_ok() {
-        return Ok(GlobalServerConfig::Legacy);
+    if version.is_none()
+        && let Some(file) = parse_legacy_global(source)
+    {
+        return Ok(GlobalServerConfig::Legacy(file));
     }
     check_version(path, source, version)?;
     let server = match layer {
@@ -192,6 +194,90 @@ pub fn parse_global_server_config(
         GlobalFileLayer::User => decode::<UserConfig>(path, source)?.server,
     };
     Ok(GlobalServerConfig::Versioned(server))
+}
+
+fn parse_legacy_global(source: &str) -> Option<ServerFileConfig> {
+    toml::from_str::<ServerFileConfig>(source)
+        .ok()
+        .filter(|file| !file.has_deployment_settings())
+}
+
+impl ServerFileConfig {
+    fn decode_deployment(source: &str) -> io::Result<Self> {
+        toml::from_str(source).map_err(|error: toml::de::Error| {
+            let message = error.span().map_or_else(
+                || "Invalid server TOML settings".to_owned(),
+                |span| format!("Invalid server TOML settings at byte {}", span.start),
+            );
+            io::Error::new(io::ErrorKind::InvalidInput, message)
+        })
+    }
+
+    fn read_global(path: &Path, layer: GlobalFileLayer) -> io::Result<Self> {
+        let source = match std::fs::read_to_string(path) {
+            Ok(source) => source,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(error) => return Err(server_file_read_error(error)),
+        };
+        match parse_global_server_config(path, &source, layer)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?
+        {
+            GlobalServerConfig::Legacy(file) => Ok(file),
+            GlobalServerConfig::Versioned(None) => Ok(Self::default()),
+            GlobalServerConfig::Versioned(Some(server)) => Ok(Self {
+                listen: server.listen.map(|listen| listen.to_string()),
+                health_port: server.health_port.map(NonZeroU16::get),
+                tls_cert: server.tls_cert,
+                tls_key: server.tls_key,
+                ..Self::default()
+            }),
+        }
+    }
+
+    /// Load the system, user, and explicit server TOML files in precedence order.
+    pub fn load_layers(
+        system: &Path,
+        user: Option<&Path>,
+        deployment: Option<&Path>,
+    ) -> io::Result<Self> {
+        let mut file = Self::read_global(system, GlobalFileLayer::System)?;
+        if let Some(path) = user {
+            file.overlay(Self::read_global(path, GlobalFileLayer::User)?);
+        }
+        if let Some(path) = deployment {
+            let source = std::fs::read_to_string(path).map_err(server_file_read_error)?;
+            let deployment = Self::decode_deployment(&source)?;
+            file.overlay(deployment);
+        }
+        Ok(file)
+    }
+
+    fn overlay(&mut self, newer: Self) {
+        self.member_credential_ttl_ms = newer
+            .member_credential_ttl_ms
+            .or(self.member_credential_ttl_ms);
+        self.worker_pairing_link_ttl_ms = newer
+            .worker_pairing_link_ttl_ms
+            .or(self.worker_pairing_link_ttl_ms);
+        self.worker_lease_timeout_ms = newer
+            .worker_lease_timeout_ms
+            .or(self.worker_lease_timeout_ms);
+        self.listen = newer.listen.or(self.listen.take());
+        self.health_port = newer.health_port.or(self.health_port);
+        self.database_url = newer.database_url.or(self.database_url.take());
+        self.tls_cert = newer.tls_cert.or(self.tls_cert.take());
+        self.tls_key = newer.tls_key.or(self.tls_key.take());
+        self.client_token_sha256 = newer
+            .client_token_sha256
+            .or(self.client_token_sha256.take());
+        self.worker_token_sha256 = newer
+            .worker_token_sha256
+            .or(self.worker_token_sha256.take());
+    }
+}
+
+fn server_file_read_error(error: io::Error) -> io::Error {
+    io::Error::new(error.kind(), "Could not read server settings")
 }
 
 /// Load the user file. Missing files and legacy server-only files provide no settings.
@@ -207,7 +293,7 @@ pub fn load_user_config(
     };
     let version = decode::<VersionHeader>(&path, &source)?.version;
     if version.is_none()
-        && toml::from_str::<LegacyServerFile>(&source).is_ok_and(|legacy| legacy.has_settings())
+        && parse_legacy_global(&source).is_some_and(|legacy| legacy.has_legacy_settings())
     {
         return Ok(None);
     }
