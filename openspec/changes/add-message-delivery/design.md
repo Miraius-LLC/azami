@@ -211,6 +211,73 @@ confirm non-submission before another handoff. After a crash with no
 such evidence, reconcile and retain uncertainty. Retry the receipt
 RPC with the original command ID for an already observed Receipt.
 
+### Queue Codex input through the bound App Server in v0.0.3
+
+Implement this route after the v0.0.2 tag. The Worker connects to the
+App Server that owns the verified Codex Thread. Use WebSocket over a
+local Unix socket owned by the same OS user as the Worker. Resolve the
+endpoint from the trusted launch or observation context. Verify the
+protected socket path and its owner and permissions, the connected
+peer's UID, and the endpoint's relationship to the target session.
+Recheck the binding at handoff and use the native Thread UUID. An
+embedded or stdio-only session without a verified shared endpoint is
+ineligible. The user can run a shared server with `codex app-server
+daemon start` or manage one with `codex app-server --listen unix://`.
+The Worker does not start a second server, resume an unloaded Thread,
+or use a TCP endpoint for this route.
+See the pinned [daemon lifecycle][codex-daemon],
+[Unix transport][codex-unix], and [App Server documentation][codex-protocol].
+
+Send `initialize` with `capabilities.experimentalApi: true`, followed
+by `initialized`. Verify the live App Server's compatibility and keep
+the existing durable Bind and one-time input admission before sending
+`thread/queue/add`. Set `threadId` to the bound UUID, `input` to one
+text item holding the existing native envelope, and
+`clientUserMessageId` to an opaque ID stable for the Delivery. The
+request ID correlates the RPC response. The returned
+`queuedSubmission.id` identifies the queue entry. Validate the
+response and its echoed `clientUserMessageId` before retaining queue
+insertion evidence. Keep the Message body and correlation token out
+of process arguments, environment variables, and diagnostics. The
+existing hook still matches the framed token and native session to
+the durable Bind. Queue insertion establishes neither `received`
+nor `turn_started`. See the pinned [queue request][codex-queue] and
+[hook payload][codex-hook].
+
+Defer before input when the endpoint, session binding, or running
+server compatibility cannot be verified. A rejection is definitive
+non-submission only when it proves no input was inserted. Once the
+request could have been sent, use only read-side reconciliation for
+an uncertain result. A matching `thread/queue/list` entry is evidence
+of insertion. A missing entry can mean it was consumed. A matching
+hook Receipt establishes turn start under the existing rules.
+`clientUserMessageId` does not deduplicate queue insertions. Keep an
+uncertain Delivery unconfirmed and never resubmit it on that
+evidence. Defer an unavailable or incompatible route without
+falling back to the v0.0.2 argument-based delivery.
+See the pinned [queue processor][codex-queue-processor] and
+[queue storage][codex-queue-storage].
+
+Codex marks the queue RPCs and managed daemon lifecycle experimental.
+These surfaces carry no upstream cross-version compatibility promise.
+Use 0.175.0 as the initial compatibility target and keep the adapter
+isolated at the Worker boundary. Gate later versions on contract tests
+for endpoint identity, initialization, request and response shape,
+reconciliation after a lost response, and exactly one input submission
+with a matching hook Receipt in a real attached TUI. Check the running
+App Server rather than inferring compatibility from the installed CLI
+version. Unknown versions and incompatible responses do not authorize
+a new submission. See the pinned [experimental RPC markers][codex-experimental].
+
+[codex-protocol]: https://developers.openai.com/codex/app-server/
+[codex-daemon]: https://github.com/openai/codex/blob/rust-v0.175.0/codex-rs/app-server-daemon/README.md#L1-L46
+[codex-unix]: https://github.com/openai/codex/blob/rust-v0.175.0/codex-rs/app-server-transport/src/transport/unix_socket.rs#L69-L145
+[codex-queue]: https://github.com/openai/codex/blob/rust-v0.175.0/codex-rs/tui/src/session_queue_commands.rs#L98-L143
+[codex-hook]: https://github.com/openai/codex/blob/rust-v0.175.0/codex-rs/hooks/src/events/user_prompt_submit.rs#L82-L94
+[codex-queue-processor]: https://github.com/openai/codex/blob/rust-v0.175.0/codex-rs/app-server/src/request_processors/thread_queue_processor.rs#L80-L142
+[codex-queue-storage]: https://github.com/openai/codex/blob/rust-v0.175.0/codex-rs/state/src/runtime/queued_items.rs#L79-L106
+[codex-experimental]: https://github.com/openai/codex/blob/rust-v0.175.0/codex-rs/app-server-protocol/src/protocol/common.rs#L675-L685
+
 ### Install hooks that can report input acceptance
 
 Provide `azami install hooks` to install the Claude Code and Codex
