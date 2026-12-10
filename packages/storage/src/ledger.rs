@@ -4,8 +4,7 @@ use azami_formation::{
     RunTransition, SeatBinding, SeatingActor, SeatingChange, SeatingPlanError, TransitionError,
 };
 use sqlx::{
-    FromRow, PgConnection, Postgres, Row, Sqlite, SqliteConnection, SqliteExecutor, SqlitePool,
-    Transaction,
+    FromRow, PgConnection, Postgres, Row, Sqlite, SqliteConnection, SqliteExecutor, Transaction,
 };
 use sqlx::{postgres::PgRow, sqlite::SqliteRow};
 
@@ -79,15 +78,6 @@ pub(crate) struct LedgerWriteTx(LedgerTransaction);
 impl LedgerWriteTx {
     pub(crate) fn connection(&mut self) -> LedgerConnection<'_> {
         self.0.connection()
-    }
-
-    fn sqlite_transaction(&mut self) -> Result<&mut Transaction<'static, Sqlite>, LedgerError> {
-        match &mut self.0 {
-            LedgerTransaction::Sqlite(transaction) => Ok(transaction),
-            LedgerTransaction::Postgres(_) => {
-                Err(LedgerError::UnsupportedBackend(Backend::Postgres))
-            }
-        }
     }
 
     /// Report a success only after commit, or wait for rollback on rejection.
@@ -759,21 +749,14 @@ impl Storage {
 
     /// Whether this deployment can verify a Member credential at issuance.
     #[must_use]
-    pub fn supports_member_credentials(&self) -> bool {
-        self.sqlite_ledger_pool().is_ok()
+    pub const fn supports_member_credentials(&self) -> bool {
+        true
     }
 
     /// Whether this deployment has a ledger that can persist Delivery receipts.
     #[must_use]
-    pub fn supports_delivery_receipts(&self) -> bool {
-        self.sqlite_ledger_pool().is_ok()
-    }
-
-    fn sqlite_ledger_pool(&self) -> Result<&SqlitePool, LedgerError> {
-        match &self.pool {
-            Pool::Sqlite(pool) => Ok(pool),
-            Pool::Postgres(_) => Err(LedgerError::UnsupportedBackend(Backend::Postgres)),
-        }
+    pub const fn supports_delivery_receipts(&self) -> bool {
+        true
     }
 
     /// Runs a bounded Member credential operation if the Run snapshot and
@@ -2064,7 +2047,7 @@ async fn append_in_transaction(
         .await?;
         if let Some(content) = content.as_ref() {
             content
-                .insert(transaction.sqlite_transaction()?, sequence)
+                .insert_in_connection(transaction.connection(), sequence)
                 .await?;
         }
         sequences.push(sequence);
@@ -3260,9 +3243,10 @@ async fn worker_delivery_fence_contract(storage: Storage) {
 
 #[cfg(test)]
 #[tokio::test]
-async fn only_the_sqlite_ledger_supports_member_credentials() {
+async fn both_ledger_backends_support_member_credentials_and_delivery_receipts() {
     let sqlite = Storage::connect("sqlite://:memory:").await.unwrap();
     assert!(sqlite.supports_member_credentials());
+    assert!(sqlite.supports_delivery_receipts());
 
     #[expect(
         clippy::disallowed_methods,
@@ -3274,13 +3258,15 @@ async fn only_the_sqlite_ledger_supports_member_credentials() {
     let postgres = Storage {
         pool: Pool::Postgres(pool),
     };
-    assert!(!postgres.supports_member_credentials());
+    assert!(postgres.supports_member_credentials());
+    assert!(postgres.supports_delivery_receipts());
 }
 
 #[cfg(test)]
 #[tokio::test]
 async fn rejected_ledger_writes_wait_for_writer_rollback() {
     use azami_formation::{Assignment, Report, ReportId, ReportKind};
+    use sqlx::SqlitePool;
     use std::future::{Future, poll_fn};
     use std::sync::{Arc, mpsc};
     use std::task::Poll;

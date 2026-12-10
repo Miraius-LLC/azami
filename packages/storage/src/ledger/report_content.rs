@@ -6,10 +6,9 @@ use azami_formation::{RunId, RunTransition};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use sqlx::{Sqlite, SqlitePool, Transaction};
 
-use super::{LedgerError, NewLedgerEvent, v1, write_secrets};
-use crate::{Backend, Pool, Storage};
+use super::{LedgerConnection, LedgerError, NewLedgerEvent, v1, write_secrets};
+use crate::Storage;
 
 pub(super) const KIND: &str = "assignment_reported";
 pub(super) const VERSION: i64 = 2;
@@ -32,6 +31,9 @@ impl<'a> ReportContent<'a> {
         if body.len() > MAX_BODY_BYTES {
             return Err(LedgerError::ReportBodyTooLarge);
         }
+        if body.contains('\0') {
+            return Err(LedgerError::InvalidCommand);
+        }
         let encoded = serde_json::to_string(body).map_err(|_| LedgerError::Write)?;
         write_secrets::validate(entry, [None; 4], &encoded)?;
         Ok(Self {
@@ -53,21 +55,34 @@ impl<'a> ReportContent<'a> {
         .map_err(|_| LedgerError::Write)
     }
 
-    pub(super) async fn insert(
+    pub(super) async fn insert_in_connection(
         &self,
-        transaction: &mut Transaction<'_, Sqlite>,
+        connection: LedgerConnection<'_>,
         event_sequence: i64,
     ) -> Result<(), LedgerError> {
-        sqlx::query(
-            "INSERT INTO azami_report_content (event_sequence, body, redaction_state, retention_class)
-             VALUES (?, ?, 'screened', 'report')",
-        )
-        .bind(event_sequence)
-        .bind(self.body)
-        .execute(&mut **transaction)
-        .await
-        .map_err(|_| LedgerError::Write)?;
-        Ok(())
+        let result = match connection {
+            LedgerConnection::Sqlite(connection) => sqlx::query(
+                "INSERT INTO azami_report_content
+                 (event_sequence, body, redaction_state, retention_class)
+                 VALUES (?, ?, 'screened', 'report')",
+            )
+            .bind(event_sequence)
+            .bind(self.body)
+            .execute(connection)
+            .await
+            .map(|_| ()),
+            LedgerConnection::Postgres(connection) => sqlx::query(
+                "INSERT INTO azami_report_content
+                 (event_sequence, body, redaction_state, retention_class)
+                 VALUES ($1, $2, 'screened', 'report')",
+            )
+            .bind(event_sequence)
+            .bind(self.body)
+            .execute(connection)
+            .await
+            .map(|_| ()),
+        };
+        result.map_err(|_| LedgerError::Write)
     }
 }
 
@@ -96,41 +111,62 @@ impl Storage {
     /// Legacy and expired bodies are absent from the result.
     ///
     /// # Errors
-    /// Returns a typed error if the backend or ledger cannot serve the content.
+    /// Returns a typed error if the ledger cannot serve the content.
     pub async fn read_report_bodies(
         &self,
         run: &RunId,
         sequences: &[i64],
     ) -> Result<BTreeMap<i64, String>, LedgerError> {
-        let Pool::Sqlite(pool) = &self.pool else {
-            return Err(LedgerError::UnsupportedBackend(Backend::Postgres));
-        };
-        read_bodies(pool, run, sequences).await
+        if sequences.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let mut transaction = self.begin_ledger_read().await?;
+        let result = read_bodies(transaction.connection(), run, sequences).await;
+        transaction
+            .finish(result)
+            .await
+            .map_err(|_| LedgerError::Read)
     }
 }
 
 async fn read_bodies(
-    pool: &SqlitePool,
+    connection: LedgerConnection<'_>,
     run: &RunId,
     sequences: &[i64],
 ) -> Result<BTreeMap<i64, String>, LedgerError> {
-    if sequences.is_empty() {
-        return Ok(BTreeMap::new());
+    let rows: Vec<(i64, String)> = match connection {
+        LedgerConnection::Sqlite(connection) => {
+            let sequences = serde_json::to_string(sequences).map_err(|_| LedgerError::Read)?;
+            sqlx::query_as(
+                "SELECT event.sequence, content.body
+                 FROM json_each(?) AS wanted
+                 JOIN azami_ledger_events AS event ON event.sequence = wanted.value
+                 JOIN azami_report_content AS content ON content.event_sequence = event.sequence
+                 WHERE event.run_id = ? AND event.event_type = ? AND event.schema_version = ?",
+            )
+            .bind(sequences)
+            .bind(&run.0)
+            .bind(KIND)
+            .bind(VERSION)
+            .fetch_all(connection)
+            .await
+        }
+        LedgerConnection::Postgres(connection) => {
+            sqlx::query_as(
+                "SELECT event.sequence, content.body
+             FROM azami_ledger_events AS event
+             JOIN azami_report_content AS content ON content.event_sequence = event.sequence
+             WHERE event.run_id = $1 AND event.event_type = $2 AND event.schema_version = $3
+             AND event.sequence = ANY($4)",
+            )
+            .bind(&run.0)
+            .bind(KIND)
+            .bind(VERSION)
+            .bind(sequences)
+            .fetch_all(connection)
+            .await
+        }
     }
-    let sequences = serde_json::to_string(sequences).map_err(|_| LedgerError::Read)?;
-    let rows: Vec<(i64, String)> = sqlx::query_as(
-        "SELECT event.sequence, content.body
-         FROM json_each(?) AS wanted
-         JOIN azami_ledger_events AS event ON event.sequence = wanted.value
-         JOIN azami_report_content AS content ON content.event_sequence = event.sequence
-         WHERE event.run_id = ? AND event.event_type = ? AND event.schema_version = ?",
-    )
-    .bind(sequences)
-    .bind(&run.0)
-    .bind(KIND)
-    .bind(VERSION)
-    .fetch_all(pool)
-    .await
     .map_err(|_| LedgerError::Read)?;
     Ok(rows.into_iter().collect())
 }

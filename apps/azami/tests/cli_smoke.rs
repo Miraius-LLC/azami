@@ -1575,10 +1575,15 @@ mod worker_connection {
 
     const OPERATOR: &str = "local-operator";
     const LEGACY_WORKER: &str = "legacy-worker";
+    const OPERATOR_DIGEST: &str =
+        "e89ea0f9ebb9513d9e60a9155fcd81ba6704ff8a473b65257f36a28b6785f472";
+    const LEGACY_WORKER_DIGEST: &str =
+        "b600507d535ff776997e063a1dc17b00d723dd8e963bf466d96f5e96dc22972f";
 
     struct ServerFixture {
         directory: super::ServerConfigFixture,
         config: PathBuf,
+        database_url: String,
         origin: String,
         listen: String,
         api_listener: TcpListener,
@@ -1594,6 +1599,10 @@ mod worker_connection {
 
     impl ServerFixture {
         fn new(name: &str) -> Self {
+            Self::with_database_url(name, None)
+        }
+
+        fn with_database_url(name: &str, database_url: Option<&str>) -> Self {
             let root = super::ServerConfigFixture::new(name);
             let api = TcpListener::bind("127.0.0.1:0").unwrap();
             let health = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1601,7 +1610,6 @@ mod worker_connection {
             health.set_nonblocking(true).unwrap();
             let listen = api.local_addr().unwrap().to_string();
             let health_port = health.local_addr().unwrap().port();
-            let config = root.0.join("server.toml");
             // Keep durable SQLite startup I/O away from compiler output. The
             // database stays file-backed and is reused when this server restarts.
             let database_directory = std::env::temp_dir().join(format!(
@@ -1610,20 +1618,28 @@ mod worker_connection {
                 api.local_addr().unwrap().port(),
             ));
             std::fs::create_dir(&database_directory).unwrap();
-            let sqlite = database_directory.join("test.db");
-            std::fs::write(
-            &config,
-            format!(
-                "listen = '{listen}'\nhealth_port = {health_port}\ndatabase_url = 'sqlite://{}?mode=rwc'\nclient_token_sha256 = '{}'\nworker_token_sha256 = '{}'\nworker_lease_timeout_ms = 20000\n",
-                sqlite.display(),
-                "e89ea0f9ebb9513d9e60a9155fcd81ba6704ff8a473b65257f36a28b6785f472",
-                "b600507d535ff776997e063a1dc17b00d723dd8e963bf466d96f5e96dc22972f",
-            ),
-        )
-        .unwrap();
+            let database_url = database_url.map(str::to_owned).unwrap_or_else(|| {
+                let sqlite = database_directory.join("test.db");
+                format!("sqlite://{}?mode=rwc", sqlite.display())
+            });
+            let config = database_directory.join("server.toml");
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt as _;
+                options.mode(0o600);
+            }
+            use std::io::Write as _;
+            write!(
+                options.open(&config).unwrap(),
+                "listen = '{listen}'\nhealth_port = {health_port}\ndatabase_url = {database_url:?}\nclient_token_sha256 = '{OPERATOR_DIGEST}'\nworker_token_sha256 = '{LEGACY_WORKER_DIGEST}'\nworker_lease_timeout_ms = 20000\n",
+            )
+            .unwrap();
             Self {
                 directory: root,
                 config,
+                database_url,
                 origin: format!("http://{listen}"),
                 listen,
                 api_listener: api,
@@ -2146,6 +2162,28 @@ mod worker_connection {
     #[cfg(unix)]
     #[tokio::test]
     async fn coordinator_assigns_and_assignee_reads_and_reports_from_verified_panes() {
+        member_report_contract(ServerFixture::new("member-commands")).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    #[ignore = "requires a dedicated disposable PostgreSQL database supplied by CI"]
+    async fn postgres_coordinator_assigns_and_assignee_reads_and_reports_from_verified_panes() {
+        let database_url = std::env::var("AZAMI_TEST_POSTGRES_REPORT_E2E_URL")
+            .expect("CI must supply a separate report E2E database");
+        assert_eq!(
+            azami_storage::Backend::from_url(&database_url).unwrap(),
+            azami_storage::Backend::Postgres
+        );
+        member_report_contract(ServerFixture::with_database_url(
+            "postgres-member-commands",
+            Some(&database_url),
+        ))
+        .await;
+    }
+
+    #[cfg(unix)]
+    async fn member_report_contract(fixture: ServerFixture) {
         use std::{
             collections::VecDeque,
             io::Write as _,
@@ -2163,7 +2201,6 @@ mod worker_connection {
             net::UnixListener,
         };
 
-        let fixture = ServerFixture::new("member-commands");
         fixture.directory.write(
             "xdg/azami/config.toml",
             &format!(
@@ -2980,8 +3017,7 @@ mod worker_connection {
                 .expect("Worker should accept the local Receipt before connecting")
                 .unwrap();
             let resumed = fixture.start().await;
-            let sqlite = fixture.database_directory.join("test.db");
-            let ledger = azami_storage::Storage::connect(&format!("sqlite://{}", sqlite.display()))
+            let ledger = azami_storage::Storage::connect(&fixture.database_url)
                 .await
                 .unwrap();
             let run_id = azami_formation::RunId(run.into());

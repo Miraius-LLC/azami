@@ -3,7 +3,7 @@ use azami_formation::{
     RunEvent, RunId, RunStart, RunTransition, SeatBinding, SeatingActor, SeatingChange,
 };
 use azami_storage::{LedgerActor, LedgerError, MigrationMode, NewLedgerEvent, Storage};
-use sqlx::{Connection, SqliteConnection};
+use sqlx::{Connection, PgConnection, SqliteConnection};
 
 struct Fixture {
     _directory: tempfile::TempDir,
@@ -52,6 +52,10 @@ impl Fixture {
             .await
             .unwrap();
         }
+        Self::with_storage(directory, storage).await
+    }
+
+    async fn with_storage(directory: tempfile::TempDir, storage: Storage) -> Self {
         let _reader = storage.register_ledger_reader().await.unwrap();
         let fixture = Self {
             _directory: directory,
@@ -422,9 +426,57 @@ async fn assignment_creation_and_operator_termination_cannot_both_commit() {
     }
 }
 
+enum ReportContractConnection {
+    Sqlite(SqliteConnection),
+    Postgres(PgConnection),
+}
+
+impl ReportContractConnection {
+    async fn execute(&mut self, sqlite: &'static str, postgres: &'static str) {
+        match self {
+            Self::Sqlite(connection) => {
+                sqlx::raw_sql(sqlite).execute(connection).await.unwrap();
+            }
+            Self::Postgres(connection) => {
+                sqlx::raw_sql(postgres).execute(connection).await.unwrap();
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn report_content_keeps_legacy_reports_readable_and_retries_the_original_body() {
-    let f = Fixture::new().await;
+    let fixture = Fixture::new().await;
+    let connection = SqliteConnection::connect(&format!(
+        "sqlite://{}",
+        fixture._directory.path().join("ledger.sqlite").display(),
+    ))
+    .await
+    .unwrap();
+    report_content_contract(fixture, ReportContractConnection::Sqlite(connection)).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a dedicated disposable PostgreSQL database supplied by CI"]
+async fn postgres_report_content_keeps_legacy_reports_readable_and_retries_the_original_body() {
+    let url = std::env::var("AZAMI_TEST_POSTGRES_REPORT_LEDGER_URL")
+        .expect("CI must supply an isolated report contract database");
+    assert_eq!(
+        azami_storage::Backend::from_url(&url).unwrap(),
+        azami_storage::Backend::Postgres
+    );
+    let storage = Storage::connect(&url)
+        .await
+        .expect("connect to the isolated report contract database");
+    storage.migrate(MigrationMode::Explicit).await.unwrap();
+    let fixture = Fixture::with_storage(tempfile::tempdir().unwrap(), storage).await;
+    let connection = PgConnection::connect(&url)
+        .await
+        .expect("connect to the isolated report contract database");
+    report_content_contract(fixture, ReportContractConnection::Postgres(connection)).await;
+}
+
+async fn report_content_contract(f: Fixture, mut connection: ReportContractConnection) {
     f.storage
         .append_bound_member_command(&f.assign(), &f.lead_binding)
         .await
@@ -468,19 +520,24 @@ async fn report_content_keeps_legacy_reports_readable_and_retries_the_original_b
         Err(LedgerError::ContainsSecret),
     );
 
-    let mut connection = SqliteConnection::connect(&format!(
-        "sqlite://{}",
-        f._directory.path().join("ledger.sqlite").display(),
-    ))
-    .await
-    .unwrap();
-    sqlx::query(
-        "CREATE TRIGGER reject_report_content BEFORE INSERT ON azami_report_content
-         BEGIN SELECT RAISE(ABORT, 'simulated content write failure'); END",
-    )
-    .execute(&mut connection)
-    .await
-    .unwrap();
+    assert_eq!(
+        f.storage
+            .append_bound_member_report(&report, &f.worker_binding, "invalid\0body")
+            .await,
+        Err(LedgerError::InvalidCommand),
+    );
+    assert_eq!(f.storage.read_run_events(&f.run).await.unwrap(), before);
+
+    connection
+        .execute(
+            "CREATE TRIGGER reject_report_content BEFORE INSERT ON azami_report_content
+             BEGIN SELECT RAISE(ABORT, 'simulated content write failure'); END",
+            "CREATE FUNCTION reject_report_content() RETURNS trigger LANGUAGE plpgsql AS
+             $$ BEGIN RAISE EXCEPTION 'simulated content write failure'; END; $$;
+             CREATE TRIGGER reject_report_content BEFORE INSERT ON azami_report_content
+             FOR EACH ROW EXECUTE FUNCTION reject_report_content()",
+        )
+        .await;
     assert_eq!(
         f.storage
             .append_bound_member_report(&report, &f.worker_binding, "valid body")
@@ -488,10 +545,20 @@ async fn report_content_keeps_legacy_reports_readable_and_retries_the_original_b
         Err(LedgerError::Write),
     );
     assert_eq!(f.storage.read_run_events(&f.run).await.unwrap(), before);
-    sqlx::query("DROP TRIGGER reject_report_content")
-        .execute(&mut connection)
-        .await
-        .unwrap();
+    assert!(
+        f.storage
+            .read_report_bodies(&f.run, &[])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    connection
+        .execute(
+            "DROP TRIGGER reject_report_content",
+            "DROP TRIGGER reject_report_content ON azami_report_content;
+             DROP FUNCTION reject_report_content()",
+        )
+        .await;
     let body = "é".repeat(32 * 1024);
     let result = f
         .storage
@@ -522,10 +589,20 @@ async fn report_content_keeps_legacy_reports_readable_and_retries_the_original_b
         Err(LedgerError::CommandConflict),
     );
 
-    sqlx::query("DELETE FROM azami_report_content")
-        .execute(&mut connection)
-        .await
-        .unwrap();
+    let foreign_run = RunId("another-run".into());
+    assert!(
+        f.storage
+            .read_report_bodies(&foreign_run, &result.sequences)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    connection
+        .execute(
+            "DELETE FROM azami_report_content",
+            "DELETE FROM azami_report_content",
+        )
+        .await;
     assert!(
         f.storage
             .read_report_bodies(&f.run, &result.sequences)
