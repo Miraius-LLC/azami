@@ -40,6 +40,59 @@ fn executable_and_server_help_are_available() {
 }
 
 #[test]
+fn help_and_version_work_without_operational_configuration() {
+    let fixture = ServerConfigFixture::new("offline-presentation");
+    for (language, usage) in [("en", "Usage:"), ("ja", "使い方:")] {
+        for (argument, expected) in [("--help", usage), ("--version", "azami ")] {
+            let run = |json| {
+                let mut command = fixture.azami();
+                command
+                    .args(["--lang", language])
+                    .env("AZAMI_SERVER_URL", "invalid-origin");
+                if json {
+                    command.arg("--json");
+                }
+                command.arg(argument).output().unwrap()
+            };
+            let output = run(false);
+            assert_eq!(output.status.code(), Some(0), "{output:?}");
+            assert!(output.stderr.is_empty(), "{output:?}");
+            let text = std::str::from_utf8(&output.stdout).unwrap();
+            assert!(text.contains(expected), "{text}");
+
+            let json = run(true);
+            assert_eq!(json.status, output.status);
+            assert_eq!(json.stdout, output.stdout);
+            assert_eq!(json.stderr, output.stderr);
+        }
+    }
+}
+
+#[test]
+fn member_status_requires_a_verified_local_binding() {
+    let fixture = ServerConfigFixture::new("member-status-unverified");
+    let output = fixture
+        .azami()
+        .args([
+            "--json",
+            "status",
+            "--run",
+            "fixture-run",
+            "--as-member",
+            "member",
+        ])
+        .env("AZAMI_SERVER_URL", "http://127.0.0.1:1")
+        .env(azami_config::CLIENT_TOKEN_ENV, "fixture-operator")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(15), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    let diagnostic: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(diagnostic["code"], "client_member_credential_rejected");
+    assert_eq!(diagnostic["retry_safe"], false);
+}
+
+#[test]
 fn executable_localizes_root_and_nested_help_using_display_precedence() {
     let fixture = ServerConfigFixture::new("localized-help");
     fixture.write("xdg/azami/config.toml", "version = 1\nlang = 'ja'\n");
@@ -1212,6 +1265,41 @@ async fn client_entries_send_the_resolved_origin_and_unary_budget() {
             "expected the fixture's authentication rejection"
         );
     }
+}
+
+#[tokio::test]
+async fn operator_status_obeys_its_unary_deadline() {
+    use std::time::Duration;
+
+    use tokio::{net::TcpListener, time::timeout};
+
+    let fixture = ServerConfigFixture::new("operator-status-deadline");
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    fixture.write(
+        "xdg/azami/config.toml",
+        &format!("version = 1\nserver_url = '{origin}'\n[client]\nunary_deadline_ms = 500\n"),
+    );
+    let mut command = fixture.azami();
+    command
+        .args(["--json", "status", "--run", "fixture-run"])
+        .env(azami_config::CLIENT_TOKEN_ENV, "fixture-operator");
+    let child = tokio::task::spawn_blocking(move || command.output().unwrap());
+    let (connection, _) = timeout(Duration::from_secs(5), listener.accept())
+        .await
+        .expect("the client should connect")
+        .unwrap();
+    // Keep the connection open without sending a response.
+    let output = timeout(Duration::from_secs(3), child)
+        .await
+        .expect("the unary deadline should expire")
+        .unwrap();
+    drop(connection);
+
+    assert_eq!(output.status.code(), Some(7), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    let diagnostic: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(diagnostic["code"], "client_deadline_exceeded");
 }
 
 mod worker_connection {

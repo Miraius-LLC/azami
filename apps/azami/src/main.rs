@@ -23,9 +23,26 @@ use azami_plugin::{SessionId, TargetId, WorkerHost};
 use azami_server::{ListenerConfigError, MigrationRemediation, ReadinessStatus, StorageError};
 use secrecy::{ExposeSecret as _, SecretString};
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
     let invocation = azami_cli::parse();
+    if matches!(invocation.command, Ok(None)) {
+        return ExitCode::SUCCESS;
+    }
+    let mut runtime = tokio::runtime::Builder::new_multi_thread();
+    if !matches!(
+        invocation.command,
+        Ok(Some(Command::Server { .. } | Command::Worker { .. }))
+    ) {
+        runtime.worker_threads(1);
+    }
+    runtime
+        .enable_all()
+        .build()
+        .expect("Failed building the runtime")
+        .block_on(run_invocation(invocation))
+}
+
+async fn run_invocation(invocation: azami_cli::ParsedInvocation) -> ExitCode {
     let writes_result = matches!(
         invocation.command,
         Ok(Some(
