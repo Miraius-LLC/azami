@@ -1,11 +1,10 @@
 # Metrics
 
-This design specifies the Phase 1 metrics and dashboard. Grafana is the
-primary monitoring view for operators using Prometheus. The
-[azami Web UI](web-ui-and-monitoring.md) supports day-to-day work and
-investigation of individual records. The dashboard shows aggregate counts,
-rates, and durations and links to the corresponding Web UI lists. Alerting
-rules and notifications stay in the external monitoring stack.
+v0.0.2 exports the two Server counter families listed below. The planned
+Phase 1 Grafana dashboard uses aggregate counts, rates, and durations and
+links to the [planned Web UI](web-ui-and-monitoring.md) for individual
+records. Alerting rules and notifications stay in the external monitoring
+stack.
 
 ## Collection and export
 
@@ -60,7 +59,7 @@ base units, including seconds for time and bytes for sizes, and the
 | `azami_assignment_failures_total` | Counter | `failure_class` = `check_failed`, `timeout`, `resource` | Recorded failure results, grouped by the ledger's class. |
 | `azami_connected_workers` | Gauge | None | Workers currently connected to the server. Member liveness is evaluated separately from connection state. |
 | `azami_node_resource_reports_total` | Counter | None | Node resource report events recorded from Worker handshakes. |
-| `azami_reviews_recorded_total` | Counter | None | Review events recorded in the ledger. Verdicts and their evidence are available in the Web UI. |
+| `azami_reviews_recorded_total` | Counter | None | Review events recorded in the ledger. The planned Web UI would show verdicts and their evidence. |
 
 Use the ledger server timestamps for elapsed times between committed
 Assignment transitions. Treat current queue counts and completed waits as
@@ -90,9 +89,9 @@ acceptance. Measure local handoff duration with a monotonic clock.
 - Keep Run, Assignment, Member, Message, Delivery, Node, and other record
   identifiers in the ledger and Web UI. Exclude identifiers, repository
   names, paths, commands, error text, and user-supplied values from labels.
-- Inspect individual Nodes and Roles in the Web UI. The server exports
-  deployment aggregates. Prometheus can distinguish optional Worker scrape
-  targets using its own target metadata.
+- The planned Web UI would show individual Nodes and Roles. The planned
+  Server metrics expose deployment aggregates. Prometheus can distinguish
+  future Worker scrape targets using its own target metadata.
 - For each added family, calculate the upper bound on series from the
   product of its label values, expected scrape target count, and histogram
   bucket series where applicable. Account for the histogram count and sum
@@ -100,7 +99,8 @@ acceptance. Measure local handoff duration with a monotonic clock.
 
 ## Phase 1 Grafana dashboard proposal
 
-Use Prometheus as the data source. Use one logical server scrape target per
+The proposed dashboard depends on the planned metric families and Web UI
+views. Use Prometheus as the data source. Use one logical server scrape target per
 deployment so a rolling replacement does not double-count projections.
 For Worker counters, compute rates per target before aggregating across
 Workers. Show unavailable scrapes as missing data, separate from measured

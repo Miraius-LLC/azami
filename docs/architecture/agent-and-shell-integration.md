@@ -1,50 +1,38 @@
 # Agent and shell integration
 
-This design describes the planned setup flow and agent integrations.
-See the [README](../../README.md#try-it) for commands available in the
-current development build.
+See the [README quick start](../../README.md#quick-start) for the v0.0.2
+build and CLI entry points. This document describes the available agent
+integration and the planned setup flow.
 
 ## One executable
 
 Install and update a single `azami` executable. Run the central service
-with `azami server` and the node worker with `azami worker`. The same
-executable will also provide the Web UI and the planned MCP endpoint.
+with `azami server` and the Worker on a Node with `azami worker`. The
+[application boundaries](../adr/0002-layout-and-boundaries.md#one-executable)
+describe the planned Web UI and MCP surfaces.
 
 ## Provider usage limits
 
-The Worker reports a provider usage limit only when the runtime
-explicitly rejects a request in the current agent session. A structured
-Herdr observation qualifies when it carries that rejection and
-identifies the affected session. Silence, timeouts, and account-level
-usage alone leave the reason unknown. Account usage may supplement
-evidence of a rejection.
+This is planned after v0.0.2. See the
+[quota notice decision](../experiments/decisions/worker-message-delivery.md#quota-notices-after-v002)
+for scope and evidence rules.
 
-The server records the Member as blocked for a provider usage limit
-and exposes the notice through ledger-backed status or inbox. A pushed
-notice can supplement that record. When the provider supplies a
-resume time, the server retains the original display text and an
-absolute timestamp when the time can be resolved.
+The planned notice would expose the Member's blocked state through status
+or inbox. When a provider supplies a resume time, the design retains
+the original display text and an absolute timestamp when resolvable.
 
 ## CLI, skills, and MCP
 
-The CLI is the primary interface for agents. azami skills teach agents
-when and how to use it. Providers that use MCP can register the
-[planned endpoint](../../openspec/changes/define-mcp-tools/specs/mcp-tools/spec.md)
-when the tools ship after v0.0.2.
+The CLI is the v0.0.2 interface for agents. See
+[Agent-first interface](../conventions/cli.md#agent-first-interface)
+for the command conventions. The available agent integration installer
+is `azami install hooks`.
 
-Set up each node where Claude Code or Codex runs. Interactive `azami setup`
-will offer to install the skills and, once available, register MCP with
-the chosen provider.
-Run setup non-interactively with flags or a TOML file to make those same
-choices in automation and CI. The node running setup applies the changes
-locally.
-
-Use the same install verbs when managing these targets individually.
-The planned `azami install skills` and `azami uninstall skills` manage
-local skills. The MCP design uses `azami install mcp` and
-`azami uninstall mcp` to manage registration once the tools ship. Both bundled integrations follow the
-executable's version. The first run of a new version reconciles them.
-[ADR 0006](../adr/0006-plugins.md) defines the installation and update lifecycle.
+Interactive provider setup, skill installation, and MCP registration are
+planned. See [ADR 0006](../adr/0006-plugins.md#installation-and-updates)
+for the installation and update lifecycle and the
+[MCP specification](../../openspec/changes/define-mcp-tools/specs/mcp-tools/spec.md)
+for the deferred tools.
 
 ## Delivery receipt hooks
 
@@ -64,34 +52,24 @@ must match its saved Delivery binding before recording `turn_started`.
 
 ## Shell startup and completion
 
-Shell startup files stay untouched by default. Homebrew and mise manage
-PATH, and the Homebrew formula ships completions. Interactive `azami setup`
-asks whether to add PATH and completion to the detected zsh or bash startup
-file. The default answer is **No**. Consent adds a marked block to
-`~/.zshrc` or `~/.bashrc`. Repeated setup updates the same block. azami's
-uninstall flow can remove the block. Non-interactive setup requires
-`--modify-shell-rc` to edit a startup file.
+v0.0.2 has no shell startup editor, completion generator, or `doctor`
+command. Use the [getting-started guide](../getting-started.md) to build and
+run the executable, and [credential storage](../configuration.md#keep-credentials-separate)
+to configure access.
 
-Run `azami completion zsh` or `azami completion bash` to print completion
-code to standard output. The top-level `completion` command is easy to find
-if you already use completion commands in tools such as `gh` or `kubectl`.
-Top-level help lists the verbs agents use most often first and places
-`completion` in the administration group. Static completion for subcommands
-and flags comes from the same clap command definition as help.
-
-Run `azami doctor` to check PATH and completion and see how to fix any
-problems. See [CLI conventions](../conventions/cli.md#setup-and-remote-access)
-for setup and remote access.
+The setup design leaves shell startup files untouched by default. It
+proposes an opt-in, managed block for zsh and bash, with an explicit flag for
+non-interactive setup. See the
+[planned shell integration conventions](../conventions/cli.md#shell-integration)
+for command names and consent behavior.
 
 ## Planned first-run flow
 
-1. With azami installed, run `azami setup` on the node where your agent runs.
-2. Choose your provider and let setup install the azami skills and register
-   MCP when available. Keep the default **No** at the shell prompt to leave your startup
-   file as it is, or opt in to let setup configure it for you.
-3. Run `azami doctor` to check that the shell can find azami and that
-   completion is available. Your agent can use the CLI for azami operations
-   and use MCP through the registered provider when available.
+The proposed setup installs local skills for the chosen provider, registers
+MCP when available, and offers a shell startup change. A planned
+`azami doctor` would diagnose PATH and completion. The
+[v0.0.3 roadmap](../roadmap/v0-0-3.md#user-interaction-and-policy)
+tracks completion work.
 
 ## Herdr Formation picker
 
@@ -99,7 +77,8 @@ The bundled Herdr plugin's planned picker starts a Formation Run from a
 definition and manages seating in a running Run. It presents pane activity
 from the server's Worker observation view and shows Role choices in Herdr.
 It applies the confirmed choices through the server's Run interface using
-the observation revisions of affected bindings. See the
+the observation revisions of affected bindings. v0.0.2 uses the CLI for
+observing panes and applying Seating plans. See the
 [Herdr Formation picker design](../../openspec/changes/add-herdr-formation-picker/design.md).
 
 ## Open questions

@@ -1,28 +1,31 @@
 # Nodes and checks
 
-azami treats the Nodes attached to a deployment as a shared pool of compute.
-A Node is a computer running an azami Worker. From Phase 1, the Worker
-reports the Node's operating system, CPU, memory, free capacity, installed
-agents, and labels during its handshake with the server. Each handshake
-adds a resource report to the ledger. The server also records where Members
-are seated, which supports later placement and rescheduling after Node loss.
+## Worker reports in v0.0.2
 
-The server places heavy builds, tests, and checks on eligible Nodes with
-available resources. It reserves the resources before starting work and
-enforces a concurrency limit on each Node. Work waits in a queue while no
-eligible Node has both capacity and a free slot. A lease records its holder
-and expiry, and an expired lease is released automatically.
-[ADR 0004](../adr/0004-delivery-and-state.md) defines the lease and result
-contracts.
+A Node is a computer running an azami Worker. The Worker reports the
+operating system, architecture, and logical CPU count when available
+during its handshake. The server retains the latest report in its Worker
+connection registry. Memory and storage capacity are optional fields and
+are not populated by the bundled Worker. The handshake does not write a
+resource-history Event.
 
-Plugins own the behavior of other workloads, such as running matches or
-training a model. Through the plugin API, azami provides resource
-reservations, leases, and a place to run a process. The plugin determines
-what the process does and how to interpret its results.
+## Planned placement and checks
+
+The shared Node pool design uses reports of capacity, installed agents,
+and labels to place heavy builds, tests, and checks. The server would
+reserve available resources before dispatch, apply per-Node concurrency
+limits, and queue work when capacity is unavailable. The
+[Lease and result decisions](../adr/0004-delivery-and-state.md#updates-and-leases)
+define the intended contracts. Pool scheduling and durable resource
+history are planned.
+
+Plugins define other workloads, such as running matches or training a model.
+The planned APIs provide reservations, Leases, and process placement. The
+plugin owns the meaning of the workload and its results.
 
 ## How checks are selected and run
 
-The repository defines check selection in the checks section of the
+The design puts check selection in the checks section of the
 [repository policy](../configuration.md#repository-policy). The policy
 can select a repository tool that receives the Candidate's fixed `base..head` range or map changed paths to check
 commands. The full repository check suite
@@ -35,8 +38,8 @@ verification with the full suite.
 | 1. Select checks | Pass the fixed range to the repository's selection tool, or evaluate the changed paths against its configuration. Use the full suite if the selector cannot classify the change or configuration is absent. |
 | 2. Check readiness | Preflight returns the applicable blockers it can determine and the next action for each. The operation obtains its required evidence as part of execution. |
 | 3. Reserve capacity | Find an eligible Node with enough available resources and a free concurrency slot. Reserve capacity before dispatch. Queue the work while none is available. |
-| 4. Run and classify | Run the selected checks for the candidate. Classify the result as it arrives and retain retryability and the Node's resource snapshot for failures. |
-| 5. Record evidence | Record the repository and candidate range, which checks ran, why they were selected, and the results. Keep candidate and review evidence with the work history. |
+| 4. Run and classify | Run the selected checks for the Candidate. Classify the result as it arrives and retain retryability and the Node's resource snapshot for failures. |
+| 5. Record evidence | Record the repository and candidate range, which checks ran, why they were selected, and the results. Keep Candidate and review evidence with the work history. |
 
 ## Result and retry rules
 
@@ -46,17 +49,17 @@ verification with the full suite.
 | `timeout` | The attempt was cut off by a timeout. | Retryable on the same candidate or work item. |
 | `resource` | Resource exhaustion cut off the attempt. | Retryable on the same candidate or work item when capacity is available. |
 
-Capture the result code, failure class, retryable flag, and resource snapshot
-in the ledger. Preserve raw failure reason text separately in the content
-record under its redaction and retention rules.
+Keep failure evidence according to the
+[Ledger contract](../adr/0004-delivery-and-state.md#phase-1-ledger-data).
 
 ## Merge queue
 
-Phase 1 records candidate and review evidence.
-[ADR 0008](../adr/0008-separate-formation-from-integration.md) defines the
-Formation and integration boundary. In v0.0.2, a Member in the shipper
-Role handles merges and pushes, and azami records the evidence. The Phase 4
-merge queue starts with one Candidate per attempt and can later add batching,
+The sections below describe the planned manual Integration and Phase 4
+merge queue. [ADR 0008](../adr/0008-separate-formation-from-integration.md)
+defines the Formation boundary and current release status. In the manual
+design the Shipper Member handles merges and pushes and azami records the
+evidence. The Phase 4 merge queue starts with one Candidate per attempt and
+can later add batching,
 speculative checks on idle Nodes, and reuse of earlier check results when
 the integration base advances through changes disjoint from the checked work.
 
@@ -85,10 +88,10 @@ A Member can report a Candidate after it has landed through another
 integration path. azami uses Git to verify that the Candidate head is an
 ancestor of the current tip of the configured integration branch. This
 evidence permits the coordinator to close the Assignment as already
-integrated without a review record. In v0.0.2, repositories using azami
-for Integration must use fast-forward merges or merge commits to preserve
-the Candidate head. Candidate acceptance governs changes awaiting
-integration.
+integrated without a review record. The
+[manual Integration requirements](../adr/0008-separate-formation-from-integration.md#candidate-acceptance-and-roles)
+define the supported merge methods. Candidate acceptance governs changes
+awaiting Integration.
 
 Record the checked tip and Git evidence with the Integration outcome.
 Formation links the closure to that outcome as described in
@@ -114,7 +117,7 @@ Track each Candidate from authorization through integration.
 
 | State | What the queue reports |
 | --- | --- |
-| Queued | Its position in the queue and which candidates are ahead of it. |
+| Queued | Its position in the queue and which Candidates are ahead of it. |
 | In progress | The current integration stage. |
 | Blocked | A reason code, such as base drift or a failed final check. |
 
@@ -122,7 +125,7 @@ Queue status shows normal waiting, even when it lasts longer than expected.
 Notify the coordinator only when a blocked candidate needs intervention.
 
 A repository that operates its own integration queue can report when a
-candidate with a fixed `base..head` range enters that queue. azami records
+Candidate with a fixed `base..head` range enters that queue. azami records
 the candidate as queued and shows its position and predecessors when the
 external queue provides that information.
 

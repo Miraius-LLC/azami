@@ -41,12 +41,14 @@ separately.
 | P26 | Recover deferred handoff from persisted state. | Message delivery, Manual integration | Covered. [Delivery][delivery] and [manual integration][integration] expose state through authorized reads and preserve uncertainty without sending another input. |
 | P27 | Define latency targets and distinguish deterministic CI from live measurement. | Run lifecycle, Message delivery, Release roadmap | Covered. The [lifecycle design][lifecycle-design] and [Delivery design][delivery-design] own their path budgets. See the [roadmap latency checks][roadmap-latency] for the combined plan. |
 
-## Remaining design question
+## Pairing follow-up
 
-The [roadmap’s pairing question][roadmap-questions] belongs to the
-[Worker connection design][worker-design]. Its issuance and redemption
-rules must agree with the [client contract][client-spec] for invalid,
-expired, or revoked pairing input.
+The [Worker connection contract][worker] specifies Worker pairing issuance,
+expiry, and redemption. The [Worker connection design][worker-design]
+explains how pairing relates to the stream, and the [client contract][client-spec]
+defines how the client handles invalid, expired, or revoked input. The
+[v0.0.3 private-network pairing plan][private-network-pairing] tracks
+the remaining Client enrollment and certificate trust work.
 
 ## Evidence boundaries
 
@@ -62,10 +64,10 @@ and the [azami package opt-in][azami-cargo]. The [distribution decision][dist]
 records plan equivalence and CI configuration validation. Those checks cover
 packaging and provide no evidence for the live Run acceptance cases.
 
-[roadmap-packages]: ../roadmap/v0-0-2.md#3-package-boundaries
+[roadmap-packages]: ../roadmap/v0-0-2.md#package-boundaries
 [roadmap-latency]: ../roadmap/v0-0-2.md#latency-checks
-[roadmap-questions]: ../roadmap/v0-0-2.md#8-open-questions
-[roadmap-acceptance]: ../roadmap/v0-0-2.md#6-acceptance-and-latency
+[private-network-pairing]: ../roadmap/v0-0-3.md#private-network-pairing
+[roadmap-acceptance]: ../roadmap/v0-0-2.md#acceptance-and-latency
 [plugin]: ../../openspec/changes/extend-plugin-host-services/specs/plugin-host-services/spec.md
 [delivery]: ../../openspec/changes/add-message-delivery/specs/message-delivery/spec.md
 [delivery-decision]: ../experiments/decisions/worker-message-delivery.md#quota-notices-after-v002
