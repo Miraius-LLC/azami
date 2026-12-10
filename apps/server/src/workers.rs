@@ -32,7 +32,7 @@ use azami_protocol::{
     MEMBER_CREDENTIAL_HEADER, MEMBER_PREPARATION_HEADER, PICKER_VIEW_CAPABILITY,
     WORKER_CONNECTION_CAPABILITY, WORKER_DELIVERY_INPUT_CAPABILITY,
     WORKER_DELIVERY_OFFERS_CAPABILITY, WORKER_DELIVERY_RECEIPTS_CAPABILITY,
-    WORKER_OBSERVATIONS_CAPABILITY,
+    WORKER_DELIVERY_REOFFER_CAPABILITY, WORKER_OBSERVATIONS_CAPABILITY,
     azami::v1::{
         BeginDeliveryInputRequest, BeginDeliveryInputResponse, BindDeliverySessionRequest,
         BindDeliverySessionResponse, EnrollRequest, EnrollResponse, Enrollment,
@@ -347,6 +347,7 @@ fn worker_peer(
         capabilities.push(WORKER_DELIVERY_RECEIPTS_CAPABILITY.to_owned());
         capabilities.push(WORKER_DELIVERY_OFFERS_CAPABILITY.to_owned());
         capabilities.push(WORKER_DELIVERY_INPUT_CAPABILITY.to_owned());
+        capabilities.push(WORKER_DELIVERY_REOFFER_CAPABILITY.to_owned());
     }
     PeerCompatibility {
         version: 1,
@@ -671,11 +672,12 @@ impl WorkerService for WorkerTransport {
         let evidence = hook_evidence(request.session_id, &request.token_digest)?;
         let event_id = self
             .lifecycle
-            .bind_delivery_session_checked(
+            .bind_delivery_session_for_offer(
                 &node,
                 &command,
                 evidence,
                 request.native_session_id,
+                Some(&request.connection_generation),
                 || {
                     self.connections
                         .confirm_delivery_generation(&node, &request.connection_generation)
@@ -1228,7 +1230,7 @@ id = 'worker'
                         acceptance: vec!["Finish the fixture".into()],
                     },
                     |destination| {
-                        let reserved = connections.reserve_assignment_offer(destination)?;
+                        let reserved = connections.reserve_assignment_offer(destination, None)?;
                         let generation = reserved.generation.clone();
                         reservation = Some(reserved);
                         Ok(generation)

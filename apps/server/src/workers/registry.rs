@@ -10,7 +10,8 @@ use azami_application::{DeliveryCommand, DeliveryReceiptError, RunLifecycle};
 use azami_formation::{DeliveryDeferralReason, DeliveryId, SeatBinding};
 use azami_protocol::{
     WORKER_DELIVERY_INPUT_CAPABILITY, WORKER_DELIVERY_OFFERS_CAPABILITY,
-    WORKER_DELIVERY_RECEIPTS_CAPABILITY, WORKER_OBSERVATIONS_CAPABILITY,
+    WORKER_DELIVERY_RECEIPTS_CAPABILITY, WORKER_DELIVERY_REOFFER_CAPABILITY,
+    WORKER_OBSERVATIONS_CAPABILITY,
     azami::v1::{
         Delivery, ObservationContinuityReason, ObservationFreshness, ObservedPane, ObservedSession,
         PickerPaneObservation, ReportObservationsRequest, ReportObservationsResponse, SeatingIssue,
@@ -68,6 +69,7 @@ fn identity_pending_issue() -> SeatingIssue {
 
 pub(crate) struct AssignmentOfferReservation {
     pub(crate) generation: String,
+    pub(crate) fenced: bool,
     destination: SeatBinding,
     revision: BindingRevision,
     permit: mpsc::OwnedPermit<Delivery>,
@@ -176,6 +178,7 @@ impl WorkerConnections {
     pub(crate) fn reserve_assignment_offer(
         &self,
         destination: &SeatBinding,
+        previous_generation: Option<&str>,
     ) -> Result<AssignmentOfferReservation, DeliveryDeferralReason> {
         let nodes = self.nodes();
         let now = Instant::now();
@@ -200,6 +203,14 @@ impl WorkerConnections {
         {
             return Err(DeliveryDeferralReason::NoEligibleNativeRoute);
         }
+        let fenced = connection
+            .capabilities
+            .iter()
+            .any(|id| id == WORKER_DELIVERY_REOFFER_CAPABILITY);
+        if previous_generation.is_some_and(|previous| !fenced || previous == connection.generation)
+        {
+            return Err(DeliveryDeferralReason::WorkerUnavailable);
+        }
         if !node.projection.is_current() {
             return Err(DeliveryDeferralReason::ObservationUnavailable);
         }
@@ -222,6 +233,7 @@ impl WorkerConnections {
             .map_err(|_| DeliveryDeferralReason::WorkerUnavailable)?;
         Ok(AssignmentOfferReservation {
             generation: connection.generation.clone(),
+            fenced,
             destination: destination.clone(),
             revision,
             permit,
@@ -239,6 +251,7 @@ impl WorkerConnections {
             generation,
             revision,
             permit,
+            ..
         } = reservation;
         let delivery = DeliveryId(offer.delivery_id.clone());
         let reason = {
@@ -752,11 +765,14 @@ mod tests {
         );
         let _subscription = connections.subscribe("node", "legacy").unwrap();
         assert!(matches!(
-            connections.reserve_assignment_offer(&SeatBinding {
-                node_id: "node".into(),
-                pane_id: "pane".into(),
-                session_id: "session".into(),
-            }),
+            connections.reserve_assignment_offer(
+                &SeatBinding {
+                    node_id: "node".into(),
+                    pane_id: "pane".into(),
+                    session_id: "session".into(),
+                },
+                None
+            ),
             Err(DeliveryDeferralReason::NoEligibleNativeRoute)
         ));
     }

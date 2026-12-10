@@ -36,7 +36,7 @@ use azami_protocol::{
     MEMBER_CREDENTIAL_HEADER, MEMBER_PREPARATION_HEADER, PICKER_VIEW_CAPABILITY,
     WORKER_CONNECTION_CAPABILITY, WORKER_DELIVERY_INPUT_CAPABILITY,
     WORKER_DELIVERY_OFFERS_CAPABILITY, WORKER_DELIVERY_RECEIPTS_CAPABILITY,
-    WORKER_OBSERVATIONS_CAPABILITY,
+    WORKER_DELIVERY_REOFFER_CAPABILITY, WORKER_OBSERVATIONS_CAPABILITY,
 };
 use base64::{
     Engine as _,
@@ -1132,6 +1132,7 @@ impl Client {
         }
         if self.delivery_offers && suspend_aware_now().is_some() {
             optional.push(WORKER_DELIVERY_INPUT_CAPABILITY);
+            optional.push(WORKER_DELIVERY_REOFFER_CAPABILITY);
         }
         self.connect_worker_with_capabilities(report, &optional)
             .await

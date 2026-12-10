@@ -146,6 +146,13 @@ enum Payload {
         delivery: String,
         generation: String,
     },
+    #[serde(rename = "delivery_fenced_offer_reserved")]
+    DeliveryFencedOfferReserved {
+        delivery: String,
+        generation: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        previous_generation: Option<String>,
+    },
     #[serde(rename = "delivery_deferred")]
     DeliveryDeferred {
         delivery: String,
@@ -453,6 +460,15 @@ impl From<&RunTransition> for Payload {
                 delivery: delivery.0.clone(),
                 generation: generation.clone(),
             },
+            RunTransition::ReserveFencedDeliveryOffer {
+                delivery,
+                generation,
+                previous_generation,
+            } => Self::DeliveryFencedOfferReserved {
+                delivery: delivery.0.clone(),
+                generation: generation.clone(),
+                previous_generation: previous_generation.clone(),
+            },
             RunTransition::DeferDelivery {
                 delivery,
                 generation,
@@ -646,6 +662,15 @@ impl Payload {
             } => ReserveDeliveryOffer {
                 delivery: DeliveryId(delivery),
                 generation,
+            },
+            Payload::DeliveryFencedOfferReserved {
+                delivery,
+                generation,
+                previous_generation,
+            } => ReserveFencedDeliveryOffer {
+                delivery: DeliveryId(delivery),
+                generation,
+                previous_generation,
             },
             Payload::DeliveryDeferred {
                 delivery,

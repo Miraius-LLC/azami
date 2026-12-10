@@ -393,7 +393,7 @@ async fn create_assignment(
     let member = assignment.member.0.clone();
     let mut reservation = None;
     let result = lifecycle
-        .assign_with_delivery(
+        .assign_with_fenced_delivery(
             &RunCommand {
                 run: &run,
                 command_id: &request.command_id,
@@ -401,11 +401,12 @@ async fn create_assignment(
             },
             &principal,
             assignment,
-            |destination| {
-                let reserved = workers.reserve_assignment_offer(destination)?;
-                let generation = reserved.generation.clone();
+            |destination, previous_generation| {
+                let reserved =
+                    workers.reserve_assignment_offer(destination, previous_generation)?;
+                let capability = (reserved.generation.clone(), reserved.fenced);
                 reservation = Some((reserved, destination.clone()));
-                Ok(generation)
+                Ok(capability)
             },
         )
         .await

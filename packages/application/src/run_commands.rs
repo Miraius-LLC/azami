@@ -85,13 +85,41 @@ impl RunLifecycle {
         native_session_id: Option<String>,
         confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<String, DeliveryReceiptError> {
-        self.write_delivery_command(node_id, command, None, confirm_connection, |_| {
-            RunTransition::BindDeliverySession {
+        self.bind_delivery_session_for_offer(
+            node_id,
+            command,
+            evidence,
+            native_session_id,
+            None,
+            confirm_connection,
+        )
+        .await
+    }
+
+    /// Correlates the hook with the reserved generation before allowing input.
+    ///
+    /// # Errors
+    /// Returns the ledger or connection check failure.
+    pub async fn bind_delivery_session_for_offer(
+        &self,
+        node_id: &str,
+        command: &DeliveryCommand<'_>,
+        evidence: DeliveryHookEvidence,
+        native_session_id: Option<String>,
+        generation: Option<&str>,
+        confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
+    ) -> Result<String, DeliveryReceiptError> {
+        self.write_delivery_command(
+            node_id,
+            command,
+            (None, generation),
+            confirm_connection,
+            |_| RunTransition::BindDeliverySession {
                 delivery: command.delivery.clone(),
                 evidence,
                 native_session_id,
-            }
-        })
+            },
+        )
         .await
     }
 
@@ -137,7 +165,7 @@ impl RunLifecycle {
         self.write_delivery_command(
             node_id,
             command,
-            source_at,
+            (source_at, None),
             confirm_connection,
             |event_id| RunTransition::RecordDeliveryReceipt {
                 delivery: command.delivery.clone(),
@@ -206,7 +234,7 @@ impl RunLifecycle {
         &self,
         node_id: &str,
         command: &DeliveryCommand<'_>,
-        source_at: Option<i64>,
+        (source_at, generation): (Option<i64>, Option<&str>),
         confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
         transition: impl FnOnce(String) -> RunTransition,
     ) -> Result<String, DeliveryReceiptError> {
@@ -233,7 +261,7 @@ impl RunLifecycle {
             },
         };
         self.storage
-            .append_worker_delivery_evidence(&entry, confirm_connection)
+            .append_worker_delivery_evidence_for_offer(&entry, generation, confirm_connection)
             .await?;
         Ok(event_id)
     }
@@ -270,7 +298,31 @@ impl RunLifecycle {
         command: &RunCommand<'_>,
         principal: &RunPrincipal,
         assignment: Assignment,
-        reserve: impl FnMut(&SeatBinding) -> Result<String, DeliveryDeferralReason> + Send,
+        mut reserve: impl FnMut(&SeatBinding) -> Result<String, DeliveryDeferralReason> + Send,
+    ) -> Result<LedgerCommandResult, RunCommandError> {
+        self.assign_with_fenced_delivery(command, principal, assignment, |destination, previous| {
+            if previous.is_some() {
+                return Err(DeliveryDeferralReason::WorkerUnavailable);
+            }
+            reserve(destination).map(|generation| (generation, false))
+        })
+        .await
+    }
+
+    /// Issues a Delivery with optional fenced recovery for a matching retry.
+    ///
+    /// # Errors
+    /// Returns an authorization or ledger failure.
+    pub async fn assign_with_fenced_delivery(
+        &self,
+        command: &RunCommand<'_>,
+        principal: &RunPrincipal,
+        assignment: Assignment,
+        reserve: impl FnMut(
+            &SeatBinding,
+            Option<&str>,
+        ) -> Result<(String, bool), DeliveryDeferralReason>
+        + Send,
     ) -> Result<LedgerCommandResult, RunCommandError> {
         // Authorize the current coordinator independently of the supplied
         // assignee. The ledger compares retries before resolving the target.
@@ -292,7 +344,7 @@ impl RunLifecycle {
         );
         match self
             .storage
-            .append_assignment_delivery(&event, binding, reserve)
+            .append_assignment_fenced_delivery(&event, binding, reserve)
             .await
         {
             Err(LedgerError::DeliveryTransition(

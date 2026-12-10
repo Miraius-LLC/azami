@@ -22,6 +22,7 @@ use seating::{
 };
 
 const SCHEMA_VERSION: i64 = 1;
+const FENCED_OFFER_VERSION: i64 = 2;
 const NATIVE_BIND_VERSION: i64 = 2;
 
 /// Actor identity captured independently of the transition facts.
@@ -266,6 +267,20 @@ impl Storage {
         entry: &NewLedgerEvent,
         confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<LedgerCommandResult, LedgerError> {
+        self.append_worker_delivery_evidence_for_offer(entry, None, confirm_connection)
+            .await
+    }
+
+    /// Records Worker evidence for the current fenced offer generation.
+    ///
+    /// # Errors
+    /// Returns a generation, connection, or ledger failure before committing evidence.
+    pub async fn append_worker_delivery_evidence_for_offer(
+        &self,
+        entry: &NewLedgerEvent,
+        generation: Option<&str>,
+        confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
+    ) -> Result<LedgerCommandResult, LedgerError> {
         if !matches!(
             entry.event.transition,
             RunTransition::BindDeliverySession { .. } | RunTransition::RecordDeliveryReceipt { .. }
@@ -275,7 +290,7 @@ impl Storage {
         append_command(
             self.sqlite_ledger_pool()?,
             std::slice::from_ref(entry),
-            CommandWrite::Regular,
+            CommandWrite::WorkerEvidence { generation },
             confirm_connection,
         )
         .await
@@ -324,6 +339,29 @@ impl Storage {
         entry: &NewLedgerEvent,
         expected: &SeatBinding,
         mut reserve: impl FnMut(&SeatBinding) -> Result<String, DeliveryDeferralReason> + Send,
+    ) -> Result<LedgerCommandResult, LedgerError> {
+        self.append_assignment_fenced_delivery(entry, expected, |destination, previous| {
+            if previous.is_some() {
+                return Err(DeliveryDeferralReason::WorkerUnavailable);
+            }
+            reserve(destination).map(|generation| (generation, false))
+        })
+        .await
+    }
+
+    /// Issues a Delivery and allows a matching retry to replace an unadmitted offer.
+    ///
+    /// # Errors
+    /// Returns a typed error if the original command conflicts or a ledger write fails.
+    pub async fn append_assignment_fenced_delivery(
+        &self,
+        entry: &NewLedgerEvent,
+        expected: &SeatBinding,
+        mut reserve: impl FnMut(
+            &SeatBinding,
+            Option<&str>,
+        ) -> Result<(String, bool), DeliveryDeferralReason>
+        + Send,
     ) -> Result<LedgerCommandResult, LedgerError> {
         if !matches!(
             entry.event.transition,
@@ -748,13 +786,24 @@ impl Storage {
                 return Err(LedgerError::InvalidCommand);
             }
             let history = read(&mut *transaction, &run, i64::MAX).await?;
-            let bind_matches = history.iter().any(|row| {
-                row.entry.event_id == bind_event_id
-                    && row.entry.node_id.as_deref() == Some(node)
-                    && matches!(&row.entry.event.transition,
-                        RunTransition::BindDeliverySession { delivery: bound, evidence, native_session_id: Some(_) }
-                            if bound == delivery && evidence.session_id == expected_session_id)
-            });
+            let bind_matches = history
+                .iter()
+                .rev()
+                .take_while(|row| !matches!(
+                    &row.entry.event.transition,
+                    RunTransition::ReserveFencedDeliveryOffer { delivery: reserved, .. } if reserved == delivery
+                ))
+                .find(|row| matches!(
+                    &row.entry.event.transition,
+                    RunTransition::BindDeliverySession { delivery: bound, .. } if bound == delivery
+                ))
+                .is_some_and(|row| {
+                    row.entry.event_id == bind_event_id
+                        && row.entry.node_id.as_deref() == Some(node)
+                        && matches!(&row.entry.event.transition,
+                            RunTransition::BindDeliverySession { evidence, native_session_id: Some(_), .. }
+                                if evidence.session_id == expected_session_id)
+                });
             if !bind_matches {
                 return Err(LedgerError::DeliveryTransition(
                     TransitionError::InvalidReceiptEvidence,
@@ -911,6 +960,9 @@ fn transition_fields(transition: &RunTransition) -> (&'static str, Option<&Assig
         RunTransition::RegisterDelivery { assignment, .. } => {
             (GatedEventKind::DeliveryRegistered.name(), Some(assignment))
         }
+        RunTransition::ReserveFencedDeliveryOffer { .. } => {
+            (GatedEventKind::DeliveryFencedOfferReserved.name(), None)
+        }
         RunTransition::ReserveDeliveryOffer { .. } => {
             (GatedEventKind::DeliveryOfferReserved.name(), None)
         }
@@ -981,6 +1033,7 @@ fn delivery_envelope_matches(
         }
         RunTransition::BindDeliverySession { .. }
         | RunTransition::ReserveDeliveryOffer { .. }
+        | RunTransition::ReserveFencedDeliveryOffer { .. }
         | RunTransition::AdmitDeliveryInput { .. }
         | RunTransition::ConfirmDeliveryNoInput { .. }
         | RunTransition::DeferDelivery { .. } => node_id.is_some(),
@@ -1081,6 +1134,10 @@ fn matching_delivery_retry(recorded: &NewLedgerEvent, retry: &NewLedgerEvent) ->
 }
 
 fn transition_schema_version(transition: &RunTransition) -> i64 {
+    if matches!(transition, RunTransition::ReserveFencedDeliveryOffer { .. }) {
+        return FENCED_OFFER_VERSION;
+    }
+
     match transition {
         RunTransition::BindDeliverySession {
             native_session_id: Some(_),
@@ -1218,11 +1275,16 @@ async fn recorded_range(
 
 type InputLeaseCheck<'a> = &'a (dyn Fn(i64, i64, i64) -> Result<(), LedgerError> + Sync);
 
-type DeliveryReservation<'a> =
-    &'a mut (dyn FnMut(&SeatBinding) -> Result<String, DeliveryDeferralReason> + Send);
+type DeliveryReservation<'a> = &'a mut (
+            dyn FnMut(&SeatBinding, Option<&str>) -> Result<(String, bool), DeliveryDeferralReason>
+                + Send
+        );
 
 enum CommandWrite<'a> {
     Regular,
+    WorkerEvidence {
+        generation: Option<&'a str>,
+    },
     Seating(SeatingPreconditions<'a>),
     BoundMember {
         expected: &'a SeatBinding,
@@ -1248,7 +1310,7 @@ impl<'a> CommandWrite<'a> {
         match self {
             Self::Seating(preconditions) => Some(preconditions.actor),
             Self::End { actor, .. } => Some(actor),
-            Self::Regular | Self::BoundMember { .. } => None,
+            Self::Regular | Self::WorkerEvidence { .. } | Self::BoundMember { .. } => None,
         }
     }
 
@@ -1478,6 +1540,23 @@ async fn append_in_transaction(
     let actor = write.actor();
     let formation_order = matches!(write, CommandWrite::Seating(_));
     let intent_digest = write.seating_intent();
+    if let RunTransition::BindDeliverySession { delivery, .. } = &first.event.transition {
+        let history = read(&mut **transaction, run, i64::MAX).await?;
+        let projection = Run::replay(
+            &history
+                .into_iter()
+                .map(|row| row.entry.event)
+                .collect::<Vec<_>>(),
+        )
+        .map_err(|_| LedgerError::InvalidEvent)?;
+        if let Some(current) = projection.fenced_delivery_generation(delivery)
+            && !matches!(&write, CommandWrite::WorkerEvidence { generation: Some(generation) } if *generation == current)
+        {
+            return Err(LedgerError::DeliveryTransition(
+                TransitionError::DeliveryOfferGenerationMismatch,
+            ));
+        }
+    }
     if let Some(range) = recorded_range(transaction, command).await? {
         if let CommandWrite::BoundMember { expected, .. } = &write
             && matches!(
@@ -1501,7 +1580,7 @@ async fn append_in_transaction(
                 expected,
             )?;
         }
-        return replay_result(
+        let replay = replay_result(
             transaction,
             command,
             entries,
@@ -1509,7 +1588,16 @@ async fn append_in_transaction(
             content.as_ref(),
             range,
         )
-        .await;
+        .await?;
+        if let CommandWrite::BoundMember {
+            expected,
+            reserve_delivery: Some(reserve),
+            ..
+        } = write
+        {
+            reoffer_unadmitted_delivery(transaction, first, command, expected, reserve).await?;
+        }
+        return Ok(replay);
     }
 
     let mut adjusted;
@@ -1628,8 +1716,8 @@ async fn append_in_transaction(
             generation: None,
             reason,
         };
-        let transition = match reserve(destination) {
-            Ok(generation) => {
+        let transition = match reserve(destination, None) {
+            Ok((generation, fenced)) => {
                 match require_active(
                     transaction,
                     GatedEventKind::DeliveryCapacityDeferred.name(),
@@ -1637,9 +1725,31 @@ async fn append_in_transaction(
                 )
                 .await
                 {
-                    Ok(()) => RunTransition::ReserveDeliveryOffer {
-                        delivery: delivery.clone(),
-                        generation,
+                    Ok(()) => match fenced {
+                        true => match require_active(
+                            transaction,
+                            GatedEventKind::DeliveryFencedOfferReserved.name(),
+                            FENCED_OFFER_VERSION,
+                        )
+                        .await
+                        {
+                            Ok(()) => RunTransition::ReserveFencedDeliveryOffer {
+                                delivery: delivery.clone(),
+                                generation,
+                                previous_generation: None,
+                            },
+                            Err(LedgerError::EventKindUnavailable) => {
+                                RunTransition::ReserveDeliveryOffer {
+                                    delivery: delivery.clone(),
+                                    generation,
+                                }
+                            }
+                            Err(error) => return Err(error),
+                        },
+                        false => RunTransition::ReserveDeliveryOffer {
+                            delivery: delivery.clone(),
+                            generation,
+                        },
                     },
                     // A legacy reader can still read an ordinary deferral.
                     // Keep the Assignment visible without streaming an offer
@@ -1887,6 +1997,81 @@ fn matches_seating_intent(
     }
 }
 
+async fn reoffer_unadmitted_delivery(
+    transaction: &mut Transaction<'_, Sqlite>,
+    original: &NewLedgerEvent,
+    command: &str,
+    caller: &SeatBinding,
+    reserve: DeliveryReservation<'_>,
+) -> Result<(), LedgerError> {
+    let mut projection = Run::replay(
+        &read(&mut **transaction, &original.event.run, i64::MAX)
+            .await?
+            .into_iter()
+            .map(|row| row.entry.event)
+            .collect::<Vec<_>>(),
+    )
+    .map_err(|_| LedgerError::InvalidEvent)?;
+    let delivery = DeliveryId(format!("delivery:{command}"));
+    let Some((destination, previous)) = projection.delivery_reoffer_target(&delivery) else {
+        return Ok(());
+    };
+    if projection.occupant(&projection.start_facts().definition.coordinator)
+        != original.actor.member.as_ref()
+        || require_member_binding(
+            &projection,
+            original.actor.member.as_ref(),
+            original.actor.role.as_ref(),
+            original.actor.session_id.as_deref(),
+            caller,
+        )
+        .is_err()
+    {
+        return Ok(());
+    }
+    match require_active(
+        transaction,
+        GatedEventKind::DeliveryFencedOfferReserved.name(),
+        FENCED_OFFER_VERSION,
+    )
+    .await
+    {
+        Ok(()) => {}
+        Err(LedgerError::EventKindUnavailable) => return Ok(()),
+        Err(error) => return Err(error),
+    }
+    let Ok((generation, fenced)) = reserve(destination, Some(previous)) else {
+        return Ok(());
+    };
+    if !fenced {
+        return Err(LedgerError::DeliveryTransition(
+            TransitionError::DeliveryOfferGenerationMismatch,
+        ));
+    }
+    let entry = NewLedgerEvent {
+        event_id: format!("delivery-reoffer:{command}:{generation}"),
+        occurred_at: database_time(transaction).await?,
+        source_at: None,
+        actor: LedgerActor::default(),
+        node_id: Some(destination.node_id.clone()),
+        command_id: None,
+        causation_id: Some(delivery.0.clone()),
+        event: RunEvent {
+            run: original.event.run.clone(),
+            transition: RunTransition::ReserveFencedDeliveryOffer {
+                delivery,
+                generation,
+                previous_generation: Some(previous.to_owned()),
+            },
+        },
+    };
+    projection
+        .apply(&entry.event)
+        .map_err(LedgerError::DeliveryTransition)?;
+    append(&mut **transaction, &entry, None, None, None).await?;
+    Ok(())
+}
+
 async fn replay_result(
     transaction: &mut Transaction<'_, Sqlite>,
     command: &str,
@@ -1940,7 +2125,14 @@ async fn replay_result(
         let registration = assignment_delivery(&entries[0], command, &projection)?;
         let delivery = DeliveryId(registration.event_id.clone());
         let valid_outcome = match recorded.get(2).map(|row| &row.entry.event.transition) {
-            Some(RunTransition::ReserveDeliveryOffer { delivery: id, .. }) => id == &delivery,
+            Some(
+                RunTransition::ReserveDeliveryOffer { delivery: id, .. }
+                | RunTransition::ReserveFencedDeliveryOffer {
+                    delivery: id,
+                    previous_generation: None,
+                    ..
+                },
+            ) => id == &delivery,
             Some(RunTransition::DeferDelivery {
                 delivery: id,
                 generation: None,
@@ -2047,6 +2239,11 @@ impl EventRow {
     fn decode(self) -> Result<LedgerEvent, LedgerError> {
         let (transition, report_body_digest, seating_intent_digest) = match self.schema_version {
             SCHEMA_VERSION => (self.decode_event_facts()?, None, None),
+            FENCED_OFFER_VERSION
+                if self.event_type == GatedEventKind::DeliveryFencedOfferReserved.name() =>
+            {
+                (self.decode_event_facts()?, None, None)
+            }
             NATIVE_BIND_VERSION
                 if self.event_type == GatedEventKind::DeliverySessionBound.name() =>
             {

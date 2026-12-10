@@ -148,6 +148,7 @@ struct DeliveryState {
     assignment_generation: usize,
     deferred: Option<DeliveryDeferralReason>,
     offered_generation: Option<String>,
+    fenced_generations: HashSet<String>,
     destination: SeatBinding,
     hook: Option<BoundDeliveryHook>,
     input: Option<DeliveryInputAdmission>,
@@ -223,6 +224,11 @@ pub enum RunTransition {
         delivery: DeliveryId,
         generation: String,
     },
+    ReserveFencedDeliveryOffer {
+        delivery: DeliveryId,
+        generation: String,
+        previous_generation: Option<String>,
+    },
     DeferDelivery {
         delivery: DeliveryId,
         generation: Option<String>,
@@ -278,6 +284,7 @@ impl RunTransition {
             | Self::SeatMember { .. }
             | Self::RegisterDelivery { .. }
             | Self::ReserveDeliveryOffer { .. }
+            | Self::ReserveFencedDeliveryOffer { .. }
             | Self::DeferDelivery { .. }
             | Self::BindDeliverySession { .. }
             | Self::RecordDeliveryReceipt { .. }
@@ -632,6 +639,15 @@ impl Run {
                 delivery,
                 generation,
             } => self.reserve_delivery_offer(delivery, generation),
+            RunTransition::ReserveFencedDeliveryOffer {
+                delivery,
+                generation,
+                previous_generation,
+            } => self.reserve_fenced_delivery_offer(
+                delivery,
+                generation,
+                previous_generation.as_deref(),
+            ),
             RunTransition::DeferDelivery {
                 delivery,
                 generation,
@@ -710,6 +726,7 @@ impl Run {
                 assignment_generation: state.generation,
                 deferred: None,
                 offered_generation: None,
+                fenced_generations: HashSet::new(),
                 destination: destination.clone(),
                 hook: None,
                 input: None,
@@ -737,6 +754,66 @@ impl Run {
                 && !state.input_abandoned
                 && state.receipts.is_empty()
         })
+    }
+
+    /// Returns the current generation of an offer governed by the input fence.
+    pub fn fenced_delivery_generation(&self, delivery: &DeliveryId) -> Option<&str> {
+        let state = self.deliveries.get(delivery)?;
+        state
+            .offered_generation
+            .as_deref()
+            .filter(|generation| state.fenced_generations.contains(*generation))
+    }
+
+    /// Returns the unchanged destination and the generation eligible for replacement.
+    pub fn delivery_reoffer_target(&self, delivery: &DeliveryId) -> Option<(&SeatBinding, &str)> {
+        let generation = self.fenced_delivery_generation(delivery)?;
+        let state = self.deliveries.get(delivery)?;
+        let assignment = self.open_assignment(&state.assignment).ok()?;
+        if self.ended
+            || state.input.is_some()
+            || state.deferred.is_some()
+            || state.input_abandoned
+            || !state.receipts.is_empty()
+            || assignment.generation != state.assignment_generation
+            || self.seat_bindings.get(&assignment.assignment.member) != Some(&state.destination)
+        {
+            return None;
+        }
+        Some((&state.destination, generation))
+    }
+
+    fn reserve_fenced_delivery_offer(
+        &mut self,
+        delivery: &DeliveryId,
+        generation: &str,
+        previous_generation: Option<&str>,
+    ) -> Result<(), TransitionError> {
+        if let Some(previous) = previous_generation {
+            if generation.trim().is_empty()
+                || self
+                    .deliveries
+                    .get(delivery)
+                    .is_some_and(|state| state.fenced_generations.contains(generation))
+                || !self
+                    .delivery_reoffer_target(delivery)
+                    .is_some_and(|(_, current)| current == previous)
+            {
+                return Err(TransitionError::DeliveryOfferGenerationMismatch);
+            }
+        } else {
+            self.reserve_delivery_offer(delivery, generation)?;
+        }
+        let state = self
+            .deliveries
+            .get_mut(delivery)
+            .expect("validated Delivery");
+        state.fenced_generations.insert(generation.to_owned());
+        if previous_generation.is_some() {
+            state.offered_generation = Some(generation.to_owned());
+            state.hook = None;
+        }
+        Ok(())
     }
 
     fn reserve_delivery_offer(

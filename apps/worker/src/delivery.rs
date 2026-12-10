@@ -621,7 +621,7 @@ pub mod native_input {
         };
         let admission = async {
             let bind = BindDeliverySessionRequest {
-                command_id: format!("worker-bind:{}", offer.delivery_id),
+                command_id: format!("worker-bind:{}:{}", offer.delivery_id, worker.generation()),
                 delivery_id: offer.delivery_id.clone(),
                 session_id: binding.0.clone(),
                 native_session_id: Some(selected.identity.id.clone()),

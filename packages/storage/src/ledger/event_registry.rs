@@ -13,6 +13,7 @@ const LEASE: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Copy)]
 pub(super) enum GatedEventKind {
+    DeliveryFencedOfferReserved,
     RunStartedWithCommunication,
     RunEnded,
     SeatingPlanApplied,
@@ -74,6 +75,7 @@ impl GatedEventKind {
             Self::DeliveryDeferred => "delivery_deferred",
             Self::DeliveryCapacityDeferred => "delivery_capacity_deferred",
             Self::DeliveryOfferReserved => "delivery_offer_reserved",
+            Self::DeliveryFencedOfferReserved => "delivery_fenced_offer_reserved",
             Self::DeliveryInputAdmitted => "delivery_input_admitted",
             Self::DeliveryInputNotSent => "delivery_input_not_sent",
             Self::DeliveryInputAbandoned => "delivery_input_abandoned",
@@ -86,7 +88,9 @@ pub(super) fn is_gated(kind: &str, version: i64) -> bool {
     if kind == report_content::KIND && version == report_content::VERSION {
         return true;
     }
-    (kind == GatedEventKind::DeliverySessionBound.name() && version == NATIVE_BIND_VERSION)
+    (kind == GatedEventKind::DeliveryFencedOfferReserved.name()
+        && version == super::FENCED_OFFER_VERSION)
+        || (kind == GatedEventKind::DeliverySessionBound.name() && version == NATIVE_BIND_VERSION)
         || (kind == GatedEventKind::SeatingPlanApplied.name() && version == seating::INTENT_VERSION)
         || (version == SCHEMA_VERSION
             && GatedEventKind::ALL.iter().any(|event| event.name() == kind))
@@ -130,6 +134,10 @@ impl Storage {
             .map(|kind| (kind.name(), SCHEMA_VERSION))
             .chain([
                 (report_content::KIND, report_content::VERSION),
+                (
+                    GatedEventKind::DeliveryFencedOfferReserved.name(),
+                    super::FENCED_OFFER_VERSION,
+                ),
                 (
                     GatedEventKind::SeatingPlanApplied.name(),
                     seating::INTENT_VERSION,
@@ -389,6 +397,54 @@ mod tests {
         transaction.commit().await.unwrap();
         assert!(matches!(
             advertise(pool, &old_capabilities, |_| {}).await,
+            Err(LedgerError::ReaderIncompatible)
+        ));
+    }
+
+    #[tokio::test]
+    async fn old_readers_block_fenced_reservations_until_they_retire() {
+        let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+        storage.migrate(MigrationMode::Explicit).await.unwrap();
+        let Pool::Sqlite(pool) = &storage.pool else {
+            unreachable!();
+        };
+        let legacy_kind = GatedEventKind::DeliveryOfferReserved.name();
+        let fenced_kind = GatedEventKind::DeliveryFencedOfferReserved.name();
+        let legacy = advertise(pool, &[(legacy_kind, SCHEMA_VERSION)], |_| {})
+            .await
+            .unwrap();
+        let _current = storage.register_ledger_reader().await.unwrap();
+
+        let mut transaction = begin(pool).await.unwrap();
+        assert_eq!(
+            require_active(&mut transaction, legacy_kind, SCHEMA_VERSION).await,
+            Ok(())
+        );
+        assert_eq!(
+            require_active(
+                &mut transaction,
+                fenced_kind,
+                super::super::FENCED_OFFER_VERSION
+            )
+            .await,
+            Err(LedgerError::EventKindUnavailable)
+        );
+        transaction.commit().await.unwrap();
+
+        legacy.retire().await.unwrap();
+        let mut transaction = begin(pool).await.unwrap();
+        assert_eq!(
+            require_active(
+                &mut transaction,
+                fenced_kind,
+                super::super::FENCED_OFFER_VERSION
+            )
+            .await,
+            Ok(())
+        );
+        transaction.commit().await.unwrap();
+        assert!(matches!(
+            advertise(pool, &[(legacy_kind, SCHEMA_VERSION)], |_| {}).await,
             Err(LedgerError::ReaderIncompatible)
         ));
     }

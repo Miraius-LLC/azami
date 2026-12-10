@@ -42,6 +42,8 @@ pub const WORKER_DELIVERY_RECEIPTS_CAPABILITY: &str = "worker.delivery-receipts"
 pub const WORKER_DELIVERY_OFFERS_CAPABILITY: &str = "worker.delivery-offers";
 /// Worker and server can consume an expiring, one-time native input admission.
 pub const WORKER_DELIVERY_INPUT_CAPABILITY: &str = "worker.delivery-input";
+/// A Worker can bind a new token after a fenced offer changes generation.
+pub const WORKER_DELIVERY_REOFFER_CAPABILITY: &str = "worker.delivery-reoffer";
 
 /// Capability for reading pane observations and Run seating for the picker.
 pub const PICKER_VIEW_CAPABILITY: &str = "formation.picker-view";

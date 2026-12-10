@@ -93,6 +93,365 @@ async fn seated_run_in(database: &str) -> Fixture {
 }
 
 #[tokio::test]
+async fn fenced_assignment_retry_replaces_an_unadmitted_offer_once() {
+    let f = seated_run().await;
+    let assignment = Assignment {
+        id: AssignmentId("task".into()),
+        member: MemberId("worker".into()),
+        summary: "Check the fixture".into(),
+        touching: vec![],
+        acceptance: vec!["Finish".into()],
+    };
+    let command = RunCommand {
+        run: &f.run,
+        command_id: "assign",
+        occurred_at: 2,
+    };
+    let issued = f
+        .lifecycle
+        .assign_with_fenced_delivery(&command, &f.leader, assignment.clone(), |_, old| {
+            assert_eq!(old, None);
+            Ok(("old".into(), true))
+        })
+        .await
+        .unwrap();
+    let replay = f
+        .lifecycle
+        .assign_with_fenced_delivery(&command, &f.leader, assignment.clone(), |_, old| {
+            assert_eq!(old, Some("old"));
+            Ok(("new".into(), true))
+        })
+        .await
+        .unwrap();
+    assert_eq!(replay.sequences, issued.sequences);
+    f.lifecycle
+        .assign_with_fenced_delivery(&command, &f.leader, assignment, |_, old| {
+            assert_eq!(old, Some("new"));
+            Err(DeliveryDeferralReason::WorkerUnavailable)
+        })
+        .await
+        .unwrap();
+    let rows = f.storage.read_run_events(&f.run).await.unwrap();
+    assert_eq!(
+        rows.iter()
+            .filter(|row| matches!(
+                &row.entry.event.transition,
+                RunTransition::ReserveFencedDeliveryOffer {
+                    previous_generation: Some(_),
+                    ..
+                }
+            ))
+            .count(),
+        1,
+    );
+}
+
+#[tokio::test]
+async fn legacy_reservation_replays_without_reoffering() {
+    let f = seated_run().await;
+    let assignment = Assignment {
+        id: AssignmentId("task".into()),
+        member: MemberId("worker".into()),
+        summary: "Check the fixture".into(),
+        touching: vec![],
+        acceptance: vec!["Finish".into()],
+    };
+    let command = RunCommand {
+        run: &f.run,
+        command_id: "legacy-assign",
+        occurred_at: 2,
+    };
+    let original = f
+        .lifecycle
+        .assign_with_delivery(
+            &command,
+            &f.leader,
+            assignment.clone(),
+            |_| Ok("old".into()),
+        )
+        .await
+        .unwrap();
+    let replay = f
+        .lifecycle
+        .assign_with_fenced_delivery(&command, &f.leader, assignment, |_, _| {
+            panic!("a legacy reservation cannot prove that input was fenced")
+        })
+        .await
+        .unwrap();
+    assert_eq!(replay.sequences, original.sequences);
+    let rows = f.storage.read_run_events(&f.run).await.unwrap();
+    assert!(rows.iter().any(|row| matches!(
+        row.entry.event.transition,
+        RunTransition::ReserveDeliveryOffer { .. }
+    )));
+    assert!(!rows.iter().any(|row| matches!(
+        row.entry.event.transition,
+        RunTransition::ReserveFencedDeliveryOffer { .. }
+    )));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fenced_reoffer_and_old_admission_are_serialized_in_both_orders() {
+    use azami_formation::DeliveryHookEvidence;
+    use std::{
+        future::{Future, poll_fn},
+        pin::Pin,
+        sync::mpsc,
+        task::Poll,
+        time::Duration,
+    };
+    use tokio::sync::oneshot;
+
+    async fn poll_while_writer_is_held<T>(mut future: Pin<&mut impl Future<Output = T>>) {
+        poll_fn(|cx| {
+            assert!(future.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+    }
+
+    for admission_first in [true, false] {
+        let directory = tempfile::tempdir().unwrap();
+        let f = seated_run_in(&format!(
+            "sqlite://{}?mode=rwc",
+            directory.path().join("ledger.db").display()
+        ))
+        .await;
+        let assignment = Assignment {
+            id: AssignmentId("task".into()),
+            member: MemberId("worker".into()),
+            summary: "Check the fixture".into(),
+            touching: vec![],
+            acceptance: vec!["Finish".into()],
+        };
+        let command = RunCommand {
+            run: &f.run,
+            command_id: "race-assign",
+            occurred_at: 2,
+        };
+        f.lifecycle
+            .assign_with_fenced_delivery(&command, &f.leader, assignment, |_, previous| {
+                assert_eq!(previous, None);
+                Ok(("old".into(), true))
+            })
+            .await
+            .unwrap();
+        let delivery = DeliveryId("delivery:race-assign".into());
+        let bind_command = DeliveryCommand {
+            command_id: "race-bind-old",
+            delivery: &delivery,
+            occurred_at: 3,
+        };
+        let evidence = DeliveryHookEvidence {
+            session_id: "session-worker".into(),
+            token_digest: [7; 32],
+        };
+        let bind = f
+            .lifecycle
+            .bind_delivery_session_for_offer(
+                "node",
+                &bind_command,
+                evidence.clone(),
+                Some("raw-worker".into()),
+                Some("old"),
+                || Ok(()),
+            )
+            .await
+            .unwrap();
+        let original = f
+            .storage
+            .read_run_events(&f.run)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|row| row.entry.command_id.as_deref() == Some("race-assign"))
+            .unwrap()
+            .entry;
+        let RunPrincipal::Member {
+            binding: caller, ..
+        } = &f.leader
+        else {
+            unreachable!();
+        };
+        let (entered, locked) = oneshot::channel();
+        let (release, resume) = mpsc::channel();
+        let storage = Arc::clone(&f.storage);
+        if admission_first {
+            let delivery = delivery.clone();
+            let admitted = tokio::spawn(async move {
+                storage
+                    .append_delivery_input_admission(
+                        &delivery,
+                        "node",
+                        DeliveryInputBinding {
+                            generation: "old",
+                            expected_session_id: "session-worker",
+                            bind_event_id: &bind,
+                        },
+                        (1000, 1000),
+                        move || {
+                            entered.send(()).unwrap();
+                            resume.recv_timeout(Duration::from_secs(5)).unwrap();
+                            Ok(())
+                        },
+                    )
+                    .await
+            });
+            locked.await.unwrap();
+            let mut reoffer = Box::pin(f.storage.append_assignment_fenced_delivery(
+                &original,
+                caller,
+                |_, _| panic!("a committed admission must prevent reservation"),
+            ));
+            poll_while_writer_is_held(reoffer.as_mut()).await;
+            release.send(()).unwrap();
+            assert!(admitted.await.unwrap().unwrap().is_some());
+            reoffer.await.unwrap();
+        } else {
+            let caller = caller.clone();
+            let mut entered = Some(entered);
+            let reoffered = tokio::spawn(async move {
+                storage
+                    .append_assignment_fenced_delivery(&original, &caller, move |_, previous| {
+                        assert_eq!(previous, Some("old"));
+                        entered.take().unwrap().send(()).unwrap();
+                        resume.recv_timeout(Duration::from_secs(5)).unwrap();
+                        Ok(("new".into(), true))
+                    })
+                    .await
+            });
+            locked.await.unwrap();
+            let mut admit = Box::pin(f.storage.append_delivery_input_admission(
+                &delivery,
+                "node",
+                DeliveryInputBinding {
+                    generation: "old",
+                    expected_session_id: "session-worker",
+                    bind_event_id: &bind,
+                },
+                (1000, 1000),
+                || panic!("the old generation cannot reach a committed admission"),
+            ));
+            poll_while_writer_is_held(admit.as_mut()).await;
+            release.send(()).unwrap();
+            reoffered.await.unwrap().unwrap();
+            assert!(matches!(
+                admit.await,
+                Err(LedgerError::DeliveryTransition(
+                    TransitionError::InvalidReceiptEvidence
+                ))
+            ));
+            assert!(matches!(
+                f.lifecycle
+                    .bind_delivery_session_for_offer(
+                        "node",
+                        &bind_command,
+                        evidence.clone(),
+                        Some("raw-worker".into()),
+                        Some("old"),
+                        || Ok(())
+                    )
+                    .await,
+                Err(DeliveryReceiptError::Ledger(
+                    LedgerError::DeliveryTransition(
+                        TransitionError::DeliveryOfferGenerationMismatch
+                    )
+                ))
+            ));
+            let new_bind_command = DeliveryCommand {
+                command_id: "race-bind-new",
+                delivery: &delivery,
+                occurred_at: 4,
+            };
+            let new_bind = f
+                .lifecycle
+                .bind_delivery_session_for_offer(
+                    "node",
+                    &new_bind_command,
+                    evidence,
+                    Some("raw-worker".into()),
+                    Some("new"),
+                    || Ok(()),
+                )
+                .await
+                .unwrap();
+            assert_ne!(new_bind, bind);
+            assert!(matches!(
+                f.storage
+                    .append_delivery_input_admission(
+                        &delivery,
+                        "node",
+                        DeliveryInputBinding {
+                            generation: "new",
+                            expected_session_id: "session-worker",
+                            bind_event_id: &bind,
+                        },
+                        (1000, 1000),
+                        || panic!("a superseded Bind cannot authorize input"),
+                    )
+                    .await,
+                Err(LedgerError::DeliveryTransition(
+                    TransitionError::InvalidReceiptEvidence
+                ))
+            ));
+            for expected_permit in [true, false] {
+                let result = f
+                    .storage
+                    .append_delivery_input_admission(
+                        &delivery,
+                        "node",
+                        DeliveryInputBinding {
+                            generation: "new",
+                            expected_session_id: "session-worker",
+                            bind_event_id: &new_bind,
+                        },
+                        (1000, 1000),
+                        || Ok(()),
+                    )
+                    .await;
+                if expected_permit {
+                    assert!(result.unwrap().is_some());
+                } else {
+                    assert!(matches!(
+                        result,
+                        Ok(None)
+                            | Err(LedgerError::DeliveryTransition(
+                                TransitionError::DeliveryInputAlreadyAdmitted
+                            ))
+                    ));
+                }
+            }
+        }
+        let rows = f.storage.read_run_events(&f.run).await.unwrap();
+        let admitted = rows
+            .iter()
+            .filter(|row| {
+                matches!(
+                    row.entry.event.transition,
+                    RunTransition::AdmitDeliveryInput { .. }
+                )
+            })
+            .count();
+        let replaced = rows
+            .iter()
+            .filter(|row| {
+                matches!(
+                    row.entry.event.transition,
+                    RunTransition::ReserveFencedDeliveryOffer {
+                        previous_generation: Some(_),
+                        ..
+                    }
+                )
+            })
+            .count();
+        assert_eq!(
+            (admitted, replaced),
+            if admission_first { (1, 0) } else { (1, 1) }
+        );
+    }
+}
+
+#[tokio::test]
 async fn assignment_dispatch_and_deferral_replay_as_one_command() {
     let fixture = seated_run().await;
     let assignment = |id: &str| Assignment {
