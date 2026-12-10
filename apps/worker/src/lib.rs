@@ -10,7 +10,7 @@ mod observations;
 pub use catalog::product_catalog;
 pub use connection::{
     run_connection, run_connection_with_host, run_connection_with_input_gate,
-    run_connection_with_input_gate_and_receipts,
+    run_connection_with_input_gate_and_receipts, run_connection_with_worker_and_receipts,
 };
 pub use delivery::{
     DeferralReason, DeliveryDisposition, DeliveryInputGate, NativeDelivery, OfferDeferralReason,

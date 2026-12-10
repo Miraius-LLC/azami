@@ -2109,16 +2109,17 @@ mod worker_connection {
         let enrollment = Client::enroll_worker(&fixture.origin, 4_000, grant.pairing_input)
             .await
             .unwrap();
-        let worker = Client::new(
+        let worker_client = Client::new(
             &fixture.origin,
             4_000,
             Credential::Worker(enrollment.credential.clone()),
         )
         .unwrap()
-        .with_delivery_offers()
-        .connect_input_worker(report(), true)
-        .await
-        .unwrap();
+        .with_delivery_offers();
+        let worker = worker_client
+            .connect_input_worker(report(), true)
+            .await
+            .unwrap();
         let target = azami_config::CredentialTarget::new(
             &fixture.origin,
             azami_config::CredentialScope::Worker,
@@ -2852,10 +2853,88 @@ mod worker_connection {
             "{ended_write:?}"
         );
 
+        // Reconcile the already-bound native hook after a server outage.
+        // The existing Received evidence and the terminal Run stay intact.
+        let command_id = format!("hook-turn-started:{delivery}");
+        let mut request = Some(RecordDeliveryReceiptRequest {
+            command_id: command_id.clone(),
+            receipt: DeliveryReceipt {
+                delivery_id: delivery.into(),
+                stage: ReceiptStage::TurnStarted.into(),
+                source: ReceiptSource::AgentHook.into(),
+                ..Default::default()
+            }
+            .into(),
+            hook_evidence: azami_client::DeliveryHookEvidence {
+                session_id: "review-session".into(),
+                token_digest: vec![7; 32],
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        });
+
         herdr.abort();
         assert!(herdr.await.unwrap_err().is_cancelled());
         server.abort();
         assert!(server.await.unwrap_err().is_cancelled());
+        let (received, accepted) = tokio::sync::oneshot::channel();
+        let (stop, shutdown) = tokio::sync::oneshot::channel();
+        let mut received = Some(received);
+        let foreground = azami_worker::run_connection_with_input_gate_and_receipts(
+            &worker_client,
+            azami_config::WorkerDeployment::default().resolve().unwrap(),
+            None,
+            async { shutdown.await.unwrap() },
+            |_| {},
+            async |_, _| panic!("Receipt reconciliation must never send input"),
+            async || match request.take() {
+                Some(request) => {
+                    received.take().unwrap().send(()).unwrap();
+                    Ok(request)
+                }
+                None => std::future::pending().await,
+            },
+        );
+        let mut resumed_server = None;
+        let recover = async {
+            timeout(Duration::from_secs(5), accepted)
+                .await
+                .expect("Worker should accept the local Receipt before connecting")
+                .unwrap();
+            let resumed = fixture.start().await;
+            let sqlite = fixture.database_directory.join("test.db");
+            let ledger = azami_storage::Storage::connect(&format!("sqlite://{}", sqlite.display()))
+                .await
+                .unwrap();
+            let run_id = azami_formation::RunId(run.into());
+            timeout(Duration::from_secs(10), async {
+                loop {
+                    let events = ledger.read_run_events(&run_id).await.unwrap();
+                    let mut receipts = events
+                        .iter()
+                        .filter(|row| row.entry.command_id.as_deref() == Some(command_id.as_str()));
+                    if let Some(receipt) = receipts.next() {
+                        assert!(matches!(
+                            receipt.entry.event.transition,
+                            azami_formation::RunTransition::RecordDeliveryReceipt { .. }
+                        ));
+                        assert!(receipts.next().is_none(), "Receipt was written twice");
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("the original Receipt should persist after reconnecting");
+            stop.send(()).unwrap();
+            resumed_server = Some(resumed);
+        };
+        let (result, ()) = tokio::join!(foreground, recover);
+        result.unwrap();
+        let resumed = resumed_server.unwrap();
+        resumed.abort();
+        assert!(resumed.await.unwrap_err().is_cancelled());
     }
 
     #[cfg(unix)]

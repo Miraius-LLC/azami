@@ -516,7 +516,6 @@ async fn run_worker(
             let delivery_budget =
                 std::time::Duration::from_millis(settings.delivery_deadline_ms.value.get());
             let client = client.with_delivery_offers();
-            let worker = std::sync::Mutex::new(None::<azami_client::ConnectedWorker>);
             #[cfg(unix)]
             let (hook_listener, hook_deadline) = {
                 let listener = azami_worker::hook_receipts::Listener::bind(&receipt_socket)
@@ -545,33 +544,25 @@ async fn run_worker(
                 #[cfg(not(unix))]
                 std::future::pending().await
             };
-            let result = azami_worker::run_connection_with_input_gate_and_receipts(
+            let result = azami_worker::run_connection_with_worker_and_receipts(
                 &client,
                 timing,
                 observation_host,
                 shutdown,
-                |connected| {
-                    *worker.lock().expect("Worker connection mutex") = Some(connected.clone());
-                },
-                async |_gate, delivery| {
-                    let connected = worker
-                        .lock()
-                        .expect("Worker connection mutex")
-                        .clone()
-                        .ok_or(ClientError::ProtocolIncompatible)?;
+                async |connected, _gate, delivery| {
                     #[cfg(unix)]
                     if let Some(host) = host.as_deref() {
                         return azami_worker::native_input::handle_offer(
                             host,
                             &runtime_catalog,
-                            &connected,
+                            connected,
                             _gate,
                             delivery,
                             delivery_budget,
                         )
                         .await;
                     }
-                    azami_worker::defer_unroutable_offer(&connected, delivery).await
+                    azami_worker::defer_unroutable_offer(connected, delivery).await
                 },
                 receive_receipt,
             )

@@ -19,6 +19,7 @@
 
 Integration admission from task 2.3.2a moved to [manual Integration task 2.5](../record-manual-integration/tasks.md#2-verify-and-record-manual-integration).
 
+- [x] 2.3.2g Retain accepted hook Receipts through subscription disconnects and resume pending submissions with their original command IDs after reconnecting.
 - [x] 2.3.3 Store bounded report bodies separately from replay facts. Gate the versioned Event payload on reader capability, preserve metadata-only reports, and expose available content to authorized Assignment report readers.
 
 ## 3. Failure handling and verification
@@ -40,8 +41,8 @@ Integration admission from task 2.3.2a moved to [manual Integration task 2.5](..
 - [ ] 2.3.2d (Post-release Worker shutdown) Finish reading already accepted local hook connections before disconnecting.
 - [ ] 2.3.2e (Post-release concurrency) Isolate Worker heartbeat processing from other Nodes waiting for the Delivery writer.
 - [ ] 2.3.2f (Post-release reader registry) Keep reader codec gating conservative when the database wall clock jumps forward.
-- [ ] 2.3.2g (Post-release receipt recovery) Retain accepted hook Receipts through subscription disconnects and resume pending submissions with their original command IDs after reconnecting.
 - [ ] 2.3.2h (Post-release reader compatibility) Hold terminal Run Receipts while the reader registry blocks the event version, and continue heartbeats and unrelated Receipt processing.
+- [ ] 2.3.2i (v0.0.3 receipt durability) Persist accepted hook Receipts across Worker process restarts and replay them with their original command IDs. When evidence is unavailable after a restart, leave the outcome unknown and do not repeat input.
 
 Former task 1.5 (Shipper declaration, start/replay, and host workflow
 validation) moved to

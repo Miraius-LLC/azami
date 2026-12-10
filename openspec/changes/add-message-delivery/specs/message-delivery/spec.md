@@ -114,6 +114,12 @@ Receipt SHALL retain its source. Unsupported stages remain unconfirmed.
 - **THEN** the Worker reports `turn_started` with agent-hook provenance
 - **AND** it leaves `received` unconfirmed unless the Worker independently verified pane handoff
 
+#### Scenario: Preserve a hook Receipt across a connection failure
+
+- **WHEN** the Worker accepts a complete hook Receipt while disconnected, or loses the connection or acknowledgment before the server confirms the Receipt
+- **THEN** the running Worker retains that Receipt and submits it after reconnecting using its original command ID and evidence
+- **AND** retries record the Receipt at most once without submitting input again
+
 #### Scenario: Observe an acceptance signal without a hook receipt
 
 - **WHEN** a runtime or transport reports acceptance but no matching agent hook receipt is available
