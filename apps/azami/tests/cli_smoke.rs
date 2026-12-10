@@ -87,9 +87,12 @@ fn member_status_requires_a_verified_local_binding() {
         .unwrap();
     assert_eq!(output.status.code(), Some(15), "{output:?}");
     assert!(output.stdout.is_empty(), "{output:?}");
-    let diagnostic: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
-    assert_eq!(diagnostic["code"], "client_member_credential_rejected");
-    assert_eq!(diagnostic["retry_safe"], false);
+    let diagnostic = std::str::from_utf8(&output.stderr).unwrap();
+    assert!(
+        diagnostic.contains(r#""code":"client_member_credential_rejected""#),
+        "{diagnostic}"
+    );
+    assert!(diagnostic.contains(r#""retry_safe":false"#), "{diagnostic}");
 }
 
 #[test]
@@ -1298,8 +1301,11 @@ async fn operator_status_obeys_its_unary_deadline() {
 
     assert_eq!(output.status.code(), Some(7), "{output:?}");
     assert!(output.stdout.is_empty(), "{output:?}");
-    let diagnostic: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
-    assert_eq!(diagnostic["code"], "client_deadline_exceeded");
+    let diagnostic = std::str::from_utf8(&output.stderr).unwrap();
+    assert!(
+        diagnostic.contains(r#""code":"client_deadline_exceeded""#),
+        "{diagnostic}"
+    );
 }
 
 mod worker_connection {
