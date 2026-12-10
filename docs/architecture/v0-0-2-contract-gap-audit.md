@@ -68,7 +68,7 @@ packaging and provide no evidence for the live Run acceptance cases.
 [roadmap-acceptance]: ../roadmap/v0-0-2.md#6-acceptance-and-latency
 [plugin]: ../../openspec/changes/extend-plugin-host-services/specs/plugin-host-services/spec.md
 [delivery]: ../../openspec/changes/add-message-delivery/specs/message-delivery/spec.md
-[delivery-decision]: ../experiments/decisions/worker-message-delivery.md#quota-notices
+[delivery-decision]: ../experiments/decisions/worker-message-delivery.md#quota-notices-after-v002
 [delivery-design]: ../../openspec/changes/add-message-delivery/design.md
 [lifecycle]: ../../openspec/changes/extend-run-lifecycle/specs/formation-run-lifecycle/spec.md
 [lifecycle-design]: ../../openspec/changes/extend-run-lifecycle/design.md
