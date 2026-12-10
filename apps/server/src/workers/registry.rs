@@ -1,0 +1,969 @@
+//! Worker generations, observation projections, and Delivery subscriptions.
+
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, MutexGuard},
+    time::Duration,
+};
+
+use azami_application::{DeliveryCommand, DeliveryReceiptError, RunLifecycle};
+use azami_formation::{DeliveryDeferralReason, DeliveryId, SeatBinding};
+use azami_protocol::{
+    WORKER_DELIVERY_INPUT_CAPABILITY, WORKER_DELIVERY_OFFERS_CAPABILITY,
+    WORKER_DELIVERY_RECEIPTS_CAPABILITY, WORKER_OBSERVATIONS_CAPABILITY,
+    azami::v1::{
+        Delivery, ObservationContinuityReason, ObservationFreshness, ObservedPane, ObservedSession,
+        PickerPaneObservation, ReportObservationsRequest, ReportObservationsResponse, SeatingIssue,
+        SeatingIssueReason, SeatingRecoveryAction, WorkerResources, report_observations_request,
+        report_observations_response,
+    },
+};
+use azami_storage::LedgerError;
+use connectrpc::{ConnectError, ErrorDetail, ServiceStream};
+use tokio::{
+    sync::{mpsc, watch},
+    time::{Instant, sleep_until},
+};
+
+use crate::observations::{
+    BindingRevision, ObservationProjection, ObservationReport, PaneObservation, PaneView,
+    ReportOutcome, SessionObservation,
+};
+
+use super::{delivery_receipt_error, now_ms};
+
+/// Keeps the active generation and its observation view together for each Node.
+pub struct WorkerConnections {
+    nodes: Mutex<HashMap<String, Node>>,
+    input_admissions: Mutex<HashMap<DeliveryId, Instant>>,
+    pub(super) lease_timeout: Duration,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SeatingBindingRejection {
+    IdentityPending,
+    Ineligible,
+}
+
+impl SeatingBindingRejection {
+    pub(crate) fn into_rpc_error(self) -> ConnectError {
+        let error = ConnectError::failed_precondition("target_session_ineligible");
+        match self {
+            Self::IdentityPending => error.with_detail(ErrorDetail::from_message(
+                "azami.v1.SeatingIssue",
+                &identity_pending_issue(),
+            )),
+            Self::Ineligible => error,
+        }
+    }
+}
+
+fn identity_pending_issue() -> SeatingIssue {
+    SeatingIssue {
+        reason: SeatingIssueReason::IdentityPending.into(),
+        recovery_action: SeatingRecoveryAction::InteractWithAgent.into(),
+        ..Default::default()
+    }
+}
+
+pub(crate) struct AssignmentOfferReservation {
+    pub(crate) generation: String,
+    destination: SeatBinding,
+    revision: BindingRevision,
+    permit: mpsc::OwnedPermit<Delivery>,
+}
+
+struct Node {
+    projection: ObservationProjection,
+    connection: Option<Connection>,
+}
+
+impl Node {
+    fn has_live_connection(&self, now: Instant) -> bool {
+        self.connection
+            .as_ref()
+            .is_some_and(|connection| *connection.deadline.borrow() > now)
+    }
+}
+
+struct Connection {
+    generation: String,
+    deadline: watch::Sender<Instant>,
+    resources: WorkerResources,
+    capabilities: Vec<String>,
+    deliveries: Option<mpsc::Sender<Delivery>>,
+}
+
+impl WorkerConnections {
+    pub(crate) fn new(lease_timeout: Duration) -> Self {
+        Self {
+            nodes: Mutex::default(),
+            input_admissions: Mutex::default(),
+            lease_timeout,
+        }
+    }
+
+    pub(crate) fn connect(
+        &self,
+        node_id: &str,
+        generation: &str,
+        resources: WorkerResources,
+        capabilities: Vec<String>,
+    ) {
+        let mut nodes = self.nodes();
+        let node = nodes.entry(node_id.to_owned()).or_insert_with(|| Node {
+            projection: ObservationProjection::new(node_id, generation),
+            connection: None,
+        });
+        node.projection.reconnect(generation);
+        node.connection = Some(Connection {
+            generation: generation.to_owned(),
+            deadline: watch::Sender::new(Instant::now() + self.lease_timeout),
+            resources,
+            capabilities,
+            deliveries: None,
+        });
+    }
+
+    pub(crate) fn renew(&self, node_id: &str, generation: &str) -> Result<(), ConnectError> {
+        let mut nodes = self.nodes();
+        let connection = current(&mut nodes, node_id, generation)?;
+        connection
+            .deadline
+            .send_replace(Instant::now() + self.lease_timeout);
+        Ok(())
+    }
+
+    pub(crate) fn subscribe(
+        self: &Arc<Self>,
+        node_id: &str,
+        generation: &str,
+    ) -> Result<ServiceStream<Delivery>, ConnectError> {
+        let subscription = {
+            let mut nodes = self.nodes();
+            let connection = current(&mut nodes, node_id, generation)?;
+            if connection.deliveries.is_some() {
+                return Err(ConnectError::already_exists("Worker is already subscribed"));
+            }
+            let (deliveries, receiver) = mpsc::channel(1);
+            connection.deliveries = Some(deliveries);
+            Subscription {
+                owner: Arc::clone(self),
+                node_id: node_id.to_owned(),
+                generation: generation.to_owned(),
+                deadline: connection.deadline.subscribe(),
+                receiver,
+            }
+        };
+        Ok(Box::pin(futures_util::stream::unfold(
+            subscription,
+            |mut subscription| async move {
+                let delivery = subscription.receive().await?;
+                Some((Ok(delivery), subscription))
+            },
+        )))
+    }
+
+    // Exercise the underlying stream in tests without an Assignment.
+    #[cfg(test)]
+    fn send_test_delivery(&self, node_id: &str, generation: &str, delivery: Delivery) -> bool {
+        current(&mut self.nodes(), node_id, generation)
+            .ok()
+            .and_then(|connection| connection.deliveries.as_ref())
+            .is_some_and(|stream| stream.try_send(delivery).is_ok())
+    }
+
+    pub(crate) fn reserve_assignment_offer(
+        &self,
+        destination: &SeatBinding,
+    ) -> Result<AssignmentOfferReservation, DeliveryDeferralReason> {
+        let nodes = self.nodes();
+        let now = Instant::now();
+        let node = nodes
+            .get(&destination.node_id)
+            .filter(|node| node.has_live_connection(now))
+            .ok_or(DeliveryDeferralReason::WorkerUnavailable)?;
+        let connection = node
+            .connection
+            .as_ref()
+            .filter(|connection| {
+                connection
+                    .capabilities
+                    .iter()
+                    .any(|id| id == WORKER_DELIVERY_OFFERS_CAPABILITY)
+            })
+            .ok_or(DeliveryDeferralReason::WorkerUnavailable)?;
+        if !connection
+            .capabilities
+            .iter()
+            .any(|id| id == WORKER_DELIVERY_INPUT_CAPABILITY)
+        {
+            return Err(DeliveryDeferralReason::NoEligibleNativeRoute);
+        }
+        if !node.projection.is_current() {
+            return Err(DeliveryDeferralReason::ObservationUnavailable);
+        }
+        let revision = node
+            .projection
+            .current_binding_revision(
+                &destination.node_id,
+                &destination.pane_id,
+                &destination.session_id,
+            )
+            .ok_or(DeliveryDeferralReason::BindingChanged)?
+            .clone();
+        let sender = connection
+            .deliveries
+            .as_ref()
+            .ok_or(DeliveryDeferralReason::WorkerUnavailable)?;
+        let permit = sender
+            .clone()
+            .try_reserve_owned()
+            .map_err(|_| DeliveryDeferralReason::WorkerUnavailable)?;
+        Ok(AssignmentOfferReservation {
+            generation: connection.generation.clone(),
+            destination: destination.clone(),
+            revision,
+            permit,
+        })
+    }
+
+    pub(crate) async fn dispatch_assignment_offer(
+        &self,
+        lifecycle: &RunLifecycle,
+        reservation: AssignmentOfferReservation,
+        offer: Delivery,
+    ) -> Result<(), ConnectError> {
+        let AssignmentOfferReservation {
+            destination,
+            generation,
+            revision,
+            permit,
+        } = reservation;
+        let delivery = DeliveryId(offer.delivery_id.clone());
+        let reason = {
+            let nodes = self.nodes();
+            let Some(node) = nodes.get(&destination.node_id).filter(|node| {
+                node.has_live_connection(Instant::now())
+                    && node
+                        .connection
+                        .as_ref()
+                        .is_some_and(|connection| connection.generation == generation)
+            }) else {
+                // The reserved generation disappeared. Leave the committed offer pending.
+                return Ok(());
+            };
+            if !node.projection.is_current() {
+                DeliveryDeferralReason::ObservationUnavailable
+            } else if node.projection.current_binding_revision(
+                &destination.node_id,
+                &destination.pane_id,
+                &destination.session_id,
+            ) == Some(&revision)
+            {
+                permit.send(offer);
+                return Ok(());
+            } else {
+                DeliveryDeferralReason::BindingChanged
+            }
+        };
+        drop(permit);
+        lifecycle
+            .defer_delivery_checked(
+                &destination.node_id,
+                &DeliveryCommand {
+                    delivery: &delivery,
+                    // The deferred Event is keyed by Delivery, independently of this request ID.
+                    command_id: "server-binding-check",
+                    occurred_at: now_ms()?,
+                },
+                &generation,
+                reason,
+                None,
+                || self.confirm_delivery_generation(&destination.node_id, &generation),
+            )
+            .await
+            .map(|_| ())
+            .or_else(|error| match error {
+                DeliveryReceiptError::Ledger(LedgerError::WorkerDeliveryConnectionExpired) => {
+                    Ok(())
+                }
+                error => Err(delivery_receipt_error(error)),
+            })
+    }
+
+    /// Return the resource report for a current Worker generation.
+    pub fn resources(
+        &self,
+        node_id: &str,
+        generation: &str,
+    ) -> Result<WorkerResources, ConnectError> {
+        Ok(current(&mut self.nodes(), node_id, generation)?
+            .resources
+            .clone())
+    }
+
+    /// Return the capabilities advertised by this Worker generation.
+    pub fn capabilities(
+        &self,
+        node_id: &str,
+        generation: &str,
+    ) -> Result<Vec<String>, ConnectError> {
+        Ok(current(&mut self.nodes(), node_id, generation)?
+            .capabilities
+            .clone())
+    }
+
+    pub(super) fn with_active_projection<T>(
+        &self,
+        node_id: &str,
+        read: impl FnOnce(&str, &ObservationProjection) -> T,
+    ) -> Option<T> {
+        let nodes = self.nodes();
+        let node = nodes.get(node_id)?;
+        let connection = node.connection.as_ref()?;
+        (*connection.deadline.borrow() > Instant::now())
+            .then(|| read(&connection.generation, &node.projection))
+    }
+
+    pub(crate) fn picker_observations(&self) -> Vec<PickerPaneObservation> {
+        let nodes = self.nodes();
+        let now = Instant::now();
+        let mut observations = Vec::new();
+        for (node_id, node) in nodes.iter() {
+            let current = node.projection.is_current() && node.has_live_connection(now);
+            let freshness = if current {
+                ObservationFreshness::Current
+            } else {
+                ObservationFreshness::Stale
+            };
+            observations.extend(node.projection.panes().map(|pane| {
+                let observation = &pane.observation;
+                PickerPaneObservation {
+                    node_id: node_id.clone(),
+                    pane: ObservedPane {
+                        pane_id: observation.pane_id.clone(),
+                        label: observation.label.clone(),
+                        session: observation
+                            .session
+                            .as_ref()
+                            .map(|session| ObservedSession {
+                                session_id: session.session_id.clone(),
+                                agent_runtime_id: session.agent_runtime_id.clone(),
+                                activity: session.activity.clone(),
+                                ..Default::default()
+                            })
+                            .into(),
+                        ..Default::default()
+                    }
+                    .into(),
+                    freshness: freshness.into(),
+                    binding_revision: (current && observation.session.is_some())
+                        .then(|| pane.revision.opaque_token()),
+                    seating_issue: (current && observation.session.is_none())
+                        .then(identity_pending_issue)
+                        .into(),
+                    ..Default::default()
+                }
+            }));
+        }
+        observations.sort_unstable_by(|left, right| {
+            (&left.node_id, &left.pane.pane_id).cmp(&(&right.node_id, &right.pane.pane_id))
+        });
+        observations
+    }
+
+    pub(crate) fn check_seating_bindings(
+        &self,
+        targets: &[(SeatBinding, String)],
+    ) -> Result<(), SeatingBindingRejection> {
+        let nodes = self.nodes();
+        let now = Instant::now();
+        for (binding, expected) in targets {
+            let node = nodes
+                .get(&binding.node_id)
+                .filter(|node| node.has_live_connection(now))
+                .ok_or(SeatingBindingRejection::Ineligible)?;
+            match node.projection.pane(&binding.pane_id) {
+                PaneView::Current(pane) if pane.observation.session.is_none() => {
+                    return Err(SeatingBindingRejection::IdentityPending);
+                }
+                PaneView::Current(_)
+                    if node
+                        .projection
+                        .current_binding_revision(
+                            &binding.node_id,
+                            &binding.pane_id,
+                            &binding.session_id,
+                        )
+                        .is_some_and(|revision| revision.opaque_token() == *expected) => {}
+                _ => return Err(SeatingBindingRejection::Ineligible),
+            }
+        }
+        Ok(())
+    }
+
+    fn note_input_admission(&self, delivery: &DeliveryId, now: Instant) {
+        self.input_admissions
+            .lock()
+            .expect("Delivery lease mutex")
+            .entry(delivery.clone())
+            .or_insert(now);
+    }
+
+    pub(super) fn observe_committed_input_admission(
+        &self,
+        delivery: &DeliveryId,
+        committed: Result<Option<String>, LedgerError>,
+        now: impl FnOnce() -> Instant,
+    ) -> Result<Option<String>, LedgerError> {
+        let event = committed?;
+        if event.is_some() {
+            self.note_input_admission(delivery, now());
+        }
+        Ok(event)
+    }
+
+    pub(crate) fn forget_input_admission(&self, delivery: &DeliveryId) {
+        self.input_admissions
+            .lock()
+            .expect("Delivery lease mutex")
+            .remove(delivery);
+    }
+
+    pub(crate) fn confirm_input_lease(
+        &self,
+        delivery: &DeliveryId,
+        admitted_at: i64,
+        wall_deadline: i64,
+        wall_now: i64,
+        monotonic_now: Instant,
+    ) -> Result<(), LedgerError> {
+        let wait_ms = wall_deadline
+            .checked_sub(admitted_at)
+            .and_then(|ms| u64::try_from(ms).ok())
+            .filter(|ms| *ms > 0)
+            .ok_or(LedgerError::InvalidEvent)?;
+        let observed = *self
+            .input_admissions
+            .lock()
+            .expect("Delivery lease mutex")
+            .entry(delivery.clone())
+            .or_insert(monotonic_now);
+        // After restart, the first observation follows durable admission, so
+        // waiting a complete period is conservative for any original Worker.
+        let remaining = Duration::from_millis(wait_ms)
+            .saturating_sub(monotonic_now.saturating_duration_since(observed));
+        if remaining.is_zero() {
+            return Ok(());
+        }
+        let remaining_ms = i64::try_from(remaining.as_millis())
+            .ok()
+            .and_then(|ms| ms.checked_add(1))
+            .ok_or(LedgerError::InvalidEvent)?;
+        let abandon_after_ms = wall_now
+            .checked_add(remaining_ms)
+            .ok_or(LedgerError::InvalidEvent)?
+            .max(wall_deadline);
+        Err(LedgerError::DeliveryTransition(
+            azami_formation::TransitionError::DeliveryInputLeaseActive { abandon_after_ms },
+        ))
+    }
+
+    pub(super) fn confirm_delivery_generation(
+        &self,
+        node: &str,
+        generation: &str,
+    ) -> Result<(), LedgerError> {
+        current(&mut self.nodes(), node, generation)
+            .map(|_| ())
+            .map_err(|_| LedgerError::WorkerDeliveryConnectionExpired)
+    }
+
+    pub(super) fn confirm_input_subscription(
+        &self,
+        node: &str,
+        generation: &str,
+    ) -> Result<(), LedgerError> {
+        let mut nodes = self.nodes();
+        let connection = current(&mut nodes, node, generation)
+            .map_err(|_| LedgerError::WorkerDeliveryConnectionExpired)?;
+        if connection
+            .deliveries
+            .as_ref()
+            .is_none_or(mpsc::Sender::is_closed)
+        {
+            return Err(LedgerError::WorkerDeliveryConnectionExpired);
+        }
+        Ok(())
+    }
+
+    pub(super) fn require_receipt_connection(
+        &self,
+        node: &str,
+        generation: &str,
+        requires_hook_support: bool,
+    ) -> Result<(), ConnectError> {
+        let mut nodes = self.nodes();
+        let connection = current(&mut nodes, node, generation).map_err(|_| {
+            delivery_receipt_error(LedgerError::WorkerDeliveryConnectionExpired.into())
+        })?;
+        if requires_hook_support
+            && !connection
+                .capabilities
+                .iter()
+                .any(|capability| capability == WORKER_DELIVERY_RECEIPTS_CAPABILITY)
+        {
+            return Err(ConnectError::failed_precondition(
+                "Worker Delivery receipt capability required",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn report_observations(
+        &self,
+        node_id: &str,
+        request: ReportObservationsRequest,
+    ) -> Result<ReportObservationsResponse, ConnectError> {
+        let mut nodes = self.nodes();
+        let generation = &request.connection_generation;
+        let connection = current(&mut nodes, node_id, generation)?;
+        if !connection
+            .capabilities
+            .iter()
+            .any(|capability| capability == WORKER_OBSERVATIONS_CAPABILITY)
+        {
+            return Err(ConnectError::failed_precondition(
+                "Worker observation capability required",
+            ));
+        }
+
+        use report_observations_request::Report;
+        let report = match request.report {
+            Some(Report::Snapshot(snapshot)) => ObservationReport::Snapshot(
+                snapshot.panes.into_iter().map(projectable_pane).collect(),
+            ),
+            Some(Report::PaneUpdated(pane)) => {
+                ObservationReport::PaneUpdated(projectable_pane(*pane))
+            }
+            Some(Report::PaneRemovedId(id)) => ObservationReport::PaneRemoved(id),
+            Some(Report::ContinuityLost(lost))
+                if matches!(
+                    lost.reason.as_known(),
+                    Some(
+                        ObservationContinuityReason::Gap
+                            | ObservationContinuityReason::Disconnected
+                    )
+                ) =>
+            {
+                ObservationReport::ContinuityLost
+            }
+            _ => {
+                return Err(ConnectError::invalid_argument(
+                    "Invalid Worker observation report",
+                ));
+            }
+        };
+
+        use report_observations_response::Outcome;
+        let node = nodes.get_mut(node_id).ok_or_else(|| {
+            ConnectError::failed_precondition("Worker connection is no longer current")
+        })?;
+        let outcome = match node
+            .projection
+            .report(node_id, generation, request.sequence, report)
+        {
+            ReportOutcome::Accepted => Outcome::AcceptedSequence(request.sequence),
+            ReportOutcome::SnapshotRequired => Outcome::SnapshotRequired(Box::default()),
+            ReportOutcome::WrongConnection => {
+                return Err(ConnectError::failed_precondition(
+                    "Worker connection is no longer current",
+                ));
+            }
+            ReportOutcome::Superseded | ReportOutcome::ConflictingSequence => {
+                return Err(ConnectError::aborted(
+                    "Worker observation sequence is no longer current",
+                ));
+            }
+            ReportOutcome::InvalidReport => {
+                return Err(ConnectError::invalid_argument(
+                    "Invalid Worker observation report",
+                ));
+            }
+        };
+        Ok(ReportObservationsResponse {
+            outcome: Some(outcome),
+            ..Default::default()
+        })
+    }
+
+    pub(crate) fn disconnect(&self, node_id: &str, generation: &str) {
+        if let Some(node) = self.nodes().get_mut(node_id)
+            && node
+                .connection
+                .as_ref()
+                .is_some_and(|connection| connection.generation == generation)
+        {
+            node.projection.expire(generation);
+            node.connection = None;
+        }
+    }
+
+    pub(crate) fn revoke(&self, node_id: &str) {
+        self.nodes().remove(node_id);
+    }
+
+    fn nodes(&self) -> MutexGuard<'_, HashMap<String, Node>> {
+        self.nodes.lock().expect("Worker connections mutex")
+    }
+}
+
+fn projectable_pane(pane: ObservedPane) -> PaneObservation {
+    PaneObservation {
+        pane_id: pane.pane_id,
+        label: pane.label,
+        session: pane
+            .session
+            .into_option()
+            .map(|session| SessionObservation {
+                session_id: session.session_id,
+                agent_runtime_id: session.agent_runtime_id,
+                activity: session.activity,
+            }),
+    }
+}
+
+fn current<'a>(
+    nodes: &'a mut HashMap<String, Node>,
+    node_id: &str,
+    generation: &str,
+) -> Result<&'a mut Connection, ConnectError> {
+    let fenced = || ConnectError::failed_precondition("Worker connection is no longer current");
+    let node = nodes.get_mut(node_id).ok_or_else(fenced)?;
+    let connection = node.connection.as_ref().ok_or_else(fenced)?;
+    if connection.generation != generation {
+        return Err(fenced());
+    }
+    if *connection.deadline.borrow() <= Instant::now() {
+        node.projection.expire(generation);
+        node.connection = None;
+        return Err(fenced());
+    }
+    node.connection.as_mut().ok_or_else(fenced)
+}
+
+struct Subscription {
+    owner: Arc<WorkerConnections>,
+    node_id: String,
+    generation: String,
+    deadline: watch::Receiver<Instant>,
+    receiver: mpsc::Receiver<Delivery>,
+}
+
+impl Subscription {
+    async fn receive(&mut self) -> Option<Delivery> {
+        loop {
+            let deadline = *self.deadline.borrow_and_update();
+            tokio::select! {
+                biased;
+                changed = self.deadline.changed() => changed.ok()?,
+                () = sleep_until(deadline) => return None,
+                offer = self.receiver.recv() => return offer,
+            }
+        }
+    }
+}
+
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        self.owner.disconnect(&self.node_id, &self.generation);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use azami_protocol::WORKER_CONNECTION_CAPABILITY;
+    use futures_util::StreamExt as _;
+
+    #[test]
+    fn no_binding_revision_is_returned_after_the_worker_lease_expires() {
+        use azami_formation::SeatBinding;
+
+        use crate::observations::{ObservationReport, PaneObservation, SessionObservation};
+
+        let lifetime = Duration::from_secs(1);
+        let connections = WorkerConnections::new(lifetime);
+        let binding = SeatBinding {
+            node_id: "node".into(),
+            pane_id: "pane".into(),
+            session_id: "session".into(),
+        };
+        connections.connect("node", "generation", WorkerResources::default(), vec![]);
+        let report = ObservationReport::Snapshot(vec![PaneObservation {
+            pane_id: binding.pane_id.clone(),
+            label: None,
+            session: Some(SessionObservation {
+                session_id: binding.session_id.clone(),
+                agent_runtime_id: None,
+                activity: None,
+            }),
+        }]);
+        connections
+            .nodes()
+            .get_mut("node")
+            .unwrap()
+            .projection
+            .report("node", "generation", 1, report);
+
+        let revision = connections.picker_observations()[0]
+            .binding_revision
+            .clone()
+            .unwrap();
+        let targets = [(binding, revision)];
+        assert_eq!(connections.check_seating_bindings(&targets), Ok(()));
+        connections.nodes()["node"]
+            .connection
+            .as_ref()
+            .unwrap()
+            .deadline
+            .send_replace(Instant::now());
+        assert_eq!(
+            connections.check_seating_bindings(&targets),
+            Err(SeatingBindingRejection::Ineligible)
+        );
+        let retained = connections.picker_observations();
+        assert_eq!(
+            retained[0].freshness.as_known(),
+            Some(ObservationFreshness::Stale)
+        );
+        assert_eq!(retained[0].binding_revision, None);
+    }
+
+    #[tokio::test]
+    async fn an_old_subscribed_worker_cannot_reserve_assignment_input() {
+        let connections = Arc::new(WorkerConnections::new(Duration::from_secs(30)));
+        connections.connect(
+            "node",
+            "legacy",
+            WorkerResources::default(),
+            vec![WORKER_DELIVERY_OFFERS_CAPABILITY.into()],
+        );
+        let _subscription = connections.subscribe("node", "legacy").unwrap();
+        assert!(matches!(
+            connections.reserve_assignment_offer(&SeatBinding {
+                node_id: "node".into(),
+                pane_id: "pane".into(),
+                session_id: "session".into(),
+            }),
+            Err(DeliveryDeferralReason::NoEligibleNativeRoute)
+        ));
+    }
+
+    #[test]
+    fn failed_admission_commit_does_not_start_the_next_permits_lease() {
+        let connections = WorkerConnections::new(Duration::from_secs(5));
+        let delivery = DeliveryId("delivery".into());
+        assert_eq!(
+            connections.observe_committed_input_admission(
+                &delivery,
+                Err(LedgerError::Write),
+                || panic!("a failed commit has no admission timestamp"),
+            ),
+            Err(LedgerError::Write),
+        );
+        assert_eq!(
+            connections.observe_committed_input_admission(&delivery, Ok(None), || panic!(
+                "a missing Delivery has no admission timestamp"
+            ),),
+            Ok(None),
+        );
+        let committed_at = Instant::now() + Duration::from_secs(10);
+        assert_eq!(
+            connections.observe_committed_input_admission(
+                &delivery,
+                Ok(Some("event".into())),
+                || committed_at,
+            ),
+            Ok(Some("event".into()))
+        );
+
+        let wall_clock_after_jump = 30_000;
+        let check = |now| {
+            connections.confirm_input_lease(&delivery, 10_000, 16_001, wall_clock_after_jump, now)
+        };
+        assert!(matches!(
+            check(committed_at + Duration::from_secs(1)),
+            Err(LedgerError::DeliveryTransition(
+                azami_formation::TransitionError::DeliveryInputLeaseActive { .. }
+            ))
+        ));
+        assert_eq!(check(committed_at + Duration::from_millis(6001)), Ok(()));
+    }
+
+    #[test]
+    fn wall_clock_jump_cannot_expire_a_live_or_rediscovered_input_permit() {
+        let issued = Instant::now();
+        let delivery = DeliveryId("delivery".into());
+        let original = WorkerConnections::new(Duration::from_secs(5));
+        original.note_input_admission(&delivery, issued);
+        let restarted = WorkerConnections::new(Duration::from_secs(5));
+        let rediscovered = issued + Duration::from_millis(800);
+        let wall_jump = 20_000;
+        for (connections, observed) in [(&original, issued), (&restarted, rediscovered)] {
+            let check = |now| connections.confirm_input_lease(&delivery, 100, 6101, wall_jump, now);
+            assert!(
+                matches!(check(observed), Err(LedgerError::DeliveryTransition(
+                azami_formation::TransitionError::DeliveryInputLeaseActive { abandon_after_ms }
+            )) if abandon_after_ms > wall_jump)
+            );
+            assert!(check(observed + Duration::from_millis(6000)).is_err());
+            assert_eq!(check(observed + Duration::from_millis(6001)), Ok(()));
+        }
+    }
+
+    #[tokio::test]
+    async fn only_the_current_subscribed_worker_receives_offers() {
+        let connections = Arc::new(WorkerConnections::new(Duration::from_secs(1)));
+        let resources = WorkerResources {
+            logical_cpus: Some(2),
+            ..WorkerResources::default()
+        };
+        connections.connect(
+            "node",
+            "before",
+            resources.clone(),
+            vec![WORKER_CONNECTION_CAPABILITY.into()],
+        );
+        assert_eq!(
+            connections.capabilities("node", "before").unwrap(),
+            [WORKER_CONNECTION_CAPABILITY]
+        );
+        assert_eq!(connections.resources("node", "before").unwrap(), resources);
+        assert!(!connections.send_test_delivery("node", "before", Delivery::default()));
+        let mut before = connections.subscribe("node", "before").unwrap();
+        assert!(connections.send_test_delivery("node", "before", Delivery::default()));
+        connections.connect("node", "after", resources, Vec::new());
+        assert!(connections.capabilities("node", "before").is_err());
+        assert!(
+            connections
+                .capabilities("node", "after")
+                .unwrap()
+                .is_empty()
+        );
+        assert!(before.next().await.is_none());
+        assert!(!connections.send_test_delivery("node", "before", Delivery::default()));
+
+        let mut after = connections.subscribe("node", "after").unwrap();
+        assert!(connections.send_test_delivery("node", "after", Delivery::default()));
+        assert!(after.next().await.unwrap().is_ok());
+        drop(after);
+        assert!(!connections.send_test_delivery("node", "after", Delivery::default()));
+        assert!(connections.renew("node", "after").is_err());
+    }
+    #[tokio::test]
+    async fn worker_observation_transport_reuses_projection_and_fences_old_generations() {
+        use crate::observations::PaneView;
+        use azami_protocol::azami::v1::{ObservationContinuityLost, ObservationSnapshot};
+
+        let connections = WorkerConnections::new(Duration::from_secs(10));
+        let connect = |generation: &str| {
+            connections.connect(
+                "node",
+                generation,
+                WorkerResources::default(),
+                vec![
+                    WORKER_CONNECTION_CAPABILITY.into(),
+                    WORKER_OBSERVATIONS_CAPABILITY.into(),
+                ],
+            );
+        };
+        use report_observations_request::Report;
+        use report_observations_response::Outcome;
+        let report = |generation: &str, sequence: u64, report: Report| {
+            connections.report_observations(
+                "node",
+                ReportObservationsRequest {
+                    connection_generation: generation.into(),
+                    sequence,
+                    report: Some(report),
+                    ..Default::default()
+                },
+            )
+        };
+        let snapshot = |label: &str| {
+            Report::Snapshot(Box::new(ObservationSnapshot {
+                panes: vec![ObservedPane {
+                    pane_id: "pane".into(),
+                    label: Some(label.into()),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }))
+        };
+        connections.connect(
+            "node",
+            "legacy",
+            WorkerResources::default(),
+            vec![WORKER_CONNECTION_CAPABILITY.into()],
+        );
+        assert_eq!(
+            report("legacy", 1, snapshot("legacy")).unwrap_err().code,
+            connectrpc::ErrorCode::FailedPrecondition,
+        );
+        connect("first");
+        assert!(matches!(
+            connections.nodes()["node"].projection.pane("pane"),
+            PaneView::Unavailable,
+        ));
+        assert!(matches!(
+            report("first", 1, snapshot("initial")).unwrap().outcome,
+            Some(Outcome::AcceptedSequence(1)),
+        ));
+        let loss = Report::ContinuityLost(Box::new(ObservationContinuityLost {
+            reason: ObservationContinuityReason::Gap.into(),
+            ..Default::default()
+        }));
+        assert!(matches!(
+            report("first", 2, loss).unwrap().outcome,
+            Some(Outcome::SnapshotRequired(_)),
+        ));
+        assert!(matches!(
+            connections.nodes()["node"].projection.pane("pane"),
+            PaneView::Stale(_),
+        ));
+        assert!(matches!(
+            report("first", 3, snapshot("resynced")).unwrap().outcome,
+            Some(Outcome::AcceptedSequence(3)),
+        ));
+        assert!(matches!(
+            connections.nodes()["node"].projection.pane("pane"),
+            PaneView::Current(pane) if pane.observation.label.as_deref() == Some("resynced"),
+        ));
+        connect("second");
+        assert!(matches!(
+            connections.nodes()["node"].projection.pane("pane"),
+            PaneView::Stale(_),
+        ));
+        assert!(
+            report("first", 4, snapshot("fenced")).is_err(),
+            "A report from a superseded generation must be rejected",
+        );
+        assert!(matches!(
+            report("second", 1, snapshot("reconnected"))
+                .unwrap()
+                .outcome,
+            Some(Outcome::AcceptedSequence(1)),
+        ));
+    }
+
+    #[tokio::test]
+    async fn an_expired_lease_cannot_be_renewed_or_receive_an_offer() {
+        let connections = Arc::new(WorkerConnections::new(Duration::ZERO));
+        connections.connect("node", "expired", WorkerResources::default(), Vec::new());
+        assert!(connections.renew("node", "expired").is_err());
+        assert!(connections.subscribe("node", "expired").is_err());
+        assert!(!connections.send_test_delivery("node", "expired", Delivery::default()));
+    }
+}
