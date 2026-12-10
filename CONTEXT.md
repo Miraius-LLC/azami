@@ -97,16 +97,17 @@ The terms under **Avoid** can have other meanings in their own contexts.
 ## Delivery and state
 
 - **Delivery** is the server-managed handoff of a Message to its target.
-  Its recorded stages distinguish server acceptance for dispatch (`sent`),
-  worker handoff to the target pane (`received`), and agent acceptance to
-  start a turn (`turn_started`).
+  The stage vocabulary distinguishes server acceptance for dispatch
+  (`sent`), a handoff confirmed by a Worker (`received`), and agent
+  acceptance to start a turn (`turn_started`).
 
   **Avoid** message or notification as names for a Delivery.
 - **Handoff route** is a way for a Worker to submit a Delivery to the
-  bound session. A **native route** uses the agent runtime's own interface.
-  The **guarded host route** uses the host's text submission interface
-  with an expected-session precondition. A **Delivery deferral** records
-  why an offered Delivery is waiting, such as having no eligible route.
+  bound session. The Worker uses a **native route** through the agent
+  runtime's own interface. The **guarded host route** is a separate design
+  that would use the host's text submission interface with an
+  expected-session precondition. A **Delivery deferral** records why an
+  offered Delivery is waiting, such as having no eligible route.
 - **Receipt** records evidence for one stage of a Delivery and identifies its
   source. The agent-side receipt establishes that the agent accepted the
   input to start a turn.

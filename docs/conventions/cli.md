@@ -120,8 +120,15 @@ An active lease diagnostic supplies the same status command. When the server
 supplies the deadline, the terminal shows the earliest abandonment time and
 JSON reports it as `abandon_after_unix_ms`.
 
+With an observed Herdr session, a Worker can use the Codex session queue
+or, on Linux, the Claude Code session socket. The Worker defers an offer
+when it has no eligible native route.
+
 Status and inbox display the Receipts available to the authenticated
-actor. The JSON fields `stage_code` and `source_code` give stable English
+actor. Native submission can leave the input outcome unknown. For a
+native Delivery, the Worker can report `turn_started` from `agent_hook`
+after the agent hook evidence matches the bound native session and
+Delivery correlation token. The JSON fields `stage_code` and `source_code` give stable English
 codes alongside the corresponding protocol numbers. `source_at` is
 the observation time and `occurred_at` is the server recording time.
 Each is either `null` or an object with `seconds` and `nanos`. Use
