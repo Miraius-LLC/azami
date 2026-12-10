@@ -39,7 +39,7 @@ Install one `azami` executable. The `azami server` and `azami worker`
 subcommands start the central server and the Worker, respectively.
 The same executable will serve the Web UI through the server and
 provide an MCP endpoint over standard input and output when those surfaces
-ship. Both are planned in v0.0.2.
+ship. Both remain planned as of v0.0.2.
 
 `apps/cli`, `apps/server`, `apps/worker`, and `apps/mcp` are libraries
 with the dependency boundaries below. Only the thin `azami` binary crate

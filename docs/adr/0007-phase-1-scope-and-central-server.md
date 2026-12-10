@@ -22,13 +22,13 @@ authentication protocol. [ADR 0004](0004-delivery-and-state.md) defines
 delivery, liveness, and the ledger. [ADR 0005](0005-storage-and-speed.md)
 defines the storage boundary.
 
-A private network is a first-class deployment path. Phase 1 uses a Tailscale
-network for the three-Node acceptance run. The server uses TLS with a
-Tailscale certificate for its MagicDNS name. Clients and Workers enroll
-through revocable pairing links with scoped credentials. The TLS and
-authentication requirements also apply on a tailnet.
+A private network is a first-class deployment path. The Phase 1 plan
+uses a Tailscale network and a TLS certificate for the server's MagicDNS
+name in the three-Node acceptance Run. The design calls for revocable
+pairing with scoped credentials. See
 [ADR 0003](0003-protocol-transport-and-auth.md#authentication-and-remote-access)
-describes listen-address selection, enrollment, and certificates.
+for current Worker enrollment, transport requirements, and the planned
+Client pairing and listen-address selection.
 
 Worker handshakes support the planned shared Node pool. See
 [Nodes and checks](../architecture/nodes-and-checks.md) for current resource
