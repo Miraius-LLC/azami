@@ -23,6 +23,34 @@ impl CredentialKeyring for NoKeyring {
 }
 
 #[test]
+fn missing_formation_server_origin_uses_the_display_language() {
+    let environment = Environment::default();
+    let invocation = Invocation::default();
+    let settings = resolve(ResolveInputs::default(), &environment, &invocation).unwrap();
+    let store = CredentialStore::new(None, NoKeyring);
+    let failure = operator_client(&settings, &store, None, None, false)
+        .err()
+        .unwrap();
+    let english = failure.report();
+    let japanese = failure.terminal_report(Language::Japanese);
+    assert_eq!(english.code, "invalid_configuration");
+    assert_eq!(english.exit_code, 78);
+    assert!(!english.retry_safe);
+    assert_eq!(english.next_commands, ["azami config explain"]);
+    assert_eq!(japanese.code, english.code);
+    assert_eq!(japanese.exit_code, english.exit_code);
+    assert_eq!(japanese.retry_safe, english.retry_safe);
+    assert_eq!(japanese.next_commands, english.next_commands);
+    assert!(english.message.contains("Set server_url"));
+    assert!(
+        japanese.message.contains("設定してください"),
+        "{}",
+        japanese.message
+    );
+    assert!(!japanese.message.contains("Set server_url"));
+}
+
+#[test]
 fn uses_the_enrolled_client_for_the_resolved_origin_only() {
     let directory = tempfile::tempdir().unwrap();
     let store = CredentialStore::new(Some(directory.path().join("credentials")), NoKeyring);

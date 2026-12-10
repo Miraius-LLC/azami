@@ -26,6 +26,7 @@ pub enum Failure {
     SeatingIdentityPending {
         subcommand: &'static str,
     },
+    MissingFormationServerOrigin,
     InvalidConfiguration {
         diagnostic: String,
     },
@@ -131,7 +132,7 @@ impl Failure {
                 formation_write_help(subcommand),
                 5,
             ),
-            Self::InvalidConfiguration { .. } => {
+            Self::InvalidConfiguration { .. } | Self::MissingFormationServerOrigin => {
                 ("invalid_configuration", false, "azami config explain", 78)
             }
             Self::ServerFailed { migration_required } => {
@@ -271,6 +272,9 @@ impl Failure {
             Self::InvalidMigrationOptions => "cli-error-invalid-migrate-arguments".to_owned(),
             Self::FormationFile(_) => "cli-error-formation-file".to_owned(),
             Self::ReportInput => "cli-error-report-input".to_owned(),
+            Self::MissingFormationServerOrigin => {
+                "cli-error-missing-formation-server-origin".to_owned()
+            }
             Self::InvalidSeatingSelection { .. } => {
                 "cli-error-invalid-seating-selection".to_owned()
             }

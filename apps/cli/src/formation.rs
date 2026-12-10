@@ -101,9 +101,7 @@ fn formation_client(
     let server = settings
         .server_url
         .as_ref()
-        .ok_or_else(|| Failure::InvalidConfiguration {
-            diagnostic: "Set server_url to the Formation server origin.".into(),
-        })?;
+        .ok_or(Failure::MissingFormationServerOrigin)?;
     let origin = server.value.as_str();
     let credential = select_credential(origin)?;
     Client::new(origin, settings.unary_deadline_ms.value.get(), credential).map_err(map_error)

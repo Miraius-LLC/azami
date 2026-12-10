@@ -155,6 +155,7 @@ fn catalogs_require_the_messages_used_by_cli_failures() {
         Failure::ReportInput,
         Failure::InvalidSeatingSelection { subcommand: "seat" },
         Failure::SeatingIdentityPending { subcommand: "seat" },
+        Failure::MissingFormationServerOrigin,
         Failure::InvalidConfiguration {
             diagnostic: "setting".into(),
         },
