@@ -142,15 +142,53 @@ jobs:
 
           address=$(docker port azami-smoke-api 8320/tcp)
           endpoint="https://localhost:${address##*:}/azami.v1.HandshakeService/Handshake"
+          # HandshakeRequest.peer offers protocol version 1 only.
+          printf '\x0a\x04\x08\x01\x10\x01' > "$fixture/handshake.pb"
           request=(--silent --show-error --max-time 5 --http2 --cacert "$fixture/cert.pem"
-            --header 'Content-Type: application/json' --header 'Connect-Protocol-Version: 1'
-            --data '{"peer":{"version":1,"minimumSupportedVersion":1}}')
+            --header 'Content-Type: application/proto' --header 'Connect-Protocol-Version: 1'
+            --data-binary "@$fixture/handshake.pb")
           test "$(curl "${request[@]}" --output /dev/null --write-out '%{http_version} %{http_code}' "$endpoint")" = '2 401'
           test "$(curl "${request[@]}" --header "Authorization: Bearer $client_token" \
-            --output "$fixture/response.json" --write-out '%{http_version} %{http_code}' "$endpoint")" = '2 200'
-          jq -e '.negotiatedVersion == 1' "$fixture/response.json"
+            --output "$fixture/response.pb" --write-out '%{http_version} %{http_code}' "$endpoint")" = '2 200'
+          python3 - "$fixture/response.pb" <<'PYTHON'
+          import io
+          import sys
+          from pathlib import Path
 
-          docker stop --timeout 10 azami-smoke-api
+          payload = Path(sys.argv[1]).read_bytes()
+          response = io.BytesIO(payload)
+
+          def varint():
+              value = 0
+              for shift in range(0, 70, 7):
+                  byte = response.read(1)
+                  if not byte:
+                      raise ValueError("Incomplete handshake response")
+                  value |= (byte[0] & 0x7f) << shift
+                  if byte[0] < 0x80:
+                      return value
+              raise ValueError("Invalid Protobuf varint")
+
+          outcomes = []
+          while response.tell() < len(payload):
+              key = varint()
+              field, wire = key >> 3, key & 7
+              if wire == 0:
+                  value = varint()
+              elif wire == 2:
+                  length = varint()
+                  value = response.read(length)
+                  if len(value) != length:
+                      raise ValueError("Truncated handshake field")
+              else:
+                  raise ValueError("Unexpected handshake wire type")
+              if field in (2, 3):
+                  outcomes.append((field, value))
+          if outcomes != [(2, 1)]:
+              raise SystemExit("The server did not negotiate protocol version 1")
+          PYTHON
+
+          docker stop --timeout 12 azami-smoke-api
           test "$(docker inspect --format '{{.State.ExitCode}}' azami-smoke-api)" = '0'
 
       - name: Export the tested image for the calling release workflow

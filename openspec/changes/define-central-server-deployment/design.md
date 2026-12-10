@@ -43,9 +43,9 @@ tools or services installed on the host.
 ### Resolve settings before starting the server
 
 Follow [explicit server deployment files](../add-shared-config/design.md#select-the-server-deployment-file-explicitly)
-for file selection, environment settings, and listener precedence. Use
-`env_file` for Compose or `EnvironmentFile` for systemd. Keep database
-values out of command-line arguments and diagnostics.
+for file selection, environment settings, and listener precedence. Mount the
+deployment TOML in Compose and use `EnvironmentFile` for systemd environment
+overrides. Keep database values out of command-line arguments and diagnostics.
 
 The image uses `--bind-address 0.0.0.0` to preserve the configured port.
 Reject an invalid port or an API and health port conflict before binding

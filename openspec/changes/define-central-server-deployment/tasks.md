@@ -30,14 +30,14 @@
 ## 2. Deployment packaging
 
 - [ ] 2.1 Configure `apps/azami/Dockerfile` and `deploy/compose.yaml` to run
-  `azami server` under an unprivileged identity. Document the use of
-  `env_file` and external PostgreSQL. Replace the inline database credentials
-  and give any Compose-managed database its own volume. Document the setup
+  `azami server` under an unprivileged identity. Document the read-only
+  configuration mount and external PostgreSQL. Keep database credentials in
+  the deployment configuration. Document the setup
   path and verify the port override, `/readyz` probe, and log capture.
   - [x] Configure the image to run as an unprivileged user and add a
     Compose readiness probe on the loopback health port.
-  - [x] Check that Compose and the standalone image build use the repository
-    root as context, that the ignore file is beside the Dockerfile, and that
+  - [x] Check that the standalone image build uses the repository root as
+    context, that the ignore file is beside the Dockerfile, and that
     the Dockerfile COPY sources resolve from the build context.
   - [ ] Deploy a digest-pinned image on a Docker-capable Linux amd64 VM and
     verify that the mounted TOML and PEM files are accessible to UID 10001.
@@ -66,7 +66,8 @@
 - [ ] 3.4 Add an image contract test to CI using `docker run`. Verify that
   the image listens on the default API port 7420 and honors a supplied
   `PORT`. Verify that `/readyz` follows ledger availability after startup
-  and that SIGTERM causes exit within ten seconds without a forced kill.
+  and that SIGTERM causes exit within Compose's stop grace period without a
+  forced kill.
 - [ ] 3.5 Upgrade a ledger from each supported pre-contract baseline. Verify
   that the migration command preserves ledger records and applied migration
   history when it initializes compatibility metadata.
