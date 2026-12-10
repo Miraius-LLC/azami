@@ -24,14 +24,20 @@
 - From a Worker-verified pane, the coordinator can give a Member work
   with `azami assign` and accept a result with `azami assign close`.
   Members in verified panes can read notices with `azami inbox` and
-  submit reports with `azami report`.
+  submit reports with `azami report`. Use `azami assign reports` to read
+  recorded reports for an Assignment you can access, with pagination
+  and JSON output.
 - Use `azami status --run` to see counts of seated Roles and open
   Assignments. Status JSON also shows counts and the latest notice for
   pending and deferred deliveries. Recorded delivery receipts appear in
-  the Member's inbox JSON.
-- End a Run with `azami run end` once its Assignments are settled. If a
-  start or seating request has an uncertain result, inspect the Run
-  before trying another write.
+  the Member's inbox JSON. Status also marks receipts recorded after
+  the Run ended.
+- Workers obtain permission before sending input to the current pane
+  session. An unresolved input attempt can block Assignment closure,
+  handover, or Run end. Once the lease and grace period expire, the
+  Operator can use `azami run abandon-input` with the Delivery ID and a
+  reason to record the outcome as unknown. End the Run separately
+  with `azami run end` once it meets the closure conditions.
 
 ### Workers and agent hooks
 
@@ -39,13 +45,23 @@
   `azami worker pairing` and `azami worker join`. Operators can revoke
   a Worker with `azami worker revoke`. An enrolled Worker reconnects to
   the server and resumes reporting pane observations when Herdr returns.
+- Worker startup and Member commands use the server address saved by
+  `azami worker join` when no server address is configured. An explicit
+  address takes precedence and uses only the Worker credential enrolled
+  for that server.
 - Use `azami install hooks` to add delivery receipt hooks to Claude Code
-  and Codex while preserving existing hooks.
+  and Codex while preserving existing hooks. If Claude Code was configured
+  and the Codex update fails, the command reports which change took effect.
+- On Unix, the Worker and agent hooks share a short per-user receipt socket
+  path when there is no absolute `XDG_RUNTIME_DIR`. If the configured path
+  exceeds the Unix socket limit, the Worker reports it and suggests using
+  a shorter runtime directory or the default.
 
 ### CLI and configuration
 
 - Display help and version information without starting the asynchronous
-  runtime.
+  runtime. Short-lived commands such as `azami config explain` and
+  `azami status` start fewer background threads.
 - Choose English or Japanese for CLI help and human-readable diagnostics.
   Use `--json` to read supported results and structured errors, including
   an error code, retry guidance, and a suggested next step.
@@ -57,6 +73,18 @@
 
 ### Fixes
 
+- After an uncertain Run write or a Run command ID conflict, the CLI
+  directs you to `azami status --run` before you try another write.
+  Formation commands explain how to configure a missing server address,
+  and seating diagnostics refer to the seated Member when a Role changes
+  hands.
+- Member commands identify timeouts while checking the local Herdr
+  session, including when checking it again before issuing a Member
+  credential. Server calls keep their own deadline and diagnostics.
+- Worker enrollment, pairing, and revocation consistently reject
+  unsupported server addresses before reading credentials. Worker
+  enrollment and startup report invalid connection timing before obtaining
+  credentials.
 - Readiness checks distinguish a server that is still starting
   (`readiness_starting`, exit status 16) from a failed probe, so automation
   can wait and retry during startup.
