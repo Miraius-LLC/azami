@@ -178,7 +178,15 @@ fn run_postgres_test() -> bool {
         "only",
         "--no-tests=fail",
         "-E",
-        "package(=azami-storage) & kind(lib)",
+        // Only PostgreSQL cases in integration binaries belong here. The CLI
+        // binary also contains an unrelated opt-in latency experiment.
+        concat!(
+            "(package(=azami-storage) & kind(lib)) | ",
+            "(test(/(^|::)postgres_/) & (",
+            "(package(=azami-storage) & binary(=ledger)) | ",
+            "(package(=azami) & binary(=cli_smoke)) | ",
+            "(package(=azami-server) & kind(test))))",
+        ),
     ]);
     println!(
         "PostgreSQL adapter check: {:.3} seconds.",
