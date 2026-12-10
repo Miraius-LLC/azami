@@ -188,7 +188,8 @@ jobs:
               raise SystemExit("The server did not negotiate protocol version 1")
           PYTHON
 
-          docker stop --timeout 12 azami-smoke-api
+          # The Compose grace period allows cleanup if the shutdown check fails.
+          timeout 10s docker stop --timeout 12 azami-smoke-api
           test "$(docker inspect --format '{{.State.ExitCode}}' azami-smoke-api)" = '0'
 
       - name: Export the tested image for the calling release workflow

@@ -106,8 +106,9 @@ image reference.
 
 Compose mounts the TOML file at `/run/azami/server.toml` and mounts the PEM
 directory at `/run/azami/tls`. Both mounts are read-only. Supply the
-`database_url`, `tls_cert`, `tls_key`, and bearer token digests in the
-deployment TOML. Use container paths for `tls_cert` and `tls_key`.
+`database_url`, `tls_cert`, `tls_key`, and the applicable
+`client_token_sha256` or `worker_token_sha256` digests in the deployment
+TOML. Use container paths for `tls_cert` and `tls_key`.
 Use the public CA's full certificate chain for the fully qualified hostname
 in the client's HTTPS URL. Grant UID/GID 10001 access to the TOML, certificate,
 and key, and restrict access to the configuration and private key.

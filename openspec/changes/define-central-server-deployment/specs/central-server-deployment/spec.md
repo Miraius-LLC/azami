@@ -183,13 +183,14 @@ The server SHALL run as a non-root user under both Docker Compose and systemd.
 - **THEN** its effective user is unprivileged and can access the configured
   storage
 
-### Requirement: Database connection settings from the service environment
+### Requirement: Database connection settings from deployment configuration
 Both deployment paths SHALL obtain the database endpoint and any required
-credentials from the service environment. Deployment files checked into the
-repository SHALL contain no deployed connection values or credentials.
+credentials from the deployment TOML or service environment. Deployment files
+checked into the repository SHALL contain no deployed connection values or
+credentials.
 
 #### Scenario: Connect to PostgreSQL
-- **WHEN** the service environment supplies the PostgreSQL connection settings
+- **WHEN** deployment configuration supplies the PostgreSQL connection settings
 - **THEN** azami connects to that database without reading those settings
   from tracked files or exposing them in logs
 

@@ -257,8 +257,9 @@ mechanism based on how the deployment and shipment workflows are used.
 ## Migration Plan
 
 1. Preserve the existing ledger and take a backup before upgrading its schema.
-2. Move the database connection settings into the service environment and
-   update the launch configuration to `azami server`.
+2. Move the database connection settings into the deployment TOML or set
+   them in the service environment, and update the launch configuration
+   to `azami server`.
 3. For a verified pre-contract ledger, back it up, stop the old server,
    and run the separate migration command to initialize compatibility
    metadata. Run any other migrations that require the separate command

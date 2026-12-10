@@ -7,7 +7,7 @@
   a container.
   - [x] Resolve the API port from `PORT` after loading TOML and verify the
     override with the native executable.
-- [ ] 1.2 Load database connection settings from the service environment and
+- [ ] 1.2 Load database connection settings from deployment configuration and
   apply forward-only migrations through the selected adapter. Exercise
   bounded startup and `azami server migrate`, including a failure with
   redacted diagnostics and a rollback to the previous image after migration.
@@ -66,8 +66,7 @@
 - [ ] 3.4 Add an image contract test to CI using `docker run`. Verify that
   the image listens on the default API port 7420 and honors a supplied
   `PORT`. Verify that `/readyz` follows ledger availability after startup
-  and that SIGTERM causes exit within Compose's stop grace period without a
-  forced kill.
+  and that SIGTERM causes exit within ten seconds without a forced kill.
 - [ ] 3.5 Upgrade a ledger from each supported pre-contract baseline. Verify
   that the migration command preserves ledger records and applied migration
   history when it initializes compatibility metadata.
