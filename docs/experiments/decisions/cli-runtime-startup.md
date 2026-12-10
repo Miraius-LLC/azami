@@ -44,3 +44,19 @@ comparison was inconclusive under its A/A variation criterion.
   status Handshake RTT was 0.362 ms (100 requests). Connection
   preparation and TLS were unmeasured. Measure them independently
   before considering connection reuse within an invocation.
+
+
+## macOS and Linux first-output follow-up
+
+The [first-output profile](../config/cli-runtime-startup.md#apple-silicon-first-output-profile)
+at `e3ef704` used 100 unprofiled timings and 200 profiler launches per
+command on each host. The Member reads took longer than Operator status
+on both hosts, but their local observation, credential exchange, and read
+times were not isolated. Keep the Member path and clap/Fluent startup
+changes on hold.
+
+Measure Rustls root-store construction separately from network and
+protocol work. Consider skipping that construction for plain HTTP in
+v0.0.2 if elapsed time improves and the transport change stays limited
+in scope. Preserve HTTPS certificate verification, validated origins,
+and redirect handling. Defer a larger change or an inconclusive result.
