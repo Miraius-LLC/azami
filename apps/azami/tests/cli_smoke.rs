@@ -1108,6 +1108,29 @@ fn worker_resolves_provider_socket_before_contacting_the_server() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn worker_receipt_socket_rejects_an_overlong_runtime_before_enrollment() {
+    let fixture = ServerConfigFixture::new("worker-receipt-path");
+    let runtime = fixture.0.join("r".repeat(120));
+    let output = fixture
+        .azami()
+        .args(["--json", "worker"])
+        .env("XDG_RUNTIME_DIR", &runtime)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(78), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    let diagnostic = std::str::from_utf8(&output.stderr).unwrap();
+    assert!(
+        diagnostic.starts_with(r#"{"code":"worker_receipt_socket_path_too_long""#),
+        "{diagnostic}"
+    );
+    assert!(diagnostic.contains(r#""retry_safe":false"#), "{diagnostic}");
+    assert!(diagnostic.contains("XDG_RUNTIME_DIR"), "{diagnostic}");
+    assert!(!runtime.exists());
+}
+
 struct ServerConfigFixture(std::path::PathBuf);
 
 impl ServerConfigFixture {
@@ -2264,8 +2287,9 @@ mod worker_connection {
             azami_config::CredentialScope::Worker,
         )
         .unwrap();
+        let data_home = fixture.directory.0.join("data".repeat(32));
         azami_config::CredentialStore::new(
-            Some(fixture.directory.0.join("data/azami/credentials")),
+            Some(data_home.join("azami/credentials")),
             azami_config::OsKeyring,
         )
         .save_enrollment(&target, Ok(enrollment.credential))
@@ -2332,6 +2356,7 @@ mod worker_connection {
             command
                 .args(["worker", "--config", "worker.toml"])
                 .env("XDG_CONFIG_HOME", &socket_fixture.0)
+                .env("XDG_DATA_HOME", &data_home)
                 .env("XDG_RUNTIME_DIR", &socket_fixture.0);
             if explicit {
                 command

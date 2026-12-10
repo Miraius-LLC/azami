@@ -42,6 +42,9 @@ pub enum Failure {
         retry_command: Option<&'static str>,
     },
     WorkerCredentialStore,
+    WorkerReceiptSocketPathTooLong {
+        path: String,
+    },
     HookInstallFailed,
     OutputFailed(#[source] std::io::Error),
     Client {
@@ -170,6 +173,12 @@ impl Failure {
                 "azami worker join --help",
                 78,
             ),
+            Self::WorkerReceiptSocketPathTooLong { .. } => (
+                "worker_receipt_socket_path_too_long",
+                false,
+                "azami worker --help",
+                78,
+            ),
             Self::OutputFailed(_) => ("output_failed", false, "azami --help", 74),
             Self::Client {
                 error,
@@ -276,19 +285,23 @@ impl Failure {
     }
 
     fn contextual_message(&self) -> Option<(&'static str, [(&'static str, MessageValue<'_>); 1])> {
-        if let Self::RunWrite {
-            error:
-                ClientError::OutcomeUnknown | ClientError::DeadlineExceeded | ClientError::Unavailable,
-            command_id: Some(id),
-            ..
-        } = self
-        {
-            Some((
+        match self {
+            Self::RunWrite {
+                error:
+                    ClientError::OutcomeUnknown
+                    | ClientError::DeadlineExceeded
+                    | ClientError::Unavailable,
+                command_id: Some(id),
+                ..
+            } => Some((
                 "cli-error-run-write-outcome-unknown",
                 [("command", MessageValue::Text(id))],
-            ))
-        } else {
-            None
+            )),
+            Self::WorkerReceiptSocketPathTooLong { path } => Some((
+                "cli-error-worker-receipt-socket-path-too-long",
+                [("path", MessageValue::Text(path))],
+            )),
+            _ => None,
         }
     }
 

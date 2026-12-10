@@ -203,7 +203,7 @@ async fn run(
         Command::HookReceipt => {
             #[cfg(unix)]
             if let Some(submission) = azami_cli::read_hook_submission(std::io::stdin().lock())
-                && let Some(socket) = azami_worker::hook_receipts::socket_path()
+                && let Ok(socket) = azami_worker::hook_receipts::socket_path()
             {
                 azami_worker::hook_receipts::forward(
                     &socket,
@@ -414,6 +414,17 @@ async fn run_worker(
             client.revoke_worker(&node).await.map_err(worker_failure)
         }
         None => {
+            #[cfg(unix)]
+            let receipt_socket = {
+                let path = azami_worker::hook_receipts::socket_path()
+                    .map_err(|_| worker_failure(ClientError::InvalidConfiguration))?;
+                std::os::unix::net::SocketAddr::from_pathname(&path).map_err(|_| {
+                    Failure::WorkerReceiptSocketPathTooLong {
+                        path: path.to_string_lossy().into_owned(),
+                    }
+                })?;
+                path
+            };
             let origin = match configured_origin {
                 Some(configured) => configured.to_string(),
                 None => load_worker_origin(&origin_path).map_err(|error| {
@@ -449,9 +460,7 @@ async fn run_worker(
             let worker = std::sync::Mutex::new(None::<azami_client::ConnectedWorker>);
             #[cfg(unix)]
             let (hook_listener, hook_deadline) = {
-                let path = azami_worker::hook_receipts::socket_path()
-                    .ok_or_else(|| worker_failure(ClientError::InvalidConfiguration))?;
-                let listener = azami_worker::hook_receipts::Listener::bind(&path)
+                let listener = azami_worker::hook_receipts::Listener::bind(&receipt_socket)
                     .map_err(|_| worker_failure(ClientError::InvalidConfiguration))?;
                 let deadline =
                     std::time::Duration::from_millis(settings.delivery_deadline_ms.value.get());

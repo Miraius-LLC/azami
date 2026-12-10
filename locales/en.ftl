@@ -74,6 +74,7 @@ cli-error-readiness-check-failed = The readiness probe failed. Check the server 
 cli-error-readiness-starting = The server is starting. Wait for Server listening in the server log, then retry with the same settings.
 cli-error-worker-not-implemented = The Node Worker is not implemented yet. See ADR 0007 (docs/adr/0007-phase-1-scope-and-central-server.md).
 cli-error-worker-credential-store = Use an owner-only Worker credential file and directory, or enroll this Worker again.
+cli-error-worker-receipt-socket-path-too-long = The Worker receipt socket path exceeds the Unix socket limit: { $path }. Use a shorter XDG_RUNTIME_DIR or unset it to use the default.
 cli-error-output-failed = The result could not be written. Check the output destination and inspect the command's effects before retrying.
 cli-error-check-failed = The check finished with a failing result.
 cli-error-timeout = Work timed out.

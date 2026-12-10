@@ -460,19 +460,29 @@ pub mod hook_receipts {
 
     const MAX_REPORT_BYTES: usize = 8 * 1024;
 
-    /// Resolve the per-user endpoint without reading any credentials.
-    pub fn socket_path() -> Option<PathBuf> {
-        let directory = std::env::var_os("XDG_RUNTIME_DIR")
-            .map(PathBuf::from)
+    /// Resolve the per-user endpoint shared by the Worker and its hooks.
+    ///
+    /// # Errors
+    /// Returns an error if the current user cannot be identified for the fallback.
+    pub fn socket_path() -> io::Result<PathBuf> {
+        let runtime = std::env::var_os("XDG_RUNTIME_DIR");
+        socket_path_for(runtime.as_deref().map(Path::new), local_uid)
+    }
+
+    fn socket_path_for(
+        runtime: Option<&Path>,
+        user_id: impl FnOnce() -> io::Result<u32>,
+    ) -> io::Result<PathBuf> {
+        let directory = runtime
             .filter(|directory| directory.is_absolute())
-            .map(|directory| directory.join("azami-hooks"))
-            .or_else(|| {
-                let xdg = std::env::var_os("XDG_DATA_HOME");
-                let home = std::env::home_dir();
-                azami_config::credential_directory(xdg.as_deref().map(Path::new), home.as_deref())
-                    .and_then(|credentials| credentials.parent().map(|root| root.join("hooks")))
-            })?;
-        Some(directory.join("receipt.sock"))
+            .map(|directory| directory.join("azami-hooks"));
+        let directory = match directory {
+            Some(directory) => directory,
+            // The Unix socket limit applies to the entire path. The OS temp
+            // directory's short alias works even when TMPDIR or HOME is long.
+            None => PathBuf::from("/tmp").join(format!("azami-{}-hooks", user_id()?)),
+        };
+        Ok(directory.join("receipt.sock"))
     }
 
     #[cfg(target_os = "macos")]
@@ -655,6 +665,24 @@ pub mod hook_receipts {
         use super::*;
 
         const TOKEN: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+        #[test]
+        fn receipt_socket_uses_the_absolute_runtime_directory_or_a_short_user_path() {
+            let explicit = socket_path_for(Some(Path::new("/runtime")), || {
+                panic!("the configured runtime directory does not need a user ID")
+            })
+            .unwrap();
+            assert_eq!(explicit, Path::new("/runtime/azami-hooks/receipt.sock"));
+
+            for runtime in [None, Some(Path::new("")), Some(Path::new("relative"))] {
+                let fallback = socket_path_for(runtime, || Ok(u32::MAX)).unwrap();
+                assert_eq!(
+                    fallback,
+                    Path::new("/tmp/azami-4294967295-hooks/receipt.sock")
+                );
+                assert!(std::os::unix::net::SocketAddr::from_pathname(fallback).is_ok());
+            }
+        }
 
         fn report(session: &str) -> HookReport<'_> {
             HookReport {
