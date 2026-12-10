@@ -2984,7 +2984,7 @@ async fn rejected_ledger_writes_wait_for_writer_rollback() {
             .migrate(crate::MigrationMode::Explicit)
             .await
             .unwrap();
-        let _reader = storage.register_ledger_reader().await.unwrap().unwrap();
+        let _reader = storage.register_ledger_reader().await.unwrap();
         let run = RunId("run".into());
         let member = MemberId("lead-member".into());
         let role = RoleId("lead".into());

@@ -15,7 +15,7 @@ use azami_storage::{LedgerActor, MigrationMode, NewLedgerEvent, Storage};
 async fn reads_committed_work_without_delivery_and_pages_only_the_recipient() {
     let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
     storage.migrate(MigrationMode::Explicit).await.unwrap();
-    let _reader = storage.register_ledger_reader().await.unwrap().unwrap();
+    let _reader = storage.register_ledger_reader().await.unwrap();
     let lifecycle = RunLifecycle::new(storage.clone());
     let run = RunId("run".into());
     let lead = MemberId("lead".into());

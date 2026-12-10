@@ -52,7 +52,7 @@ impl Fixture {
             .await
             .unwrap();
         }
-        let _reader = storage.register_ledger_reader().await.unwrap().unwrap();
+        let _reader = storage.register_ledger_reader().await.unwrap();
         let fixture = Self {
             _directory: directory,
             storage,
@@ -606,7 +606,7 @@ async fn capacity_outcome_from_reservation_rolls_back_while_an_old_reader_is_liv
         .execute(&mut connection)
         .await
         .unwrap();
-    let _reader = f.storage.register_ledger_reader().await.unwrap().unwrap();
+    let _reader = f.storage.register_ledger_reader().await.unwrap();
     let outcome = f
         .storage
         .append_assignment_delivery(&assignment, &f.lead_binding, |_| {
@@ -772,7 +772,7 @@ async fn native_bind_v2_waits_for_all_readers_to_support_the_new_version() {
         .execute(&mut connection)
         .await
         .unwrap();
-    let _reader = f.storage.register_ledger_reader().await.unwrap().unwrap();
+    let _reader = f.storage.register_ledger_reader().await.unwrap();
     f.storage
         .append_run_command(std::slice::from_ref(&bind))
         .await

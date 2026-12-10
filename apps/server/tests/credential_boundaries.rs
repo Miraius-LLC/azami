@@ -242,7 +242,7 @@ async fn issued_member_credentials_can_apply_seating_within_the_repository_scope
 
     let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
     storage.migrate(MigrationMode::Explicit).await.unwrap();
-    let _reader = storage.register_ledger_reader().await.unwrap().unwrap();
+    let _reader = storage.register_ledger_reader().await.unwrap();
     let lifecycle = RunLifecycle::new(Arc::clone(&storage));
     let operator = SeatingActor::Operator {
         operator_id: "operator-1".into(),

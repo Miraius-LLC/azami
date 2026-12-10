@@ -1072,7 +1072,7 @@ pub(crate) mod tests {
     async fn run_rpcs_validate_seating_and_record_one_end_for_the_operator() {
         let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
         storage.migrate(MigrationMode::Explicit).await.unwrap();
-        let _reader = storage.register_ledger_reader().await.unwrap().unwrap();
+        let _reader = storage.register_ledger_reader().await.unwrap();
         let lifecycle = Arc::new(RunLifecycle::new(Arc::clone(&storage)));
         let run = RunId("run-fixture".into());
         let actor = SeatingActor::Operator {

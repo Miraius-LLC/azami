@@ -345,7 +345,7 @@ async fn authorized_follow_on_start_preserves_actor_in_the_ledger() {
     );
     let storage = Arc::new(Storage::connect(&url).await.unwrap());
     storage.migrate(MigrationMode::Explicit).await.unwrap();
-    let _reader = storage.register_ledger_reader().await.unwrap().unwrap();
+    let _reader = storage.register_ledger_reader().await.unwrap();
     let lifecycle = RunLifecycle::new(Arc::clone(&storage));
     let start = RunStart {
         definition: FormationDefinition::from_toml(DEFINITION).unwrap(),

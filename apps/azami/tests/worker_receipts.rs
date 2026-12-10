@@ -390,7 +390,7 @@ async fn receipt_events(database_url: &str, run: &RunId) -> Vec<String> {
 
 async fn seed_delivery(database_url: &str, run: &RunId, node: &str) {
     let storage = Arc::new(Storage::connect(database_url).await.unwrap());
-    let _reader = storage.register_ledger_reader().await.unwrap().unwrap();
+    let _reader = storage.register_ledger_reader().await.unwrap();
     let lifecycle = RunLifecycle::new(Arc::clone(&storage));
     let member = MemberId("member".into());
     let role = RoleId("coordinator".into());

@@ -28,7 +28,7 @@ async fn seated_run() -> Fixture {
 async fn seated_run_in(database: &str) -> Fixture {
     let storage = Arc::new(Storage::connect(database).await.unwrap());
     storage.migrate(MigrationMode::Explicit).await.unwrap();
-    let _reader = storage.register_ledger_reader().await.unwrap().unwrap();
+    let _reader = storage.register_ledger_reader().await.unwrap();
     let lifecycle = RunLifecycle::new(Arc::clone(&storage));
     let run = RunId("run".into());
     let leader = MemberId("leader".into());

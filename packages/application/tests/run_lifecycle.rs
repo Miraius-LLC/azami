@@ -149,7 +149,7 @@ async fn exercise_atomic_swap(
     );
     let storage = Arc::new(Storage::connect(&url).await.unwrap());
     storage.migrate(MigrationMode::Explicit).await.unwrap();
-    let reader = storage.register_ledger_reader().await.unwrap().unwrap();
+    let reader = storage.register_ledger_reader().await.unwrap();
     let lifecycle = RunLifecycle::new(Arc::clone(&storage));
     let run = RunId("seating-run".into());
     let coordinator = RoleId("coordinator".into());
@@ -388,7 +388,7 @@ async fn commits_initial_seats_and_rejects_a_stale_plan() {
         Err(LedgerError::EventKindUnavailable)
     );
     assert!(storage.read_run_events(&run).await.unwrap().is_empty());
-    let _reader = storage.register_ledger_reader().await.unwrap().unwrap();
+    let _reader = storage.register_ledger_reader().await.unwrap();
 
     let first = lifecycle
         .start_with_seating(&begin, initial.clone(), |seat| {
@@ -625,7 +625,7 @@ async fn reopens_the_run_and_retries_commands_after_losing_the_assignment_reply(
     let saved = {
         let storage = Arc::new(Storage::connect(&url).await.unwrap());
         storage.migrate(MigrationMode::Explicit).await.unwrap();
-        let reader = storage.register_ledger_reader().await.unwrap().unwrap();
+        let reader = storage.register_ledger_reader().await.unwrap();
         let lifecycle = RunLifecycle::new(Arc::clone(&storage));
         let actor = SeatingActor::Operator {
             operator_id: "operator".into(),
@@ -723,7 +723,7 @@ async fn reopens_the_run_and_retries_commands_after_losing_the_assignment_reply(
     close.actor.member = Some(leader);
     // Coordinator acceptance currently enters this fixture at the ledger boundary.
     storage.append_run_event(&close).await.unwrap();
-    let reader = storage.register_ledger_reader().await.unwrap().unwrap();
+    let reader = storage.register_ledger_reader().await.unwrap();
     let ended = lifecycle.end(&end, &leader_principal).await.unwrap();
     assert!(ended.projection.is_ended());
     assert!(

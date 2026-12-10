@@ -24,7 +24,7 @@ use tokio::net::TcpListener;
 async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
     let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
     storage.migrate(MigrationMode::Explicit).await.unwrap();
-    let _reader = storage.register_ledger_reader().await.unwrap().unwrap();
+    let _reader = storage.register_ledger_reader().await.unwrap();
     let lifecycle = Arc::new(RunLifecycle::new(Arc::clone(&storage)));
     let run = RunId("run".into());
     let role = RoleId("lead".into());

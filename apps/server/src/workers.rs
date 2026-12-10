@@ -1103,7 +1103,7 @@ mod tests {
             .migrate(azami_storage::MigrationMode::Explicit)
             .await
             .unwrap();
-        let _reader = storage.register_ledger_reader().await.unwrap().unwrap();
+        let _reader = storage.register_ledger_reader().await.unwrap();
         let lifecycle = RunLifecycle::new(Arc::clone(&storage));
         let connections = Arc::new(WorkerConnections::new(Duration::from_secs(30)));
         connections.connect(
@@ -1404,7 +1404,7 @@ id = 'worker'
 
         let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
         storage.migrate(MigrationMode::Explicit).await.unwrap();
-        let _reader = storage.register_ledger_reader().await.unwrap().unwrap();
+        let _reader = storage.register_ledger_reader().await.unwrap();
         let lifecycle = Arc::new(RunLifecycle::new(Arc::clone(&storage)));
         let connections = Arc::new(WorkerConnections::new(Duration::from_secs(30)));
         connections.connect(
@@ -1764,7 +1764,7 @@ id = 'worker'
             .migrate(azami_storage::MigrationMode::Explicit)
             .await
             .unwrap();
-        let _reader = storage.register_ledger_reader().await.unwrap().unwrap();
+        let _reader = storage.register_ledger_reader().await.unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let worker = "worker-credential-fixture";
@@ -2827,7 +2827,7 @@ id = 'worker'
 
         let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
         storage.migrate(MigrationMode::Explicit).await.unwrap();
-        let _reader = storage.register_ledger_reader().await.unwrap().unwrap();
+        let _reader = storage.register_ledger_reader().await.unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let credential = "fixture-receipt-worker";

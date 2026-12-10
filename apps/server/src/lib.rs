@@ -483,9 +483,8 @@ async fn serve_inner(
             },
         )
     })?
-    .map_err(io::Error::other)?
     .map(Arc::new)
-    .ok_or_else(|| io::Error::other(LedgerError::ReaderLeaseExpired))?;
+    .map_err(io::Error::other)?;
     let workers = Arc::new(
         workers::WorkerTransport::new(
             Arc::clone(&storage),
@@ -540,26 +539,29 @@ async fn serve_inner(
         listen: listen.to_string(),
     });
 
-    let renew_reader = renew_ledger_reader(&reader);
-    tokio::pin!(api_server, renew_reader);
-    let (signal_result, renewal_stopped) = tokio::select! {
-        result = &mut api_server => return result,
-        result = &mut probe_server => return result,
-        result = &mut signal => (result, false),
-        result = &mut renew_reader => (result, true),
-    };
+    let (signal_result, drained) = {
+        let renew_reader = renew_ledger_reader(&reader);
+        tokio::pin!(api_server, renew_reader);
+        let (signal_result, renewal_stopped) = tokio::select! {
+            result = &mut api_server => return result,
+            result = &mut probe_server => return result,
+            result = &mut signal => (result, false),
+            result = &mut renew_reader => (result, true),
+        };
 
-    phase.send_replace(ServerPhase::Draining);
-    tracing::info!("Server draining");
-    api_handle.graceful_shutdown(Some(REQUEST_DRAIN));
-    probe_handle.graceful_shutdown(Some(REQUEST_DRAIN));
-    let drain = timeout(SHUTDOWN_BUDGET, async {
-        tokio::try_join!(api_server, probe_server)
-    });
-    let drained = tokio::select! {
-        result = drain => result,
-        result = &mut renew_reader, if !renewal_stopped => return result,
-    };
+        phase.send_replace(ServerPhase::Draining);
+        tracing::info!("Server draining");
+        api_handle.graceful_shutdown(Some(REQUEST_DRAIN));
+        probe_handle.graceful_shutdown(Some(REQUEST_DRAIN));
+        let drain = timeout(SHUTDOWN_BUDGET, async {
+            tokio::try_join!(api_server, probe_server)
+        });
+        let drained = tokio::select! {
+            result = drain => result,
+            result = &mut renew_reader, if !renewal_stopped => return result,
+        };
+        (signal_result, drained)
+    }; // Drop any in-flight renewal before retiring the reader.
     match drained {
         Ok(result) => {
             result?;

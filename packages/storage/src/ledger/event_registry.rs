@@ -112,7 +112,7 @@ impl Storage {
     /// # Errors
     ///
     /// Returns an error if an activated Event is unreadable or registration fails.
-    pub async fn register_ledger_reader(&self) -> Result<Option<LedgerReaderLease>, LedgerError> {
+    pub async fn register_ledger_reader(&self) -> Result<LedgerReaderLease, LedgerError> {
         self.register_ledger_reader_with_progress(|_| {}).await
     }
 
@@ -124,7 +124,7 @@ impl Storage {
     pub async fn register_ledger_reader_with_progress(
         &self,
         progress: impl FnMut(&'static str),
-    ) -> Result<Option<LedgerReaderLease>, LedgerError> {
+    ) -> Result<LedgerReaderLease, LedgerError> {
         // Baseline Events are always readable. The registry records the pairs
         // whose activation can change deployment compatibility.
         let readable: Vec<_> = GatedEventKind::ALL
@@ -146,7 +146,7 @@ impl Storage {
                 ),
             ])
             .collect();
-        advertise(self, &readable, progress).await.map(Some)
+        advertise(self, &readable, progress).await
     }
 }
 
@@ -445,13 +445,11 @@ mod tests {
 
     #[tokio::test]
     async fn retired_reader_stops_serving_and_cannot_be_renewed() {
-        let storage = Storage::connect("sqlite://:memory:").await.unwrap();
-        storage.migrate(MigrationMode::Explicit).await.unwrap();
-        reader_lease_lifecycle(&storage).await;
+        with_sqlite_file(reader_lease_lifecycle).await;
     }
 
     async fn reader_lease_lifecycle(storage: &Storage) {
-        let reader = storage.register_ledger_reader().await.unwrap().unwrap();
+        let reader = storage.register_ledger_reader().await.unwrap();
         assert!(reader.is_current());
         assert_eq!(reader.renewal_interval(), Duration::from_secs(10));
         assert_eq!(reader.renew().await, Ok(()));
@@ -490,7 +488,6 @@ mod tests {
         let _newer = storage
             .register_ledger_reader_with_progress(|stage| stages.push(stage))
             .await
-            .unwrap()
             .unwrap();
         assert_eq!(
             stages,
@@ -612,13 +609,17 @@ mod tests {
 
     #[tokio::test]
     async fn activates_only_the_versions_every_live_reader_can_read() {
+        with_sqlite_file(reader_activation_contract).await;
+    }
+
+    async fn with_sqlite_file(run: impl AsyncFnOnce(&Storage)) {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("registry.sqlite");
         let storage = Storage::connect(&format!("sqlite://{}?mode=rwc", path.display()))
             .await
             .unwrap();
         storage.migrate(MigrationMode::Explicit).await.unwrap();
-        reader_activation_contract(&storage).await;
+        run(&storage).await;
     }
 
     async fn reader_activation_contract(storage: &Storage) {
