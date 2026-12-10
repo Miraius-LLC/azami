@@ -60,6 +60,7 @@ pub enum Failure {
     },
     OperatorConnection(ClientError),
     MemberConnection(ClientError),
+    MemberPreparationTimedOut,
     RunWrite {
         error: ClientError,
         subcommand: &'static str,
@@ -210,6 +211,9 @@ impl Failure {
                     _ => "azami config explain",
                 })
             }
+            Self::MemberPreparationTimedOut => {
+                ("client_deadline_exceeded", false, "azami worker --help", 7)
+            }
             Self::MemberConnection(error) => {
                 client_classification(*error, None, |action| match action {
                     RecoveryAction::RestoreEnrollment => "azami worker join --help",
@@ -295,6 +299,7 @@ impl Failure {
             Self::MissingFormationServerOrigin => {
                 "cli-error-missing-formation-server-origin".to_owned()
             }
+            Self::MemberPreparationTimedOut => "cli-error-member-preparation-timeout".to_owned(),
             Self::InvalidSeatingSelection { .. } => {
                 "cli-error-invalid-seating-selection".to_owned()
             }

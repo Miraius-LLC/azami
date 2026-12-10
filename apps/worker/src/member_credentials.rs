@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use azami_client::{Client, ClientError, Credential, MemberCredentialBinding};
 use azami_plugin::{SessionId, TargetId, WorkerHost};
 
@@ -6,7 +8,8 @@ use crate::observations::verify_local_binding;
 /// Exchange a freshly verified local binding for the same Member's credential.
 ///
 /// Recovery calls this function again with the original Run and binding. It
-/// never submits or replays a Run command.
+/// never submits or replays a Run command. The observation deadline only bounds
+/// the local binding check. Server calls keep the client's unary deadlines.
 pub async fn exchange_member_credential(
     host: &dyn WorkerHost,
     worker_client: &Client,
@@ -14,6 +17,7 @@ pub async fn exchange_member_credential(
     member_id: &str,
     pane: &TargetId,
     session: &SessionId,
+    observation_deadline: Duration,
 ) -> Result<Option<Credential>, ClientError> {
     let binding = MemberCredentialBinding {
         run_id: run_id.to_owned(),
@@ -24,10 +28,21 @@ pub async fn exchange_member_credential(
     };
     let exchange = worker_client.member_credential_exchange().await?;
     let revision = exchange.prepare_member_credential(binding.clone()).await?;
-    request_member_credential(host, pane, session, async |_, _| {
-        exchange.exchange_member_credential(binding, revision).await
-    })
+    let verified = tokio::time::timeout(
+        observation_deadline,
+        verify_local_binding(host, pane, session),
+    )
     .await
+    .map_err(|_| ClientError::DeadlineExceeded)?
+    .map_err(|_| ClientError::Unavailable)?;
+    if !verified {
+        return Ok(None);
+    }
+    member_credential(
+        exchange
+            .exchange_member_credential(binding, revision)
+            .await?,
+    )
 }
 
 /// Request or recover a Member credential for the same authorized local
@@ -49,7 +64,10 @@ pub async fn request_member_credential(
         return Ok(None);
     }
 
-    let credential = request(target, session).await?;
+    member_credential(request(target, session).await?)
+}
+
+fn member_credential(credential: Credential) -> Result<Option<Credential>, ClientError> {
     match credential {
         Credential::Member(_) => Ok(Some(credential)),
         _ => Err(ClientError::ProtocolIncompatible),

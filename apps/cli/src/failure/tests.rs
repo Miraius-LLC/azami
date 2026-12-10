@@ -153,6 +153,7 @@ fn catalogs_require_the_messages_used_by_cli_failures() {
         Failure::InvalidMigrationOptions,
         Failure::FormationFile(std::io::ErrorKind::NotFound.into()),
         Failure::ReportInput,
+        Failure::MemberPreparationTimedOut,
         Failure::InvalidSeatingSelection { subcommand: "seat" },
         Failure::SeatingIdentityPending { subcommand: "seat" },
         Failure::MissingFormationServerOrigin,

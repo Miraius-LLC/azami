@@ -1331,6 +1331,57 @@ async fn operator_status_obeys_its_unary_deadline() {
     );
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn member_status_bounds_a_stalled_herdr_observation() {
+    use std::time::Duration;
+
+    use tokio::{net::UnixListener, time::timeout};
+
+    let fixture = ServerConfigFixture::new("member-status-observation-deadline");
+    fixture.write(
+        "xdg/azami/config.toml",
+        "version = 1\nserver_url = 'http://127.0.0.1:1'\n[client]\nunary_deadline_ms = 500\n",
+    );
+    let socket_directory = tempfile::tempdir().unwrap();
+    let socket = socket_directory.path().join("herdr.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let mut command = fixture.azami();
+    command
+        .args([
+            "--json",
+            "status",
+            "--run",
+            "fixture-run",
+            "--as-member",
+            "fixture-member",
+        ])
+        .env("HERDR_PANE_ID", "fixture-pane")
+        .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket);
+    let mut child = tokio::task::spawn_blocking(move || command.output().unwrap());
+    let (connection, _) = timeout(Duration::from_secs(5), listener.accept())
+        .await
+        .expect("the Member CLI should contact Herdr")
+        .unwrap();
+    let result = timeout(Duration::from_secs(3), &mut child).await;
+    // Close the fixture connection even if the deadline was not enforced.
+    drop(connection);
+    let output = match result {
+        Ok(output) => output.unwrap(),
+        Err(_) => {
+            child.await.unwrap();
+            panic!("the Herdr observation should expire while the socket is open");
+        }
+    };
+    assert_eq!(output.status.code(), Some(7), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    let diagnostic = std::str::from_utf8(&output.stderr).unwrap();
+    assert!(
+        diagnostic.contains(r#""code":"client_deadline_exceeded""#),
+        "{diagnostic}"
+    );
+}
+
 mod worker_connection {
 
     use std::{net::TcpListener, path::PathBuf, time::Duration};
@@ -1906,7 +1957,12 @@ mod worker_connection {
     #[cfg(unix)]
     #[tokio::test]
     async fn coordinator_assigns_and_assignee_reads_and_reports_from_verified_panes() {
-        use std::{io::Write as _, process::Stdio};
+        use std::{
+            collections::VecDeque,
+            io::Write as _,
+            process::Stdio,
+            sync::{Arc, Mutex},
+        };
 
         use azami_client::{
             DeliveryDeferralReason, ObservationSnapshot, ObservedPane, ObservedSession,
@@ -1920,7 +1976,10 @@ mod worker_connection {
         let fixture = ServerFixture::new("member-commands");
         fixture.directory.write(
             "xdg/azami/config.toml",
-            &format!("version = 1\nserver_url = '{}'\n", fixture.origin),
+            &format!(
+                "version = 1\nserver_url = '{}'\n[client]\nunary_deadline_ms = 1200\n",
+                fixture.origin
+            ),
         );
         fixture.directory.write(
             "formation.toml",
@@ -1985,9 +2044,12 @@ mod worker_connection {
 
         let socket = fixture.database_directory.join("herdr.sock");
         let listener = UnixListener::bind(&socket).unwrap();
+        let snapshot_delays = Arc::new(Mutex::new(VecDeque::<Duration>::new()));
+        let fixture_delays = Arc::clone(&snapshot_delays);
         let herdr = tokio::spawn(async move {
             loop {
                 let (stream, _) = listener.accept().await.unwrap();
+                let snapshot_delays = Arc::clone(&fixture_delays);
                 tokio::spawn(async move {
                     let mut stream = BufReader::new(stream);
                     let mut request = String::new();
@@ -1996,14 +2058,21 @@ mod worker_connection {
                         r#"{"id":"observations","result":{"type":"subscription_started"}}"#
                     } else {
                         assert!(request.contains("session.snapshot"), "{request}");
+                        let delay = snapshot_delays.lock().unwrap().pop_front();
+                        if let Some(delay) = delay {
+                            tokio::time::sleep(delay).await;
+                        }
                         r#"{"id":"snapshot","result":{"type":"session_snapshot","snapshot":{"panes":[{"pane_id":"lead-pane","agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"lead-session"}},{"pane_id":"review-pane","agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"review-session"}}]}}}"#
                     };
-                    stream
+                    let response = format!("{response}\n");
+                    if stream
                         .get_mut()
                         .write_all(response.as_bytes())
                         .await
-                        .unwrap();
-                    stream.get_mut().write_all(b"\n").await.unwrap();
+                        .is_err()
+                    {
+                        return;
+                    }
                     request.clear();
                     let _ = stream.read_line(&mut request).await;
                 });
@@ -2075,6 +2144,35 @@ mod worker_connection {
         ] {
             assert!(empty.contains(field), "{empty}");
         }
+
+        let member_status = ["status", "--run", run, "--as-member", "leader"];
+        // Each observation fits within 1200 ms, but together they take longer.
+        let delay = Duration::from_millis(700);
+        snapshot_delays.lock().unwrap().extend([delay, delay]);
+        let output = invoke("lead-pane", &member_status, None).await.unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(snapshot_delays.lock().unwrap().is_empty());
+
+        // The first observation succeeds. The fresh observation after the
+        // server prepares the credential is the one that exceeds its deadline.
+        snapshot_delays
+            .lock()
+            .unwrap()
+            .extend([Duration::ZERO, Duration::from_secs(4)]);
+        let output = timeout(
+            Duration::from_secs(3),
+            invoke("lead-pane", &member_status, None),
+        )
+        .await
+        .expect("rechecking the Herdr binding should have its own deadline")
+        .unwrap();
+        assert_eq!(output.status.code(), Some(7), "{output:?}");
+        assert!(snapshot_delays.lock().unwrap().is_empty());
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .contains(r#""code":"client_deadline_exceeded""#),
+            "{output:?}"
+        );
 
         let mut offers = worker.subscribe_deliveries().await.unwrap();
         let assign = [

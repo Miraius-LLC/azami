@@ -90,6 +90,7 @@ cli-error-timeout = Work timed out.
 cli-error-resource-exhausted = Work stopped because resources were exhausted.
 cli-error-invalid-configuration = The client settings are invalid.
 cli-error-missing-formation-server-origin = Set server_url to the Formation server origin.
+cli-error-member-preparation-timeout = Preparing the Member credential timed out. Check the local Herdr session and the Worker connection.
 cli-error-client-deadline-exceeded = The server call exceeded its deadline.
 cli-error-client-unavailable = The server is temporarily unavailable.
 cli-error-client-outcome-unknown = The server may have applied the command. Inspect its outcome.

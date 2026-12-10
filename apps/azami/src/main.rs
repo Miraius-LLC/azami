@@ -291,9 +291,10 @@ async fn configured_member_client(actor: &MemberArgs) -> Result<Client, Failure>
     )
     .map_err(|_| Failure::MemberConnection(ClientError::Unavailable))?
     .ok_or_else(no_binding)?;
-    let observation = host
-        .observe()
+    let deadline = std::time::Duration::from_millis(settings.unary_deadline_ms.value.get());
+    let observation = tokio::time::timeout(deadline, host.observe())
         .await
+        .map_err(|_| Failure::MemberPreparationTimedOut)?
         .map_err(|_| Failure::MemberConnection(ClientError::Unavailable))?;
     let mut matches = observation
         .initial
@@ -534,9 +535,16 @@ pub async fn formation_member_client(
         server.value.as_str(),
         settings.unary_deadline_ms.value.get(),
     )?;
-    let exchange =
-        azami_worker::exchange_member_credential(host, &worker, run_id, member_id, pane, session)
-            .await;
+    let exchange = azami_worker::exchange_member_credential(
+        host,
+        &worker,
+        run_id,
+        member_id,
+        pane,
+        session,
+        std::time::Duration::from_millis(settings.unary_deadline_ms.value.get()),
+    )
+    .await;
     member_client(settings, exchange)
 }
 
