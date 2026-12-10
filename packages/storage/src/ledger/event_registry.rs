@@ -612,7 +612,11 @@ mod tests {
 
     #[tokio::test]
     async fn activates_only_the_versions_every_live_reader_can_read() {
-        let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("registry.sqlite");
+        let storage = Storage::connect(&format!("sqlite://{}?mode=rwc", path.display()))
+            .await
+            .unwrap();
         storage.migrate(MigrationMode::Explicit).await.unwrap();
         reader_activation_contract(&storage).await;
     }
@@ -667,20 +671,20 @@ mod tests {
         );
     }
     #[tokio::test]
-    #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+    #[ignore = "requires a disposable PostgreSQL database in AZAMI_TEST_POSTGRES_URL"]
     async fn postgres_reader_activates_only_versions_supported_by_live_readers() {
         with_postgres_schema(reader_activation_contract).await;
     }
 
     #[tokio::test]
-    #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+    #[ignore = "requires a disposable PostgreSQL database in AZAMI_TEST_POSTGRES_URL"]
     async fn postgres_retired_reader_stops_serving_and_cannot_be_renewed() {
         with_postgres_schema(reader_lease_lifecycle).await;
     }
 
     async fn with_postgres_schema(run: impl AsyncFnOnce(&Storage)) {
         let url = std::env::var("AZAMI_TEST_POSTGRES_URL")
-            .expect("the PostgreSQL CI step supplies a disposable database URL");
+            .expect("set AZAMI_TEST_POSTGRES_URL to a disposable PostgreSQL database URL");
         assert_eq!(crate::Backend::from_url(&url), Ok(crate::Backend::Postgres));
         let admin = crate::postgres::connect(&url).await.unwrap();
         let schema: String =
