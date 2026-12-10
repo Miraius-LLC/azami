@@ -287,6 +287,9 @@ impl MemberArgs {
 }
 
 #[derive(Args)]
+// clap leaves a generated group empty when it contains flattened arguments.
+// List its members so an optional AssignArgs can detect creation flags.
+#[group(args = ["run", "as_member", "member", "summary", "touching", "acceptance", "command_id"])]
 pub struct AssignArgs {
     #[command(flatten)]
     pub actor: MemberArgs,
@@ -419,7 +422,7 @@ pub struct CloseArgs {
     #[command(flatten)]
     pub actor: MemberArgs,
     /// Select the Assignment by its ID.
-    #[arg(long)]
+    #[arg(value_name = "ASSIGNMENT")]
     assignment: String,
     /// Use a caller-chosen command ID. Use the original ID to repeat the same closure.
     #[arg(long = "command-id", id = "close_command_id")]

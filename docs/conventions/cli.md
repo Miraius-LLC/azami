@@ -250,7 +250,7 @@ service commands `server`, `worker`, and `mcp`.
 | `status` | Inspect the current state of a Run. |
 | `recall` | Search run and assignment history by text and return bounded JSON results. |
 | `run` | Start or manage a Formation Run. |
-| `assign` | Give a member work with a scope and acceptance criteria. |
+| `assign` | Give a member work with a scope and acceptance criteria, or accept the result and close an Assignment. |
 | `member` | Attach an agent in an existing pane to a Run. |
 | `node` | Inspect the nodes available to a Run. |
 | `setup` | Configure this node interactively or from flags or TOML. |

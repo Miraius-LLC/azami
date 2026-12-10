@@ -159,7 +159,6 @@ fn executable_localizes_member_commands_without_raw_binding_options() {
         ),
         ("report", "--kind", "standard input", "標準入力"),
         ("inbox", "--after", "previous page", "前のページ"),
-        ("close", "--assignment", "Accept the result", "結果を受理"),
     ] {
         for (lang, expected) in [("en", english), ("ja", japanese)] {
             let output = Command::new(env!("CARGO_BIN_EXE_azami"))
@@ -174,6 +173,42 @@ fn executable_localizes_member_commands_without_raw_binding_options() {
             for raw in ["--pane", "--session", "--binding-revision"] {
                 assert!(!text.contains(raw), "{text}");
             }
+        }
+    }
+}
+
+#[test]
+fn executable_localizes_nested_assignment_close_help() {
+    for (lang, assign, close) in [
+        ("en", "close an Assignment", "Accept the result"),
+        ("ja", "Assignment を閉じます", "結果を受理"),
+    ] {
+        let root = Command::new(env!("CARGO_BIN_EXE_azami"))
+            .args(["--lang", lang, "assign", "--help"])
+            .output()
+            .unwrap();
+        assert!(root.status.success(), "{root:?}");
+        let root = String::from_utf8(root.stdout).unwrap();
+        assert!(root.contains(assign) && root.contains("close"), "{root}");
+
+        let output = Command::new(env!("CARGO_BIN_EXE_azami"))
+            .args(["--lang", lang, "assign", "close", "--help"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let help = String::from_utf8(output.stdout).unwrap();
+        for item in [
+            close,
+            "azami assign close",
+            "<ASSIGNMENT>",
+            "--run",
+            "--as-member",
+            "--command-id",
+        ] {
+            assert!(help.contains(item), "{help}");
+        }
+        for rejected in ["--assignment", "--pane", "--session", "--binding-revision"] {
+            assert!(!help.contains(rejected), "{help}");
         }
     }
 }
@@ -1740,13 +1775,13 @@ mod worker_connection {
             invoke(
                 pane,
                 &[
+                    "assign",
                     "close",
+                    "assignment:assign-fixture",
                     "--run",
                     run,
                     "--as-member",
                     member,
-                    "--assignment",
-                    "assignment:assign-fixture",
                     "--command-id",
                     "close-fixture",
                 ],
@@ -1755,7 +1790,15 @@ mod worker_connection {
         };
         let no_result = close("lead-pane", "leader").await.unwrap();
         assert!(!no_result.status.success(), "{no_result:?}");
-        assert!(String::from_utf8_lossy(&no_result.stderr).contains("assignment_result_required"));
+        let diagnostic = String::from_utf8_lossy(&no_result.stderr);
+        assert!(
+            diagnostic.contains("assignment_result_required"),
+            "{diagnostic}"
+        );
+        assert!(
+            diagnostic.contains("azami assign close --help"),
+            "{diagnostic}"
+        );
 
         let reported = invoke(
             "review-pane",

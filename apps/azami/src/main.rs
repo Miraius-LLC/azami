@@ -8,9 +8,9 @@ use std::{
 };
 
 use azami_cli::{
-    Command, ConfigCommand, Failure, Language, LocalConfig, MemberArgs, ServerCommand,
-    SuccessReport, WorkerCommand, explain_config, member_client, operator_client, write_json,
-    write_member_status, write_run_status,
+    AssignSubcommand, AssignmentCommand, Command, ConfigCommand, Failure, Language, LocalConfig,
+    MemberArgs, ServerCommand, SuccessReport, WorkerCommand, explain_config, member_client,
+    operator_client, write_json, write_member_status, write_run_status,
 };
 use azami_client::{Client, ClientError, Credential};
 use azami_config::{
@@ -34,7 +34,6 @@ async fn main() -> ExitCode {
                 | Command::Status { .. }
                 | Command::Assign(_)
                 | Command::Report(_)
-                | Command::Close(_)
                 | Command::Inbox(_)
         ))
     );
@@ -131,7 +130,10 @@ async fn run(
                 .execute(&client, io::stdout().lock(), json, language)
                 .await
         }
-        Command::Assign(args) => {
+        Command::Assign(AssignmentCommand {
+            create: Some(args),
+            action: None,
+        }) => {
             let client = configured_member_client(&args.actor).await?;
             args.execute(&client, io::stdout().lock(), json, language)
                 .await
@@ -147,11 +149,15 @@ async fn run(
             )
             .await
         }
-        Command::Close(args) => {
+        Command::Assign(AssignmentCommand {
+            create: None,
+            action: Some(AssignSubcommand::Close(args)),
+        }) => {
             let client = configured_member_client(&args.actor).await?;
             args.execute(&client, io::stdout().lock(), json, language)
                 .await
         }
+        Command::Assign(_) => Err(Failure::InvalidArguments),
         Command::Inbox(args) => {
             let client = configured_member_client(&args.actor).await?;
             args.execute(&client, io::stdout().lock(), json, language)

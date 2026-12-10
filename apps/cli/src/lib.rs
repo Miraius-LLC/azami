@@ -17,7 +17,7 @@ use std::{
 
 pub use azami_i18n::Language;
 pub use catalog::product_catalog;
-use clap::{FromArgMatches, Parser, Subcommand};
+use clap::{Args, FromArgMatches, Parser, Subcommand};
 pub use config::{ConfigCommand, LocalConfig, explain_config};
 pub use failure::{Failure, FailureReport};
 pub use formation::{
@@ -47,12 +47,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 pub enum Command {
-    /// Give a Member work with scope and acceptance criteria.
-    Assign(AssignArgs),
+    /// Give a Member work or close an Assignment after accepting its result.
+    #[command(subcommand_negates_reqs = true)]
+    Assign(AssignmentCommand),
     /// Record progress or a result for an Assignment.
     Report(ReportArgs),
-    /// Accept the result and close an Assignment.
-    Close(CloseArgs),
     /// Read a page of incoming Assignment notices.
     Inbox(InboxArgs),
     /// Run the central server.
@@ -101,6 +100,20 @@ pub enum Command {
     },
     /// Serve the MCP endpoint over standard input and output (planned).
     Mcp,
+}
+
+#[derive(Args)]
+pub struct AssignmentCommand {
+    #[command(flatten)]
+    pub create: Option<AssignArgs>,
+    #[command(subcommand)]
+    pub action: Option<AssignSubcommand>,
+}
+
+#[derive(Subcommand)]
+pub enum AssignSubcommand {
+    /// Accept the result and close an Assignment.
+    Close(CloseArgs),
 }
 
 #[derive(Subcommand)]
@@ -199,6 +212,11 @@ fn validate_command(command: Command) -> Result<Command, Failure> {
     ) {
         return Err(Failure::InvalidMigrationOptions);
     }
+    if let Command::Assign(AssignmentCommand { create, action }) = &command
+        && create.is_some() == action.is_some()
+    {
+        return Err(Failure::InvalidArguments);
+    }
     Ok(command)
 }
 
@@ -210,13 +228,13 @@ mod tests {
     fn formation_assignment_commands_keep_raw_binding_out_of_arguments() {
         let cases: &[&[&str]] = &[
             &[
+                "assign",
                 "close",
+                "assignment-1",
                 "--run",
                 "run-1",
                 "--as-member",
                 "lead",
-                "--assignment",
-                "assignment-1",
                 "--command-id",
                 "close-1",
             ],
@@ -261,6 +279,87 @@ mod tests {
             for option in ["--pane", "--session", "--binding-revision"] {
                 assert!(Cli::try_parse_from(argv.clone().chain([option, "raw"])).is_err());
             }
+        }
+    }
+
+    #[test]
+    fn assignment_cli_routes_only_one_intent() {
+        let close = [
+            "close",
+            "assignment-1",
+            "--run",
+            "run-1",
+            "--as-member",
+            "lead",
+        ];
+        let create = [
+            "--run",
+            "run-1",
+            "--as-member",
+            "lead",
+            "--member",
+            "reviewer",
+            "--summary",
+            "Review",
+            "--acceptance",
+            "Pass",
+        ];
+        for (prefix, args) in [
+            (&["azami", "--json", "assign"][..], &close[..]),
+            (&["azami", "assign", "--json"][..], &close[..]),
+            (&["azami", "assign"][..], &create[..]),
+        ] {
+            let invocation = Cli::try_parse_from(prefix.iter().chain(args).copied()).unwrap();
+            let Command::Assign(AssignmentCommand { create, action }) = invocation.command else {
+                panic!("expected assign for {prefix:?} {args:?}");
+            };
+            assert_ne!(
+                create.is_some(),
+                action.is_some(),
+                "{prefix:?} {args:?}, create={}, close={}",
+                create.is_some(),
+                action.is_some()
+            );
+        }
+        let mixed = ["azami", "assign"]
+            .into_iter()
+            .chain(create)
+            .chain(close)
+            .map(OsString::from)
+            .collect();
+        assert!(parse_invocation(mixed).command.is_err());
+        let empty = ["azami", "assign"]
+            .into_iter()
+            .map(OsString::from)
+            .collect();
+        assert!(parse_invocation(empty).command.is_err());
+        for args in [
+            &[
+                "close",
+                "assignment-1",
+                "--run",
+                "run-1",
+                "--as-member",
+                "lead",
+            ][..],
+            &["assign", "close", "--run", "run-1", "--as-member", "lead"][..],
+            &["assign", "--run", "run-1", "--as-member", "lead"][..],
+            &[
+                "assign",
+                "--summary",
+                "Review",
+                "close",
+                "assignment-1",
+                "--run",
+                "run-1",
+                "--as-member",
+                "lead",
+            ][..],
+        ] {
+            assert!(
+                Cli::try_parse_from(std::iter::once("azami").chain(args.iter().copied())).is_err(),
+                "{args:?}"
+            );
         }
     }
 
