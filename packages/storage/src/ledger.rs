@@ -90,11 +90,6 @@ impl LedgerWriteTx {
         }
     }
 
-    fn sqlite_connection(&mut self) -> Result<&mut SqliteConnection, LedgerError> {
-        self.sqlite_transaction()
-            .map(|transaction| &mut **transaction)
-    }
-
     /// Report a success only after commit, or wait for rollback on rejection.
     pub(crate) async fn finish<T>(self, outcome: Result<T, LedgerError>) -> Result<T, LedgerError> {
         self.0.finish(outcome).await
@@ -388,39 +383,27 @@ impl Storage {
     /// event cannot be written, including input containing a recognized
     /// credential. Matching command retries return the original sequence.
     pub async fn append_run_event(&self, entry: &NewLedgerEvent) -> Result<i64, LedgerError> {
-        match &self.pool {
-            Pool::Sqlite(_) if entry.command_id.is_some() => {
-                let result = self.append_run_command(std::slice::from_ref(entry)).await?;
-                Ok(result.sequences[0])
-            }
-            Pool::Sqlite(pool)
-                if matches!(
-                    entry.event.transition,
-                    RunTransition::SeatMember { .. }
-                        | RunTransition::CloseAssignment { .. }
-                        | RunTransition::HandoverAssignment { .. }
-                ) =>
-            {
-                append_unkeyed_legacy_transition(pool, entry).await
-            }
-            Pool::Sqlite(_)
-                if is_gated(transition_fields(&entry.event.transition).0, SCHEMA_VERSION) =>
-            {
-                Err(LedgerError::InvalidCommand)
-            }
-            Pool::Sqlite(pool) => {
-                let mut connection = pool.acquire().await.map_err(|_| LedgerError::Write)?;
-                append(
-                    LedgerConnection::Sqlite(&mut connection),
-                    entry,
-                    None,
-                    None,
-                    None,
-                )
-                .await
-            }
-            Pool::Postgres(_) => Err(LedgerError::UnsupportedBackend(Backend::Postgres)),
+        if entry.command_id.is_some() {
+            let result = self.append_run_command(std::slice::from_ref(entry)).await?;
+            return Ok(result.sequences[0]);
         }
+        let transition = &entry.event.transition;
+        let mut transaction = self.begin_ledger_write().await?;
+        let result = async {
+            if matches!(
+                transition,
+                RunTransition::SeatMember { .. }
+                    | RunTransition::CloseAssignment { .. }
+                    | RunTransition::HandoverAssignment { .. }
+            ) {
+                validate_unkeyed_legacy_transition(&mut transaction, entry).await?;
+            } else if is_gated(transition_fields(transition).0, SCHEMA_VERSION) {
+                return Err(LedgerError::InvalidCommand);
+            }
+            append(transaction.connection(), entry, None, None, None).await
+        }
+        .await;
+        transaction.finish(result).await
     }
 
     /// Commits the ordered events of one command or returns its original result.
@@ -719,7 +702,6 @@ impl Storage {
         actor: &SeatingActor,
         digest: [u8; 32],
     ) -> Result<Option<Run>, LedgerError> {
-        self.sqlite_ledger_pool()?;
         let mut transaction = self.begin_ledger_read().await?;
         let result = async {
             let Some(range) = recorded_range(transaction.connection(), command).await? else {
@@ -1078,7 +1060,12 @@ impl Storage {
     pub async fn read_run_events(&self, run: &RunId) -> Result<Vec<LedgerEvent>, LedgerError> {
         match &self.pool {
             Pool::Sqlite(pool) => read(pool, run, i64::MAX).await,
-            Pool::Postgres(_) => Err(LedgerError::UnsupportedBackend(Backend::Postgres)),
+            Pool::Postgres(_) => {
+                let mut transaction = self.begin_ledger_read().await?;
+                let outcome =
+                    read_run_events_through(transaction.connection(), run, i64::MAX).await;
+                transaction.finish(outcome).await
+            }
         }
     }
 }
@@ -1616,63 +1603,61 @@ fn apply_single(mut run: Run, entry: &NewLedgerEvent) -> Result<Run, LedgerError
     Ok(run)
 }
 
-async fn append_unkeyed_legacy_transition(
-    pool: &SqlitePool,
+async fn validate_unkeyed_legacy_transition(
+    transaction: &mut LedgerWriteTx,
     entry: &NewLedgerEvent,
-) -> Result<i64, LedgerError> {
-    let mut transaction = pool
-        .begin_with("BEGIN IMMEDIATE")
-        .await
-        .map_err(|_| LedgerError::Write)?;
-    let outcome = async {
-        let has_admission: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM azami_ledger_events WHERE run_id = ? AND event_type = ?)",
-        )
-        .bind(&entry.event.run.0)
-        .bind(GatedEventKind::DeliveryInputAdmitted.name())
-        .fetch_one(&mut *transaction)
-        .await
-        .map_err(|_| LedgerError::Read)?;
-        // Legacy imports can copy individual facts without a replayable Run.
-        // Only Runs with an input admission need the additional check.
-        if has_admission {
-            let events: Vec<_> = read(&mut *transaction, &entry.event.run, i64::MAX)
+) -> Result<(), LedgerError> {
+    // Legacy imports can copy individual facts without a replayable Run.
+    // Only Runs with an input admission need the additional check.
+    if run_contains_event(
+        transaction.connection(),
+        &entry.event.run,
+        GatedEventKind::DeliveryInputAdmitted,
+    )
+    .await?
+    {
+        let events: Vec<_> =
+            read_run_events_through(transaction.connection(), &entry.event.run, i64::MAX)
                 .await?
                 .into_iter()
                 .map(|row| row.entry.event)
                 .collect();
-            let run = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
-            if member_attribution_conflicts(
-                &entry.event.transition,
-                entry.actor.member.as_ref().map(|member| member.0.as_str()),
-            ) {
-                return Err(LedgerError::InvalidEvent);
-            }
-            apply_single(run, entry)?;
+        let run = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
+        if member_attribution_conflicts(
+            &entry.event.transition,
+            entry.actor.member.as_ref().map(|member| member.0.as_str()),
+        ) {
+            return Err(LedgerError::InvalidEvent);
         }
-        append(
-            LedgerConnection::Sqlite(&mut transaction),
-            entry,
-            None,
-            None,
-            None,
-        )
-        .await
+        apply_single(run, entry)?;
     }
-    .await;
-    match outcome {
-        Ok(sequence) => {
-            transaction.commit().await.map_err(|_| LedgerError::Write)?;
-            Ok(sequence)
-        }
-        Err(rejected) => {
-            transaction
-                .rollback()
+    Ok(())
+}
+
+async fn run_contains_event(
+    connection: LedgerConnection<'_>,
+    run: &RunId,
+    kind: GatedEventKind,
+) -> Result<bool, LedgerError> {
+    const QUERY: &str =
+        "SELECT EXISTS (SELECT 1 FROM azami_ledger_events WHERE run_id = $1 AND event_type = $2)";
+    match connection {
+        LedgerConnection::Sqlite(connection) => {
+            sqlx::query_scalar(QUERY)
+                .bind(&run.0)
+                .bind(kind.name())
+                .fetch_one(connection)
                 .await
-                .map_err(|_| LedgerError::Write)?;
-            Err(rejected)
+        }
+        LedgerConnection::Postgres(connection) => {
+            sqlx::query_scalar(QUERY)
+                .bind(&run.0)
+                .bind(kind.name())
+                .fetch_one(connection)
+                .await
         }
     }
+    .map_err(|_| LedgerError::Read)
 }
 
 async fn append_command(
@@ -1681,7 +1666,9 @@ async fn append_command(
     write: CommandWrite<'_>,
     confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
 ) -> Result<LedgerCommandResult, LedgerError> {
-    storage.sqlite_ledger_pool()?;
+    if matches!(&write, CommandWrite::WorkerEvidence { .. }) {
+        storage.sqlite_ledger_pool()?;
+    }
     if entries.iter().any(|entry| {
         matches!(
             entry.event.transition,
@@ -1824,14 +1811,8 @@ async fn append_in_transaction(
             std::slice::from_ref(&adjusted)
         }
         RunTransition::RecordDeliveryReceipt { .. } if entries.len() == 1 => {
-            let ended: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM azami_ledger_events WHERE run_id = ? AND event_type = ?)",
-            )
-            .bind(&run.0)
-            .bind(GatedEventKind::RunEnded.name())
-            .fetch_one(transaction.sqlite_connection()?)
-            .await
-            .map_err(|_| LedgerError::Read)?;
+            let ended =
+                run_contains_event(transaction.connection(), run, GatedEventKind::RunEnded).await?;
             adjusted = first.clone();
             if let RunTransition::RecordDeliveryReceipt { receipt, .. } =
                 &mut adjusted.event.transition
@@ -2023,21 +2004,40 @@ async fn append_in_transaction(
         }
         sequences.push(sequence);
     }
-    sqlx::query(
-        "INSERT INTO azami_ledger_command_results
-         (command_id, run_id, first_sequence, last_sequence) VALUES (?, ?, ?, ?)",
-    )
-    .bind(command)
-    .bind(&run.0)
-    .bind(sequences.first())
-    .bind(sequences.last())
-    .execute(transaction.sqlite_connection()?)
-    .await
-    .map_err(|_| LedgerError::Write)?;
+    record_command_range(transaction.connection(), command, run, &sequences).await?;
     Ok(LedgerCommandResult {
         sequences,
         projection,
     })
+}
+
+async fn record_command_range(
+    connection: LedgerConnection<'_>,
+    command: &str,
+    run: &RunId,
+    sequences: &[i64],
+) -> Result<(), LedgerError> {
+    const INSERT: &str = "INSERT INTO azami_ledger_command_results
+         (command_id, run_id, first_sequence, last_sequence) VALUES ($1, $2, $3, $4)";
+    match connection {
+        LedgerConnection::Sqlite(connection) => sqlx::query(INSERT)
+            .bind(command)
+            .bind(&run.0)
+            .bind(sequences.first())
+            .bind(sequences.last())
+            .execute(connection)
+            .await
+            .map(|_| ()),
+        LedgerConnection::Postgres(connection) => sqlx::query(INSERT)
+            .bind(command)
+            .bind(&run.0)
+            .bind(sequences.first())
+            .bind(sequences.last())
+            .execute(connection)
+            .await
+            .map(|_| ()),
+    }
+    .map_err(|_| LedgerError::Write)
 }
 
 fn assignment_delivery(
@@ -2657,6 +2657,246 @@ async fn ledger_transaction_boundary_reads_and_rolls_back_on_the_same_connection
     .unwrap();
     assert!(!table_exists);
     read.finish(Ok(())).await.unwrap();
+}
+
+#[cfg(test)]
+mod core_contract {
+    use super::*;
+
+    #[tokio::test]
+    async fn sqlite_ledger_core_roundtrip() {
+        let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+        ledger_core_roundtrip(&storage).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires AZAMI_TEST_POSTGRES_URL pointing to a disposable PostgreSQL database"]
+    async fn postgres_ledger_core_roundtrip() {
+        use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+        use sqlx::{AssertSqlSafe, Connection};
+
+        let url = std::env::var("AZAMI_TEST_POSTGRES_URL").unwrap();
+        let mut control = PgConnection::connect(&url).await.unwrap();
+        let backend: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut control)
+            .await
+            .unwrap();
+        let schema = format!("ledger_core_{backend}");
+        // The schema name consists of a fixed prefix and a database-provided integer.
+        sqlx::query(AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
+            .execute(&mut control)
+            .await
+            .unwrap();
+        let options = url
+            .parse::<PgConnectOptions>()
+            .unwrap()
+            .options([("search_path", &schema)]);
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "This test isolates the ledger in its own PostgreSQL schema."
+        )]
+        let pool = PgPoolOptions::new().connect_with(options).await.unwrap();
+        let outcome = tokio::spawn({
+            let pool = pool.clone();
+            async move {
+                ledger_core_roundtrip(&Storage {
+                    pool: Pool::Postgres(pool),
+                })
+                .await
+            }
+        })
+        .await;
+        pool.close().await;
+        sqlx::query(AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+            .execute(&mut control)
+            .await
+            .unwrap();
+        outcome.unwrap();
+    }
+
+    async fn ledger_core_roundtrip(storage: &Storage) {
+        storage
+            .migrate(crate::MigrationMode::Explicit)
+            .await
+            .unwrap();
+        let payload = include_str!("../tests/fixtures/ledger-v1.jsonl")
+            .lines()
+            .next()
+            .unwrap();
+        let RunTransition::Start(start) = v1::decode(payload).unwrap() else {
+            panic!("the fixture starts a Run");
+        };
+        let run = RunId("ledger-core".into());
+        let role = RoleId("worker".into());
+        let member = MemberId("lead-member".into());
+        let actor = SeatingActor::Operator {
+            operator_id: "operator".into(),
+        };
+        let add_coordinator = RunTransition::ChangeSeat(SeatingChange::Add {
+            role: RoleId("lead".into()),
+            member: MemberId("coordinator".into()),
+            binding: SeatBinding {
+                node_id: "node".into(),
+                pane_id: "coordinator-pane".into(),
+                session_id: "coordinator-session".into(),
+            },
+        });
+        let add = RunTransition::ChangeSeat(SeatingChange::Add {
+            role: role.clone(),
+            member: member.clone(),
+            binding: SeatBinding {
+                node_id: "node".into(),
+                pane_id: "pane".into(),
+                session_id: "session".into(),
+            },
+        });
+        let vacate = SeatingChange::Vacate { role, member };
+        let event = |event_id: &str, command: &str, transition| NewLedgerEvent {
+            event_id: event_id.into(),
+            occurred_at: 1,
+            source_at: None,
+            actor: LedgerActor::default(),
+            node_id: None,
+            command_id: Some(command.into()),
+            causation_id: None,
+            event: RunEvent {
+                run: run.clone(),
+                transition,
+            },
+        };
+        let start = [
+            event(
+                "start",
+                "start",
+                RunTransition::StartWithSeating {
+                    start,
+                    operator_id: "operator".into(),
+                    communication_tag: None,
+                    source_run: None,
+                    seats: 2,
+                },
+            ),
+            event("coordinator-seat", "start", add_coordinator),
+            event("seat", "start", add),
+        ];
+        // Seed just the codecs used in this test. Reader activation is exercised
+        // separately from the command transaction.
+        let mut writer = storage.begin_ledger_write().await.unwrap();
+        let codecs = start
+            .iter()
+            .map(|entry| {
+                let transition = &entry.event.transition;
+                (
+                    transition_fields(transition).0,
+                    transition_schema_version(transition),
+                )
+            })
+            .chain([
+                (
+                    GatedEventKind::SeatingPlanApplied.name(),
+                    seating::INTENT_VERSION,
+                ),
+                (GatedEventKind::MemberUnseated.name(), SCHEMA_VERSION),
+            ]);
+        const ACTIVATE: &str = "INSERT INTO azami_ledger_active_events (event_type, schema_version) VALUES ($1, $2) ON CONFLICT DO NOTHING";
+        for (kind, version) in codecs {
+            match writer.connection() {
+                LedgerConnection::Sqlite(connection) => {
+                    sqlx::query(ACTIVATE)
+                        .bind(kind)
+                        .bind(version)
+                        .execute(connection)
+                        .await
+                        .unwrap();
+                }
+                LedgerConnection::Postgres(connection) => {
+                    sqlx::query(ACTIVATE)
+                        .bind(kind)
+                        .bind(version)
+                        .execute(connection)
+                        .await
+                        .unwrap();
+                }
+            }
+        }
+        writer.finish(Ok(())).await.unwrap();
+
+        let started = storage
+            .append_seating_command(&start, &actor, None, |_| true)
+            .await
+            .unwrap();
+        assert_eq!(started.sequences.len(), 3);
+        assert_eq!(
+            storage
+                .append_seating_command(&start, &actor, None, |_| panic!("retry must replay"))
+                .await,
+            Ok(started.clone())
+        );
+        let revision = started
+            .projection
+            .seating_revision(std::slice::from_ref(&vacate));
+        let mut changes = [
+            event(
+                "plan",
+                "vacate",
+                RunTransition::SeatingPlanApplied { entries: 1 },
+            ),
+            event("seat", "vacate", RunTransition::ChangeSeat(vacate)),
+        ];
+        let digest = [7; 32];
+        // The second INSERT fails on the old seat's event ID. Its header
+        // and result must not survive, and the same command ID can be retried.
+        assert!(
+            storage
+                .append_seating_command_with_intent(
+                    &changes,
+                    &actor,
+                    Some(&revision),
+                    Some(digest),
+                    |_| true
+                )
+                .await
+                .is_err()
+        );
+        assert_eq!(storage.read_run_events(&run).await.unwrap().len(), 3);
+        assert_eq!(
+            storage
+                .read_seating_intent(&run, "vacate", &actor, digest)
+                .await,
+            Ok(None)
+        );
+        changes[1].event_id = "vacate-seat".into();
+        let written = storage
+            .append_seating_command_with_intent(
+                &changes,
+                &actor,
+                Some(&revision),
+                Some(digest),
+                |_| true,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            storage
+                .read_seating_intent(&run, "vacate", &actor, digest)
+                .await,
+            Ok(Some(written.projection))
+        );
+        assert_eq!(
+            storage
+                .read_seating_intent(&run, "vacate", &actor, [8; 32])
+                .await,
+            Err(LedgerError::CommandConflict)
+        );
+        let sequences: Vec<_> = storage
+            .read_run_events(&run)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|event| event.sequence)
+            .collect();
+        assert_eq!(sequences, [started.sequences, written.sequences].concat());
+    }
 }
 
 #[cfg(test)]
