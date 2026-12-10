@@ -2,9 +2,12 @@
 
 ## 0. First delivery: Provisioned private CA and existing Worker enrollment
 
-- [ ] 0.1 Reconcile the first-delivery requirements with the current shared
-  client, configuration, and Worker enrollment specs before implementation.
-  Keep the short-code requirements in the follow-up.
+- [ ] 0.1 Before implementing the first delivery, give it a separate
+  design and spec deltas against the current shared client, configuration,
+  and Worker enrollment specs. Preserve the current pairing-input and
+  reconnect requirements. Move the existing short-code design and spec
+  deltas into the follow-up and revise their release wording to reflect
+  that scope.
 - [ ] 0.2 Provide a CLI-guided trust export and import. Export the configured
   public CA certificate and exact HTTPS origin from the server side.
   Document trusted transfer and show the origin during import. Store the
@@ -43,9 +46,10 @@
   identity and validity checks. Report typed failures for mismatch,
   denial, and expiry with the applicable login, join, or configuration
   diagnostics as the next action.
-- [ ] 1.4 After `add-server-client` and `connect-workers-to-server` are
-  archived and before implementing this change, convert the shared client
-  enrollment delta to `MODIFIED` for the existing
+- [ ] 1.4 Before implementing the short-code follow-up, and after
+  `add-server-client` and `connect-workers-to-server` are archived, convert
+  the follow-up's shared client enrollment delta to `MODIFIED` for the
+  existing
   [enrollment requirement](../add-server-client/specs/server-client/spec.md#requirement-enroll-clients-and-workers-through-the-shared-client).
   Update the Worker
   [enrollment and reconnect requirement](../connect-workers-to-server/specs/worker-connection/spec.md#requirement-enroll-and-reconnect-a-worker-to-one-node)
@@ -62,8 +66,8 @@
 - [ ] 1.5 Exercise an upgrade using existing static Client and Worker
   tokens. Verify unchanged permissions, the existing Operator's approval
   of an extra Client device, unchanged Run ownership, and no bootstrap.
-- [ ] 1.6 Update ADR 0003 and the CLI conventions when the v0.0.3 flow
-  ships. Describe setup, login, Worker join, and the recovery
+- [ ] 1.6 Update ADR 0003 and the CLI conventions when the short-code
+  follow-up ships. Describe setup, login, Worker join, and the recovery
   commands for authentication and certificate failures.
 
 ## 2. Follow-up: Verify the UX and trust boundaries
@@ -88,4 +92,4 @@
 ## Later work
 
 - [ ] Show public certificate information in the Web UI and consider
-  export for deployments that need manual trust provisioning.
+  adding a Web UI export for deployments that provision trust manually.
