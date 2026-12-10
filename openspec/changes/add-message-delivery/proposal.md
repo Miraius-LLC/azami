@@ -13,8 +13,9 @@ happened and avoid duplicate input.
 - Use `azami-agent-runtime` definitions to select candidate routes.
 - Deliver text to verified Claude Code and Codex sessions through their
   native paths. Release acceptance requires both native routes and
-  visible deferral when none can hand off. Herdr text handoff follows
-  after v0.0.2 and requires a host-enforced expected-session precondition.
+  visible deferral when none can hand off. The
+  [guarded Herdr text follow-up](../deliver-guarded-herdr-text/proposal.md)
+  tracks future host submission.
 - Add `azami install hooks` and correlate agent acceptance with the
   original Delivery and session.
 - Expose deferred delivery through ledger-backed status or inbox.
@@ -23,8 +24,10 @@ happened and avoid duplicate input.
 - Extend the Worker protocol with durable correlation binding and
   Receipt evidence. Keep reconciliation read-only with respect to
   agent input.
-- Keep CLI sends on the central API with shared command identity. Defer
-  Formation MCP sends and session quota notices until after v0.0.2.
+- Keep CLI sends on the central API with shared command identity.
+  Formation MCP sends follow after v0.0.2. The
+  [runtime quota follow-up](../record-runtime-quota-notices/proposal.md)
+  tracks notices from explicit session-bound runtime rejections.
 
 ## Capabilities
 

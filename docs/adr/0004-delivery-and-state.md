@@ -145,10 +145,26 @@ exports such as OTLP and JSONL.
   format. Distinct codes let callers retry capacity or timeout
   interruptions without treating them as a failed check.
 
+## Native hook Receipts
+
+Claude Code and Codex input-acceptance hooks report the original Delivery
+ID, native session ID, and framed token to the local Worker through the
+Azami CLI. The Worker verifies the local peer UID and submits the session
+ID and digest with its Worker credential. The server matches them with
+the durable binding before recording `turn_started`. The native session
+ID is distinct from the opaque destination binding. Older Bind events
+remain readable without authorizing new native input or hook Receipts.
+A retry of an observed Receipt uses its original command ID. Uncertain
+input stays unconfirmed and reconciliation does not repeat submission.
+
+Automated fixtures cover hook forwarding, durable binding, and Receipt
+replay after reconnect or restart. The
+[shared single-host acceptance Run](../roadmap/v0-0-2.md#v002-live-session-checks)
+still needs evidence from both real agent sessions, including recovery and
+one submission per Delivery.
+
 ## Open questions
 
-- Which agent hooks will provide the final receipt, and how will a
-  reconnect correlate an interrupted delivery with later receipts?
 - What retention periods apply to each content class, and what limits
   bound recall results?
 - Which resource measurements and confidence levels should Phase 1

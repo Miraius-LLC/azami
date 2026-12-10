@@ -40,8 +40,8 @@
   In delivery fixtures, cover native unavailability, pre-input rejection,
   stale or busy sessions, and ambiguous timeouts. Repeat `HAND_OFF` after
   a crash with no proof of non-submission and verify that it neither
-  resubmits nor fabricates a Receipt. Propose the expected-session
-  precondition to Herdr upstream.
+  resubmits nor fabricates a Receipt. Preserve the live acceptance
+  check for visible deferral with no verified native route.
 - [x] 2.3 Submit evidenced Receipts and reconcile earlier offers without
   sending input. Test lost responses, repeated Receipt command IDs, and
   unrelated or missing evidence. Verify that only a bound agent hook
@@ -51,19 +51,26 @@
   Receipt request. Preserve existing Receipt field numbers and test
   existing `received` requests and missing `turn_started` evidence.
 
-- [ ] 2.4 Install Claude Code and Codex hooks via `azami install hooks`.
-  Test authorized and mismatched hook reports, duplicate installation
-  without overwriting unrelated hooks, and trailing token framing when
-  the submitted body contains a token lookalike. Verify the Worker
-  waits for the durable binding before native input, the server can match
-  the stored digest after restart, and a different token for the same
-  session is rejected. CLI smoke tests cover installation and forwarding
-  from the hook to the Worker's local socket. The hook uses no Member
-  credential. The Worker checks the peer UID and submits the receipt
-  using its Worker credential. The server checks the durable session and
-  token digest. Pre-input binding through a native adapter and live
-  receipt recovery remain pending. Resolve the hook and reconnect
-  question in ADR 0004 after fulfilling the contract.
+- [x] 2.4.1 Install Claude Code and Codex hooks with
+  `azami install hooks`. Preserve unrelated configuration and forward
+  only framed correlation metadata over the local socket. The Worker
+  checks peer UID and submits with its Worker credential. Verify durable
+  pre-input binding, matching native session and digest, refusal of
+  mismatched evidence, and idempotent Receipt replay in fixtures.
+- [ ] 2.4.2 Exercise both installed hooks in the
+  [shared single-host acceptance](../../../docs/roadmap/v0-0-2.md#v002-live-session-checks).
+  Capture durable binding before real input, the correlated hook Receipt,
+  and recovery after a restart or disconnect without duplicate input.
+  Retain the adversarial envelope check for body text resembling a token.
+  Record observable evidence rather than inferring acceptance from a
+  transport write.
+
+Native dispatch and native session binding are recorded by the Worker
+and server. The [Worker Receipt integration fixtures](../../../apps/azami/tests/worker_receipts.rs)
+and [CLI smoke fixtures](../../../apps/azami/tests/cli_smoke.rs) cover
+binding, hook transport, Receipt replay, and explicit abandonment.
+They do not supply the live acceptance evidence in tasks 2.2, 2.4.2,
+and 4.3.
 
 ## 3. Client consistency
 
@@ -98,15 +105,10 @@
 
 ## Deferred after v0.0.2
 
-- [ ] 2.1a (Herdr text) Connect the Herdr text adapter under the deployment
-  policy and the expected-session submission guard.
-- [ ] 2.2a (Herdr text) Exercise a successful guarded text submission
-  on a supporting host.
-- [ ] 2.5 Report quota notices from explicit runtime rejections scoped to
-  the current session. Test silence, high account usage, and stale
-  session binding. Check the Member's quota block and resume-time
-  fields, with and without a resolvable timestamp. Verify that notices
-  carry no credentials and do not change Receipt stages or switch
-  accounts.
 - [ ] 3.1a (MCP) Verify MCP uses the same send intent, command identity,
   original Message body, and recorded Delivery outcome as the CLI.
+
+Guarded Herdr handoff (former 2.1a, 2.2a, and the upstream part of 2.2)
+moved to [deliver-guarded-herdr-text](../deliver-guarded-herdr-text/tasks.md).
+Session-bound quota notices (former 2.5) moved to
+[record-runtime-quota-notices](../record-runtime-quota-notices/tasks.md).

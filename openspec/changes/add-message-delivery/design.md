@@ -16,7 +16,7 @@ compares the evidence available from native and terminal transports.
 
 - Deliver a text Message to an existing, identified agent session.
 - Use one reusable handoff API and a small runtime descriptor to support
-  Claude Code native session input, the Codex native queue, and Herdr.
+  Claude Code native session input and the Codex native queue.
 - Preserve evidenced stages and reconcile interrupted Deliveries.
 
 **Non-Goals**
@@ -71,8 +71,8 @@ requalification, and version mismatch notices outside this change.
 
 Check native capability at handoff time for the verified session. A
 version string alone cannot establish availability or authorize input.
-Use the verified Herdr route under the fallback rules when the native
-capability is absent or cannot be verified before submission.
+Defer without submitting when the live session cannot be verified or
+no native route can hand off.
 
 Keep both packages independent of each other and free of workspace
 dependencies. The Worker composes their APIs and owns route selection.
@@ -134,7 +134,7 @@ Compose the outbound text in order: rendered shared guidance if
 applicable, the submitted body verbatim, then a separately framed
 correlation token. Preserve the body and its line endings as supplied.
 Treat the token as transport metadata and leave it out of the stored
-Message body. Use the same envelope on all three routes.
+Message body. Use the same envelope on both native routes.
 
 ### Issue and offer an Assignment Delivery
 
@@ -164,9 +164,11 @@ uses an internal Event ID derived from the Delivery ID. A retry on the same
 Node with the same reason returns the existing Event ID. A server that
 cannot offer to the current Worker records its own pre-input reason. The owning
 Operator and current coordinator can read the deferred count and latest reason in Run
-status. The coordinator also has a durable notice in their inbox. The Worker
-entry point currently defers because no native input adapter is connected
-there. No Receipt follows from a deferral.
+status. The coordinator also has a durable notice in their inbox. A
+verified native route waits for the durable Bind acknowledgment and
+one-time input admission before calling its adapter. An offer with no
+eligible native route is deferred without submitting input. No Receipt
+follows from a deferral.
 
 ### Resolve settings and select adapters by capability
 
@@ -195,19 +197,8 @@ session at handoff. The public host service receives an opaque expected
 session binding, target, text and deadline and enforces the binding
 when sending.
 
-Herdr 0.9.5's bundled API schema (version 1, inspected with
-`herdr api schema --json`) gives `agent.prompt` a `target`, `text`,
-and optional `wait`. The `pane.send_input`, `pane.send_text`, and
-`pane.send_keys` requests take a `pane_id`. None declares an
-expected-session precondition. This is a schema observation. Live
-submission was outside the research scope.
-
-Herdr text handoff depends on an upstream Herdr API addition. The host
-must enforce the expected-session precondition through the entire
-submission, including any submit action. A host that lacks this
-capability leaves the Delivery pending. A mismatch at submission
-rejects the input. An ambiguous response after possible input leaves
-the outcome uncertain and triggers reconciliation without resending.
+The [guarded Herdr text follow-up](../deliver-guarded-herdr-text/tasks.md)
+tracks host support and evidence for that route.
 
 Record the route, typed reason and outcome of deferral or uncertainty
 in the existing ledger. When no route can hand off, record a durable
@@ -217,8 +208,7 @@ pages. Those views render typed reasons using the viewer's display
 language. A pushed notification can supplement the durable notice.
 
 The server records `sent`. The Worker reports `received` when it
-verifies handoff to the target pane, as with an acknowledged Herdr
-submission to a verified pane. Only a matching agent-side hook
+verifies handoff to the target pane. Only a matching agent-side hook
 establishes `turn_started`. A socket write, EOF, queue insertion,
 screen read, or activity transition provides supporting evidence. A
 native hook receipt establishes agent input acceptance independently
@@ -258,26 +248,12 @@ existing Receipt fields and stage values. Require the new evidence for
 `received` available to existing Worker evidence. Keep plaintext
 tokens out of the ledger, server requests, and diagnostics.
 
-Proposed ADR 0004 resolution for implementation: Claude Code and Codex
-acceptance hooks provide `turn_started` evidence through the local CLI
-and Worker. After reconnect, compare the original Delivery, session ID,
-and digest. Retry an already observed Receipt with the original command
-identity.
-
-### Report quota rejections after v0.0.2
-
-An adapter can report a quota rejection when the runtime explicitly
-rejects a request and the evidence matches the current session binding.
-A timeout, silence, or account-level usage reading leaves the reason
-unknown by itself. Account usage may accompany an established rejection as advisory
-context. The Worker forwards a typed reason and its provenance to the
-existing ledger-backed status or inbox for an authorized recipient.
-The server records the Member's quota block and includes the provider's
-resume-time display text and an absolute timestamp when resolvable.
-Any Delivery carrying the notice is supplemental. Keep credentials
-and provider response bodies out of the notice. A quota notice records
-a runtime rejection independently of any Delivery Receipt or authorization
-to resubmit. Account handling stays with the user and agent runtime.
+The server pairs the opaque destination binding with the provider-verified
+native session ID for a new Bind. Match the latter and the digest against
+hook evidence for the original Delivery. Old bindings remain readable
+without authorizing new input or hook Receipts. After reconnect, retry an
+already observed Receipt with its original command identity. See
+[ADR 0004](../../../docs/adr/0004-delivery-and-state.md#native-hook-receipts).
 
 ### Retain the central API for agent-facing tools
 
@@ -297,16 +273,12 @@ or opening a native session directly.
 Use deterministic adapter fixtures to cover first handoff, pre-write
 rejection and visible deferral, a stale target, an ambiguous timeout,
 and repeated offers after restart. Assert both the observable Receipt
-stages and the number of submissions to each transport. Check
-session-bound quota evidence separately when implementing quota notices after v0.0.2. Use real sessions for the
-Claude Code and Codex happy paths and retained evidence after
+stages and the number of submissions to each transport. Use real sessions
+for the Claude Code and Codex happy paths and retained evidence after
 reconnect. For the one-host v0.0.2 acceptance Run, demonstrate both
 native routes across a server restart, using recoverable evidence to
 verify one submission per Delivery. Also demonstrate visible deferral
 and a durable coordinator notice when no guaranteed route is available.
-Propose the expected-session precondition upstream. Exercise the
-guarded Herdr success path after v0.0.2 when a host implements it.
-
 Measure latency from the normal server and Worker entry points.
 Measure Worker-local offer-to-adapter-result with a monotonic clock.
 From one server clock, measure dispatch acceptance to persisted
@@ -330,7 +302,6 @@ session. They are initial budgets pending a measured baseline.
 | --- | ---: | ---: |
 | Claude Code native | 250 ms | 2 s to `turn_started` |
 | Codex native queue | 250 ms | 2 s to `turn_started` |
-| Herdr guarded input | 750 ms | 2 s to `received` and 3 s to `turn_started` where the hook is available |
 
 Run deterministic evidence and submission-count tests in CI. Measure
 the wall-clock budgets on a controlled host with real sessions and
@@ -355,11 +326,11 @@ and link the result from the decision record.
 ## Risks / Trade-offs
 
 - Native endpoint support varies by runtime, version, and session. An
-  unsupported or unverifiable endpoint lowers coverage to the verified
-  Herdr route or defers delivery.
+  unsupported or unverifiable endpoint leaves the Delivery visibly
+  deferred when no native route can hand off.
 - A Worker can lose evidence after sending input. Ledger idempotency
   does not make local input exactly-once. A read-only reconciliation can
   preserve evidence when present and expose uncertainty otherwise.
 - A direct Herdr call would require fewer initial interfaces. A single
-  generic port supports all three routes without expanding the public
-  plugin contract to include Formation-specific types.
+  generic port supports native routes and later host adapters without
+  expanding the public plugin contract to include Formation-specific types.

@@ -51,12 +51,6 @@ adapter, once.
 - **WHEN** the target is an existing Claude Code or Codex session with verified native availability
 - **THEN** the Worker uses that runtime's native route for the offered Delivery
 
-#### Scenario: Use the guarded host route after a known native non-submission
-
-- **WHEN** read-only checks find no eligible native route, Herdr text handoff is available after v0.0.2, and the host can guarantee submission to the same live session
-- **THEN** the Worker may select the guarded Herdr route before admission if server deployment policy enables it
-- **AND** the handoff stays associated with the same Delivery
-
 #### Scenario: Defer an offer when the Worker is at capacity
 
 - **WHEN** a Worker already holds its one next offer while processing a handoff
@@ -81,25 +75,6 @@ adapter, once.
 - **WHEN** the offered pane is now occupied by a different session
 - **THEN** the Worker defers the Delivery without submitting its text to that pane
 
-### Requirement: Bind Herdr submission to the intended session
-
-After v0.0.2, the Herdr adapter SHALL send input only through a host-enforced
-expected-session precondition covering text and submission, through
-`extend-plugin-host-services`. When no native route can hand off and
-the release or host cannot provide guarded text handoff, the Worker SHALL defer without input.
-Worker observation reports SHALL NOT establish a Receipt or substitute
-for the submission precondition.
-
-#### Scenario: Reject replacement at submission
-
-- **WHEN** the session changes before the host evaluates the submission precondition
-- **THEN** the host rejects submission without sending text or submit keys to the replacement
-
-#### Scenario: Defer when the host lacks the precondition
-
-- **WHEN** no native route can hand off and either v0.0.2 is in use or the host lacks an expected-session precondition
-- **THEN** the Worker leaves the Delivery pending without sending input
-
 ### Requirement: Expose handoff problems independently of transport
 
 The Worker SHALL report the route, outcome, and typed reason for a
@@ -109,10 +84,11 @@ can hand off. The CLI exposes the outcome through status or inbox
 according to `expose-formation-cli`. A pushed notice MAY supplement
 the durable notice.
 
-#### Scenario: Report deferral when no notification transport is available
+#### Scenario: Report deferral when no native route is verified
 
-- **WHEN** the Herdr host cannot guard submission and a notice cannot be delivered
-- **THEN** the coordinator can read the recorded route and reason through status or the durable notice in inbox
+- **WHEN** no native route can hand off and any pushed notice is unavailable
+- **THEN** the Worker defers without sending input
+- **AND** the coordinator can read the recorded route and reason through status or the durable notice in inbox
 
 ### Requirement: Record Receipt stages from matching evidence
 
@@ -143,12 +119,6 @@ Receipt SHALL retain its source. Unsupported stages remain unconfirmed.
 - **WHEN** a runtime or transport reports acceptance but no matching agent hook receipt is available
 - **THEN** the Worker keeps the signal as supporting evidence without recording `turn_started`
 
-#### Scenario: Observe Herdr handoff
-
-- **WHEN** an eligible Herdr text route confirms input submission to the verified pane
-- **THEN** the Worker reports `received` with Worker provenance
-- **AND** a visible change or transition to working leaves `turn_started` unconfirmed without a matching agent hook receipt
-
 ### Requirement: Reconcile without repeating agent input
 
 For a `RECONCILE` offer, the Worker SHALL look up matching evidence
@@ -167,7 +137,7 @@ evidence.
 #### Scenario: Retry an offer after an uncertain handoff
 
 - **WHEN** a reconnect or retry returns `HAND_OFF` for a Delivery that may already have submitted input
-- **THEN** the Worker performs read-only evidence lookup without attempting native input or Herdr handoff
+- **THEN** the Worker performs read-only evidence lookup without attempting another input route
 - **AND** missing evidence leaves the outcome unconfirmed
 
 #### Scenario: Reoffer a Delivery that never submitted input
@@ -185,14 +155,20 @@ evidence.
 The Worker SHALL mint an opaque correlation token for each authorized
 submission. Before supplying any input, it SHALL obtain acknowledgment
 that the server persisted the token digest with the Delivery ID and
-intended session in the Delivery record. The record SHALL survive
-reconnect and restart. The plaintext token SHALL stay out of the ledger
-and diagnostics.
+opaque destination binding and separately verified native session ID
+in the Delivery record. The record SHALL survive reconnect and restart.
+The plaintext token SHALL stay out of the ledger and diagnostics.
 
 #### Scenario: Lose the response before input
 
 - **WHEN** the Worker cannot confirm that the server persisted the binding
 - **THEN** the Worker submits no input until persistence is confirmed
+
+#### Scenario: Read an older binding
+
+- **WHEN** the ledger contains a historical binding without a native session ID
+- **THEN** replay can read the binding
+- **AND** the binding authorizes neither new native input nor a hook Receipt
 
 ### Requirement: Correlate agent hook Receipts
 
@@ -220,8 +196,8 @@ credential.
 The Worker protocol SHALL provide an idempotent binding request and
 additive optional hook evidence on `RecordDeliveryReceiptRequest`.
 The server SHALL require that evidence for `turn_started` and match
-the Delivery ID, session ID, and digest against the persisted binding.
-Existing Worker evidence for `received` remains valid.
+the Delivery ID, native session ID, and digest against the persisted
+binding. Existing Worker evidence for `received` remains valid.
 
 #### Scenario: Recover an agent hook Receipt after reconnect
 
@@ -255,44 +231,6 @@ The token SHALL remain outside the ledger Message body.
 
 - **WHEN** the submitted body contains text that resembles a correlation token
 - **THEN** the Worker preserves the body and the hook reads correlation metadata only from the trailing envelope frame
-
-### Requirement: Report quota exhaustion from session-bound rejections
-
-After v0.0.2, Azami SHALL emit a quota-exhaustion notice only for an explicit runtime
-rejection tied to the current target session. Silence, timeouts, and
-account-level usage SHALL NOT establish that rejection. Account usage
-MAY accompany the notice as advisory context. The notice SHALL exclude
-credentials and raw provider responses and SHALL NOT change Delivery
-Receipt stages or trigger an account switch.
-
-#### Scenario: Observe an explicit quota rejection in the current session
-
-- **WHEN** quota notices are available after v0.0.2 and the adapter observes a quota rejection from the runtime and verifies that it belongs to the current session
-- **THEN** the system records an authorized quota notice with its reason and evidence source in ledger-backed status or inbox
-- **AND** the notice does not authorize retrying the original input
-
-### Requirement: Record the Member quota block and available resume time
-
-After v0.0.2, for a verified quota rejection, the server SHALL record the affected
-Member as blocked for the provider usage limit. When provided, the
-notice SHALL retain the resume-time display text and an absolute
-timestamp if the time can be resolved. Persist only the resume-time
-field and exclude credentials and raw provider responses.
-
-#### Scenario: Record a provider-supplied resume time
-
-- **WHEN** quota notices are available after v0.0.2 and an explicit quota rejection for the bound session supplies a resume time with a resolvable absolute timestamp
-- **THEN** status or inbox shows the Member's quota block and the notice retains both the display text and absolute timestamp
-
-#### Scenario: Observe high account usage or a silent session
-
-- **WHEN** a session is silent or account usage is high and the adapter has no matching runtime rejection
-- **THEN** the system emits no exhaustion notice for that session
-
-#### Scenario: Observe a rejection from an earlier binding
-
-- **WHEN** a pane hosts a new session and the available rejection identifies the previous session
-- **THEN** the system emits no exhaustion notice for the new session
 
 ### Requirement: Keep the central Message intent consistent across clients
 
