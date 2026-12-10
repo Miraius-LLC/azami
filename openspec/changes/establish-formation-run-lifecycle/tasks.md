@@ -28,6 +28,9 @@
   Claude Code and Codex sessions. Exercise seating from two Nodes and
   verify the recorded Role, provider, model, version, Node, and pane facts,
   including rejection of an unavailable session.
+  - [x] 2.3.1 Exchange two seated Members' Roles in one Operator CLI plan.
+    Keep their Member and session identities and reject an addition that
+    reuses a vacated Member ID.
 
 ## 3. Assignment delivery, reporting, and closure
 

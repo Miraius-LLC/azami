@@ -49,6 +49,7 @@ cli-command-end = End a Run that satisfies the closure conditions.
 cli-option-formation = Read the Formation definition from this TOML file.
 cli-option-seats = Seat a Member in a Role using an exact, unique current pane label. Repeat for each addition.
 cli-option-vacate = Vacate the current Member of a Role. Repeat for each removal.
+cli-option-reseat = Move the current Member and session to another Role. Repeat in one plan to swap Roles.
 cli-option-run = Select the Run by its ID.
 cli-option-command-id = Use a caller-chosen command ID. When recovering Run end, reuse the original ID.
 cli-heading-usage = Usage

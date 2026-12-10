@@ -255,6 +255,13 @@ fn executable_localizes_run_help_from_the_command_tree() {
         assert!(start_help.contains(start) && start_help.contains("ROLE=MEMBER@LABEL"));
         let seat_help = help(&["seat", "--help"]);
         assert!(seat_help.contains(seat) && seat_help.contains("--vacate"));
+        assert!(seat_help.contains("--reseat") && seat_help.contains("SOURCE=DESTINATION"));
+        let reseat_help = if language == "ja" {
+            "現在のメンバーとセッションを別のロールに移します"
+        } else {
+            "Move the current Member and session to another Role"
+        };
+        assert!(seat_help.contains(reseat_help), "{seat_help}");
         assert!(help(&["end", "--help"]).contains(end));
         for help in [start_help, seat_help] {
             for raw in [
@@ -1573,6 +1580,95 @@ mod worker_connection {
                 .collect::<Vec<_>>(),
             ["coordinator", "tester"]
         );
+        let swapped = invoke(&[
+            "seat",
+            "--run",
+            run,
+            "--command-id",
+            "swap-fixture",
+            "--reseat",
+            "coordinator=tester",
+            "--reseat",
+            "tester=coordinator",
+        ])
+        .await
+        .unwrap();
+        assert!(swapped.status.success(), "{swapped:?}");
+        let view = operator
+            .read_picker_view(ReadPickerViewRequest {
+                run_id: Some(run.into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            view.seating
+                .seats
+                .iter()
+                .map(|seat| (
+                    seat.role_id.as_str(),
+                    seat.member_id.as_str(),
+                    seat.session_id.as_str(),
+                ))
+                .collect::<Vec<_>>(),
+            [
+                ("coordinator", "tester-member", "session-2"),
+                ("tester", "owner", "session-0"),
+            ]
+        );
+
+        let reuse = invoke_with_format(
+            false,
+            &[
+                "seat",
+                "--run",
+                run,
+                "--command-id",
+                "reuse-member-fixture",
+                "--seat",
+                "reviewer=reviewer-member@review desk",
+            ],
+        )
+        .await
+        .unwrap();
+        assert_eq!(reuse.status.code(), Some(5), "{reuse:?}");
+        super::assert_failure(
+            &reuse.stderr,
+            "seating_plan_conflict",
+            false,
+            "azami run seat --help",
+        );
+
+        let replaced = invoke(&[
+            "seat",
+            "--run",
+            run,
+            "--command-id",
+            "replace-fixture",
+            "--vacate",
+            "tester",
+            "--seat",
+            "tester=replacement-member@review desk",
+        ])
+        .await
+        .unwrap();
+        assert!(replaced.status.success(), "{replaced:?}");
+        let view = operator
+            .read_picker_view(ReadPickerViewRequest {
+                run_id: Some(run.into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let tester = view
+            .seating
+            .seats
+            .iter()
+            .find(|seat| seat.role_id == "tester")
+            .unwrap();
+        assert_eq!(tester.member_id, "replacement-member");
+        assert_eq!(tester.session_id, "session-1");
+
         let ended = invoke(&["end", "--run", run, "--command-id", "end-fixture"])
             .await
             .unwrap();

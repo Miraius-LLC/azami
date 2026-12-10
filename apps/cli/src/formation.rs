@@ -10,9 +10,9 @@ use std::{
 
 use azami_client::{
     ApplySeatingPlanRequest, Client, ClientError, CloseAssignmentRequest, CreateAssignmentRequest,
-    Credential, EndRunRequest, ReadInboxRequest, ReadPickerViewRequest, ReadPickerViewResponse,
-    ReadRunStatusRequest, ReportKind, SeatAdd, SeatTarget, SeatVacate, SeatingChange,
-    StartRunRequest, SubmitReportRequest, start_run_id,
+    Credential, EndRunRequest, PickerSeat, ReadInboxRequest, ReadPickerViewRequest,
+    ReadPickerViewResponse, ReadRunStatusRequest, ReportKind, SeatAdd, SeatReseat, SeatTarget,
+    SeatVacate, SeatingChange, StartRunRequest, SubmitReportRequest, start_run_id,
 };
 use azami_config::{
     CredentialKeyring, CredentialScope, CredentialStore, CredentialTarget, ResolvedSettings,
@@ -25,7 +25,7 @@ use serde::Serialize;
 use crate::{
     Failure, SuccessReport,
     catalog::cached_product_catalog,
-    seating_target::{TargetSelectionError, target_by_label},
+    seating_target::{TargetSelectionError, observed_target, target_by_label},
     write_json,
 };
 
@@ -645,6 +645,69 @@ impl SeatSelection {
     }
 }
 
+/// A move that preserves the current Member and session of the source Role.
+#[derive(Debug, Clone)]
+pub struct ReseatSelection {
+    source: String,
+    destination: String,
+}
+
+impl FromStr for ReseatSelection {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let invalid = "Expected SOURCE=DESTINATION";
+        let (source, destination) = value.split_once('=').ok_or(invalid)?;
+        if source.trim().is_empty() || destination.trim().is_empty() {
+            return Err(invalid);
+        }
+        Ok(Self {
+            source: source.into(),
+            destination: destination.into(),
+        })
+    }
+}
+
+impl ReseatSelection {
+    fn resolve(
+        self,
+        view: &ReadPickerViewResponse,
+        seat: &PickerSeat,
+        subcommand: &'static str,
+    ) -> Result<SeatReseat, Failure> {
+        // Resolve the existing binding by identity, even if its display label changed.
+        let binding_revision = view
+            .panes
+            .iter()
+            .find_map(|observation| {
+                let pane = observation.pane.as_option()?;
+                let session = pane.session.as_option()?;
+                if observation.node_id != seat.node_id
+                    || pane.pane_id != seat.pane_id
+                    || session.session_id != seat.session_id
+                {
+                    return None;
+                }
+                observed_target(observation)?.binding_revision
+            })
+            .ok_or(Failure::InvalidSeatingSelection { subcommand })?;
+        Ok(SeatReseat {
+            source_role_id: self.source,
+            destination_role_id: self.destination,
+            member_id: seat.member_id.clone(),
+            target: SeatTarget {
+                node_id: seat.node_id.clone(),
+                pane_id: seat.pane_id.clone(),
+                session_id: seat.session_id.clone(),
+                binding_revision,
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        })
+    }
+}
+
 #[derive(Debug, Subcommand)]
 pub enum RunSubcommand {
     /// Start a Run with its initial seating.
@@ -668,12 +731,15 @@ pub enum RunSubcommand {
         #[arg(
             long = "seat",
             value_name = "ROLE=MEMBER@LABEL",
-            required_unless_present = "vacate"
+            required_unless_present_any = ["vacate", "reseat"]
         )]
         seats: Vec<SeatSelection>,
         /// Vacate the current Member of this Role. Repeat for each removal.
-        #[arg(long, value_name = "ROLE", required_unless_present = "seats")]
+        #[arg(long, value_name = "ROLE", required_unless_present_any = ["seats", "reseat"])]
         vacate: Vec<String>,
+        /// Move the current Member and session to another Role. Repeat within one plan to swap Roles.
+        #[arg(long, value_name = "SOURCE=DESTINATION", required_unless_present_any = ["seats", "vacate"])]
+        reseat: Vec<ReseatSelection>,
         /// Use a caller-chosen command ID.
         #[arg(long)]
         command_id: Option<String>,
@@ -716,11 +782,12 @@ impl RunSubcommand {
                 run,
                 seats,
                 vacate,
+                reseat,
                 command_id,
             } => {
                 let id = command_id.unwrap_or_else(|| new_command_id("seat"));
                 (
-                    seat_run(client, &id, run, seats, vacate).await?,
+                    seat_run(client, &id, run, seats, vacate, reseat).await?,
                     id,
                     "cli-run-seated",
                 )
@@ -775,19 +842,23 @@ async fn seat_run(
     run: String,
     seats: Vec<SeatSelection>,
     vacate: Vec<String>,
+    reseat: Vec<ReseatSelection>,
 ) -> Result<String, Failure> {
     let subcommand = "seat";
     let view = picker_view(client, subcommand, Some(run.clone())).await?;
     let seating = view.seating.as_option().ok_or(Failure::OperatorConnection(
         ClientError::ProtocolIncompatible,
     ))?;
-    let mut changes = Vec::with_capacity(seats.len() + vacate.len());
-    for role in vacate {
-        let member = seating
+    let occupant = |role: &str| {
+        seating
             .seats
             .iter()
             .find(|seat| seat.role_id == role)
-            .ok_or(Failure::InvalidSeatingSelection { subcommand })?;
+            .ok_or(Failure::InvalidSeatingSelection { subcommand })
+    };
+    let mut changes = Vec::with_capacity(seats.len() + vacate.len() + reseat.len());
+    for role in vacate {
+        let member = occupant(&role)?;
         changes.push(SeatingChange {
             action: SeatVacate {
                 role_id: role,
@@ -801,6 +872,13 @@ async fn seat_run(
     for seat in seats {
         changes.push(SeatingChange {
             action: seat.resolve(&view, subcommand)?.into(),
+            ..Default::default()
+        });
+    }
+    for selection in reseat {
+        let source = occupant(&selection.source)?;
+        changes.push(SeatingChange {
+            action: selection.resolve(&view, source, subcommand)?.into(),
             ..Default::default()
         });
     }

@@ -49,6 +49,7 @@ cli-command-end = 終了条件を満たした Run を終了します。
 cli-option-formation = この TOML ファイルから Formation 定義を読み込みます。
 cli-option-seats = 現在のペインの一意なラベルを完全一致で指定し、ロールにメンバーを配席します。追加する席ごとに指定します。
 cli-option-vacate = ロールに配席されているメンバーの席を外します。外す席ごとに指定します。
+cli-option-reseat = 現在のメンバーとセッションを別のロールに移します。ロールを交換するには、同じ計画で移動を繰り返し指定します。
 cli-option-run = ID で Run を指定します。
 cli-option-command-id = 呼び出し元が選んだコマンド ID を使います。終了結果を回収する際は元の ID を使ってください。
 cli-heading-usage = 使い方
