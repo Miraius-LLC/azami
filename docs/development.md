@@ -72,9 +72,13 @@ and on pull requests targeting `develop` or `main`. One job checks
 documentation and scans Git history for secrets. In parallel, the
 [workspace job](../.github/workflows/ci.yml) checks dependency boundaries,
 OpenSpec, formatting, Clippy, workflow syntax, unit and integration tests, and
-documentation tests. It runs ignored `azami-storage` library tests against a
-disposable PostgreSQL service. Keep these tests in the storage library and mark
-them ignored so that the local workspace check can run without PostgreSQL.
+documentation tests. It also supplies a disposable PostgreSQL 19 service to
+`cargo xtask check --postgres` through `AZAMI_TEST_POSTGRES_URL`. Name tests
+that require PostgreSQL with the `postgres_` prefix and mark them ignored so
+the local workspace check can run without a database. The PostgreSQL CI step
+runs the ignored `azami-storage` library tests and selects prefixed ignored
+tests from the `azami-storage` `ledger` and `azami` `cli_smoke` binaries and
+the `azami-server` integration tests.
 Pull requests from forks need no repository secrets.
 
 Pushes to `main` run the workspace job directly. At 16:40 UTC each day, the

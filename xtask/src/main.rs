@@ -182,7 +182,7 @@ fn run_postgres_test() -> bool {
         // binary also contains an unrelated opt-in latency experiment.
         concat!(
             "(package(=azami-storage) & kind(lib)) | ",
-            "(test(/(^|::)postgres_/) & (",
+            "(test(/(^|::)postgres_[^:]*$/) & (",
             "(package(=azami-storage) & binary(=ledger)) | ",
             "(package(=azami) & binary(=cli_smoke)) | ",
             "(package(=azami-server) & kind(test))))",
