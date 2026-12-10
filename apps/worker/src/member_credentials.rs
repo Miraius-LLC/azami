@@ -6,18 +6,14 @@ use azami_plugin::{SessionId, TargetId, WorkerHost};
 use crate::observations::verify_local_binding;
 
 /// A failure while preparing or exchanging a Member credential.
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum MemberCredentialExchangeError {
     /// The local provider did not finish verifying the binding before its deadline.
+    #[error("Local Member binding observation timed out")]
     ObservationTimedOut,
     /// A failure classified by the shared client.
-    Client(ClientError),
-}
-
-impl From<ClientError> for MemberCredentialExchangeError {
-    fn from(error: ClientError) -> Self {
-        Self::Client(error)
-    }
+    #[error(transparent)]
+    Client(#[from] ClientError),
 }
 
 /// Exchange a freshly verified local binding for the same Member's credential.
