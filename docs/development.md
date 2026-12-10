@@ -78,12 +78,15 @@ that require PostgreSQL with the `postgres_` prefix and mark them ignored so
 the local workspace check can run without a database. The PostgreSQL CI step
 runs the ignored `azami-storage` library tests and selects prefixed ignored
 tests from the `azami-storage` `ledger` and `azami` `cli_smoke` binaries and
-the `azami-server` library tests. Report ledger tests use
-`AZAMI_TEST_POSTGRES_REPORT_LEDGER_URL`, and the report server tests in
-`cli_smoke` use `AZAMI_TEST_POSTGRES_REPORT_E2E_URL`. Each URL points to a
-separate empty database owned by the CI test user. The tests apply the
-production migrations, independently of the database used by the migration
-tests.
+the `azami-server` library tests.
+
+CI prepares two separate, empty databases for PostgreSQL report coverage.
+Use `AZAMI_TEST_POSTGRES_REPORT_LEDGER_URL` for new report ledger cases
+and `AZAMI_TEST_POSTGRES_REPORT_E2E_URL` for new report server cases in
+`cli_smoke`. Apply the production migrations in those cases. The setup
+checks database ownership, permission to create objects in the public
+schema, and the absence of tables in that schema. The migration tests
+continue to use the database at `AZAMI_TEST_POSTGRES_URL`.
 Pull requests from forks need no repository secrets.
 
 Pushes to `main` run the workspace job directly. At 16:40 UTC each day, the

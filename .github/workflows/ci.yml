@@ -56,16 +56,28 @@ jobs:
           path: ${{ runner.temp }}/azami-sccache
           key: sccache-${{ runner.os }}-${{ runner.arch }}-${{ steps.sccache.outputs.version }}-${{ hashFiles('rust-toolchain.toml') }}-${{ steps.checkout.outputs.commit }}
           restore-keys: sccache-${{ runner.os }}-${{ runner.arch }}-${{ steps.sccache.outputs.version }}-${{ hashFiles('rust-toolchain.toml') }}-
-      - name: Create isolated PostgreSQL databases for report tests
+      - name: Prepare isolated PostgreSQL databases for report tests
         shell: bash
         env:
           POSTGRES_SERVICE_ID: ${{ job.services.postgres.id }}
         run: |
+          fixture_check="
+            SELECT pg_get_userbyid(datdba) = current_user
+              AND has_schema_privilege(current_user, 'public', 'CREATE')
+              AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_tables WHERE schemaname = 'public')
+            FROM pg_catalog.pg_database
+            WHERE datname = current_database()"
           for database in azami_test_report_ledger azami_test_report_e2e; do
-            docker exec "$POSTGRES_SERVICE_ID" sh -c '
-              PGPASSWORD="$POSTGRES_PASSWORD" exec createdb \
-                --host=127.0.0.1 --username="$POSTGRES_USER" --template=template0 -- "$1"
-            ' sh "$database"
+            docker exec "$POSTGRES_SERVICE_ID" sh -ec '
+              export PGPASSWORD="$POSTGRES_PASSWORD"
+              createdb --host=127.0.0.1 --username="$POSTGRES_USER" --template=template0 -- "$1"
+              ready=$(psql --no-psqlrc --host=127.0.0.1 --username="$POSTGRES_USER" \
+                --dbname="$1" --tuples-only --no-align --set=ON_ERROR_STOP=1 --command="$2")
+              if [ "$ready" != t ]; then
+                echo "Expected an empty database owned by the CI test user: $1" >&2
+                exit 1
+              fi
+            ' sh "$database" "$fixture_check"
           done
       - name: Run workspace checks
         shell: bash
