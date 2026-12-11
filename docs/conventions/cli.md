@@ -177,7 +177,13 @@ Worker must be able to verify socket ownership for the intended session.
 If `non_submission` is present, its route and reason distinguish an expired
 deadline, a session mismatch, an unavailable adapter, and a refusal before
 input. For `handoff_outcome_unknown`, inspect Receipts for the same Delivery
-before taking another write action.
+before taking another write action. Under Claude Code's default inbound
+policy, each Azami Delivery to a `bypassPermissions` pane needs its own
+approval in Claude Code. If the target pane shows a held peer message for
+the Assignment, approve the original message once. Status and inbox show
+this conditional guidance in English or Japanese, and as English `guidance`
+in the JSON pending notice. A missing Receipt leaves the outcome unknown.
+See [Claude Code native Delivery approval](../architecture/agent-and-shell-integration.md#claude-code-native-delivery-approval).
 
 A status read shows current Run state. After an uncertain start, a missing
 Run can mean the start is still in progress. After an uncertain seating

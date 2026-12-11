@@ -70,6 +70,16 @@ The record excludes prompt content and the correlation token. See
 [Delivery and Report recovery](../adr/0004-delivery-and-state.md#updates-and-leases)
 for saving and resending accepted evidence.
 
+## Claude Code native Delivery approval
+
+Under Claude Code's default inbound policy, each Azami Delivery to a pane
+in `bypassPermissions` mode needs its own approval in Claude Code. If the
+pane displays a held peer message for the Assignment, approve that original
+message once. A socket write can leave the outcome unknown until a matching
+agent-hook Receipt confirms the turn. Azami preserves the session's settings,
+and missing evidence leaves the original Delivery available for reconciliation.
+[Claude Code inbound messaging controls](https://code.claude.com/docs/en/cross-session-messaging#control-inbound-messages)
+
 ## Claude Code native input on macOS
 
 Herdr's Claude Code integration must report a native Claude session

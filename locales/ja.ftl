@@ -103,7 +103,8 @@ cli-delivery-non-submission-reason = { $reason ->
     [unavailable] 経路を利用できませんでした
    *[other] 理由は不明です
     }
-cli-delivery-pending = Assignment { $assignment } の Delivery { $delivery } は保留中です。{ cli-delivery-reason }。
+cli-delivery-pending = Assignment { $assignment } の Delivery { $delivery } は、{ cli-delivery-reason }。
+cli-delivery-pending-guidance = 対象が Claude Code のペインなら、この Assignment の保留メッセージが表示されているか確認してください。表示されていれば元のメッセージ1件を承認し、次の書き込み操作の前に Receipt を確認してください。
 cli-delivery-deferred = Assignment { $assignment } の Delivery { $delivery } は延期されました。{ cli-delivery-reason }。
 cli-delivery-check-native-route = { $command } で対象ペインと binding を確認し、Worker ログで経路が使えなかった理由を確認してください。
 cli-delivery-check-observation = { $command } で Worker の観測状況と対象ペインを確認してください。観測がないか古い場合は、Worker と Herdr の接続を確認してください。

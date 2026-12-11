@@ -84,6 +84,15 @@ can hand off. The CLI exposes the outcome through status or inbox
 according to `expose-formation-cli`. A pushed notice MAY supplement
 the durable notice.
 
+#### Scenario: Guide a Claude Code approval without assuming a hold
+
+- **WHEN** status or inbox displays a Delivery with an unknown handoff outcome
+- **THEN** the CLI provides guidance in English, Japanese, and JSON to check
+  the target Claude Code pane and approve the original message once if it is held
+- **AND** the guidance does not assert that approval is pending or record a
+  provider hold without explicit provider evidence
+- **AND** an absent Receipt does not trigger another submission or a route change
+
 #### Scenario: Report deferral when no native route is verified
 
 - **WHEN** no native route can hand off and any pushed notice is unavailable

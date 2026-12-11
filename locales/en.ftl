@@ -104,6 +104,7 @@ cli-delivery-non-submission-reason = { $reason ->
    *[other] the reason is unknown
     }
 cli-delivery-pending = Delivery { $delivery } for Assignment { $assignment } is pending: { cli-delivery-reason }.
+cli-delivery-pending-guidance = If the target is a Claude Code pane, check it for a held peer message for this Assignment. If it is held, approve the original message once and check for a Receipt before taking another write action.
 cli-delivery-deferred = Delivery { $delivery } for Assignment { $assignment } was deferred: { cli-delivery-reason }.
 cli-delivery-check-native-route = Run { $command } to check the target pane and its binding. Check the Worker log for the route rejection.
 cli-delivery-check-observation = Check the Worker observation and the target pane with { $command }. If the observation is missing or stale, check the Worker and Herdr connection.

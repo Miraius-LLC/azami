@@ -2748,11 +2748,11 @@ mod worker_connection {
                 .unwrap();
         assert!(pending_ja.status.success(), "{pending_ja:?}");
         let pending_ja = String::from_utf8(pending_ja.stdout).unwrap();
-        assert!(pending_ja.contains("保留"), "{pending_ja}");
+        assert!(pending_ja.contains("引き渡し結果が不明"), "{pending_ja}");
         for field in [
             r#""pending_deliveries":1"#,
             r#""deferred_deliveries":0"#,
-            r#""latest_pending_delivery":{"delivery_id":"delivery:assign-fixture","assignment_id":"assignment:assign-fixture","reason_code":"handoff_outcome_unknown"}"#,
+            r#""latest_pending_delivery":{"delivery_id":"delivery:assign-fixture","assignment_id":"assignment:assign-fixture","reason_code":"handoff_outcome_unknown""#,
         ] {
             assert!(pending.contains(field), "{pending}");
         }
@@ -3263,6 +3263,44 @@ mod worker_connection {
             .await
             .unwrap();
 
+        // Model a Claude Code pane that waits for approval after input
+        // admission. The Worker has no matching Receipt or evidence of a hold.
+        let status_command = ["status", "--run", run];
+        let (pending_en, pending_ja, pending_json, inbox_json) = tokio::join!(
+            invoke_with_format("lead-pane", &["--lang", "en"], &status_command, None),
+            invoke_with_format("lead-pane", &["--lang", "ja"], &coordinator_inbox, None),
+            invoke_with_format(
+                "lead-pane",
+                &["--lang", "ja", "--json"],
+                &status_command,
+                None
+            ),
+            invoke("lead-pane", &coordinator_inbox, None),
+        );
+        let read = |output: Result<std::process::Output, tokio::task::JoinError>| {
+            let output = output.unwrap();
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stdout).unwrap()
+        };
+        let pending_en = read(pending_en);
+        let pending_ja = read(pending_ja);
+        assert!(
+            pending_en.contains("If the target is a Claude Code pane"),
+            "{pending_en}"
+        );
+        assert!(pending_ja.contains("元のメッセージ1件"), "{pending_ja}");
+        let pending_json = read(pending_json);
+        let inbox_json = read(inbox_json);
+        let pending_notice = concat!(
+            r#""delivery_id":"delivery:assign-input-fixture","assignment_id":"assignment:assign-input-fixture","#,
+            r#""reason_code":"handoff_outcome_unknown","guidance":"If the target is a Claude Code pane"#,
+        );
+        for json in [pending_json, inbox_json] {
+            assert!(json.contains(pending_notice), "{json}");
+            assert!(json.contains("approve the original message once"), "{json}");
+            assert!(json.contains(r#""delivery_receipts":[]"#), "{json}");
+        }
+
         let abandon = [
             "run",
             "abandon-input",
@@ -3339,6 +3377,7 @@ mod worker_connection {
         let status = operator_status().await;
         for field in [
             r#""abandoned_deliveries":1"#,
+            r#""latest_pending_delivery":null"#,
             r#""reason_code":"operator_reported_unknown_outcome""#,
             r#""detail":"The Worker could not confirm the input""#,
         ] {
@@ -3348,6 +3387,7 @@ mod worker_connection {
         assert!(inbox.status.success(), "{inbox:?}");
         let inbox = String::from_utf8(inbox.stdout).unwrap();
         assert!(inbox.contains(r#""delivery_abandonment":{"#), "{inbox}");
+        assert!(!inbox.contains(r#""guidance""#), "{inbox}");
         assert!(
             inbox.contains(r#""reason_code":"operator_reported_unknown_outcome""#),
             "{inbox}"

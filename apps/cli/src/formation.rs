@@ -304,6 +304,8 @@ struct NonSubmissionOutput {
     reason_code: &'static str,
 }
 
+const PENDING_DELIVERY_GUIDANCE: &str = "cli-delivery-pending-guidance";
+
 #[derive(Serialize)]
 struct DeliveryNoticeOutput<'a> {
     delivery_id: &'a str,
@@ -311,6 +313,8 @@ struct DeliveryNoticeOutput<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<i32>,
     reason_code: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    guidance: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     next_commands: Option<[&'static str; 1]>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -328,6 +332,7 @@ impl<'a> From<&'a DeliveryPendingNotice> for DeliveryNoticeOutput<'a> {
             assignment_id: &notice.assignment_id,
             reason: None,
             reason_code: "handoff_outcome_unknown",
+            guidance: render_run_message(Language::English, PENDING_DELIVERY_GUIDANCE, &[]),
             next_commands: None,
             detail: None,
             non_submission: None,
@@ -373,6 +378,7 @@ impl<'a> From<&'a DeliveryDeferralNotice> for DeliveryNoticeOutput<'a> {
             assignment_id: &notice.assignment_id,
             reason: Some(notice.reason.to_i32()),
             reason_code,
+            guidance: None,
             next_commands: matches!(
                 notice.reason.as_known(),
                 Some(
@@ -401,6 +407,7 @@ impl<'a> From<&'a DeliveryAbandonmentNotice> for DeliveryNoticeOutput<'a> {
                 Some(DeliveryAbandonmentReason::Unspecified) => "unspecified",
                 None => "unknown",
             },
+            guidance: None,
             next_commands: None,
             detail: Some(&notice.detail),
             non_submission: None,
@@ -426,6 +433,11 @@ impl DeliveryNoticeOutput<'_> {
         let message = render_run_message(language, self.message_key, &values)
             .unwrap_or_else(|| format!("{}: {}", self.delivery_id, self.reason_code));
         writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
+        if let Some(english) = &self.guidance {
+            let guidance = render_run_message(language, PENDING_DELIVERY_GUIDANCE, &[]);
+            writeln!(output, "{}", guidance.as_deref().unwrap_or(english))
+                .map_err(Failure::OutputFailed)?;
+        }
         if let Some(details) = &self.non_submission {
             let values = [
                 ("route", MessageValue::Text(details.route_code)),
