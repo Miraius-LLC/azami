@@ -18,6 +18,17 @@
   stays unready. Schema changes that remove or rewrite existing data belong
   in a separate release. See [database and startup](docs/operations/server.md#database-and-startup).
 
+### Server operations
+
+- The server now waits up to 2 seconds for in-flight requests during
+  shutdown, down from 9 seconds. With a Worker subscription open, the
+  median from shutdown signal to replacement readiness was about 2 seconds
+  in both the SQLite and PostgreSQL 19 trials. See the
+  [replacement drain measurements](docs/experiments/server/server-replacement-drain.md#signal-to-replacement-readiness).
+- Follow the [container deployment guide](docs/operations/server.md#deploy-a-container)
+  to run the server on a Docker host with PostgreSQL 19 and direct TLS,
+  and to stage, verify, and roll back a replacement.
+
 ### Formation
 
 - Inspect the Herdr panes reported by enrolled Workers
@@ -58,6 +69,10 @@
 
 ### Workers and agent hooks
 
+- Workers automatically reconnect and resume their Delivery subscriptions
+  after server replacement. The new server closes subscriptions cleanly
+  when it starts draining so earlier compatible Workers can reconnect too.
+  See [server replacement](docs/operations/server.md#replace-the-server).
 - When the Worker reconnects after server replacement and verifies the
   same destination, the server reoffers eligible Deliveries whose input
   was never admitted. The Operator can leave the original Assignment in
@@ -82,6 +97,9 @@
   The Worker defers delivery when it has no eligible route. A completed
   transport write leaves the outcome unconfirmed until matching hook
   evidence is recorded for the verified native session.
+- Inspect the Worker's structured `native_delivery_deferred` log for the
+  stage and reason when a native Delivery route is deferred. See
+  [Delivery failure codes and recovery](docs/conventions/cli.md#failure-codes-and-recovery).
 - Use `azami install hooks` to add delivery receipt hooks to Claude Code
   and Codex while preserving existing hooks. If Claude Code was configured
   and the Codex update fails, the command reports which change took effect.
@@ -145,6 +163,18 @@
 - SQLite ledger command conflicts and migration rejections finish rolling
   back before returning the error, releasing the write lock for the next
   operation.
+
+### Documentation and development
+
+- The [README diagrams](README.md#how-a-formation-works) show the server,
+  Ledger, and Worker topology. Contributors can regenerate or verify the
+  diagrams with [`cargo xtask figures`](docs/development.md#regenerate-figures).
+- The repository uses develop-tools 0.6.32 and excludes generated protocol
+  bindings from filename checks. See the
+  [repository tooling configuration](.config/develop-tools.json).
+- The [PostgreSQL test workflow](docs/development.md#continuous-integration)
+  requires explicit opt-in for disposable test databases and validates the
+  targets before running PostgreSQL tests.
 
 ### Known limitations
 
