@@ -1,11 +1,14 @@
 {
-  "version": "0.6.31",
+  "version": "0.6.32",
   "sha256": {
-    "x86_64-unknown-linux-gnu": "8aa2343dc4a89ccefb65267022b472534cf43315bd9f6b968b376a096f732870",
-    "aarch64-apple-darwin": "da51d9c9aedf661cc694a5e6b1baede7be90327404346b9dab355da52b389887"
+    "x86_64-unknown-linux-gnu": "e58ed8bf659745ec780b77bde7c487a0d9a57b6b9ec53539790eee24b7bcf71c",
+    "aarch64-apple-darwin": "9cf75324f42f47fe60ae563de560df56c70371ef8316ff6fdc2540ee3c66c39e"
   },
   "integrationBranch": "develop",
   "docsProfile": "public-independent",
+  "fileNames": {
+    "excludedDirectories": ["packages/protocol/src/generated"]
+  },
   "ci": {
     "rust": {
       "testRunner": "nextest",
