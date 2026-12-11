@@ -827,6 +827,110 @@ pub mod native_input {
         SubmissionOutcome::Uncertain
     }
 
+    // Keep this probe outside product routing until the real Herdr layout is verified.
+    #[cfg(all(test, target_os = "macos"))]
+    mod macos_socket_fixture {
+        use tokio::{
+            io::{AsyncReadExt as _, AsyncWriteExt as _},
+            net::{UnixListener, UnixStream},
+        };
+
+        use super::*;
+
+        #[derive(Clone, Debug, Eq, PartialEq)]
+        struct Observation {
+            identity: NativeSessionIdentity,
+            pid: u32,
+            generation: u64,
+        }
+
+        #[tokio::test]
+        async fn macos_socket_fixture_requires_the_same_peer_and_live_binding() {
+            let expected = Observation {
+                identity: NativeSessionIdentity {
+                    target: TargetId("pane".into()),
+                    binding: SessionId("binding".into()),
+                    agent_label: "claude".into(),
+                    id: "session".into(),
+                },
+                pid: std::process::id(),
+                generation: 1,
+            };
+            let uid = nix::unistd::geteuid().as_raw();
+            let mut cases = vec![("matched", uid, expected.clone(), Some(expected.clone()))];
+            cases.push(("uid", uid ^ 1, expected.clone(), Some(expected.clone())));
+            let mut wrong_pid = expected.clone();
+            wrong_pid.pid ^= 1;
+            cases.push(("pid", uid, wrong_pid.clone(), Some(wrong_pid)));
+            cases.push(("missing", uid, expected.clone(), None));
+            for (name, change) in [
+                (
+                    "generation",
+                    (|v: &mut Observation| v.generation += 1) as fn(&mut Observation),
+                ),
+                ("pane", |v| v.identity.target.0.push('2')),
+                ("session", |v| v.identity.id.push('2')),
+                ("binding", |v| v.identity.binding.0.push('2')),
+            ] {
+                let mut observed = expected.clone();
+                change(&mut observed);
+                cases.push((name, uid, expected.clone(), Some(observed)));
+            }
+
+            let directory = tempfile::tempdir_in("/tmp").unwrap();
+            let path = directory.path().join("peer.sock");
+            let listener = UnixListener::bind(&path).unwrap();
+            for (name, uid, expected, observed) in cases {
+                let stream = UnixStream::connect(&path).await.unwrap();
+                let (mut peer, _) = listener.accept().await.unwrap();
+                let outcome =
+                    write_verified_fixture(stream, uid, &expected, observed.as_ref()).await;
+                let mut received = Vec::new();
+                tokio::time::timeout(Duration::from_secs(1), peer.read_to_end(&mut received))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                if name == "matched" {
+                    assert_eq!(outcome, SubmissionOutcome::Uncertain);
+                    assert_eq!(received, b"fixture input");
+                } else {
+                    assert_eq!(outcome, SubmissionOutcome::Unavailable, "{name}");
+                    assert!(received.is_empty(), "{name}");
+                }
+            }
+        }
+
+        async fn write_verified_fixture(
+            mut stream: UnixStream,
+            uid: u32,
+            expected: &Observation,
+            observed: Option<&Observation>,
+        ) -> SubmissionOutcome {
+            use nix::sys::socket::{getsockopt, sockopt::LocalPeerPid};
+            use nix::unistd::getpeereid;
+
+            const PAYLOAD: &[u8] = b"fixture input";
+            let peer_uid = getpeereid(&stream).ok().map(|(uid, _)| uid.as_raw());
+            let peer_pid = getsockopt(&stream, LocalPeerPid)
+                .ok()
+                .and_then(|pid| u32::try_from(pid).ok());
+            if observed != Some(expected)
+                || peer_uid != Some(uid)
+                || expected.pid == 0
+                || peer_pid != Some(expected.pid)
+            {
+                return SubmissionOutcome::Unavailable;
+            }
+            match stream.try_write(PAYLOAD) {
+                Ok(written) if written > 0 => {
+                    let _ = stream.write_all(&PAYLOAD[written..]).await;
+                    SubmissionOutcome::Uncertain
+                }
+                _ => SubmissionOutcome::Unavailable,
+            }
+        }
+    }
+
     #[cfg(test)]
     mod tests {
         use std::sync::atomic::AtomicUsize;
