@@ -2,7 +2,7 @@
 
 ## 1. Align the foundation contracts
 
-- [x] 1.1 Resolve enrollment and repository authorization. Implement short-lived Member credential issuance with a verified local binding and test expiry, session replacement and recovery without command replay. Use actor and Event contracts from `extend-run-lifecycle`.
+- [x] 1.1 Resolve enrollment and repository authorization. Implement short-lived Member credential issuance with a verified local binding and test expiry, session replacement and recovery without command replay. Use actor and Event contracts from `establish-formation-run-lifecycle`.
   Wire enrollment and Member credential exchange to the live Worker connection in 2.1.
 - [x] 1.2 Use the public contract from `extend-plugin-host-services`. Exercise observation snapshots and continuity, conditional send outcomes, and resolved non-secret settings at the Worker boundary.
 - [x] 1.3 Use the registered Worker liveness and reconnect keys from `add-shared-config`. Reuse shared client and delivery settings.

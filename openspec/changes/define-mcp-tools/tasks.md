@@ -20,7 +20,7 @@
   entry points through the shared application operations and their
   authorization policy. Exercise discovery and a successful call for
   each tool through a test MCP client. This includes
-  [Run lifecycle task 1.1a](../extend-run-lifecycle/tasks.md#1-shared-application-and-seating).
+  [Run lifecycle task 6.1a](../establish-formation-run-lifecycle/tasks.md#6-shared-application-and-seating).
 - [ ] 2.2 Verify that unknown tools produce protocol errors and that invalid
   tool arguments and denied server operations return the shared actionable
   failure report. Compare all fields with the equivalent CLI failure, in

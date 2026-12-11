@@ -268,7 +268,7 @@ transport or latency result.
   verified evidence to the server under the Receipt contract.
   Keep `turn_started` unknown until matching hook evidence exists.
 - Store guidance keys and named arguments in the Delivery record.
-  Use the Run-start communication tag from `extend-run-lifecycle`
+  Use the Run-start communication tag from `establish-formation-run-lifecycle`
   and the catalog and Worker renderer from `add-localized-messages`
   to prepend applicable guidance before the submitted text. Defer
   before input if the renderer rejects the stored key or arguments.

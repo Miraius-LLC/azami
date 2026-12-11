@@ -186,7 +186,7 @@ ID and digest with its Worker credential. The server matches them with
 the durable binding before recording `turn_started`. The native session
 ID is distinct from the opaque destination binding. Older Bind events
 remain readable without authorizing new native input or hook Receipts.
-See [hook Receipt durability](../../openspec/changes/extend-run-lifecycle/design.md#v002-worker-hook-receipt-durability)
+See [hook Receipt durability](../../openspec/changes/establish-formation-run-lifecycle/design.md#v002-worker-hook-receipt-durability)
 for the persisted evidence, its limits, and when the Worker can replay it.
 
 See the [release record](../release/v0-0-2.md#single-host-acceptance-results)

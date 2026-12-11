@@ -74,8 +74,8 @@ tracks installation and upgrade checks separately from live Run acceptance.
 [delivery]: ../../openspec/changes/add-message-delivery/specs/message-delivery/spec.md
 [delivery-decision]: ../experiments/decisions/worker-message-delivery.md#quota-notices-after-v002
 [delivery-design]: ../../openspec/changes/add-message-delivery/design.md
-[lifecycle]: ../../openspec/changes/extend-run-lifecycle/specs/formation-run-lifecycle/spec.md
-[lifecycle-design]: ../../openspec/changes/extend-run-lifecycle/design.md
+[lifecycle]: ../../openspec/changes/establish-formation-run-lifecycle/specs/formation-run-lifecycle/spec.md
+[lifecycle-design]: ../../openspec/changes/establish-formation-run-lifecycle/design.md
 [integration-adr]: ../adr/0008-separate-formation-from-integration.md
 [integration]: ../../openspec/changes/record-manual-integration/specs/manual-integration/spec.md
 [keys]: ../../openspec/changes/add-shared-config/keys.md

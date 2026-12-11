@@ -110,7 +110,7 @@ and classifications stable across display languages. Present
 the registered enum code, retry safety, and next commands for each
 failure. Build command guidance from typed next actions. Resolve
 `ledger_command_conflict` using the Run lifecycle failure mapping in
-`extend-run-lifecycle`. Resolve deadline, connection, and uncertain
+`establish-formation-run-lifecycle`. Resolve deadline, connection, and uncertain
 outcome failures using the mapping in `add-server-client`. Keep one
 mapping per failure and derive both the process status and JSON
 `exit_code` from it.

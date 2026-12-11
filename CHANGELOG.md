@@ -107,7 +107,7 @@
 - The Worker durably saves validated hook Receipts before acknowledging them.
   After a Worker or server restart, it resends a saved Receipt with the
   original Delivery ID and Receipt command ID. The replay leaves the agent's
-  input untouched. See [Receipt recovery](openspec/changes/extend-run-lifecycle/specs/formation-run-lifecycle/spec.md#scenario-recover-a-locally-accepted-hook-receipt-after-a-worker-restart).
+  input untouched. See [Receipt recovery](openspec/changes/establish-formation-run-lifecycle/specs/formation-run-lifecycle/spec.md#scenario-recover-a-locally-accepted-hook-receipt-after-a-worker-restart).
 - Pair a Worker with a server using a one-time input through
   `azami worker pairing` and `azami worker join`. Operators can revoke
   a Worker with `azami worker revoke`. An enrolled Worker reconnects to

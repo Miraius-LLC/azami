@@ -19,7 +19,19 @@ Member on another Node, and close the Assignment with its evidence intact.
   Assignment, Delivery, and report identities and evidence across separate
   server and Worker restarts.
 - Verify the slice with one SQLite-backed deployment and a Member on each
-  of three Nodes on the same Tailscale tailnet, following [Phase 1 acceptance](../../../docs/adr/0007-phase-1-scope-and-central-server.md#phase-1-acceptance).
+  of three Nodes on the same Tailscale tailnet for
+  [Phase 1 acceptance](../../../docs/adr/0007-phase-1-scope-and-central-server.md#phase-1-acceptance).
+- Start a Run with its initial seating in one atomic command. Apply confirmed
+  seating plans with additions, removals, explicit transfers, and reseats.
+- Vacate a Role once the Member's open work is resolved, or hand over open
+  Assignments explicitly when transferring the Role to another session.
+- Close result-only Assignments through coordinator acceptance. End a Run
+  once its Assignments and unresolved Delivery inputs are settled, and keep
+  its history available to authorized readers.
+- Define immutable Events, replay, command retries, and stable CLI failures
+  for these lifecycle operations.
+- Exercise a server restart on one host for v0.0.2. Keep the formal
+  three-Node Phase 1 acceptance Run as a separate, later requirement.
 
 ## Capabilities
 
@@ -30,6 +42,9 @@ Member on another Node, and close the Assignment with its evidence intact.
   ledger-backed observation and recovery.
 
 ### Modified Capabilities
+
+None. This proposal includes the requirements previously developed in
+`extend-run-lifecycle` under the new `formation-run-lifecycle` capability.
 
 ## Impact
 

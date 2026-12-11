@@ -24,7 +24,7 @@ Run actions their own confirmation.
 
 ## Dependencies
 
-Implement this picker after `extend-run-lifecycle` provides a command
+Implement this picker after `establish-formation-run-lifecycle` provides a command
 that starts a Run with its initial seating and a command that applies a
 confirmed seating draft including explicit moves within the same Run.
 Each command commits its Events and saved outcome in one transaction
@@ -32,7 +32,7 @@ and supports retries with the same command ID and intent. The initial
 picker reads the Worker observation projection defined by
 `connect-workers-to-server` through `add-server-client` and uses the
 public localization API from `add-localized-messages`. The separate
-disband action uses the Run end contract from `extend-run-lifecycle`.
+disband action uses the Run end contract from `establish-formation-run-lifecycle`.
 Delivery outcome display follows `add-message-delivery` as later work.
 The picker uses the Operator and coordinator authorization rules from the
 Run lifecycle contract and applies the user's local configuration locks.

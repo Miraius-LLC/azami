@@ -27,7 +27,7 @@ use the host popup for focus, input, and lifecycle.
 ### Requirement: Use the picker to start and manage a Run
 
 The picker SHALL submit each confirmed draft as one
-`extend-run-lifecycle` command. It SHALL use the opaque binding revision
+`establish-formation-run-lifecycle` command. It SHALL use the opaque binding revision
 from the server projection for each target session being placed. A seating
 change SHALL also carry the expected seating-plan revision. The server
 SHALL apply the lifecycle's seating preconditions and commit the complete

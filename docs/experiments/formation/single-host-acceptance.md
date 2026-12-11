@@ -363,7 +363,7 @@ unconfirmed even when the local listing shows both session identities.
 ## Start and seat the Run
 
 **Prerequisites.** The connection step must pass. Use
-[`extend-run-lifecycle` 1.2 and 1.2.1](../../../openspec/changes/extend-run-lifecycle/tasks.md#1-shared-application-and-seating)
+[Run lifecycle tasks 6.2 and 6.2.1](../../../openspec/changes/establish-formation-run-lifecycle/tasks.md#6-shared-application-and-seating)
 for atomic seating and binding checks and the Run and seating command
 portions of
 [`expose-formation-cli` 1.3 and 2.1](../../../openspec/changes/expose-formation-cli/tasks.md#1-wire-formation-operations).
@@ -608,7 +608,7 @@ reconciliation and visible deferral paths in
 Use the reconnect path in
 [`connect-workers-to-server` 2.1](../../../openspec/changes/connect-workers-to-server/tasks.md#2-connect-and-project)
 and the Run end and Delivery fencing work in
-[`extend-run-lifecycle` 2.3 and 2.3.2](../../../openspec/changes/extend-run-lifecycle/tasks.md#2-candidate-and-run-completion).
+[Run lifecycle tasks 7.3 and 7.3.2](../../../openspec/changes/establish-formation-run-lifecycle/tasks.md#7-candidate-and-run-completion).
 The CLI must expose status, inbox, and the end operation under
 [`expose-formation-cli` 1.4.2 and 2.1](../../../openspec/changes/expose-formation-cli/tasks.md).
 

@@ -1,7 +1,7 @@
 # Tasks
 
 Implement the initial picker with the atomic start and seating commands
-from `extend-run-lifecycle`, the `connect-workers-to-server` observation
+from `establish-formation-run-lifecycle`, the `connect-workers-to-server` observation
 view through `add-server-client`, and the public localization API from
 `add-localized-messages`.
 
@@ -40,7 +40,7 @@ view through `add-server-client`, and the public localization API from
 Tasks 1.2 and 1.2.2 carry the popup wiring and refresh checks from
 [shared client tasks 1.4 and 2.5](../add-server-client/tasks.md).
 Tasks 1.2 and 1.3 carry the picker integration from
-[Run lifecycle task 1.4.1](../extend-run-lifecycle/tasks.md#1-shared-application-and-seating).
+[Run lifecycle task 6.4.1](../establish-formation-run-lifecycle/tasks.md#6-shared-application-and-seating).
 
 ## 2. Implement keyboard selection and confirmation
 
@@ -102,6 +102,6 @@ Tasks 1.2 and 1.3 carry the picker integration from
 ## Deferred after v0.0.2
 
 - [ ] 5.1 Add the separate Herdr disband action using the
-  `extend-run-lifecycle` end command. Identify the selected Run by
+  `establish-formation-run-lifecycle` end command. Identify the selected Run by
   Formation name and start time, default to Cancel, and exercise an
   ambiguous match.

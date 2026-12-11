@@ -39,7 +39,7 @@ and the dispatch, Worker handoff, and durable Receipts from
 Integration verification depends on coordinator acceptance, Shipper handoff, and outcome
 recording from
 [record-manual-integration](../../../openspec/changes/record-manual-integration/tasks.md).
-[Extend Run lifecycle task 2.3.2](../../../openspec/changes/extend-run-lifecycle/tasks.md#2-candidate-and-run-completion)
+[Run lifecycle task 7.3.2](../../../openspec/changes/establish-formation-run-lifecycle/tasks.md#7-candidate-and-run-completion)
 tracks the Delivery fence.
 [Manual Integration task 2.5](../../../openspec/changes/record-manual-integration/tasks.md#2-verify-and-record-manual-integration)
 tracks atomic Integration admission and its Run end boundary.

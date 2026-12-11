@@ -112,7 +112,7 @@ must be resolved through the Run's handover rules before they can be applied.
 A draft based on changed seating or unavailable panes remains editable for
 the caller to review before a new confirmation.
 
-The `extend-run-lifecycle` change defines the server operations and their
+The `establish-formation-run-lifecycle` change defines the server operations and their
 failure, retry, and coordinator rules. For a new Run, send one command
 with the Formation and all initial seating, including the coordinator
 Role. For an active Run, send one command with the confirmed additions,
@@ -120,7 +120,7 @@ removals, and moves and the opaque seating-plan revision from the edited
 view. A seating change or a change to an affected Member's open
 Assignments invalidates that revision.
 Use the binding revisions in the same server view to form each
-placement precondition described by `extend-run-lifecycle`. A changed,
+placement precondition described by `establish-formation-run-lifecycle`. A changed,
 stale, or unavailable target binding requires refresh and confirmation.
 Unrelated pane updates leave those preconditions valid. A move of an already seated
 session to another Role is an explicit reseating operation from the

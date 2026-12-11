@@ -31,7 +31,7 @@ application layers. [Layout and boundaries](../../../docs/adr/0002-layout-and-bo
 
 The Operator grants Worker enrollment and revokes Worker registrations. The coordinator Member and other Members
 use registered Workers within their existing permissions. Run command
-authorization belongs to `extend-run-lifecycle`.
+authorization belongs to `establish-formation-run-lifecycle`.
 
 Use a revocable Worker-scoped enrollment input bound to a canonical server
 origin and to the enrollment scope. The link has a short lifetime resolved
@@ -112,7 +112,7 @@ and inspect Run state. Recovery neither replays the failed command nor
 switches actors.
 [Server client credential recovery](../add-server-client/design.md)
 
-`extend-run-lifecycle` owns command authorization for the Operator and the
+`establish-formation-run-lifecycle` owns command authorization for the Operator and the
 current coordinator Member, the Run start and end Events, and actor
 provenance. Use the Operator definition in [the context glossary](../../../CONTEXT.md). `add-message-delivery` owns the record
 of Member guidance message keys and named arguments. The `azami-i18n`

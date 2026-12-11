@@ -105,8 +105,8 @@ provides startup evidence for help output.
 
 ## 5. Measure Run lifecycle
 
-Source is `extend-run-lifecycle` task 3.3 and its
-[provisional lifecycle budgets](../extend-run-lifecycle/design.md#verification-and-latency).
+Source is Run lifecycle task 8.3 and its
+[provisional lifecycle budgets](../establish-formation-run-lifecycle/design.md#verification-and-latency).
 The [SQLite replay record](../../../docs/experiments/formation/run-lifecycle-replay.md)
 records the functional replay checks.
 
