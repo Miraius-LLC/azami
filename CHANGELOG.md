@@ -70,8 +70,9 @@
 ### Workers and agent hooks
 
 - Workers automatically reconnect and resume their Delivery subscriptions
-  after server replacement. The new server closes subscriptions cleanly
-  when it starts draining so earlier compatible Workers can reconnect too.
+  after server replacement. The server now closes Delivery subscriptions
+  cleanly at the start of shutdown so earlier compatible Workers can
+  reconnect without upgrading at the same time.
   See [server replacement](docs/operations/server.md#replace-the-server).
 - When the Worker reconnects after server replacement and verifies the
   same destination, the server reoffers eligible Deliveries whose input
