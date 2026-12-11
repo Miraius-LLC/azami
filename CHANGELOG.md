@@ -17,7 +17,6 @@
   budget. If the budget expires, the migration rolls back and the server
   stays unready. Schema changes that remove or rewrite existing data belong
   in a separate release. See [database and startup](docs/operations/server.md#database-and-startup).
-
 - Stop the v0.0.1 server and back up the Ledger before starting v0.0.2.
   Once v0.0.2 writes events that v0.0.1 cannot read, switching binaries alone
   cannot roll back the upgrade. To return to v0.0.1, stop the v0.0.2 server
@@ -34,7 +33,9 @@
   to run the server on a Docker host with PostgreSQL 19 and direct TLS,
   and to stage, verify, and roll back a replacement. Both the Compose and
   standalone Docker instructions show how to check database hostname
-  resolution from a container with the server's network settings.
+  resolution from a container with the server's network settings. When
+  the container publishes on a specific host address, start it only after
+  that address is assigned, then confirm readiness after a host reboot.
 
 ### Formation
 
@@ -74,8 +75,15 @@
   [Claude Code native Delivery approval](docs/architecture/agent-and-shell-integration.md#claude-code-native-delivery-approval).
 - Native Assignment Delivery includes the Run, recipient Member, and
   Assignment IDs at the start of the prompt, along with a result Report
-  command that reads its body from standard input. See
-  [the first Run guide](docs/getting-started.md#start-a-formation-run).
+  command that reads its body from standard input. The header also gives
+  the `azami inbox` command for that Run and Member. In the terminal, the
+  inbox shows the Assignment's recorded allowed paths and acceptance
+  conditions. See [the first Run guide](docs/getting-started.md#start-a-formation-run).
+- `azami assign` rejects a new command ID that is blank or contains
+  control characters, such as a line break, before saving the Assignment.
+  If such an ID was stored earlier, the Worker defers that Delivery with
+  a reason and continues with later Deliveries. See
+  [undeliverable command IDs](openspec/changes/add-message-delivery/specs/message-delivery/spec.md#scenario-reject-an-assignment-command-id-that-cannot-be-delivered).
 - Status and inbox show recorded Receipts within the caller's access.
   Receipt JSON includes the ledger Event ID, stage and source codes, and
   the observation and recording times when available. Receipts recorded
@@ -123,6 +131,11 @@
   The Worker defers delivery when it has no eligible route. A completed
   transport write leaves the outcome unconfirmed until matching hook
   evidence is recorded for the verified native session.
+- The Worker defers a Codex queue Delivery whose final message would
+  exceed 128 KiB before admitting input, instead of reporting a route
+  failure. Status and inbox suggest a shorter body or reading the
+  original Assignment with `azami inbox`. Claude Code session sockets are
+  not affected. See [oversized Codex queue payloads](openspec/changes/add-message-delivery/specs/message-delivery/spec.md#scenario-defer-an-oversized-codex-queue-payload-before-input-admission).
 - On macOS, the Worker can deliver to a verified Claude Code session
   when its foreground also includes an Apple-signed `caffeinate` child.
   See [macOS process verification](docs/experiments/decisions/macos-claude-process-identity.md#executable-path).
@@ -171,7 +184,9 @@
   without contacting the server. Set the server address and display
   language in a versioned user configuration file. The explanation can
   show the credential source and omits token values, storage paths, and
-  credential identifiers.
+  credential identifiers. It does not report the provider socket used by
+  a Worker or Member command. Follow [the Herdr endpoint lookup](docs/configuration.md#share-the-local-herdr-endpoint)
+  to trace that socket.
 - Configuration and client transport use the same origin rules. Use an
   HTTPS origin or an HTTP origin with a loopback IP literal.
 - The release guidance points to the CLI for Run setup and seating

@@ -11,6 +11,10 @@ not here.
   binary starts the server and Worker, the receipt hooks keep working
   across the upgrade, and a live Delivery to Claude Code and Codex records
   a Receipt, including the Codex hook trust step.
+- [ ] Measure cross-machine Delivery latency on SQLite and PostgreSQL 19
+  across machines. Close when the stage breakdown is recorded next to the
+  [single-host latency record](docs/experiments/formation/release-latency-p2.md)
+  and any improvement chosen for v0.0.2 has shipped.
 - [ ] Observe a Report retry that overlaps a server replacement on a live
   deployment. Close when the retry with the original command ID is
   recorded once after the replacement.
