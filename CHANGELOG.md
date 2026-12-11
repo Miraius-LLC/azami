@@ -27,7 +27,9 @@
   Delivery subscriptions at the start of shutdown.
 - Follow the [container deployment guide](docs/operations/server.md#deploy-a-container)
   to run the server on a Docker host with PostgreSQL 19 and direct TLS,
-  and to stage, verify, and roll back a replacement.
+  and to stage, verify, and roll back a replacement. Both the Compose and
+  standalone Docker instructions show how to check database hostname
+  resolution from a container with the server's network settings.
 
 ### Formation
 
@@ -50,11 +52,19 @@
   time on both backends. The Ledger retains the Events and command results.
 - Use SQLite or PostgreSQL 19 for the Formation Ledger. Both backends
   support Run, Assignment, Delivery, and report history.
+- The server revalidates the Member's seat when the Run advances during
+  credential issuance. For ordinary Assignment and Report updates, it
+  applies only the newly committed Events, shortening the Ledger write
+  lock on SQLite and PostgreSQL. See the
+  [Member credential decision](docs/experiments/decisions/member-credential-seat-replay.md).
 - Use `azami status --run` to see counts of seated Roles and open
   Assignments and the latest pending, deferred, and abandoned Delivery
   notices. Status JSON also includes Delivery counts. The notices explain
   why input is unresolved or deferred and include the Operator's
   explanation for an abandonment. JSON gives stable reason codes.
+- For an unknown Claude Code Delivery outcome, status and inbox explain
+  how to approve the original message once if the target pane shows it
+  as held. See [Claude Code native Delivery approval](docs/architecture/agent-and-shell-integration.md#claude-code-native-delivery-approval).
 - Status and inbox show recorded Receipts within the caller's access.
   Receipt JSON includes the ledger Event ID, stage and source codes, and
   the observation and recording times when available. Receipts recorded
@@ -77,7 +87,8 @@
 - When the Worker reconnects after server replacement and verifies the
   same destination, the server reoffers eligible Deliveries whose input
   was never admitted. The Operator can leave the original Assignment in
-  place. An uncertain input attempt still requires reconciliation.
+  place. An open subscription rescans for late commits and changed
+  reservations. An uncertain input attempt still requires reconciliation.
   See [Delivery recovery](openspec/changes/add-message-delivery/specs/message-delivery/spec.md#scenario-recover-an-offer-after-replacing-the-server).
 - The Worker durably saves validated hook Receipts before acknowledging them.
   After a Worker or server restart, it resends a saved Receipt with the
@@ -98,6 +109,13 @@
   The Worker defers delivery when it has no eligible route. A completed
   transport write leaves the outcome unconfirmed until matching hook
   evidence is recorded for the verified native session.
+- On macOS, the Worker can deliver to a verified Claude Code session
+  when its foreground also includes an Apple-signed `caffeinate` child.
+  See [macOS process verification](docs/experiments/decisions/macos-claude-process-identity.md#executable-path).
+- When the Worker cannot observe the destination before input admission,
+  Delivery notices report `observation_unavailable` and direct you to
+  check the Worker and target pane. See
+  [unavailable observation](openspec/changes/add-message-delivery/specs/message-delivery/spec.md#scenario-report-unavailable-observation-before-input-admission).
 - Inspect the Worker's structured `native_delivery_deferred` log for the
   stage and reason when a native Delivery route is deferred. See
   [Delivery failure codes and recovery](docs/conventions/cli.md#failure-codes-and-recovery).
@@ -107,6 +125,14 @@
   Prompt submission continues if a receipt hook fails or times out.
 - Use `azami uninstall hooks` to remove Azami delivery receipt hooks from
   Claude Code and Codex while preserving other hooks and settings.
+- Hook installation marks Azami's handlers so later install and
+  uninstall operations preserve unrelated hooks. Homebrew installs can
+  use the stable launcher so Receipts continue across upgrades. See
+  [Delivery receipt hooks](docs/architecture/agent-and-shell-integration.md#delivery-receipt-hooks).
+- The installed Codex hook sends Receipts to the Worker socket selected
+  at installation, even if the Codex App Server lacks the Worker's
+  `XDG_RUNTIME_DIR`. Reinstall and review the hook after moving the
+  socket. See [Codex hook setup and diagnostics](docs/architecture/agent-and-shell-integration.md#delivery-receipt-hooks).
 - On Unix, the Worker and agent hooks use
   `$XDG_RUNTIME_DIR/azami-hooks/receipt.sock` when the runtime directory is
   absolute, or `/tmp/azami-<UID>-hooks/receipt.sock` otherwise. If the path
@@ -131,14 +157,21 @@
   credential identifiers.
 - Configuration and client transport use the same origin rules. Use an
   HTTPS origin or an HTTP origin with a loopback IP literal.
+- The release guidance points to the CLI for Run setup and seating
+  while the Herdr Formation picker is unavailable. See
+  [starting a Formation Run](docs/getting-started.md#start-a-formation-run).
+- Protocol incompatibility diagnostics direct you to compare versions
+  and update through the original installation channel. See
+  [installation and updates](docs/conventions/cli.md#installation-and-updates).
 
 ### Fixes
 
 - During server replacement, an eligible `azami report` retry preserves the
   original command ID and report intent. The result can be recovered even
-  if the first response was lost. Replay-eligible calls use a single
-  30-second deadline by default, including any retry or Report credential
-  refresh. See [Report recovery](openspec/changes/add-server-client/specs/server-client/spec.md#scenario-recover-a-report-after-server-replacement)
+  if the first response was lost. Member preparation, submission, and
+  recovery share one client deadline, 30 seconds by default. If the
+  diagnostic supplies a manual retry command, pass the original Report
+  body on standard input. See [Report recovery](docs/conventions/cli.md#report-recovery)
   and [client deadlines](docs/configuration.md#set-the-client-unary-deadline).
 - After an uncertain Run write or a Run command ID conflict, the CLI
   directs you to `azami status --run` before you try another write.
@@ -162,9 +195,15 @@
   guidance for failed probes. Readiness also requires a current Ledger
   reader lease.
 - Server startup and explicit migration report Ledger connection failures
-  as `ledger_unavailable` with a cause and retry guidance. The diagnostic
-  keeps the database URL and credentials private. See
+  as `ledger_unavailable` with a typed cause and retry guidance. The
+  diagnostic keeps the database URL and credentials private. Migration
+  failures use specific codes and recovery steps, and suggested commands
+  preserve the selected `--config` path. See
   [failure codes and recovery](docs/conventions/cli.md#failure-codes-and-recovery).
+- Startup and explicit migration reject a restored SQLite or PostgreSQL
+  Ledger whose Event table is missing despite an applied migration. Use
+  a complete backup to recover from `ledger_schema_incomplete`. See
+  [restored Ledger validation](openspec/changes/define-central-server-deployment/specs/central-server-deployment/spec.md#scenario-a-restored-ledger-lacks-the-event-table).
 - SQLite ledger command conflicts and migration rejections finish rolling
   back before returning the error, releasing the write lock for the next
   operation.
