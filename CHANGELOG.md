@@ -30,7 +30,10 @@
   Members in verified panes can read notices with `azami inbox` and
   submit reports with `azami report`. Use `azami assign reports` to read
   recorded reports for an Assignment you can access, with pagination
-  and JSON output.
+  and JSON output. Report bodies expire 30 days after their recorded Event
+  time on both backends. The Ledger retains the Events and command results.
+- Use SQLite or PostgreSQL 19 for the Formation Ledger. Both backends
+  support Run, Assignment, Delivery, and report history.
 - Use `azami status --run` to see counts of seated Roles and open
   Assignments and the latest pending, deferred, and abandoned Delivery
   notices. Status JSON also includes Delivery counts. The notices explain
@@ -57,9 +60,11 @@
 - Worker startup and Member commands use the server address saved by
   `azami worker join` when no server address is configured. An explicit
   address takes precedence and uses only the Worker credential enrolled
-  for that server.
+  for that server. If enrollment saved the credential but could not
+  save the origin, run `azami worker recover SERVER` to verify the
+  saved credential and restore the origin for that server.
 - An enrolled Worker can deliver to an eligible Codex session queue
-  through Herdr. On Linux it can also use a Claude Code session socket.
+  through Herdr. On Linux and macOS it can also use a Claude Code session socket.
   The Worker defers delivery when it has no eligible route. A completed
   transport write leaves the outcome unconfirmed until matching hook
   evidence is recorded for the verified native session.
@@ -91,6 +96,8 @@
   language in a versioned user configuration file. The explanation can
   show the credential source and omits token values, storage paths, and
   credential identifiers.
+- Configuration and client transport use the same origin rules. Use an
+  HTTPS origin or an HTTP origin with a loopback IP literal.
 
 ### Fixes
 
@@ -106,12 +113,15 @@
   unsupported server addresses before reading credentials. Worker
   enrollment and startup report invalid connection timing before obtaining
   credentials.
+- When the Herdr pane state keeps changing during a snapshot, the Worker
+  bounds its refresh attempts and waits before subscribing again.
 - Readiness checks distinguish a server that is still starting
   (`readiness_starting`, exit status 16) from a failed probe
   (`readiness_check_failed`, exit status 4). The server library preserves
   typed probe failures for health client setup, transport, and unexpected
   HTTP status. The CLI logs the cause and uses the same error code and retry
-  guidance for failed probes.
+  guidance for failed probes. Readiness also requires a current Ledger
+  reader lease.
 - SQLite ledger command conflicts and migration rejections finish rolling
   back before returning the error, releasing the write lock for the next
   operation.

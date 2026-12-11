@@ -12,8 +12,10 @@ The recorded single-host SQLite path passed Steps 1–5 in the
 Step 6 cases and recorded the Operator ending the Run. The separate
 replacement-seat example and standalone `sent` and `received`
 Receipts remain unconfirmed. The
-[second-machine Worker check](#second-machine-worker-acceptance) uses
-a PostgreSQL 19 Ledger and is pending in both placements.
+[direct TLS trials](direct-tls-worker-acceptance.md) recorded separate
+live Codex and Claude Code Runs with SQLite in both placements. The
+[full second-machine Worker check](#second-machine-worker-acceptance)
+with both live agents and PostgreSQL 19 is pending in both placements.
 
 ## Fixture and recording
 
@@ -792,7 +794,7 @@ evidence for Step 5.
 
 ## Second-machine Worker acceptance
 
-The second-machine check is pending. Run it twice, exchanging the central
+Run the full second-machine check twice, exchanging the central
 server and Worker roles between the two machines. In each Run, use
 separate live Herdr panes for the coordinator and both assignees on the
 Worker machine, plus a separate Operator terminal. Use a fresh

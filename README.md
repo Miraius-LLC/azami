@@ -46,9 +46,10 @@ sequenceDiagram
 
 The server records Run Events in the Ledger and replays them to recover
 the Run's history after a restart. SQLite and PostgreSQL both support
-Formation Ledger reads and writes, and CI exercises both backends. The
-[second-machine Worker acceptance check](docs/release/v0-0-2.md#second-machine-acceptance-status)
-with a PostgreSQL Ledger is still pending.
+Formation Ledger reads and writes, and CI exercises both backends.
+[Direct TLS trials](docs/release/v0-0-2.md#second-machine-acceptance-status)
+recorded live Delivery in both server and Worker placements using SQLite.
+The full second-machine acceptance Run with PostgreSQL is still pending.
 
 ## A Formation makes team roles explicit
 
