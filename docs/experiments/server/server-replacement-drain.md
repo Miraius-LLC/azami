@@ -167,8 +167,10 @@ SQLite and on isolated PostgreSQL 19.0:
 The first PostgreSQL Report attempt timed out before the original server
 received the initial Report. The test had yet to trigger replacement.
 A fresh isolated database run passed with the same candidate and test.
-The cause of the first timeout is unverified. The fixture retains this
-failure in the verification evidence.
+The cause of the first timeout is unverified. It occurred before the
+request drain could affect the Report, so it does not invalidate the
+measured drain or the subsequent recovery result. Both runs are retained
+in the verification evidence.
 
 Use a two-second request drain. The two seconds still give in-flight
 requests a chance to finish. A request that outlives that grace may
@@ -180,6 +182,8 @@ time.
 
 The fixture stopped and reaped its child processes, released its
 temporary listener ports and SQLite files, and the isolated PostgreSQL
-runner stopped its clusters. The runner retained the failed trial's
+runner stopped its clusters. The child-process fixture releases its
+reserved loopback ports before binding and between restarts. A concurrent
+process taking either port causes a fixture startup failure. The runner retained the failed trial's
 disposable PostgreSQL directory for diagnosis. The measurement and
 verification logs were preserved separately from the fixtures.

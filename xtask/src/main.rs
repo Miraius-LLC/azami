@@ -226,6 +226,7 @@ const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
         "azami::cli_smoke",
         "worker_connection::worker_connect_latency",
     ),
+    ("azami::worker_receipts", "measure_server_replacement_drain"),
     ("azami-client", "tests::latency::connect_latency"),
     (
         "azami-plugin-herdr",

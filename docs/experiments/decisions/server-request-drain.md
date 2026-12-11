@@ -8,3 +8,7 @@ result = "With an open subscription, median signal-to-readiness fell from 9055 t
 reason = "The open API subscription consumed the previous nine-second grace. Two seconds cleared the paired acceptance threshold, and Delivery, Receipt, and Report recovery checks passed on both databases. The experiment records the initial PostgreSQL Report timeout."
 details = "../server/server-replacement-drain.md"
 +++
+
+Revisit the two-second grace when the server explicitly closes long-lived
+Worker streams at shutdown, as planned in the
+[central server deployment design](../../../openspec/changes/define-central-server-deployment/design.md).
