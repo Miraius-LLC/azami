@@ -695,9 +695,7 @@ fn postgres_ledger_missing_database_is_redacted() {
     } else {
         let base = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_REPORT_E2E_URL")
             .expect("expected the disposable PostgreSQL CI database");
-        let (base, query) = base
-            .split_once('?')
-            .map_or((base.as_str(), ""), |parts| parts);
+        let (base, query) = base.split_once('?').unwrap_or((base.as_str(), ""));
         let (authority, _) = base.rsplit_once('/').expect("database path");
         format!("{authority}/private-value?{query}")
     };
