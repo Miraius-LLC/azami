@@ -31,9 +31,6 @@ impl<'a> ReportContent<'a> {
         if body.len() > MAX_BODY_BYTES {
             return Err(LedgerError::ReportBodyTooLarge);
         }
-        if body.contains('\0') {
-            return Err(LedgerError::InvalidCommand);
-        }
         let encoded = serde_json::to_string(body).map_err(|_| LedgerError::Write)?;
         write_secrets::validate(entry, [None; 4], &encoded)?;
         Ok(Self {
@@ -44,6 +41,13 @@ impl<'a> ReportContent<'a> {
 
     pub(super) fn digest(&self) -> &str {
         &self.digest
+    }
+
+    pub(super) fn validate_for_insert(&self) -> Result<(), LedgerError> {
+        if self.body.contains('\0') {
+            return Err(LedgerError::InvalidCommand);
+        }
+        Ok(())
     }
 
     pub(super) fn encode(&self, facts: &str) -> Result<String, LedgerError> {

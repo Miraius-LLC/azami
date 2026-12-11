@@ -551,7 +551,8 @@ impl Storage {
     ///
     /// # Errors
     /// Returns an error if the body is too long or contains a recognized
-    /// credential, the actor's binding changed, or the command cannot commit.
+    /// credential, a new body contains NUL, the actor's binding changed, or
+    /// the command cannot commit.
     pub async fn append_bound_member_report(
         &self,
         entry: &NewLedgerEvent,
@@ -1843,6 +1844,12 @@ async fn append_in_transaction(
             reoffer_unadmitted_delivery(transaction, first, command, expected, reserve).await?;
         }
         return Ok(replay);
+    }
+
+    // A matching retry of a legacy SQLite report can contain NUL. New bodies
+    // must be storable on both backends.
+    if let Some(content) = &content {
+        content.validate_for_insert()?;
     }
 
     let mut adjusted;

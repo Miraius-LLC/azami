@@ -432,6 +432,20 @@ enum ReportContractConnection {
 }
 
 impl ReportContractConnection {
+    async fn body_count(&mut self) -> i64 {
+        const QUERY: &str = "SELECT COUNT(*) FROM azami_report_content";
+        match self {
+            Self::Sqlite(connection) => sqlx::query_scalar(QUERY)
+                .fetch_one(connection)
+                .await
+                .unwrap(),
+            Self::Postgres(connection) => sqlx::query_scalar(QUERY)
+                .fetch_one(connection)
+                .await
+                .unwrap(),
+        }
+    }
+
     async fn execute(&mut self, sqlite: &'static str, postgres: &'static str) {
         match self {
             Self::Sqlite(connection) => {
@@ -545,13 +559,7 @@ async fn report_content_contract(f: Fixture, mut connection: ReportContractConne
         Err(LedgerError::Write),
     );
     assert_eq!(f.storage.read_run_events(&f.run).await.unwrap(), before);
-    assert!(
-        f.storage
-            .read_report_bodies(&f.run, &[])
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    assert_eq!(connection.body_count().await, 0);
     connection
         .execute(
             "DROP TRIGGER reject_report_content",
@@ -625,6 +633,52 @@ async fn report_content_contract(f: Fixture, mut connection: ReportContractConne
             .is_empty()
     );
     assert_eq!(f.storage.read_run_events(&f.run).await.unwrap(), events);
+
+    if let ReportContractConnection::Sqlite(connection) = &mut connection {
+        use sha2::{Digest, Sha256};
+
+        // Reconstruct the stored bytes and digest from before NUL was rejected.
+        let legacy_body = "legacy\0report";
+        let sequence = result.sequences[0];
+        sqlx::query(
+            "UPDATE azami_ledger_events
+             SET transition = json_set(transition, '$.body_sha256', ?)
+             WHERE sequence = ?",
+        )
+        .bind(hex::encode(Sha256::digest(legacy_body.as_bytes())))
+        .bind(sequence)
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO azami_report_content (event_sequence, body, redaction_state, retention_class)
+             VALUES (?, ?, 'screened', 'report')",
+        )
+        .bind(sequence)
+        .bind(legacy_body)
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+        let bodies = f
+            .storage
+            .read_report_bodies(&f.run, &result.sequences)
+            .await
+            .unwrap();
+        assert_eq!(bodies[&sequence], legacy_body);
+        assert_eq!(
+            f.storage
+                .append_bound_member_report(&report, &f.worker_binding, legacy_body)
+                .await
+                .unwrap(),
+            result
+        );
+        assert_eq!(
+            f.storage
+                .append_bound_member_report(&report, &f.worker_binding, "different\0report")
+                .await,
+            Err(LedgerError::CommandConflict),
+        );
+    }
 }
 
 #[tokio::test]
