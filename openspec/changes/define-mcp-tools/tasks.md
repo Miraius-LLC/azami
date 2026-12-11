@@ -16,8 +16,11 @@
 ## 2. Serve the Phase 1 tools
 
 - [ ] 2.1 Serve the allowlist over stdio with rmcp once the paired CLI and
-  central API operations are available. Exercise discovery and a successful
-  call for each tool through a test MCP client.
+  central API operations are available. Serve the allowlisted lifecycle
+  entry points through the shared application operations and their
+  authorization policy. Exercise discovery and a successful call for
+  each tool through a test MCP client. This includes
+  [Run lifecycle task 1.1a](../extend-run-lifecycle/tasks.md#1-shared-application-and-seating).
 - [ ] 2.2 Verify that unknown tools produce protocol errors and that invalid
   tool arguments and denied server operations return the shared actionable
   failure report. Compare all fields with the equivalent CLI failure, in
@@ -34,7 +37,9 @@
 - [ ] 2.4 Compare representative CLI JSON and MCP results against the same
   server fixtures. Cover inline Formation TOML, a report, and a read-only
   inbox call. Verify that authorization and the recorded ledger outcomes
-  agree across the two entry points.
+  agree across the two entry points. Verify equivalent outcomes for
+  shared CLI and MCP intents, carrying
+  [Formation CLI task 3.2a](../expose-formation-cli/tasks.md#deferred-after-v002).
 - [ ] 2.5 Exercise the common ledger credential rejection through Assignment
   text, inline Formation defaults, and caller-supplied event metadata. Verify
   the shared `ledger_contains_secret` report, the absence of submitted text

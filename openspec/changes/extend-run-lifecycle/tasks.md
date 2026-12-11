@@ -5,6 +5,10 @@
 ## 1. Shared application and seating
 
 - [x] 1.1 Create `packages/application` in v0.0.2 for the shared lifecycle operations used by server entry points serving CLI and picker clients.
+
+The MCP lifecycle entry points from task 1.1a moved to
+[MCP tools task 2.1](../define-mcp-tools/tasks.md#2-serve-the-phase-1-tools).
+
 - [x] 1.2 Implement atomic initial seating and apply-plan commands with authenticated Operator and Member identities, per-seat observation checks, explicit transfers and reseats, and scoped seating-plan revisions. Exercise the Member identity boundary with test inputs.
 - [x] 1.2.1 Exercise seating with issued Member tokens, verified bindings, and repository authorization in a server integration test.
 - [x] 1.3 Add codecs starting at schema version 1 per new Event kind. Record Run start and end provenance and the resolved communication tag. Record the tagged actor for each new seat, including initial seating, and replay historical seating without rewriting it. Implement automatic registry activation and admission checks while retaining existing v1 fixtures.
@@ -38,8 +42,6 @@ Controlled measurements from task 3.3 moved to the
 [Run lifecycle measurement plan](../measure-formation-workflow/tasks.md#5-measure-run-lifecycle).
 
 ## Deferred after v0.0.2
-
-- [ ] 1.1a (MCP) Serve the MCP lifecycle entry points through the shared application operations.
 - [ ] 2.3.2b (Post-release compatibility) Preserve Worker heartbeats during Delivery deferral when the peer lacks input admission.
 - [ ] 2.3.2c (Post-release observability) Let shared client callers recover the unresolved Delivery ID from a typed closure rejection.
 - [ ] 2.3.2d (Post-release Worker shutdown) Finish reading already accepted local hook connections before disconnecting.

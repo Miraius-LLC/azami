@@ -43,5 +43,7 @@ Controlled measurements from task 3.4 moved to
 ## Deferred after v0.0.2
 
 - [ ] 2.1.2a (v0.0.3) Generate completion from the clap command tree.
-- [ ] 3.2a (MCP) Verify equivalent CLI and MCP outcomes for shared intents.
 - [ ] 3.2b (v0.0.3) Test generated completion and verify equivalent CLI and picker outcomes for shared intents.
+
+CLI and MCP outcome parity from task 3.2a moved to
+[MCP tools task 2.4](../define-mcp-tools/tasks.md#2-serve-the-phase-1-tools).
