@@ -45,3 +45,141 @@ retrieval, backup, and incompatible schema changes.
   sample as descriptive only. Bound readiness polling and each process
   shutdown to 15 seconds. Run the existing pending Delivery and receipt
   recovery regressions on both databases after changing the grace.
+
+## Results on 2026-12-11
+
+All 32 planned samples reached readiness. Both processes exited
+successfully in each sample, and both listener completions and the
+old Ledger reader retirement were recorded. The benchmark used the
+development profile, Rust 1.100.1, Linux x86-64, an AMD Ryzen 9 9955HX
+(32 logical CPUs), and two Tokio workers per server process. The host
+was shared. The one-minute load averages at setup were 99.38 (A/A)
+and 65.61 (A/B). The measurement ran sequentially with no competing
+work started by the fixture. The readiness probe retries every 20 ms
+after a failed attempt. SQLite was bundled SQLite 3.54.1. PostgreSQL
+was 19.0 over an isolated Unix socket.
+
+| Condition | Build commit | azami binary SHA-256 |
+| --- | --- | --- |
+| A, 9 s | `2790dc28899249e9790ae240ade0c888e2547b60` | `1e4fb06ed93a2c3e4d89a8bbcc54a2e895f2218337a8b08b22080ddfaff231f6` |
+| B, 2 s | `46518511f02f91098ddcff8c21a97dc618598965` | `63726bcd9588b0cdb34c97f95873e25cfb89d2be5d46762f95a669f5fcf94196` |
+
+Use `cargo test --locked -p azami --test worker_receipts
+measure_server_replacement_drain -- --ignored --exact --nocapture`.
+The opt-in fixture uses the current binary for both A/A slots unless
+`AZAMI_DRAIN_BASELINE` and `AZAMI_DRAIN_CANDIDATE` point to preserved
+builds. To select the disposable PostgreSQL cohort, set
+`AZAMI_DRAIN_USE_POSTGRES=1` and supply a validated
+`AZAMI_TEST_POSTGRES_REPORT_E2E_URL` with
+`AZAMI_TEST_POSTGRES_DISPOSABLE=1`. The warm-up was one unmeasured
+startup and shutdown per database and cohort.
+
+### Signal to replacement readiness
+
+Values are in milliseconds. The p50 is the median and p95 and p99
+use nearest rank. With two or four samples, the tails are descriptive
+maxima.
+
+| Database | Subscription | Cohort | n | Min | p50 | p95 | p99 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| PostgreSQL 19.0 | none | AA 9 s | 4 | 66 | 97 | 137 | 137 |
+| PostgreSQL 19.0 | none | AB 2 s | 2 | 100 | 105 | 110 | 110 |
+| PostgreSQL 19.0 | none | AB 9 s | 2 | 105 | 105.5 | 106 | 106 |
+| PostgreSQL 19.0 | open | AA 9 s | 4 | 9106 | 9132 | 9211 | 9211 |
+| PostgreSQL 19.0 | open | AB 2 s | 2 | 2087 | 2102 | 2117 | 2117 |
+| PostgreSQL 19.0 | open | AB 9 s | 2 | 9103 | 9197 | 9291 | 9291 |
+| SQLite | none | AA 9 s | 4 | 38 | 47 | 78 | 78 |
+| SQLite | none | AB 2 s | 2 | 43 | 45 | 47 | 47 |
+| SQLite | none | AB 9 s | 2 | 38 | 46.5 | 55 | 55 |
+| SQLite | open | AA 9 s | 4 | 9054 | 9104 | 9142 | 9142 |
+| SQLite | open | AB 2 s | 2 | 2044 | 2064 | 2084 | 2084 |
+| SQLite | open | AB 9 s | 2 | 9039 | 9055 | 9071 | 9071 |
+
+The largest A/A pair difference was 105 ms. With an open subscription,
+the A/B median improvement was 6991 ms on SQLite and 7095 ms on
+PostgreSQL. Idle A/B timings were within the observed A/A variation.
+With an open subscription, the API listener took 9000–9003 ms at 9 s
+and 2001–2003 ms at 2 s. In those samples, the health listener took
+0–0 ms and reader retirement took 1–17 ms. The API always had one
+connection in this condition. The health listener and Ledger retire
+did not account for the nine-second wait.
+
+### Sample timings
+
+Each row contains the measured stop boundaries for one replacement.
+All time columns are in milliseconds.
+
+| DB | Cohort | Open | Pair | Slot | Grace | API | Health | Retire | Old exit | New ready |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| sqlite | AA | false | 1 | 1 | 9000 | 0 | 0 | 1 | 9 | 39 |
+| sqlite | AA | false | 1 | 2 | 9000 | 0 | 0 | 4 | 9 | 38 |
+| sqlite | AA | false | 2 | 1 | 9000 | 0 | 0 | 4 | 11 | 78 |
+| sqlite | AA | false | 2 | 2 | 9000 | 2 | 3 | 7 | 25 | 55 |
+| sqlite | AA | true | 1 | 1 | 9000 | 9002 | 0 | 12 | 9019 | 9054 |
+| sqlite | AA | true | 1 | 2 | 9000 | 9001 | 0 | 2 | 9012 | 9074 |
+| sqlite | AA | true | 2 | 1 | 9000 | 9000 | 0 | 1 | 9043 | 9142 |
+| sqlite | AA | true | 2 | 2 | 9000 | 9002 | 0 | 3 | 9020 | 9134 |
+| pg19 | AA | false | 1 | 1 | 9000 | 0 | 0 | 3 | 9 | 66 |
+| pg19 | AA | false | 1 | 2 | 9000 | 0 | 0 | 8 | 13 | 101 |
+| pg19 | AA | false | 2 | 1 | 9000 | 0 | 0 | 2 | 11 | 93 |
+| pg19 | AA | false | 2 | 2 | 9000 | 0 | 0 | 7 | 19 | 137 |
+| pg19 | AA | true | 1 | 1 | 9000 | 9001 | 0 | 7 | 9019 | 9137 |
+| pg19 | AA | true | 1 | 2 | 9000 | 9001 | 0 | 6 | 9023 | 9127 |
+| pg19 | AA | true | 2 | 1 | 9000 | 9002 | 0 | 14 | 9023 | 9106 |
+| pg19 | AA | true | 2 | 2 | 9000 | 9003 | 0 | 10 | 9024 | 9211 |
+| sqlite | AB | false | 1 | 1 | 9000 | 0 | 0 | 1 | 8 | 38 |
+| sqlite | AB | false | 1 | 2 | 2000 | 0 | 0 | 4 | 14 | 43 |
+| sqlite | AB | false | 2 | 1 | 2000 | 0 | 0 | 2 | 9 | 47 |
+| sqlite | AB | false | 2 | 2 | 9000 | 0 | 0 | 5 | 16 | 55 |
+| sqlite | AB | true | 1 | 1 | 9000 | 9002 | 0 | 4 | 9018 | 9071 |
+| sqlite | AB | true | 1 | 2 | 2000 | 2003 | 0 | 2 | 2011 | 2044 |
+| sqlite | AB | true | 2 | 1 | 2000 | 2002 | 0 | 6 | 2015 | 2084 |
+| sqlite | AB | true | 2 | 2 | 9000 | 9002 | 0 | 2 | 9013 | 9039 |
+| pg19 | AB | false | 1 | 1 | 9000 | 0 | 0 | 10 | 21 | 106 |
+| pg19 | AB | false | 1 | 2 | 2000 | 0 | 0 | 3 | 15 | 100 |
+| pg19 | AB | false | 2 | 1 | 2000 | 0 | 0 | 5 | 11 | 110 |
+| pg19 | AB | false | 2 | 2 | 9000 | 0 | 0 | 3 | 10 | 105 |
+| pg19 | AB | true | 1 | 1 | 9000 | 9001 | 0 | 6 | 9014 | 9103 |
+| pg19 | AB | true | 1 | 2 | 2000 | 2001 | 0 | 6 | 2018 | 2087 |
+| pg19 | AB | true | 2 | 1 | 2000 | 2003 | 0 | 17 | 2029 | 2117 |
+| pg19 | AB | true | 2 | 2 | 9000 | 9003 | 0 | 8 | 9020 | 9291 |
+
+The measurement logs have the following SHA-256 digests.
+
+| Log | SHA-256 |
+| --- | --- |
+| aa-sqlite | `88eb6289e189e69e16c867f87a7695f8d467f61428ce189e69751ccfef0b0904` |
+| aa-pg19 | `d7c3321129ed759a327a7399d367b4137a8bb05d30060429bfa952df9fc03202` |
+| ab-sqlite | `7b02af442b0f48944b7bb2ce4b59b9b11db7d47a69d31f5eeea11caecd67a2cc` |
+| ab-pg19 | `4e13af512014fe6c88828fb288b4a35a72715256f25fa962ec3cb46112fc8581` |
+
+### Recovery verification and decision
+
+With the two-second grace, run the same three recovery contracts on
+SQLite and on isolated PostgreSQL 19.0:
+
+| Contract | SQLite | PostgreSQL 19.0 |
+| --- | --- | --- |
+| Accepted hook Receipts persist while the server is absent and replay once after graceful server stop and Worker replacement | 1 passed | 1 passed |
+| Committed unadmitted Deliveries reappear after a new subscription, with the original Delivery identity and input fence | 1 passed | 1 passed |
+| A Report with a dropped committed reply recovers with the same command ID after replacement | 1 passed | 1 passed in a fresh isolated database |
+
+The first PostgreSQL Report attempt timed out before the original server
+received the initial Report. The test had yet to trigger replacement.
+A fresh isolated database run passed with the same candidate and test.
+The cause of the first timeout is unverified. The fixture retains this
+failure in the verification evidence.
+
+Use a two-second request drain. The two seconds still give in-flight
+requests a chance to finish. A request that outlives that grace may
+lose its connection, so the replacement relies on the stable-ID retry
+and recovery contracts exercised above. Keep the outer shutdown budget
+and Ledger reader retirement behavior. The loopback fixture isolates
+drain from the two-host TLS acceptance and from end-to-end deployment
+time.
+
+The fixture stopped and reaped its child processes, released its
+temporary listener ports and SQLite files, and the isolated PostgreSQL
+runner stopped its clusters. The runner retained the failed trial's
+disposable PostgreSQL directory for diagnosis. The measurement and
+verification logs were preserved separately from the fixtures.
