@@ -1,0 +1,942 @@
+use super::*;
+
+#[test]
+fn a_reader_gate_defers_one_receipt_with_a_bounded_backoff() {
+    let deferred = &mut PendingHookReceipt::new(RecordDeliveryReceiptRequest::default());
+    let ready = PendingHookReceipt::new(RecordDeliveryReceiptRequest::default());
+    let mut now = Instant::now();
+    for delay in [250, 500, 1000, 2000, 4000, 5000, 5000] {
+        deferred.defer(now);
+        assert_eq!(deferred.retry_at, now + Duration::from_millis(delay));
+        assert!(ready.retry_at <= now);
+        now = deferred.retry_at;
+    }
+}
+
+#[tokio::test]
+async fn a_full_hook_receipt_queue_pauses_intake_until_a_receipt_settles() {
+    let slot = HookReceiptQueue::default();
+    for id in 0..MAX_PENDING_RECEIPTS {
+        slot.push(RecordDeliveryReceiptRequest {
+            command_id: id.to_string(),
+            ..Default::default()
+        });
+    }
+    let (received, mut observed) = tokio::sync::oneshot::channel();
+    let mut received = Some(received);
+    let intake = slot.collect(
+        async || {
+            if let Some(received) = received.take() {
+                received.send(()).unwrap();
+                return Ok(RecordDeliveryReceiptRequest {
+                    command_id: "next".into(),
+                    ..Default::default()
+                }
+                .into());
+            }
+            pending().await
+        },
+        Duration::from_millis(1),
+    );
+    tokio::pin!(intake);
+    tokio::select! {
+        biased;
+        result = &mut intake => panic!("intake stopped: {result:?}"),
+        () = std::future::ready(()) => {}
+    }
+    assert_eq!(
+        observed.try_recv(),
+        Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+    );
+
+    slot.pending.lock().unwrap().pop_front().unwrap();
+    slot.settled.notify_one();
+    tokio::select! {
+        biased;
+        result = &mut intake => panic!("intake stopped: {result:?}"),
+        result = &mut observed => result.unwrap(),
+        () = std::future::ready(()) => panic!("intake did not resume"),
+    }
+    let pending = slot.pending.lock().unwrap();
+    assert_eq!(pending.len(), MAX_PENDING_RECEIPTS);
+    assert_eq!(pending.back().unwrap().request.command_id, "next");
+}
+
+fn handoff_gate() -> DeliveryInputGate {
+    DeliveryInputGate::for_offer(
+        &Delivery {
+            delivery_id: "first".into(),
+            action: azami_client::DeliveryAction::HandOff.into(),
+            ..Delivery::default()
+        },
+        "generation",
+    )
+}
+
+#[test]
+fn retry_delay_doubles_until_the_cap_and_saturates() {
+    let maximum = Duration::from_millis(250);
+    let mut delay = Duration::from_millis(100);
+    for expected in [200, 250, 250] {
+        delay = next_retry_delay(delay, maximum);
+        assert_eq!(delay, Duration::from_millis(expected));
+    }
+    assert_eq!(
+        next_retry_delay(Duration::MAX / 2 + Duration::from_nanos(1), Duration::MAX),
+        Duration::MAX,
+    );
+}
+
+#[test]
+fn reconnect_jitter_stays_within_the_current_delay_and_cap() {
+    let maximum = Duration::from_millis(250);
+    for millis in [100, 200, 250] {
+        let delay = Duration::from_millis(millis);
+        let upper = delay.saturating_mul(2).min(maximum);
+        assert!((delay..=upper).contains(&reconnect_wait(delay, maximum)));
+    }
+    assert_eq!(reconnect_wait(maximum, maximum), maximum);
+}
+
+#[tokio::test]
+async fn shutdown_reports_a_retained_receipt_without_waiting_for_connection() {
+    use tokio::{net::TcpListener, sync::oneshot, time::timeout};
+
+    // Leave the local endpoint open without answering the Worker handshake.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client = Client::new(
+        &format!("http://{}", listener.local_addr().unwrap()),
+        30_000,
+        azami_client::Credential::Worker("fixture-worker".into()),
+    )
+    .unwrap();
+    let timing = azami_config::WorkerDeployment::default().resolve().unwrap();
+
+    for delivery_id in [Some("retained-delivery"), None] {
+        let (request_stop, stop) = oneshot::channel();
+        let mut request_stop = Some(request_stop);
+        let mut diagnostics = Vec::new();
+        let run = run_connection_inner(
+            &client,
+            timing,
+            None,
+            async { stop.await.unwrap() },
+            |_| panic!("the handshake must not complete"),
+            async |_, _, _| panic!("shutdown must not send input"),
+            (
+                true,
+                async || {
+                    let Some(request_stop) = request_stop.take() else {
+                        return pending().await;
+                    };
+                    request_stop.send(()).unwrap();
+                    match delivery_id {
+                        Some(delivery_id) => Ok(RecordDeliveryReceiptRequest {
+                            receipt: azami_client::DeliveryReceipt {
+                                delivery_id: delivery_id.into(),
+                                ..Default::default()
+                            }
+                            .into(),
+                            ..Default::default()
+                        }
+                        .into()),
+                        None => pending().await,
+                    }
+                },
+                |diagnostic| diagnostics.push(diagnostic),
+                HookReceiptQueue::default(),
+            ),
+        );
+        assert_eq!(timeout(Duration::from_secs(2), run).await, Ok(Ok(())));
+        assert_eq!(
+            diagnostics,
+            delivery_id
+                .map(|id| UnconfirmedHookReceipt {
+                    delivery_id: id.into(),
+                    saved_locally: false,
+                })
+                .into_iter()
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_transient_hook_accept_error_does_not_stop_receipt_intake() {
+    let slot = HookReceiptQueue::default();
+    let expected = RecordDeliveryReceiptRequest {
+        command_id: "hook-turn-started:after-accept-error".into(),
+        ..Default::default()
+    };
+    let mut inputs = [Err(ClientError::Unavailable), Ok(expected.clone())].into_iter();
+    let intake = slot.collect(
+        async || match inputs.next() {
+            Some(input) => input.map(ReceiptIntake::from),
+            None => pending().await,
+        },
+        Duration::ZERO,
+    );
+    let result = tokio::select! {
+        result = intake => result.map(|()| None),
+        () = slot.ready.notified() => Ok(slot.pending.lock().unwrap().front().map(|item| item.request.clone())),
+    };
+    assert_eq!(result, Ok(Some(expected)));
+
+    let stopped = slot.collect(
+        async || Err(ClientError::InvalidConfiguration),
+        Duration::ZERO,
+    );
+    assert_eq!(stopped.await, Err(ClientError::InvalidConfiguration));
+}
+
+#[tokio::test]
+async fn an_unacknowledged_hook_receipt_is_retried_without_another_socket_read() {
+    let stop = tokio::sync::Notify::new();
+    let request = RecordDeliveryReceiptRequest {
+        command_id: "hook-turn-started:delivery".into(),
+        ..Default::default()
+    };
+    let slot = HookReceiptQueue::default();
+    let mut local_report = Some(request.clone());
+    let intake = slot.collect(
+        async || match local_report.take() {
+            Some(request) => Ok(request.into()),
+            None => pending().await,
+        },
+        Duration::ZERO,
+    );
+    let reconnect = async {
+        let failed = forward_receipts(&stop, &slot, async |submitted| {
+            assert_eq!(submitted, request);
+            Err(ClientError::Unavailable)
+        })
+        .await;
+        assert_eq!(failed, Err(ClientError::Unavailable));
+
+        // A later subscription can also disappear while the RPC is
+        // outstanding, leaving the same request for the next connection.
+        {
+            let (submitted, started) = tokio::sync::oneshot::channel();
+            let mut submitted = Some(submitted);
+            let losing_ack = forward_receipts(&stop, &slot, async |candidate| {
+                assert_eq!(candidate, request);
+                submitted.take().unwrap().send(()).unwrap();
+                pending().await
+            });
+            tokio::select! {
+                result = losing_ack => panic!("Receipt completed before EOF: {result:?}"),
+                result = started => result.unwrap(),
+            }
+        }
+
+        let recovered = forward_receipts(&stop, &slot, async |submitted| {
+            assert_eq!(submitted, request);
+            stop.notify_one();
+            Ok(())
+        })
+        .await;
+        assert_eq!(recovered, Ok(()));
+    };
+    tokio::select! {
+        biased;
+        () = reconnect => {}
+        result = intake => panic!("socket intake stopped: {result:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_reader_gate_holds_the_receipt_for_retry() {
+    let (worker, server) = crate::delivery::tests::connect_fixture_worker(vec![
+        (
+            "/azami.v1.WorkerService/RecordDeliveryReceipt",
+            "400 Bad Request",
+            "application/json",
+            br#"{"code":"failed_precondition","message":"delivery_receipt_evidence_invalid"}"#
+                .to_vec(),
+        ),
+        (
+            "/azami.v1.WorkerService/RecordDeliveryReceipt",
+            "409 Conflict",
+            "application/json",
+            br#"{"code":"already_exists","message":"ledger_command_conflict"}"#.to_vec(),
+        ),
+        (
+            "/azami.v1.WorkerService/RecordDeliveryReceipt",
+            "400 Bad Request",
+            "application/json",
+            br#"{"code":"failed_precondition","message":"ledger_event_kind_unavailable"}"#.to_vec(),
+        ),
+        (
+            "/azami.v1.WorkerService/RecordDeliveryReceipt",
+            "200 OK",
+            "application/proto",
+            b"\x0a\x08recorded".to_vec(),
+        ),
+        (
+            "/azami.v1.WorkerService/RecordDeliveryReceipt",
+            "200 OK",
+            "application/proto",
+            b"\x0a\x07retried".to_vec(),
+        ),
+    ])
+    .await;
+    use azami_client::{DeliveryReceipt, ReceiptSource, ReceiptStage};
+    let stop = tokio::sync::Notify::new();
+    let mut offers = [
+        "wrong-session",
+        "conflicting-replay",
+        "old-reader",
+        "right-session",
+    ]
+    .into_iter();
+    let slot = HookReceiptQueue::default();
+    let intake = slot.collect(
+        async || {
+            let Some(id) = offers.next() else {
+                return pending().await;
+            };
+            Ok(RecordDeliveryReceiptRequest {
+                command_id: id.into(),
+                receipt: DeliveryReceipt {
+                    delivery_id: id.into(),
+                    stage: ReceiptStage::TurnStarted.into(),
+                    source: ReceiptSource::AgentHook.into(),
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            }
+            .into())
+        },
+        Duration::ZERO,
+    );
+    let submit = forward_receipts(&stop, &slot, async |request| {
+        let id = request.command_id.clone();
+        let event = worker.record_delivery_receipt(request).await?;
+        match event.as_str() {
+            "recorded" => assert_eq!(id, "right-session"),
+            "retried" => {
+                assert_eq!(id, "old-reader");
+                stop.notify_one();
+            }
+            _ => panic!("unexpected fixture event: {event}"),
+        }
+        Ok(())
+    });
+    tokio::select! {
+        biased;
+        result = submit => result.unwrap(),
+        result = intake => panic!("socket intake stopped: {result:?}"),
+    }
+    server.await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn shutdown_leaves_saved_hook_receipts_for_the_replacement_worker() {
+    use azami_client::{DeliveryHookEvidence, DeliveryReceipt, ReceiptSource, ReceiptStage};
+
+    let root = tempfile::tempdir().unwrap();
+    let mut store = ReceiptStore::open(root.path(), "http://127.0.0.1:7420").unwrap();
+    store.select_node("worker").unwrap();
+    let request = RecordDeliveryReceiptRequest {
+        command_id: "hook-turn-started:pending".into(),
+        receipt: DeliveryReceipt {
+            delivery_id: "pending".into(),
+            stage: ReceiptStage::TurnStarted.into(),
+            source: ReceiptSource::AgentHook.into(),
+            ..Default::default()
+        }
+        .into(),
+        hook_evidence: DeliveryHookEvidence {
+            session_id: "fixture".into(),
+            token_digest: vec![3; 32],
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    };
+    store.save(&request).unwrap();
+    let receipts = HookReceiptQueue::from_store(store).unwrap();
+    let stop = Notify::new();
+    stop.notify_one();
+    forward_receipts(&stop, &receipts, async |_| {
+        panic!("shutdown must leave saved receipts for the replacement Worker")
+    })
+    .await
+    .unwrap();
+    assert!(
+        receipts
+            .shutdown_diagnostic()
+            .unwrap()
+            .to_string()
+            .contains("saved locally for retry by the replacement Worker")
+    );
+    drop(receipts);
+    let reopened = ReceiptStore::open(root.path(), "http://127.0.0.1:7420").unwrap();
+    assert_eq!(reopened.load().unwrap(), [request]);
+}
+
+#[tokio::test]
+async fn losing_heartbeat_during_shutdown_still_waits_for_started_reports() {
+    let (failed, failed_rx) = tokio::sync::oneshot::channel();
+    let deliver = async {
+        failed_rx.await.unwrap();
+        Err(ClientError::OutcomeUnknown)
+    };
+    let renew = async {
+        failed.send(()).unwrap();
+        ClientError::Unavailable
+    };
+    let result = drain_connection(deliver, std::future::ready(Ok(())), renew).await;
+    assert_eq!(result, Err(ClientError::OutcomeUnknown));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn shutdown_keeps_heartbeat_and_drains_the_in_flight_hook_receipt() {
+    use crate::hook_receipts::{Listener, forward};
+    use azami_message::DeliveryFrame;
+    use tokio::sync::{Notify, oneshot};
+
+    for result in [Ok(()), Err(ClientError::OutcomeUnknown)] {
+        // Leave room for the socket name under macOS's longer temporary paths.
+        let root = std::env::temp_dir().join(format!(
+            "azd-{:x}-{:x}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let path = root.join("hooks/receipt.sock");
+        {
+            let listener = Listener::bind(&path).unwrap();
+            let prompt = DeliveryFrame::new("delivery", &"a".repeat(64))
+                .unwrap()
+                .append_to("prompt");
+            forward(&path, "session", &prompt).await;
+
+            let stopping = Notify::new();
+            let (started, started_rx) = oneshot::channel();
+            let (release, release_rx) = oneshot::channel();
+            let (heartbeat, heartbeat_rx) = oneshot::channel();
+            let mut started = Some(started);
+            let mut release_rx = Some(release_rx);
+            let slot = HookReceiptQueue::default();
+            slot.push(listener.receive(Duration::from_secs(1)).await.unwrap());
+            let drain = forward_receipts(
+                &stopping,
+                &slot,
+                async |request: RecordDeliveryReceiptRequest| {
+                    assert_eq!(request.receipt.as_option().unwrap().delivery_id, "delivery");
+                    started.take().unwrap().send(()).unwrap();
+                    release_rx.take().unwrap().await.unwrap()
+                },
+            );
+            tokio::pin!(drain, started_rx);
+            tokio::select! {
+                result = &mut drain => panic!("hook receipt ended before shutdown: {result:?}"),
+                result = &mut started_rx => result.unwrap(),
+            }
+            stopping.notify_one();
+            let renew = async {
+                heartbeat.send(()).unwrap();
+                pending::<ClientError>().await
+            };
+            let drained = drain_connection(std::future::ready(Ok(())), drain, renew);
+            let release_after_heartbeat = async {
+                heartbeat_rx.await.unwrap();
+                release.send(result).unwrap();
+            };
+            let (drained, ()) = tokio::join!(drained, release_after_heartbeat);
+            assert_eq!(drained, result);
+            assert_eq!(
+                slot.shutdown_diagnostic(),
+                result.err().map(|_| UnconfirmedHookReceipt {
+                    delivery_id: "delivery".into(),
+                    saved_locally: false,
+                })
+            );
+        }
+        std::fs::remove_file(root.join("hooks/receipt.lock")).unwrap();
+        std::fs::remove_dir(root.join("hooks")).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn graceful_shutdown_drains_the_delivery_report_with_its_subscription_live() {
+    use std::cell::Cell;
+
+    struct Subscription<'a>(&'a Cell<bool>);
+    impl Drop for Subscription<'_> {
+        fn drop(&mut self) {
+            self.0.set(false);
+        }
+    }
+
+    let live = Cell::new(true);
+    let result = finish_delivery_interruption(
+        Ok(()),
+        None,
+        async {
+            assert!(live.get());
+            Err(ClientError::OutcomeUnknown)
+        },
+        Subscription(&live),
+    )
+    .await;
+    assert!(matches!(
+        result,
+        ConnectionEnd::Stopped(Err(ClientError::OutcomeUnknown))
+    ));
+    assert!(!live.get());
+}
+
+#[tokio::test]
+async fn eof_wins_before_ready_input_and_keeps_the_next_offer_pending() {
+    let gate = handoff_gate();
+    let mut queued = None;
+    let mut incoming = Some(Delivery {
+        delivery_id: "next".into(),
+        ..Delivery::default()
+    });
+    let attempt = async {
+        panic!("an available EOF must close the gate before polling input");
+    };
+    tokio::pin!(attempt);
+    let outcome = supervise_delivery(
+        async || Ok(incoming.take()),
+        async |_| panic!("no offer overflows"),
+        pending(),
+        attempt.as_mut(),
+        &gate,
+        &mut queued,
+    )
+    .await;
+    assert!(matches!(
+        outcome,
+        DeliveryStep::Interrupted {
+            reason: Err(ClientError::Unavailable),
+            completed: None,
+            ..
+        }
+    ));
+    assert!(!gate.is_open());
+    assert_eq!(queued.unwrap().delivery_id, "next");
+}
+#[tokio::test]
+async fn ready_eof_closes_input_and_preserves_a_ready_terminal_refusal() {
+    let gate = handoff_gate();
+    let mut queued = None;
+    let attempt = async {
+        assert!(!gate.is_open());
+        Err(ClientError::ProtocolIncompatible)
+    };
+    tokio::pin!(attempt);
+    let outcome = supervise_delivery(
+        async || Ok(None),
+        async |_| panic!("no offer overflows"),
+        pending(),
+        attempt.as_mut(),
+        &gate,
+        &mut queued,
+    )
+    .await;
+    let DeliveryStep::Interrupted {
+        reason: interruption,
+        completed: None,
+        ..
+    } = outcome
+    else {
+        panic!("EOF must be processed before the ready handler");
+    };
+    assert_eq!(interruption, Err(ClientError::Unavailable));
+    let error = interrupted_delivery_result(interruption, attempt.await).unwrap_err();
+    assert_eq!(error, ClientError::ProtocolIncompatible);
+    assert!(!error.retry_safe());
+}
+
+#[tokio::test]
+async fn shutdown_during_capacity_report_ends_the_connection_after_delivery_completion() {
+    let stopping = std::cell::Cell::new(false);
+    let overflows = std::cell::Cell::new(0);
+    let gate = handoff_gate();
+    let mut queued = Some(Delivery::default());
+    let delivery = std::future::ready(Ok(()));
+    tokio::pin!(delivery);
+    let stop = poll_fn(|_| {
+        if stopping.get() {
+            Poll::Ready(Ok(()))
+        } else {
+            Poll::Pending
+        }
+    });
+    let outcome = supervise_delivery(
+        async || Ok(Some(Delivery::default())),
+        async |_| {
+            overflows.set(overflows.get() + 1);
+            if overflows.get() == 1 {
+                return Ok(());
+            }
+            poll_fn(|cx| {
+                if stopping.replace(true) {
+                    return Poll::Ready(Err(ClientError::OutcomeUnknown));
+                }
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            })
+            .await
+        },
+        stop,
+        delivery.as_mut(),
+        &gate,
+        &mut queued,
+    )
+    .await;
+
+    let DeliveryStep::Interrupted {
+        reason: Ok(()),
+        completed: Some(Ok(())),
+        capacity_report: Some(report),
+    } = outcome
+    else {
+        panic!("shutdown should preserve the in-flight capacity report");
+    };
+    assert!(!gate.is_open());
+    assert_eq!(report.await, Err(ClientError::OutcomeUnknown));
+}
+
+#[tokio::test]
+async fn a_delivery_local_begin_refusal_does_not_override_eof() {
+    let (worker, server) = crate::delivery::tests::connect_fixture_worker(vec![(
+        "/azami.v1.WorkerService/BeginDeliveryInput",
+        "400 Bad Request",
+        "application/json",
+        br#"{"code":"failed_precondition","message":"delivery_destination_changed"}"#.to_vec(),
+    )])
+    .await;
+    let refusal = worker
+        .begin_delivery_input("delivery", "session", "bind")
+        .await
+        .unwrap_err();
+    assert!(delivery_refused(&refusal));
+    let result = interrupted_delivery_result(Err(ClientError::Unavailable), Err(refusal));
+    assert_eq!(result, Err(ClientError::Unavailable));
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_lost_begin_response_allows_reconnect_without_retrying_admission() {
+    let gate = handoff_gate();
+    let mut queued = None;
+    let attempt = async {
+        assert!(!gate.is_open());
+        Err(ClientError::OutcomeUnknown)
+    };
+    tokio::pin!(attempt);
+    let outcome = supervise_delivery(
+        async || Ok(None),
+        async |_| panic!("no offer overflows"),
+        pending(),
+        attempt.as_mut(),
+        &gate,
+        &mut queued,
+    )
+    .await;
+    let DeliveryStep::Interrupted {
+        reason,
+        completed: None,
+        ..
+    } = outcome
+    else {
+        panic!("EOF must close the gate before draining the lost response");
+    };
+    assert!(!ClientError::OutcomeUnknown.retry_safe());
+    assert!(should_reconnect(ClientError::OutcomeUnknown));
+    let failure = interrupted_delivery_result(reason, attempt.await).unwrap_err();
+    assert!(should_reconnect(failure));
+    assert!(!gate.is_open());
+}
+
+#[tokio::test]
+async fn expired_bind_and_receipt_reconnect_without_repeating_either_rpc() {
+    use azami_client::{BindDeliverySessionRequest, RecordDeliveryReceiptRequest};
+
+    let response_for = |path| {
+        (
+            path,
+            "400 Bad Request",
+            "application/json",
+            br#"{"code":"failed_precondition","message":"worker_delivery_connection_expired"}"#
+                .to_vec(),
+        )
+    };
+    let (worker, server) = crate::delivery::tests::connect_fixture_worker(vec![
+        response_for("/azami.v1.WorkerService/BindDeliverySession"),
+        response_for("/azami.v1.WorkerService/RecordDeliveryReceipt"),
+    ])
+    .await;
+    for failure in [
+        worker
+            .bind_delivery_session(BindDeliverySessionRequest::default())
+            .await
+            .unwrap_err(),
+        worker
+            .record_delivery_receipt(RecordDeliveryReceiptRequest::default())
+            .await
+            .unwrap_err(),
+    ] {
+        assert_eq!(failure.code(), "worker_delivery_connection_expired");
+        assert!(!failure.retry_safe());
+        assert!(should_reconnect(failure));
+    }
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn an_expired_capacity_report_reconnects_without_retrying_delivery() {
+    let (worker, server) = crate::delivery::tests::connect_fixture_worker(vec![(
+        "/azami.v1.WorkerService/ReportDeliveryDeferral",
+        "400 Bad Request",
+        "application/json",
+        br#"{"code":"failed_precondition","message":"worker_delivery_connection_expired"}"#
+            .to_vec(),
+    )])
+    .await;
+    let gate = handoff_gate();
+    let mut queued = Some(Delivery {
+        delivery_id: "second".into(),
+        ..Delivery::default()
+    });
+    let attempt = poll_fn(|_| {
+        if gate.is_open() {
+            Poll::Pending
+        } else {
+            Poll::Ready(Ok(()))
+        }
+    });
+    tokio::pin!(attempt);
+    let outcome = supervise_delivery(
+        async || {
+            Ok(Some(Delivery {
+                delivery_id: "third".into(),
+                expected_session_id: "session".into(),
+                action: azami_client::DeliveryAction::HandOff.into(),
+                ..Delivery::default()
+            }))
+        },
+        async |offer| defer_capacity_offer(&worker, offer).await,
+        pending(),
+        attempt.as_mut(),
+        &gate,
+        &mut queued,
+    )
+    .await;
+    let DeliveryStep::Interrupted {
+        reason: interruption,
+        completed: None,
+        ..
+    } = outcome
+    else {
+        panic!("generation loss must close the input gate");
+    };
+    let error = interrupted_delivery_result(interruption, attempt.await).unwrap_err();
+    assert!(!error.retry_safe());
+    assert!(should_reconnect(error));
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn eof_after_the_last_overflow_closes_the_gate_before_input_can_start() {
+    let gate = handoff_gate();
+    let mut queued = Some(Delivery::default());
+    let mut last = Some(Delivery {
+        delivery_id: "last".into(),
+        ..Delivery::default()
+    });
+    let attempt = async {
+        panic!("the queued EOF must win over an already-ready input handler");
+    };
+    tokio::pin!(attempt);
+    let outcome = supervise_delivery(
+        async || Ok(last.take()),
+        async |offer: Delivery| {
+            assert_eq!(offer.delivery_id, "last");
+            Ok(())
+        },
+        pending(),
+        attempt.as_mut(),
+        &gate,
+        &mut queued,
+    )
+    .await;
+    assert!(matches!(
+        outcome,
+        DeliveryStep::Interrupted {
+            reason: Err(ClientError::Unavailable),
+            completed: None,
+            ..
+        }
+    ));
+    assert!(!gate.is_open());
+}
+
+#[tokio::test]
+async fn eof_during_capacity_reporting_closes_before_polling_the_handler_again() {
+    let gate = handoff_gate();
+    let mut queued = Some(Delivery::default());
+    let eof = std::cell::Cell::new(false);
+    let attempt = poll_fn(|_| {
+        assert!(
+            !eof.get(),
+            "EOF must close the gate before another input poll"
+        );
+        Poll::Pending::<Result<(), ClientError>>
+    });
+    tokio::pin!(attempt);
+    let outcome = supervise_delivery(
+        async || Ok((!eof.get()).then(Delivery::default)),
+        async |_| {
+            eof.set(true);
+            Ok(())
+        },
+        pending(),
+        attempt.as_mut(),
+        &gate,
+        &mut queued,
+    )
+    .await;
+    assert!(matches!(
+        outcome,
+        DeliveryStep::Interrupted {
+            reason: Err(ClientError::Unavailable),
+            completed: None,
+            ..
+        }
+    ));
+    assert!(!gate.is_open());
+}
+
+#[tokio::test]
+async fn sustained_offers_cannot_starve_the_current_delivery() {
+    let gate = handoff_gate();
+    let mut queued = None;
+    let mut next_id = 2;
+    let deferrals = std::cell::RefCell::new(Vec::new());
+    let mut polls = 0;
+    let attempt = poll_fn(|_| {
+        assert!(gate.is_open());
+        polls += 1;
+        match polls {
+            1 => Poll::Pending,
+            2 => Poll::Ready(Ok(())),
+            _ => panic!("a completed delivery must not be polled again"),
+        }
+    });
+    tokio::pin!(attempt);
+    let outcome = supervise_delivery(
+        async || {
+            assert!(next_id <= 5, "offer traffic starved the current delivery");
+            let id = next_id;
+            next_id += 1;
+            Ok(Some(Delivery {
+                delivery_id: id.to_string(),
+                ..Delivery::default()
+            }))
+        },
+        async |offer: Delivery| {
+            deferrals.borrow_mut().push(offer.delivery_id);
+            Ok(())
+        },
+        pending(),
+        attempt.as_mut(),
+        &gate,
+        &mut queued,
+    )
+    .await;
+    assert!(matches!(outcome, DeliveryStep::Completed(Ok(()))));
+    assert_eq!(deferrals.into_inner(), ["3", "4", "5"]);
+    assert_eq!(queued.take().unwrap().delivery_id, "2");
+}
+
+#[tokio::test]
+async fn a_third_offer_is_deferred_without_reconnecting_or_losing_the_second() {
+    for (status, content_type, body) in [
+        (
+            "200 OK",
+            "application/proto",
+            b"\x0a\x08deferral".as_slice(),
+        ),
+        (
+            "400 Bad Request",
+            "application/json",
+            br#"{"code":"failed_precondition","message":"run_ended"}"#.as_slice(),
+        ),
+    ] {
+        let (worker, server) = crate::delivery::tests::connect_fixture_worker(vec![(
+            "/azami.v1.WorkerService/ReportDeliveryDeferral",
+            status,
+            content_type,
+            body.to_vec(),
+        )])
+        .await;
+        exercise_capacity_with_live_subscription(&worker).await;
+        server.await.unwrap();
+    }
+}
+
+async fn exercise_capacity_with_live_subscription(worker: &ConnectedWorker) {
+    use std::collections::VecDeque;
+
+    let gate = handoff_gate();
+    let mut queued = None;
+    let mut incoming = VecDeque::from(["second", "third"]);
+    let attempt = async {
+        assert!(gate.is_open());
+        Ok(())
+    };
+    tokio::pin!(attempt);
+    let outcome = supervise_delivery(
+        async || match incoming.pop_front() {
+            Some(id) => Ok(Some(Delivery {
+                delivery_id: id.into(),
+                action: azami_client::DeliveryAction::HandOff.into(),
+                expected_session_id: "session".into(),
+                ..Delivery::default()
+            })),
+            None => pending().await,
+        },
+        async |offer| {
+            assert_eq!(offer.delivery_id, "third");
+            defer_capacity_offer(worker, offer).await
+        },
+        pending(),
+        attempt.as_mut(),
+        &gate,
+        &mut queued,
+    )
+    .await;
+    assert!(matches!(outcome, DeliveryStep::Completed(Ok(()))));
+    assert!(gate.is_open());
+    let second = queued.take().unwrap();
+    assert_eq!(second.delivery_id, "second");
+    let next_gate = DeliveryInputGate::for_offer(&second, worker.generation());
+    let next = async {
+        assert!(next_gate.is_open());
+        Ok(())
+    };
+    tokio::pin!(next);
+    let next_outcome = supervise_delivery(
+        async || pending().await,
+        async |_| panic!("no further offer overflows"),
+        pending(),
+        next.as_mut(),
+        &next_gate,
+        &mut queued,
+    )
+    .await;
+    assert!(matches!(next_outcome, DeliveryStep::Completed(Ok(()))));
+    assert!(queued.is_none());
+}
