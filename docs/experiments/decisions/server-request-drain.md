@@ -9,6 +9,8 @@ reason = "The open API subscription consumed the previous nine-second grace. Two
 details = "../server/server-replacement-drain.md"
 +++
 
-Revisit the two-second grace when the server explicitly closes long-lived
-Worker streams at shutdown, as planned in the
-[central server deployment design](../../../openspec/changes/define-central-server-deployment/design.md).
+The measurements preceded explicit Delivery subscription closure at shutdown.
+The server now closes those subscriptions when shutdown begins, as described
+in the [central server deployment design](../../../openspec/changes/define-central-server-deployment/design.md).
+The two-second request drain remains the upper limit for in-flight requests.
+The historical comparison describes the earlier subscription behavior.

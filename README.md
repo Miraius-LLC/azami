@@ -40,10 +40,9 @@ for live Receipt and recovery evidence.
 
 The server records Run Events in the Ledger and replays them to recover
 the Run's history after a restart. SQLite and PostgreSQL both support
-Formation Ledger reads and writes, and CI exercises both backends.
-[Direct TLS trials](docs/release/v0-0-2.md#second-machine-acceptance-status)
-recorded live Delivery in both server and Worker placements using SQLite.
-The second-machine acceptance Run with PostgreSQL 19 passed in the first placement.
+Formation Ledger reads and writes, and CI exercises both backends. See the
+[v0.0.2 release record](docs/release/v0-0-2.md#second-machine-acceptance-status)
+for direct TLS acceptance by database and placement.
 
 ## A Formation makes team roles explicit
 

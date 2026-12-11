@@ -13,13 +13,15 @@ configuration.
 
 ### Replace the server
 
-Stop the previous process and start the replacement with the same
-deployment configuration, origin, and Ledger. Keep Workers running
-during the Server replacement. When a reconnected Worker subscribes to
-Deliveries, the Server scans for eligible Deliveries that still lack
+Stop the previous server and confirm it has exited. Back up the Ledger
+before starting the replacement with the same deployment configuration,
+origin, and Ledger. The v0.0.2 startup applies eligible additive changes
+within the [migration budget](#startup-migrations). Keep Workers running
+during the replacement. When a reconnected Worker subscribes to
+Deliveries, the server scans for eligible Deliveries that still lack
 input permission. It can offer them again once the intended binding
-has a current observation. The
-Worker retains saved hook Receipts in its local state and resends them
+has a current observation. The Worker retains saved hook Receipts
+in its local state and resends them
 with their original command IDs. Preserve that state if replacing the
 Worker too. For a Delivery whose input outcome is uncertain, inspect
 its evidence before taking another write action. For Member reports
@@ -42,7 +44,9 @@ to busy waits. An unsuccessful migration rolls back its changes. When
 the migration window expires, startup logs `ledger_migration_timeout`
 and stays unready. Check database availability and contention before
 retrying startup or restarting the previous compatible binary with the
-same configuration.
+same configuration. When startup or explicit migration reports
+`ledger_unavailable`, use its `cause` and retry guidance to check the Ledger
+connection. See [failure codes and recovery](../conventions/cli.md#failure-codes-and-recovery).
 
 If a release requires an explicit migration, review its upgrade instructions
 and back up the ledger first. Use the same deployment configuration for
@@ -416,17 +420,15 @@ docker exec "$container_name" azami server --check-ready
    protected configuration available.
 2. Stop the old container with `compose_server stop server` or
    `docker stop "$old_container_name"`. Confirm it is stopped, then take
-   a Ledger backup before running any migration or starting a replacement.
-   Use the same database, direct TLS origin,
-   and Operator token digest with the new image. To switch from a local
-   archive to a published image, stop the local container and use the
-   Compose startup steps above.
+   a Ledger backup. Start the new image with the same database, direct TLS
+   origin, and Operator token digest. Follow the
+   [startup migration policy](#startup-migrations) for this release.
+   When switching from a local archive to a published image, use the
+   Compose startup steps above for the replacement.
 3. Check container readiness and authenticated Operator access, then
    [check Worker recovery](#replace-the-server) with existing Worker
-   state. See the [release verification record](../release/v0-0-2.md#release-verification)
-   for the Run replacement checks and their current status. The container
-   switch from a local archive to a published image and its rollback
-   still need a deployment rehearsal.
+   state. See the [container verification record](../release/v0-0-2.md#container-verification)
+   for the deployment evidence and the remaining rehearsal.
 4. If the replacement fails, capture its logs and stop it. Check whether
    the previous binary can open the current Ledger before starting it
    again. For Compose, restore the previous pinned tag and digest. For a

@@ -20,11 +20,11 @@
 
 ### Server operations
 
-- The server now waits up to 2 seconds for in-flight requests during
-  shutdown, down from 9 seconds. With a Worker subscription open, the
-  median from shutdown signal to replacement readiness was about 2 seconds
-  in both the SQLite and PostgreSQL 19 trials. See the
-  [replacement drain measurements](docs/experiments/server/server-replacement-drain.md#signal-to-replacement-readiness).
+- The server now allows up to 2 seconds to drain in-flight requests during
+  shutdown, down from 9 seconds. The
+  [paired drain measurements](docs/experiments/server/server-replacement-drain.md#signal-to-replacement-readiness)
+  on SQLite and PostgreSQL 19 predate the change that closes Worker
+  Delivery subscriptions at the start of shutdown.
 - Follow the [container deployment guide](docs/operations/server.md#deploy-a-container)
   to run the server on a Docker host with PostgreSQL 19 and direct TLS,
   and to stage, verify, and roll back a replacement.
@@ -161,6 +161,10 @@
   HTTP status. The CLI logs the cause and uses the same error code and retry
   guidance for failed probes. Readiness also requires a current Ledger
   reader lease.
+- Server startup and explicit migration report Ledger connection failures
+  as `ledger_unavailable` with a cause and retry guidance. The diagnostic
+  keeps the database URL and credentials private. See
+  [failure codes and recovery](docs/conventions/cli.md#failure-codes-and-recovery).
 - SQLite ledger command conflicts and migration rejections finish rolling
   back before returning the error, releasing the write lock for the next
   operation.

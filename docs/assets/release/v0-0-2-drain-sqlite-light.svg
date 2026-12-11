@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="840" height="331" viewBox="0 0 840 331" role="img" aria-labelledby="figure-title figure-description">
   <title id="figure-title">SQLite · Server replacement</title>
-  <desc id="figure-description">With a Worker subscription open, median time from the stop signal to replacement readiness fell from 9055 ms with a nine-second request drain to 2064 ms with a two-second drain. The maximum paired A/A difference was 20 ms.</desc>
+  <desc id="figure-description">Before the server closed subscriptions at shutdown, with a Worker subscription open, median time from the stop signal to replacement readiness fell from 9055 ms with a nine-second request drain to 2064 ms with a two-second drain. The maximum paired A/A difference was 20 ms.</desc>
   <defs>
     <linearGradient id="accent"><stop stop-color="#701487"/><stop offset=".53" stop-color="#a922ac"/><stop offset="1" stop-color="#cb45c6"/></linearGradient>
     <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0l8 4-8 4z" fill="#9b229f"/></marker>
@@ -53,5 +53,5 @@
   <rect x="176" y="203" width="1" height="27" rx="6" class="bar-aa"/>
   <text x="665" y="222" class="">20 ms</text>
   </g>
-  <text x="28" y="305" class="muted">Open Worker subscription · 2 samples per A/B condition · A/A width is the largest paired difference.</text>
+  <text x="28" y="305" class="muted">Before subscription closure at shutdown · 2 samples per A/B condition · Max paired A/A difference.</text>
 </svg>
