@@ -523,7 +523,7 @@ pub mod native_input {
     const CODEX_QUEUE_ARGUMENT_BYTES: usize = 128 * 1024;
 
     fn codex_payload_fits(text: &str) -> bool {
-        text.len() <= CODEX_QUEUE_ARGUMENT_BYTES - CODEX_MESSAGE_PREFIX.len() - 1
+        text.len() < CODEX_QUEUE_ARGUMENT_BYTES - CODEX_MESSAGE_PREFIX.len()
     }
 
     #[cfg(test)]
