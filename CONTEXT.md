@@ -88,10 +88,10 @@ The terms under **Avoid** can have other meanings in their own contexts.
   interface text. Preferences are resolved by the client.
 - **Communication language** governs shared Formation communication.
   The **Run communication tag** records that setting at Run start.
-- **Member guidance** is Azami-authored text for events such as seating
-  notices or Assignment instructions. The Delivery records its message key
-  and named arguments. The Worker renders it using the Run communication
-  tag and preserves the submitted Message, Assignment, or report body.
+- **Member guidance** is Azami-authored text such as seating acknowledgments
+  and Assignment instructions. The Worker renders the native Assignment
+  header in its presentation language and preserves the submitted Assignment
+  body.
 - **Artifact language** is the repository policy for code, comments,
   documentation, and commit messages.
 

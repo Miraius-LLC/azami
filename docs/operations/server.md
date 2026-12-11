@@ -28,6 +28,17 @@ its evidence before taking another write action. For Member reports
 and the limits of automatic retry, see
 [Report recovery](../conventions/cli.md#report-recovery).
 
+### Upgrade from v0.0.1 to v0.0.2
+
+Stop the v0.0.1 server and confirm it has exited. Back up the Ledger
+before starting v0.0.2. Keep the backup available until you no longer need
+to be able to return to v0.0.1.
+
+After v0.0.2 writes events that v0.0.1 cannot read, returning to v0.0.1
+requires restoring the pre-upgrade backup. Stop the v0.0.2 server before
+restoring it, then start v0.0.1 against the restored Ledger. The restored
+Ledger contains only changes recorded through the backup.
+
 ### Startup migrations
 
 Startup can automatically apply declared, bounded additive migrations,
@@ -439,8 +450,9 @@ docker exec "$container_name" azami server --check-ready
 
 1. Stage the replacement while the current server is running. Verify the
    local archive or pull the release tag and digest. Check [migration compatibility](#startup-migrations) for the
-   replacement and the rollback target. Keep the previous image and
-   protected configuration available.
+   replacement and the rollback target. For v0.0.1 to v0.0.2, follow the
+   [version-specific upgrade and rollback instructions](#upgrade-from-v001-to-v002).
+   Keep the previous image and protected configuration available.
 2. Stop the old container with `compose_server stop server` or
    `docker stop "$old_container_name"`. Confirm it is stopped, then take
    a Ledger backup. Start the new image with the same database, direct TLS
@@ -452,12 +464,14 @@ docker exec "$container_name" azami server --check-ready
    [check Worker recovery](#replace-the-server) with existing Worker
    state. See the [container verification record](../release/v0-0-2.md#container-verification)
    for the deployment evidence and the remaining rehearsal.
-4. If the replacement fails, capture its logs and stop it. Check whether
-   the previous binary can open the current Ledger before starting it
-   again. For Compose, restore the previous pinned tag and digest. For a
-   local image, restore the previous deployment configuration and start
-   the retained container. If a rollback requires database recovery,
-   follow the deployment's backup and restore procedure before restart.
+4. If the replacement fails, capture its logs and stop it. Before
+   restarting the previous binary, verify that it can read the current
+   Ledger's schema and stored events. For a return to v0.0.1, follow the
+   [version-specific restore instructions](#upgrade-from-v001-to-v002).
+   Complete any required database restore before starting the old server.
+   For Compose, restore the previous pinned tag and digest. For a local
+   image, restore the previous deployment configuration and start the
+   retained container.
 
 ### Verify and publish a release image
 

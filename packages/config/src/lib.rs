@@ -23,9 +23,9 @@ pub use explain::{
     ConfigExplanation, ExplainedLock, ExplainedSetting, ExplainedSource, PublicValue, SourceKind,
 };
 pub use resolve::{
-    DISPLAY_LANGUAGE_ENV, DisplayPreference, Environment, Execution, FileLayer, Invocation, Origin,
-    ResolveError, ResolveInputs, Resolved, ResolvedSettings, ServerDefaults,
-    WORKER_PROVIDER_SOCKET_ENV, WorkflowOptions, WorkflowValues, resolve,
+    DEFAULT_DELIVERY_DEADLINE_MS, DISPLAY_LANGUAGE_ENV, DisplayPreference, Environment, Execution,
+    FileLayer, Invocation, Origin, ResolveError, ResolveInputs, Resolved, ResolvedSettings,
+    ServerDefaults, WORKER_PROVIDER_SOCKET_ENV, WorkflowOptions, WorkflowValues, resolve,
     resolve_display_preference, resolve_worker,
 };
 pub use schema::{

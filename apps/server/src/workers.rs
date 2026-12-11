@@ -23,7 +23,7 @@ use axum::{
 use azami_application::{
     DeliveryCommand, DeliveryReceiptError, DeliveryReceiptEvidence, RunLifecycle, RunPrincipal,
 };
-use azami_config::{DeliveryInputTiming, ServerCredentialLifetimes};
+use azami_config::{DEFAULT_DELIVERY_DEADLINE_MS, DeliveryInputTiming, ServerCredentialLifetimes};
 use azami_formation::{
     DeliveryDeferralReason, DeliveryHookEvidence, DeliveryId, DeliveryInputBinding, MemberId,
     RoleId, Run, RunId,
@@ -621,10 +621,11 @@ impl WorkerService for WorkerTransport {
             .ok_or_else(|| ConnectError::failed_precondition("Worker handshake required"))?;
         let (lease_ms, grace_ms) = self.delivery_input_timing.millis();
         // A Worker may already have a Delivery in progress when recovery offers
-        // arrive. Allow the default Worker Delivery budget plus the admission
-        // lease and settlement grace before advancing past a stalled offer.
-        let recovery_wait =
-            Duration::from_secs(30) + Duration::from_millis((lease_ms + grace_ms).unsigned_abs());
+        // arrive. This wait assumes the default Worker deadline and adds the
+        // admission lease and settlement grace. The server does not know the
+        // connected Worker's configured deadline.
+        let recovery_wait = Duration::from_millis(DEFAULT_DELIVERY_DEADLINE_MS.get())
+            + Duration::from_millis((lease_ms + grace_ms).unsigned_abs());
         let subscription =
             self.subscribe_node_deliveries(&node, generation, (origin, digest), recovery_wait)?;
         tracing::info!(event = "worker_connected", node_id = %node, connection_generation = %generation);
