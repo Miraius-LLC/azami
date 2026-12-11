@@ -201,6 +201,16 @@ screen read, or activity transition provides supporting evidence. A
 native hook receipt establishes agent input acceptance independently
 of any pane handoff.
 
+Save the resolved local Worker socket in the installed Codex handler.
+Codex may launch the hook from its App Server with a different runtime
+directory from the pane and Worker. An installed handler uses its recorded
+endpoint, even when the App Server has no runtime directory. A change of
+Worker runtime directory calls for reinstalling the hook. The recorded
+arguments hold only local paths. The existing same-user and correlation
+checks remain required. If forwarding fails or the Worker does not
+acknowledge it, retain the latest bounded local failure diagnostic and
+allow the prompt to proceed.
+
 Use the existing `HAND_OFF` and `RECONCILE` offer actions and the
 stable Delivery ID. Reconciliation is read-only with respect to agent
 input. On any repeated `HAND_OFF`, treat earlier input without a

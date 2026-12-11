@@ -16,12 +16,61 @@ const COMMAND_TAIL: &str = "' hook-receipt >/dev/null 2>&1 || :";
 const OWNERSHIP_MARKER: &str = " # azami-delivery-receipt:v1";
 
 pub(super) fn receipt_hook_command(executable: &Path) -> Result<String, Failure> {
-    let path = executable.to_str().ok_or(Failure::HookInstallFailed)?;
+    let executable = quote_path(executable)?;
     // Use an absolute path and keep the provider running if Azami cannot start.
-    let quoted = path.replace('\'', "'\\''");
     Ok(format!(
-        "'{quoted}' {HOOK_RECEIPT_COMMAND} >/dev/null 2>&1 || :{OWNERSHIP_MARKER}"
+        "{executable} {HOOK_RECEIPT_COMMAND} >/dev/null 2>&1 || :{OWNERSHIP_MARKER}"
     ))
+}
+
+fn codex_hook_command(executable: &Path, socket: &Path, home: &Path) -> Result<String, Failure> {
+    let executable = quote_path(executable)?;
+    let socket = quote_path(socket)?;
+    let home = quote_path(home)?;
+    Ok(format!(
+        "{executable} {HOOK_RECEIPT_COMMAND} --worker-socket {socket} --codex-home {home} >/dev/null 2>&1 || :{OWNERSHIP_MARKER}"
+    ))
+}
+
+fn quote_path(path: &Path) -> Result<String, Failure> {
+    let path = path.to_str().ok_or(Failure::HookInstallFailed)?;
+    Ok(format!("'{}'", path.replace('\'', "'\\''")))
+}
+
+fn read_quoted_path(input: &str) -> Option<(PathBuf, &str)> {
+    let mut remaining = input.strip_prefix('\'')?;
+    let mut path = String::new();
+    loop {
+        let (part, tail) = remaining.split_once('\'')?;
+        path.push_str(part);
+        if let Some(rest) = tail.strip_prefix("\\''") {
+            path.push('\'');
+            remaining = rest;
+        } else {
+            let path = PathBuf::from(path);
+            return path.is_absolute().then_some((path, tail));
+        }
+    }
+}
+
+fn is_codex_hook_command(command: &str) -> bool {
+    let Some((executable, tail)) = read_quoted_path(command) else {
+        return false;
+    };
+    let Some(socket_arg) = tail.strip_prefix(" hook-receipt --worker-socket ") else {
+        return false;
+    };
+    let Some((socket, tail)) = read_quoted_path(socket_arg) else {
+        return false;
+    };
+    let Some(home_arg) = tail.strip_prefix(" --codex-home ") else {
+        return false;
+    };
+    read_quoted_path(home_arg).is_some_and(|(_, tail)| {
+        executable.file_name().is_some()
+            && socket.file_name().is_some()
+            && tail == " >/dev/null 2>&1 || :"
+    })
 }
 
 fn stable_homebrew_executable(executable: &Path) -> Option<PathBuf> {
@@ -54,6 +103,9 @@ fn is_managed(command: &str) -> Result<bool, InvalidSettings> {
         return Ok(true);
     }
     let marked = command.strip_suffix(OWNERSHIP_MARKER);
+    if marked.is_some_and(is_codex_hook_command) {
+        return Ok(true);
+    }
     if let Some(encoded) = marked
         .unwrap_or(command)
         .strip_prefix('\'')
@@ -302,17 +354,17 @@ fn persist(path: &Path, change: &Change) -> Result<(), PublishError> {
 fn apply_to_files(
     claude: &Path,
     codex: &Path,
-    action: Action<'_>,
+    [claude_action, codex_action]: [Action<'_>; 2],
     mut publish: impl FnMut(&Path, &Change) -> Result<(), PublishError>,
 ) -> Result<(), Failure> {
-    let claude_change = prepare(claude, action)?;
-    let codex_change = prepare(codex, action)?;
+    let claude_change = prepare(claude, claude_action)?;
+    let codex_change = prepare(codex, codex_action)?;
     if let Some(change) = &claude_change {
-        publish(claude, change).map_err(|error| action.publish_failure(error, false))?;
+        publish(claude, change).map_err(|error| claude_action.publish_failure(error, false))?;
     }
     if let Some(change) = &codex_change {
         publish(codex, change)
-            .map_err(|error| action.publish_failure(error, claude_change.is_some()))?;
+            .map_err(|error| codex_action.publish_failure(error, claude_change.is_some()))?;
     }
     Ok(())
 }
@@ -331,17 +383,28 @@ fn provider_paths() -> Option<(std::path::PathBuf, std::path::PathBuf)> {
     ))
 }
 
-pub(super) fn install_agent_hooks() -> Result<(), Failure> {
+pub(super) fn install_agent_hooks(codex_socket: Option<&Path>) -> Result<(), Failure> {
     let (claude, codex) = provider_paths().ok_or(Failure::HookInstallFailed)?;
     let executable = std::env::current_exe().map_err(|_| Failure::HookInstallFailed)?;
     let executable = stable_homebrew_executable(&executable).unwrap_or(executable);
     let command = receipt_hook_command(&executable)?;
-    apply_to_files(&claude, &codex, Action::Install(&command), persist)
+    let codex_command = if let Some(socket) = codex_socket {
+        let home = codex.parent().ok_or(Failure::HookInstallFailed)?;
+        codex_hook_command(&executable, socket, home)?
+    } else {
+        command.clone()
+    };
+    apply_to_files(
+        &claude,
+        &codex,
+        [Action::Install(&command), Action::Install(&codex_command)],
+        persist,
+    )
 }
 
 pub(super) fn uninstall_agent_hooks() -> Result<(), Failure> {
     let (claude, codex) = provider_paths().ok_or(Failure::HookUninstallFailed)?;
-    apply_to_files(&claude, &codex, Action::Uninstall, persist)
+    apply_to_files(&claude, &codex, [Action::Uninstall; 2], persist)
 }
 
 #[cfg(test)]
@@ -381,6 +444,21 @@ mod tests {
         assert_eq!(edit(settings(&unrelated), Action::Uninstall).unwrap(), None);
     }
 
+    #[test]
+    fn routed_codex_command_requires_the_ownership_marker_and_exact_arguments() {
+        let command = codex_hook_command(
+            Path::new("/opt/Azami's binary"),
+            Path::new("/run/Worker's socket/receipt.sock"),
+            Path::new("/home/user/Codex's config"),
+        )
+        .unwrap();
+
+        assert!(is_managed(&command).unwrap());
+        assert!(!is_managed(command.strip_suffix(OWNERSHIP_MARKER).unwrap()).unwrap());
+        let modified = command.replace(" >/dev/null", " --unexpected >/dev/null");
+        assert!(is_managed(&modified).is_err());
+    }
+
     #[cfg(unix)]
     #[test]
     fn homebrew_launcher_must_link_to_the_running_keg() {
@@ -417,7 +495,7 @@ mod tests {
                 std::fs::File::create(directory.path().join(".azami-settings.json.lock")).unwrap();
             lock.try_lock().unwrap();
 
-            let failure = apply_to_files(&claude, &codex, action, persist)
+            let failure = apply_to_files(&claude, &codex, [action; 2], persist)
                 .expect_err("the other writer still holds the settings lock");
             assert_eq!(read_settings(&claude).unwrap(), original_claude);
             assert_eq!(read_settings(&codex).unwrap(), original_codex);
@@ -426,7 +504,7 @@ mod tests {
             assert!(!failure.report().retry_safe);
 
             drop(lock);
-            apply_to_files(&claude, &codex, action, persist).unwrap();
+            apply_to_files(&claude, &codex, [action; 2], persist).unwrap();
         }
     }
 
@@ -442,7 +520,7 @@ mod tests {
         let failure = apply_to_files(
             &claude,
             &codex,
-            Action::Install(&command),
+            [Action::Install(&command); 2],
             |path, change| {
                 std::fs::write(path, edited).unwrap();
                 persist(path, change)
@@ -466,7 +544,7 @@ mod tests {
         let lock = std::fs::File::create(directory.path().join(".azami-hooks.json.lock")).unwrap();
         lock.try_lock().unwrap();
 
-        let result = apply_to_files(&claude, &codex, Action::Install(&command), persist);
+        let result = apply_to_files(&claude, &codex, [Action::Install(&command); 2], persist);
         assert!(matches!(
             result,
             Err(Failure::CodexHookInstallConflictAfterClaude)
@@ -488,8 +566,8 @@ mod tests {
             }
             persist(path, change)
         };
-        let failure =
-            apply_to_files(&claude, &codex, Action::Install(&command), fail_second).unwrap_err();
+        let failure = apply_to_files(&claude, &codex, [Action::Install(&command); 2], fail_second)
+            .unwrap_err();
         assert!(matches!(
             failure,
             Failure::CodexHookInstallFailedAfterClaude
@@ -508,12 +586,13 @@ mod tests {
         assert!(std::fs::read_to_string(&claude).unwrap().contains(&command));
         assert!(!codex.exists());
 
-        apply_to_files(&claude, &codex, Action::Install(&command), persist).unwrap();
+        apply_to_files(&claude, &codex, [Action::Install(&command); 2], persist).unwrap();
         for path in [&claude, &codex] {
             let settings = std::fs::read_to_string(path).unwrap();
             assert_eq!(settings.matches(&command).count(), 1);
         }
-        let failure = apply_to_files(&claude, &codex, Action::Uninstall, fail_second).unwrap_err();
+        let failure =
+            apply_to_files(&claude, &codex, [Action::Uninstall; 2], fail_second).unwrap_err();
         assert!(matches!(
             failure,
             Failure::CodexHookUninstallFailedAfterClaude
@@ -532,7 +611,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&claude).unwrap(), "{}\n");
         assert!(std::fs::read_to_string(&codex).unwrap().contains(&command));
 
-        apply_to_files(&claude, &codex, Action::Uninstall, persist).unwrap();
+        apply_to_files(&claude, &codex, [Action::Uninstall; 2], persist).unwrap();
         assert_eq!(std::fs::read_to_string(&codex).unwrap(), "{}\n");
     }
 }

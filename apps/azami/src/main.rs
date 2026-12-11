@@ -27,11 +27,9 @@ use azami_server::{
 use secrecy::{ExposeSecret as _, SecretString};
 
 fn main() -> ExitCode {
-    if let Some(_valid) = azami_cli::hook_receipt_invocation() {
+    if let Some(_hook) = azami_cli::hook_receipt_invocation() {
         #[cfg(unix)]
-        if _valid {
-            run_hook_receipt();
-        }
+        run_hook_receipt(_hook);
         return ExitCode::SUCCESS;
     }
     let invocation = azami_cli::parse();
@@ -53,11 +51,22 @@ fn main() -> ExitCode {
 }
 
 #[cfg(unix)]
-fn run_hook_receipt() {
-    use azami_worker::hook_receipts::{HOOK_RECEIPT_BUDGET, forward_until, socket_path};
+fn run_hook_receipt(hook: azami_cli::HookReceiptInvocation) {
+    use azami_cli::HookReceiptInvocation;
+    use azami_worker::hook_receipts::{HOOK_RECEIPT_BUDGET, socket_path, try_forward_until};
     use tokio::time::{Instant, timeout_at};
 
     let deadline = Instant::now() + HOOK_RECEIPT_BUDGET;
+    let (socket, codex_home) = match hook {
+        HookReceiptInvocation::Invalid => return,
+        HookReceiptInvocation::Environment => {
+            let Ok(socket) = socket_path() else {
+                return;
+            };
+            (socket, None)
+        }
+        HookReceiptInvocation::InstalledCodex { socket, home } => (socket, Some(home)),
+    };
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -68,15 +77,28 @@ fn run_hook_receipt() {
         let submission =
             tokio::task::spawn_blocking(|| azami_cli::read_hook_submission(io::stdin().lock()));
         if let Ok(Ok(Some(submission))) = timeout_at(deadline, submission).await
-            && let Ok(socket) = socket_path()
-        {
-            forward_until(
+            && let Err((delivery_id, failure)) = try_forward_until(
                 &socket,
                 &submission.session_id,
                 &submission.prompt,
                 deadline,
             )
-            .await;
+            .await
+        {
+            eprintln!("Hook receipt not acknowledged for Delivery {delivery_id}: {failure}");
+            if let Some(home) = codex_home {
+                // Bound the persisted ID as a frame can come from untrusted stdin.
+                let delivery_id: String = delivery_id.chars().take(128).collect();
+                let diagnostic =
+                    format!("Hook receipt not acknowledged for Delivery {delivery_id}: {failure}");
+                let write = tokio::task::spawn_blocking(move || {
+                    azami_cli::record_codex_hook_failure(&home, &diagnostic)
+                });
+                // The installed hook has one second to exit. Reserve room for
+                // process shutdown even when the Worker never acknowledges.
+                let diagnostic_deadline = deadline + std::time::Duration::from_millis(75);
+                let _ = timeout_at(diagnostic_deadline, write).await;
+            }
         }
     });
     // A provider can leave its stdin pipe open. Runtime drop would wait for
@@ -286,7 +308,16 @@ async fn run(
         Command::Worker { config, action } => run_worker(config.as_deref(), action, json).await,
         Command::Install {
             target: azami_cli::InstallTarget::Hooks,
-        } => azami_cli::install_agent_hooks(),
+        } => {
+            #[cfg(unix)]
+            let socket = Some(
+                azami_worker::hook_receipts::socket_path()
+                    .map_err(|_| Failure::HookInstallFailed)?,
+            );
+            #[cfg(not(unix))]
+            let socket: Option<PathBuf> = None;
+            azami_cli::install_agent_hooks(socket.as_deref())
+        }
         Command::Uninstall {
             target: azami_cli::UninstallTarget::Hooks,
         } => azami_cli::uninstall_agent_hooks(),

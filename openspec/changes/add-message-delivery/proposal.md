@@ -17,7 +17,9 @@ happened and avoid duplicate input.
   [guarded Herdr text follow-up](../deliver-guarded-herdr-text/proposal.md)
   tracks future host submission.
 - Add `azami install hooks` and correlate agent acceptance with the
-  original Delivery and session.
+  original Delivery and session. Bind the installed Codex hook to the
+  selected local Worker socket so an App Server with a different
+  environment can still report acceptance.
 - Expose deferred delivery through ledger-backed status or inbox.
   Recorded guidance and Worker rendering during live Delivery are
   tracked in [workflow localization](../localize-formation-workflow/proposal.md).

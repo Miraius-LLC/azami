@@ -178,8 +178,15 @@ pub fn parse() -> ParsedInvocation {
     parse_invocation(args)
 }
 
+/// The endpoint selected for the private receipt hook.
+pub enum HookReceiptInvocation {
+    Invalid,
+    Environment,
+    InstalledCodex { socket: PathBuf, home: PathBuf },
+}
+
 /// Identify the private receipt entry point before clap can emit output.
-pub fn hook_receipt_invocation() -> Option<bool> {
+pub fn hook_receipt_invocation() -> Option<HookReceiptInvocation> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let (language, args) = leading_language(&args);
     let (leading_json, args) = match args {
@@ -192,10 +199,25 @@ pub fn hook_receipt_invocation() -> Option<bool> {
     if command != HOOK_RECEIPT_COMMAND {
         return None;
     }
-    Some(
-        language.is_ok()
-            && (flags.is_empty() || (!leading_json && matches!(flags, [flag] if flag == "--json"))),
-    )
+    if language.is_err() {
+        return Some(HookReceiptInvocation::Invalid);
+    }
+    Some(match flags {
+        [] => HookReceiptInvocation::Environment,
+        [flag] if !leading_json && flag == "--json" => HookReceiptInvocation::Environment,
+        [socket_flag, socket, home_flag, home]
+            if socket_flag == "--worker-socket"
+                && home_flag == "--codex-home"
+                && std::path::Path::new(socket).is_absolute()
+                && std::path::Path::new(home).is_absolute() =>
+        {
+            HookReceiptInvocation::InstalledCodex {
+                socket: socket.into(),
+                home: home.into(),
+            }
+        }
+        _ => HookReceiptInvocation::Invalid,
+    })
 }
 
 fn parse_invocation(args: Vec<OsString>) -> ParsedInvocation {
@@ -443,8 +465,23 @@ mod tests {
 }
 
 /// Register the Azami receipt handler in both provider settings files.
-pub fn install_agent_hooks() -> Result<(), Failure> {
-    hook_settings::install_agent_hooks()
+pub fn install_agent_hooks(codex_socket: Option<&std::path::Path>) -> Result<(), Failure> {
+    hook_settings::install_agent_hooks(codex_socket)
+}
+
+/// Atomically replace the installed Codex hook's latest failure diagnostic.
+///
+/// # Errors
+/// Returns an I/O error if the record cannot be written in the Codex home.
+pub fn record_codex_hook_failure(home: &std::path::Path, diagnostic: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+
+    let mut pending = tempfile::NamedTempFile::new_in(home)?;
+    writeln!(pending, "{diagnostic}")?;
+    pending
+        .persist(home.join("azami-hook-receipt-error.log"))
+        .map_err(|failure| failure.error)?;
+    Ok(())
 }
 
 /// Remove Azami-managed receipt handlers from both provider settings files.

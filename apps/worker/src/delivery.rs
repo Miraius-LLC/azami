@@ -2631,6 +2631,25 @@ pub mod hook_receipts {
         correlation_token: Cow<'a, str>,
     }
 
+    /// Why a framed receipt did not receive a durable acknowledgement.
+    #[derive(Debug, thiserror::Error)]
+    pub enum HookForwardFailure {
+        #[error("the local report could not be encoded")]
+        Encode,
+        #[error("local report exceeds the size limit")]
+        TooLarge,
+        #[error("{0}")]
+        Connect(io::ErrorKind),
+        #[error("local connection timed out before sending")]
+        ConnectTimeout,
+        #[error("permission denied")]
+        PermissionDenied,
+        #[error("{0}; the Worker may already have saved it")]
+        Acknowledge(io::ErrorKind),
+        #[error("local acknowledgement timed out; the Worker may already have saved it")]
+        AcknowledgeTimeout,
+    }
+
     /// Forward a framed observation without blocking the prompt on failure.
     pub async fn forward(path: &Path, session_id: &str, prompt: &str) {
         forward_until(
@@ -2644,74 +2663,77 @@ pub mod hook_receipts {
 
     /// Share the hook's deadline with the caller's provider input read.
     pub async fn forward_until(path: &Path, session_id: &str, prompt: &str, deadline: Instant) {
+        if let Err((delivery_id, failure)) =
+            try_forward_until(path, session_id, prompt, deadline).await
+        {
+            eprintln!("Hook receipt not acknowledged for Delivery {delivery_id}: {failure}");
+        }
+    }
+
+    /// Forward a receipt and return an unacknowledged outcome for local diagnostics.
+    ///
+    /// # Errors
+    /// Reports the Delivery ID and the failed forwarding stage after a valid frame is read.
+    pub async fn try_forward_until<'a>(
+        path: &Path,
+        session_id: &str,
+        prompt: &'a str,
+        deadline: Instant,
+    ) -> Result<(), (&'a str, HookForwardFailure)> {
         forward_with_connector(session_id, prompt, deadline, async || {
             connect_to_worker(path).await
         })
-        .await;
+        .await
     }
 
-    async fn forward_with_connector(
+    async fn forward_with_connector<'a>(
         session_id: &str,
-        prompt: &str,
+        prompt: &'a str,
         deadline: Instant,
         connect: impl AsyncFnOnce() -> io::Result<UnixStream>,
-    ) {
+    ) -> Result<(), (&'a str, HookForwardFailure)> {
         let message = prompt
             .strip_prefix(super::native_input::CLAUDE_MESSAGE_PREFIX)
             .and_then(|body| body.strip_suffix(super::native_input::CLAUDE_MESSAGE_SUFFIX))
             .unwrap_or(prompt);
         let Some(frame) = DeliveryFrame::parse(message) else {
-            return;
+            return Ok(());
         };
         if session_id.trim().is_empty() {
-            return;
+            return Ok(());
         }
+        forward_report(frame, session_id, deadline, connect)
+            .await
+            .map_err(|failure| (frame.delivery_id(), failure))
+    }
+
+    async fn forward_report(
+        frame: DeliveryFrame<'_>,
+        session_id: &str,
+        deadline: Instant,
+        connect: impl AsyncFnOnce() -> io::Result<UnixStream>,
+    ) -> Result<(), HookForwardFailure> {
         let report = HookReport {
             delivery_id: Cow::Borrowed(frame.delivery_id()),
             session_id: Cow::Borrowed(session_id),
             correlation_token: Cow::Borrowed(frame.correlation_token()),
         };
-        let Ok(bytes) = serde_json::to_vec(&report) else {
-            return;
-        };
+        let bytes = serde_json::to_vec(&report).map_err(|_| HookForwardFailure::Encode)?;
         if bytes.len() > MAX_REPORT_BYTES {
-            eprintln!(
-                "Hook receipt not acknowledged for Delivery {}: local report exceeds the size limit",
-                frame.delivery_id()
-            );
-            return;
+            return Err(HookForwardFailure::TooLarge);
         }
-        let delivery_id = frame.delivery_id();
-        let mut stream = match timeout_at(deadline, connect()).await {
-            Ok(Ok(stream)) => stream,
-            Ok(Err(error)) => {
-                eprintln!(
-                    "Hook receipt not acknowledged for Delivery {delivery_id}: {}",
-                    error.kind()
-                );
-                return;
-            }
-            Err(_) => {
-                eprintln!(
-                    "Hook receipt not acknowledged for Delivery {delivery_id}: local connection timed out before sending"
-                );
-                return;
-            }
-        };
+        let mut stream = timeout_at(deadline, connect())
+            .await
+            .map_err(|_| HookForwardFailure::ConnectTimeout)?
+            .map_err(|error| HookForwardFailure::Connect(error.kind()))?;
         if !local_uid().is_ok_and(|uid| is_same_user(&stream, uid)) {
-            eprintln!(
-                "Hook receipt not acknowledged for Delivery {delivery_id}: permission denied"
-            );
-            return;
+            return Err(HookForwardFailure::PermissionDenied);
         }
         if Instant::now() >= deadline {
-            eprintln!(
-                "Hook receipt not acknowledged for Delivery {delivery_id}: local connection timed out before sending"
-            );
-            return;
+            return Err(HookForwardFailure::ConnectTimeout);
         }
         // Once connected, never resend: a lost ACK does not rule out a durable save.
-        let delivered = timeout_at(deadline, async {
+        timeout_at(deadline, async {
             stream.write_all(&bytes).await?;
             stream.shutdown().await?;
             let mut ack = [0; DURABLE_ACK.len()];
@@ -2721,17 +2743,9 @@ pub mod hook_receipts {
             }
             Ok(())
         })
-        .await;
-        match delivered {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => eprintln!(
-                "Hook receipt not acknowledged for Delivery {delivery_id}: {}; the Worker may already have saved it",
-                error.kind()
-            ),
-            Err(_) => eprintln!(
-                "Hook receipt not acknowledged for Delivery {delivery_id}: local acknowledgement timed out; the Worker may already have saved it"
-            ),
-        }
+        .await
+        .map_err(|_| HookForwardFailure::AcknowledgeTimeout)?
+        .map_err(|error| HookForwardFailure::Acknowledge(error.kind()))
     }
 
     async fn connect_to_worker(path: &Path) -> io::Result<UnixStream> {
@@ -3508,7 +3522,8 @@ pub mod hook_receipts {
                 );
                 peer.write_all(DURABLE_ACK).await.unwrap();
             };
-            tokio::join!(hook, worker);
+            let (result, ()) = tokio::join!(hook, worker);
+            result.unwrap();
             assert_eq!(refused.get(), 1);
         }
 
@@ -3543,18 +3558,18 @@ pub mod hook_receipts {
 
             let request = tokio::select! {
                 biased;
-                () = &mut hook => panic!("hook completed before acknowledgement"),
+                result = &mut hook => panic!("hook completed before acknowledgement: {result:?}"),
                 request = read_report(&mut peer) => request,
             };
             assert_eq!(request, request_from_report(report("observed")));
             tokio::select! {
                 biased;
-                () = &mut hook => panic!("hook completed before acknowledgement"),
+                result = &mut hook => panic!("hook completed before acknowledgement: {result:?}"),
                 () = std::future::ready(()) => {}
             }
 
             peer.write_all(DURABLE_ACK).await.unwrap();
-            hook.await;
+            hook.await.unwrap();
         }
 
         #[tokio::test]

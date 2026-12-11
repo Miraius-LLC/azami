@@ -64,6 +64,9 @@
   Retain the adversarial envelope check for body text resembling a token.
   Record observable evidence rather than inferring acceptance from a
   transport write.
+- [x] 2.4.3 Bind the installed Codex hook to its Worker endpoint and
+  record local forwarding failures. Verify that an isolated daemon
+  environment can reach the Worker with SQLite and PostgreSQL ledgers.
 
 Native dispatch and native session binding are recorded by the Worker
 and server. The [Worker Receipt integration fixtures](../../../apps/azami/tests/worker_receipts.rs)

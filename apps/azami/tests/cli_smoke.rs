@@ -4292,6 +4292,7 @@ fn hook_install_preserves_handlers_and_is_idempotent() {
             .env("HOME", &home)
             .env("CLAUDE_CONFIG_DIR", fixture.0.join("claude"))
             .env("CODEX_HOME", fixture.0.join("codex"))
+            .env("XDG_RUNTIME_DIR", runtime.path())
             .output()
             .unwrap()
     };
@@ -4627,6 +4628,61 @@ async fn hook_receipt_fails_open_on_bad_input_and_stalled_stdin() {
 }
 
 #[cfg(unix)]
+#[test]
+fn installed_codex_hook_records_an_unreachable_worker_and_fails_open() {
+    use std::{io::Write as _, os::unix::fs::PermissionsExt as _, process::Stdio};
+
+    let fixture = ServerConfigFixture::new("codex-hook-diagnostic");
+    let codex = fixture.0.join("codex");
+    let diagnostic = codex.join("azami-hook-receipt-error.log");
+    let runtime = tempfile::tempdir_in("/tmp").unwrap();
+    let install = fixture
+        .azami()
+        .args(["install", "hooks"])
+        .env("HOME", &fixture.0)
+        .env("CLAUDE_CONFIG_DIR", fixture.0.join("claude"))
+        .env("CODEX_HOME", &codex)
+        .env("XDG_RUNTIME_DIR", runtime.path())
+        .output()
+        .unwrap();
+    assert!(install.status.success(), "{install:?}");
+    assert!(!diagnostic.exists());
+    let settings = std::fs::read_to_string(codex.join("hooks.json")).unwrap();
+    let token = "a".repeat(64);
+    for delivery in ["delivery:41", "delivery:42"] {
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", installed_receipt_hook(&settings)])
+            .env_clear()
+            .env("HOME", &fixture.0)
+            .env("CODEX_HOME", &codex)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        write!(
+            child.stdin.take().unwrap(),
+            r#"{{"hook_event_name":"UserPromptSubmit","session_id":"fixture","prompt":"private fixture body\n\n[azami-delivery:v1 {delivery} {token}]"}}"#
+        )
+        .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stdout.is_empty() && output.stderr.is_empty());
+        let recorded = std::fs::read_to_string(&diagnostic).unwrap();
+        assert_eq!(recorded.lines().count(), 1);
+        assert!(recorded.contains(&format!(
+            "Hook receipt not acknowledged for Delivery {delivery}:"
+        )));
+        assert!(!recorded.contains("private fixture body"));
+        assert!(!recorded.contains(&token));
+        assert_eq!(
+            std::fs::metadata(&diagnostic).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn hook_receipt_sends_only_framed_metadata_to_the_local_worker() {
     use std::io::Write;
@@ -4640,26 +4696,26 @@ async fn hook_receipt_sends_only_framed_metadata_to_the_local_worker() {
     let home = fixture.0.join("home");
     let claude = fixture.0.join("claude");
     let codex = fixture.0.join("codex");
+    let runtime = tempfile::tempdir_in("/tmp").unwrap();
     let install = fixture
         .azami()
         .args(["install", "hooks"])
         .env("HOME", &home)
         .env("CLAUDE_CONFIG_DIR", &claude)
         .env("CODEX_HOME", &codex)
+        .env("XDG_RUNTIME_DIR", runtime.path())
         .output()
         .unwrap();
     assert!(install.status.success(), "{install:?}");
     let codex_settings = std::fs::read_to_string(codex.join("hooks.json")).unwrap();
-    let runtime = tempfile::tempdir_in("/tmp").unwrap();
     let socket = runtime.path().join("azami-hooks/receipt.sock");
     let listener = Listener::bind(&socket).unwrap();
+    let daemon_runtime = tempfile::tempdir_in("/tmp").unwrap();
     let mut child = Command::new("/bin/sh")
         .args(["-c", installed_receipt_hook(&codex_settings)])
         .env_clear()
         .env("HOME", &home)
-        .env("CLAUDE_CONFIG_DIR", &claude)
-        .env("CODEX_HOME", &codex)
-        .env("XDG_RUNTIME_DIR", runtime.path())
+        .env("XDG_RUNTIME_DIR", daemon_runtime.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

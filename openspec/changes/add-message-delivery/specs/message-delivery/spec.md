@@ -123,6 +123,12 @@ Receipt SHALL retain its source. Unsupported stages remain unconfirmed.
 - **THEN** the Worker reports `turn_started` with agent-hook provenance
 - **AND** it leaves `received` unconfirmed unless the Worker independently verified pane handoff
 
+#### Scenario: Launch the installed Codex hook without the Worker's runtime environment
+
+- **WHEN** Codex invokes the installed handler for a framed prompt from an App Server that does not share the Worker's runtime environment
+- **THEN** the handler submits to its recorded local Worker endpoint through the usual same-user and Delivery correlation checks
+- **AND** if the local submission is unacknowledged, the handler preserves a bounded local diagnostic without exposing the prompt or correlation token and lets the prompt proceed
+
 #### Scenario: Preserve a hook Receipt across a connection failure
 
 - **WHEN** the Worker accepts a complete hook Receipt while disconnected, or loses the connection or acknowledgment before the server confirms the Receipt

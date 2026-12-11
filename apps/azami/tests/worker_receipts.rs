@@ -73,12 +73,30 @@ async fn postgres_accepted_hook_receipt_recovers_after_server_and_worker_replace
 
 #[cfg(unix)]
 async fn verify_accepted_hook_receipt_recovery(database_url: Option<&str>) {
-    use azami_client::{
-        BindDeliverySessionRequest, DeliveryHookEvidence, DeliveryReceipt, ReceiptSource,
-        ReceiptStage, RecordDeliveryReceiptRequest,
-    };
+    use azami_client::BindDeliverySessionRequest;
+    use std::process::Stdio;
+    use tokio::io::AsyncWriteExt as _;
 
     let root = tempfile::tempdir().unwrap();
+    let runtime = tempfile::tempdir_in("/tmp").unwrap();
+    let home = root.path().join("home");
+    let codex_home = root.path().join("codex");
+    let installation = tokio::process::Command::new(receipt_server_binary())
+        .args(["install", "hooks"])
+        .env_clear()
+        .env("HOME", &home)
+        .env("CLAUDE_CONFIG_DIR", root.path().join("claude"))
+        .env("CODEX_HOME", &codex_home)
+        .env("XDG_RUNTIME_DIR", runtime.path())
+        .output()
+        .await
+        .unwrap();
+    assert!(installation.status.success(), "{installation:?}");
+    let hooks = std::fs::read_to_string(codex_home.join("hooks.json")).unwrap();
+    let command = hooks
+        .split_once(r#""command": ""#)
+        .and_then(|(_, rest)| rest.split('"').next())
+        .expect("the isolated Codex configuration must contain its installed hook");
     let listeners = ServerListeners::reserve();
     let origin = format!("http://{}", listeners.api_address());
     let database_url = database_url.map(str::to_owned).unwrap_or_else(|| {
@@ -124,6 +142,13 @@ async fn verify_accepted_hook_receipt_recovery(database_url: Option<&str>) {
     let worker = client.connect_worker(handshake()).await.unwrap();
     let stream = worker.subscribe_deliveries().await.unwrap();
     let native_session = "fixture-hook-session";
+    let correlation_token = "a".repeat(64);
+    // SHA-256 of the fixture's 64-byte correlation token.
+    let token_digest = vec![
+        0xff, 0xe0, 0x54, 0xfe, 0x7a, 0xe0, 0xcb, 0x6d, 0xc6, 0x5c, 0x3a, 0xf9, 0xb6, 0x1d, 0x52,
+        0x09, 0xf4, 0x39, 0x85, 0x1d, 0xb4, 0x3d, 0x0b, 0xa5, 0x99, 0x73, 0x37, 0xdf, 0x15, 0x46,
+        0x68, 0xeb,
+    ];
     for (_, delivery) in &runs {
         worker
             .bind_delivery_session(BindDeliverySessionRequest {
@@ -131,58 +156,58 @@ async fn verify_accepted_hook_receipt_recovery(database_url: Option<&str>) {
                 delivery_id: (*delivery).into(),
                 session_id: fixture_session(delivery),
                 native_session_id: Some(native_session.into()),
-                token_digest: vec![3; 32],
+                token_digest: token_digest.clone(),
                 ..Default::default()
             })
             .await
             .unwrap();
     }
     use azami_worker::hook_receipts::{
-        ReceiptIntake, ReceiptStore, run_connection_with_persistent_receipts,
+        Listener, ReceiptIntake, ReceiptStore, run_connection_with_persistent_receipts,
     };
+    let listener = Listener::bind(&runtime.path().join("azami-hooks/receipt.sock")).unwrap();
     let mut store = ReceiptStore::open(root.path(), &origin).unwrap();
     store.select_node(worker.node_id()).unwrap();
     let _ = server.stop().await;
     drop(stream);
     drop(worker);
 
-    // Both locally verified hooks reach the Worker while the server is
-    // absent. The replacement Worker receives no duplicate local hook.
-    let mut local_receipts = runs
-        .iter()
-        .map(|(_, delivery)| RecordDeliveryReceiptRequest {
-            command_id: format!("hook-turn-started:{delivery}"),
-            receipt: DeliveryReceipt {
-                delivery_id: (*delivery).into(),
-                stage: ReceiptStage::TurnStarted.into(),
-                source: ReceiptSource::AgentHook.into(),
-                ..Default::default()
-            }
-            .into(),
-            hook_evidence: DeliveryHookEvidence {
-                session_id: native_session.into(),
-                token_digest: vec![3; 32],
-                ..Default::default()
-            }
-            .into(),
-            ..Default::default()
-        });
-    let timing = azami_config::WorkerDeployment::default().resolve().unwrap();
-    let (peer_one, hook_one) = tokio::net::UnixStream::pair().unwrap();
-    let (peer_two, hook_two) = tokio::net::UnixStream::pair().unwrap();
-    let mut submissions = local_receipts
-        .by_ref()
-        .zip([peer_one, peer_two])
-        .map(|(request, peer)| ReceiptIntake::from_peer(request, peer));
+    // The isolated App Server lacks the Worker's XDG_RUNTIME_DIR. Both
+    // installed hook invocations must reach the listening Worker anyway.
+    let (received, mut observed) = tokio::sync::mpsc::unbounded_channel();
     let wait_for_intake = async {
-        use tokio::io::AsyncReadExt as _;
-
-        for mut hook in [hook_one, hook_two] {
-            let mut ack = [0; 6];
-            hook.read_exact(&mut ack).await.unwrap();
-            assert_eq!(&ack, b"saved\n");
+        for (_, delivery) in &runs {
+            let mut hook = tokio::process::Command::new("/bin/sh")
+                .args(["-c", command])
+                .env_clear()
+                .env("HOME", &home)
+                .env("CODEX_HOME", &codex_home)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            let prompt = format!(
+                r#"{{"hook_event_name":"UserPromptSubmit","session_id":"{native_session}","prompt":"fixture body\n\n[azami-delivery:v1 {delivery} {correlation_token}]"}}"#
+            );
+            hook.stdin
+                .take()
+                .unwrap()
+                .write_all(prompt.as_bytes())
+                .await
+                .unwrap();
+            let output = hook.wait_with_output().await.unwrap();
+            assert!(output.status.success(), "{output:?}");
+            assert_eq!(
+                observed.try_recv().as_deref(),
+                Ok(*delivery),
+                "the installed hook must reach the Worker without inheriting XDG_RUNTIME_DIR"
+            );
+            assert!(!codex_home.join("azami-hook-receipt-error.log").exists());
         }
     };
+    let timing = azami_config::WorkerDeployment::default().resolve().unwrap();
     {
         let first_worker = run_connection_with_persistent_receipts(
             &client,
@@ -197,9 +222,21 @@ async fn verify_accepted_hook_receipt_recovery(database_url: Option<&str>) {
                 );
                 Ok(())
             },
-            async || match submissions.next() {
-                Some(submission) => Ok(submission),
-                None => std::future::pending().await,
+            async || {
+                let (request, peer) = listener
+                    .receive_for_ack(Duration::from_secs(2))
+                    .await
+                    .unwrap();
+                let receipt = request.receipt.as_option().unwrap();
+                assert_eq!(
+                    request.command_id,
+                    format!("hook-turn-started:{}", receipt.delivery_id)
+                );
+                let evidence = request.hook_evidence.as_option().unwrap();
+                assert_eq!(evidence.session_id, native_session);
+                assert_eq!(evidence.token_digest, token_digest);
+                received.send(receipt.delivery_id.clone()).unwrap();
+                Ok(ReceiptIntake::from_peer(request, peer))
             },
         );
         tokio::select! {

@@ -40,7 +40,11 @@ Run `azami install hooks` on the Worker node to register the prompt
 submission handler for Claude Code and Codex. Installation preserves
 existing user settings and other handlers. Running it again leaves a
 matching handler in place. Review and trust the new hook in Codex
-through its normal hook controls.
+through its normal hook controls. When the Worker uses a custom
+`XDG_RUNTIME_DIR`, run the installer with that same value. The installed
+Codex handler uses the recorded socket from the installer even when its
+App Server starts without that environment. Reinstall and review the
+Codex hook after moving the Worker socket.
 
 Run `azami uninstall hooks` to remove the Azami receipt handlers. Removal preserves
 other hooks and setting values, including edits made after installation.
@@ -58,9 +62,12 @@ either command.
 
 The handler forwards the trailing Delivery frame and observed session
 identifier to the local Worker. Ordinary prompts produce no report.
-A missing Worker or failed local
-acceptance lets the prompt proceed and may leave the Delivery outcome
-unknown. See [Delivery and Report recovery](../adr/0004-delivery-and-state.md#updates-and-leases)
+A missing Worker or failed local acceptance lets the prompt proceed
+and may leave the Delivery outcome unknown. For an unacknowledged
+Codex submission, check the latest failure in
+`$CODEX_HOME/azami-hook-receipt-error.log` (defaulting to `~/.codex`).
+The record excludes prompt content and the correlation token. See
+[Delivery and Report recovery](../adr/0004-delivery-and-state.md#updates-and-leases)
 for saving and resending accepted evidence.
 
 ## Claude Code native input on macOS
