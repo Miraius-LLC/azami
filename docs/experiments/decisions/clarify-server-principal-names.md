@@ -1,9 +1,9 @@
 +++
-date = "2026-12-10"
+date = "2026-12-12"
 area = "Server"
 title = "Clarify server principal names"
-status = "On hold"
+status = "Adopted"
 experiment = "Name extension lookup and credential authentication according to their distinct roles. Preserve the read and write authorization paths."
-result = "Implementation and verification are pending."
-reason = "Revisit during the cleanup before the v0.0.2 release."
+result = "Read handlers use principal_from_request_extensions. Write handlers use authenticate_run_principal. The existing authorization paths and rejection mapping are unchanged."
+reason = "Names now distinguish extracting an authenticated principal from authenticating credentials."
 +++
