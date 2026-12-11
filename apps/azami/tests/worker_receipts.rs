@@ -339,16 +339,10 @@ impl ReceiptServerProcess {
 #[cfg(unix)]
 #[tokio::test]
 #[ignore = "manual paired replacement measurement"]
-async fn measure_sqlite_replacement_drain() {
-    measure_replacement_drain(None).await;
-}
-
-#[cfg(unix)]
-#[tokio::test]
-#[ignore = "manual paired replacement measurement on a disposable PostgreSQL database"]
-async fn postgres_measure_replacement_drain() {
-    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_REPORT_E2E_URL").unwrap();
-    measure_replacement_drain(Some(&url)).await;
+async fn measure_server_replacement_drain() {
+    let database_url = std::env::var_os("AZAMI_DRAIN_USE_POSTGRES")
+        .map(|_| azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_REPORT_E2E_URL").unwrap());
+    measure_replacement_drain(database_url.as_deref()).await;
 }
 
 #[cfg(unix)]
@@ -393,7 +387,7 @@ async fn measure_replacement_drain(database_url: Option<&str>) {
                     let client = Client::new(
                         &origin,
                         RPC_DEADLINE_MS,
-                        Credential::Worker(enrollment.credential.secret),
+                        Credential::Worker(enrollment.credential),
                     )
                     .unwrap();
                     let worker = client.connect_worker(handshake()).await.unwrap();
