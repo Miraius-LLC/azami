@@ -194,6 +194,12 @@ interfaces, so both startup paths require the
 even when the published host port is bound to loopback. For remote
 access, publish the API on an address reachable by the intended clients.
 
+Before starting the server, check that the host name in `database_url`
+resolves from inside a container with the server's network settings.
+If the lookup fails, configure DNS that the container can reach or add
+an `extra_hosts` entry to the Compose `server` service, then repeat the
+lookup with the updated settings.
+
 Keep the deployment TOML, certificate files, registry settings, host
 addresses, and credentials in protected files outside the source checkout.
 Mount the standalone TOML at `/run/azami/server.toml` and the PEM directory
