@@ -267,11 +267,18 @@ receipt hooks installed from the same revision.
   acceptance pane trusted the updated receipt hook before delivery.
   A separate pane reported three new or changed hooks and was left
   awaiting review.
-- Five Runs remained open, each with one pending Delivery. Three were
-  held across the replacements, and two were from the expired bypass
-  attempts.
+- At the end of final acceptance, five Runs remained open, each with one
+  pending Delivery. Three continued through the live replacements. The
+  other two came from the original and retried bypass attempts whose
+  approvals expired during final acceptance.
 
 ### VM reboot and automatic recovery
+
+The reboot comparison used four Runs selected before the live replacement
+to `1bfe00ec`: the three continuing Runs and one ended Run from that
+replacement. The two later open Runs from the expired bypass attempts
+fell outside the comparison. Their Ledger state across the reboots
+remains unverified.
 
 In the first reboot, Docker started before the VPN address was assigned.
 The configured port bind failed and the server container did not start
@@ -279,8 +286,8 @@ automatically. The compared Ledger data matched before and after the reboot.
 
 Before the second reboot, the deployment was configured to wait for the VPN
 address before starting Docker. The container started without intervention
-and passed readiness about 40 seconds after the reboot request. The compared
-Ledger rows and hashes for all four continuing Runs matched before and
+and passed readiness about 40 seconds after the reboot request. The
+Ledger rows and hashes for all four selected Runs matched before and
 after the reboot. Both existing Worker processes reconnected without
 intervention, and their pane observations returned to `current`. An
 Operator call during the outage returned `client_deadline_exceeded`.
