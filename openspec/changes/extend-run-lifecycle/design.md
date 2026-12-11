@@ -506,8 +506,10 @@ require separate verification.
   temporary reader-registry gate. Delay retries for the affected Receipt
   while other ready Receipts and heartbeats proceed. A permanent evidence
   rejection or command conflict ends automatic replay for that record.
-  Bound the quarantine separately from the pending queue. Alternative
-  evidence promotion is outside this release.
+  On shutdown, finish any Receipt RPC already in flight and leave the
+  rest on disk for the replacement Worker. Bound the quarantine
+  separately from the pending queue. Alternative evidence promotion is
+  outside this release.
 - Recovery cannot obtain a new input permit or call the native adapter.
   Evidence accepted after termination follows the existing late Receipt
   rules. If evidence is unavailable or rejected, leave the result

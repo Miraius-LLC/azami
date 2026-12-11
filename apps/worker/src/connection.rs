@@ -669,7 +669,18 @@ async fn forward_receipts(
     receipts: &HookReceiptQueue,
     mut submit: impl AsyncFnMut(RecordDeliveryReceiptRequest) -> Result<(), ClientError>,
 ) -> Result<(), ClientError> {
+    #[cfg(unix)]
+    let durable = receipts.store.lock().expect("hook Receipt store").is_some();
     loop {
+        #[cfg(unix)]
+        if durable {
+            // Let any started submission finish and leave the rest on disk.
+            tokio::select! {
+                biased;
+                () = stop.notified() => return Ok(()),
+                () = std::future::ready(()) => {}
+            }
+        }
         let (next, retry_at) = {
             let pending = receipts.pending.lock().expect("hook Receipt queue");
             let now = Instant::now();
@@ -1182,6 +1193,45 @@ mod tests {
             result = intake => panic!("socket intake stopped: {result:?}"),
         }
         server.await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn shutdown_leaves_saved_hook_receipts_for_the_replacement_worker() {
+        use azami_client::{DeliveryHookEvidence, DeliveryReceipt, ReceiptSource, ReceiptStage};
+
+        let root = tempfile::tempdir().unwrap();
+        let mut store = ReceiptStore::open(root.path(), "http://127.0.0.1:7420").unwrap();
+        store.select_node("worker").unwrap();
+        let request = RecordDeliveryReceiptRequest {
+            command_id: "hook-turn-started:pending".into(),
+            receipt: DeliveryReceipt {
+                delivery_id: "pending".into(),
+                stage: ReceiptStage::TurnStarted.into(),
+                source: ReceiptSource::AgentHook.into(),
+                ..Default::default()
+            }
+            .into(),
+            hook_evidence: DeliveryHookEvidence {
+                session_id: "fixture".into(),
+                token_digest: vec![3; 32],
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        };
+        store.save(&request).unwrap();
+        let receipts = HookReceiptQueue::from_store(store).unwrap();
+        let stop = Notify::new();
+        stop.notify_one();
+        forward_receipts(&stop, &receipts, async |_| {
+            panic!("shutdown must leave saved receipts for the replacement Worker")
+        })
+        .await
+        .unwrap();
+        drop(receipts);
+        let reopened = ReceiptStore::open(root.path(), "http://127.0.0.1:7420").unwrap();
+        assert_eq!(reopened.load().unwrap(), [request]);
     }
 
     #[tokio::test]
