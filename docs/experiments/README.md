@@ -80,9 +80,11 @@ any remaining resources and why they were retained.
 
 ### Comparison figures
 
-The planned figure generator is `cargo xtask figures`. When it is
-available, store each figure's input TOML and generated SVG together under
-`docs/assets/experiments/` and link the SVG from its experiment record.
+Generate comparison figures with `mise exec -- cargo xtask figures --write`
+and check them with `mise exec -- cargo xtask figures`, as described in
+[Development](../development.md#regenerate-figures). Store each figure's input
+TOML and generated SVG together under `docs/assets/experiments/` and link
+the SVG from its experiment record.
 Link the source measurement and identify both conditions, units, sample
 counts, and the spread or uncertainty shown. Use the same units and
 scales for comparable panels. Check the generated SVG against the
