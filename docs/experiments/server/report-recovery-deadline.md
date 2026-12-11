@@ -32,3 +32,32 @@ spread. Investigate a paired median increase of at least 100 ms after
 availability if it exceeds the largest A/A difference. Treat inconsistent
 Report identity, a duplicate, or a different CLI outcome as a behavior
 failure requiring investigation before comparing elapsed times.
+
+## SQLite cross-check on Apple Silicon
+
+On 2026-12-12, one A/B pair completed on the same Apple M5 Pro host with
+macOS 27.2.1 and bundled SQLite. One-minute load ranged from 4.46 to 6.17.
+Both CLI invocations returned success for the same Report identity and the
+fixture's paged history checks observed the same persisted Report. An
+earlier baseline launch returned success but its marker was missed by
+the collector. The failed collection was retained, then both revisions
+were run with the same corrected collector.
+
+| Interval | A (ms) | B (ms) | B − A (ms) |
+| --- | ---: | ---: | ---: |
+| Lost reply to replacement API availability | 29.766 | 29.361 | −0.405 |
+| Lost reply to Worker observation ready | 83.044 | 83.424 | +0.380 |
+| Worker observation ready to CLI completion | 133.257 | 136.938 | +3.681 |
+| Lost reply to CLI completion | 216.301 | 220.362 | +4.061 |
+
+The single pair produced a small difference relative to the 100 ms
+investigation threshold. The dev A/A spread, repeated A/B results, and
+PostgreSQL behavior remain pending.
+
+The release CLI smoke-test binaries were
+`15535623b8d5b33fe47f5c77667287d271d4b537ebfb3bc5ff3a1c0f74f1c32e` (A)
+and `9556b78a3cbd3d8c4e034336233f2ddd35ad77699e4bbb4aceaf80ff68860fd7` (B).
+The selector was
+`worker_connection::coordinator_assigns_and_assignee_reads_and_reports_from_verified_panes --nocapture --test-threads=1`.
+The captured sample journal SHA-256 is
+`8e27eea959636b247bdce672fed4dd7ab9660dc4d36c6cb7ae62d8807661439f`.

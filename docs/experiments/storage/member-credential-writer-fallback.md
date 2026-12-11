@@ -35,3 +35,38 @@ exceeds three times the median absolute A/A pair difference. Report the
 absolute hold for rejected calls as well as successful ones. This
 workload measures how long a queued writer could be delayed in the race.
 The rate of that race in production is outside the experiment.
+
+## SQLite cross-check on Apple Silicon
+
+On 2026-12-12, one A/B pair completed for each suffix and size on the Apple
+M5 Pro host with macOS 27.2.1 and bundled SQLite. One-minute load ranged
+from 3.86 to 4.02. Both revisions had the same fixture digests and
+normalized outcomes. The additional seat left the requesting Member
+eligible and the credential callback returned success. End and late
+Receipt left the Run ended and both builds refused issuance. The late
+Receipt suffix contains End followed by a Worker receipt marked as
+arriving after the end. The earlier fixture attempt failed during
+insertion with an invalid Delivery envelope. The retry used a matching
+Delivery ID, receipt event ID, and Node in both cohorts.
+
+| Baseline history length | Suffix | A (ms) | B (ms) | B − A (ms) |
+| ---: | --- | ---: | ---: | ---: |
+| 1,000 | Seating batch | 4.224 | 4.729 | +0.505 |
+| 1,000 | End | 4.446 | 5.065 | +0.619 |
+| 1,000 | End and late Receipt | 4.330 | 4.826 | +0.496 |
+| 10,000 | Seating batch | 44.466 | 48.029 | +3.563 |
+| 10,000 | End | 46.693 | 46.934 | +0.241 |
+| 10,000 | End and late Receipt | 48.381 | 45.158 | −3.222 |
+
+The observed fallback still held the writer for 45–48 ms at 10,000 Events
+on B. None of the single-pair increases reached the 20 ms investigation
+threshold. Dev repetitions, A/A width, and PostgreSQL observations remain
+pending.
+
+The release storage test binaries were
+`a3ff39b5b9b181a00622d2d256825751347a23e085019f7f0d82152a00bff653` (A)
+and `662626f7a2dfca5b7425895c4ae84b276b2e56673019332eac7420e335c487fb` (B).
+The selector was
+`ledger::writer_fallback_measurement::measure_writer_fallback --ignored --nocapture --test-threads=1`.
+The captured sample journal SHA-256 is
+`15b0ba2f98c3acb6c2437fdb66b37ca14520f3bc3d7a0d2ce4011da16ffebafd`.

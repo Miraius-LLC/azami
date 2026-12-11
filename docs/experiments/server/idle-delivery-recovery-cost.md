@@ -21,3 +21,37 @@ Before timing, save the exact command, probe hash, build hashes, CPU
 assignment, and host observations in the run manifest. If other workload
 interferes, postpone collection. Keep the failure output if equivalent
 Worker enrollment, stream lifetime, or SQL observation cannot be proved.
+
+## SQLite cross-check on Apple Silicon
+
+On 2026-12-12, the Apple M5 Pro host had 18 logical CPUs and ran macOS
+27.2.1, Rust 1.100.1, and the bundled SQLite. One-minute load ranged from
+6.17 to 11.10. No experiment-owned build ran during collection. A first
+trial failed because the collector missed an output marker preceded by a
+test-harness label. The retry corrected the parsing and retained the
+original failure output. All eight retry trials exited 0 and every stream
+stayed open without a Delivery.
+
+| Subscriptions | Metric | A | B | B − A |
+| ---: | --- | ---: | ---: | ---: |
+| 1 | Completed SQLx query events in 6 s | 0 | 6 | +6 |
+| 10 | Completed SQLx query events in 6 s | 0 | 60 | +60 |
+| 1 | Process CPU counter change in 6 s | 0 ticks | 0 ticks | 0 ticks |
+| 10 | Process CPU counter change in 6 s | 0 ticks | 0 ticks | 0 ticks |
+
+Each line has one serial A/B pair. The standard macOS process CPU counter
+reports hundredths of a second, about 1.67 ms/s per tick in this window.
+The CPU comparison is below that resolution. The query-event increment
+was about one per Worker per second with an empty ledger. It measures
+logged statements, with no claim about SQLite driver transaction calls
+or PostgreSQL round trips. Background request load, large ledgers, and
+recently changed Run history were outside this fixture.
+
+Release test binaries were
+`9f4b29de5ccfb1919cf177ff317acd6c4eddaf966800198ac5f6153bbfa25ca6` (A)
+and `f6c18c9f059d922787edf1f4426822ff2de5c91ecc92ca8c9fa21cab0a7650fd` (B).
+The test selector was
+`workers::tests::measure_idle_delivery_recovery --ignored --nocapture --test-threads=1`.
+The captured sample journal SHA-256 is
+`bbbdd3695ffdbc8cec0b592a4cd0d10e333e7df40ca5536b45316c20e0dc3c79`.
+The dev A/A, dev SQLite A/B, and PostgreSQL cohorts are still pending.
