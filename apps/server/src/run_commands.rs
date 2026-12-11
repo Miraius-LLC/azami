@@ -163,7 +163,7 @@ async fn start_run(
     context: RequestContext,
     request: StartRunRequest,
 ) -> ServiceResult<StartRunResponse> {
-    let principal = principal(hashes, &context).await?;
+    let principal = authenticate_run_principal(hashes, &context).await?;
     let definition = FormationDefinition::from_toml(&request.formation_toml)
         .map_err(|_| ConnectError::invalid_argument("invalid_arguments"))?;
     let source_id = request.source_run_id.map(RunId);
@@ -247,7 +247,7 @@ async fn read_picker_view(
     context: RequestContext,
     request: ReadPickerViewRequest,
 ) -> ServiceResult<ReadPickerViewResponse> {
-    let principal = principal(hashes, &context).await?;
+    let principal = authenticate_run_principal(hashes, &context).await?;
     let lookup = match (
         request.run_id.as_ref(),
         request.seating_command_id.as_deref(),
@@ -375,7 +375,7 @@ async fn create_assignment(
     context: RequestContext,
     request: CreateAssignmentRequest,
 ) -> ServiceResult<CreateAssignmentResponse> {
-    let principal = principal(hashes, &context).await?;
+    let principal = authenticate_run_principal(hashes, &context).await?;
     if !CreateAssignmentRequest::accepts_command_id(&request.command_id) {
         return Err(ConnectError::invalid_argument("invalid_arguments"));
     }
@@ -468,7 +468,7 @@ async fn close_assignment(
     context: RequestContext,
     request: CloseAssignmentRequest,
 ) -> ServiceResult<CloseAssignmentResponse> {
-    let principal = principal(hashes, &context).await?;
+    let principal = authenticate_run_principal(hashes, &context).await?;
     if request.run_id.trim().is_empty()
         || request.assignment_id.trim().is_empty()
         || request.command_id.trim().is_empty()
@@ -502,7 +502,7 @@ async fn submit_report(
     context: RequestContext,
     request: SubmitReportRequest,
 ) -> ServiceResult<SubmitReportResponse> {
-    let principal = principal(hashes, &context).await?;
+    let principal = authenticate_run_principal(hashes, &context).await?;
     let RunPrincipal::Member { run, .. } = &principal else {
         return Err(authorization_error(RunAuthorizationError::Denied));
     };
@@ -540,7 +540,7 @@ async fn apply_seating_plan(
     context: RequestContext,
     request: ApplySeatingPlanRequest,
 ) -> ServiceResult<ApplySeatingPlanResponse> {
-    let principal = principal(hashes, &context).await?;
+    let principal = authenticate_run_principal(hashes, &context).await?;
     let run = RunId(request.run_id);
     let intent_digest = request
         .seating_intent
@@ -652,7 +652,7 @@ async fn end_run(
     context: RequestContext,
     request: EndRunRequest,
 ) -> ServiceResult<EndRunResponse> {
-    let principal = principal(hashes, &context).await?;
+    let principal = authenticate_run_principal(hashes, &context).await?;
     let run = RunId(request.run_id);
     lifecycle
         .end(
@@ -678,7 +678,7 @@ async fn abandon_delivery_input(
     context: RequestContext,
     request: AbandonDeliveryInputRequest,
 ) -> ServiceResult<AbandonDeliveryInputResponse> {
-    let principal = principal(hashes, &context).await?;
+    let principal = authenticate_run_principal(hashes, &context).await?;
     let delivery = DeliveryId(request.delivery_id);
     lifecycle
         .abandon_delivery_input(
@@ -709,7 +709,7 @@ async fn abandon_delivery_input(
     }))
 }
 
-async fn principal(
+async fn authenticate_run_principal(
     hashes: TokenHashes,
     context: &RequestContext,
 ) -> Result<azami_application::RunPrincipal, ConnectError> {

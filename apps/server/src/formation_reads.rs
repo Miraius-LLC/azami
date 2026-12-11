@@ -49,7 +49,7 @@ pub fn router(lifecycle: Arc<RunLifecycle>) -> Router {
 #[derive(Clone)]
 pub(crate) struct EndedMember;
 
-fn principal(ctx: &RequestContext) -> Result<&RunPrincipal, ConnectError> {
+fn principal_from_request_extensions(ctx: &RequestContext) -> Result<&RunPrincipal, ConnectError> {
     if ctx.extensions().get::<EndedMember>().is_some() {
         return Err(crate::workers::MemberAuthFailure::RunEnded.rpc_error());
     }
@@ -88,7 +88,7 @@ async fn read_status(
     ctx: RequestContext,
     request: ReadRunStatusRequest,
 ) -> ServiceResult<ReadRunStatusResponse> {
-    let principal = principal(&ctx)?;
+    let principal = principal_from_request_extensions(&ctx)?;
     let id = run_id(request.run_id)?;
     let status = lifecycle
         .read_status(principal, &id)
@@ -221,7 +221,7 @@ async fn read_inbox(
     ctx: RequestContext,
     request: ReadInboxRequest,
 ) -> ServiceResult<ReadInboxResponse> {
-    let principal = principal(&ctx)?;
+    let principal = principal_from_request_extensions(&ctx)?;
     let id = run_id(request.run_id)?;
     let after = i64::try_from(request.after_sequence)
         .map_err(|_| ConnectError::invalid_argument("Invalid ledger cursor"))?;
@@ -276,7 +276,7 @@ async fn list_reports(
     ctx: RequestContext,
     request: ListAssignmentReportsRequest,
 ) -> ServiceResult<ListAssignmentReportsResponse> {
-    let principal = principal(&ctx)?;
+    let principal = principal_from_request_extensions(&ctx)?;
     let id = run_id(request.run_id)?;
     let assignment = AssignmentId(request.assignment_id);
     let after = if request.page_token.is_empty() {
