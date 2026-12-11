@@ -130,6 +130,13 @@ Receipt SHALL retain its source. Unsupported stages remain unconfirmed.
 - **WHEN** the Codex queue reports successful insertion without a matching acceptance signal
 - **THEN** the Worker retains queue insertion evidence without recording pane handoff or turn start on that fact alone
 
+#### Scenario: Include Assignment context in native input
+
+- **WHEN** a Worker hands an Assignment Message to a verified Codex or Claude Code session
+- **THEN** it prepends the Run ID, recipient Member ID, Assignment ID, and a result Report command with standard-input guidance in the Worker's presentation language
+- **AND** it preserves the original coordinator body and trailing Delivery frame
+- **AND** the original binding, Receipt correlation, and duplicate input rules continue to apply
+
 #### Scenario: Receive a matching agent hook receipt
 
 - **WHEN** an agent-side hook proves acceptance of the input for the original Delivery and bound session

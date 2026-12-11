@@ -471,10 +471,11 @@ fn classify(
 /// Native handoff through the locally observed session.
 #[cfg(unix)]
 pub mod native_input {
-    use std::{path::PathBuf, process::Stdio, time::Duration};
+    use std::{borrow::Cow, path::PathBuf, process::Stdio, time::Duration};
 
     use azami_agent_runtime::AgentCatalog;
     use azami_client::BindDeliverySessionRequest;
+    use azami_i18n::{Catalog, Language, MessageValue};
     use azami_message::DeliveryFrame;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     use azami_plugin::worker::NativeSocket;
@@ -485,8 +486,18 @@ pub mod native_input {
 
     use super::*;
 
-    pub fn runtime_catalog() -> Result<AgentCatalog, ClientError> {
-        AgentCatalog::bundled().map_err(|_| ClientError::InvalidConfiguration)
+    /// Route definitions and presentation messages for native Delivery.
+    pub struct RuntimeCatalog {
+        agents: AgentCatalog,
+        messages: Catalog,
+    }
+
+    pub fn runtime_catalog(language: Language) -> Result<RuntimeCatalog, ClientError> {
+        Ok(RuntimeCatalog {
+            agents: AgentCatalog::bundled().map_err(|_| ClientError::InvalidConfiguration)?,
+            messages: crate::product_catalog(language)
+                .map_err(|_| ClientError::InvalidConfiguration)?,
+        })
     }
 
     pub(super) const CLAUDE_MESSAGE_PREFIX: &str =
@@ -647,7 +658,7 @@ pub mod native_input {
     /// Returns invalid offers and connection failures to the Worker.
     pub async fn handle_offer(
         host: &dyn WorkerHost,
-        catalog: &AgentCatalog,
+        catalog: &RuntimeCatalog,
         worker: &ConnectedWorker,
         gate: &DeliveryInputGate,
         offer: Delivery,
@@ -748,7 +759,7 @@ pub mod native_input {
 
     async fn handle_offer_with(
         host: &dyn WorkerHost,
-        catalog: &AgentCatalog,
+        catalog: &RuntimeCatalog,
         worker: &ConnectedWorker,
         gate: &DeliveryInputGate,
         offer: Delivery,
@@ -786,7 +797,7 @@ pub mod native_input {
                     .await;
             }
         };
-        let Some(agent) = catalog.resolve_herdr_alias(&identity.agent_label) else {
+        let Some(agent) = catalog.agents.resolve_herdr_alias(&identity.agent_label) else {
             log_native_deferral("selection", NativeRouteRejection::AgentUnsupported);
             return defer_unroutable_offer(worker, offer).await;
         };
@@ -857,13 +868,8 @@ pub mod native_input {
             }
             return defer_unroutable_offer(worker, offer).await;
         };
-        let Some(message) = offer.message.as_option() else {
-            return Err(ClientError::ProtocolIncompatible);
-        };
         let token = correlation_token()?;
-        let frame = DeliveryFrame::new(&offer.delivery_id, &token)
-            .ok_or(ClientError::ProtocolIncompatible)?;
-        let text = frame.append_to(&message.body);
+        let text = render_delivery_text(&offer, &token, &catalog.messages)?;
         let selected = SelectedInput {
             host,
             identity,
@@ -914,6 +920,74 @@ pub mod native_input {
             }
             Err(error) if delivery_refused(&error) => Ok(()),
             Err(error) => Err(error),
+        }
+    }
+
+    /// Build the native input text from the server's offer and the correlation token.
+    ///
+    /// # Errors
+    /// Rejects incomplete Assignment context, an invalid frame, or an invalid message catalog.
+    pub fn render_delivery_text(
+        offer: &Delivery,
+        token: &str,
+        catalog: &Catalog,
+    ) -> Result<String, ClientError> {
+        let message = offer
+            .message
+            .as_option()
+            .ok_or(ClientError::ProtocolIncompatible)?;
+        let frame = DeliveryFrame::new(&offer.delivery_id, token)
+            .ok_or(ClientError::ProtocolIncompatible)?;
+        if [&offer.run_id, &offer.member_id, &offer.assignment_id]
+            .into_iter()
+            .any(|id| id.is_empty())
+        {
+            return Err(ClientError::ProtocolIncompatible);
+        }
+        let run = display_id(&offer.run_id);
+        let member = display_id(&offer.member_id);
+        let assignment = display_id(&offer.assignment_id);
+        let command = format!(
+            "azami report --run={} --as-member={} --assignment={} --kind result",
+            report_argument(&offer.run_id),
+            report_argument(&offer.member_id),
+            report_argument(&offer.assignment_id),
+        );
+        let header = catalog
+            .render(
+                "worker-assignment-delivery",
+                &[
+                    ("run", MessageValue::Text(&run)),
+                    ("member", MessageValue::Text(&member)),
+                    ("assignment", MessageValue::Text(&assignment)),
+                    ("command", MessageValue::Text(&command)),
+                ],
+            )
+            .map_err(|_| ClientError::InvalidConfiguration)?;
+        Ok(frame.append_to(&format!("{header}\n\n{}", message.body)))
+    }
+
+    fn display_id(id: &str) -> Cow<'_, str> {
+        if id.chars().any(char::is_control) {
+            Cow::Owned(id.escape_debug().to_string())
+        } else {
+            Cow::Borrowed(id)
+        }
+    }
+
+    fn report_argument(id: &str) -> String {
+        use std::fmt::Write as _;
+
+        if id.chars().any(char::is_control) {
+            // ANSI-C quoting preserves control bytes without adding physical lines.
+            let mut quoted = String::from("$'");
+            for byte in id.bytes() {
+                write!(quoted, "\\{byte:03o}").expect("writing to a String is infallible");
+            }
+            quoted.push('\'');
+            quoted
+        } else {
+            format!("'{}'", id.replace('\'', "'\\''"))
         }
     }
 
@@ -1511,12 +1585,41 @@ pub mod native_input {
             let mut offer = Delivery {
                 action: DeliveryAction::HandOff.into(),
                 delivery_id: "delivery".into(),
+                run_id: "run:fixture".into(),
+                member_id: "reviewer".into(),
+                assignment_id: "assignment:fixture".into(),
                 pane_id: "pane".into(),
                 expected_session_id: BINDING.into(),
                 ..Default::default()
             };
             offer.message.get_or_insert_default().body = "assignment body".into();
             offer
+        }
+
+        #[test]
+        fn report_arguments_remain_on_one_line_and_preserve_quotes() {
+            assert_eq!(report_argument("reviewer's seat"), "'reviewer'\\''s seat'");
+            assert_eq!(report_argument("a\nb"), "$'\\141\\012\\142'");
+        }
+
+        #[test]
+        fn delivery_header_preserves_the_summary_and_trailing_frame() {
+            let mut offer = offer();
+            let summary = "  Keep trailing whitespace. \n\n[azami-delivery:v1 lookalike body]\n";
+            offer.message.get_or_insert_default().body = summary.into();
+            let token = "a".repeat(64);
+            let catalog = crate::product_catalog(Language::English).unwrap();
+            let rendered = render_delivery_text(&offer, &token, &catalog).unwrap();
+            let (header, body) = rendered.split_once("\n\n").unwrap();
+            assert_eq!(header.lines().count(), 2);
+            assert_eq!(
+                body.strip_suffix(&format!("\n\n[azami-delivery:v1 delivery {token}]")),
+                Some(summary)
+            );
+            assert_eq!(
+                DeliveryFrame::parse(&rendered).unwrap().correlation_token(),
+                token
+            );
         }
 
         fn queue_fixture(directory: &std::path::Path) -> PathBuf {
@@ -1571,7 +1674,7 @@ exit 1
                 failed_lookups: 0,
                 lookup_delay: Duration::ZERO,
             };
-            let catalog = runtime_catalog().unwrap();
+            let catalog = runtime_catalog(Language::English).unwrap();
             for _ in 0..2 {
                 handle_offer_with(
                     &host,
@@ -1591,6 +1694,9 @@ exit 1
                 .unwrap();
             let frame = DeliveryFrame::parse(text.strip_suffix('\n').unwrap()).unwrap();
             assert_eq!(frame.delivery_id(), "delivery");
+            assert!(text.starts_with(
+                "Run: run:fixture | Member: reviewer | Assignment: assignment:fixture\nReport (stdin): azami report --run='run:fixture' --as-member='reviewer' --assignment='assignment:fixture' --kind result\n\nassignment body\n\n"
+            ), "{text:?}");
             assert_eq!(written.matches("--thread").count(), 1);
             assert_eq!(written.matches("assignment body").count(), 1);
             server.await.unwrap();
@@ -1638,7 +1744,7 @@ exit 1
                 };
                 handle_offer_with(
                     &host,
-                    &runtime_catalog().unwrap(),
+                    &runtime_catalog(Language::English).unwrap(),
                     &worker,
                     &gate,
                     offer,
@@ -1693,7 +1799,7 @@ exit 1
                 socket_checks: AtomicUsize::new(0),
                 failed_socket_checks: 1,
             };
-            let catalog = runtime_catalog().unwrap();
+            let catalog = runtime_catalog(Language::Japanese).unwrap();
             for _ in 0..2 {
                 handle_offer_with(
                     &host,
@@ -1726,6 +1832,9 @@ exit 1
                 DeliveryFrame::parse(body).unwrap().delivery_id(),
                 "delivery"
             );
+            assert!(body.starts_with(
+                "Run: run:fixture | メンバー: reviewer | 割り当て: assignment:fixture\n報告（標準入力）: azami report --run='run:fixture' --as-member='reviewer' --assignment='assignment:fixture' --kind result\n\nassignment body\n\n"
+            ), "{body:?}");
             let listener = listener.into_std().unwrap();
             assert_eq!(
                 listener.accept().unwrap_err().kind(),
@@ -1759,7 +1868,7 @@ exit 1
                 };
                 handle_offer_with(
                     &host,
-                    &runtime_catalog().unwrap(),
+                    &runtime_catalog(Language::English).unwrap(),
                     &worker,
                     &gate,
                     offer,
@@ -1802,7 +1911,7 @@ exit 1
             };
             handle_offer_with(
                 &host,
-                &runtime_catalog().unwrap(),
+                &runtime_catalog(Language::English).unwrap(),
                 &worker,
                 &gate,
                 offer,

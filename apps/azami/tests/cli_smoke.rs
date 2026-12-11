@@ -2813,6 +2813,20 @@ mod worker_connection {
             .unwrap()
             .unwrap();
         assert_eq!(offer.delivery_id, "delivery:assign-fixture");
+        let token = "a".repeat(64);
+        let catalog = azami_worker::product_catalog(azami_cli::Language::English).unwrap();
+        let delivered =
+            azami_worker::native_input::render_delivery_text(&offer, &token, &catalog).unwrap();
+        let expected_header = format!(
+            "Run: {run} | Member: reviewer | Assignment: assignment:assign-fixture\nReport (stdin): azami report --run='{run}' --as-member='reviewer' --assignment='assignment:assign-fixture' --kind result"
+        );
+        assert_eq!(
+            delivered,
+            format!(
+                "{expected_header}\n\nReview the change\n\n[azami-delivery:v1 delivery:assign-fixture {token}]"
+            ),
+            "the Worker should prepend the real offer IDs and preserve the summary and frame"
+        );
 
         let pending = operator_status().await;
         let coordinator_inbox = ["inbox", "--run", run, "--as-member", "leader"];

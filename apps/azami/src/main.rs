@@ -314,7 +314,9 @@ async fn run(
             let client = configured_operator_client()?;
             write_run_status(&client, run, io::stdout().lock(), json, language).await
         }
-        Command::Worker { config, action } => run_worker(config.as_deref(), action, json).await,
+        Command::Worker { config, action } => {
+            run_worker(config.as_deref(), action, json, language).await
+        }
         Command::Install {
             target: azami_cli::InstallTarget::Hooks,
         } => {
@@ -542,6 +544,7 @@ async fn run_worker(
     deployment: Option<&Path>,
     action: Option<WorkerCommand>,
     json: bool,
+    _language: Language,
 ) -> Result<(), Failure> {
     let ((origin_path, xdg, home), environment) = capture_config_environment(|xdg, home| {
         let origin_path = worker_origin_path(xdg.as_deref(), home.as_deref())
@@ -695,7 +698,7 @@ async fn run_worker(
             let observation_host = host;
             #[cfg(unix)]
             let runtime_catalog =
-                azami_worker::native_input::runtime_catalog().map_err(worker_failure)?;
+                azami_worker::native_input::runtime_catalog(_language).map_err(worker_failure)?;
             #[cfg(unix)]
             let delivery_budget =
                 std::time::Duration::from_millis(settings.delivery_deadline_ms.value.get());

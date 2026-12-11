@@ -15,7 +15,8 @@ happened and avoid duplicate input.
   native paths. Release acceptance requires both native routes and
   visible deferral when none can hand off. The
   [guarded Herdr text follow-up](../deliver-guarded-herdr-text/proposal.md)
-  tracks future host submission.
+  tracks future host submission. Prepend the verified Assignment context
+  and Report command to those native prompts on the Worker.
 - Add `azami install hooks` and correlate agent acceptance with the
   original Delivery and session. Bind the installed Codex hook to the
   selected local Worker socket so an App Server with a different

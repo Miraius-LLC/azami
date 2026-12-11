@@ -1,5 +1,8 @@
 cli-about = コーディングエージェントのフォーメーションを調整します。
 worker-member-guidance = { $role } ロールの指示に従ってください。
+worker-assignment-delivery =
+    Run: { $run } | メンバー: { $member } | 割り当て: { $assignment }
+    報告（標準入力）: { $command }
 
 cli-command-config = 共有設定を確認します。
 cli-command-explain = 有効な公開設定とその出どころを表示します。

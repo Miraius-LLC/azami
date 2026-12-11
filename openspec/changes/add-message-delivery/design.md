@@ -201,6 +201,15 @@ screen read, or activity transition provides supporting evidence. A
 native hook receipt establishes agent input acceptance independently
 of any pane handoff.
 
+For both native routes, the Worker prepends a compact header with the Run,
+recipient Member, and Assignment IDs from the Delivery offer and a
+shell-quoted result Report command that reads its body from standard input.
+It uses its CLI presentation language (`--lang`, `AZAMI_LANG`, user config,
+OS locale, then English). Keep the coordinator's body byte-for-byte after
+that header. The server continues to store the unadorned body. The trailing
+Delivery frame and digest of its correlation token do not depend on the
+header or the body, so existing bindings and Receipts remain valid.
+
 Save the resolved local Worker socket in the installed Codex handler.
 Codex may launch the hook from its App Server with a different runtime
 directory from the pane and Worker. An installed handler uses its recorded

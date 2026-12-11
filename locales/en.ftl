@@ -1,5 +1,8 @@
 cli-about = Coordinate coding agents in formations.
 worker-member-guidance = Follow the instructions for your { $role } role.
+worker-assignment-delivery =
+    Run: { $run } | Member: { $member } | Assignment: { $assignment }
+    Report (stdin): { $command }
 
 cli-command-config = Inspect shared configuration.
 cli-command-explain = Show effective public settings and their sources.

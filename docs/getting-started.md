@@ -192,6 +192,8 @@ provides its own fixture. See
 [Report body availability](conventions/cli.md#report-body-availability)
 for reading stored reports.
 
+Each delivered Assignment starts with the Run, recipient Member, and Assignment IDs and a result Report command that reads its body from standard input.
+
 When all Assignments are closed, end the Run with
 `azami run end --run RUN_ID`. Stop the Worker and then the server with
 Ctrl+C in their terminals. Unset `AZAMI_TOKEN` in the Operator shell when
