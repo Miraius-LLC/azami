@@ -74,11 +74,11 @@ matched the certificate, and separate disposable Ledgers.
 
 Both pairs of panes contained shells. The start command requires a
 verified agent identity for each initial seat, so it refused to record
-the Run in both directions. Both hosts' normal provider configurations had zero receipt hook
-entries after the trial. The live checks below used a verified Codex
-session.
+the Run in both directions. Both hosts' normal provider configurations
+had zero receipt hook entries after the trial. The live Codex checks
+below used a verified agent session.
 
-## First live direction
+## First live Codex direction
 
 An isolated Codex login and the two fixture hook registrations allowed
 one verified Codex pane to occupy the coordinator Role. A single-member
@@ -102,7 +102,7 @@ contained one `run_ended` Event for that Run. The Worker credential was
 then revoked and the fixture processes stopped. The original trial and
 this successful lifecycle check have separate Run identities.
 
-## Reversed live direction
+## Reversed live Codex direction
 
 The reversed run used a fresh pairing and an isolated Codex login.
 Codex warned that it could not create helper PATH aliases because its
@@ -117,7 +117,7 @@ The synthetic Assignment used no tools. The warning did not prevent
 seating, Delivery, or receipt recording in this run. Helper commands
 such as `apply_patch` were outside this check.
 
-## Cleanup
+## Codex cleanup
 
 The Workers were revoked and the fixture processes stopped. On both
 hosts, logout in the isolated Codex configuration returned exit 0 and
@@ -126,3 +126,34 @@ certificate chain and private key copies were removed from both hosts.
 The normal Claude Code and Codex hook settings had zero receipt hook
 matches before and after the experiment. The temporary data directories
 were removed from both hosts, including the disposable Ledgers.
+
+## Live Claude Code delivery
+
+Both placements used direct TLS with public CA trust, a disposable
+SQLite Ledger, and one verified Claude Code 2.1.345 pane. A single-member
+Formation issued one synthetic Assignment in each successful Run.
+
+| Placement | azami debug revision on both hosts | Observed result |
+| --- | --- | --- |
+| First host as server, second as Worker | `db81144d` | Worker joined, the pane was seated, and the Assignment produced one matching response and one correlated `turn_started` Receipt from `agent_hook`. Assignment close and Run end both returned exit 0. The Ledger recorded one `run_ended` Event for the successful Run. |
+| Second host as server, first as Worker | `774bd729` | Worker joined, the pane was seated, and the Assignment produced one matching response and one correlated `turn_started` Receipt from `agent_hook`. Assignment close and Run end both returned exit 0. The Ledger recorded one `run_ended` Event for the successful Run. |
+
+In the first placement, the initial Run seated the pane but recorded
+`no_eligible_native_route` before input admission. The fixture had set
+`XDG_RUNTIME_DIR` for the entire Claude Code process, which put the
+native socket outside the location expected by the Worker. No input
+or Receipt was observed. That Run remained open in the disposable
+Ledger. The successful Run used a separate Assignment and passed
+`XDG_RUNTIME_DIR` only to the receipt hook. Claude Code used its normal
+socket location.
+
+The Herdr integration exposed the pane's native session identity through
+the `SessionStart` hook. The Worker and the receipt hook shared a
+private runtime directory. In the first placement, Claude Code reused
+the existing login and loaded the receipt hook from a fixture settings
+file. In the reversed placement, Claude Code used an isolated login.
+
+The fixture Workers and servers were stopped, Worker registrations were
+revoked, and the disposable Ledgers and experimental certificate copies
+were removed. The isolated Claude Code logout returned exit 0. The
+existing Claude Code login and the Herdr state hook were retained.
