@@ -199,16 +199,12 @@ credentials.
   from tracked files or exposing them in logs
 
 ### Requirement: Database migrations
-Both paths SHALL serialize migrations per database and stay unready until
-they succeed. Within the startup budget, startup SHALL run a fresh plan on
-an empty DB even if it raises the minimum, or safely resume a recorded fresh
-plan. It SHALL exit unready with recovery instructions if resumption is
-unsafe. On an existing ledger, startup SHALL apply only migrations declared
-bounded and additive and keep the compatibility minimum unchanged.
-PostgreSQL lock and statement timeouts and SQLite busy waits SHALL use
-the startup migration budget.
-Both paths SHALL offer a separate migration command. When required, startup
-SHALL name it and exit before applying changes.
+Startup and explicit migration SHALL serialize schema changes per database.
+Startup SHALL stay unready until the plan succeeds within its budget.
+For an existing ledger, startup SHALL apply only bounded additive
+migrations and keep the compatibility minimum unchanged. When a separate
+migration is required, startup SHALL name that command and exit without
+applying changes.
 
 #### Scenario: Start against a new database
 - **WHEN** the server starts with an empty database that has neither migration
@@ -246,6 +242,10 @@ SHALL name it and exit before applying changes.
   compatible generation
 - **THEN** it exits without applying any pending migrations, reports the
   migration command to run, and does not report ready
+
+### Requirement: Bounded startup migration waits
+PostgreSQL lock and statement timeouts and SQLite busy waits SHALL use
+the startup migration budget.
 
 #### Scenario: Startup is waiting for a migration
 - **WHEN** the health listener is responsive during a pending migration
