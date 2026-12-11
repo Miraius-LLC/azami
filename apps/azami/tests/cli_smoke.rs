@@ -2763,15 +2763,23 @@ mod worker_connection {
         let (preparation, preparation_before_worker) = tokio::sync::oneshot::channel();
         let replacing = Arc::new(AtomicBool::new(false));
         let proxy_replacing = Arc::clone(&replacing);
-        let lose_report_responses = Arc::new(AtomicBool::new(false));
-        let proxy_lose_report_responses = Arc::clone(&lose_report_responses);
+        enum ReportFault {
+            LoseReply,
+            ServerDeadline(tokio::sync::oneshot::Sender<()>),
+            ClientDeadline(tokio::sync::oneshot::Sender<()>),
+        }
+        const TRUNCATED_REPORT_REPLY: &[u8] =
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/proto\r\nContent-Length: 2\r\nConnection: close\r\n\r\n\x00";
+        let (report_faults, mut pending_faults) = tokio::sync::mpsc::unbounded_channel();
         let backend = fixture.listeners.api_address();
-        let proxy = tokio::spawn(async move {
+        let mut proxy = tokio::spawn(async move {
             use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
             let mut reject_initial_preparation = true;
             let mut committed = Some(committed);
             let mut unavailable = Some(unavailable);
             let mut preparation = Some(preparation);
+            let mut committed_report_body = None;
+            let mut injecting_report_faults = false;
             loop {
                 let (stream, _) = proxy.accept().await.unwrap();
                 let mut frontend = BufReader::new(stream);
@@ -2812,27 +2820,52 @@ mod worker_connection {
                     }
                     continue;
                 }
+                let is_report =
+                    headers.starts_with("POST /azami.v1.FormationService/SubmitReport ");
+                if is_report {
+                    match pending_faults.try_recv() {
+                        Ok(fault) => {
+                            injecting_report_faults = true;
+                            // Only inject faults into replays of the Report whose
+                            // successful response we already saw from the Server.
+                            assert_eq!(committed_report_body.as_ref(), Some(&body));
+                            match fault {
+                                ReportFault::LoseReply => {
+                                    frontend.write_all(TRUNCATED_REPORT_REPLY).await.unwrap();
+                                }
+                                ReportFault::ServerDeadline(observed) => {
+                                    let error = r#"{"code":"deadline_exceeded"}"#;
+                                    let response = format!(
+                                        "HTTP/1.1 504 Gateway Timeout\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{error}",
+                                        error.len()
+                                    );
+                                    frontend.write_all(response.as_bytes()).await.unwrap();
+                                    observed.send(()).unwrap();
+                                }
+                                ReportFault::ClientDeadline(observed) => {
+                                    assert_eq!(frontend.read(&mut [0]).await.unwrap(), 0);
+                                    observed.send(()).unwrap();
+                                }
+                            }
+                            continue;
+                        }
+                        Err(error) => assert!(
+                            !injecting_report_faults,
+                            "unexpected Report attempt after a terminal fault: {error}"
+                        ),
+                    }
+                }
                 headers.push_str(&format!("Host: {backend}\r\nConnection: close\r\n\r\n"));
                 let mut upstream = tokio::net::TcpStream::connect(backend).await.unwrap();
                 upstream.write_all(headers.as_bytes()).await.unwrap();
                 upstream.write_all(&body).await.unwrap();
                 let mut response = Vec::new();
                 upstream.read_to_end(&mut response).await.unwrap();
-                let is_report =
-                    headers.starts_with("POST /azami.v1.FormationService/SubmitReport ");
-                if is_report && proxy_lose_report_responses.load(Ordering::Acquire) {
-                    assert!(response.starts_with(b"HTTP/1.1 200 "), "{response:?}");
-                    continue;
-                }
                 if is_report && let Some(committed) = committed.take() {
                     assert!(response.starts_with(b"HTTP/1.1 200 "), "{response:?}");
+                    committed_report_body = Some(body);
                     proxy_replacing.store(true, Ordering::Release);
-                    frontend
-                        .write_all(
-                            b"HTTP/1.1 200 OK\r\nContent-Type: application/proto\r\nContent-Length: 2\r\nConnection: close\r\n\r\n\x00",
-                        )
-                        .await
-                        .unwrap();
+                    frontend.write_all(TRUNCATED_REPORT_REPLY).await.unwrap();
                     drop(frontend);
                     committed.send(()).unwrap();
                 } else {
@@ -2914,34 +2947,49 @@ mod worker_connection {
         assert!(reported.status.success(), "{reported:?}");
         assert!(String::from_utf8_lossy(&reported.stdout).contains("report:report-fixture"));
 
-        // Lose every reply after dispatch to exercise the recovery diagnostic.
-        lose_report_responses.store(true, Ordering::Release);
+        // Lose the acknowledged reply and then exercise both ways a replay
+        // can reach its deadline. The fault order does not depend on Server timing.
         fixture.directory.write(
             "xdg/azami/config.toml",
             &format!(
                 "version = 1\nserver_url = '{proxy_origin}'\n[client]\nunary_deadline_ms = 1500\n"
             ),
         );
-        let exhausted = timeout(
-            Duration::from_secs(5),
-            invoke("review-pane", &report_args, Some("Review complete")),
-        )
-        .await
-        .expect("Report recovery must use the original deadline")
-        .unwrap();
-        assert_eq!(exhausted.status.code(), Some(7), "{exhausted:?}");
-        let diagnostic = String::from_utf8(exhausted.stderr).unwrap();
         let next = format!(
             r#""next_commands":["azami report --run='{run}' --as-member='reviewer' --assignment='assignment:assign-fixture' --kind=result --command-id='report-fixture'"]"#
         );
-        for field in [
-            r#""code":"client_deadline_exceeded""#,
-            r#""retry_safe":true"#,
-            &next,
-        ] {
-            assert!(diagnostic.contains(field), "{diagnostic}");
+        for server_deadline in [true, false] {
+            let (observed, terminal_fault) = tokio::sync::oneshot::channel();
+            report_faults.send(ReportFault::LoseReply).unwrap();
+            let fault = if server_deadline {
+                ReportFault::ServerDeadline(observed)
+            } else {
+                ReportFault::ClientDeadline(observed)
+            };
+            report_faults.send(fault).unwrap();
+            let exhausted = tokio::select! {
+                biased;
+                result = &mut proxy => panic!("Report proxy exited: {result:?}"),
+                output = timeout(Duration::from_secs(5), async {
+                    let output = invoke("review-pane", &report_args, Some("Review complete"))
+                        .await
+                        .unwrap();
+                    terminal_fault.await.unwrap();
+                    output
+                }) => output.expect("Report recovery must use the original deadline"),
+            };
+            assert_eq!(exhausted.status.code(), Some(7), "{exhausted:?}");
+            assert!(exhausted.stdout.is_empty(), "{exhausted:?}");
+            let diagnostic = String::from_utf8(exhausted.stderr).unwrap();
+            for field in [
+                r#""code":"client_deadline_exceeded""#,
+                r#""retry_safe":true"#,
+                &next,
+            ] {
+                assert!(diagnostic.contains(field), "{diagnostic}");
+            }
+            assert!(!diagnostic.contains("Review complete"), "{diagnostic}");
         }
-        assert!(!diagnostic.contains("Review complete"), "{diagnostic}");
         proxy.abort();
         assert!(proxy.await.unwrap_err().is_cancelled());
         fixture.directory.write(
