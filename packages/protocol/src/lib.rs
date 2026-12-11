@@ -15,6 +15,14 @@ mod generated;
 
 pub use generated::azami;
 
+impl azami::v1::CreateAssignmentRequest {
+    /// Check that this command can generate an ID for a single-line Delivery frame.
+    #[must_use]
+    pub fn accepts_command_id(id: &str) -> bool {
+        !id.trim().is_empty() && !id.chars().any(char::is_control)
+    }
+}
+
 /// Derive the Run ID assigned to a V1 StartRun command.
 ///
 /// Callers use this ID to inspect recorded state if the response is lost.

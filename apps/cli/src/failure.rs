@@ -14,6 +14,7 @@ use crate::output::product_message;
 pub enum Failure {
     InvalidArguments,
     InvalidMigrationOptions,
+    InvalidAssignmentCommandId,
     FormationFile(#[source] std::io::Error),
     ReportInput,
     InboxRead {
@@ -173,6 +174,9 @@ impl Failure {
             }
             Self::FormationFile(_) => ("invalid_arguments", false, "azami run start --help", 2),
             Self::ReportInput => ("invalid_arguments", false, "azami report --help", 2),
+            Self::InvalidAssignmentCommandId => {
+                ("invalid_arguments", false, "azami assign --help", 2)
+            }
             Self::InboxRead { error, command } => {
                 client_classification(*error, Some(command), |action| {
                     run_guidance(*error, action, "azami inbox --help")
@@ -441,6 +445,9 @@ impl Failure {
     fn message_key(&self, code: &str) -> String {
         match self {
             Self::InvalidMigrationOptions => "cli-error-invalid-migrate-arguments".to_owned(),
+            Self::InvalidAssignmentCommandId => {
+                "cli-error-invalid-assignment-command-id".to_owned()
+            }
             Self::FormationFile(_) => "cli-error-formation-file".to_owned(),
             Self::LedgerUnavailable { cause, .. } => {
                 format!("cli-error-ledger-connect-{}", cause.replace('_', "-"))

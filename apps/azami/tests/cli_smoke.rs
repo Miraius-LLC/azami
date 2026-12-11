@@ -2778,6 +2778,74 @@ mod worker_connection {
             "--command-id",
             "assign-fixture",
         ];
+        let mut invalid_assign = assign;
+        *invalid_assign.last_mut().unwrap() = "invalid\ncommand-id";
+        for (language, json, message) in [
+            ("en", false, "The Assignment command ID"),
+            ("ja", false, "Assignment のコマンド ID"),
+            ("ja", true, "The Assignment command ID"),
+        ] {
+            let mut prefix = vec!["--lang", language];
+            if json {
+                prefix.push("--json");
+            }
+            let rejected = invoke_with_format("lead-pane", &prefix, &invalid_assign, None)
+                .await
+                .unwrap();
+            assert_eq!(rejected.status.code(), Some(2), "{rejected:?}");
+            assert!(rejected.stdout.is_empty(), "{rejected:?}");
+            let stderr = std::str::from_utf8(&rejected.stderr).unwrap();
+            assert!(stderr.contains(message), "{stderr}");
+            assert!(stderr.contains("invalid_arguments"), "{stderr}");
+            assert!(stderr.contains("azami assign --help"), "{stderr}");
+            assert!(!stderr.contains("command-id"), "{stderr}");
+            if json {
+                assert!(stderr.contains(r#""exit_code":2"#), "{stderr}");
+                assert!(stderr.contains(r#""retry_safe":false"#), "{stderr}");
+            }
+        }
+
+        let exchange = worker_client.member_credential_exchange().await.unwrap();
+        let binding = azami_client::MemberCredentialBinding {
+            run_id: run.into(),
+            member_id: "leader".into(),
+            pane_id: "lead-pane".into(),
+            session_id: r#"["fixture","claude","lead-session"]"#.into(),
+            ..Default::default()
+        };
+        let preparation = exchange
+            .prepare_member_credential(binding.clone())
+            .await
+            .unwrap();
+        let credential = exchange
+            .exchange_member_credential(binding, preparation)
+            .await
+            .unwrap();
+        let coordinator = Client::new(&fixture.origin, 4_000, credential).unwrap();
+        for command_id in ["invalid\ncommand-id", "invalid\tcommand-id", "  "] {
+            let error = coordinator
+                .create_assignment(azami_client::CreateAssignmentRequest {
+                    command_id: command_id.into(),
+                    run_id: run.into(),
+                    member_id: "reviewer".into(),
+                    summary: "Review the change".into(),
+                    acceptance_criteria: vec!["Review recorded".into()],
+                    ..Default::default()
+                })
+                .await
+                .unwrap_err();
+            assert_eq!(error.code(), "invalid_arguments");
+        }
+        let after_rejection = operator_status().await;
+        assert!(
+            after_rejection.contains(r#""open_assignments":0"#),
+            "{after_rejection}"
+        );
+        assert!(
+            after_rejection.contains(r#""pending_deliveries":0"#),
+            "{after_rejection}"
+        );
+
         let wrong_pane = invoke("review-pane", &assign, None).await.unwrap();
         assert!(!wrong_pane.status.success(), "{wrong_pane:?}");
         assert!(wrong_pane.stdout.is_empty(), "{wrong_pane:?}");

@@ -601,6 +601,17 @@ pub struct AssignArgs {
 }
 
 impl AssignArgs {
+    pub(crate) fn validate_command_id(&self) -> Result<(), Failure> {
+        if self
+            .command_id
+            .as_deref()
+            .is_some_and(|id| !CreateAssignmentRequest::accepts_command_id(id))
+        {
+            return Err(Failure::InvalidAssignmentCommandId);
+        }
+        Ok(())
+    }
+
     pub async fn execute(
         self,
         client: &Client,

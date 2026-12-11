@@ -285,10 +285,13 @@ fn validate_command(command: Command) -> Result<Command, Failure> {
     ) {
         return Err(Failure::InvalidMigrationOptions);
     }
-    if let Command::Assign(AssignmentCommand { create, action }) = &command
-        && create.is_some() == action.is_some()
-    {
-        return Err(Failure::InvalidArguments);
+    if let Command::Assign(AssignmentCommand { create, action }) = &command {
+        if create.is_some() == action.is_some() {
+            return Err(Failure::InvalidArguments);
+        }
+        if let Some(create) = create {
+            create.validate_command_id()?;
+        }
     }
     Ok(command)
 }

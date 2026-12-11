@@ -70,10 +70,14 @@ pub struct DeliveryFrame<'a> {
 }
 
 impl<'a> DeliveryFrame<'a> {
+    /// Check whether a Delivery ID can be represented in the trailer line.
+    pub fn is_valid_id(delivery_id: &str) -> bool {
+        !delivery_id.trim().is_empty() && !delivery_id.chars().any(char::is_control)
+    }
+
     /// Validate the single-line identifier and lowercase hex token supplied by the Worker.
     pub fn new(delivery_id: &'a str, correlation_token: &'a str) -> Option<Self> {
-        if delivery_id.trim().is_empty()
-            || delivery_id.chars().any(char::is_control)
+        if !Self::is_valid_id(delivery_id)
             || correlation_token.len() != DELIVERY_TOKEN_HEX_LEN
             || !correlation_token
                 .bytes()

@@ -161,6 +161,7 @@ picker-controls = ↑ ↓ Select pane   ← → Choose Role   Enter Apply   Esc 
 
 cli-option-json = Write command results and diagnostics as JSON.
 cli-error-invalid-arguments = Invalid command-line arguments.
+cli-error-invalid-assignment-command-id = The Assignment command ID must contain a non-whitespace character and must not contain control characters.
 cli-error-invalid-migrate-arguments = --check-ready cannot be used with migrate.
 cli-error-server-failed = The server command failed. Check the server log and reuse the same server settings when following the next command.
 -cli-server-repeat-environment = Run it from the same working directory with the original server environment, including AZAMI_DATABASE_URL if it was set.

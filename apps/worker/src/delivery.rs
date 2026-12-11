@@ -11,7 +11,7 @@ use azami_client::{
     DeliveryReceipt, ReceiptSource, ReceiptStage, RecordDeliveryReceiptRequest,
     ReportDeliveryDeferralRequest,
 };
-use azami_message::{HandoffAdapter, HandoffKey, HandoffOutcome};
+use azami_message::{DeliveryFrame, HandoffAdapter, HandoffKey, HandoffOutcome};
 use azami_plugin::{
     HandoffEvidence, HostFuture, NonSubmissionReason, Submission, SubmissionOutcome,
 };
@@ -25,6 +25,16 @@ pub async fn defer_unroutable_offer(
     worker: &ConnectedWorker,
     offer: Delivery,
 ) -> Result<(), ClientError> {
+    if !DeliveryFrame::is_valid_id(&offer.delivery_id) {
+        eprintln!(
+            "{}",
+            serde_json::json!({
+                "event": "native_delivery_deferred",
+                "stage": "selection",
+                "reason": "invalid_delivery_id",
+            })
+        );
+    }
     OfferDeferralReason::NoEligibleRoute
         .report(worker, offer)
         .await
@@ -36,6 +46,9 @@ pub(crate) async fn defer_capacity_offer(
 ) -> Result<(), ClientError> {
     if offer.action.as_known() != Some(DeliveryAction::HandOff) {
         return Ok(());
+    }
+    if !DeliveryFrame::is_valid_id(&offer.delivery_id) {
+        return defer_unroutable_offer(worker, offer).await;
     }
     OfferDeferralReason::AtCapacity.report(worker, offer).await
 }
@@ -476,7 +489,6 @@ pub mod native_input {
     use azami_agent_runtime::AgentCatalog;
     use azami_client::BindDeliverySessionRequest;
     use azami_i18n::{Catalog, Language, MessageValue};
-    use azami_message::DeliveryFrame;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     use azami_plugin::worker::NativeSocket;
     use azami_plugin::worker::{NativeRouteRejection, NativeSessionIdentity};
@@ -775,6 +787,9 @@ pub mod native_input {
         let binding = SessionId(offer.expected_session_id.clone());
         if target.0.is_empty() || binding.0.is_empty() || offer.delivery_id.is_empty() {
             return Err(ClientError::ProtocolIncompatible);
+        }
+        if !DeliveryFrame::is_valid_id(&offer.delivery_id) {
+            return defer_unroutable_offer(worker, offer).await;
         }
         let deadline = Instant::now()
             .checked_add(budget)
@@ -1599,6 +1614,41 @@ pub mod native_input {
             };
             offer.message.get_or_insert_default().body = "assignment body".into();
             offer
+        }
+
+        #[tokio::test]
+        async fn legacy_delivery_id_is_deferred_before_observation_or_input() {
+            let (worker, server) = connect_fixture_worker(vec![(
+                "/azami.v1.WorkerService/ReportDeliveryDeferral",
+                "200 OK",
+                "application/proto",
+                b"\x0a\x08deferred".to_vec(),
+            )])
+            .await;
+            let mut offer = offer();
+            offer.delivery_id = "delivery:legacy\ncommand-id".into();
+            let gate = DeliveryInputGate::for_offer(&offer, "generation");
+            let host = Host {
+                agent: "codex",
+                socket: None,
+                changes: AtomicUsize::new(0),
+                replace_after_selection: false,
+                failed_lookups: 0,
+                lookup_delay: Duration::ZERO,
+            };
+            handle_offer_with(
+                &host,
+                &runtime_catalog(Language::English).unwrap(),
+                &worker,
+                &gate,
+                offer,
+                Duration::from_secs(3),
+                async |_, _| panic!("an invalid Delivery ID must not reach route selection"),
+            )
+            .await
+            .unwrap();
+            assert_eq!(host.changes.load(Ordering::Relaxed), 0);
+            server.await.unwrap();
         }
 
         #[test]

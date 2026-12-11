@@ -376,6 +376,9 @@ async fn create_assignment(
     request: CreateAssignmentRequest,
 ) -> ServiceResult<CreateAssignmentResponse> {
     let principal = principal(hashes, &context).await?;
+    if !CreateAssignmentRequest::accepts_command_id(&request.command_id) {
+        return Err(ConnectError::invalid_argument("invalid_arguments"));
+    }
     let run = RunId(request.run_id);
     let assignment = Assignment {
         id: AssignmentId(format!("assignment:{}", request.command_id)),

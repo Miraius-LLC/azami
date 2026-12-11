@@ -103,6 +103,22 @@ the durable notice.
 - **THEN** the Worker defers without sending input
 - **AND** the coordinator can read the recorded route and reason through status or the durable notice in inbox
 
+#### Scenario: Reject an Assignment command ID that cannot be delivered
+
+- **WHEN** the coordinator creates an Assignment with a blank command ID or a
+  command ID containing control characters
+- **THEN** the CLI and server reject the command as invalid arguments before
+  creating the Assignment or its Delivery
+
+#### Scenario: Defer a previously stored Delivery with an invalid frame ID
+
+- **WHEN** a Worker receives a handoff offer for a previously stored Delivery
+  whose original ID cannot be represented in a Delivery frame
+- **THEN** the Worker records a no-eligible-native-route deferral for that ID and
+  logs the invalid Delivery ID reason
+- **AND** the Worker neither binds the Delivery nor starts input
+- **AND** the Worker continues processing other offers
+
 #### Scenario: Report unavailable observation before input admission
 
 - **WHEN** the offered session's snapshot fails or exceeds the Delivery budget,
