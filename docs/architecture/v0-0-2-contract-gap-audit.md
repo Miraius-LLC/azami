@@ -15,7 +15,7 @@ separately.
 | --- | --- | --- | --- |
 | P1 | Bind Herdr text submission to the expected session at the time of input. | Plugin host services, Message delivery | Covered by the [host submission precondition][plugin] and the [Delivery deferral requirements][delivery]. |
 | P2 | Correlate an agent-side Receipt with the original Delivery and session. | Message delivery | Covered. The [Delivery requirements][delivery] specify hook installation, token binding, and rejection of mismatched evidence. |
-| P3 | Gate new Event writes during rolling replacement. | Run lifecycle | Covered. The [lifecycle requirements][lifecycle] specify reader activation and preservation of earlier payload versions. |
+| P3 | Gate new Event writes during server replacement. | Run lifecycle | Covered. The [lifecycle requirements][lifecycle] specify reader activation and preservation of earlier payload versions. |
 | P4 | Keep Candidate acceptance, Integration outcome, and Assignment closure distinct. | Run lifecycle, Manual integration | Covered. [ADR 0008][integration-adr] defines the separation. [Manual integration][integration] binds code closure to the verified landing and verifier actor. |
 | P5 | Distinguish a failed rule, inconclusive evidence, an exception, and acceptance. | Manual integration | Covered for coordinator acceptance and recorded handoff. See the disposition and authorization cases in [Manual integration][integration]. Automatic Candidate acceptance and its tests are deferred. |
 | P6 | Confirm integration through Git ancestry and keep cleanup separate. | Manual integration, Nodes and checks | Covered. [Manual integration][integration] requires Candidate-head ancestry at the observed target tip. The [cleanup rules][cleanup] describe the separate cleanup decision. |
@@ -38,7 +38,7 @@ separately.
 | P23 | Show Formation name, Run start time, and Herdr pane labels in the picker. | Herdr picker | Covered. The [picker design][picker-design] defines these fields and their presentation. |
 | P24 | Base a quota notice on evidence from the affected session. | Message delivery | Covered. The [Delivery requirements][delivery] and [delivery decision][delivery-decision] both require explicit rejection tied to the affected session. |
 | P25 | Resolve the runtime alias and use ordered native routes. | AgentDefinition, Message delivery | Covered. The [runtime definitions][runtime] and [Delivery requirements][delivery] separate static adapter order from live eligibility. |
-| P26 | Recover deferred handoff from persisted state. | Message delivery, Manual integration | Covered. [Delivery][delivery] and [manual integration][integration] expose state through authorized reads and preserve uncertainty without sending another input. |
+| P26 | Recover Delivery handoff from persisted state. | Message delivery, Manual integration | Covered. [Delivery recovery][delivery-recovery] defines when the server can offer pending work again and when uncertain input requires reconciliation. |
 | P27 | Define latency targets and distinguish deterministic CI from live measurement. | Run lifecycle, Message delivery, Release roadmap | Covered. The [lifecycle design][lifecycle-design] and [Delivery design][delivery-design] own their path budgets. See the [roadmap latency checks][roadmap-latency] for the combined plan. |
 
 ## Pairing follow-up
@@ -62,8 +62,10 @@ verification and the [experiment guide][experiments] to record its results.
 Distribution settings live in [workspace Cargo metadata][workspace-cargo]
 and the [azami package opt-in][azami-cargo]. The [distribution decision][dist]
 records plan equivalence and CI configuration validation. Those checks cover
-packaging and provide no evidence for the live Run acceptance cases.
+packaging. The [release verification record](../release/v0-0-2.md#release-verification)
+tracks installation and upgrade checks separately from live Run acceptance.
 
+[delivery-recovery]: ../adr/0004-delivery-and-state.md#updates-and-leases
 [roadmap-packages]: ../roadmap/v0-0-2.md#package-boundaries
 [roadmap-latency]: ../roadmap/v0-0-2.md#latency-checks
 [private-network-pairing]: ../roadmap/v0-0-3.md#private-network-pairing

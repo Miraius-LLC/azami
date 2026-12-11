@@ -39,18 +39,13 @@ dropping a column or activating an unreadable Event version, for a separate
 release after older servers are retired. See the
 [v0.0.3 migration follow-ups](../roadmap/v0-0-3.md#follow-up-milestones).
 
-For v0.0.2, stop the previous server and start the replacement against
-the same ledger. Startup applies declared, bounded additive migrations
-in one transaction before reporting ready. PostgreSQL uses lock and
-statement timeouts and SQLite uses a busy timeout, all derived from the
-startup migration budget. An unsuccessful migration rolls back schema
-and history changes. The previous compatible server can reopen the
-ledger without reversing a successful expansion.
-
-Verify that replacement with assignments and deliveries in flight
-preserves them without loss or duplication. Workers reconcile on
-reconnect within the supported version range established by the
-[protocol handshake](0003-protocol-transport-and-auth.md).
+Startup applies declared, bounded additive migrations in one
+transaction before reporting ready. PostgreSQL's lock and statement
+timeouts and SQLite's busy timeout use the same startup migration
+budget. An unsuccessful migration rolls back schema and history changes.
+The previous compatible server can reopen the Ledger after a successful
+expansion. See the [replacement procedure](../operations/server.md#database-and-startup)
+and [recovery rules](0004-delivery-and-state.md#updates-and-leases).
 
 ### Ledger and retention
 
@@ -63,9 +58,8 @@ use `REPEATABLE READ READ ONLY` and do not take the writer lock. Both
 backends use renewable reader leases to gate event kind and version activation.
 
 PostgreSQL also supports connections and migrations over a direct
-Supabase connection. The [second-machine Worker acceptance check with
-PostgreSQL 19](../release/v0-0-2.md#second-machine-acceptance-status)
-passed in the first placement required for v0.0.2.
+Supabase connection. See the [release record](../release/v0-0-2.md#second-machine-acceptance-status)
+for direct TLS acceptance on both backends.
 
 All Ledger backends follow the [Event envelope, Projection, and retention
 contract in ADR 0004](0004-delivery-and-state.md#phase-1-ledger-data).
@@ -85,8 +79,10 @@ Distribute azami through Homebrew, direct installation from GitHub
 Releases, and mise's `github:` backend. Direct installation supports
 archives with SHA-256 checksum verification. Name release
 assets with standard target triples. The first targets are x86-64 Linux
-and Arm64 macOS. Keep the source-built Homebrew formula until the
-release archives are public.
+and Arm64 macOS. The [release guide](../release.md#release-assets)
+describes the transition from the source-built Homebrew formula to
+checksummed archives. Check the [release record](../release/v0-0-2.md#release-verification)
+for installation and upgrade verification.
 
 Ship generic binaries and detect CPU features once at startup. Build
 releases with link-time optimization (LTO) and one code generation unit.
@@ -182,9 +178,8 @@ scraping. [Herdr's API and program status documentation](https://herdr.dev/core/
 
 ## Open questions
 
-- What database schema compatibility window should releases support,
-  and how will azami coordinate migrations during rolling replacement?
-- What expiration periods apply to each content class, and which limits
-  bound recall results?
+- How long should releases retain compatibility before a contract change?
+- What expiration periods apply to other content classes, and which
+  limits bound recall results?
 - Which workloads, datasets, and metrics should form the initial
   benchmark suite for storage, startup, and command latency?

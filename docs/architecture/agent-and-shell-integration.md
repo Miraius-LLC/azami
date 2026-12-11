@@ -25,8 +25,8 @@ the original display text and an absolute timestamp when resolvable.
 
 The CLI is the v0.0.2 interface for agents. See
 [Agent-first interface](../conventions/cli.md#agent-first-interface)
-for the command conventions. Use `azami install hooks` and
-`azami uninstall hooks` to manage Delivery Receipt hooks.
+for the command conventions and [Delivery receipt hooks](#delivery-receipt-hooks)
+for installation and removal.
 
 Interactive provider setup, skill installation, and MCP registration are
 planned. See [ADR 0006](../adr/0006-plugins.md#installation-and-updates)
@@ -56,13 +56,11 @@ the diagnostic identifies the partial result. Editors that do not use this lock
 can still change a file during the update, so finish editing before running
 either command.
 
-The handler receives the prompt through provider standard input. It
-forwards only the trailing Delivery frame and the observed session
-identifier over the Worker's owner-only Unix socket. Ordinary prompts
-produce no report. Missing Worker connectivity or a rejected report
-leaves the prompt and its outcome untouched. The Worker sends the token
-digest to the server using its enrolled Worker connection. The server
-must match its saved Delivery binding before recording `turn_started`.
+The handler forwards the trailing Delivery frame and observed session
+identifier to the local Worker. A missing Worker or failed local
+acceptance lets the prompt proceed and may leave the Delivery outcome
+unknown. See [Delivery and Report recovery](../adr/0004-delivery-and-state.md#updates-and-leases)
+for saving and resending accepted evidence.
 
 ## Claude Code native input on macOS
 

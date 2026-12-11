@@ -44,11 +44,30 @@ in the database and applies changes on the next request. v0.0.2 keeps
 the current Worker connection Lease in the server registry. See
 [Nodes and checks](../architecture/nodes-and-checks.md) for current
 Worker reports and the planned capacity Leases.
-Rolling replacement of a server or worker requires no global drain.
-The ledger preserves in-flight work, the handshake handles supported
-version skew, and reconnecting workers reconcile interrupted deliveries.
-Replacing a server while assignments and deliveries are in flight must
-preserve them without loss or duplication.
+
+For v0.0.2, stop the current server and start its replacement against the
+same Ledger and server origin. Active Runs can stay open during the brief
+connection gap. See [server deployment](../operations/server.md#database-and-startup)
+for migration and readiness checks.
+
+- **Delivery.** After a Worker subscribes in a new connection generation
+  and verifies the destination, the server scans for fenced offers from
+  earlier generations. It can offer the same Delivery again if the
+  Assignment remains open at the same binding and the Ledger contains
+  no input admission, Receipt, or deferral for that Delivery. The
+  previous generation can no longer obtain input admission for the
+  replaced offer. [Recovery](../../openspec/changes/add-message-delivery/specs/message-delivery/spec.md#scenario-recover-an-offer-after-replacing-the-server)
+  bounds the wait between offers. Uncertain input stays unconfirmed until
+  evidence or explicit Operator reconciliation resolves it.
+- **Receipt.** The Worker saves an accepted hook Receipt before
+  acknowledging it locally. It can resend the saved evidence after
+  reconnecting, using the original Command ID. See
+  [Native hook Receipts](#native-hook-receipts) for the evidence contract.
+- **Report.** The CLI can recover a Report whose submission was
+  interrupted. It reuses the original Command ID and intent, refreshing
+  the credential for the same Run, Member, and verified binding when
+  required. Handshake, backoff, credential refresh, and retries share the
+  [original unary deadline](../configuration.md#set-the-client-unary-deadline).
 
 The planned capacity Lease is a database row with an inspectable holder
 identity and expiry. Expired Leases are released automatically.
@@ -167,14 +186,11 @@ ID and digest with its Worker credential. The server matches them with
 the durable binding before recording `turn_started`. The native session
 ID is distinct from the opaque destination binding. Older Bind events
 remain readable without authorizing new native input or hook Receipts.
-A retry of an observed Receipt uses its original command ID. Uncertain
-input stays unconfirmed and reconciliation does not repeat submission.
+See [hook Receipt durability](../../openspec/changes/extend-run-lifecycle/design.md#v002-worker-hook-receipt-durability)
+for the persisted evidence, its limits, and when the Worker can replay it.
 
-Automated fixtures cover hook forwarding, durable binding, and Receipt
-replay after reconnect or restart. The
-[single-host acceptance record](../experiments/formation/single-host-acceptance.md#acceptance-status)
-links live Claude Code and Codex Receipts and an isolated recovery retest.
-Use the recorded result for each exercised route and restart condition.
+See the [release record](../release/v0-0-2.md#single-host-acceptance-results)
+for acceptance evidence by route and restart condition.
 
 ## Open questions
 

@@ -58,20 +58,25 @@ for Client and Worker credential handling.
 In v0.0.2, an Operator issues one-time Worker pairing input with
 `azami worker pairing`. A Worker enrolls with `azami worker join`, and the
 Operator can revoke a Worker registration with `azami worker revoke`.
+If enrollment saved the Worker credential but could not save the origin,
+follow the [Worker recovery instructions](../conventions/cli.md#setup-and-remote-access).
 The [Worker connection contract](../../openspec/changes/connect-workers-to-server/specs/worker-connection/spec.md)
 defines issuance, expiry, redemption, and revocation. Interactive
 `azami setup`, automatic Tailscale address selection, and Client pairing
 are planned. The design selects a detected Tailscale address first in setup
 and uses scoped credentials for enrollment.
 
-### Rolling replacement
+<a id="rolling-replacement"></a>
 
-Rolling replacement is the normal update path for the server and workers.
-Replacing either requires no global drain. Work state stays in the ledger,
-workers reconnect and reconcile interrupted deliveries, and the handshake
-handles version skew within the supported range. Replacing the server with
-assignments and deliveries in flight must preserve that work without losses
-or duplicates.
+### Server and Worker replacement
+
+Workers reconnect to the same server origin and negotiate the supported
+protocol version again. The handshake handles version skew within the
+supported range. See
+[Delivery and Report recovery](0004-delivery-and-state.md#updates-and-leases)
+for the work that can resume after reconnecting and
+[server deployment](../operations/server.md#database-and-startup) for
+replacement and readiness instructions.
 
 ## Alternatives
 
@@ -88,6 +93,5 @@ or duplicates.
 
 ## Open questions
 
-- Which receipts and ledger entries are exchanged during delivery reconciliation?
 - What pairing input and revocation semantics should the future Client
   enrollment flow use? The Worker contract defines these for Worker pairing.

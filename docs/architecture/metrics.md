@@ -18,10 +18,12 @@ from a sidecar sharing the server container's network namespace.
 | Metric | Type | Labels and values | Source and meaning |
 | --- | --- | --- | --- |
 | `azami_server_readiness_checks_total` | Counter | `outcome` = `ready`, `unavailable` | Completed `GET /readyz` responses by final outcome. |
-| `azami_server_ledger_checks_total` | Counter | `outcome` = `ready`, `unavailable` | Completed ledger reachability probes from readiness requests. A failed probe or timeout is unavailable. A readiness request that skips the ledger does not update this family. |
+| `azami_server_ledger_checks_total` | Counter | `outcome` = `ready`, `unavailable` | Completed ledger reachability probes from readiness requests. A failed probe or timeout is unavailable. Readiness can skip this probe while starting, draining, or without a current Ledger reader lease. These requests do not update this family. |
 
 Both series in each family start at zero after a server restart. Scraping
-returns the current counters without querying the ledger.
+returns the current counters without querying the Ledger. See
+[server readiness](../operations/server.md#database-and-startup) for
+probe behavior and troubleshooting.
 
 ### Planned collection
 

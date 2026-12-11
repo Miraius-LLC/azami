@@ -73,6 +73,7 @@ The terms under **Avoid** can have other meanings in their own contexts.
   The server serves a revisioned **observation projection** to clients.
 - **Command ID** identifies a command across retries. Matching retries
   preserve the original actor and intent and can retrieve a committed result.
+  See [recovery after replacement](docs/adr/0004-delivery-and-state.md#updates-and-leases).
 
 ## Configuration and language
 
@@ -115,8 +116,9 @@ The terms under **Avoid** can have other meanings in their own contexts.
   **Avoid** ACK, read receipt, or delivered flag as names for a Receipt.
 - **Lease** is a temporary claim with a recorded holder and expiry time.
   A **Ledger reader lease** keeps a server in the set of readers that must
-  support a new Event version before activation. An **input admission** is a one-time permit
-  for a Delivery. Its expiry lets the Operator abandon unresolved input
+  support a new Event version before activation. Readiness also depends on
+  a current lease. An **input admission** is a one-time permit for a
+  Delivery. Its expiry lets the Operator abandon unresolved input
   explicitly. The admission can still require reconciliation after expiry.
 
   **Avoid** permanent lock or session as names for a Lease.
@@ -130,7 +132,9 @@ The terms under **Avoid** can have other meanings in their own contexts.
   **Avoid** transcript or current-state table as names for the Ledger.
 - **Report** records progress or a result for an Assignment. The Run
   retains its identity, kind, and author in the Ledger. Report text is
-  stored separately and expires 30 days after the recorded Event time.
+  stored separately. The
+  [Ledger retention policy](docs/adr/0004-delivery-and-state.md#phase-1-ledger-data)
+  defines when the body expires and which facts remain.
 - **Projection** is a view derived from Events, such as the current status of
   an Assignment. azami can rebuild a Projection from the Ledger.
 
