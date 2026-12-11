@@ -4660,6 +4660,101 @@ fn run_hook_settings(fixture: &ServerConfigFixture, verb: &str) -> std::process:
         .unwrap()
 }
 
+#[cfg(unix)]
+const UNVERIFIED_LEGACY_RECEIPT_HOOK: &str = r#"{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"'/missing/azami' hook-receipt >/dev/null 2>&1 || :"}]}]}}"#;
+
+#[cfg(unix)]
+#[test]
+fn retained_legacy_hook_warns_in_the_selected_language_or_json_result() {
+    let fixture = ServerConfigFixture::new("unverified-hook-output");
+    fixture.write("claude/settings.json", UNVERIFIED_LEGACY_RECEIPT_HOOK);
+    let paths = || {
+        let mut command = fixture.azami();
+        command
+            .env("HOME", fixture.0.join("home"))
+            .env("CLAUDE_CONFIG_DIR", fixture.0.join("claude"))
+            .env("CODEX_HOME", fixture.0.join("codex"));
+        command
+    };
+    for (language, expected) in [
+        ("en", "unverified legacy receipt hook"),
+        ("ja", "旧形式の受領フックを保持"),
+    ] {
+        let output = paths()
+            .args(["--lang", language, "uninstall", "hooks"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(expected),
+            "{output:?}"
+        );
+    }
+    let output = paths()
+        .args(["--lang", "ja", "--json", "uninstall", "hooks"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let result = std::str::from_utf8(&output.stdout).unwrap();
+    assert_eq!(result.lines().count(), 1, "{result}");
+    assert!(
+        result.starts_with(r#"{"result":{"warnings":[{"#),
+        "{result}"
+    );
+    assert_eq!(
+        result
+            .matches(r#""code":"unverified_legacy_receipt_hook""#)
+            .count(),
+        1,
+        "{result}"
+    );
+    let settings = fixture.0.join("claude/settings.json");
+    assert!(
+        result.contains(&format!(r#""settings_file":"{}""#, settings.display())),
+        "{result}"
+    );
+    assert!(
+        result.contains(r#""message":"An unverified legacy receipt hook"#),
+        "{result}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(settings).unwrap(),
+        UNVERIFIED_LEGACY_RECEIPT_HOOK
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn hook_settings_conflict_keeps_stderr_as_one_json_diagnostic() {
+    let fixture = ServerConfigFixture::new("unverified-hook-conflict");
+    fixture.write("claude/settings.json", UNVERIFIED_LEGACY_RECEIPT_HOOK);
+    fixture.write("codex/hooks.json", "{}");
+    let lock = std::fs::File::create(fixture.0.join("codex/.azami-hooks.json.lock")).unwrap();
+    lock.try_lock().unwrap();
+    let output = fixture
+        .azami()
+        .env("HOME", fixture.0.join("home"))
+        .env("CLAUDE_CONFIG_DIR", fixture.0.join("claude"))
+        .env("CODEX_HOME", fixture.0.join("codex"))
+        .args(["--json", "install", "hooks"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    let diagnostic = std::str::from_utf8(&output.stderr).unwrap();
+    assert_eq!(diagnostic.lines().count(), 1, "{diagnostic}");
+    assert!(
+        diagnostic.starts_with('{') && diagnostic.ends_with("}\n"),
+        "{diagnostic}"
+    );
+    assert!(
+        diagnostic.contains(r#""code":"hook_settings_conflict""#),
+        "{diagnostic}"
+    );
+}
+
 #[test]
 fn hook_install_does_not_replace_an_invalid_config() {
     let fixture = ServerConfigFixture::new("invalid-hooks");

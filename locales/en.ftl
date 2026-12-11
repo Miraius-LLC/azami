@@ -56,6 +56,7 @@ cli-error-hook-uninstall-failed = Could not safely remove the Azami receipt hook
 cli-error-hook-uninstall-partial = The Claude Code receipt hook was removed. The Codex receipt hook could not be removed.
 cli-error-hook-settings-conflict = The hook settings changed or another writer is updating them. Retry after the other update finishes.
 cli-error-hook-settings-conflict-partial = The Claude Code settings were updated. The Codex settings changed or another writer is updating them. Retry after the other update finishes.
+cli-warning-unverified-legacy-receipt-hook = An unverified legacy receipt hook was kept in { $path }. If it belongs to Azami, run the command with the original Azami executable or review the hook before removing it manually.
 cli-error-report-input = Provide non-empty UTF-8 report text on standard input.
 cli-assigned = Recorded Assignment { $id } (command { $command }).
 cli-reported = Recorded Report { $id } (command { $command }).

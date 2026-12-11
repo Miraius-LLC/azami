@@ -27,6 +27,7 @@ pub use formation::{
     end_run, member_client, operator_client, write_member_status, write_run_end_result,
     write_run_status,
 };
+pub use hook_settings::HookSettingsResult;
 pub use output::{SuccessReport, write_json};
 
 const JSON_OPTION: &str = "json";
@@ -465,7 +466,9 @@ mod tests {
 }
 
 /// Register the Azami receipt handler in both provider settings files.
-pub fn install_agent_hooks(codex_socket: Option<&std::path::Path>) -> Result<(), Failure> {
+pub fn install_agent_hooks(
+    codex_socket: Option<&std::path::Path>,
+) -> Result<HookSettingsResult, Failure> {
     hook_settings::install_agent_hooks(codex_socket)
 }
 
@@ -485,7 +488,7 @@ pub fn record_codex_hook_failure(home: &std::path::Path, diagnostic: &str) -> st
 }
 
 /// Remove Azami-managed receipt handlers from both provider settings files.
-pub fn uninstall_agent_hooks() -> Result<(), Failure> {
+pub fn uninstall_agent_hooks() -> Result<HookSettingsResult, Failure> {
     hook_settings::uninstall_agent_hooks()
 }
 

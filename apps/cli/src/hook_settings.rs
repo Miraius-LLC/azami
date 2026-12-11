@@ -7,9 +7,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use azami_i18n::MessageValue;
 use serde_json::{Value, json};
 
-use crate::{Failure, HOOK_RECEIPT_COMMAND};
+use crate::{Failure, HOOK_RECEIPT_COMMAND, Language, SuccessReport, catalog, write_json};
 
 const LEGACY_COMMAND: &str = "azami hook-receipt";
 const COMMAND_TAIL: &str = " hook-receipt >/dev/null 2>&1 || :";
@@ -296,10 +297,60 @@ struct Change {
     replacement: Vec<u8>,
 }
 
+/// Settings whose unverified legacy receipt hooks were preserved.
+#[derive(Debug, Default)]
+pub struct HookSettingsResult {
+    unverified_legacy: Vec<PathBuf>,
+}
+
+impl HookSettingsResult {
+    /// Write localized guidance to the terminal or warnings in a JSON success record.
+    ///
+    /// # Errors
+    /// Returns an error if the command result cannot be written.
+    pub fn write(&self, mut output: impl Write, json: bool, language: Language) -> io::Result<()> {
+        if json {
+            let result = (!self.unverified_legacy.is_empty()).then(|| {
+                let warnings: Vec<_> = self
+                    .unverified_legacy
+                    .iter()
+                    .map(|path| {
+                        json!({
+                            "code": "unverified_legacy_receipt_hook",
+                            "settings_file": path.to_string_lossy(),
+                            "message": legacy_hook_warning(Language::English, path),
+                        })
+                    })
+                    .collect();
+                json!({ "warnings": warnings })
+            });
+            return write_json(output, &SuccessReport { result });
+        }
+        for path in &self.unverified_legacy {
+            writeln!(output, "{}", legacy_hook_warning(language, path))?;
+        }
+        Ok(())
+    }
+}
+
+fn legacy_hook_warning(language: Language, path: &Path) -> String {
+    let path = format!("{path:?}");
+    let values = [("path", MessageValue::Text(&path))];
+    let render = |language| {
+        catalog::cached_product_catalog(language)?
+            .render("cli-warning-unverified-legacy-receipt-hook", &values)
+            .ok()
+    };
+    render(language)
+        .or_else(|| render(Language::English))
+        .unwrap_or_else(|| format!("Unverified legacy receipt hook kept in {path}."))
+}
+
 fn prepare(
     path: &Path,
     action: Action<'_>,
     executable: Option<&Path>,
+    result: &mut HookSettingsResult,
 ) -> Result<Option<Change>, Failure> {
     let failure = || action.failure(false);
     let original = read_settings(path).map_err(|_| failure())?;
@@ -310,10 +361,7 @@ fn prepare(
     };
     let edit = edit(settings, action, executable).map_err(|_| failure())?;
     if edit.unverified_legacy {
-        let _ = writeln!(
-            io::stderr().lock(),
-            "Unverified legacy receipt hook kept in {path:?}. Use the original Azami executable to migrate an Azami hook, or review the entry before removing it manually."
-        );
+        result.unverified_legacy.push(path.to_owned());
     }
     let Some(settings) = edit.replacement else {
         return Ok(None);
@@ -400,9 +448,10 @@ fn apply_to_files(
     [claude_action, codex_action]: [Action<'_>; 2],
     executable: Option<&Path>,
     mut publish: impl FnMut(&Path, &Change) -> Result<(), PublishError>,
-) -> Result<(), Failure> {
-    let claude_change = prepare(claude, claude_action, executable)?;
-    let codex_change = prepare(codex, codex_action, executable)?;
+) -> Result<HookSettingsResult, Failure> {
+    let mut result = HookSettingsResult::default();
+    let claude_change = prepare(claude, claude_action, executable, &mut result)?;
+    let codex_change = prepare(codex, codex_action, executable, &mut result)?;
     if let Some(change) = &claude_change {
         publish(claude, change).map_err(|error| claude_action.publish_failure(error, false))?;
     }
@@ -410,7 +459,7 @@ fn apply_to_files(
         publish(codex, change)
             .map_err(|error| codex_action.publish_failure(error, claude_change.is_some()))?;
     }
-    Ok(())
+    Ok(result)
 }
 
 fn provider_paths() -> Option<(std::path::PathBuf, std::path::PathBuf)> {
@@ -427,7 +476,9 @@ fn provider_paths() -> Option<(std::path::PathBuf, std::path::PathBuf)> {
     ))
 }
 
-pub(super) fn install_agent_hooks(codex_socket: Option<&Path>) -> Result<(), Failure> {
+pub(super) fn install_agent_hooks(
+    codex_socket: Option<&Path>,
+) -> Result<HookSettingsResult, Failure> {
     let (claude, codex) = provider_paths().ok_or(Failure::HookInstallFailed)?;
     let executable = std::env::current_exe().map_err(|_| Failure::HookInstallFailed)?;
     let legacy_executable = executable.canonicalize().ok();
@@ -448,7 +499,7 @@ pub(super) fn install_agent_hooks(codex_socket: Option<&Path>) -> Result<(), Fai
     )
 }
 
-pub(super) fn uninstall_agent_hooks() -> Result<(), Failure> {
+pub(super) fn uninstall_agent_hooks() -> Result<HookSettingsResult, Failure> {
     let (claude, codex) = provider_paths().ok_or(Failure::HookUninstallFailed)?;
     let executable = std::env::current_exe()
         .and_then(|executable| executable.canonicalize())

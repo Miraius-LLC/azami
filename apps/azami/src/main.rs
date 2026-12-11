@@ -8,9 +8,9 @@ use std::{
 };
 
 use azami_cli::{
-    AssignSubcommand, AssignmentCommand, Command, ConfigCommand, Failure, Language, LocalConfig,
-    MemberArgs, ServerCommand, SuccessReport, WorkerCommand, explain_config, member_client,
-    operator_client, write_json, write_member_status, write_run_status,
+    AssignSubcommand, AssignmentCommand, Command, ConfigCommand, Failure, HookSettingsResult,
+    Language, LocalConfig, MemberArgs, ServerCommand, SuccessReport, WorkerCommand, explain_config,
+    member_client, operator_client, write_json, write_member_status, write_run_status,
 };
 use azami_client::{Client, ClientError, Credential};
 use azami_config::{
@@ -116,6 +116,8 @@ async fn run_invocation(invocation: azami_cli::ParsedInvocation) -> ExitCode {
                 | Command::Assign(_)
                 | Command::Report(_)
                 | Command::Inbox(_)
+                | Command::Install { .. }
+                | Command::Uninstall { .. }
                 | Command::HookReceipt
         ))
     );
@@ -313,13 +315,30 @@ async fn run(
             let socket = Some(validated_receipt_socket_path(Failure::HookInstallFailed)?);
             #[cfg(not(unix))]
             let socket: Option<PathBuf> = None;
-            azami_cli::install_agent_hooks(socket.as_deref())
+            write_hook_settings_result(
+                azami_cli::install_agent_hooks(socket.as_deref())?,
+                json,
+                language,
+            )
         }
         Command::Uninstall {
             target: azami_cli::UninstallTarget::Hooks,
-        } => azami_cli::uninstall_agent_hooks(),
+        } => write_hook_settings_result(azami_cli::uninstall_agent_hooks()?, json, language),
         Command::HookReceipt => Ok(()),
     }
+}
+
+fn write_hook_settings_result(
+    result: HookSettingsResult,
+    json: bool,
+    language: Language,
+) -> Result<(), Failure> {
+    if json {
+        result.write(io::stdout().lock(), json, language)
+    } else {
+        result.write(io::stderr().lock(), json, language)
+    }
+    .map_err(Failure::OutputFailed)
 }
 
 fn capture_config_environment<T>(

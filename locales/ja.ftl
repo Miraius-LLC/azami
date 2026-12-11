@@ -56,6 +56,7 @@ cli-error-hook-uninstall-failed = Azami の受領フックを安全に削除で�
 cli-error-hook-uninstall-partial = Claude Code の受領フックは削除されました。Codex の受領フックは削除できませんでした。
 cli-error-hook-settings-conflict = フックの設定が変更されたか、別の処理が更新中です。更新が終わってからやり直してください。
 cli-error-hook-settings-conflict-partial = Claude Code の設定は更新済みです。Codex の設定が変更されたか、別の処理が更新中です。更新が終わってからやり直してください。
+cli-warning-unverified-legacy-receipt-hook = { $path } にある、出所を確認できない旧形式の受領フックを保持しました。Azami のフックであれば、元の Azami の実行ファイルでこのコマンドを実行するか、設定を確認してから手動で削除してください。
 cli-error-report-input = 空でない UTF-8 の報告本文を標準入力に渡してください。
 cli-assigned = Assignment { $id } を記録しました（command { $command }）。
 cli-reported = Report { $id } を記録しました（command { $command }）。
