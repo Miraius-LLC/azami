@@ -993,7 +993,10 @@ mod tests {
                 (
                     true,
                     async || {
-                        request_stop.take().unwrap().send(()).unwrap();
+                        let Some(request_stop) = request_stop.take() else {
+                            return pending().await;
+                        };
+                        request_stop.send(()).unwrap();
                         match delivery_id {
                             Some(delivery_id) => Ok(RecordDeliveryReceiptRequest {
                                 receipt: azami_client::DeliveryReceipt {
