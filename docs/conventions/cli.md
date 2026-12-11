@@ -230,10 +230,10 @@ address selection, and Client pairing are planned. See the
 
 ## Installation and updates
 
-`azami install hooks` installs the local delivery receipt hooks for Claude
-Code and Codex. Run `azami uninstall hooks` to remove Azami's receipt
-handlers. Both commands preserve unrelated JSON settings; formatting may change. Removal succeeds
-without writing when there are no Azami receipt handlers.
+See [Delivery receipt hooks](../architecture/agent-and-shell-integration.md#delivery-receipt-hooks)
+for the `azami install hooks` and `azami uninstall hooks` procedures
+and their effects on provider settings. Removal succeeds without rewriting
+provider settings when there are no Azami receipt handlers.
 
 Plugin, skill, and MCP installation targets, plugin management under
 `azami config`, and the `update` command are planned.
