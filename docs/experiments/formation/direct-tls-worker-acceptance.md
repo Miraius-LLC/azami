@@ -211,3 +211,62 @@ experimental certificate copies, and experiment credentials were
 removed. The Worker host retained its existing Claude Code and Codex
 logins. Its normal hook settings contained no azami receipt hook after
 cleanup.
+
+## VM deployment and live replacement
+
+This December 11–12, 2026 exercise used a Linux amd64 VM, a containerized
+server, a PostgreSQL 19 Ledger, and separate Linux and macOS Worker
+fixtures. The clients connected directly to the VM over a private network.
+
+| Stage | Observed result |
+| --- | --- |
+| 1. Initial deployment | The server at `449b1a77` reached readiness after its container could resolve the database hostname. The readiness command exited 0. |
+| 2. Direct TLS | Both clients verified the certificate and hostname, negotiated TLS 1.3 and ALPN `h2`, and received HTTP/2 401 before authentication and 200 after Operator authentication. Both Workers reported current panes. Each network probe took a direct route, with a 2 ms round trip from Linux and 1 ms from macOS. |
+| 3. First live replacement | The server moved from `449b1a77` to `e3b1c5ce`. Readiness returned in 13.04 s. All 25 compared Ledger rows for two continuing Runs matched before and after, including session bindings and input admissions. Receipt counts and CLI status matched. Peak server RSS was 17,904 KiB. |
+| Final live replacement | The server moved from `e3b1c5ce` to `1bfe00ec`. Readiness returned in 9.81 s. All 39 compared Ledger rows across three continuing Runs matched by hash. The ended Run still had 12 rows, and CLI status matched before and after. Peak server RSS was 18,284 KiB. |
+
+Each replacement time covers one stop request through successful
+readiness, including backup. Each peak RSS refers to the server in that
+replacement. The timings describe two live exercises at different
+revisions. The round trips are single direct-route observations per
+client and measure the network path only.
+
+At `449b1a77`, Codex answered but produced no `turn_started` Receipt, and
+Claude Code in bypass mode held the peer Message. After the first
+replacement, Workers aligned at `e3b1c5ce`. Default-permission Claude
+Code completed the lifecycle. The Codex pane reused its earlier hook
+and reproduced the missing Receipt.
+
+### Final acceptance at 1bfe00ec
+
+The server and both Workers ran `1bfe00ec`, and the final test panes used
+receipt hooks installed from the same revision.
+
+| Agent and mode | Result |
+| --- | --- |
+| Codex | The installed hook targeted the registered Worker's socket. One input and one exact response produced one `turn_started` Receipt from `agent_hook`. The report was saved and read, the Assignment closed, and the Run ended. |
+| Claude Code, default permissions | The pane accepted one input and returned one exact response without approval. A matching `turn_started` Receipt and report were recorded. A fixture pane identity conflict required replacing the coordinator for report readback and close. The original Assignment closed without another Delivery, and the Run ended. |
+| Claude Code, bypass permissions | Operator status and coordinator inbox gave conditional approval guidance for the held Delivery. The first two dialogs expired. The Operator approved the original held Message of a subsequent Delivery once. That Delivery produced one input, one exact response, and one `turn_started` Receipt. The report was saved and read, the Assignment closed, and the Run ended. |
+
+### Unresolved observations and retained Runs
+
+- After both bypass dialogs expired in Claude Code, the corresponding
+  Deliveries stayed pending as `handoff_outcome_unknown` in azami. The
+  approval guidance remained visible in Operator status and in the
+  retry's coordinator inbox. The Ledger-backed status sequence stayed
+  unchanged for both Runs, and neither Delivery acquired a Receipt or
+  a recorded abandonment. The assignee inboxes showed the original
+  Assignments with no expiry notice. Claude Code 2.1.345 describes a
+  five-minute default in its built-in guidance. The actual expiry intervals
+  were not measured.
+- After the fixture coordinator was reseated in the default-permission
+  trial, the coordinator inbox for the first expired bypass Run returned
+  `client_member_credential_rejected` (exit 15). Its post-expiry
+  coordinator view remains unconfirmed.
+- Codex requested review of changed hooks after reinstallation. The
+  acceptance pane trusted the updated receipt hook before delivery.
+  A separate pane reported three new or changed hooks and was left
+  awaiting review.
+- Five Runs remained open, each with one pending Delivery. Three were
+  held across the replacements, and two were from the expired bypass
+  attempts.
