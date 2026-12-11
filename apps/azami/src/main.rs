@@ -211,26 +211,14 @@ async fn run(
             let settings = configuration.resolve()?;
             args.execute_with(
                 async |request| {
-                    let budget = if request.command_id.trim().is_empty() {
-                        settings.non_replayable_unary_deadline_ms()
-                    } else {
-                        settings.unary_deadline_ms.value
-                    };
-                    let deadline = tokio::time::Instant::now()
-                        .checked_add(std::time::Duration::from_millis(budget.get()))
-                        .ok_or(Failure::MemberConnection(ClientError::InvalidConfiguration))?;
+                    use std::time::Duration;
+
                     let mut binding = None;
-                    let client = connect_member_for_report(
-                        &actor,
-                        &configuration.pane,
-                        &settings,
-                        &mut binding,
-                        deadline,
-                    )
-                    .await?;
-                    client
-                        .submit_report_with_refresh_until(request, deadline, async || {
-                            let mut binding = binding.clone();
+                    Client::submit_report_with_member(
+                        request,
+                        Duration::from_millis(settings.non_replayable_unary_deadline_ms().get()),
+                        Duration::from_millis(settings.unary_deadline_ms.value.get()),
+                        async || {
                             configured_member_connection(
                                 &actor,
                                 &configuration.pane,
@@ -238,15 +226,15 @@ async fn run(
                                 &mut binding,
                             )
                             .await
-                            .map_err(|failure| match failure {
-                                Failure::MemberConnection(ClientError::DeadlineExceeded)
-                                | Failure::MemberPreparationTimedOut => ClientError::Unavailable,
-                                Failure::MemberConnection(error) => error,
-                                _ => ClientError::MemberCredentialRejected,
-                            })
-                        })
-                        .await
-                        .map_err(Failure::MemberConnection)
+                        },
+                        |failure| match failure {
+                            Failure::MemberConnection(error) => *error,
+                            Failure::MemberPreparationTimedOut => ClientError::DeadlineExceeded,
+                            _ => ClientError::MemberCredentialRejected,
+                        },
+                        Failure::MemberConnection,
+                    )
+                    .await
                 },
                 io::stdin().lock(),
                 io::stdout().lock(),
@@ -418,41 +406,6 @@ async fn configured_member_client(_: &MemberArgs) -> Result<Client, Failure> {
     Err(Failure::MemberConnection(
         ClientError::MemberCredentialRejected,
     ))
-}
-
-#[cfg(unix)]
-async fn connect_member_for_report(
-    actor: &MemberArgs,
-    pane: &TargetId,
-    settings: &ResolvedSettings<'_>,
-    binding: &mut Option<MemberConnectionBinding>,
-    deadline: tokio::time::Instant,
-) -> Result<Client, Failure> {
-    use std::time::Duration;
-    use tokio::time::{Instant, sleep, timeout_at};
-
-    let mut delay = Duration::from_millis(100);
-    loop {
-        match timeout_at(
-            deadline,
-            configured_member_connection(actor, pane, settings, binding),
-        )
-        .await
-        {
-            Ok(Err(
-                Failure::MemberConnection(ClientError::Unavailable | ClientError::DeadlineExceeded)
-                | Failure::MemberPreparationTimedOut,
-            )) => {
-                sleep(delay.min(deadline.saturating_duration_since(Instant::now()))).await;
-                delay = (delay * 2).min(Duration::from_secs(1));
-            }
-            Ok(result) => return result,
-            Err(_) => return Err(Failure::MemberConnection(ClientError::DeadlineExceeded)),
-        }
-        if Instant::now() >= deadline {
-            return Err(Failure::MemberConnection(ClientError::DeadlineExceeded));
-        }
-    }
 }
 
 #[cfg(unix)]

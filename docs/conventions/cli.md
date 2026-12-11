@@ -195,6 +195,12 @@ Server replacement, the CLI can retry the same Report. It obtains a
 fresh credential for the same Member when the Server no longer accepts
 the old token and the original local binding can be verified. A Report
 already recorded under that command ID returns its original report ID.
+The shared client uses one deadline for Member preparation, submission,
+and recovery. If automatic recovery stops and the diagnostic supplies a
+retry command, pass the original Report body on standard input. The
+diagnostic includes the original command ID and arguments and leaves
+the body private. To check the recorded outcome first, use
+`azami assign reports ASSIGNMENT --run RUN --as-member MEMBER`.
 See the [unary deadline](../configuration.md#set-the-client-unary-deadline)
 for the time available for recovery.
 

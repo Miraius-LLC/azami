@@ -1708,6 +1708,97 @@ async fn member_status_bounds_a_stalled_herdr_observation() {
     );
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn report_retry_diagnostic_requires_the_original_stdin() {
+    use std::{io::Write as _, process::Stdio, time::Duration};
+
+    use tokio::{net::UnixListener, time::timeout};
+
+    let fixture = ServerConfigFixture::new("report-retry-stdin");
+    fixture.write(
+        "xdg/azami/config.toml",
+        "version = 1\nserver_url = 'http://127.0.0.1:1'\n[client]\nunary_deadline_ms = 500\n",
+    );
+    let socket_directory = tempfile::tempdir().unwrap();
+    let socket = socket_directory.path().join("herdr.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let body = "A private report body";
+    let next = "azami report --run='fixture-run' --as-member='fixture-member' --assignment='fixture-assignment' --kind=result --command-id='fixture-report'";
+    let english = "pass the original Report body on standard input";
+
+    for (format, guidance) in [
+        (&["--lang", "en"][..], english),
+        (
+            &["--lang", "ja"][..],
+            "元と同じ Report 本文を標準入力で渡してください",
+        ),
+        (&["--lang", "ja", "--json"][..], english),
+    ] {
+        let mut child = fixture
+            .azami()
+            .args(format)
+            .args([
+                "report",
+                "--run",
+                "fixture-run",
+                "--as-member",
+                "fixture-member",
+                "--assignment",
+                "fixture-assignment",
+                "--kind",
+                "result",
+                "--command-id",
+                "fixture-report",
+            ])
+            .env("HERDR_PANE_ID", "fixture-pane")
+            .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(body.as_bytes())
+            .unwrap();
+
+        let mut output = tokio::task::spawn_blocking(move || child.wait_with_output().unwrap());
+        let (connection, _) = timeout(Duration::from_secs(5), listener.accept())
+            .await
+            .expect("the Report should start Member preparation")
+            .unwrap();
+        // Keep the observation pending until the shared Report deadline expires.
+        let result = timeout(Duration::from_secs(3), &mut output).await;
+        drop(connection);
+        let output = match result {
+            Ok(output) => output.unwrap(),
+            Err(_) => {
+                output.await.unwrap();
+                panic!("the Report should time out while preparation is pending");
+            }
+        };
+        assert_eq!(output.status.code(), Some(7), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        if format.contains(&"--json") {
+            for field in [
+                r#""code":"client_deadline_exceeded""#,
+                r#""retry_safe":true"#,
+                &format!(r#""next_commands":["{next}"]"#),
+            ] {
+                assert!(stderr.contains(field), "{stderr}");
+            }
+        } else {
+            assert_failure(stderr.as_bytes(), "client_deadline_exceeded", true, next);
+        }
+        assert!(stderr.contains(guidance), "{stderr}");
+        assert!(!stderr.contains(body), "{stderr}");
+    }
+}
+
 mod worker_connection {
 
     use std::{net::TcpListener, path::PathBuf, time::Duration};

@@ -165,6 +165,7 @@ cli-error-member-preparation-timeout = Member 資格情報の準備がタイム�
 cli-error-client-deadline-exceeded = サーバー呼び出しが期限を超えました。
 cli-error-client-unavailable = サーバーは一時的に利用できません。
 cli-error-client-outcome-unknown = サーバーが操作を適用した可能性があります。記録された結果を確認してください。
+cli-error-report-retry-stdin = 再試行するときは、元と同じ Report 本文を標準入力で渡してください。
 cli-error-client-endpoint-rejected = サーバーの接続先が拒否されました。
 cli-error-client-tls-failed = サーバーとの TLS 接続を検証できませんでした。
 cli-error-client-authentication-failed = サーバーが Client または Worker の資格情報を拒否しました。

@@ -158,8 +158,9 @@ against the same deployment.
 #### Scenario: Recover initial Member preparation during server replacement
 
 - **WHEN** Report starts while the server or its Worker observation is temporarily unavailable
-- **THEN** the CLI retries Member preparation for the original binding and sends the original Report with the same command ID
-- **AND** preparation, submission, and recovery use one deadline
+- **THEN** the shared client retries Member preparation and sends the original Report with the same command ID
+- **AND** the CLI verifies the original binding each time it prepares a Member credential
+- **AND** the shared client applies one deadline and stage-specific retry policies to preparation, submission, and recovery
 
 #### Scenario: Recover a Report after server replacement
 
@@ -173,7 +174,7 @@ against the same deployment.
 
 - **WHEN** automatic recovery of a Report with a command ID expires or leaves the outcome unknown
 - **THEN** the CLI marks retry as safe and returns the Report command with the original command ID and arguments
-- **AND** the caller supplies the original Report body on standard input
+- **AND** the diagnostic instructs the caller to supply the original Report body on standard input without exposing that body
 
 #### Scenario: Stop after a deadline without a retry guarantee
 

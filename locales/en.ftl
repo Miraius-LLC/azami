@@ -165,6 +165,7 @@ cli-error-member-preparation-timeout = Preparing the Member credential timed out
 cli-error-client-deadline-exceeded = The server call exceeded its deadline.
 cli-error-client-unavailable = The server is temporarily unavailable.
 cli-error-client-outcome-unknown = The server may have applied the command. Inspect its outcome.
+cli-error-report-retry-stdin = When retrying, pass the original Report body on standard input.
 cli-error-client-endpoint-rejected = The server origin was rejected.
 cli-error-client-tls-failed = The server TLS connection could not be verified.
 cli-error-client-authentication-failed = The server rejected the Client or Worker credential.

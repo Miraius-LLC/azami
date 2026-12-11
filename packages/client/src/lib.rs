@@ -1386,6 +1386,57 @@ impl Client {
             .await
     }
 
+    /// Prepare a Member and submit a Report within one client-owned deadline.
+    ///
+    /// The preparation callback must verify the same Run, Member, and local
+    /// binding on every call. The caller classifies its preparation failures
+    /// for recovery while retaining their original diagnostics before dispatch.
+    pub async fn submit_report_with_member<E>(
+        request: SubmitReportRequest,
+        unary_budget: Duration,
+        replayable_unary_budget: Duration,
+        mut prepare_member: impl AsyncFnMut() -> Result<Self, E>,
+        classify_preparation: impl Fn(&E) -> ClientError,
+        map_client_error: impl Fn(ClientError) -> E,
+    ) -> Result<SubmitReportResponse, E> {
+        let policy = ReplayPolicy::Report {
+            has_command_id: !request.command_id.trim().is_empty(),
+        };
+        let budget = if policy.permits_replay(HIGHEST_WIRE_VERSION) {
+            replayable_unary_budget
+        } else {
+            unary_budget
+        };
+        let deadline = deadline_after(budget).map_err(&map_client_error)?;
+        let client = retry_unavailable_with_backoff(
+            deadline,
+            Duration::from_millis(100),
+            Duration::from_secs(1),
+            async |_| match timeout_at(deadline, prepare_member()).await {
+                Ok(Err(error)) if retryable_report_preparation(classify_preparation(&error)) => {
+                    Err(ClientError::Unavailable)
+                }
+                Ok(result) => Ok(result),
+                Err(_) => Err(ClientError::DeadlineExceeded),
+            },
+        )
+        .await
+        .map_err(&map_client_error)??;
+        client
+            .submit_report_with_refresh_until(request, deadline, async || {
+                prepare_member().await.map_err(|error| {
+                    let error = classify_preparation(&error);
+                    if retryable_report_preparation(error) {
+                        ClientError::Unavailable
+                    } else {
+                        error
+                    }
+                })
+            })
+            .await
+            .map_err(map_client_error)
+    }
+
     /// Recover a Report within an existing deadline, including when initial
     /// Member preparation already consumed part of the caller's budget.
     ///
@@ -1394,7 +1445,7 @@ impl Client {
         &self,
         request: SubmitReportRequest,
         deadline: Instant,
-        refresh: impl AsyncFn() -> Result<Self, ClientError>,
+        mut refresh: impl AsyncFnMut() -> Result<Self, ClientError>,
     ) -> Result<SubmitReportResponse, ClientError> {
         let has_command_id = !request.command_id.trim().is_empty();
         let policy = ReplayPolicy::Report { has_command_id };
@@ -1739,9 +1790,25 @@ impl Client {
 
 async fn retry_unavailable<T>(
     deadline: Instant,
+    attempt: impl AsyncFnMut(Instant) -> Result<T, ClientError>,
+) -> Result<T, ClientError> {
+    retry_unavailable_with_backoff(deadline, UNARY_RETRY_DELAY, MAX_UNARY_RETRY_DELAY, attempt)
+        .await
+}
+
+fn retryable_report_preparation(error: ClientError) -> bool {
+    matches!(
+        error,
+        ClientError::Unavailable | ClientError::DeadlineExceeded
+    )
+}
+
+async fn retry_unavailable_with_backoff<T>(
+    deadline: Instant,
+    mut delay: Duration,
+    max_delay: Duration,
     mut attempt: impl AsyncFnMut(Instant) -> Result<T, ClientError>,
 ) -> Result<T, ClientError> {
-    let mut delay = UNARY_RETRY_DELAY;
     loop {
         if Instant::now() >= deadline {
             return Err(ClientError::DeadlineExceeded);
@@ -1750,7 +1817,7 @@ async fn retry_unavailable<T>(
             Err(ClientError::Unavailable) => {
                 let pause = delay.min(deadline.saturating_duration_since(Instant::now()));
                 sleep(pause).await;
-                delay = (delay * 2).min(MAX_UNARY_RETRY_DELAY);
+                delay = (delay * 2).min(max_delay);
             }
             result => return result,
         }

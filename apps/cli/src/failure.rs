@@ -501,6 +501,15 @@ impl Failure {
             .unwrap_or_else(|| format!("Command failed ({code})."));
         match self {
             Self::InvalidConfiguration { diagnostic } => format!("{message} {diagnostic}"),
+            Self::ReportRetry { .. } => {
+                let key = "cli-error-report-retry-stdin";
+                match product_message(language, key)
+                    .or_else(|| product_message(Language::English, key))
+                {
+                    Some(guidance) => format!("{message} {guidance}"),
+                    None => message,
+                }
+            }
             _ => message,
         }
     }
