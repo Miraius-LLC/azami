@@ -78,11 +78,14 @@ documentation tests. It also supplies a disposable PostgreSQL 19 service to
 disposable database. The test URL must use `postgres://` or `postgresql://`.
 Unix sockets and literal loopback addresses can omit TLS. For other
 connections, set `sslmode=require`, `verify-ca`, or `verify-full` in the URL.
-Name tests that require PostgreSQL with the `postgres_` prefix and mark them ignored so
-the local workspace check can run without a database. The PostgreSQL CI step
-runs the ignored `azami-storage` library tests and selects prefixed ignored
-tests from the `azami-storage` `ledger` and `worker_registrations` binaries, the
-`azami` `cli_smoke` binary, and the `azami-server` library tests.
+Name tests that require PostgreSQL with the `postgres_` prefix and mark them
+with `#[ignore]` so the local workspace check can run without a database.
+After the database target preflight, the PostgreSQL CI step selects those
+tests across all workspace test binaries. Before running them, it compares
+the selection with Nextest's inventory of ignored tests to catch omissions.
+Register other ignored tests, such as opt-in benchmarks, by their exact
+Nextest binary ID and test name in `NON_POSTGRES_IGNORED` in
+[`xtask/src/main.rs`](../xtask/src/main.rs).
 
 CI prepares two separate, empty databases for PostgreSQL report coverage.
 Use `AZAMI_TEST_POSTGRES_REPORT_LEDGER_URL` for new report ledger cases
