@@ -947,12 +947,16 @@ pub mod native_input {
         let run = display_id(&offer.run_id);
         let member = display_id(&offer.member_id);
         let assignment = display_id(&offer.assignment_id);
-        let command = format!(
-            "azami report --run={} --as-member={} --assignment={} --kind result",
-            report_argument(&offer.run_id),
-            report_argument(&offer.member_id),
-            report_argument(&offer.assignment_id),
+        let actor = format!(
+            "--run={} --as-member={}",
+            shell_argument(&offer.run_id),
+            shell_argument(&offer.member_id),
         );
+        let report = format!(
+            "azami report {actor} --assignment={} --kind result",
+            shell_argument(&offer.assignment_id),
+        );
+        let inbox = format!("azami inbox {actor}");
         let header = catalog
             .render(
                 "worker-assignment-delivery",
@@ -960,7 +964,8 @@ pub mod native_input {
                     ("run", MessageValue::Text(&run)),
                     ("member", MessageValue::Text(&member)),
                     ("assignment", MessageValue::Text(&assignment)),
-                    ("command", MessageValue::Text(&command)),
+                    ("command", MessageValue::Text(&report)),
+                    ("inbox", MessageValue::Text(&inbox)),
                 ],
             )
             .map_err(|_| ClientError::InvalidConfiguration)?;
@@ -975,7 +980,7 @@ pub mod native_input {
         }
     }
 
-    fn report_argument(id: &str) -> String {
+    fn shell_argument(id: &str) -> String {
         use std::fmt::Write as _;
 
         if id.chars().any(char::is_control) {
@@ -1598,8 +1603,8 @@ pub mod native_input {
 
         #[test]
         fn report_arguments_remain_on_one_line_and_preserve_quotes() {
-            assert_eq!(report_argument("reviewer's seat"), "'reviewer'\\''s seat'");
-            assert_eq!(report_argument("a\nb"), "$'\\141\\012\\142'");
+            assert_eq!(shell_argument("reviewer's seat"), "'reviewer'\\''s seat'");
+            assert_eq!(shell_argument("a\nb"), "$'\\141\\012\\142'");
         }
 
         #[test]
@@ -1611,7 +1616,7 @@ pub mod native_input {
             let catalog = crate::product_catalog(Language::English).unwrap();
             let rendered = render_delivery_text(&offer, &token, &catalog).unwrap();
             let (header, body) = rendered.split_once("\n\n").unwrap();
-            assert_eq!(header.lines().count(), 2);
+            assert_eq!(header.lines().count(), 3);
             assert_eq!(
                 body.strip_suffix(&format!("\n\n[azami-delivery:v1 delivery {token}]")),
                 Some(summary)
@@ -1695,8 +1700,8 @@ exit 1
             let frame = DeliveryFrame::parse(text.strip_suffix('\n').unwrap()).unwrap();
             assert_eq!(frame.delivery_id(), "delivery");
             assert!(text.starts_with(
-                "Run: run:fixture | Member: reviewer | Assignment: assignment:fixture\nReport (stdin): azami report --run='run:fixture' --as-member='reviewer' --assignment='assignment:fixture' --kind result\n\nassignment body\n\n"
-            ), "{text:?}");
+                "Run: run:fixture | Member: reviewer | Assignment: assignment:fixture\nReport (stdin): azami report --run='run:fixture' --as-member='reviewer' --assignment='assignment:fixture' --kind result\nScope and acceptance: azami inbox --run='run:fixture' --as-member='reviewer'\n\nassignment body\n\n"
+            ), "unexpected Codex delivery header");
             assert_eq!(written.matches("--thread").count(), 1);
             assert_eq!(written.matches("assignment body").count(), 1);
             server.await.unwrap();
@@ -1833,8 +1838,8 @@ exit 1
                 "delivery"
             );
             assert!(body.starts_with(
-                "Run: run:fixture | メンバー: reviewer | 割り当て: assignment:fixture\n報告（標準入力）: azami report --run='run:fixture' --as-member='reviewer' --assignment='assignment:fixture' --kind result\n\nassignment body\n\n"
-            ), "{body:?}");
+                "Run: run:fixture | メンバー: reviewer | 割り当て: assignment:fixture\n報告（標準入力）: azami report --run='run:fixture' --as-member='reviewer' --assignment='assignment:fixture' --kind result\n作業範囲と受け入れ条件: azami inbox --run='run:fixture' --as-member='reviewer'\n\nassignment body\n\n"
+            ), "unexpected Claude delivery header");
             let listener = listener.into_std().unwrap();
             assert_eq!(
                 listener.accept().unwrap_err().kind(),

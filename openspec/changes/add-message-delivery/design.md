@@ -209,6 +209,9 @@ OS locale, then English). Keep the coordinator's body byte-for-byte after
 that header. The server continues to store the unadorned body. The trailing
 Delivery frame and digest of its correlation token do not depend on the
 header or the body, so existing bindings and Receipts remain valid.
+Include an `azami inbox` command for the same Run and Member to find the
+Assignment's allowed paths and acceptance criteria. Keep these conditions
+in the Ledger-backed inbox so their length does not enlarge native input.
 
 Save the resolved local Worker socket in the installed Codex handler.
 Codex may launch the hook from its App Server with a different runtime

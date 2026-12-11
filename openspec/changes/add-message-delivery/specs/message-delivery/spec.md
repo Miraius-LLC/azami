@@ -134,6 +134,7 @@ Receipt SHALL retain its source. Unsupported stages remain unconfirmed.
 
 - **WHEN** a Worker hands an Assignment Message to a verified Codex or Claude Code session
 - **THEN** it prepends the Run ID, recipient Member ID, Assignment ID, and a result Report command with standard-input guidance in the Worker's presentation language
+- **AND** the header includes a read-only inbox command for the same Run and Member so the recipient can read the recorded allowed paths and acceptance criteria
 - **AND** it preserves the original coordinator body and trailing Delivery frame
 - **AND** the original binding, Receipt correlation, and duplicate input rules continue to apply
 

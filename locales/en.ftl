@@ -3,6 +3,7 @@ worker-member-guidance = Follow the instructions for your { $role } role.
 worker-assignment-delivery =
     Run: { $run } | Member: { $member } | Assignment: { $assignment }
     Report (stdin): { $command }
+    Scope and acceptance: { $inbox }
 
 cli-command-config = Inspect shared configuration.
 cli-command-explain = Show effective public settings and their sources.
@@ -64,6 +65,8 @@ cli-error-report-input = Provide non-empty UTF-8 report text on standard input.
 cli-assigned = Recorded Assignment { $id } (command { $command }).
 cli-reported = Recorded Report { $id } (command { $command }).
 cli-inbox-more = Continue with --after={ $after }.
+cli-inbox-allowed-paths = Allowed paths:
+cli-inbox-acceptance = Acceptance criteria:
 cli-command-status = Inspect the current state of a Run.
 cli-command-abandon-input = Record an unknown Delivery input outcome after its lease and grace period expire.
 cli-option-delivery = Select the Delivery by its ID.

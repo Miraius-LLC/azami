@@ -2796,6 +2796,12 @@ mod worker_connection {
             "Review the change",
             "--acceptance",
             "Review recorded",
+            "--acceptance",
+            "Preserve the evidence",
+            "--touching",
+            "docs/review.md",
+            "--touching",
+            "README.md",
             "--command-id",
             "assign-fixture",
         ];
@@ -2818,14 +2824,10 @@ mod worker_connection {
         let delivered =
             azami_worker::native_input::render_delivery_text(&offer, &token, &catalog).unwrap();
         let expected_header = format!(
-            "Run: {run} | Member: reviewer | Assignment: assignment:assign-fixture\nReport (stdin): azami report --run='{run}' --as-member='reviewer' --assignment='assignment:assign-fixture' --kind result"
+            "Run: {run} | Member: reviewer | Assignment: assignment:assign-fixture\nReport (stdin): azami report --run='{run}' --as-member='reviewer' --assignment='assignment:assign-fixture' --kind result\nScope and acceptance: azami inbox --run='{run}' --as-member='reviewer'"
         );
-        assert_eq!(
-            delivered,
-            format!(
-                "{expected_header}\n\nReview the change\n\n[azami-delivery:v1 delivery:assign-fixture {token}]"
-            ),
-            "the Worker should prepend the real offer IDs and preserve the summary and frame"
+        let expected_delivery = format!(
+            "{expected_header}\n\nReview the change\n\n[azami-delivery:v1 delivery:assign-fixture {token}]"
         );
 
         let pending = operator_status().await;
@@ -2884,15 +2886,51 @@ mod worker_connection {
             assert!(text.contains(hint), "{text}");
         }
 
-        let inbox = invoke(
-            "review-pane",
-            &["inbox", "--run", run, "--as-member", "reviewer"],
-            None,
-        )
-        .await
-        .unwrap();
+        let inbox_args = ["inbox", "--run", run, "--as-member", "reviewer"];
+        let inbox = invoke_with_format("review-pane", &["--lang", "en"], &inbox_args, None)
+            .await
+            .unwrap();
         assert!(inbox.status.success(), "{inbox:?}");
-        assert!(String::from_utf8_lossy(&inbox.stdout).contains("Review the change"));
+        let terminal = String::from_utf8(inbox.stdout).unwrap();
+        assert!(terminal.contains("Review the change"), "{terminal}");
+        let json = invoke_with_format("review-pane", &["--json"], &inbox_args, None)
+            .await
+            .unwrap();
+        assert!(json.status.success(), "{json:?}");
+        let json = String::from_utf8(json.stdout).unwrap();
+        assert!(
+            json.contains(r#""touching":["docs/review.md","README.md"]"#),
+            "{json}"
+        );
+        assert!(
+            json.contains(r#""acceptance":["Review recorded","Preserve the evidence"]"#),
+            "{json}"
+        );
+        assert_eq!(
+            (
+                delivered == expected_delivery,
+                terminal.contains("  Allowed paths:\n    - docs/review.md\n    - README.md"),
+                terminal.contains(
+                    "  Acceptance criteria:\n    - Review recorded\n    - Preserve the evidence"
+                ),
+            ),
+            (true, true, true),
+            "assignment conditions should be discoverable through native input and terminal inbox: {terminal}"
+        );
+
+        let japanese = invoke_with_format("review-pane", &["--lang", "ja"], &inbox_args, None)
+            .await
+            .unwrap();
+        assert!(japanese.status.success(), "{japanese:?}");
+        let japanese = String::from_utf8(japanese.stdout).unwrap();
+        assert!(
+            japanese.contains("  作業可能なパス:\n    - docs/review.md"),
+            "{japanese}"
+        );
+        assert!(
+            japanese.contains("  受け入れ条件:\n    - Review recorded"),
+            "{japanese}"
+        );
 
         let close = |pane: &str, member: &str| {
             invoke(

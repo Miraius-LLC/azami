@@ -130,6 +130,12 @@ pending delivery, and a confirmed Receipt.
 - **WHEN** an authorized client reconnects after a pushed notification is unavailable
 - **THEN** status or inbox exposes the relevant recorded state and its available Delivery evidence
 
+#### Scenario: Read the recorded conditions for an incoming Assignment
+
+- **WHEN** an authorized recipient reads an Assignment in the inbox
+- **THEN** terminal output identifies its recorded allowed paths and acceptance criteria when present
+- **AND** machine output retains the existing structured touching and acceptance fields
+
 ### Requirement: Read recorded Assignment reports
 
 The CLI SHALL expose `azami assign reports ASSIGNMENT --run RUN

@@ -192,7 +192,11 @@ provides its own fixture. See
 [Report body availability](conventions/cli.md#report-body-availability)
 for reading stored reports.
 
-Each delivered Assignment starts with the Run, recipient Member, and Assignment IDs and a result Report command that reads its body from standard input.
+Each delivered Assignment starts with its Run, recipient Member, and
+Assignment IDs, a result Report command that reads its body from standard
+input, and an inbox command. Use the inbox command to read the recorded
+allowed paths and acceptance criteria for that Assignment. Follow the
+continuation shown by inbox if the Assignment is on a later page.
 
 When all Assignments are closed, end the Run with
 `azami run end --run RUN_ID`. Stop the Worker and then the server with

@@ -72,6 +72,9 @@
   in both native routes. Verify the original body and frame with SQLite and
   PostgreSQL Delivery offers and the native route fixtures.
 
+- [x] 2.4.5 Show recorded allowed paths and acceptance criteria in the terminal
+  inbox. Guide both native routes to that read with a bounded header.
+
 Native dispatch and native session binding are recorded by the Worker
 and server. The [Worker Receipt integration fixtures](../../../apps/azami/tests/worker_receipts.rs)
 and [CLI smoke fixtures](../../../apps/azami/tests/cli_smoke.rs) cover

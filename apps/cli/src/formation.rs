@@ -1047,6 +1047,7 @@ impl InboxArgs {
                 entry.sequence, entry.assignment_id, entry.summary
             )
             .map_err(Failure::OutputFailed)?;
+            write_inbox_conditions(&mut output, language, &entry.touching, &entry.acceptance)?;
             for notice in [
                 entry
                     .pending_delivery
@@ -1082,6 +1083,36 @@ impl InboxArgs {
         }
         Ok(())
     }
+}
+
+fn write_inbox_conditions(
+    mut output: impl Write,
+    language: Language,
+    touching: &[String],
+    acceptance: &[String],
+) -> Result<(), Failure> {
+    for (conditions, key, fallback) in [
+        (touching, "cli-inbox-allowed-paths", "Allowed paths:"),
+        (acceptance, "cli-inbox-acceptance", "Acceptance criteria:"),
+    ] {
+        if conditions.is_empty() {
+            continue;
+        }
+        let heading = render_run_message(language, key, &[]).unwrap_or_else(|| fallback.into());
+        writeln!(output, "  {heading}").map_err(Failure::OutputFailed)?;
+        for condition in conditions {
+            // Do not let control characters interrupt the terminal's item layout.
+            let escaped;
+            let condition = if condition.chars().any(char::is_control) {
+                escaped = condition.escape_debug().to_string();
+                &escaped
+            } else {
+                condition
+            };
+            writeln!(output, "    - {condition}").map_err(Failure::OutputFailed)?;
+        }
+    }
+    Ok(())
 }
 
 /// A desired seat identified by a Role, Member, and exact observed pane label.

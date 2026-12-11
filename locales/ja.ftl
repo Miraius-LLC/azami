@@ -3,6 +3,7 @@ worker-member-guidance = { $role } ロールの指示に従ってください。
 worker-assignment-delivery =
     Run: { $run } | メンバー: { $member } | 割り当て: { $assignment }
     報告（標準入力）: { $command }
+    作業範囲と受け入れ条件: { $inbox }
 
 cli-command-config = 共有設定を確認します。
 cli-command-explain = 有効な公開設定とその出どころを表示します。
@@ -64,6 +65,8 @@ cli-error-report-input = 空でない UTF-8 の報告本文を標準入力に渡
 cli-assigned = Assignment { $id } を記録しました（command { $command }）。
 cli-reported = Report { $id } を記録しました（command { $command }）。
 cli-inbox-more = 続きは --after={ $after } を指定してください。
+cli-inbox-allowed-paths = 作業可能なパス:
+cli-inbox-acceptance = 受け入れ条件:
 cli-command-status = Run の現在の状態を表示します。
 cli-command-abandon-input = 結果が不明な Delivery の入力を記録します。入力許可の有効期間と猶予期間の満了後に実行できます。
 cli-option-delivery = Delivery を ID で指定します。
