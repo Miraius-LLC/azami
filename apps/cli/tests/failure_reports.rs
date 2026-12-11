@@ -132,7 +132,7 @@ fn formation_client_failures_share_the_exit_code_and_json_classification() {
         (WorkerPairingRevoked, "azami setup"),
         (WorkerPairingScopeMismatch, "azami setup"),
         (MemberCredentialRejected, "azami status"),
-        (ProtocolIncompatible, "azami update"),
+        (ProtocolIncompatible, "azami --version"),
         (ServerErrorUnknown, "azami --version"),
         (DeadlineExceeded, retry),
         (Unavailable, retry),

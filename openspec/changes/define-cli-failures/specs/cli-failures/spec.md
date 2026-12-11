@@ -42,8 +42,16 @@ failure kind. Exit status 0 is reserved for successful outcomes.
 #### Scenario: Direct an operator to run migrations
 
 - **WHEN** startup requires a separate migration
-- **THEN** the failure report gives `azami server migrate` and directs the operator to reuse the server settings
-- **AND** the structured server log retains the storage failure code
+- **THEN** the CLI reports `ledger_migration_required` with exit status 1 and directs the operator to back up the Ledger and run the explicit migration
+- **AND** the suggested command preserves the original explicit configuration path and listener overrides
+- **AND** if those arguments cannot be represented safely, the CLI gives migration help and tells the operator to reuse the original settings
+
+#### Scenario: Classify a failed Ledger migration
+
+- **WHEN** startup or explicit migration encounters a typed Ledger migration failure
+- **THEN** the CLI and structured server log report the same stable migration code
+- **AND** a migration timeout offers the original command after contention clears when the command can be represented safely
+- **AND** other failures describe the applicable manual recovery, including complete backup restoration or selecting a compatible release, without marking the operation retry-safe
 
 #### Scenario: Diagnose a Ledger connection failure
 
@@ -51,7 +59,7 @@ failure kind. Exit status 0 is reserved for successful outcomes.
 - **THEN** the executable reports `ledger_unavailable` and exits with status 1
 - **AND** the JSON diagnostic includes a stable cause and the terminal diagnostic explains the cause
 - **AND** connectivity, deadlines, and SQLite lock contention are retry-safe
-- **AND** configuration, name resolution, TLS, authentication, missing databases, inaccessible SQLite files, and unknown causes direct the operator to investigate before retrying
+- **AND** configuration, name resolution, TLS, authentication, missing databases, inaccessible SQLite files, and unknown causes direct the operator to inspect the effective deployment file or server environment before retrying
 - **AND** the diagnostics and server log omit the connection URL and raw driver error
 
 ### Requirement: Actionable failure reports
@@ -79,3 +87,8 @@ already have taken effect.
 - **WHEN** a command completes and its result cannot be written to standard output
 - **THEN** the CLI reports `output_failed` on standard error and exits with status 74
 - **AND** the diagnostic marks retry as unsafe because the command may already have taken effect
+
+#### Scenario: Check an incompatible protocol version
+
+- **WHEN** the CLI cannot use the server protocol or a required capability
+- **THEN** it suggests the available `azami --version` command and directs the operator to use the original installation channel to update the incompatible component

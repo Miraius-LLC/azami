@@ -159,15 +159,14 @@ async fn run(
             let retry_command =
                 server_retry_command("azami server", config_path, listen.as_deref(), bind_address);
             let config = azami_server::Config::load(config_path, listen, bind_address)
-                .map_err(|error| log_server_failure(error, None))?;
+                .map_err(|error| log_server_failure(error, None, None))?;
+            let migration_command = retry_command
+                .as_ref()
+                .map(|command| format!("{command} migrate"));
             if let Some(ServerCommand::Migrate) = action {
-                let retry_command = retry_command.map(|mut command| {
-                    command.push_str(" migrate");
-                    command
-                });
                 azami_server::migrate(config)
                     .await
-                    .map_err(|error| log_server_failure(error, retry_command))?;
+                    .map_err(|error| log_server_failure(error, migration_command, None))?;
                 tracing::info!("Ledger migrations are complete");
                 return Ok(());
             }
@@ -185,7 +184,7 @@ async fn run(
             let hooks = azami_core::Hooks::with_plugins(&[&herdr]);
             azami_server::serve(config, &hooks)
                 .await
-                .map_err(|error| log_server_failure(error, retry_command))
+                .map_err(|error| log_server_failure(error, retry_command, migration_command))
         }
         Command::Config {
             action: ConfigCommand::Explain,
@@ -963,7 +962,11 @@ fn log_readiness_failure(error: &ReadinessError) -> Failure {
     failure
 }
 
-fn log_server_failure(error: io::Error, retry_command: Option<String>) -> Failure {
+fn log_server_failure(
+    error: io::Error,
+    retry_command: Option<String>,
+    migration_command: Option<String>,
+) -> Failure {
     let cause = error.get_ref();
     let failure = if let Some(timeout) =
         cause.and_then(|cause| cause.downcast_ref::<LedgerReaderRegistrationTimeout>())
@@ -974,7 +977,7 @@ fn log_server_failure(error: io::Error, retry_command: Option<String>) -> Failur
             retry_command,
         }
     } else if let Some(error) = cause.and_then(|cause| cause.downcast_ref::<StorageError>()) {
-        classify_storage_failure(error, retry_command)
+        classify_storage_failure(error, retry_command, migration_command)
     } else {
         match cause.and_then(|cause| cause.downcast_ref::<ListenerConfigError>()) {
             Some(listener) => Failure::ServerListener {
@@ -995,17 +998,35 @@ fn log_server_failure(error: io::Error, retry_command: Option<String>) -> Failur
     failure
 }
 
-fn classify_storage_failure(error: &StorageError, retry_command: Option<String>) -> Failure {
+fn classify_storage_failure(
+    error: &StorageError,
+    retry_command: Option<String>,
+    migration_command: Option<String>,
+) -> Failure {
     use azami_server::ConnectionFailure;
 
     let connection_failure = match error {
         StorageError::Connect(_, cause) => *cause,
         StorageError::InvalidUrl => ConnectionFailure::InvalidConfiguration,
         StorageError::Migrate(_, migration) => {
-            let log_code = migration.code();
-            return match migration.remediation() {
-                MigrationRemediation::RunMigration => Failure::ServerMigrationRequired { log_code },
-                _ => Failure::ServerMigrationFailed { log_code },
+            let recovery_action = match migration.remediation() {
+                MigrationRemediation::RunMigration => {
+                    return Failure::ServerMigrationRequired { migration_command };
+                }
+                MigrationRemediation::RetryStartup => {
+                    return Failure::ServerMigrationTimedOut { retry_command };
+                }
+                MigrationRemediation::UseCompatibleRelease => "use_compatible_release",
+                MigrationRemediation::RecoverLedger => "recover_ledger",
+                MigrationRemediation::UseReleaseWithMigrationPolicy => {
+                    "use_release_with_migration_policy"
+                }
+                MigrationRemediation::RestoreCompleteBackup => "restore_complete_backup",
+                MigrationRemediation::CheckDatabaseAndRecover => "check_database_and_recover",
+            };
+            return Failure::ServerMigrationFailed {
+                code: migration.code(),
+                recovery_action,
             };
         }
     };
@@ -1023,60 +1044,138 @@ mod config_environment_tests {
     use super::*;
 
     #[test]
-    fn startup_failure_report_preserves_process_and_log_contracts() {
-        use azami_storage::{Backend, MigrationFailure};
-
-        let cases = [
-            (
-                io::Error::from(ListenerConfigError::InvalidPort),
-                "invalid_port",
-                "azami server --help",
-            ),
-            (
-                io::Error::from(ListenerConfigError::PortConflict),
-                "port_conflict",
-                "azami server --help",
-            ),
-            (
-                io::Error::other(StorageError::Migrate(
-                    Backend::Sqlite,
-                    MigrationFailure::RequiresMigration,
-                )),
-                "ledger_migration_required",
-                "azami server migrate",
-            ),
-            (
-                io::Error::other(StorageError::Migrate(
-                    Backend::Postgres,
-                    MigrationFailure::StartupTimeout,
-                )),
-                "ledger_migration_timeout",
-                "azami server --help",
-            ),
-            (
-                io::Error::other(StorageError::Migrate(
-                    Backend::Postgres,
-                    MigrationFailure::InvalidHistory,
-                )),
-                "ledger_history_invalid",
-                "azami server --help",
-            ),
-        ];
-        for (error, log_code, next) in cases {
-            let failure = log_server_failure(error, Some("azami server".into()));
+    fn listener_failures_keep_their_specific_log_codes() {
+        for error in [
+            ListenerConfigError::InvalidPort,
+            ListenerConfigError::PortConflict,
+        ] {
+            let code = error.code();
+            let failure = log_server_failure(io::Error::from(error), None, None);
             let report = failure.report();
-            assert_eq!(report.log_code(), log_code);
+            assert_eq!(report.log_code(), code);
             assert_eq!(report.code, "server_failed");
             assert!(!report.retry_safe);
-            assert_eq!(report.next_commands, [next]);
+            assert_eq!(report.next_commands, ["azami server --help"]);
             assert_eq!(report.exit_code, 1);
+        }
+    }
+
+    #[test]
+    fn migration_failure_reports_keep_the_storage_code_and_remediation() {
+        use azami_storage::{Backend, MigrationFailure};
+
+        let retry = "azami server --config 'deployment.toml'";
+        let migrate = "azami server --config 'deployment.toml' migrate";
+        for (kind, action, retry_safe, next) in [
+            (
+                MigrationFailure::RequiresMigration,
+                "run_migration",
+                false,
+                migrate,
+            ),
+            (
+                MigrationFailure::StartupTimeout,
+                "retry_after_contention",
+                true,
+                retry,
+            ),
+            (
+                MigrationFailure::IncompatibleGeneration,
+                "use_compatible_release",
+                false,
+                "azami server --help",
+            ),
+            (
+                MigrationFailure::InvalidMetadata,
+                "recover_ledger",
+                false,
+                "azami server --help",
+            ),
+            (
+                MigrationFailure::InvalidHistory,
+                "recover_ledger",
+                false,
+                "azami server --help",
+            ),
+            (
+                MigrationFailure::MissingMigrationPolicy,
+                "use_release_with_migration_policy",
+                false,
+                "azami server --help",
+            ),
+            (
+                MigrationFailure::IncompleteSchema,
+                "restore_complete_backup",
+                false,
+                "azami server --help",
+            ),
+            (
+                MigrationFailure::Apply,
+                "check_database_and_recover",
+                false,
+                "azami server --help",
+            ),
+        ] {
+            let failure = classify_storage_failure(
+                &StorageError::Migrate(Backend::Sqlite, kind),
+                Some(retry.into()),
+                Some(migrate.into()),
+            );
+            let english = failure.report();
+            let japanese = failure.terminal_report(Language::Japanese);
+            assert_ne!(english.message, japanese.message, "{}", kind.code());
+            for report in [&english, &japanese] {
+                assert_eq!(report.log_code(), kind.code());
+                assert_eq!(report.code, kind.code());
+                assert_eq!(report.recovery_action, Some(action));
+                assert_eq!(report.retry_safe, retry_safe);
+                assert_eq!(report.next_commands, [next]);
+                assert_eq!(report.exit_code, 1);
+            }
 
             let mut json = Vec::new();
-            write_json(&mut json, &report).unwrap();
+            write_json(&mut json, &english).unwrap();
             let json = String::from_utf8(json).unwrap();
-            assert!(json.contains(r#""code":"server_failed""#));
-            assert!(!json.contains(log_code));
+            assert!(
+                json.contains(&format!(r#""code":"{}""#, kind.code())),
+                "{json}"
+            );
+            assert!(
+                json.contains(&format!(r#""recovery_action":"{action}""#)),
+                "{json}"
+            );
         }
+    }
+
+    #[test]
+    fn migration_retry_never_falls_back_to_a_different_deployment() {
+        use azami_storage::{Backend, MigrationFailure};
+
+        for (kind, next) in [
+            (
+                MigrationFailure::RequiresMigration,
+                "azami server migrate --help",
+            ),
+            (MigrationFailure::StartupTimeout, "azami server --help"),
+        ] {
+            let failure = classify_storage_failure(
+                &StorageError::Migrate(Backend::Postgres, kind),
+                None,
+                None,
+            );
+            let report = failure.report();
+            assert!(!report.retry_safe);
+            assert_eq!(report.next_commands, [next]);
+        }
+        let retry = "azami server --config 'deployment.toml' migrate";
+        let failure = classify_storage_failure(
+            &StorageError::Migrate(Backend::Postgres, MigrationFailure::StartupTimeout),
+            Some(retry.into()),
+            None,
+        );
+        let report = failure.report();
+        assert!(report.retry_safe);
+        assert_eq!(report.next_commands, [retry]);
     }
 
     #[test]

@@ -27,7 +27,7 @@ fn classifies_connection_failures_with_stable_cli_exit_codes() {
         (EndpointRejected, 10, "azami config explain"),
         (TlsFailed, 11, "azami config explain"),
         (AuthenticationFailed, 12, "azami setup"),
-        (ProtocolIncompatible, 13, "azami update"),
+        (ProtocolIncompatible, 13, "azami --version"),
         (ServerErrorUnknown, 14, "azami --version"),
         (MemberCredentialRejected, 15, "azami status"),
     ] {
@@ -220,9 +220,9 @@ fn ledger_connection_reports_preserve_classification_in_both_languages() {
             true,
             "azami server --config 'fixture.toml'",
         ),
-        ("tls_failed", false, "azami config explain"),
-        ("authentication_rejected", false, "azami config explain"),
-        ("file_inaccessible", false, "azami config explain"),
+        ("tls_failed", false, "azami server --help"),
+        ("authentication_rejected", false, "azami server --help"),
+        ("file_inaccessible", false, "azami server --help"),
         ("busy", true, "azami server --config 'fixture.toml'"),
     ] {
         let failure = Failure::LedgerUnavailable {
@@ -234,6 +234,7 @@ fn ledger_connection_reports_preserve_classification_in_both_languages() {
         let japanese = failure.terminal_report(Language::Japanese);
         assert_ne!(english.message, japanese.message);
         for report in [english, japanese] {
+            assert!(report.message.contains("AZAMI_DATABASE_URL"));
             assert_eq!(report.code, "ledger_unavailable");
             assert_eq!(report.cause, Some(cause));
             assert_eq!(report.retry_safe, retry_safe);

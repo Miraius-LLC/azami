@@ -46,10 +46,14 @@ pub enum Failure {
         log_code: &'static str,
     },
     ServerMigrationRequired {
-        log_code: &'static str,
+        migration_command: Option<String>,
+    },
+    ServerMigrationTimedOut {
+        retry_command: Option<String>,
     },
     ServerMigrationFailed {
-        log_code: &'static str,
+        code: &'static str,
+        recovery_action: &'static str,
     },
     LedgerReaderRegistrationTimedOut {
         budget_seconds: String,
@@ -208,20 +212,29 @@ impl Failure {
                 ..
             } => (
                 "ledger_unavailable",
-                *retry_safe,
-                if *retry_safe {
-                    retry_command.as_deref().unwrap_or("azami config explain")
-                } else {
-                    "azami config explain"
-                },
+                *retry_safe && retry_command.is_some(),
+                retry_command
+                    .as_deref()
+                    .filter(|_| *retry_safe)
+                    .unwrap_or("azami server --help"),
                 1,
             ),
-            Self::ServerListener { .. } | Self::ServerMigrationFailed { .. } => {
-                ("server_failed", false, "azami server --help", 1)
-            }
-            Self::ServerMigrationRequired { .. } => {
-                ("server_failed", false, "azami server migrate", 1)
-            }
+            Self::ServerListener { .. } => ("server_failed", false, "azami server --help", 1),
+            Self::ServerMigrationRequired { migration_command } => (
+                "ledger_migration_required",
+                false,
+                migration_command
+                    .as_deref()
+                    .unwrap_or("azami server migrate --help"),
+                1,
+            ),
+            Self::ServerMigrationTimedOut { retry_command } => (
+                "ledger_migration_timeout",
+                retry_command.is_some(),
+                retry_command.as_deref().unwrap_or("azami server --help"),
+                1,
+            ),
+            Self::ServerMigrationFailed { code, .. } => (*code, false, "azami server --help", 1),
             Self::LedgerReaderRegistrationTimedOut { retry_command, .. } => (
                 "ledger_reader_registration_timeout",
                 retry_command.is_some(),
@@ -392,9 +405,7 @@ impl Failure {
             render(language).or_else(|| render(Language::English))
         });
         let log_code = match self {
-            Self::ServerListener { log_code }
-            | Self::ServerMigrationRequired { log_code }
-            | Self::ServerMigrationFailed { log_code } => *log_code,
+            Self::ServerListener { log_code } => *log_code,
             _ => code,
         };
         FailureReport {
@@ -411,6 +422,11 @@ impl Failure {
             abandon_after_unix_ms,
             next_note,
             recovery_action: match self {
+                Self::ServerMigrationRequired { .. } => Some("run_migration"),
+                Self::ServerMigrationTimedOut { .. } => Some("retry_after_contention"),
+                Self::ServerMigrationFailed {
+                    recovery_action, ..
+                } => Some(recovery_action),
                 Self::SeatingIdentityPending { .. } => Some("interact_with_agent"),
                 Self::RunWrite { error, .. }
                     if error.next_action() == RecoveryAction::InteractWithAgent =>
@@ -571,8 +587,7 @@ fn default_client_guidance<'a>(
         RecoveryAction::InspectConfiguration => configuration,
         RecoveryAction::RestoreEnrollment => enrollment,
         RecoveryAction::RestoreMember => "azami status",
-        RecoveryAction::UpdateClient => "azami update",
-        RecoveryAction::CheckVersion => "azami --version",
+        RecoveryAction::UpdateClient | RecoveryAction::CheckVersion => "azami --version",
     }
 }
 
@@ -610,11 +625,11 @@ mod worker_diagnostics {
         for (language, message) in [
             (
                 Language::English,
-                "The server and client could not negotiate a compatible protocol.",
+                "The server and client could not negotiate a compatible protocol. Compare their versions and update through the original installation channel. Upgrade the Homebrew formula, replace the release archive, or rebuild from a compatible source tag.",
             ),
             (
                 Language::Japanese,
-                "サーバーとクライアントが互換性のあるプロトコルを選べませんでした。",
+                "サーバーとクライアントが互換性のあるプロトコルを選べませんでした。両方のバージョンを確認し、元の導入経路で更新してください。Homebrew の formula を更新するか、配布アーカイブを入れ替えるか、互換性のあるソースのタグから再ビルドしてください。",
             ),
         ] {
             assert_eq!(

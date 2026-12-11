@@ -579,7 +579,7 @@ fn assert_ledger_connection_failure(url: &str, cause: &str, retry_safe: bool) {
     let next = if retry_safe {
         "azami server migrate"
     } else {
-        "azami config explain"
+        "azami server --help"
     };
     assert_ledger_diagnostic(&output, url, cause, retry_safe, next);
 }
@@ -628,6 +628,35 @@ fn sqlite_missing_ledger_file_reports_its_redacted_cause() {
 }
 
 #[test]
+fn ledger_connection_guidance_names_deployment_sources_in_english_and_japanese() {
+    let fixture = ServerConfigFixture::new("ledger-guidance");
+    fixture.write(
+        "deployment.toml",
+        "database_url = 'sqlite://private-value/missing.db?mode=rw'\n",
+    );
+    for (args, expected) in [
+        (&["--lang", "en"][..], "deployment file"),
+        (&["--lang", "ja"][..], "配置設定ファイル"),
+        (&["--lang", "ja", "--json"][..], "deployment file"),
+    ] {
+        let output = fixture
+            .azami()
+            .env_remove("AZAMI_DATABASE_URL")
+            .args(args)
+            .args(["server", "migrate", "--config", "deployment.toml"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains(expected), "{stderr}");
+        assert!(stderr.contains("AZAMI_DATABASE_URL"), "{stderr}");
+        assert!(stderr.contains("azami server --help"), "{stderr}");
+        assert!(!stderr.contains("private-value"), "{stderr}");
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("private-value"));
+    }
+}
+
+#[test]
 fn server_startup_reports_unavailable_ledger_before_readiness() {
     let fixture = ServerConfigFixture::new("ledger-before-readiness");
     let health_port = std::net::TcpListener::bind("127.0.0.1:0")
@@ -649,7 +678,7 @@ fn server_startup_reports_unavailable_ledger_before_readiness() {
         url,
         "file_inaccessible",
         false,
-        "azami config explain",
+        "azami server --help",
     );
     assert!(!String::from_utf8_lossy(&output.stdout).contains("Server listening"));
 }

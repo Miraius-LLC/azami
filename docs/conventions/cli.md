@@ -82,7 +82,11 @@ on temporary unavailability within the
 
 | CLI code | Exit status | Retry safe | Next action |
 | --- | ---: | --- | --- |
-| `server_failed` | 1 | No | See `azami server --help`. If the log reports `ledger_migration_timeout`, check database connectivity and contention. Run `azami server migrate` when the diagnostic calls for an explicit migration. |
+| `server_failed` | 1 | No | Check the server log and see `azami server --help`. |
+| `ledger_migration_required` | 1 | No | Back up the Ledger and run the suggested explicit migration with the original server settings. |
+| `ledger_migration_timeout` | 1 | When the original command is supplied | Check availability and wait for competing Ledger operations to finish before repeating the original command. |
+| `ledger_generation_incompatible`, `ledger_migration_policy_missing` | 1 | No | Use a release compatible with the Ledger or a release that declares a policy for every migration. |
+| `ledger_metadata_invalid`, `ledger_history_invalid`, `ledger_schema_incomplete`, `ledger_migration_failed` | 1 | No | Follow the recovery guidance in the diagnostic and the [server deployment guide](../operations/server.md#startup-migrations). |
 | `ledger_unavailable` | 1 | Depends on `cause` | Check the Ledger settings or retry the supplied server command according to the cause. JSON diagnostics and server logs include the cause without exposing the URL or driver message. |
 | `invalid_arguments` | 2 | No | See the help command supplied with the diagnostic. Run help is available through `azami run panes --help`, `azami run start --help`, `azami run seat --help`, and `azami run end --help`. Status uses `azami status --help`. General and migration help are available through `azami --help` and `azami server migrate --help`. |
 | `readiness_check_failed` | 4 | Yes | See `azami server --help` and check the listener and server settings before probing again. |
@@ -99,8 +103,9 @@ For `ledger_unavailable`, `network_unreachable`, `timeout`, and `busy`
 permit retrying the original server or migration command. Verify the
 endpoint, availability, or lock before retrying. For `name_resolution`,
 `tls_failed`, `authentication_rejected`, and `database_missing`, check DNS,
-TLS trust, credentials, or the database name in `database_url` or
-`AZAMI_DATABASE_URL`. For `file_inaccessible` and `permission_denied`,
+TLS trust, credentials, or the database name in the effective Ledger URL.
+Check `database_url` in the selected deployment file and any
+`AZAMI_DATABASE_URL` override in the server environment. For `file_inaccessible` and `permission_denied`,
 check SQLite file and directory permissions or the PostgreSQL role.
 For `invalid_configuration` and `unknown`, inspect the settings and
 database service before retrying. Diagnostic messages give the relevant
@@ -279,6 +284,11 @@ succeeds and leaves the provider settings unchanged.
 
 For planned plugin, skill, and MCP installation, configuration, and updates,
 see the [plugin lifecycle ADR](../adr/0006-plugins.md#installation-and-updates).
+
+On a protocol incompatibility, run `azami --version`, check the server
+version, and update the incompatible component through its original
+installation channel. See [Install azami](../getting-started.md#install-azami)
+for Homebrew, release archives, and source builds.
 
 The planned `azami update` command detects the installation channel.
 It directs Homebrew and mise users to their package managers. For a
