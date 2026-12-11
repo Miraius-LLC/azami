@@ -1,10 +1,8 @@
 # Server deployment
 
-For a first run, follow [Getting started](../getting-started.md) to build
-azami and start it with SQLite on loopback. This guide covers the current
-server startup and readiness commands and the reference Docker Compose
-configuration. The deployment checklist tracks verification of the running
-container. Direct installation as a systemd service is planned.
+For a first Run with SQLite, follow [Getting started](../getting-started.md).
+Use this guide to start the server with PostgreSQL, connect a Worker over
+HTTPS, or deploy the reference Docker Compose configuration.
 
 ## Database and startup
 
@@ -29,10 +27,41 @@ Check readiness from the server host with
 `azami server --config server.toml --check-ready`. Run the check inside the
 server container for container deployments. The command calls `/readyz` on
 the loopback health listener. The probe succeeds after startup while the
-server is accepting work and a ledger query completes within the probe
-deadline. A ledger outage makes readiness fail, and a later probe can
-succeed when the ledger becomes reachable again. The `/livez` endpoint
-reports process responsiveness independently of the ledger.
+server has a current Ledger reader lease and a Ledger query completes
+within the probe deadline. If the check fails after startup, inspect the
+server log for database reachability and reader renewal errors. A later
+probe can succeed if the database recovers while the server is still
+serving. If the server exits after a failed renewal, restore database
+access and start it again. The `/livez` endpoint reports process
+responsiveness independently of the Ledger. If the probe reports
+`readiness_starting` or another failure, use the
+[CLI recovery guidance](../conventions/cli.md#failure-codes-and-recovery).
+
+### Start with PostgreSQL
+
+Provision a PostgreSQL 19 database for Azami. Give its database role
+access to the database and permission to create the Ledger tables and
+indexes in the target schema. Use a persistent database for a deployment
+you want to keep. Take a backup before upgrading an existing Ledger.
+
+Use the [standalone server configuration](#configuration-files) and set
+`database_url` to the PostgreSQL connection URL. This loopback example
+uses a placeholder password. Protect the file and supply the actual
+database credentials through your deployment's protected configuration.
+
+```toml
+listen = "127.0.0.1:7420"
+health_port = 7421
+database_url = "postgres://azami:REPLACE_ME@127.0.0.1:5432/azami"
+```
+
+For a hosted database, use its direct connection URL and required TLS
+settings. Add the [Operator token digest](../getting-started.md#start-a-local-server)
+to the same server configuration before enrolling Workers or using the
+Formation CLI. Start with `azami server --config server.toml`, then run
+`azami server --config server.toml --check-ready` on the server host.
+If the log requests an explicit migration, follow the backup and
+migration steps above.
 
 ## Configuration files
 
@@ -76,11 +105,44 @@ the counter names and labels.
 ## Remote access
 
 A non-loopback API listener requires TLS and bearer authentication. Use a
-certificate and key that the server can read and certificates that clients
-trust for the address they use. Supply SHA-256 digests through the server's
-token configuration. If you configure both client and Worker tokens, use
-separate tokens. Keep the original tokens with their callers. The API listener
-and the loopback health listener use separate ports.
+full PEM certificate chain and its matching private key. The certificate
+must cover the DNS name in the client's origin and chain to a public CA
+trusted by Azami. Keep the API and loopback health listeners on separate
+ports.
+
+### Connect a Worker on another machine
+
+1. On the server host, choose the API address reachable from the Worker
+   machine. In the protected server configuration, set `listen` to that
+   address and port, set `tls_cert` and `tls_key` to the PEM file paths,
+   and set `client_token_sha256` to the
+   [Operator token digest](../getting-started.md#start-a-local-server).
+   Set `database_url` explicitly for this server. Start it and check
+   readiness on the server host.
+2. In the Operator terminal, replace the example origin with the
+   certificate's DNS name and the API port. Use your private token file
+   and keep standard output attached to the terminal.
+
+   ```sh
+   origin=https://server.example.com:7420
+   azami worker pairing "$origin" < operator-token
+   ```
+
+   Transfer the one-time pairing input to the Worker securely.
+3. On the second machine, install azami and
+   [prepare the agent and Herdr](../getting-started.md#enroll-and-start-a-worker).
+   Set `origin` in the Worker terminal to the same HTTPS origin. Run
+   `azami worker join "$origin"` and give the pairing input on standard
+   input. Start the Worker, then check
+   `azami --json run panes` from the Operator terminal with the same
+   origin and the Client token. Match the pane's Node ID to the one
+   printed during pairing.
+
+If TLS verification fails, check the DNS name, certificate validity, and
+full certificate chain. If enrollment fails, confirm the origin matches
+the one used for pairing, including its port, and check whether the
+pairing input expired or was already used. See
+[CLI failure codes and recovery](../conventions/cli.md#failure-codes-and-recovery).
 
 ## Docker Compose reference
 

@@ -75,15 +75,13 @@ id = "lead"
 
 ## Quick start
 
-Install the [source build prerequisites](docs/getting-started.md#build-from-source)
-and run these commands from the checkout root:
-
-```sh
-cargo build --locked --package azami
-target/debug/azami --help
-```
-
-[Start the local SQLite server and check readiness](docs/getting-started.md#start-a-local-server).
+1. [Install azami](docs/getting-started.md#install-azami) from a release archive
+   or build it from source.
+2. [Start a local server and connect a Worker](docs/getting-started.md#start-a-local-server).
+   Then [start a Formation Run](docs/getting-started.md#start-a-formation-run)
+   with an agent in a Herdr pane.
+3. To expand your setup, [add a Worker on another machine](docs/operations/server.md#connect-a-worker-on-another-machine)
+   or [use PostgreSQL 19](docs/operations/server.md#start-with-postgresql).
 
 See the [documentation index](docs/README.md) for more guides and design
 references.

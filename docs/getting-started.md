@@ -1,53 +1,194 @@
 # Getting started
 
-Build azami from source, start a local server with a SQLite ledger, and check
-readiness.
+Install azami, start a local SQLite server, enroll a Worker, and seat a
+Member in a Formation Run.
 
-See the [v0.0.2 acceptance steps](roadmap/v0-0-2.md#v002-live-session-checks) for the Formation workflow.
+## Install azami
 
-## Build from source
+The steps below require azami v0.0.2 or later. Choose the corresponding
+[release archive for your platform](release.md#release-assets) when available.
+Verify its checksum, extract it, and place the executable on your
+`PATH`. Run `azami --version` to confirm which build you are using.
 
-Install Git, Rust through rustup, and a native linker. Clone the repository,
-check out `develop`, and run these commands from the checkout root. Cargo uses
-the toolchain in [rust-toolchain.toml](../rust-toolchain.toml) and the dependency
-versions in the lockfile.
+### Build from source
+
+Install Git, Rust through rustup, and a native linker. Clone the repository
+and check out the release tag you want to build. Use `develop` to try the
+upcoming release. From the checkout root, run:
 
 ```sh
 cargo build --locked --package azami
 target/debug/azami --version
-target/debug/azami server --help
+export PATH="$PWD/target/debug:$PATH"
 ```
 
-The executable prints its version and lists the server options.
+Cargo uses [the pinned Rust toolchain](../rust-toolchain.toml) and the
+dependency versions in the lockfile. Set the same `PATH` in each terminal
+that needs the source build.
 
 ## Start a local server
 
-From the checkout root, create a local configuration and start the server in
-the foreground:
+These commands use a local directory for the SQLite Ledger and the
+Operator's Client token. Set it up once in a new working directory
+outside any Git checkout. Keep the directory and token private. Use
+OpenSSL to generate the token. The server configuration receives its
+SHA-256 digest. Reuse the configuration when restarting the server.
 
 ```sh
-mkdir -p target/azami-preview
-cat > target/azami-preview/server.toml <<'TOML'
+(
+  umask 077
+  mkdir -p azami-preview
+  openssl rand -hex 32 > azami-preview/operator-token
+  operator_token=$(cat azami-preview/operator-token)
+  token_digest=$(printf '%s' "$operator_token" | openssl dgst -sha256 -r | cut -d ' ' -f 1)
+  cat > azami-preview/server.toml <<TOML
 listen = "127.0.0.1:7420"
 health_port = 7421
-database_url = "sqlite://target/azami-preview/azami.db?mode=rwc"
+database_url = "sqlite://azami-preview/azami.db?mode=rwc"
+client_token_sha256 = "$token_digest"
 TOML
-target/debug/azami server --config target/azami-preview/server.toml
+) &&
+  azami server --config azami-preview/server.toml
 ```
 
-The server creates the SQLite file if needed, checks the ledger schema, and
-applies eligible migrations at startup. From a second terminal at the
-checkout root, check whether the server is ready and can reach its ledger:
+Leave the server running in the foreground. In another terminal in the
+same working directory, check readiness:
 
 ```sh
-target/debug/azami server --config target/azami-preview/server.toml --check-ready
+azami server --config azami-preview/server.toml --check-ready
 ```
 
-A successful check exits with status 0. If the ledger becomes unavailable
-after startup, the check fails and can succeed again when the ledger is
-reachable. Press Ctrl+C in the first terminal to stop the server. The database
-stays in `target/azami-preview/`.
+Exit status 0 means the server is ready. If it reports `readiness_starting`,
+wait for `Server listening` and check again. If it reports
+`readiness_check_failed`, check the server log, confirm that both
+terminals use the same configuration, and check the Ledger connection.
+If either port is in use, choose free ports and use the new API port in
+the origin below. See [server startup and readiness](operations/server.md#database-and-startup).
 
-See [Server deployment](operations/server.md) for remote access, PostgreSQL,
-and migrations. To explore how agent roles and work defaults are defined, see
-the [Formation file guide](formation-file.md).
+## Enroll and start a Worker
+
+For native Delivery, install Herdr and a supported agent CLI on the Worker
+machine, then authenticate with that agent. Set up the corresponding
+Herdr integration to expose the agent session identity. For example,
+for Codex run `herdr integration install codex`; for Claude Code run
+`herdr integration install claude`. Install Azami's receipt hooks before
+starting the agent in a Herdr pane:
+
+```sh
+azami install hooks
+```
+
+Open Herdr with `herdr` and leave the session running. From another
+terminal on the Worker machine, create a workspace and label its first
+pane. The example uses `jq` and the default Herdr session. For a named
+session, put `--session NAME` before the subcommand on each Herdr command.
+
+```sh
+workspace=$(herdr workspace create --cwd "$PWD" --label "Azami review" --no-focus)
+pane_id=$(printf '%s\n' "$workspace" | jq -er '.result.root_pane.pane_id')
+herdr pane rename "$pane_id" review-pane
+herdr agent start review-pane --kind codex --pane "$pane_id"
+```
+
+Use the same name for the agent and the pane label. For Claude Code,
+use `--kind claude` and its corresponding Herdr
+integration. Follow any hook trust prompts from the agent. The Worker
+and the agent hook need the
+[same user and runtime directory](configuration.md#share-the-local-herdr-endpoint).
+See [native route availability](conventions/cli.md#failure-codes-and-recovery)
+for supported routes. Review the
+[Codex process-argument limitation](release/v0-0-2.md#known-limitations)
+before using native delivery on a shared host. To remove Azami's receipt
+hooks later, run `azami uninstall hooks`.
+
+In the Operator terminal, keep standard output attached to the terminal.
+The pairing command reads the Client token from standard input and
+displays the Node ID followed by a one-time pairing input.
+
+```sh
+origin=http://127.0.0.1:7420
+azami worker pairing "$origin" < azami-preview/operator-token
+```
+
+In the Worker terminal, use the same origin and give `join` only the
+second line of the pairing output on standard input. Keep the pairing
+input private. HTTP requires a loopback IP literal such as `127.0.0.1`.
+
+```sh
+origin=http://127.0.0.1:7420
+azami worker join "$origin"
+```
+
+If join reports `worker_origin_save_failed`, fix write access to the
+Worker configuration directory and run `azami worker recover "$origin"`.
+Recovery checks the saved credential for that origin. Issue a fresh
+pairing input if the original input expired or the saved credential
+is unavailable.
+
+Start the Worker in the foreground. With a running Herdr session, use its
+socket so the Worker observes the intended panes. This example uses `jq`
+and the default Herdr session; add `--session NAME` to the Herdr command
+if you use a named session.
+
+```sh
+herdr_socket=$(herdr status server --json | jq -er 'select(.running) | .socket') &&
+  test -S "$herdr_socket" &&
+  AZAMI_WORKER_PROVIDER_SOCKET="$herdr_socket" azami worker
+```
+
+If no socket is found, check that Herdr is running and that you selected
+the intended session. Confirm the server logs a Worker connection for
+the Node ID that pairing printed. For another machine, use the
+[direct HTTPS enrollment steps](operations/server.md#connect-a-worker-on-another-machine).
+
+## Start a Formation Run
+
+In the Operator terminal, provide the Client token and the server origin.
+Use the same working directory as the server example.
+
+```sh
+export AZAMI_SERVER_URL=http://127.0.0.1:7420
+export AZAMI_TOKEN="$(cat azami-preview/operator-token)"
+azami --json run panes
+```
+
+Find `review-pane` on the enrolled Node. Check that its freshness is
+`current` and its `binding_revision` is present. If the pane is missing
+or stale, check the Worker connection and Herdr socket.
+
+Create a [Formation file](formation-file.md) with a coordinator Role. Use
+the exact label from the pane list in the `ROLE=MEMBER@LABEL` seat.
+
+```sh
+cat > azami-preview/formation.toml <<'TOML'
+version = 1
+id = "solo-review"
+coordinator = "lead"
+
+[[roles]]
+id = "lead"
+TOML
+azami --json run start --formation azami-preview/formation.toml \
+  --seat 'lead=coordinator@review-pane'
+```
+
+If start reports `seat_identity_pending`, complete one turn in the
+agent pane, refresh `azami --json run panes`, and retry once a binding
+revision appears.
+
+The result contains `result.run_id`. Keep it for status and subsequent
+commands. From your Operator terminal, run `azami status --run RUN_ID`.
+To try the [Assignment and reporting exercise](experiments/formation/single-host-acceptance.md#assign-observe-delivery-and-report),
+start a new Run from a Formation file with a coordinator and an
+assignee Role. Seat both Roles in verified agent panes. The exercise
+provides its own fixture. Report
+bodies are available to authorized callers for 30 days. The Ledger retains
+the report metadata.
+
+When all Assignments are closed, end the Run with
+`azami run end --run RUN_ID`. Stop the Worker and then the server with
+Ctrl+C in their terminals. Unset `AZAMI_TOKEN` in the Operator shell when
+you finish. The SQLite Ledger stays in `azami-preview/`.
+
+For a persistent database deployment, see
+[Start with PostgreSQL](operations/server.md#start-with-postgresql).
