@@ -111,6 +111,8 @@ publication.
    dated version section of `CHANGELOG.md` and remove those shipped
    entries from `Unreleased`. Leave entries for future versions in
    `Unreleased` and keep the published tag at its original commit.
+5. Run the [published Homebrew verification](#verify-homebrew-installation-and-upgrade)
+   after the formula update, and record the result for this version.
 
 ## First public release
 
@@ -152,6 +154,25 @@ formula. The Git client on the installation machine needs SSH read access
 to the azami repository. Once the archives are publicly downloadable,
 update the tap's formula to install each platform's archive using its
 SHA-256 checksum, and retire the workflow that updates the source formula.
+
+## Verify Homebrew installation and upgrade
+
+Before publishing, use a temporary local tap and an isolated Homebrew
+installation on macOS. Put the candidate formula in the temporary tap.
+Check a fresh `brew install <tap>/azami`, then start a separate check with
+the previous version installed and run `brew upgrade <tap>/azami` against
+the candidate formula. For each check, record the source revision, the
+installed version, and the CLI, server readiness, and Worker smoke results.
+Use a disposable server configuration, Ledger, and Worker credentials.
+
+After publishing, wait for the official formula update and verify its tag
+and pinned revision against the GitHub Release. Repeat the fresh install
+and upgrade using the official tap. In both cases, compare
+`brew list --versions azami` and the installed `azami --version` with the
+release version. Run the
+[local server and Worker smoke checks](getting-started.md#start-a-local-server)
+using the installed executable. Record this result under the published
+version. The temporary tap rehearsal is evidence for the candidate build.
 
 ## Release notes
 

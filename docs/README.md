@@ -5,6 +5,7 @@
 | I want to | Start here |
 | --- | --- |
 | Build azami and start a local server | [Getting started](getting-started.md) |
+| Enroll a Worker and start a Formation Run | [Worker enrollment](getting-started.md#enroll-and-start-a-worker) · [First Run](getting-started.md#start-a-formation-run) |
 | Deploy and operate a server | [Server deployment](operations/server.md) |
 | Set up, inspect, or migrate configuration files | [Configuration files](configuration.md) |
 | Make a contribution | [Contributing](../CONTRIBUTING.md) |
@@ -12,7 +13,7 @@
 | Install or remove agent receipt hooks | [Delivery receipt hooks](architecture/agent-and-shell-integration.md#delivery-receipt-hooks) |
 | Find a version's scope, acceptance status, and upgrade guidance | [v0.0.2 release record](release/v0-0-2.md) · [v0.0.1 release record](release/v0-0-1.md) |
 | Plan work for a release | [v0.0.2 roadmap](roadmap/v0-0-2.md) · [v0.0.3 roadmap](roadmap/v0-0-3.md) |
-| Run or reproduce the Formation acceptance checks | [Acceptance protocol](experiments/formation/single-host-acceptance.md) |
+| Run or reproduce Formation acceptance checks | [Single-host procedure](experiments/formation/single-host-acceptance.md) · [Direct TLS trials](experiments/formation/direct-tls-worker-acceptance.md) |
 | Look up an azami term | [Context glossary](../CONTEXT.md) |
 | Understand a design decision and its trade-offs | [Architecture decision records](adr/README.md) |
 | Set up development tools and run checks | [Development](development.md) |

@@ -12,6 +12,11 @@
   `--config` or `AZAMI_CONFIG`. Use the same configuration for startup,
   migration, and readiness checks so the server continues to use the
   intended listener and ledger. See [server configuration files](docs/operations/server.md#configuration-files).
+- During server replacement, startup applies bounded additive Ledger
+  migrations, such as new tables or nullable columns, within its migration
+  budget. If the budget expires, the migration rolls back and the server
+  stays unready. Schema changes that remove or rewrite existing data belong
+  in a separate release. See [database and startup](docs/operations/server.md#database-and-startup).
 
 ### Formation
 
@@ -53,6 +58,15 @@
 
 ### Workers and agent hooks
 
+- When the Worker reconnects after server replacement and verifies the
+  same destination, the server reoffers eligible Deliveries whose input
+  was never admitted. The Operator can leave the original Assignment in
+  place. An uncertain input attempt still requires reconciliation.
+  See [Delivery recovery](openspec/changes/add-message-delivery/specs/message-delivery/spec.md#scenario-recover-an-offer-after-replacing-the-server).
+- The Worker durably saves validated hook Receipts before acknowledging them.
+  After a Worker or server restart, it resends a saved Receipt with the
+  original Delivery ID and Receipt command ID. The replay leaves the agent's
+  input untouched. See [Receipt recovery](openspec/changes/extend-run-lifecycle/specs/formation-run-lifecycle/spec.md#scenario-recover-a-locally-accepted-hook-receipt-after-a-worker-restart).
 - Pair a Worker with a server using a one-time input through
   `azami worker pairing` and `azami worker join`. Operators can revoke
   a Worker with `azami worker revoke`. An enrolled Worker reconnects to
@@ -101,6 +115,12 @@
 
 ### Fixes
 
+- During server replacement, an eligible `azami report` retry preserves the
+  original command ID and report intent. The result can be recovered even
+  if the first response was lost. Replay-eligible calls use a single
+  30-second deadline by default, including any retry or Report credential
+  refresh. See [Report recovery](openspec/changes/add-server-client/specs/server-client/spec.md#scenario-recover-a-report-after-server-replacement)
+  and [client deadlines](docs/configuration.md#set-the-client-unary-deadline).
 - After an uncertain Run write or a Run command ID conflict, the CLI
   directs you to `azami status --run` before you try another write.
   Formation commands explain how to configure a missing server address,

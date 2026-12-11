@@ -26,8 +26,9 @@ in order to install the required tools and enable the Git hooks.
 ## Check your work and open a pull request
 
 Write code comments, documentation, and commit messages in English.
-Follow the [naming conventions](docs/conventions/naming.md). Run the
-workspace check with `mise run check` before pushing.
+Follow the [naming conventions](docs/conventions/naming.md) and run the
+[workspace check](docs/development.md#set-up-and-check-a-checkout)
+before pushing.
 
 Stage the files you changed before committing. Begin the commit subject with exactly one
 emoji from the [gitmoji list](https://gitmoji.dev/), followed by one ASCII
@@ -46,8 +47,9 @@ proposal, or ADR when one exists, and include the checks you ran.
 
 Account for implementation effort and runtime cost. Use the
 [experiment guide](docs/experiments/README.md) to substantiate performance
-claims. Keep versioning, release notes, and compatible migrations in scope
-when the change needs them.
+claims. For a change that affects an upgrade, follow the
+[Ledger compatibility policy](docs/adr/0005-storage-and-speed.md#migrations-and-version-compatibility)
+and record the operator action in the [release record](docs/release.md#release-records).
 
 Check correctness and answer these five questions during review.
 
