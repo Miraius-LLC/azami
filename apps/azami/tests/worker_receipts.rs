@@ -323,6 +323,251 @@ async fn postgres_running_worker_resubscribes_after_server_replacement() {
 }
 
 #[cfg(unix)]
+#[tokio::test]
+async fn oversized_codex_payload_is_deferred_before_input() {
+    verify_oversized_codex_payload(None).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_oversized_codex_payload_is_deferred_before_input() {
+    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_REPORT_E2E_URL")
+        .expect("the PostgreSQL check requires an isolated database URL");
+    verify_oversized_codex_payload(Some(&url)).await;
+}
+
+#[cfg(unix)]
+async fn verify_oversized_codex_payload(database_url: Option<&str>) {
+    use azami_client::{CreateAssignmentRequest, MemberCredentialBinding, ReadInboxRequest};
+    use std::os::unix::fs::PermissionsExt as _;
+
+    // Give only this test process a Codex executable on PATH.
+    const QUEUE_MARKER: &str = "AZAMI_TEST_PAYLOAD_QUEUE_MARKER";
+    let root = tempfile::tempdir().unwrap();
+    let Some(marker) = std::env::var_os(QUEUE_MARKER) else {
+        let case = if database_url.is_some() {
+            "postgres_oversized_codex_payload_is_deferred_before_input"
+        } else {
+            "oversized_codex_payload_is_deferred_before_input"
+        };
+        let codex = root.path().join("codex");
+        std::fs::write(
+            &codex,
+            "#!/bin/sh\nif [ \"$2\" = --help ]; then echo '--thread --message'; else : > \"$AZAMI_TEST_PAYLOAD_QUEUE_MARKER\"; fi\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let output = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", case, "--include-ignored", "--nocapture"])
+            .env("PATH", root.path())
+            .env(QUEUE_MARKER, root.path().join("submitted"))
+            .kill_on_drop(true)
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    };
+
+    let listeners = ServerListeners::reserve();
+    let origin = format!("http://{}", listeners.api_address());
+    let database_url = database_url.map(str::to_owned).unwrap_or_else(|| {
+        format!(
+            "sqlite://{}?mode=rwc",
+            root.path().join("ledger.db").display()
+        )
+    });
+    let config = server_config(root.path().join("server.toml"), &database_url, &listeners);
+    let server = listeners.start(&config).await;
+    let operator = Client::new(
+        &origin,
+        RPC_DEADLINE_MS,
+        Credential::Client("test-operator".into()),
+    )
+    .unwrap();
+    let pairing = operator.grant_worker_pairing().await.unwrap();
+    let enrollment = Client::enroll_worker(&origin, RPC_DEADLINE_MS, pairing.pairing_input)
+        .await
+        .unwrap();
+    let run = RunId(format!("oversized-payload:{}", enrollment.node_id));
+    let storage = Arc::new(Storage::connect(&database_url).await.unwrap());
+    let lifecycle = RunLifecycle::new(Arc::clone(&storage));
+    seed_receipt_run(&lifecycle, &run, &enrollment.node_id, DELIVERY).await;
+    let client = Client::new(
+        &origin,
+        RPC_DEADLINE_MS,
+        Credential::Worker(enrollment.credential),
+    )
+    .unwrap()
+    .with_delivery_offers();
+    let timing = azami_config::WorkerDeployment::default().resolve().unwrap();
+    let catalog =
+        azami_worker::native_input::runtime_catalog(azami_cli::Language::English).unwrap();
+    let (stop, stopped) = oneshot::channel();
+    let (handled, mut handled_offers) = tokio::sync::mpsc::unbounded_channel();
+    let worker = azami_worker::run_connection_with_worker_and_receipts(
+        &client,
+        timing,
+        Some(Box::new(ReplacementFixtureHost)),
+        async {
+            let _ = stopped.await;
+        },
+        async |worker, gate, offer| {
+            azami_worker::native_input::handle_offer(
+                &CodexPayloadFixtureHost,
+                &catalog,
+                worker,
+                gate,
+                offer,
+                Duration::from_secs(5),
+            )
+            .await?;
+            handled.send(()).unwrap();
+            Ok(())
+        },
+        async || std::future::pending().await,
+    );
+    let exercise = async {
+        let binding = MemberCredentialBinding {
+            run_id: run.0.clone(),
+            member_id: "member".into(),
+            pane_id: "pane".into(),
+            session_id: SESSION.into(),
+            ..Default::default()
+        };
+        let member = replacement_fixture_member(&client, &origin, &binding).await;
+        let assigned = member
+            .create_assignment(CreateAssignmentRequest {
+                command_id: format!("{}:assign", run.0),
+                run_id: run.0.clone(),
+                member_id: "member".into(),
+                summary: "x".repeat(131_000),
+                acceptance_criteria: vec!["Read the Assignment from inbox".into()],
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        handled_offers
+            .recv()
+            .await
+            .expect("the Worker handles the offer");
+        let events = storage.read_run_events(&run).await.unwrap();
+        assert!(
+            !events.iter().any(|event| matches!(
+                event.entry.event.transition,
+                RunTransition::BindDeliverySession { .. }
+                    | RunTransition::AdmitDeliveryInput { .. }
+            )),
+            "the oversized Delivery must be rejected before binding or input admission"
+        );
+        assert!(
+            events.iter().any(|event| {
+                event.schema_version == 2
+                    && matches!(
+                        event.entry.event.transition,
+                        RunTransition::DeferDelivery {
+                            reason: azami_formation::DeliveryDeferralReason::PayloadTooLarge,
+                            ..
+                        }
+                    )
+            }),
+            "the Ledger must record the payload-size reason in its versioned event"
+        );
+        assert!(!Path::new(&marker).exists(), "queue input must not start");
+
+        let inbox = member
+            .read_inbox(ReadInboxRequest {
+                run_id: run.0.clone(),
+                member_id: "member".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert!(inbox.entries.iter().any(|entry| {
+            entry.assignment_id == assigned.assignment_id && entry.summary == "x".repeat(131_000)
+        }));
+        assert!(inbox.entries.iter().any(|entry| {
+            entry.delivery_deferral.as_option().is_some_and(|notice| {
+                notice.reason.as_known()
+                    == Some(azami_client::DeliveryDeferralReason::PayloadTooLarge)
+            })
+        }));
+
+        for (options, expected) in [
+            (&["--lang", "en"][..], "Shorten the body"),
+            (&["--lang", "ja"][..], "本文を短くしてください"),
+            (&["--json"][..], r#""reason_code":"payload_too_large""#),
+        ] {
+            let output = tokio::process::Command::new(receipt_server_binary())
+                .args(options)
+                .args(["status", "--run", &run.0])
+                .env("AZAMI_SERVER_URL", &origin)
+                .env(azami_config::CLIENT_TOKEN_ENV, "test-operator")
+                .output()
+                .await
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            let text = String::from_utf8(output.stdout).unwrap();
+            assert!(text.contains(expected), "{text}");
+            assert!(text.contains("azami inbox --help"), "{text}");
+            assert!(!text.contains("azami run panes"), "{text}");
+        }
+        stop.send(()).unwrap();
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(15), async {
+        tokio::join!(worker, exercise)
+    })
+    .await
+    .expect("the payload fixture must complete");
+    result.unwrap();
+    server.abort();
+}
+
+#[cfg(unix)]
+struct CodexPayloadFixtureHost;
+
+#[cfg(unix)]
+impl azami_plugin::WorkerHost for CodexPayloadFixtureHost {
+    fn observe(
+        &self,
+    ) -> azami_plugin::HostFuture<
+        '_,
+        Result<azami_plugin::ObservationSubscription, azami_plugin::HostUnavailable>,
+    > {
+        ReplacementFixtureHost.observe()
+    }
+
+    fn native_sessions(
+        &self,
+    ) -> azami_plugin::HostFuture<
+        '_,
+        Result<Vec<azami_plugin::worker::NativeSessionIdentity>, azami_plugin::HostUnavailable>,
+    > {
+        Box::pin(std::future::ready(Ok(vec![
+            azami_plugin::worker::NativeSessionIdentity {
+                target: azami_plugin::TargetId("pane".into()),
+                binding: azami_plugin::SessionId(SESSION.into()),
+                agent_label: "codex".into(),
+                id: "00000000-0000-4000-8000-000000000001".into(),
+            },
+        ])))
+    }
+
+    fn submit<'a>(
+        &'a self,
+        _: azami_plugin::Submission<'a>,
+    ) -> azami_plugin::HostFuture<'a, azami_plugin::SubmissionOutcome> {
+        panic!("the fixture only supplies Codex session identity")
+    }
+}
+
+#[cfg(unix)]
 async fn verify_running_worker_replacement(database_url: Option<&str>, interrupted: bool) {
     use azami_client::{
         CloseAssignmentRequest, CreateAssignmentRequest, EndRunRequest, MemberCredentialBinding,

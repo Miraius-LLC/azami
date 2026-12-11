@@ -95,6 +95,7 @@ cli-delivery-reason = { $reason ->
     [binding_changed] 配席の紐付けが変わりました
     [no_eligible_native_route] 利用できるネイティブ経路がありません
     [observation_unavailable] ペインの観測を取得できません
+    [payload_too_large] 組み立てたメッセージが Codex キューの上限を超えています
     [worker_at_capacity] Worker が処理上限に達しています
     [operator_reported_unknown_outcome] Operator が入力結果を不明として記録しました
    *[other] 理由は不明です
@@ -120,6 +121,8 @@ cli-delivery-pending-guidance =
 cli-delivery-deferred = Assignment { $assignment } の Delivery { $delivery } は延期されました。{ cli-delivery-reason }。
 cli-delivery-check-native-route = { $command } で対象ペインと binding を確認し、Worker ログで経路が使えなかった理由を確認してください。
 cli-delivery-check-observation = { $command } で Worker の観測状況と対象ペインを確認してください。観測がないか古い場合は、Worker と Herdr の接続を確認してください。
+cli-delivery-payload-size-guidance = 担当 Member は inbox で元の Assignment を読めます。次回の配送では本文を短くしてください。
+cli-delivery-payload-size-inbox = inbox の使い方は { $command } で確認できます。
 cli-delivery-abandoned = Assignment { $assignment } の Delivery { $delivery } の入力は放棄されました。{ cli-delivery-reason }。記録理由は「{ $detail }」です。
 cli-delivery-non-submission = { cli-delivery-route } 経由の入力は送信されませんでした。{ cli-delivery-non-submission-reason }。
 cli-command-run = Run を操作します。

@@ -389,6 +389,7 @@ pub enum DeliveryDeferralReason {
     DELIVERY_DEFERRAL_REASON_NO_ELIGIBLE_NATIVE_ROUTE = 3i32,
     DELIVERY_DEFERRAL_REASON_OBSERVATION_UNAVAILABLE = 4i32,
     DELIVERY_DEFERRAL_REASON_WORKER_AT_CAPACITY = 5i32,
+    DELIVERY_DEFERRAL_REASON_PAYLOAD_TOO_LARGE = 6i32,
 }
 impl DeliveryDeferralReason {
     ///Idiomatic alias for [`Self::DELIVERY_DEFERRAL_REASON_UNSPECIFIED`]; `Debug` prints the variant name.
@@ -409,6 +410,9 @@ impl DeliveryDeferralReason {
     ///Idiomatic alias for [`Self::DELIVERY_DEFERRAL_REASON_WORKER_AT_CAPACITY`]; `Debug` prints the variant name.
     #[allow(non_upper_case_globals)]
     pub const WorkerAtCapacity: Self = Self::DELIVERY_DEFERRAL_REASON_WORKER_AT_CAPACITY;
+    ///Idiomatic alias for [`Self::DELIVERY_DEFERRAL_REASON_PAYLOAD_TOO_LARGE`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const PayloadTooLarge: Self = Self::DELIVERY_DEFERRAL_REASON_PAYLOAD_TOO_LARGE;
 }
 impl ::core::default::Default for DeliveryDeferralReason {
     fn default() -> Self {
@@ -446,6 +450,11 @@ impl ::buffa::Enumeration for DeliveryDeferralReason {
                     Self::DELIVERY_DEFERRAL_REASON_WORKER_AT_CAPACITY,
                 )
             }
+            6i32 => {
+                ::core::option::Option::Some(
+                    Self::DELIVERY_DEFERRAL_REASON_PAYLOAD_TOO_LARGE,
+                )
+            }
             _ => ::core::option::Option::None,
         }
     }
@@ -471,6 +480,9 @@ impl ::buffa::Enumeration for DeliveryDeferralReason {
             }
             Self::DELIVERY_DEFERRAL_REASON_WORKER_AT_CAPACITY => {
                 "DELIVERY_DEFERRAL_REASON_WORKER_AT_CAPACITY"
+            }
+            Self::DELIVERY_DEFERRAL_REASON_PAYLOAD_TOO_LARGE => {
+                "DELIVERY_DEFERRAL_REASON_PAYLOAD_TOO_LARGE"
             }
         }
     }
@@ -504,6 +516,11 @@ impl ::buffa::Enumeration for DeliveryDeferralReason {
                     Self::DELIVERY_DEFERRAL_REASON_WORKER_AT_CAPACITY,
                 )
             }
+            "DELIVERY_DEFERRAL_REASON_PAYLOAD_TOO_LARGE" => {
+                ::core::option::Option::Some(
+                    Self::DELIVERY_DEFERRAL_REASON_PAYLOAD_TOO_LARGE,
+                )
+            }
             _ => ::core::option::Option::None,
         }
     }
@@ -515,6 +532,7 @@ impl ::buffa::Enumeration for DeliveryDeferralReason {
             Self::DELIVERY_DEFERRAL_REASON_NO_ELIGIBLE_NATIVE_ROUTE,
             Self::DELIVERY_DEFERRAL_REASON_OBSERVATION_UNAVAILABLE,
             Self::DELIVERY_DEFERRAL_REASON_WORKER_AT_CAPACITY,
+            Self::DELIVERY_DEFERRAL_REASON_PAYLOAD_TOO_LARGE,
         ]
     }
 }

@@ -305,6 +305,7 @@ struct NonSubmissionOutput {
 }
 
 const PENDING_DELIVERY_GUIDANCE: &str = "cli-delivery-pending-guidance";
+const PAYLOAD_SIZE_GUIDANCE: &str = "cli-delivery-payload-size-guidance";
 
 #[derive(Serialize)]
 struct DeliveryNoticeOutput<'a> {
@@ -349,6 +350,7 @@ impl<'a> From<&'a DeliveryDeferralNotice> for DeliveryNoticeOutput<'a> {
             Some(DeliveryDeferralReason::NoEligibleNativeRoute) => "no_eligible_native_route",
             Some(DeliveryDeferralReason::ObservationUnavailable) => "observation_unavailable",
             Some(DeliveryDeferralReason::WorkerAtCapacity) => "worker_at_capacity",
+            Some(DeliveryDeferralReason::PayloadTooLarge) => "payload_too_large",
             Some(DeliveryDeferralReason::Unspecified) => "unspecified",
             None => "unknown",
         };
@@ -378,15 +380,19 @@ impl<'a> From<&'a DeliveryDeferralNotice> for DeliveryNoticeOutput<'a> {
             assignment_id: &notice.assignment_id,
             reason: Some(notice.reason.to_i32()),
             reason_code,
-            guidance: None,
-            next_commands: matches!(
-                notice.reason.as_known(),
+            guidance: if reason_code == "payload_too_large" {
+                render_run_message(Language::English, PAYLOAD_SIZE_GUIDANCE, &[])
+            } else {
+                None
+            },
+            next_commands: match notice.reason.as_known() {
                 Some(
                     DeliveryDeferralReason::NoEligibleNativeRoute
-                        | DeliveryDeferralReason::ObservationUnavailable
-                )
-            )
-            .then_some(["azami run panes --json"]),
+                    | DeliveryDeferralReason::ObservationUnavailable,
+                ) => Some(["azami run panes --json"]),
+                Some(DeliveryDeferralReason::PayloadTooLarge) => Some(["azami inbox --help"]),
+                _ => None,
+            },
             detail: None,
             non_submission,
             message_key: "cli-delivery-deferred",
@@ -434,7 +440,12 @@ impl DeliveryNoticeOutput<'_> {
             .unwrap_or_else(|| format!("{}: {}", self.delivery_id, self.reason_code));
         writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
         if let Some(english) = &self.guidance {
-            let guidance = render_run_message(language, PENDING_DELIVERY_GUIDANCE, &[]);
+            let key = if self.reason_code == "payload_too_large" {
+                PAYLOAD_SIZE_GUIDANCE
+            } else {
+                PENDING_DELIVERY_GUIDANCE
+            };
+            let guidance = render_run_message(language, key, &[]);
             writeln!(output, "{}", guidance.as_deref().unwrap_or(english))
                 .map_err(Failure::OutputFailed)?;
         }
@@ -449,10 +460,10 @@ impl DeliveryNoticeOutput<'_> {
         }
         if let Some([command]) = self.next_commands {
             let values = [("command", MessageValue::Text(command))];
-            let guidance = if self.reason_code == "observation_unavailable" {
-                "cli-delivery-check-observation"
-            } else {
-                "cli-delivery-check-native-route"
+            let guidance = match self.reason_code {
+                "observation_unavailable" => "cli-delivery-check-observation",
+                "payload_too_large" => "cli-delivery-payload-size-inbox",
+                _ => "cli-delivery-check-native-route",
             };
             let message = render_run_message(language, guidance, &values)
                 .unwrap_or_else(|| command.to_owned());

@@ -32,8 +32,9 @@ use azami_protocol::{
     ENROLLMENT_CAPABILITY, ENROLLMENT_CREDENTIAL_HEADER, MEMBER_CREDENTIAL_CAPABILITY,
     MEMBER_CREDENTIAL_HEADER, MEMBER_PREPARATION_HEADER, PICKER_VIEW_CAPABILITY,
     WORKER_CONNECTION_CAPABILITY, WORKER_DELIVERY_INPUT_CAPABILITY,
-    WORKER_DELIVERY_OFFERS_CAPABILITY, WORKER_DELIVERY_RECEIPTS_CAPABILITY,
-    WORKER_DELIVERY_REOFFER_CAPABILITY, WORKER_OBSERVATIONS_CAPABILITY,
+    WORKER_DELIVERY_OFFERS_CAPABILITY, WORKER_DELIVERY_PAYLOAD_SIZE_CAPABILITY,
+    WORKER_DELIVERY_RECEIPTS_CAPABILITY, WORKER_DELIVERY_REOFFER_CAPABILITY,
+    WORKER_OBSERVATIONS_CAPABILITY,
     azami::v1::{
         BeginDeliveryInputRequest, BeginDeliveryInputResponse, BindDeliverySessionRequest,
         BindDeliverySessionResponse, EnrollRequest, EnrollResponse, Enrollment,
@@ -445,6 +446,7 @@ fn worker_peer(
         capabilities.push(WORKER_DELIVERY_OFFERS_CAPABILITY.to_owned());
         capabilities.push(WORKER_DELIVERY_INPUT_CAPABILITY.to_owned());
         capabilities.push(WORKER_DELIVERY_REOFFER_CAPABILITY.to_owned());
+        capabilities.push(WORKER_DELIVERY_PAYLOAD_SIZE_CAPABILITY.to_owned());
     }
     PeerCompatibility {
         version: 1,
@@ -874,12 +876,13 @@ impl WorkerService for WorkerTransport {
         let (origin, digest) = request_credential(&ctx)?;
         let node = self.authenticate_credential(origin, &digest).await?;
         let request = request.to_owned_message();
-        if !self
+        let capabilities = self
             .connections
             .capabilities(&node, &request.connection_generation)
             .map_err(|_| {
                 delivery_receipt_error(LedgerError::WorkerDeliveryConnectionExpired.into())
-            })?
+            })?;
+        if !capabilities
             .iter()
             .any(|id| id == WORKER_DELIVERY_OFFERS_CAPABILITY)
         {
@@ -897,6 +900,13 @@ impl WorkerService for WorkerTransport {
             }
             Some(WireReason::BindingChanged) => DeliveryDeferralReason::BindingChanged,
             Some(WireReason::WorkerAtCapacity) => DeliveryDeferralReason::WorkerAtCapacity,
+            Some(WireReason::PayloadTooLarge)
+                if capabilities
+                    .iter()
+                    .any(|id| id == WORKER_DELIVERY_PAYLOAD_SIZE_CAPABILITY) =>
+            {
+                DeliveryDeferralReason::PayloadTooLarge
+            }
             _ => {
                 return Err(ConnectError::invalid_argument(
                     "Invalid Delivery deferral reason",

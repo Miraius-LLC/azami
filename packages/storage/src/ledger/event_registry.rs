@@ -7,8 +7,8 @@ use sqlx::{Sqlite, Transaction};
 use tokio::time::{Instant, timeout_at};
 
 use super::{
-    LedgerConnection, LedgerError, LedgerWriteTx, NATIVE_BIND_VERSION, SCHEMA_VERSION,
-    database_time_ms, report_content, seating,
+    LedgerConnection, LedgerError, LedgerWriteTx, NATIVE_BIND_VERSION,
+    PAYLOAD_SIZE_DEFERRAL_VERSION, SCHEMA_VERSION, database_time_ms, report_content, seating,
 };
 use crate::{Backend, Pool, Storage};
 
@@ -105,6 +105,10 @@ fn gated_event_versions() -> impl Iterator<Item = (&'static str, i64)> {
             (
                 GatedEventKind::DeliverySessionBound.name(),
                 NATIVE_BIND_VERSION,
+            ),
+            (
+                GatedEventKind::DeliveryDeferred.name(),
+                PAYLOAD_SIZE_DEFERRAL_VERSION,
             ),
         ])
 }
@@ -620,6 +624,39 @@ mod tests {
         assert_eq!(reader.retire().await, Ok(()));
         assert!(!reader.is_current());
         assert_eq!(reader.renew().await, Err(LedgerError::ReaderLeaseExpired));
+    }
+
+    #[tokio::test]
+    async fn payload_size_deferral_waits_for_readers_with_the_new_version() {
+        let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+        storage.migrate(MigrationMode::Explicit).await.unwrap();
+        let kind = GatedEventKind::DeliveryDeferred.name();
+        let version = PAYLOAD_SIZE_DEFERRAL_VERSION;
+        let legacy: Vec<_> = gated_event_versions()
+            .filter(|pair| *pair != (kind, version))
+            .collect();
+        let older = advertise(&storage, &legacy, |_| {}).await.unwrap();
+        let _newer = storage.register_ledger_reader().await.unwrap();
+
+        let mut transaction = storage.begin_ledger_write().await.unwrap();
+        assert_eq!(
+            require_gate(&mut transaction, kind, SCHEMA_VERSION).await,
+            Ok(())
+        );
+        assert_eq!(
+            require_gate(&mut transaction, kind, version).await,
+            Err(LedgerError::EventKindUnavailable)
+        );
+        transaction.finish(Ok(())).await.unwrap();
+        older.retire().await.unwrap();
+
+        let mut transaction = storage.begin_ledger_write().await.unwrap();
+        assert_eq!(require_gate(&mut transaction, kind, version).await, Ok(()));
+        transaction.finish(Ok(())).await.unwrap();
+        assert!(matches!(
+            advertise(&storage, &legacy, |_| {}).await,
+            Err(LedgerError::ReaderIncompatible)
+        ));
     }
 
     #[tokio::test]

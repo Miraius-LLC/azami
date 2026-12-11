@@ -182,6 +182,7 @@ fn wire_deferral(notice: azami_application::DeliveryDeferralNotice) -> DeliveryD
         Reason::BindingChanged => DeliveryDeferralReason::BindingChanged,
         Reason::NoEligibleNativeRoute => DeliveryDeferralReason::NoEligibleNativeRoute,
         Reason::WorkerAtCapacity => DeliveryDeferralReason::WorkerAtCapacity,
+        Reason::PayloadTooLarge => DeliveryDeferralReason::PayloadTooLarge,
     };
     let non_submission = notice.non_submission.map(|details| {
         use azami_formation::{

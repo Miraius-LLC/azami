@@ -45,8 +45,9 @@ use azami_protocol::{
     ENROLLMENT_CAPABILITY, ENROLLMENT_CREDENTIAL_HEADER, MEMBER_CREDENTIAL_CAPABILITY,
     MEMBER_CREDENTIAL_HEADER, MEMBER_PREPARATION_HEADER, PICKER_VIEW_CAPABILITY,
     WORKER_CONNECTION_CAPABILITY, WORKER_DELIVERY_INPUT_CAPABILITY,
-    WORKER_DELIVERY_OFFERS_CAPABILITY, WORKER_DELIVERY_RECEIPTS_CAPABILITY,
-    WORKER_DELIVERY_REOFFER_CAPABILITY, WORKER_OBSERVATIONS_CAPABILITY,
+    WORKER_DELIVERY_OFFERS_CAPABILITY, WORKER_DELIVERY_PAYLOAD_SIZE_CAPABILITY,
+    WORKER_DELIVERY_RECEIPTS_CAPABILITY, WORKER_DELIVERY_REOFFER_CAPABILITY,
+    WORKER_OBSERVATIONS_CAPABILITY,
 };
 use base64::{
     Engine as _,
@@ -466,6 +467,7 @@ pub struct ConnectedWorker {
     receipts_supported: bool,
     delivery_input_supported: bool,
     delivery_offers_supported: bool,
+    delivery_payload_size_supported: bool,
     client: WorkerServiceClient<OriginTransport>,
     delivery_transport: OriginTransport,
     bearer: HeaderValue,
@@ -804,6 +806,12 @@ impl ConnectedWorker {
         Ok(event_id)
     }
 
+    /// Whether the server supports a typed oversized-payload deferral.
+    #[must_use]
+    pub const fn supports_payload_size_deferral(&self) -> bool {
+        self.delivery_payload_size_supported
+    }
+
     /// Reports no input for the original Delivery.
     ///
     /// After admission, the request must name the original admission Event.
@@ -813,6 +821,8 @@ impl ConnectedWorker {
     ) -> Result<String, ClientError> {
         if !self.delivery_offers_supported
             || (request.non_submission.as_option().is_some() && !self.delivery_input_supported)
+            || (request.reason.as_known() == Some(DeliveryDeferralReason::PayloadTooLarge)
+                && !self.supports_payload_size_deferral())
         {
             return Err(ClientError::ProtocolIncompatible);
         }
@@ -1173,6 +1183,7 @@ impl Client {
         if self.delivery_offers && suspend_aware_now().is_some() {
             optional.push(WORKER_DELIVERY_INPUT_CAPABILITY);
             optional.push(WORKER_DELIVERY_REOFFER_CAPABILITY);
+            optional.push(WORKER_DELIVERY_PAYLOAD_SIZE_CAPABILITY);
         }
         self.connect_worker_with_capabilities(report, &optional)
             .await
@@ -1232,6 +1243,13 @@ impl Client {
                     .capabilities
                     .iter()
                     .any(|capability| capability == WORKER_DELIVERY_OFFERS_CAPABILITY),
+            delivery_payload_size_supported: optional_capabilities
+                .contains(&WORKER_DELIVERY_PAYLOAD_SIZE_CAPABILITY)
+                && response
+                    .peer
+                    .capabilities
+                    .iter()
+                    .any(|capability| capability == WORKER_DELIVERY_PAYLOAD_SIZE_CAPABILITY),
             client: WorkerServiceClient::new(transport.clone(), config),
             delivery_transport: transport,
             bearer,

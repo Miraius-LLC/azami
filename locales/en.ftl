@@ -95,6 +95,7 @@ cli-delivery-reason = { $reason ->
     [binding_changed] the seat binding changed
     [no_eligible_native_route] no eligible native route was available
     [observation_unavailable] the pane observation is unavailable
+    [payload_too_large] the rendered message exceeds the Codex queue limit
     [worker_at_capacity] the Worker is at capacity
     [operator_reported_unknown_outcome] the Operator recorded an unknown input outcome
    *[other] the reason is unknown
@@ -120,6 +121,8 @@ cli-delivery-pending-guidance =
 cli-delivery-deferred = Delivery { $delivery } for Assignment { $assignment } was deferred: { cli-delivery-reason }.
 cli-delivery-check-native-route = Run { $command } to check the target pane and its binding. Check the Worker log for the route rejection.
 cli-delivery-check-observation = Check the Worker observation and the target pane with { $command }. If the observation is missing or stale, check the Worker and Herdr connection.
+cli-delivery-payload-size-guidance = The assignee can read the original Assignment in inbox. Shorten the body for future handoffs.
+cli-delivery-payload-size-inbox = See { $command } for inbox usage.
 cli-delivery-abandoned = Input for Delivery { $delivery } (Assignment { $assignment }) was abandoned: { cli-delivery-reason }. Recorded explanation: { $detail }
 cli-delivery-non-submission = Route: { cli-delivery-route }. Input was not submitted because { cli-delivery-non-submission-reason }.
 cli-command-run = Manage a Run.

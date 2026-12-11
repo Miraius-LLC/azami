@@ -27,6 +27,7 @@ use seating::{
 const SCHEMA_VERSION: i64 = 1;
 const FENCED_OFFER_VERSION: i64 = 2;
 const NATIVE_BIND_VERSION: i64 = 2;
+const PAYLOAD_SIZE_DEFERRAL_VERSION: i64 = 2;
 
 /// A connection borrowed from a ledger transaction. Helpers must execute on
 /// this connection without borrowing a pool or opening another transaction.
@@ -1579,6 +1580,10 @@ fn transition_schema_version(transition: &RunTransition) -> i64 {
             native_session_id: Some(_),
             ..
         } => NATIVE_BIND_VERSION,
+        RunTransition::DeferDelivery {
+            reason: DeliveryDeferralReason::PayloadTooLarge,
+            ..
+        } => PAYLOAD_SIZE_DEFERRAL_VERSION,
         _ => SCHEMA_VERSION,
     }
 }
@@ -2806,6 +2811,11 @@ impl EventRow {
             }
             NATIVE_BIND_VERSION
                 if self.event_type == GatedEventKind::DeliverySessionBound.name() =>
+            {
+                (self.decode_event_facts()?, None, None)
+            }
+            PAYLOAD_SIZE_DEFERRAL_VERSION
+                if self.event_type == GatedEventKind::DeliveryDeferred.name() =>
             {
                 (self.decode_event_facts()?, None, None)
             }

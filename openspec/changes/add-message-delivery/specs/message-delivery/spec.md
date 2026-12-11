@@ -128,6 +128,20 @@ the durable notice.
 - **AND** the server records the reason and the CLI directs the coordinator to
   check the Worker observation and the target pane
 
+#### Scenario: Defer an oversized Codex queue payload before input admission
+
+- **WHEN** a verified Codex queue route would need a `--message=` argument
+  exceeding 128 KiB, including the prefix, rendered Assignment header, body,
+  Delivery frame, and terminal NUL
+- **THEN** the Worker starts no queue input process, binds no Delivery session,
+  and requests no input admission
+- **AND** the Worker reports a payload-too-large deferral if the server
+  advertises support for that reason, and logs the reason without the payload
+- **AND** the server records the reason using an Event version gated by Ledger
+  reader compatibility
+- **AND** status and inbox tell the coordinator the assignee can read the
+  original Assignment in inbox and suggest a shorter body for future handoffs
+
 ### Requirement: Record Receipt stages from matching evidence
 
 The server SHALL record `sent` when it accepts the Message for

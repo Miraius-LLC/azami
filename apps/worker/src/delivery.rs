@@ -88,6 +88,7 @@ pub enum OfferDeferralReason {
     ObservationUnavailable,
     BindingChanged,
     AtCapacity,
+    PayloadTooLarge,
 }
 
 impl OfferDeferralReason {
@@ -118,6 +119,7 @@ fn deferral_request(
         }
         OfferDeferralReason::BindingChanged => DeliveryDeferralReason::BindingChanged,
         OfferDeferralReason::AtCapacity => DeliveryDeferralReason::WorkerAtCapacity,
+        OfferDeferralReason::PayloadTooLarge => DeliveryDeferralReason::PayloadTooLarge,
     };
     if offer.action.as_known() != Some(DeliveryAction::HandOff)
         || offer.expected_session_id.is_empty()
@@ -516,6 +518,23 @@ pub mod native_input {
         "<cross-session-message from-mode=\"default\">\n";
     pub(super) const CLAUDE_MESSAGE_SUFFIX: &str = "\n</cross-session-message>";
 
+    const CODEX_MESSAGE_PREFIX: &str = "--message=";
+    // Include the terminal NUL in the portable queue argument limit.
+    const CODEX_QUEUE_ARGUMENT_BYTES: usize = 128 * 1024;
+
+    fn codex_payload_fits(text: &str) -> bool {
+        text.len() <= CODEX_QUEUE_ARGUMENT_BYTES - CODEX_MESSAGE_PREFIX.len() - 1
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn codex_queue_limit_includes_argument_prefix_utf8_and_terminal_nul() {
+        let remaining = CODEX_QUEUE_ARGUMENT_BYTES - CODEX_MESSAGE_PREFIX.len() - 1;
+        let text = format!("{}é", "x".repeat(remaining - "é".len()));
+        assert!(codex_payload_fits(&text));
+        assert!(!codex_payload_fits(&(text + "x")));
+    }
+
     enum Endpoint {
         Codex(PathBuf),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -885,6 +904,22 @@ pub mod native_input {
         };
         let token = correlation_token()?;
         let text = render_delivery_text(&offer, &token, &catalog.messages)?;
+        if matches!(endpoint, Endpoint::Codex(_)) && !codex_payload_fits(&text) {
+            eprintln!(
+                "{}",
+                serde_json::json!({
+                    "event": "native_delivery_deferred",
+                    "stage": "before_input",
+                    "reason": "payload_too_large",
+                })
+            );
+            if worker.supports_payload_size_deferral() {
+                return OfferDeferralReason::PayloadTooLarge
+                    .report(worker, offer)
+                    .await;
+            }
+            return Ok(());
+        }
         let selected = SelectedInput {
             host,
             identity,
@@ -1121,7 +1156,7 @@ pub mod native_input {
         }
         let child = Command::new(executable)
             .args(["queue", "--thread", session])
-            .arg(format!("--message={}", request.text))
+            .arg(format!("{CODEX_MESSAGE_PREFIX}{}", request.text))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
