@@ -34,7 +34,7 @@ delivery outcomes and their evidence for reconciliation.
    configuration and fresh login. Follow the
    [Formation acceptance protocol](single-host-acceptance.md) for seating,
    Assignment delivery, and evidence. Use a synthetic prompt and apply
-   the [Codex route limitation](../../release.md#known-limitations-in-v002)
+   the [Codex route limitation](../../adr/0004-delivery-and-state.md#known-limitations-in-v002)
    when selecting the test host.
 5. Close the Assignment and Run, revoke the Worker, stop the fixture
    processes, and retire the temporary credentials and Ledger. Preserve
@@ -168,3 +168,45 @@ were removed. The isolated Claude Code logout returned exit 0. The
 existing Claude Code login and Herdr state hook were retained. After
 cleanup, both hosts' normal Claude Code and Codex settings had zero
 receipt hooks.
+
+## PostgreSQL 19 live delivery
+
+The first placement passed the PostgreSQL 19 part of the
+[second-machine Worker check](single-host-acceptance.md#second-machine-worker-acceptance).
+The reversed placement was not run with PostgreSQL. The earlier SQLite
+trials cover both placements. This trial used azami revision `4a2eda16`
+on both hosts and replaced the procedure's SQLite Ledger with a
+disposable PostgreSQL 19
+database marked for the experiment and reached through a Unix socket.
+Server migration and `--check-ready` both returned exit 0. The remote
+Worker paired and joined over direct TLS with public CA trust.
+
+One Run seated a coordinator and two Members, one in a Claude Code pane
+and one in a Codex pane. The coordinator issued one synthetic
+Assignment to each Member. The Ledger recorded one `turn_started`
+Receipt per Assignment with `agent_hook` provenance and a Delivery ID,
+native session identity, and correlation digest matching its recorded
+binding. Each pane produced its expected response once. Both Members
+reported their results, the coordinator closed both Assignments, and
+Run end returned exit 0. The Ledger contained one `run_ended` Event.
+The retained evidence reports counts and correlation results. It did
+not retain the individual Run, Assignment, Delivery, Receipt, or
+report IDs from the disposable Ledger.
+
+Early trials exposed two fixture problems. The first stopped before
+seating because the Codex SessionStart hook received the session
+identity without the Herdr routing environment. The cause of the
+missing environment was not established. A trusted hook in the
+disposable Codex project supplied the fixture pane and Herdr connection
+to the installed Herdr integration. The next trial stopped after the
+first Assignment was issued because the evidence reader treated the
+Ledger event type and serialized transition key as the same field.
+The completed trial used a fresh database and a new Run with a
+corrected reader.
+
+The Worker registration was revoked. The server, Worker, PostgreSQL
+instance, and fixture Herdr session stopped. The disposable databases,
+experimental certificate copies, and experiment credentials were
+removed. The Worker host retained its existing Claude Code and Codex
+logins. Its normal hook settings contained no azami receipt hook after
+cleanup.

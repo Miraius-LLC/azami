@@ -51,8 +51,8 @@ backends use renewable reader leases to gate event kind and version activation.
 
 PostgreSQL also supports connections and migrations over a direct
 Supabase connection. The [second-machine Worker acceptance check with
-PostgreSQL](../release/v0-0-2.md#second-machine-acceptance-status) is still
-pending.
+PostgreSQL 19](../release/v0-0-2.md#second-machine-acceptance-status)
+passed in the first placement required for v0.0.2.
 
 All Ledger backends follow the [Event envelope, Projection, and retention
 contract in ADR 0004](0004-delivery-and-state.md#phase-1-ledger-data).

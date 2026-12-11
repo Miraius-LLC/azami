@@ -3,7 +3,7 @@
 Use this protocol for the [v0.0.2 live-session checks](../../roadmap/v0-0-2.md#v002-live-session-checks).
 Start at [Fixture and recording](#fixture-and-recording) for the
 single-host procedure or at [Second-machine Worker acceptance](#second-machine-worker-acceptance)
-for the PostgreSQL 19 procedure.
+for the SQLite and PostgreSQL 19 procedures.
 
 ## Acceptance status
 
@@ -11,7 +11,7 @@ See the release record for
 [single-host results](../../release/v0-0-2.md#single-host-acceptance-results)
 and [second-machine status](../../release/v0-0-2.md#second-machine-acceptance-status).
 The [direct TLS experiment record](direct-tls-worker-acceptance.md)
-contains the separate SQLite evidence.
+contains the SQLite and PostgreSQL 19 evidence.
 
 ## Fixture and recording
 
@@ -790,15 +790,23 @@ evidence for Step 5.
 
 ## Second-machine Worker acceptance
 
-Run the full second-machine check twice, exchanging the central
-server and Worker roles between the two machines. In each Run, use
-separate live Herdr panes for the coordinator and both assignees on the
-Worker machine, plus a separate Operator terminal. Use a fresh
-PostgreSQL 19 Ledger for each Run and apply the evidence criteria in
-[Fixture and recording](#fixture-and-recording). Use a Formation
-definition with a coordinator Role and one assignee Role for each
-agent. Seat the coordinator and the two assignees before assigning
-work to the two Worker panes.
+The [direct TLS experiment](direct-tls-worker-acceptance.md) records
+successful SQLite runs in both placements and the successful
+[PostgreSQL 19 first placement](direct-tls-worker-acceptance.md#postgresql-19-live-delivery).
+The v0.0.2 release criterion requires SQLite with the server and Worker
+roles exchanged between machines, plus PostgreSQL 19 in the first
+placement.
+
+Use a fresh Ledger with the backend under test and a separate Operator
+terminal. Start and seat each Run after the server observes its panes.
+
+- **SQLite, both placements.** In each placement, run Claude Code and
+  Codex separately. Seat one live Herdr pane as a single Member holding
+  the coordinator Role, and issue an Assignment to that Member.
+- **PostgreSQL 19, first placement.** Use one Run with separate live
+  Herdr panes for the coordinator, Claude Code Member, and Codex Member.
+  Seat all three, then use the coordinator Role to issue distinct
+  Assignments to the two assignees.
 
 Both machines need eligible native Delivery routes for Claude Code
 and Codex when serving as the Worker. Check the
@@ -812,17 +820,17 @@ Configure the Worker to connect to the server's HTTPS origin using the
 name covered by the certificate. Use ordinary certificate verification
 and authenticate the Worker through the pairing flow.
 
-Start and seat a Run after the server observes the panes. From the
-coordinator Role, assign distinct work to the Claude Code and Codex
-Members. For each Assignment, confirm delivery to the intended pane, a matching Receipt in the
-Ledger, and a result reported by that Member through the CLI. The
-check passes when all three observations are recorded for both Members
-with each machine serving as the Worker.
+For each Assignment, confirm delivery to the intended pane by
+correlating a `turn_started` Receipt with the recorded Delivery binding,
+and record the Member's CLI report. Close each Assignment and
+end each Run with exit 0. The release check passes when these observations
+are recorded for both agents in every required backend and placement.
 
-Distinguish the two Runs in the published evidence by the order of the
-exercise. Record the relevant Run, Assignment, Delivery, Receipt, and
-report identifiers with neutral pane aliases. Omit machine names,
-operating systems, and hostnames.
+Identify the backend and placement of each Run in the published
+evidence. Record the observed counts and correlation results, with
+neutral pane aliases. Include Run, Assignment, Delivery, Receipt, and
+report identifiers when retained, and explain any limits of the retained
+evidence. Omit machine names, operating systems, and hostnames.
 
 Record detailed setup and observed results in the separate experiment
 record when the exercise runs.
