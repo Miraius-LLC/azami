@@ -74,10 +74,10 @@ the success record when the command completes successfully.
 ### Failure codes and recovery
 
 Use `code` and `exit_code` to classify a failure. The `retry_safe` field
-indicates whether the same operation can be repeated after that failure.
-A command in `next_commands` can provide help, diagnosis, or manual
-recovery. During a call, recoverable unary operations back off on
-temporary unavailability within the
+reports whether the same operation is eligible for retry after that
+failure. A command in `next_commands` can provide help, diagnosis, or
+manual recovery. During a call, recoverable unary operations back off
+on temporary unavailability within the
 [configured unary deadline](../configuration.md#set-the-client-unary-deadline).
 
 | CLI code | Exit status | Retry safe | Next action |
@@ -256,10 +256,18 @@ address selection, and Client pairing are planned. See the
 Install azami using the [Getting started guide](../getting-started.md#install-azami).
 Use the [Delivery receipt hook guide](../architecture/agent-and-shell-integration.md#delivery-receipt-hooks)
 for `azami install hooks`, `azami uninstall hooks`, and their effects on
-provider settings.
+provider settings. If no Azami receipt handlers are present, uninstall
+succeeds and leaves the provider settings unchanged.
 
 For planned plugin, skill, and MCP installation, configuration, and updates,
 see the [plugin lifecycle ADR](../adr/0006-plugins.md#installation-and-updates).
+
+The planned `azami update` command detects the installation channel.
+It directs Homebrew and mise users to their package managers. For a
+direct installation, it verifies checksums before atomically switching
+the `current` symlink. The planned version check caches results for
+20 hours, supports opt-out, and stays silent during non-interactive use
+and CI.
 
 ## Shell integration
 
