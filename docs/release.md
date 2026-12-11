@@ -158,7 +158,9 @@ SHA-256 checksum, and retire the workflow that updates the source formula.
 ## Verify Homebrew installation and upgrade
 
 Before publishing, use a temporary local tap and an isolated Homebrew
-installation on macOS. Put the candidate formula in the temporary tap.
+installation on macOS. Pin the candidate formula to the reviewed commit
+in the temporary tap. If the source formula requires a tag, create it
+in a disposable local source checkout. Keep this tag and tap local.
 Check a fresh `brew install <tap>/azami`, then start a separate check with
 the previous version installed and run `brew upgrade <tap>/azami` against
 the candidate formula. For each check, record the source revision, the

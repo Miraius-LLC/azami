@@ -99,7 +99,7 @@ Pull requests from forks need no repository secrets.
 For live Formation workflows, use the
 [acceptance protocol](experiments/formation/single-host-acceptance.md).
 For release criteria and recorded results on SQLite and PostgreSQL 19,
-see the [v0.0.2 release record](release/v0-0-2.md#release-verification).
+see the [v0.0.2 release record](release/v0-0-2.md#second-machine-acceptance-status).
 
 Pushes to `main` run the workspace job directly. At 16:40 UTC each day, the
 default branch schedules the same job against `develop`, using that branch's
