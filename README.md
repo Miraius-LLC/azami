@@ -23,26 +23,20 @@ file so collaborators can see who does what and what counts as done.
 A Run is one execution of a Formation. Its coordinator is a Member seated
 in the Role that assigns work and receives reports.
 
-The Worker supports native input for verified Codex and Claude Code
-sessions on one host. It records a deferral when no eligible native
-route is available. The diagram shows the successful path. See the
-[acceptance status](docs/experiments/formation/single-host-acceptance.md#acceptance-status)
-for the evidence needed to confirm live Receipts and recovery.
+Worker machines can connect to a central azami server over direct TLS.
+The server is the source of truth for each Run.
 
-```mermaid
-sequenceDiagram
-    participant C as Coordinator Member
-    participant S as azami server
-    participant W as Worker
-    participant M as Member in a Herdr pane
+<img src="./docs/assets/readme/formation-topology-light.svg#gh-light-mode-only" alt="One central azami server uses PostgreSQL or SQLite for its Ledger. Three example Worker machines connect over direct TLS, with multiple Members on each machine." width="840">
+<img src="./docs/assets/readme/formation-topology-dark.svg#gh-dark-mode-only" alt="One central azami server uses PostgreSQL or SQLite for its Ledger. Three example Worker machines connect over direct TLS, with multiple Members on each machine." width="840">
 
-    Note over C,M: One Run of a Formation
-    C->>S: Issue an Assignment through the CLI
-    S->>W: Offer the Delivery
-    W->>M: Deliver the Assignment Message through the native route
-    M->>S: Report the result through the CLI
-    C->>S: Read the recorded report
-```
+On each machine, the Worker observes the agent sessions in Herdr panes.
+It uses native input for verified Codex and Claude Code sessions when
+an eligible route is available, and records a deferral when none is available.
+See the [acceptance status](docs/experiments/formation/single-host-acceptance.md#acceptance-status)
+for live Receipt and recovery evidence.
+
+<img src="./docs/assets/readme/worker-machine-light.svg#gh-light-mode-only" alt="A Worker observes Herdr panes containing Claude Code and Codex Members. Agent hooks return turn-start evidence to the Worker." width="840">
+<img src="./docs/assets/readme/worker-machine-dark.svg#gh-dark-mode-only" alt="A Worker observes Herdr panes containing Claude Code and Codex Members. Agent hooks return turn-start evidence to the Worker." width="840">
 
 The server records Run Events in the Ledger and replays them to recover
 the Run's history after a restart. SQLite and PostgreSQL both support
