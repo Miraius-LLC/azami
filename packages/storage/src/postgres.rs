@@ -239,38 +239,88 @@ async fn migrate_with(
     migrations: &Migrator,
     deadline: Option<Instant>,
 ) -> Result<(), MigrationFailure> {
-    let mut connection = pool.acquire().await.map_err(|_| MigrationFailure::Apply)?;
-    // Use SQLx's advisory lock so this path also serializes with pre-contract images.
-    // Closing on cancellation or failure releases the session lock.
+    let failed = |error| compatibility::database_failure(deadline, &error, MigrationFailure::Apply);
+    let mut connection =
+        compatibility::within_startup(deadline, async { pool.acquire().await.map_err(failed) })
+            .await?;
+    // SQLx's session lock also serializes with pre-contract binaries. Never
+    // put a connection with session settings or a session lock back in the pool.
     connection.close_on_drop();
+    compatibility::within_startup(deadline, async {
+        set_migration_timeouts(&mut connection, deadline, false).await?;
+        connection.lock().await.map_err(|error| match error {
+            sqlx::migrate::MigrateError::Execute(error) => failed(error),
+            _ => MigrationFailure::Apply,
+        })
+    })
+    .await?;
+    let mut transaction =
+        compatibility::within_startup(deadline, async { connection.begin().await.map_err(failed) })
+            .await?;
+    let result = compatibility::within_startup(deadline, async {
+        set_migration_timeouts(&mut transaction, deadline, true).await?;
+        // Match the runtime writer lock while changing the ledger schema.
+        lock_ledger_writer(&mut transaction).await.map_err(failed)?;
+        validate_and_apply(&mut transaction, migrations, deadline).await?;
+        set_migration_timeouts(&mut transaction, deadline, true).await
+    })
+    .await;
+    if let Err(failure) = result {
+        transaction.rollback().await.map_err(failed)?;
+        return Err(failure);
+    }
+    transaction.commit().await.map_err(failed)?;
     connection
-        .lock()
+        .unlock()
         .await
-        .map_err(|_| MigrationFailure::Apply)?;
-    let mut transaction = connection
-        .begin()
+        .map_err(|_| MigrationFailure::Apply)
+}
+
+async fn set_migration_timeouts(
+    connection: &mut PgConnection,
+    deadline: Option<Instant>,
+    local: bool,
+) -> Result<(), MigrationFailure> {
+    if let Some(deadline_at) = deadline {
+        let millis = compatibility::remaining_timeout_ms(deadline_at)?.to_string();
+        sqlx::query(
+            "SELECT set_config('lock_timeout', $1, $2),
+                    set_config('statement_timeout', $1, $2)",
+        )
+        .bind(millis)
+        .bind(local)
+        .execute(connection)
         .await
-        .map_err(|_| MigrationFailure::Apply)?;
-    // Match the runtime writer lock while changing the ledger schema.
-    lock_ledger_writer(&mut transaction)
-        .await
-        .map_err(|_| MigrationFailure::Apply)?;
+        .map_err(|error| {
+            compatibility::database_failure(deadline, &error, MigrationFailure::Apply)
+        })?;
+    }
+    Ok(())
+}
+
+async fn validate_and_apply(
+    connection: &mut PgConnection,
+    migrations: &Migrator,
+    deadline: Option<Instant>,
+) -> Result<(), MigrationFailure> {
     let tables: Vec<String> = sqlx::query_scalar(
         "SELECT c.relname::text FROM pg_class c
          JOIN pg_namespace n ON n.oid = c.relnamespace
          WHERE n.nspname = current_schema() AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')",
     )
-    .fetch_all(&mut *transaction)
+    .fetch_all(&mut *connection)
     .await
-    .map_err(|_| MigrationFailure::Apply)?;
+    .map_err(|error| compatibility::database_failure(deadline, &error, MigrationFailure::Apply))?;
     let relations = compatibility::Relations::classify(&tables, migrations);
     if relations.history_exists {
         let unsuccessful: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM _sqlx_migrations WHERE success IS DISTINCT FROM TRUE)",
         )
-        .fetch_one(&mut *transaction)
+        .fetch_one(&mut *connection)
         .await
-        .map_err(|_| MigrationFailure::InvalidHistory)?;
+        .map_err(|error| {
+            compatibility::database_failure(deadline, &error, MigrationFailure::InvalidHistory)
+        })?;
         if unsuccessful {
             return Err(MigrationFailure::InvalidHistory);
         }
@@ -280,16 +330,18 @@ async fn migrate_with(
             sqlx::query_as(
                 "SELECT singleton, minimum_generation FROM azami_ledger_compatibility LIMIT 2",
             )
-            .fetch_all(&mut *transaction)
+            .fetch_all(&mut *connection)
             .await
-            .map_err(|_| MigrationFailure::InvalidMetadata)?,
+            .map_err(|error| {
+                compatibility::database_failure(deadline, &error, MigrationFailure::InvalidMetadata)
+            })?,
         )
     } else {
         None
     };
 
     let plan = compatibility::plan(
-        &mut *transaction,
+        &mut *connection,
         crate::Backend::Postgres,
         migrations,
         &relations,
@@ -297,15 +349,7 @@ async fn migrate_with(
         deadline,
     )
     .await?;
-    compatibility::apply::<sqlx::Postgres>(&mut transaction, migrations, plan).await?;
-    transaction
-        .commit()
-        .await
-        .map_err(|_| MigrationFailure::Apply)?;
-    connection
-        .unlock()
-        .await
-        .map_err(|_| MigrationFailure::Apply)
+    compatibility::apply::<sqlx::Postgres>(connection, migrations, plan, deadline).await
 }
 
 #[cfg(test)]
@@ -414,6 +458,41 @@ mod tests {
         migrate_with(&upgrade, &baseline, startup())
             .await
             .expect("A generation-1 reader can start after the additive migration");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+    async fn postgres_additive_startup_preserves_the_previous_image() {
+        let url = super::test_postgres_url("AZAMI_TEST_POSTGRES_URL")
+            .expect("The PostgreSQL storage tests need a validated disposable database URL.");
+        let options: PgConnectOptions = url.parse().unwrap();
+        let setup = super::connect(&url).await.unwrap();
+        // The writer lock is database-wide. Isolate this deliberately blocked
+        // migration from other contract tests, including their reader leases.
+        sqlx::query("CREATE DATABASE azami_additive_startup")
+            .execute(&setup)
+            .await
+            .unwrap();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "The test owns a disposable database."
+        )]
+        let pool = PgPoolOptions::new()
+            .connect_with(options.database("azami_additive_startup"))
+            .await
+            .unwrap();
+        crate::migration_tests::additive_startup_cases!(
+            &pool,
+            &MIGRATIONS,
+            migrate_with,
+            "BEGIN",
+            "LOCK TABLE azami_old IN ACCESS EXCLUSIVE MODE"
+        );
+        pool.close().await;
+        sqlx::query("DROP DATABASE azami_additive_startup")
+            .execute(&setup)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]

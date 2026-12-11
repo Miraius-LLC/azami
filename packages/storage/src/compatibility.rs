@@ -1,7 +1,7 @@
-use sqlx::migrate::{Migrate, Migration, Migrator};
+use sqlx::migrate::{Migrate, MigrateError, Migration, Migrator};
 use sqlx::{Database, Encode, Executor, IntoArguments, Type};
 use std::time::Duration;
-use tokio::time::Instant;
+use tokio::time::{Instant, timeout_at};
 
 use crate::{Backend, MigrationFailure};
 
@@ -24,7 +24,8 @@ const UPDATE_MINIMUM: &str =
 #[derive(Clone, Copy)]
 struct Policy {
     fresh_bound: Duration,
-    upgrade_bound: Option<Duration>,
+    // Only reviewed additive migrations can run at startup on an existing ledger.
+    additive_upgrade_bound: Option<Duration>,
     minimum: i64,
 }
 
@@ -34,64 +35,70 @@ fn policy(backend: Backend, version: i64) -> Option<Policy> {
         // that round trip and the first migration record on an empty database.
         (_, BASELINE_VERSION) => Some(Policy {
             fresh_bound: Duration::from_secs(1),
-            upgrade_bound: Some(Duration::from_secs(1)),
+            additive_upgrade_bound: Some(Duration::from_secs(1)),
             minimum: BASELINE_GENERATION,
         }),
         // SQLite creates an empty event table and its index without a backfill.
         (Backend::Sqlite, SQLITE_LEDGER_EVENTS_VERSION) => Some(Policy {
             fresh_bound: Duration::from_secs(1),
-            upgrade_bound: Some(Duration::from_secs(1)),
+            additive_upgrade_bound: Some(Duration::from_secs(1)),
             minimum: BASELINE_GENERATION,
         }),
         // Building the command index over existing events can exceed startup time.
         (Backend::Sqlite, 3) => Some(Policy {
             fresh_bound: Duration::from_secs(1),
-            upgrade_bound: None,
+            additive_upgrade_bound: None,
             minimum: BASELINE_GENERATION,
         }),
         // Nullable columns preserve the existing event envelope and require no backfill.
         (Backend::Sqlite, 4) => Some(Policy {
             fresh_bound: Duration::from_secs(1),
-            upgrade_bound: Some(Duration::from_secs(1)),
+            additive_upgrade_bound: Some(Duration::from_secs(1)),
             minimum: BASELINE_GENERATION,
         }),
         // The Event registry starts empty and leaves historical events untouched.
         (Backend::Sqlite, 5) => Some(Policy {
             fresh_bound: Duration::from_secs(1),
-            upgrade_bound: Some(Duration::from_secs(1)),
+            additive_upgrade_bound: Some(Duration::from_secs(1)),
             minimum: BASELINE_GENERATION,
         }),
         // Worker registrations add an empty table without changing ledger Events.
         (Backend::Sqlite, 6) | (Backend::Postgres, 2) => Some(Policy {
             fresh_bound: Duration::from_secs(1),
-            upgrade_bound: Some(Duration::from_secs(1)),
+            additive_upgrade_bound: Some(Duration::from_secs(1)),
             minimum: BASELINE_GENERATION,
         }),
         // The PostgreSQL ledger starts with empty tables and indexes. The
         // existing Worker registrations and compatibility floor remain valid.
         (Backend::Postgres, 3) => Some(Policy {
             fresh_bound: Duration::from_secs(1),
-            upgrade_bound: Some(Duration::from_secs(1)),
+            additive_upgrade_bound: Some(Duration::from_secs(1)),
             minimum: BASELINE_GENERATION,
         }),
         // A new content table leaves Event history and older codecs intact.
         // Version 2 report writes are activated by the Event registry.
         (Backend::Sqlite, 7) => Some(Policy {
             fresh_bound: Duration::from_secs(1),
-            upgrade_bound: Some(Duration::from_secs(1)),
+            additive_upgrade_bound: Some(Duration::from_secs(1)),
             minimum: BASELINE_GENERATION,
         }),
         #[cfg(test)]
         // Synthetic upgrade shared by the rollback and old-image tests.
+        (_, 997) => Some(Policy {
+            fresh_bound: Duration::from_secs(1),
+            additive_upgrade_bound: Some(Duration::from_secs(1)),
+            minimum: BASELINE_GENERATION,
+        }),
+        #[cfg(test)]
         (_, 999) => Some(Policy {
             fresh_bound: Duration::from_secs(1),
-            upgrade_bound: None,
+            additive_upgrade_bound: None,
             minimum: BASELINE_GENERATION,
         }),
         #[cfg(test)]
         (_, 1000) => Some(Policy {
             fresh_bound: Duration::from_secs(1),
-            upgrade_bound: None,
+            additive_upgrade_bound: None,
             minimum: BASELINE_GENERATION + 1,
         }),
         _ => None,
@@ -121,6 +128,67 @@ impl Relations {
             }
         }
         relations
+    }
+}
+
+// The same absolute deadline constrains pool acquisition, backend locks, and
+// schema work. Keep rollback outside the deadline so it can finish first.
+pub(super) async fn within_startup<T>(
+    deadline: Option<Instant>,
+    work: impl Future<Output = Result<T, MigrationFailure>>,
+) -> Result<T, MigrationFailure> {
+    match deadline {
+        Some(deadline) => timeout_at(deadline, work)
+            .await
+            .unwrap_or(Err(MigrationFailure::StartupTimeout)),
+        None => work.await,
+    }
+}
+
+pub(super) fn remaining_timeout_ms(deadline: Instant) -> Result<i32, MigrationFailure> {
+    let remaining = deadline
+        .checked_duration_since(Instant::now())
+        .filter(|remaining| !remaining.is_zero())
+        .ok_or(MigrationFailure::StartupTimeout)?;
+    // A zero timeout disables the backend limit. Round up sub-millisecond
+    // budgets and let the async deadline enforce the actual boundary.
+    let millis = remaining.as_nanos().div_ceil(1_000_000);
+    Ok(i32::try_from(millis).unwrap_or(i32::MAX))
+}
+
+pub(super) fn database_failure(
+    deadline: Option<Instant>,
+    error: &sqlx::Error,
+    fallback: MigrationFailure,
+) -> MigrationFailure {
+    let timed_out = error
+        .as_database_error()
+        .and_then(sqlx::error::DatabaseError::code)
+        .is_some_and(|code| {
+            // PostgreSQL lock_not_available / query_canceled. SQLite reports
+            // an extended numeric code whose low byte is BUSY or LOCKED.
+            matches!(code.as_ref(), "55P03" | "57014")
+                || code
+                    .parse::<u32>()
+                    .is_ok_and(|code| matches!(code & 0xff, 5 | 6))
+        });
+    if deadline.is_some() && timed_out {
+        MigrationFailure::StartupTimeout
+    } else {
+        fallback
+    }
+}
+
+fn migration_error(
+    deadline: Option<Instant>,
+    error: MigrateError,
+    fallback: MigrationFailure,
+) -> MigrationFailure {
+    match error {
+        MigrateError::Execute(error) | MigrateError::ExecuteMigration(error, _) => {
+            database_failure(deadline, &error, fallback)
+        }
+        _ => fallback,
     }
 }
 
@@ -168,7 +236,7 @@ pub(super) async fn plan<'a>(
         connection
             .list_applied_migrations(&migrations.table_name)
             .await
-            .map_err(|_| InvalidHistory)?
+            .map_err(|error| migration_error(deadline, error, InvalidHistory))?
     } else {
         Vec::new()
     };
@@ -219,7 +287,7 @@ pub(super) async fn plan<'a>(
             let limit = if fresh {
                 Some(rule.fresh_bound)
             } else if rule.minimum <= previous_minimum {
-                rule.upgrade_bound
+                rule.additive_upgrade_bound
             } else {
                 None
             };
@@ -253,6 +321,7 @@ pub(super) async fn apply<DB: Database>(
     connection: &mut DB::Connection,
     migrations: &Migrator,
     plan: Plan<'_>,
+    deadline: Option<Instant>,
 ) -> Result<(), MigrationFailure>
 where
     DB::Connection: Migrate,
@@ -266,7 +335,7 @@ where
                 sqlx::query(CREATE_METADATA)
                     .execute(&mut *connection)
                     .await
-                    .map_err(|_| MigrationFailure::Apply)?;
+                    .map_err(|error| database_failure(deadline, &error, MigrationFailure::Apply))?;
                 (INSERT_MINIMUM, minimum)
             }
             MetadataWrite::RaiseMinimum(minimum) => (UPDATE_MINIMUM, minimum),
@@ -275,20 +344,20 @@ where
             .bind(minimum)
             .execute(&mut *connection)
             .await
-            .map_err(|_| MigrationFailure::Apply)?;
+            .map_err(|error| database_failure(deadline, &error, MigrationFailure::Apply))?;
     }
 
     if !plan.pending.is_empty() {
         connection
             .ensure_migrations_table(&migrations.table_name)
             .await
-            .map_err(|_| MigrationFailure::Apply)?;
+            .map_err(|error| migration_error(deadline, error, MigrationFailure::Apply))?;
     }
     for migration in plan.pending {
         connection
             .apply(&migrations.table_name, migration)
             .await
-            .map_err(|_| MigrationFailure::Apply)?;
+            .map_err(|error| migration_error(deadline, error, MigrationFailure::Apply))?;
     }
     Ok(())
 }

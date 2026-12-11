@@ -20,7 +20,7 @@ pub use postgres::{PostgresTestTargetError, test_postgres_url};
 pub use workers::{WorkerPairingOutcome, WorkerRegistryError};
 
 use std::time::Duration;
-use tokio::time::{Instant, timeout_at};
+use tokio::time::Instant;
 
 /// Supported database backends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,17 +119,9 @@ impl Storage {
                     .ok_or_else(|| map_error(MigrationFailure::StartupTimeout))?,
             ),
         };
-        let run = async {
-            match &self.pool {
-                Pool::Postgres(pool) => postgres::migrate(pool, deadline).await,
-                Pool::Sqlite(pool) => sqlite::migrate(pool, deadline).await,
-            }
-        };
-        match deadline {
-            None => run.await,
-            Some(deadline) => timeout_at(deadline, run)
-                .await
-                .unwrap_or(Err(MigrationFailure::StartupTimeout)),
+        match &self.pool {
+            Pool::Postgres(pool) => postgres::migrate(pool, deadline).await,
+            Pool::Sqlite(pool) => sqlite::migrate(pool, deadline).await,
         }
         .map_err(map_error)
     }
@@ -175,7 +167,8 @@ impl MigrationFailure {
     #[must_use]
     pub const fn remediation(self) -> MigrationRemediation {
         match self {
-            Self::RequiresMigration | Self::StartupTimeout => MigrationRemediation::RunMigration,
+            Self::RequiresMigration => MigrationRemediation::RunMigration,
+            Self::StartupTimeout => MigrationRemediation::RetryStartup,
             Self::IncompatibleGeneration => MigrationRemediation::UseCompatibleRelease,
             Self::InvalidMetadata | Self::InvalidHistory => MigrationRemediation::RecoverLedger,
             Self::MissingMigrationPolicy => MigrationRemediation::UseReleaseWithMigrationPolicy,
@@ -189,6 +182,7 @@ impl MigrationFailure {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MigrationRemediation {
     RunMigration,
+    RetryStartup,
     UseCompatibleRelease,
     RecoverLedger,
     UseReleaseWithMigrationPolicy,
@@ -200,6 +194,7 @@ impl std::fmt::Display for MigrationRemediation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::RunMigration => "Run the separate migration command before startup.",
+            Self::RetryStartup => "Check database contention before retrying server startup.",
             Self::UseCompatibleRelease => "Use a server release compatible with this ledger.",
             Self::RecoverLedger => {
                 "Follow the recovery instructions for the ledger before restarting."

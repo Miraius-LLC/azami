@@ -978,7 +978,7 @@ mod config_environment_tests {
                     MigrationFailure::StartupTimeout,
                 )),
                 "ledger_migration_timeout",
-                "azami server migrate",
+                "azami server --help",
             ),
             (
                 io::Error::other(StorageError::Migrate(

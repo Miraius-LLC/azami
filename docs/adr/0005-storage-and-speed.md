@@ -31,10 +31,23 @@ separate responsibilities. Readers must handle persisted event versions
 that can occur in a supported upgrade. A projection rebuild has the same
 requirement as a live read.
 
-Keep the database readable and writable by the server versions supported
-during a rolling replacement. Apply incompatible schema changes only
-after older servers that depend on the previous schema have been retired.
-Verify that replacing a server with assignments and deliveries in flight
+Keep the database readable and writable by the preceding compatible
+release during replacement. A release that expands an existing ledger
+adds tables or nullable columns without rewriting existing rows. It keeps
+the compatibility minimum unchanged. Schedule contract changes, such as
+dropping a column or activating an unreadable Event version, for a separate
+release after older servers are retired. See the
+[v0.0.3 migration follow-ups](../roadmap/v0-0-3.md#follow-up-milestones).
+
+For v0.0.2, stop the previous server and start the replacement against
+the same ledger. Startup applies declared, bounded additive migrations
+in one transaction before reporting ready. PostgreSQL uses lock and
+statement timeouts and SQLite uses a busy timeout, all derived from the
+startup migration budget. An unsuccessful migration rolls back schema
+and history changes. The previous compatible server can reopen the
+ledger without reversing a successful expansion.
+
+Verify that replacement with assignments and deliveries in flight
 preserves them without loss or duplication. Workers reconcile on
 reconnect within the supported version range established by the
 [protocol handshake](0003-protocol-transport-and-auth.md).

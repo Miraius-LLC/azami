@@ -11,12 +11,24 @@ persistent, writable path or connect to PostgreSQL. For Supabase, supply its
 direct PostgreSQL connection URL. Keep database credentials in protected
 configuration.
 
-The server checks ledger compatibility and applies eligible migrations
-during startup. If startup calls for an explicit migration, review the
-release's upgrade instructions, back up the ledger, and run
-`azami server migrate` with the same azami version and database configuration
-before starting the server again. For a TOML configuration named
-`server.toml`, run:
+To replace the server, stop the previous process and start the new
+version with the same deployment configuration. On an existing ledger,
+startup automatically applies migrations declared to be bounded and
+additive, such as new tables or nullable columns. Expansion and contract
+changes are separated into different releases. See
+[migration compatibility](../adr/0005-storage-and-speed.md#migrations-and-version-compatibility).
+
+The startup migration budget includes lock acquisition. PostgreSQL uses
+lock and statement timeouts, and SQLite uses a busy timeout. If the
+budget expires, startup reports `ledger_migration_timeout` in the server
+log and stays unready. An unsuccessful migration rolls back. After
+checking database availability and contention, retry startup or restart
+the previous compatible binary with the same configuration. A successful
+additive migration also permits that binary to reopen the ledger.
+
+If a release requires an explicit migration, review its upgrade instructions
+and back up the ledger first. Use the same deployment configuration for
+migration and startup:
 
 ```sh
 azami server migrate --config server.toml

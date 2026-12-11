@@ -203,7 +203,10 @@ Both paths SHALL serialize migrations per database and stay unready until
 they succeed. Within the startup budget, startup SHALL run a fresh plan on
 an empty DB even if it raises the minimum, or safely resume a recorded fresh
 plan. It SHALL exit unready with recovery instructions if resumption is
-unsafe. For an existing ledger, only bounded startup-safe steps SHALL run.
+unsafe. On an existing ledger, startup SHALL apply only migrations declared
+bounded and additive and keep the compatibility minimum unchanged.
+PostgreSQL lock and statement timeouts and SQLite busy waits SHALL use
+the startup migration budget.
 Both paths SHALL offer a separate migration command. When required, startup
 SHALL name it and exit before applying changes.
 
@@ -232,6 +235,11 @@ SHALL name it and exit before applying changes.
 - **THEN** the procedure applies the required migrations before the server
   reports ready
 
+#### Scenario: Replace a server with a compatible additive migration
+- **WHEN** a replacement starts with a bounded additive migration on an existing ledger
+- **THEN** startup applies it within the startup window without a separate migration command
+- **AND** the previous compatible binary can reopen the ledger without reversing the migration
+
 #### Scenario: A migration must run before startup
 - **WHEN** a server starts against an existing ledger with a pending migration
   that requires the separate command, including one that raises the minimum
@@ -246,6 +254,8 @@ SHALL name it and exit before applying changes.
 #### Scenario: A migration fails
 - **WHEN** migration fails or the startup migration window elapses
 - **THEN** startup reports the failure and does not report ready
+- **AND** an unsuccessful migration rolls back its schema, metadata, and history changes
+- **AND** an expired startup migration budget reports `ledger_migration_timeout`
 
 ### Requirement: Durable ledger storage
 A container deployment SHALL keep its ledger in external PostgreSQL and

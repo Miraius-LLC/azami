@@ -1,6 +1,7 @@
 use crate::{MigrationFailure, compatibility};
 use sqlx::migrate::Migrator;
-use sqlx::{Sqlite, SqlitePool, Transaction};
+use sqlx::pool::PoolConnection;
+use sqlx::{Connection, Sqlite, SqliteConnection, SqlitePool, Transaction};
 use tokio::time::Instant;
 
 static MIGRATIONS: Migrator = sqlx::migrate!("./migrations/sqlite");
@@ -25,25 +26,109 @@ async fn migrate_with(
     migrations: &Migrator,
     deadline: Option<Instant>,
 ) -> Result<(), MigrationFailure> {
-    // Hold the file's write lock throughout inspection and migration.
-    let mut transaction = pool
-        .begin_with("BEGIN IMMEDIATE")
-        .await
-        .map_err(|_| MigrationFailure::Apply)?;
-    match validate_and_apply(&mut transaction, migrations, deadline).await {
-        Ok(()) => transaction
-            .commit()
+    let failed = |error| compatibility::database_failure(deadline, &error, MigrationFailure::Apply);
+    let connection =
+        compatibility::within_startup(deadline, async { pool.acquire().await.map_err(failed) })
+            .await?;
+    let mut lease = MigrationConnection {
+        connection,
+        restore_busy_timeout: None,
+    };
+    let result = lease.migrate(migrations, deadline).await;
+    if let Some(original) = lease.restore_busy_timeout {
+        set_busy_timeout_ms(&mut lease.connection, original)
             .await
-            .map_err(|_| MigrationFailure::Apply),
-        Err(failure) => {
-            // Release the SQLite writer before returning a migration rejection.
-            transaction
-                .rollback()
-                .await
-                .map_err(|_| MigrationFailure::Apply)?;
-            Err(failure)
+            .map_err(failed)?;
+        lease.restore_busy_timeout = None;
+    }
+    result
+}
+
+struct MigrationConnection {
+    connection: PoolConnection<Sqlite>,
+    restore_busy_timeout: Option<i32>,
+}
+
+impl Drop for MigrationConnection {
+    fn drop(&mut self) {
+        if self.restore_busy_timeout.is_some() {
+            // Cancellation or restoration failure must not leave a changed
+            // busy handler in the pool.
+            self.connection.close_on_drop();
         }
     }
+}
+
+impl MigrationConnection {
+    async fn migrate(
+        &mut self,
+        migrations: &Migrator,
+        deadline: Option<Instant>,
+    ) -> Result<(), MigrationFailure> {
+        let failed =
+            |error| compatibility::database_failure(deadline, &error, MigrationFailure::Apply);
+        compatibility::within_startup(deadline, async {
+            if deadline.is_some() {
+                let timeout = sqlx::query_scalar("PRAGMA busy_timeout")
+                    .fetch_one(&mut *self.connection)
+                    .await
+                    .map_err(failed)?;
+                self.restore_busy_timeout = Some(timeout);
+                set_busy_timeout(&mut self.connection, deadline).await?;
+            }
+            Ok(())
+        })
+        .await?;
+
+        // Hold the file's write lock throughout inspection and migration.
+        let mut transaction = compatibility::within_startup(deadline, async {
+            self.connection
+                .begin_with("BEGIN IMMEDIATE")
+                .await
+                .map_err(failed)
+        })
+        .await?;
+        let result = compatibility::within_startup(deadline, async {
+            validate_and_apply(&mut transaction, migrations, deadline).await?;
+            set_busy_timeout(&mut transaction, deadline).await
+        })
+        .await;
+        match result {
+            Ok(()) => transaction.commit().await.map_err(failed),
+            Err(failure) => {
+                transaction.rollback().await.map_err(failed)?;
+                Err(failure)
+            }
+        }
+    }
+}
+
+async fn set_busy_timeout(
+    connection: &mut SqliteConnection,
+    deadline: Option<Instant>,
+) -> Result<(), MigrationFailure> {
+    if let Some(deadline_at) = deadline {
+        let millis = compatibility::remaining_timeout_ms(deadline_at)?;
+        set_busy_timeout_ms(connection, millis)
+            .await
+            .map_err(|error| {
+                compatibility::database_failure(deadline, &error, MigrationFailure::Apply)
+            })?;
+    }
+    Ok(())
+}
+
+async fn set_busy_timeout_ms(
+    connection: &mut SqliteConnection,
+    millis: i32,
+) -> Result<(), sqlx::Error> {
+    // PRAGMA assignment does not accept a bind parameter. The value is an integer.
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "PRAGMA busy_timeout = {millis}"
+    )))
+    .execute(connection)
+    .await?;
+    Ok(())
 }
 
 async fn validate_and_apply(
@@ -57,7 +142,7 @@ async fn validate_and_apply(
     )
     .fetch_all(&mut **transaction)
     .await
-    .map_err(|_| MigrationFailure::Apply)?;
+    .map_err(|error| compatibility::database_failure(deadline, &error, MigrationFailure::Apply))?;
     let relations = compatibility::Relations::classify(&tables, migrations);
     if relations.history_exists {
         let (malformed, missing_event_table): (bool, bool) = sqlx::query_as(
@@ -71,7 +156,9 @@ async fn validate_and_apply(
         .bind(compatibility::SQLITE_LEDGER_EVENTS_VERSION)
         .fetch_one(&mut **transaction)
         .await
-        .map_err(|_| MigrationFailure::InvalidHistory)?;
+        .map_err(|error| {
+            compatibility::database_failure(deadline, &error, MigrationFailure::InvalidHistory)
+        })?;
         if malformed {
             return Err(MigrationFailure::InvalidHistory);
         }
@@ -88,7 +175,9 @@ async fn validate_and_apply(
             )
             .fetch_all(&mut **transaction)
             .await
-            .map_err(|_| MigrationFailure::InvalidMetadata)?,
+            .map_err(|error| {
+                compatibility::database_failure(deadline, &error, MigrationFailure::InvalidMetadata)
+            })?,
         )
     } else {
         None
@@ -103,7 +192,7 @@ async fn validate_and_apply(
         deadline,
     )
     .await?;
-    compatibility::apply::<Sqlite>(transaction, migrations, plan).await
+    compatibility::apply::<Sqlite>(transaction, migrations, plan, deadline).await
 }
 
 #[cfg(test)]
@@ -192,4 +281,52 @@ async fn rejects_a_restore_missing_the_applied_ledger_table() {
             .await
             .unwrap();
     assert_eq!(recorded, 1);
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn sqlite_additive_startup_preserves_the_previous_image() {
+    let directory = tempfile::tempdir().unwrap();
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        directory.path().join("ledger.db").display()
+    );
+    let pool = connect(&url).await.unwrap();
+    crate::migration_tests::additive_startup_cases!(
+        &pool,
+        &MIGRATIONS,
+        migrate_with,
+        "BEGIN IMMEDIATE",
+        "SELECT 1"
+    );
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn sqlite_startup_keeps_the_connection_and_restores_its_busy_timeout() {
+    let pool = connect("sqlite::memory:").await.unwrap();
+    let original: i32 = sqlx::query_scalar("PRAGMA busy_timeout")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+    migrate(
+        &pool,
+        Some(Instant::now() + std::time::Duration::from_secs(10)),
+    )
+    .await
+    .unwrap();
+
+    let mut connection = pool.acquire().await.unwrap();
+    let current: i32 = sqlx::query_scalar("PRAGMA busy_timeout")
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+    let generation: i64 =
+        sqlx::query_scalar("SELECT minimum_generation FROM azami_ledger_compatibility")
+            .fetch_one(&mut *connection)
+            .await
+            .unwrap();
+    assert_eq!(generation, 1);
+    assert_eq!(current, original);
 }

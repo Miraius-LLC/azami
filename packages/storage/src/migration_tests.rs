@@ -19,7 +19,7 @@ macro_rules! ledger_cases {
         let startup = || Some(Instant::now() + Duration::from_secs(10));
         assert_eq!(
             $run(pool, baseline, Some(Instant::now())).await,
-            Err(MigrationFailure::RequiresMigration),
+            Err(MigrationFailure::StartupTimeout),
         );
         let with_upgrade = |migrations: &Migrator, version, sql| {
             let mut entries: Vec<_> = migrations.iter().cloned().collect();
@@ -188,3 +188,112 @@ macro_rules! ledger_cases {
 }
 
 pub(super) use ledger_cases;
+
+/// Exercise a replacement against the same ledger and a contended database.
+macro_rules! additive_startup_cases {
+    ($pool:expr, $migrations:expr, $run:path, $begin:literal, $hold:literal) => {{
+        use crate::MigrationFailure;
+        use sqlx::migrate::{Migration, MigrationType, Migrator};
+        use std::time::Duration;
+        use tokio::time::{Instant, timeout};
+
+        let pool = $pool;
+        let old = Migrator {
+            migrations: $migrations
+                .iter()
+                .filter(|migration| migration.version == 1)
+                .cloned()
+                .collect::<Vec<_>>()
+                .into(),
+            ..Migrator::DEFAULT
+        };
+        let mut migrations: Vec<_> = old.iter().cloned().collect();
+        migrations.push(Migration::new(
+            997,
+            "expand the fixture".into(),
+            MigrationType::Simple,
+            sqlx::SqlStr::from_static(
+                "CREATE TABLE azami_extra (id BIGINT);
+                 ALTER TABLE azami_old ADD COLUMN note TEXT",
+            ),
+            false,
+        ));
+        let new = Migrator {
+            migrations: migrations.into(),
+            ..Migrator::DEFAULT
+        };
+        let startup = || Some(Instant::now() + Duration::from_secs(10));
+        $run(pool, &old, startup()).await.unwrap();
+        sqlx::query("CREATE TABLE azami_old (id BIGINT)")
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO azami_old (id) VALUES (42)")
+            .execute(pool)
+            .await
+            .unwrap();
+
+        let mut blocker = pool.begin_with($begin).await.unwrap();
+        sqlx::query($hold).execute(&mut *blocker).await.unwrap();
+        let outcome = timeout(
+            Duration::from_secs(3),
+            $run(
+                pool,
+                &new,
+                Some(Instant::now() + Duration::from_millis(1500)),
+            ),
+        )
+        .await;
+        blocker.rollback().await.unwrap();
+        assert_eq!(
+            outcome.expect("startup must enforce the database deadline"),
+            Err(MigrationFailure::StartupTimeout)
+        );
+        assert!(
+            sqlx::query("SELECT id FROM azami_extra")
+                .fetch_optional(pool)
+                .await
+                .is_err()
+        );
+        assert!(
+            sqlx::query("SELECT note FROM azami_old")
+                .fetch_optional(pool)
+                .await
+                .is_err()
+        );
+        let versions: Vec<i64> =
+            sqlx::query_scalar("SELECT version FROM _sqlx_migrations ORDER BY version")
+                .fetch_all(pool)
+                .await
+                .unwrap();
+        assert_eq!(versions, [1]);
+
+        $run(pool, &old, startup())
+            .await
+            .expect("the old image starts after a failed replacement");
+        $run(pool, &new, startup())
+            .await
+            .expect("the new image starts without explicit migration");
+        $run(pool, &old, startup())
+            .await
+            .expect("the old image also starts after a successful expansion");
+        sqlx::query("INSERT INTO azami_old (id) VALUES (43)")
+            .execute(pool)
+            .await
+            .unwrap();
+        let rows: Vec<(i64, Option<String>)> =
+            sqlx::query_as("SELECT id, note FROM azami_old ORDER BY id")
+                .fetch_all(pool)
+                .await
+                .unwrap();
+        assert_eq!(rows, [(42, None), (43, None)]);
+        let minimum: i64 =
+            sqlx::query_scalar("SELECT minimum_generation FROM azami_ledger_compatibility")
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert_eq!(minimum, 1);
+    }};
+}
+
+pub(super) use additive_startup_cases;
