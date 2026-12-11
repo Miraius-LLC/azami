@@ -26,6 +26,8 @@ The popup integration from task 1.4.1 moved to
 Integration admission from task 2.3.2a moved to [manual Integration task 2.5](../record-manual-integration/tasks.md#2-verify-and-record-manual-integration).
 
 - [x] 2.3.2g Retain accepted hook Receipts through subscription disconnects and resume pending submissions with their original command IDs after reconnecting.
+- [x] 2.3.2h Retain Receipts while the reader registry temporarily blocks their Event kind. Allow unrelated Receipts and heartbeats to proceed.
+- [x] 2.3.2i Apply [Worker hook Receipt durability](design.md#v002-worker-hook-receipt-durability) on Linux and macOS. Replay after Server replacement and Worker process restart with the original IDs and evidence. Verify SQLite and PostgreSQL, deduplication, and corrupt-record handling. Leave outcomes unknown when evidence is unavailable.
 - [x] 2.3.3 Store bounded report bodies separately from replay facts. Gate the versioned Event payload on reader capability, preserve metadata-only reports, and expose available content to authorized Assignment report readers. Stop serving report text after 30 days and purge it without changing replay or retry results.
 
 ## 3. Failure handling and verification
@@ -49,11 +51,6 @@ Controlled measurements from task 3.3 moved to the
 - [ ] 2.3.2d (Post-release Worker shutdown) Finish reading already accepted local hook connections before disconnecting.
 - [ ] 2.3.2e (Post-release concurrency) Isolate Worker heartbeat processing from other Nodes waiting for the Delivery writer.
 - [ ] 2.3.2f (Post-release reader registry) Keep reader codec gating conservative when the database wall clock jumps forward.
-- [ ] 2.3.2h (Post-release reader compatibility) Hold terminal Run Receipts while the reader registry blocks the event version, and continue heartbeats and unrelated Receipt processing.
-
-### v0.0.3 Receipt durability
-
-- [ ] 2.3.2i Implement [Worker hook Receipt durability](design.md#v003-worker-hook-receipt-durability) after 2.3.2h and reuse its refusal classification. Persist validated hook Receipts in a bounded local queue with one file per pending Receipt. After a Worker process restart, replay the original command ID and evidence. Verify crash boundaries, deduplication, corruption handling, and progress for unrelated Receipts. If evidence is unavailable, leave the outcome unknown without repeating native input.
 
 Former task 1.5 (Shipper declaration, start/replay, and host workflow
 validation) moved to

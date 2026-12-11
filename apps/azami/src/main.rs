@@ -553,11 +553,34 @@ async fn run_worker(
                     std::time::Duration::from_millis(settings.delivery_deadline_ms.value.get());
                 (listener, deadline)
             };
+            #[cfg(unix)]
+            let receipt_store = {
+                let data_home = std::env::var_os("XDG_DATA_HOME");
+                let directory = azami_config::credential_directory(
+                    data_home.as_deref().map(Path::new),
+                    home.as_deref(),
+                )
+                .ok_or_else(|| worker_failure(ClientError::InvalidConfiguration))?;
+                let data_directory = directory
+                    .parent()
+                    .ok_or_else(|| worker_failure(ClientError::InvalidConfiguration))?;
+                azami_worker::hook_receipts::ReceiptStore::open(
+                    data_directory,
+                    origin.value.as_str(),
+                )
+                .map_err(|error| {
+                    eprintln!(
+                        "Worker could not open its hook receipt queue: {}",
+                        error.kind()
+                    );
+                    worker_failure(ClientError::InvalidConfiguration)
+                })?
+            };
             let receive_receipt = async || {
                 #[cfg(unix)]
                 loop {
-                    let request = hook_listener
-                        .receive(hook_deadline)
+                    let (request, peer) = hook_listener
+                        .receive_for_ack(hook_deadline)
                         .await
                         .map_err(hook_accept_error)?;
                     let delivery_id = request
@@ -571,7 +594,11 @@ async fn run_worker(
                     )
                     .await
                     {
-                        Ok(request) => return Ok(request),
+                        Ok(request) => {
+                            return Ok(azami_worker::hook_receipts::ReceiptIntake::from_peer(
+                                request, peer,
+                            ));
+                        }
                         Err(error) => {
                             let delivery_id = delivery_id.as_deref().unwrap_or("unknown");
                             eprintln!("Hook receipt rejected for Delivery {delivery_id}: {error}");
@@ -581,8 +608,15 @@ async fn run_worker(
                 #[cfg(not(unix))]
                 std::future::pending().await
             };
-            let result = azami_worker::run_connection_with_worker_and_receipts(
+            #[cfg(unix)]
+            let run_connection =
+                azami_worker::hook_receipts::run_connection_with_persistent_receipts;
+            #[cfg(not(unix))]
+            let run_connection = azami_worker::run_connection_with_worker_and_receipts;
+            let result = run_connection(
                 &client,
+                #[cfg(unix)]
+                receipt_store,
                 timing,
                 observation_host,
                 shutdown,

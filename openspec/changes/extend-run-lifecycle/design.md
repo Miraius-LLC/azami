@@ -439,24 +439,24 @@ Delivery input admission.
 The native evidence reconciliation follow-up owns issuing and handling `RECONCILE` offers.
 The Operator status and Member inbox CLI follow-up owns displaying routes, reasons, and receipts recorded after the Run ends.
 
-### v0.0.3 Worker hook Receipt durability
+<a id="v003-worker-hook-receipt-durability"></a>
 
-The Worker retains a validated hook Receipt in a bounded local queue,
-with one file per pending Receipt in its persistent data directory. The
-Server Ledger remains authoritative. An immediate Server RPC alone
-would leave a gap between reading the hook and committing the Receipt
-when the connection or Worker fails. The local queue uses the existing
-Receipt RPC and Ledger schema.
+### v0.0.2 Worker hook Receipt durability
+
+The Worker retains each validated hook Receipt in a bounded queue in its
+persistent data directory. The Server Ledger remains authoritative.
+Persisting the Receipt before acknowledging the hook covers Server
+replacement and Worker process restart after local acceptance. The queue
+uses the existing Receipt RPC and Ledger schema.
 
 #### Save before sending
 
 1. Apply the existing peer UID, complete-frame, and unique live native
    session checks before admitting a hook report to the queue. Reserve
    capacity before taking another report. The namespace belongs to the
-   configured Server origin and the enrolled Node. Use the enrollment
-   identity to select it and verify that identity against the
-   authenticated connection before replay. Evidence without a known
-   matching identity stays local.
+   configured Server origin and the last authenticated Node. After
+   reconnecting, send only records for the authenticated Node. A different
+   Origin or Node uses a separate queue.
 2. Keep the original command ID, Delivery ID, source and stage, native
    session ID, token digest, and original source timestamp when present.
    Include a format version, bounded length, and checksum to detect
@@ -468,15 +468,15 @@ Receipt RPC and Ledger schema.
    rename it into place without replacing an existing entry, and sync
    the directory. Sync newly created directory entries in their parent
    directories. Only then make the record available to the sender.
-   Queue limits cover record count and bytes. If capacity or a sync
-   fails, preserve existing entries, stop taking more reports as
-   needed, and surface a typed diagnostic. Apply backpressure to
-   Receipt intake independently of the heartbeat.
+   Limit the number of entries and the size of each file. At capacity,
+   wait for space before reading the next report. If local acceptance
+   cannot be confirmed, the hook reports the Delivery ID and failure
+   reason while allowing the prompt to proceed.
 4. Coalesce an identical pending record for the same command ID.
-   A conflicting record cannot replace the original. Surface the
-   conflict and isolate the conflicting evidence. A temporary file
-   left before publication is not a replay candidate. If no valid
-   evidence survived a process stop, the Delivery outcome stays unknown.
+   Reject conflicting local evidence for the same command and retain
+   the original. Temporary files left before publication cannot be
+   replayed. A prompt that reaches its hook while no Worker is available
+   may still leave the Delivery outcome unknown.
 
 This is a process-restart contract. Guarantees for sudden power loss
 depend on filesystem, operating system, and hardware behavior and
@@ -484,13 +484,11 @@ require separate verification.
 
 #### Recover and settle
 
-- Reopen the verified queue on startup. Open entries relative to the
-  verified directory with `O_NOFOLLOW` and check ownership, file type,
-  and size on the open descriptor before reading. Keep partial,
-  corrupt, unsupported, or incorrectly owned records out of the sender.
-  Report their disposition without logging their contents. A queue for
-  a revoked or replaced enrollment stays isolated for Operator
-  disposition and is never replayed under a different Node.
+- Reopen the verified queue on startup. Check that each entry is a
+  private regular file with the expected owner and identity on the open
+  descriptor. Bound the read and verify its version and checksum.
+  Quarantine corrupt records and report the disposition without logging
+  contents. Queues for replaced Nodes stay isolated.
 - Use the authenticated connection for the same origin and Node with
   Receipt support. Send only the saved Receipt RPC, retaining its
   original command ID and evidence. The client attaches the current
@@ -504,17 +502,12 @@ require separate verification.
   success and its Event ID, then sync the directory. A crash after
   Server commit and before local removal can cause another RPC with
   the same command ID and at most one Ledger Event.
-- Implement task 2.3.2h first and reuse its refusal classification.
-  Retain the record on timeout, disconnect, generation expiry, or a
-  temporary reader-registry gate. Back off per record and allow other
-  ready Receipts and heartbeats to proceed. A permanent evidence
-  rejection or command conflict is visible and stops automatic replay
-  of that record. If the Server definitively rejects the original
-  evidence as invalid, durably mark it rejected before promoting an
-  isolated, independently validated alternative for that command.
-  Keep the original command ID and the alternative's own evidence.
-  A timeout or ledger command conflict cannot authorize promotion.
-  Bound quarantined data separately from queued Receipts.
+- Retain the record on timeout, disconnect, generation expiry, or a
+  temporary reader-registry gate. Delay retries for the affected Receipt
+  while other ready Receipts and heartbeats proceed. A permanent evidence
+  rejection or command conflict ends automatic replay for that record.
+  Bound the quarantine separately from the pending queue. Alternative
+  evidence promotion is outside this release.
 - Recovery cannot obtain a new input permit or call the native adapter.
   Evidence accepted after termination follows the existing late Receipt
   rules. If evidence is unavailable or rejected, leave the result

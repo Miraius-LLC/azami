@@ -58,6 +58,213 @@ async fn receipt_replay_survives_compatible_replacement() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn accepted_hook_receipt_recovers_after_server_and_worker_replacement() {
+    verify_accepted_hook_receipt_recovery(None).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_accepted_hook_receipt_recovers_after_server_and_worker_replacement() {
+    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_REPORT_E2E_URL")
+        .expect("the PostgreSQL check requires an isolated database URL");
+    verify_accepted_hook_receipt_recovery(Some(&url)).await;
+}
+
+#[cfg(unix)]
+async fn verify_accepted_hook_receipt_recovery(database_url: Option<&str>) {
+    use azami_client::{
+        BindDeliverySessionRequest, DeliveryHookEvidence, DeliveryReceipt, ReceiptSource,
+        ReceiptStage, RecordDeliveryReceiptRequest,
+    };
+
+    let root = tempfile::tempdir().unwrap();
+    let listeners = ServerListeners::reserve();
+    let origin = format!("http://{}", listeners.api_address());
+    let database_url = database_url.map(str::to_owned).unwrap_or_else(|| {
+        format!(
+            "sqlite://{}?mode=rwc",
+            root.path().join("ledger.db").display()
+        )
+    });
+    let initial = server_config(root.path().join("initial.toml"), &database_url, &listeners);
+    let server = listeners.start(&initial).await;
+    let operator = Client::new(
+        &origin,
+        RPC_DEADLINE_MS,
+        Credential::Client("test-operator".into()),
+    )
+    .unwrap();
+    let pairing = operator.grant_worker_pairing().await.unwrap();
+    let enrollment = Client::enroll_worker(&origin, RPC_DEADLINE_MS, pairing.pairing_input)
+        .await
+        .unwrap();
+    let runs = [
+        (RunId("accepted-hook-replacement-run".into()), DELIVERY),
+        (
+            RunId("other-accepted-hook-replacement-run".into()),
+            "other-receipt-recovery-delivery",
+        ),
+    ];
+    for (run, delivery) in &runs {
+        seed_delivery_with_id(&database_url, run, &enrollment.node_id, delivery).await;
+    }
+    let target = CredentialTarget::new(&origin, CredentialScope::Worker).unwrap();
+    let credentials = root.path().join("credentials");
+    CredentialStore::new(Some(credentials.clone()), OsKeyring)
+        .save_enrollment(&target, Ok(enrollment.credential))
+        .unwrap();
+    let client = load_worker(&target, &credentials);
+    let worker = client.connect_worker(handshake()).await.unwrap();
+    let stream = worker.subscribe_deliveries().await.unwrap();
+    let native_session = "fixture-hook-session";
+    for (_, delivery) in &runs {
+        worker
+            .bind_delivery_session(BindDeliverySessionRequest {
+                command_id: format!("replacement-test-bind:{delivery}"),
+                delivery_id: (*delivery).into(),
+                session_id: fixture_session(delivery),
+                native_session_id: Some(native_session.into()),
+                token_digest: vec![3; 32],
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+    }
+    use azami_worker::hook_receipts::{
+        ReceiptIntake, ReceiptStore, run_connection_with_persistent_receipts,
+    };
+    let mut store = ReceiptStore::open(root.path(), &origin).unwrap();
+    store.select_node(worker.node_id()).unwrap();
+    stop_server(server).await;
+    drop(stream);
+    drop(worker);
+
+    // Both locally verified hooks reach the Worker while the server is
+    // absent. The replacement Worker receives no duplicate local hook.
+    let mut local_receipts = runs
+        .iter()
+        .map(|(_, delivery)| RecordDeliveryReceiptRequest {
+            command_id: format!("hook-turn-started:{delivery}"),
+            receipt: DeliveryReceipt {
+                delivery_id: (*delivery).into(),
+                stage: ReceiptStage::TurnStarted.into(),
+                source: ReceiptSource::AgentHook.into(),
+                ..Default::default()
+            }
+            .into(),
+            hook_evidence: DeliveryHookEvidence {
+                session_id: native_session.into(),
+                token_digest: vec![3; 32],
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        });
+    let timing = azami_config::WorkerDeployment::default().resolve().unwrap();
+    let (peer_one, hook_one) = tokio::net::UnixStream::pair().unwrap();
+    let (peer_two, hook_two) = tokio::net::UnixStream::pair().unwrap();
+    let mut submissions = local_receipts
+        .by_ref()
+        .zip([peer_one, peer_two])
+        .map(|(request, peer)| ReceiptIntake::from_peer(request, peer));
+    let wait_for_intake = async {
+        use tokio::io::AsyncReadExt as _;
+
+        for mut hook in [hook_one, hook_two] {
+            let mut ack = [0; 6];
+            hook.read_exact(&mut ack).await.unwrap();
+            assert_eq!(&ack, b"saved\n");
+        }
+    };
+    {
+        let first_worker = run_connection_with_persistent_receipts(
+            &client,
+            store,
+            timing,
+            None,
+            std::future::pending(),
+            async |_, _, offer| {
+                assert_ne!(
+                    offer.action.as_known(),
+                    Some(azami_client::DeliveryAction::HandOff)
+                );
+                Ok(())
+            },
+            async || match submissions.next() {
+                Some(submission) => Ok(submission),
+                None => std::future::pending().await,
+            },
+        );
+        tokio::select! {
+            result = first_worker => panic!("original Worker stopped: {result:?}"),
+            result = tokio::time::timeout(Duration::from_secs(5), wait_for_intake) => {
+                result.expect("Worker must durably acknowledge both Receipts during the outage");
+            }
+        }
+    }
+    for (run, delivery) in &runs {
+        assert!(
+            receipt_events_for(&database_url, run, delivery)
+                .await
+                .is_empty()
+        );
+    }
+
+    let replacement = server_config(
+        root.path().join("replacement.toml"),
+        &database_url,
+        &listeners,
+    );
+    let server = listeners.start(&replacement).await;
+    let client = load_worker(&target, &credentials);
+    let (shutdown, shutdown_signal) = oneshot::channel();
+    let store = ReceiptStore::open(root.path(), &origin).unwrap();
+    let second_worker = run_connection_with_persistent_receipts(
+        &client,
+        store,
+        timing,
+        None,
+        async {
+            let _ = shutdown_signal.await;
+        },
+        async |_, _, offer| {
+            assert_ne!(
+                offer.action.as_known(),
+                Some(azami_client::DeliveryAction::HandOff)
+            );
+            Ok(())
+        },
+        async || std::future::pending().await,
+    );
+    tokio::pin!(second_worker);
+    let recovered = tokio::time::timeout(Duration::from_secs(5), async {
+        for (run, delivery) in &runs {
+            while receipt_events_for(&database_url, run, delivery)
+                .await
+                .is_empty()
+            {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        }
+    });
+    tokio::select! {
+        result = &mut second_worker => panic!("replacement Worker stopped: {result:?}"),
+        result = recovered => result.expect("replacement Worker must replay both accepted Receipts"),
+    }
+    shutdown.send(()).unwrap();
+    second_worker.await.unwrap();
+    for (run, delivery) in &runs {
+        assert_eq!(
+            receipt_events_for(&database_url, run, delivery).await.len(),
+            1
+        );
+    }
+    stop_server(server).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn native_hook_receipt_matches_the_canonical_id_and_preserves_the_ledger_binding() {
     use azami_client::{
         BindDeliverySessionRequest, DeliveryHookEvidence, DeliveryReceipt, ReceiptSource,
@@ -369,6 +576,10 @@ async fn reconcile(worker: &ConnectedWorker) -> String {
 }
 
 async fn receipt_events(database_url: &str, run: &RunId) -> Vec<String> {
+    receipt_events_for(database_url, run, DELIVERY).await
+}
+
+async fn receipt_events_for(database_url: &str, run: &RunId, id: &str) -> Vec<String> {
     let storage = Storage::connect(database_url).await.unwrap();
     storage
         .read_run_events(run)
@@ -376,7 +587,7 @@ async fn receipt_events(database_url: &str, run: &RunId) -> Vec<String> {
         .unwrap()
         .into_iter()
         .filter_map(|record| match record.entry.event.transition {
-            RunTransition::RecordDeliveryReceipt { delivery, .. } if delivery.0 == DELIVERY => {
+            RunTransition::RecordDeliveryReceipt { delivery, .. } if delivery.0 == id => {
                 Some(record.entry.event_id)
             }
             _ => None,
@@ -385,6 +596,18 @@ async fn receipt_events(database_url: &str, run: &RunId) -> Vec<String> {
 }
 
 async fn seed_delivery(database_url: &str, run: &RunId, node: &str) {
+    seed_delivery_with_id(database_url, run, node, DELIVERY).await;
+}
+
+fn fixture_session(delivery: &str) -> String {
+    if delivery == DELIVERY {
+        SESSION.to_owned()
+    } else {
+        format!("{SESSION}:{delivery}")
+    }
+}
+
+async fn seed_delivery_with_id(database_url: &str, run: &RunId, node: &str, id: &str) {
     let storage = Arc::new(Storage::connect(database_url).await.unwrap());
     let _reader = storage.register_ledger_reader().await.unwrap();
     let lifecycle = RunLifecycle::new(Arc::clone(&storage));
@@ -392,14 +615,18 @@ async fn seed_delivery(database_url: &str, run: &RunId, node: &str) {
     let role = RoleId("coordinator".into());
     let binding = SeatBinding {
         node_id: node.into(),
-        pane_id: "pane".into(),
-        session_id: SESSION.into(),
+        pane_id: if id == DELIVERY {
+            "pane".into()
+        } else {
+            format!("pane:{id}")
+        },
+        session_id: fixture_session(id).into(),
     };
     lifecycle
         .start_with_seating(
             &SeatingCommand {
                 run,
-                command_id: "start",
+                command_id: &format!("start:{id}"),
                 occurred_at: 1,
                 actor: &SeatingActor::Operator {
                     operator_id: "operator".into(),
@@ -428,12 +655,12 @@ async fn seed_delivery(database_url: &str, run: &RunId, node: &str) {
         )
         .await
         .unwrap();
-    let assignment = AssignmentId("assignment".into());
+    let assignment = AssignmentId(format!("assignment:{id}"));
     lifecycle
         .assign(
             &RunCommand {
                 run,
-                command_id: "assign",
+                command_id: &format!("assign:{id}"),
                 occurred_at: 2,
             },
             &RunPrincipal::Member {
@@ -454,17 +681,17 @@ async fn seed_delivery(database_url: &str, run: &RunId, node: &str) {
         .unwrap();
     storage
         .append_run_command(&[NewLedgerEvent {
-            event_id: DELIVERY.into(),
+            event_id: id.into(),
             occurred_at: 3,
             source_at: None,
             actor: LedgerActor::default(),
             node_id: Some(node.into()),
-            command_id: Some("register-delivery".into()),
+            command_id: Some(format!("register-delivery:{id}")),
             causation_id: None,
             event: RunEvent {
                 run: run.clone(),
                 transition: RunTransition::RegisterDelivery {
-                    delivery: DeliveryId(DELIVERY.into()),
+                    delivery: DeliveryId(id.into()),
                     assignment,
                     destination: binding,
                 },

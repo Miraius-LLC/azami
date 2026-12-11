@@ -344,6 +344,20 @@ the coordinator SHALL be notified.
 - **THEN** reconnect recovers the original Delivery identity and evidence for the same Run and Assignment
 - **AND** the target terminal pane receives the Assignment exactly once
 
+#### Scenario: Recover a locally accepted hook Receipt after a Worker restart
+
+- **GIVEN** the Worker has validated and durably acknowledged a hook Receipt for its configured server origin and enrolled Node
+- **WHEN** the Worker or server restarts before the server confirms the Receipt, or the current ledger reader temporarily forbids recording it
+- **THEN** the Worker retains and retries the original Receipt with the same Delivery ID, command ID, and evidence after the prerequisite clears
+- **AND** replay cannot grant input admission, send native input again, or create a duplicate Receipt Event
+- **AND** a temporary reader refusal does not prevent independent Receipt processing or Worker heartbeats
+
+#### Scenario: A hook cannot confirm local acceptance
+
+- **WHEN** a valid framed observation cannot be acknowledged by the local Worker
+- **THEN** the hook reports the affected Delivery ID and failure without failing the prompt
+- **AND** the failure supplies no authority to repeat native input
+
 #### Scenario: Defer delivery on a host without a session guarantee
 
 - **WHEN** no native route is available and the host path cannot guarantee the expected agent session

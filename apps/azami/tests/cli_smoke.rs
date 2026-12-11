@@ -3926,9 +3926,9 @@ async fn hook_receipt_fails_open_on_bad_input_and_stalled_stdin() {
     let fixture = ServerConfigFixture::new("hook-fail-open");
     let runtime = tempfile::tempdir_in("/tmp").unwrap();
     let token = "a".repeat(64);
-    for (args, input, keep_stdin_open, broken_socket) in [
-        (vec!["--unexpected"], String::new(), false, false),
-        (vec![], String::from("invalid-json"), false, false),
+    for (args, input, keep_stdin_open, broken_socket, valid_frame) in [
+        (vec!["--unexpected"], String::new(), false, false, false),
+        (vec![], String::from("invalid-json"), false, false, false),
         (
             vec![],
             format!(
@@ -3936,6 +3936,7 @@ async fn hook_receipt_fails_open_on_bad_input_and_stalled_stdin() {
             ),
             false,
             false,
+            true,
         ),
         (
             vec![],
@@ -3944,8 +3945,9 @@ async fn hook_receipt_fails_open_on_bad_input_and_stalled_stdin() {
             ),
             false,
             true,
+            true,
         ),
-        (vec![], String::from("{"), true, false),
+        (vec![], String::from("{"), true, false, false),
     ] {
         if broken_socket {
             std::fs::create_dir(runtime.path().join("azami-hooks")).unwrap();
@@ -3973,10 +3975,17 @@ async fn hook_receipt_fails_open_on_bad_input_and_stalled_stdin() {
             .expect("receipt hook must exit even when stdin is held open")
             .unwrap();
         assert!(output.status.success(), "{args:?}: {output:?}");
-        assert!(
-            output.stdout.is_empty() && output.stderr.is_empty(),
-            "{output:?}"
-        );
+        assert!(output.stdout.is_empty(), "{output:?}");
+        if valid_frame {
+            let diagnostic = String::from_utf8(output.stderr).unwrap();
+            assert!(
+                diagnostic.contains("Hook receipt not acknowledged for Delivery delivery:42"),
+                "{diagnostic:?}"
+            );
+            assert!(!diagnostic.contains(&token));
+        } else {
+            assert!(output.stderr.is_empty(), "{output:?}");
+        }
     }
 }
 
@@ -4029,9 +4038,7 @@ async fn hook_receipt_sends_only_framed_metadata_to_the_local_worker() {
         .unwrap()
         .write_all(input.as_bytes())
         .unwrap();
-    let output = child.wait_with_output().unwrap();
-    assert!(output.status.success() && output.stdout.is_empty() && output.stderr.is_empty());
-    // The bound socket queues the connection until the hook has exited.
+    let child_output = tokio::task::spawn_blocking(move || child.wait_with_output().unwrap());
     let (submitted, mut requests) = tokio::sync::mpsc::unbounded_channel();
     let serve = tokio::spawn(
         listener.serve(Duration::from_secs(2), async move |request| {
@@ -4042,6 +4049,14 @@ async fn hook_receipt_sends_only_framed_metadata_to_the_local_worker() {
         .await
         .expect("Worker did not receive the hook submission")
         .unwrap();
+    let output = tokio::time::timeout(Duration::from_secs(2), child_output)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        output.status.success() && output.stdout.is_empty() && output.stderr.is_empty(),
+        "{output:?}"
+    );
     assert_eq!(request.command_id, "hook-turn-started:delivery:42");
     let receipt = request.receipt.as_option().unwrap();
     assert_eq!(receipt.delivery_id, "delivery:42");

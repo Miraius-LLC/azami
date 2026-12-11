@@ -2142,7 +2142,7 @@ pub mod hook_receipts {
         correlation_token: Cow<'a, str>,
     }
 
-    /// Forward a framed prompt observation to the same user's Worker, silently.
+    /// Forward a framed observation without blocking the prompt on failure.
     pub async fn forward(path: &Path, session_id: &str, prompt: &str) {
         let message = prompt
             .strip_prefix(super::native_input::CLAUDE_MESSAGE_PREFIX)
@@ -2163,15 +2163,38 @@ pub mod hook_receipts {
             return;
         };
         if bytes.len() > MAX_REPORT_BYTES {
+            eprintln!(
+                "Hook receipt not acknowledged for Delivery {}: local report exceeds the size limit",
+                frame.delivery_id()
+            );
             return;
         }
-        if let Ok(mut stream) = UnixStream::connect(path).await
-            && local_uid()
-                .ok()
-                .is_some_and(|uid| is_same_user(&stream, uid))
-        {
-            let _ = stream.write_all(&bytes).await;
-            let _ = stream.shutdown().await;
+        let delivered = timeout(Duration::from_millis(250), async {
+            let mut stream = UnixStream::connect(path).await?;
+            if !is_same_user(&stream, local_uid()?) {
+                return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+            }
+            stream.write_all(&bytes).await?;
+            stream.shutdown().await?;
+            let mut ack = [0; DURABLE_ACK.len()];
+            stream.read_exact(&mut ack).await?;
+            if ack != DURABLE_ACK {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            Ok(())
+        })
+        .await;
+        match delivered {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => eprintln!(
+                "Hook receipt not acknowledged for Delivery {}: {}",
+                frame.delivery_id(),
+                error.kind()
+            ),
+            Err(_) => eprintln!(
+                "Hook receipt not acknowledged for Delivery {}: local acknowledgement timed out",
+                frame.delivery_id()
+            ),
         }
     }
 
@@ -2251,6 +2274,332 @@ pub mod hook_receipts {
         result.map_err(Into::into)
     }
 
+    const MAX_SAVED_RECEIPT_BYTES: usize = 16 * 1024;
+    pub(crate) const MAX_PENDING_RECEIPTS: usize = 64;
+
+    pub(crate) const DURABLE_ACK: &[u8] = b"saved\n";
+    pub use crate::connection::{ReceiptIntake, run_connection_with_persistent_receipts};
+
+    /// The private, persistent queue for one Worker server origin.
+    pub struct ReceiptStore {
+        root: PathBuf,
+        uid: u32,
+        node: Option<String>,
+        _lock: File,
+    }
+
+    #[derive(Deserialize, Serialize)]
+    #[serde(deny_unknown_fields)]
+    struct SavedReceipt {
+        command_id: String,
+        delivery_id: String,
+        native_session: String,
+        token_digest: [u8; 32],
+        source_at: Option<(i64, i32)>,
+    }
+
+    #[derive(Deserialize, Serialize)]
+    #[serde(deny_unknown_fields)]
+    struct ReceiptRecord {
+        version: u8,
+        sha256: [u8; 32],
+        receipt: SavedReceipt,
+    }
+
+    impl SavedReceipt {
+        fn from_request(request: &RecordDeliveryReceiptRequest) -> io::Result<Self> {
+            let receipt = request
+                .receipt
+                .as_option()
+                .ok_or(io::ErrorKind::InvalidData)?;
+            let evidence = request
+                .hook_evidence
+                .as_option()
+                .ok_or(io::ErrorKind::InvalidData)?;
+            if receipt.stage.as_known() != Some(ReceiptStage::TurnStarted)
+                || receipt.source.as_known() != Some(ReceiptSource::AgentHook)
+                || request.command_id != format!("hook-turn-started:{}", receipt.delivery_id)
+                || evidence.session_id.trim().is_empty()
+            {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            Ok(Self {
+                command_id: request.command_id.clone(),
+                delivery_id: receipt.delivery_id.clone(),
+                native_session: evidence.session_id.clone(),
+                token_digest: evidence
+                    .token_digest
+                    .clone()
+                    .try_into()
+                    .map_err(|_| io::ErrorKind::InvalidData)?,
+                source_at: receipt.source_at.as_option().map(|t| (t.seconds, t.nanos)),
+            })
+        }
+
+        fn into_request(self) -> RecordDeliveryReceiptRequest {
+            let mut receipt = DeliveryReceipt {
+                delivery_id: self.delivery_id,
+                stage: ReceiptStage::TurnStarted.into(),
+                source: ReceiptSource::AgentHook.into(),
+                ..Default::default()
+            };
+            if let Some((seconds, nanos)) = self.source_at {
+                let timestamp = receipt.source_at.get_or_insert_default();
+                timestamp.seconds = seconds;
+                timestamp.nanos = nanos;
+            }
+            RecordDeliveryReceiptRequest {
+                command_id: self.command_id,
+                receipt: receipt.into(),
+                hook_evidence: DeliveryHookEvidence {
+                    session_id: self.native_session,
+                    token_digest: self.token_digest.to_vec(),
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            }
+        }
+    }
+
+    fn ensure_private_directory(path: &Path, uid: u32) -> io::Result<()> {
+        match fs::DirBuilder::new().mode(0o700).create(path) {
+            Ok(()) => File::open(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?.sync_all()?,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+        check_private_path(path, uid, true)
+    }
+
+    fn read_private_file(path: &Path, uid: u32, maximum: usize) -> io::Result<Vec<u8>> {
+        check_private_path(path, uid, false)?;
+        let before = fs::symlink_metadata(path)?;
+        let file = File::open(path)?;
+        let opened = file.metadata()?;
+        if !opened.is_file()
+            || opened.uid() != uid
+            || opened.mode() & 0o077 != 0
+            || opened.ino() != before.ino()
+            || opened.dev() != before.dev()
+        {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let mut bytes = Vec::new();
+        file.take((maximum + 1) as u64).read_to_end(&mut bytes)?;
+        if bytes.len() > maximum {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(bytes)
+    }
+
+    fn publish_file(path: &Path, bytes: &[u8], uid: u32) -> io::Result<()> {
+        let stage = path.with_extension("pending");
+        if stage.exists() {
+            check_private_path(&stage, uid, false)?;
+            fs::remove_file(&stage)?;
+        }
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&stage)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        fs::rename(stage, path)?;
+        File::open(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?.sync_all()
+    }
+
+    fn hashed_path(value: &str) -> String {
+        use std::fmt::Write as _;
+
+        let mut path = String::with_capacity(64);
+        for byte in Sha256::digest(value.as_bytes()) {
+            write!(path, "{byte:02x}").expect("writing to a String is infallible");
+        }
+        path
+    }
+
+    impl ReceiptStore {
+        /// Open a persistent queue below the azami data directory.
+        ///
+        /// # Errors
+        /// Returns errors for unsafe paths, a busy queue, or unavailable storage.
+        pub fn open(data_directory: &Path, origin: &str) -> io::Result<Self> {
+            let uid = local_uid()?;
+            let origin =
+                azami_config::canonical_worker_origin(origin).ok_or(io::ErrorKind::InvalidInput)?;
+            fs::create_dir_all(data_directory)?;
+            let base = data_directory.join("hook-receipts");
+            ensure_private_directory(&base, uid)?;
+            let root = base.join(hashed_path(&origin));
+            ensure_private_directory(&root, uid)?;
+            let lock_path = root.join("worker.lock");
+            let lock = match OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&lock_path)
+            {
+                Ok(lock) => lock,
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    check_private_path(&lock_path, uid, false)?;
+                    OpenOptions::new().write(true).open(&lock_path)?
+                }
+                Err(error) => return Err(error),
+            };
+            check_private_path(&lock_path, uid, false)?;
+            lock.try_lock()?;
+            let node = match read_private_file(&root.join("node-id"), uid, 4096) {
+                Ok(bytes) => {
+                    let node = String::from_utf8(bytes).map_err(|_| io::ErrorKind::InvalidData)?;
+                    if node.is_empty() {
+                        return Err(io::ErrorKind::InvalidData.into());
+                    }
+                    Some(node)
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error),
+            };
+            Ok(Self {
+                root,
+                uid,
+                node,
+                _lock: lock,
+            })
+        }
+
+        /// Select the Node authenticated by the current Worker connection.
+        ///
+        /// # Errors
+        /// Returns an error if the binding cannot be saved or its directory opened.
+        pub fn select_node(&mut self, node: &str) -> io::Result<bool> {
+            if node.is_empty() || node.len() > 4096 {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            if self.node.as_deref() == Some(node) {
+                return Ok(false);
+            }
+            let directory = self.root.join(hashed_path(node));
+            ensure_private_directory(&directory, self.uid)?;
+            publish_file(&self.root.join("node-id"), node.as_bytes(), self.uid)?;
+            self.node = Some(node.to_owned());
+            Ok(true)
+        }
+
+        fn node_directory(&self) -> io::Result<PathBuf> {
+            let node = self.node.as_deref().ok_or(io::ErrorKind::NotConnected)?;
+            let path = self.root.join(hashed_path(node));
+            check_private_path(&path, self.uid, true)?;
+            Ok(path)
+        }
+
+        pub(crate) fn load(&self) -> io::Result<Vec<RecordDeliveryReceiptRequest>> {
+            if self.node.is_none() {
+                return Ok(Vec::new());
+            }
+            let directory = self.node_directory()?;
+            let mut requests = Vec::new();
+            for entry in fs::read_dir(directory)? {
+                let path = entry?.path();
+                if path.extension().is_some_and(|suffix| suffix == "pending") {
+                    // A torn write was never acknowledged. It is not evidence.
+                    check_private_path(&path, self.uid, false)?;
+                    remove_if_present(&path)?;
+                    continue;
+                }
+                if path.extension().is_none_or(|suffix| suffix != "receipt") {
+                    continue;
+                }
+                match self.read_record(&path) {
+                    Ok(request) if requests.len() < MAX_PENDING_RECEIPTS => requests.push(request),
+                    Ok(_) => return Err(io::ErrorKind::InvalidData.into()),
+                    Err(error) => {
+                        eprintln!("Saved hook receipt unreadable: {}", error.kind());
+                        self.quarantine(&path)?;
+                    }
+                }
+            }
+            Ok(requests)
+        }
+
+        fn read_record(&self, path: &Path) -> io::Result<RecordDeliveryReceiptRequest> {
+            let bytes = read_private_file(path, self.uid, MAX_SAVED_RECEIPT_BYTES)?;
+            let record: ReceiptRecord = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+            let payload = serde_json::to_vec(&record.receipt).map_err(io::Error::other)?;
+            if record.version != 1
+                || record.sha256.as_slice() != Sha256::digest(&payload).as_slice()
+                || path
+                    .file_stem()
+                    .is_none_or(|stem| stem != hashed_path(&record.receipt.command_id).as_str())
+            {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            let request = record.receipt.into_request();
+            SavedReceipt::from_request(&request)?;
+            Ok(request)
+        }
+
+        pub(crate) fn save(&self, request: &RecordDeliveryReceiptRequest) -> io::Result<()> {
+            let receipt = SavedReceipt::from_request(request)?;
+            let directory = self.node_directory()?;
+            let path = directory
+                .join(hashed_path(&receipt.command_id))
+                .with_extension("receipt");
+            match self.read_record(&path) {
+                Ok(prior) if prior == *request => return Ok(()),
+                Ok(_) => return Err(io::ErrorKind::AlreadyExists.into()),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+            let payload = serde_json::to_vec(&receipt).map_err(io::Error::other)?;
+            let record = ReceiptRecord {
+                version: 1,
+                sha256: Sha256::digest(&payload).into(),
+                receipt,
+            };
+            let bytes = serde_json::to_vec(&record).map_err(io::Error::other)?;
+            if bytes.len() > MAX_SAVED_RECEIPT_BYTES {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            publish_file(&path, &bytes, self.uid)
+        }
+
+        pub(crate) fn settle(&self, command_id: &str, rejected: bool) -> io::Result<()> {
+            let directory = self.node_directory()?;
+            let path = directory
+                .join(hashed_path(command_id))
+                .with_extension("receipt");
+            if rejected {
+                self.quarantine(&path)
+            } else {
+                remove_if_present(&path)?;
+                File::open(directory)?.sync_all()
+            }
+        }
+
+        fn quarantine(&self, path: &Path) -> io::Result<()> {
+            let directory = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+            let mut count = 0;
+            for entry in fs::read_dir(directory)? {
+                if entry?
+                    .path()
+                    .extension()
+                    .is_some_and(|suffix| suffix == "rejected")
+                {
+                    count += 1;
+                }
+            }
+            if count >= MAX_PENDING_RECEIPTS {
+                // The diagnostic already records the disposition. Bound the
+                // rejected files independently from the still-pending queue.
+                remove_if_present(path)?;
+            } else {
+                fs::rename(path, path.with_extension("rejected"))?;
+            }
+            File::open(directory)?.sync_all()
+        }
+    }
+
     /// An owner-only listener with one Worker process holding the endpoint.
     pub struct Listener {
         socket: UnixListener,
@@ -2327,22 +2676,34 @@ pub mod hook_receipts {
             mut submit: impl AsyncFnMut(RecordDeliveryReceiptRequest),
         ) -> io::Result<()> {
             loop {
-                submit(self.receive(read_budget).await?).await;
+                let (request, mut peer) = self.receive_for_ack(read_budget).await?;
+                submit(request).await;
+                let _ = timeout(Duration::from_millis(25), peer.write_all(DURABLE_ACK)).await;
             }
         }
 
-        /// Receive one verified hook report for the current Worker connection.
+        /// Receive one same-user hook report without retaining the connection.
         pub async fn receive(
             &self,
             read_budget: Duration,
         ) -> io::Result<RecordDeliveryReceiptRequest> {
+            self.receive_for_ack(read_budget)
+                .await
+                .map(|(request, _)| request)
+        }
+
+        /// Receive one same-user report and keep the socket for its acknowledgement.
+        pub async fn receive_for_ack(
+            &self,
+            read_budget: Duration,
+        ) -> io::Result<(RecordDeliveryReceiptRequest, UnixStream)> {
             loop {
-                let (stream, _) = self.socket.accept().await?;
+                let (mut stream, _) = self.socket.accept().await?;
                 if !is_same_user(&stream, self.uid) {
                     continue;
                 }
-                if let Ok(Some(request)) = timeout(read_budget, read_report(stream)).await {
-                    return Ok(request);
+                if let Ok(Some(request)) = timeout(read_budget, read_report(&mut stream)).await {
+                    return Ok((request, stream));
                 }
             }
         }
@@ -2356,7 +2717,7 @@ pub mod hook_receipts {
         }
     }
 
-    async fn read_report(stream: UnixStream) -> Option<RecordDeliveryReceiptRequest> {
+    async fn read_report(stream: &mut UnixStream) -> Option<RecordDeliveryReceiptRequest> {
         let mut bytes = Vec::new();
         stream
             .take((MAX_REPORT_BYTES + 1) as u64)
@@ -2552,6 +2913,42 @@ pub mod hook_receipts {
             fs::remove_file(root.join("hooks/receipt.lock")).unwrap();
             fs::remove_dir(root.join("hooks")).unwrap();
             fs::remove_dir(root).unwrap();
+        }
+
+        #[tokio::test]
+        async fn saved_hook_receipts_keep_identity_and_isolate_invalid_records() {
+            let root = tempfile::tempdir().unwrap();
+            let origin = "http://127.0.0.1:7420";
+            let mut store = ReceiptStore::open(root.path(), origin).unwrap();
+            store.select_node("first-node").unwrap();
+            let request = request_from_report(report("observed")).unwrap();
+            store.save(&request).unwrap();
+            store.save(&request).unwrap();
+            let conflicting = request_from_report(report("different")).unwrap();
+            assert_eq!(
+                store.save(&conflicting).unwrap_err().kind(),
+                io::ErrorKind::AlreadyExists
+            );
+            let directory = store.node_directory().unwrap();
+            let mut corrupt = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(directory.join("broken.receipt"))
+                .unwrap();
+            corrupt.write_all(b"torn receipt").unwrap();
+            drop(corrupt);
+            drop(store);
+
+            let mut store = ReceiptStore::open(root.path(), origin).unwrap();
+            assert_eq!(store.load().unwrap(), [request.clone()]);
+            assert!(directory.join("broken.rejected").exists());
+            store.select_node("replaced-node").unwrap();
+            assert!(store.load().unwrap().is_empty());
+            store.select_node("first-node").unwrap();
+            assert_eq!(store.load().unwrap(), [request.clone()]);
+            store.settle(&request.command_id, false).unwrap();
+            assert!(store.load().unwrap().is_empty());
         }
 
         #[test]
