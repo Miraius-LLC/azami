@@ -129,31 +129,43 @@ were removed from both hosts, including the disposable Ledgers.
 
 ## Live Claude Code delivery
 
-Both placements used direct TLS with public CA trust, a disposable
-SQLite Ledger, and one verified Claude Code 2.1.345 pane. A single-member
-Formation issued one synthetic Assignment in each successful Run.
+The first placement used the first host as server. The reversed
+placement exchanged the server and Worker roles. Both used direct TLS
+with public CA trust, a disposable SQLite Ledger, and one verified
+Claude Code 2.1.345 pane. Each successful Run issued a synthetic
+Assignment to the single seated Member.
+
+The documentation baseline, `774bd729`, lacks native Claude Code input
+support on the Worker host used in the first placement. That placement
+used separate route candidates. Its results apply to the tested
+candidate builds and leave the baseline's support unchanged.
 
 | Placement | azami debug revision on both hosts | Observed result |
 | --- | --- | --- |
-| First host as server, second as Worker | `db81144d` | Worker joined, the pane was seated, and the Assignment produced one matching response and one correlated `turn_started` Receipt from `agent_hook`. Assignment close and Run end both returned exit 0. The Ledger recorded one `run_ended` Event for the successful Run. |
-| Second host as server, first as Worker | `774bd729` | Worker joined, the pane was seated, and the Assignment produced one matching response and one correlated `turn_started` Receipt from `agent_hook`. Assignment close and Run end both returned exit 0. The Ledger recorded one `run_ended` Event for the successful Run. |
+| Reversed placement | `774bd729` | The Worker joined and seated the pane. One matching response and one correlated `turn_started` Receipt were observed. |
+| First placement, earlier route candidate | `db81144d` | The corrected fixture produced one matching response and one correlated `turn_started` Receipt. Review rejected the candidate's fixed list of Claude Code versions because an agent update could disable delivery. |
+| First placement, updated route candidate | `e115afc7` | The Worker joined and seated the pane. One matching response and one correlated `turn_started` Receipt were observed after the version list was removed. |
 
-In the first placement, the initial Run seated the pane but recorded
-`no_eligible_native_route` before input admission. The fixture had set
-`XDG_RUNTIME_DIR` for the entire Claude Code process, which put the
-native socket outside the location expected by the Worker. No input
-or Receipt was observed. That Run remained open in the disposable
-Ledger. The successful Run used a separate Assignment and passed
-`XDG_RUNTIME_DIR` only to the receipt hook. Claude Code used its normal
-socket location.
+In each successful Run, the Receipt had `agent_hook` provenance, the
+Ledger stored the Member's report, Assignment close and Run end
+returned exit 0, and the Ledger recorded one `run_ended` Event.
 
-The Herdr integration exposed the pane's native session identity through
-the `SessionStart` hook. The Worker and the receipt hook shared a
-private runtime directory. In the first placement, Claude Code reused
-the existing login and loaded the receipt hook from a fixture settings
-file. In the reversed placement, Claude Code used an isolated login.
+An initial Run on `db81144d` seated the pane and recorded
+`no_eligible_native_route` before input admission. Setting
+`XDG_RUNTIME_DIR` for the entire Claude Code process placed the native
+socket outside the location the Worker checked. The pane received no
+input, and the Ledger recorded no Receipt. The Run remained open when
+the disposable Ledger was removed. The corrected fixture used a new Run
+and passed `XDG_RUNTIME_DIR` only to the receipt hook.
 
-The fixture Workers and servers were stopped, Worker registrations were
+The Herdr `SessionStart` hook exposed the native session identity. In
+the first placement, Claude Code reused the existing login and loaded
+one receipt hook from a fixture settings file. The reversed placement
+used an isolated login.
+
+The fixture Workers and servers stopped. Worker registrations were
 revoked, and the disposable Ledgers and experimental certificate copies
 were removed. The isolated Claude Code logout returned exit 0. The
-existing Claude Code login and the Herdr state hook were retained.
+existing Claude Code login and Herdr state hook were retained. After
+cleanup, both hosts' normal Claude Code and Codex settings had zero
+receipt hooks.
