@@ -24,21 +24,10 @@ fn failure_kinds_have_stable_reports() {
             78,
         ),
         (
-            Failure::ServerFailed {
-                migration_required: false,
-            },
+            Failure::ServerFailed,
             "server_failed",
             false,
             "azami server --help",
-            1,
-        ),
-        (
-            Failure::ServerFailed {
-                migration_required: true,
-            },
-            "server_failed",
-            false,
-            "azami server migrate",
             1,
         ),
         (
@@ -49,11 +38,14 @@ fn failure_kinds_have_stable_reports() {
             4,
         ),
         (
-            Failure::WorkerUnavailable,
-            "not_implemented",
+            Failure::Worker {
+                error: ClientError::WorkerPairingExpired,
+                retry_command: None,
+            },
+            "client_worker_pairing_expired",
             false,
-            "azami worker --help",
-            69,
+            "azami worker join --help",
+            12,
         ),
         (
             Failure::OutputFailed(std::io::Error::from(std::io::ErrorKind::BrokenPipe)),

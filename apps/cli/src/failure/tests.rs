@@ -2,20 +2,30 @@ use super::*;
 
 #[test]
 fn renders_localized_terminal_and_canonical_json_from_the_same_failure() {
-    let failure = Failure::WorkerUnavailable;
+    let failure = Failure::Worker {
+        error: ClientError::WorkerPairingExpired,
+        retry_command: None,
+    };
     let english = failure.report();
     let japanese = failure.terminal_report(Language::Japanese);
     assert_eq!(japanese.code, english.code);
     assert_eq!(japanese.exit_code, english.exit_code);
     assert_eq!(japanese.retry_safe, english.retry_safe);
     assert_eq!(japanese.next_commands, english.next_commands);
-    assert!(japanese.message.contains("未実装"));
+    assert_eq!(english.code, "client_worker_pairing_expired");
+    assert_eq!(english.next_commands, ["azami worker join --help"]);
+    assert!(
+        japanese
+            .message
+            .contains("ペアリング入力の期限が切れました")
+    );
+    assert!(english.message.contains("pairing input expired"));
 
     let mut output = Vec::new();
     crate::write_json(&mut output, &english).unwrap();
     let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
     assert_eq!(json["message"], english.message);
-    assert_eq!(json["exit_code"], 69);
+    assert_eq!(json["exit_code"], 12);
 }
 
 #[test]
@@ -282,9 +292,7 @@ fn catalogs_require_the_messages_used_by_cli_failures() {
         Failure::InvalidConfiguration {
             diagnostic: "setting".into(),
         },
-        Failure::ServerFailed {
-            migration_required: false,
-        },
+        Failure::ServerFailed,
         Failure::LedgerReaderRegistrationTimedOut {
             budget_seconds: "10".into(),
             stage: "commit",
@@ -294,7 +302,6 @@ fn catalogs_require_the_messages_used_by_cli_failures() {
         Failure::ReadinessStarting {
             retry_command: "azami server --check-ready".into(),
         },
-        Failure::WorkerUnavailable,
         Failure::WorkerCredentialStore,
         Failure::HookInstallFailed,
         Failure::CodexHookInstallFailedAfterClaude,

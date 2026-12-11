@@ -35,9 +35,7 @@ pub enum Failure {
     InvalidConfiguration {
         diagnostic: String,
     },
-    ServerFailed {
-        migration_required: bool,
-    },
+    ServerFailed,
     LedgerUnavailable {
         cause: &'static str,
         retry_safe: bool,
@@ -65,7 +63,6 @@ pub enum Failure {
     ReadinessStarting {
         retry_command: String,
     },
-    WorkerUnavailable,
     Worker {
         error: ClientError,
         retry_command: Option<&'static str>,
@@ -202,13 +199,8 @@ impl Failure {
             Self::InvalidConfiguration { .. } | Self::MissingFormationServerOrigin => {
                 ("invalid_configuration", false, "azami config explain", 78)
             }
-            Self::ServerFailed { migration_required } => {
-                let next = if *migration_required {
-                    "azami server migrate"
-                } else {
-                    "azami server --help"
-                };
-                ("server_failed", false, next, 1)
+            Self::ServerFailed | Self::ServerListener { .. } => {
+                ("server_failed", false, "azami server --help", 1)
             }
             Self::LedgerUnavailable {
                 retry_safe,
@@ -223,7 +215,6 @@ impl Failure {
                     .unwrap_or("azami server --help"),
                 1,
             ),
-            Self::ServerListener { .. } => ("server_failed", false, "azami server --help", 1),
             Self::ServerMigrationRequired { migration_command } => (
                 "ledger_migration_required",
                 false,
@@ -269,7 +260,6 @@ impl Failure {
             Self::ReadinessStarting { retry_command } => {
                 ("readiness_starting", true, retry_command.as_str(), 16)
             }
-            Self::WorkerUnavailable => ("not_implemented", false, "azami worker --help", 69),
             Self::Worker {
                 error,
                 retry_command,
@@ -469,7 +459,6 @@ impl Failure {
             Self::InvalidSeatingSelection { .. } => {
                 "cli-error-invalid-seating-selection".to_owned()
             }
-            Self::WorkerUnavailable => "cli-error-worker-not-implemented".to_owned(),
             Self::WorkerCredentialStore => "cli-error-worker-credential-store".to_owned(),
             Self::RunEnd {
                 error: ClientError::OutcomeUnknown,

@@ -192,7 +192,6 @@ cli-error-ledger-migration-failed = The Ledger migration failed. Check database 
 cli-error-ledger-reader-registration-timeout = Ledger reader registration timed out after { $budget_seconds } seconds during { $stage }. If SQLite is busy, wait for the active transaction to finish, then retry with the same settings.
 cli-error-readiness-check-failed = The readiness probe failed. Check the server log and try again.
 cli-error-readiness-starting = The server is starting. Wait for Server listening in the server log, then retry with the same settings.
-cli-error-worker-not-implemented = This Worker operation is pending implementation.
 cli-error-worker-credential-store = Use an owner-only Worker credential file and directory, or enroll this Worker again.
 cli-error-worker-origin-save-failed = The Worker credential is saved, but its server origin could not be saved. Fix the Worker configuration directory and run azami worker recover with the same server.
 cli-error-worker-receipt-socket-path-too-long = The Worker receipt socket path exceeds the Unix socket limit: { $path }. Use a shorter XDG_RUNTIME_DIR or unset it to use the default.

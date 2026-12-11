@@ -1042,9 +1042,7 @@ fn log_server_failure(
             Some(listener) => Failure::ServerListener {
                 log_code: listener.code(),
             },
-            None => Failure::ServerFailed {
-                migration_required: false,
-            },
+            None => Failure::ServerFailed,
         }
     };
     let report = failure.report();
