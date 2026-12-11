@@ -3019,13 +3019,18 @@ async fn worker_delivery_fence_contract(storage: Storage) {
     let digest = [23; 32];
     assert!(
         storage
-            .create_worker_pairing(&binding.node_id, origin, &[22; 32], 10)
+            .create_worker_pairing(
+                &binding.node_id,
+                origin,
+                &[22; 32],
+                std::time::Duration::from_secs(60)
+            )
             .await
             .unwrap()
     );
     assert_eq!(
         storage
-            .redeem_worker_pairing(origin, &[22; 32], &digest, 1)
+            .redeem_worker_pairing(origin, &[22; 32], &digest)
             .await
             .unwrap(),
         crate::workers::WorkerPairingOutcome::Enrolled(binding.node_id.clone()),
@@ -3523,13 +3528,18 @@ async fn rejected_ledger_writes_wait_for_writer_rollback() {
         let worker_digest = [2; 32];
         assert!(
             storage
-                .create_worker_pairing("node", origin, &pairing_digest, 10)
+                .create_worker_pairing(
+                    "node",
+                    origin,
+                    &pairing_digest,
+                    std::time::Duration::from_secs(60)
+                )
                 .await
                 .unwrap()
         );
         assert_eq!(
             storage
-                .redeem_worker_pairing(origin, &pairing_digest, &worker_digest, 1)
+                .redeem_worker_pairing(origin, &pairing_digest, &worker_digest)
                 .await
                 .unwrap(),
             crate::workers::WorkerPairingOutcome::Enrolled("node".into())

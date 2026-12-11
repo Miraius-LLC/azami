@@ -176,12 +176,14 @@ impl WorkerTransport {
     ) -> Result<(String, SecretString), ConnectError> {
         let node_id = random_identifier()?;
         let pairing = SecretString::from(random_identifier()?);
-        let ttl_ms = i64::try_from(self.lifetimes.worker_pairing_link().as_millis())
-            .map_err(|_| registry_unavailable())?;
-        let expiry = now_ms()?.saturating_add(ttl_ms);
         let created = self
             .storage
-            .create_worker_pairing(&node_id, origin, &digest(pairing.expose_secret()), expiry)
+            .create_worker_pairing(
+                &node_id,
+                origin,
+                &digest(pairing.expose_secret()),
+                self.lifetimes.worker_pairing_link(),
+            )
             .await
             .map_err(|_| registry_unavailable())?;
         if !created {
@@ -487,12 +489,7 @@ impl EnrollmentService for WorkerTransport {
         let _admission = self.admission.lock().await;
         let redemption = self
             .storage
-            .redeem_worker_pairing(
-                origin,
-                &pairing,
-                &digest(credential.expose_secret()),
-                now_ms()?,
-            )
+            .redeem_worker_pairing(origin, &pairing, &digest(credential.expose_secret()))
             .await
             .map_err(|_| registry_unavailable())?;
         use enrollment_rejection::Code;
@@ -1791,12 +1788,17 @@ id = 'worker'
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let worker = "worker-credential-fixture";
         storage
-            .create_worker_pairing("node", &origin, &[1; 32], i64::MAX)
+            .create_worker_pairing(
+                "node",
+                &origin,
+                &[1; 32],
+                std::time::Duration::from_secs(60),
+            )
             .await
             .unwrap();
         assert_eq!(
             storage
-                .redeem_worker_pairing(&origin, &[1; 32], &digest(worker), 1)
+                .redeem_worker_pairing(&origin, &[1; 32], &digest(worker))
                 .await
                 .unwrap(),
             WorkerPairingOutcome::Enrolled("node".into()),
@@ -2854,11 +2856,16 @@ id = 'worker'
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let credential = "fixture-receipt-worker";
         storage
-            .create_worker_pairing("node", &origin, &[1; 32], i64::MAX)
+            .create_worker_pairing(
+                "node",
+                &origin,
+                &[1; 32],
+                std::time::Duration::from_secs(60),
+            )
             .await
             .unwrap();
         storage
-            .redeem_worker_pairing(&origin, &[1; 32], &digest(credential), 1)
+            .redeem_worker_pairing(&origin, &[1; 32], &digest(credential))
             .await
             .unwrap();
         let transport = Arc::new(WorkerTransport::new(
@@ -3276,7 +3283,12 @@ id = 'worker'
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let fixture_input = "scope-test-pairing-input";
         storage
-            .create_worker_pairing("node", &origin, &digest(fixture_input), i64::MAX)
+            .create_worker_pairing(
+                "node",
+                &origin,
+                &digest(fixture_input),
+                std::time::Duration::from_secs(60),
+            )
             .await
             .unwrap();
         let transport = Arc::new(WorkerTransport::new(

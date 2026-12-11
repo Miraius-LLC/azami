@@ -1,8 +1,10 @@
 //! Durable Worker registrations and one-time pairing links.
 
+use std::time::Duration;
+
 use crate::{
     Pool, Storage,
-    ledger::{LedgerConnection, LedgerError, LedgerWriteTx},
+    ledger::{LedgerConnection, LedgerError, LedgerWriteTx, database_time_ms},
 };
 
 const AUTHENTICATE_WORKER: &str = "SELECT node_id FROM azami_worker_registrations
@@ -68,7 +70,8 @@ macro_rules! query_worker_registry {
 }
 
 impl Storage {
-    /// Store a pairing link digest for a Node. Returns false if the Node already exists.
+    /// Store a pairing link digest with a lifetime measured from the database
+    /// clock after acquiring the writer lock. Returns false if the Node exists.
     ///
     /// # Errors
     /// Returns an error if the registration cannot be written.
@@ -77,27 +80,35 @@ impl Storage {
         node_id: &str,
         origin: &str,
         pairing_digest: &[u8; 32],
-        expires_at_ms: i64,
+        lifetime: Duration,
     ) -> Result<bool, WorkerRegistryError> {
+        let lifetime_ms = i64::try_from(lifetime.as_millis()).map_err(|_| WorkerRegistryError)?;
         let mut transaction = self
             .begin_ledger_write()
             .await
             .map_err(|_| WorkerRegistryError)?;
-        let result = query_worker_connection!(transaction.connection(), |connection| {
-            sqlx::query_scalar::<_, String>(
-                "INSERT INTO azami_worker_registrations
-                (node_id, origin, pairing_digest, pairing_expires_at_ms)
-                 VALUES ($1, $2, $3, $4) ON CONFLICT (node_id) DO NOTHING
-                 RETURNING node_id",
-            )
-            .bind(node_id)
-            .bind(origin)
-            .bind(pairing_digest.as_slice())
-            .bind(expires_at_ms)
-            .fetch_optional(connection)
-        })
-        .map(|node| node.is_some())
-        .map_err(|_| LedgerError::Write);
+        let result = async {
+            let expires_at_ms = database_time_ms(&mut transaction)
+                .await?
+                .checked_add(lifetime_ms)
+                .ok_or(LedgerError::Write)?;
+            query_worker_connection!(transaction.connection(), |connection| {
+                sqlx::query_scalar::<_, String>(
+                    "INSERT INTO azami_worker_registrations
+                    (node_id, origin, pairing_digest, pairing_expires_at_ms)
+                     VALUES ($1, $2, $3, $4) ON CONFLICT (node_id) DO NOTHING
+                     RETURNING node_id",
+                )
+                .bind(node_id)
+                .bind(origin)
+                .bind(pairing_digest.as_slice())
+                .bind(expires_at_ms)
+                .fetch_optional(connection)
+            })
+            .map(|node| node.is_some())
+            .map_err(|_| LedgerError::Write)
+        }
+        .await;
         transaction
             .finish(result)
             .await
@@ -113,13 +124,13 @@ impl Storage {
         origin: &str,
         pairing_digest: &[u8; 32],
         worker_digest: &[u8; 32],
-        now_ms: i64,
     ) -> Result<WorkerPairingOutcome, WorkerRegistryError> {
         let mut transaction = self
             .begin_ledger_write()
             .await
             .map_err(|_| WorkerRegistryError)?;
         let result = async {
+            let now_ms = database_time_ms(&mut transaction).await?;
             let node = query_worker_connection!(transaction.connection(), |connection| {
                 sqlx::query_scalar(
                     "UPDATE azami_worker_registrations

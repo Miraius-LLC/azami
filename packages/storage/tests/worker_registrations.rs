@@ -21,27 +21,37 @@ async fn registration_contract(url: &str) {
     let second = [3; 32];
     assert!(
         storage
-            .create_worker_pairing("node-1", origin, &pairing, 20)
+            .create_worker_pairing(
+                "node-1",
+                origin,
+                &pairing,
+                std::time::Duration::from_secs(60)
+            )
             .await
             .unwrap()
     );
     assert!(
         !storage
-            .create_worker_pairing("node-1", origin, &[9; 32], 20)
+            .create_worker_pairing(
+                "node-1",
+                origin,
+                &[9; 32],
+                std::time::Duration::from_secs(60)
+            )
             .await
             .unwrap()
     );
     assert_eq!(
         storage
-            .redeem_worker_pairing("https://other.example", &pairing, &first, 10)
+            .redeem_worker_pairing("https://other.example", &pairing, &first)
             .await
             .unwrap(),
         Outcome::Invalid
     );
 
     let (left, right) = tokio::join!(
-        storage.redeem_worker_pairing(origin, &pairing, &first, 10),
-        storage.redeem_worker_pairing(origin, &pairing, &second, 10)
+        storage.redeem_worker_pairing(origin, &pairing, &first),
+        storage.redeem_worker_pairing(origin, &pairing, &second)
     );
     let (left, right) = (left.unwrap(), right.unwrap());
     let node = Some("node-1".to_owned());
@@ -72,7 +82,7 @@ async fn registration_contract(url: &str) {
     );
     assert_eq!(
         storage
-            .redeem_worker_pairing(origin, &pairing, &[8; 32], 10)
+            .redeem_worker_pairing(origin, &pairing, &[8; 32])
             .await
             .unwrap(),
         Outcome::Invalid
@@ -102,13 +112,18 @@ async fn pairing_rejections_contract(url: &str) {
     let origin = "https://example.com";
     assert!(
         storage
-            .create_worker_pairing("expired", origin, &[11; 32], 5)
+            .create_worker_pairing("expired", origin, &[11; 32], std::time::Duration::ZERO)
             .await
             .unwrap()
     );
     assert!(
         storage
-            .create_worker_pairing("revoked", origin, &[12; 32], 20)
+            .create_worker_pairing(
+                "revoked",
+                origin,
+                &[12; 32],
+                std::time::Duration::from_secs(60)
+            )
             .await
             .unwrap()
     );
@@ -116,12 +131,46 @@ async fn pairing_rejections_contract(url: &str) {
     for (pairing, outcome) in [([11; 32], Outcome::Expired), ([12; 32], Outcome::Revoked)] {
         assert_eq!(
             storage
-                .redeem_worker_pairing(origin, &pairing, &[13; 32], 5)
+                .redeem_worker_pairing(origin, &pairing, &[13; 32])
                 .await
                 .unwrap(),
             outcome
         );
     }
+}
+
+#[tokio::test]
+async fn pairing_lifetime_starts_when_stored() {
+    let (_root, url) = sqlite_worker_registry();
+    pairing_lifetime_contract(&url).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_pairing_lifetime_starts_when_stored() {
+    pairing_lifetime_contract(&postgres_url()).await;
+}
+
+async fn pairing_lifetime_contract(url: &str) {
+    let storage = Storage::connect(url).await.unwrap();
+    storage.migrate(MigrationMode::Explicit).await.unwrap();
+    let origin = "https://example.com";
+    let pairing = [21; 32];
+    let worker = [22; 32];
+    let lifetime = std::time::Duration::from_secs(30);
+    assert!(
+        storage
+            .create_worker_pairing("pairing-lifetime", origin, &pairing, lifetime)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        storage
+            .redeem_worker_pairing(origin, &pairing, &worker)
+            .await
+            .unwrap(),
+        Outcome::Enrolled("pairing-lifetime".to_owned())
+    );
 }
 
 fn sqlite_worker_registry() -> (tempfile::TempDir, String) {

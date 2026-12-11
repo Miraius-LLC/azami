@@ -4,7 +4,7 @@ use std::sync::RwLock;
 use std::time::Duration;
 
 use sqlx::{Sqlite, Transaction};
-use tokio::time::Instant;
+use tokio::time::{Instant, timeout_at};
 
 use super::{
     LedgerConnection, LedgerError, LedgerWriteTx, NATIVE_BIND_VERSION, SCHEMA_VERSION,
@@ -181,9 +181,29 @@ impl LedgerReaderLease {
     /// Returns an error if the registration expired or the database failed.
     pub async fn renew(&self) -> Result<(), LedgerError> {
         let requested_at = Instant::now();
-        if !self.is_current() {
+        let deadline = self
+            .local_deadline
+            .read()
+            .map_err(|_| LedgerError::Write)?
+            .filter(|deadline| requested_at < *deadline)
+            .ok_or(LedgerError::ReaderLeaseExpired)?;
+        timeout_at(deadline, self.renew_registration())
+            .await
+            .map_err(|_| LedgerError::ReaderLeaseExpired)??;
+
+        let mut deadline = self
+            .local_deadline
+            .write()
+            .map_err(|_| LedgerError::Write)?;
+        let current_deadline = deadline.as_mut().ok_or(LedgerError::ReaderLeaseExpired)?;
+        if Instant::now() >= *current_deadline {
             return Err(LedgerError::ReaderLeaseExpired);
         }
+        *current_deadline = (*current_deadline).max(requested_at + LEASE);
+        Ok(())
+    }
+
+    async fn renew_registration(&self) -> Result<(), LedgerError> {
         let mut transaction = self.storage.begin_ledger_write().await?;
         let outcome = async {
             const RENEW: &str = "UPDATE azami_ledger_readers SET expires_at = $1
@@ -213,18 +233,7 @@ impl LedgerReaderLease {
             activate(&mut transaction, now).await
         }
         .await;
-        transaction.finish(outcome).await?;
-        let mut deadline = self
-            .local_deadline
-            .write()
-            .map_err(|_| LedgerError::Write)?;
-        let current_deadline = deadline.as_mut().ok_or(LedgerError::ReaderLeaseExpired)?;
-        let renewed_deadline = requested_at + LEASE;
-        if Instant::now() >= renewed_deadline {
-            return Err(LedgerError::ReaderLeaseExpired);
-        }
-        *current_deadline = (*current_deadline).max(renewed_deadline);
-        Ok(())
+        transaction.finish(outcome).await
     }
 
     /// Retire this registration after the server has stopped serving.
@@ -446,6 +455,33 @@ mod tests {
     #[tokio::test]
     async fn retired_reader_stops_serving_and_cannot_be_renewed() {
         with_sqlite_file(reader_lease_lifecycle).await;
+    }
+
+    #[tokio::test]
+    async fn reader_renewal_cannot_outlast_its_local_lease() {
+        with_sqlite_file(reader_renewal_deadline_contract).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a disposable PostgreSQL database in AZAMI_TEST_POSTGRES_URL"]
+    async fn postgres_reader_renewal_cannot_outlast_its_local_lease() {
+        with_postgres_schema(reader_renewal_deadline_contract).await;
+    }
+
+    async fn reader_renewal_deadline_contract(storage: &Storage) {
+        let reader = storage.register_ledger_reader().await.unwrap();
+        let writer = storage.begin_ledger_write().await.unwrap();
+        let deadline = Instant::now() + Duration::from_millis(100);
+        *reader.local_deadline.write().unwrap() = Some(deadline);
+
+        let (renewed, released) = tokio::join!(reader.renew(), async {
+            tokio::time::sleep_until(deadline + Duration::from_millis(20)).await;
+            writer.finish(Ok(())).await
+        });
+        released.unwrap();
+        assert_eq!(renewed, Err(LedgerError::ReaderLeaseExpired));
+        assert!(!reader.is_current());
+        reader.retire().await.unwrap();
     }
 
     async fn reader_lease_lifecycle(storage: &Storage) {

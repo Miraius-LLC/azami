@@ -209,7 +209,35 @@ enum ServerPhase {
     Draining,
 }
 
-fn probes<F, Fut>(phase: watch::Receiver<ServerPhase>, ledger_reachable: F) -> Router
+fn ledger_probes(
+    phase: watch::Receiver<ServerPhase>,
+    ledger: Arc<OnceLock<(Arc<Storage>, Arc<LedgerReaderLease>)>>,
+) -> Router {
+    let health_reader = Arc::clone(&ledger);
+    probes(
+        phase,
+        move || {
+            let ledger = Arc::clone(&ledger);
+            async move {
+                match ledger.get() {
+                    Some((storage, _)) => storage.is_reachable().await,
+                    None => false,
+                }
+            }
+        },
+        move || {
+            health_reader
+                .get()
+                .is_some_and(|(_, reader)| reader.is_current())
+        },
+    )
+}
+
+fn probes<F, Fut>(
+    phase: watch::Receiver<ServerPhase>,
+    ledger_reachable: F,
+    reader_is_current: impl Fn() -> bool + Clone + Send + Sync + 'static,
+) -> Router
 where
     F: Fn() -> Fut + Clone + Send + Sync + 'static,
     Fut: Future<Output = bool> + Send + 'static,
@@ -235,11 +263,17 @@ where
                         }
                         ServerPhase::Ready => {}
                     }
+                    if !reader_is_current() {
+                        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                    }
                     let reachable = timeout(LEDGER_PROBE_BUDGET, ledger_reachable())
                         .await
                         .unwrap_or(false);
                     ledger_metrics.record_ledger_check(reachable);
-                    let status = if reachable && *phase.borrow() == ServerPhase::Ready {
+                    let status = if reachable
+                        && reader_is_current()
+                        && *phase.borrow() == ServerPhase::Ready
+                    {
                         StatusCode::OK
                     } else {
                         StatusCode::SERVICE_UNAVAILABLE
@@ -431,17 +465,8 @@ async fn serve_inner(
     };
     let probe_handle: Handle<SocketAddr> = Handle::new();
     let (phase, probe_phase) = watch::channel(ServerPhase::Starting);
-    let ledger = Arc::new(OnceLock::<Arc<Storage>>::new());
-    let probe_ledger = Arc::clone(&ledger);
-    let probe_router = probes(probe_phase, move || {
-        let ledger = Arc::clone(&probe_ledger);
-        async move {
-            match ledger.get() {
-                Some(storage) => storage.is_reachable().await,
-                None => false,
-            }
-        }
-    });
+    let ledger = Arc::new(OnceLock::new());
+    let probe_router = ledger_probes(probe_phase, Arc::clone(&ledger));
     let probe_server = axum_server::from_tcp(probe_listener.into_std()?)?
         .handle(probe_handle.clone())
         .serve(probe_router.into_make_service());
@@ -453,7 +478,7 @@ async fn serve_inner(
         result = &mut signal => return result,
         result = migrate_at_startup(database_url) => result?,
     };
-    let storage = Arc::clone(ledger.get_or_init(|| Arc::new(storage)));
+    let storage = Arc::new(storage);
 
     let listener = match api_listener {
         Some(listener) => listener,
@@ -485,6 +510,7 @@ async fn serve_inner(
     })?
     .map(Arc::new)
     .map_err(io::Error::other)?;
+    ledger.get_or_init(|| (Arc::clone(&storage), Arc::clone(&reader)));
     let workers = Arc::new(
         workers::WorkerTransport::new(
             Arc::clone(&storage),
@@ -679,9 +705,11 @@ mod tests {
     #[tokio::test]
     async fn liveness_succeeds_while_ledger_readiness_is_deferred() {
         let (_phase, probe_phase) = watch::channel(ServerPhase::Starting);
-        let (base, task) = start_router(probes(probe_phase, || async {
-            panic!("a starting server must not attempt a ledger probe")
-        }))
+        let (base, task) = start_router(probes(
+            probe_phase,
+            || async { panic!("a starting server must not attempt a ledger probe") },
+            || true,
+        ))
         .await;
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let response = client.get(format!("{base}/metrics")).send().await.unwrap();
@@ -737,10 +765,14 @@ mod tests {
         let ledger_reachable = reachable.clone();
         let probe_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let calls = Arc::clone(&probe_calls);
-        let (base, task) = start_router(probes(probe_phase, move || {
-            calls.fetch_add(1, Ordering::Relaxed);
-            std::future::ready(ledger_reachable.load(Ordering::Acquire))
-        }))
+        let (base, task) = start_router(probes(
+            probe_phase,
+            move || {
+                calls.fetch_add(1, Ordering::Relaxed);
+                std::future::ready(ledger_reachable.load(Ordering::Acquire))
+            },
+            || true,
+        ))
         .await;
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let startup = client.get(format!("{base}/readyz")).send().await.unwrap();
@@ -787,6 +819,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn readiness_requires_a_current_reader_even_when_storage_is_reachable() {
+        let storage = Arc::new(
+            migrate_at_startup(SecretString::from("sqlite://:memory:"))
+                .await
+                .unwrap(),
+        );
+        let reader = Arc::new(storage.register_ledger_reader().await.unwrap());
+        let ledger = Arc::new(OnceLock::from((Arc::clone(&storage), Arc::clone(&reader))));
+        let (_phase, probe_phase) = watch::channel(ServerPhase::Ready);
+        let (base, task) = start_router(ledger_probes(probe_phase, ledger)).await;
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let ready = || client.get(format!("{base}/readyz")).send();
+        assert_eq!(ready().await.unwrap().status(), StatusCode::OK);
+
+        reader.retire().await.unwrap();
+        assert!(storage.is_reachable().await);
+        assert_eq!(
+            ready().await.unwrap().status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        task.abort();
+    }
+
+    #[tokio::test]
     async fn migrated_sqlite_pool_passes_the_ledger_probe() {
         let storage = migrate_at_startup(SecretString::from("sqlite://:memory:"))
             .await
@@ -797,7 +853,7 @@ mod tests {
     #[tokio::test]
     async fn readiness_fails_when_ledger_query_exceeds_budget() {
         let (_phase, probe_phase) = watch::channel(ServerPhase::Ready);
-        let (base, task) = start_router(probes(probe_phase, std::future::pending)).await;
+        let (base, task) = start_router(probes(probe_phase, std::future::pending, || true)).await;
         let client = reqwest::Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(2))

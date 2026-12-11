@@ -293,13 +293,18 @@ async fn issued_member_credentials_can_apply_seating_within_the_repository_scope
     let pairing_digest = [1; 32];
     assert!(
         storage
-            .create_worker_pairing(node, origin, &pairing_digest, 20)
+            .create_worker_pairing(
+                node,
+                origin,
+                &pairing_digest,
+                std::time::Duration::from_secs(60)
+            )
             .await
             .unwrap()
     );
     assert_eq!(
         storage
-            .redeem_worker_pairing(origin, &pairing_digest, &worker_digest, 10)
+            .redeem_worker_pairing(origin, &pairing_digest, &worker_digest)
             .await
             .unwrap(),
         WorkerPairingOutcome::Enrolled(node.to_owned())
