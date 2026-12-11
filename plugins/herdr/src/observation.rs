@@ -284,9 +284,9 @@ pub(crate) async fn macos_foreground_process(
     target: &TargetId,
 ) -> Result<ForegroundProcess, NativeRouteRejection> {
     let [process] = <[ForegroundProcess; 1]>::try_from(foreground_processes(socket, target).await?)
-        .map_err(|_| NativeRouteRejection::ForegroundMismatch)?;
+        .map_err(|_| NativeRouteRejection::ForegroundCountMismatch)?;
     if process.pid == 0 || process.name.is_empty() {
-        return Err(NativeRouteRejection::ForegroundMismatch);
+        return Err(NativeRouteRejection::ForegroundIdentityMismatch);
     }
     Ok(process)
 }
@@ -535,7 +535,7 @@ mod tests {
             .unwrap();
             assert_eq!(
                 observed.as_ref().map(|process| process.name.as_str()),
-                expected_name.ok_or(&NativeRouteRejection::ForegroundMismatch)
+                expected_name.ok_or(&NativeRouteRejection::ForegroundCountMismatch)
             );
         }
     }

@@ -312,6 +312,8 @@ struct DeliveryNoticeOutput<'a> {
     reason: Option<i32>,
     reason_code: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
+    next_commands: Option<[&'static str; 1]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     detail: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     non_submission: Option<NonSubmissionOutput>,
@@ -326,6 +328,7 @@ impl<'a> From<&'a DeliveryPendingNotice> for DeliveryNoticeOutput<'a> {
             assignment_id: &notice.assignment_id,
             reason: None,
             reason_code: "handoff_outcome_unknown",
+            next_commands: None,
             detail: None,
             non_submission: None,
             message_key: "cli-delivery-pending",
@@ -370,6 +373,9 @@ impl<'a> From<&'a DeliveryDeferralNotice> for DeliveryNoticeOutput<'a> {
             assignment_id: &notice.assignment_id,
             reason: Some(notice.reason.to_i32()),
             reason_code,
+            next_commands: (notice.reason.as_known()
+                == Some(DeliveryDeferralReason::NoEligibleNativeRoute))
+            .then_some(["azami run panes --json"]),
             detail: None,
             non_submission,
             message_key: "cli-delivery-deferred",
@@ -390,6 +396,7 @@ impl<'a> From<&'a DeliveryAbandonmentNotice> for DeliveryNoticeOutput<'a> {
                 Some(DeliveryAbandonmentReason::Unspecified) => "unspecified",
                 None => "unknown",
             },
+            next_commands: None,
             detail: Some(&notice.detail),
             non_submission: None,
             message_key: "cli-delivery-abandoned",
@@ -421,6 +428,12 @@ impl DeliveryNoticeOutput<'_> {
             ];
             let message = render_run_message(language, "cli-delivery-non-submission", &values)
                 .unwrap_or_else(|| format!("{}: {}", details.route_code, details.reason_code));
+            writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
+        }
+        if let Some([command]) = self.next_commands {
+            let values = [("command", MessageValue::Text(command))];
+            let message = render_run_message(language, "cli-delivery-check-native-route", &values)
+                .unwrap_or_else(|| command.to_owned());
             writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
         }
         Ok(())

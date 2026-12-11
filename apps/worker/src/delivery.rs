@@ -633,6 +633,43 @@ pub mod native_input {
         handle_offer_with(host, catalog, worker, gate, offer, budget, codex_executable).await
     }
 
+    #[cfg(target_os = "macos")]
+    fn can_reobserve_foreground(reason: NativeRouteRejection) -> bool {
+        matches!(
+            reason,
+            NativeRouteRejection::ForegroundCountMismatch
+                | NativeRouteRejection::ForegroundIdentityMismatch
+                | NativeRouteRejection::ForegroundChanged
+        )
+    }
+
+    #[cfg(target_os = "macos")]
+    async fn select_macos_claude_socket(
+        host: &dyn WorkerHost,
+        target: &TargetId,
+        deadline: Instant,
+    ) -> Option<Result<NativeSocket, NativeRouteRejection>> {
+        // Allow a short startup settling period while reserving most of the
+        // default 30-second Delivery budget for admission and input.
+        const MAX_REOBSERVATION: Duration = Duration::from_secs(8);
+        const REOBSERVATION_INTERVAL: Duration = Duration::from_millis(100);
+        let mut result = until(deadline, host.native_socket_diagnostic(target)).await?;
+        let retry_deadline = deadline.min(Instant::now() + MAX_REOBSERVATION);
+        while let Err(reason) = result {
+            let next = Instant::now() + REOBSERVATION_INTERVAL;
+            if !can_reobserve_foreground(reason) || next >= retry_deadline {
+                break;
+            }
+            tokio::time::sleep_until(next.into()).await;
+            let Some(observed) = until(retry_deadline, host.native_socket_diagnostic(target)).await
+            else {
+                break;
+            };
+            result = observed;
+        }
+        Some(result)
+    }
+
     async fn handle_offer_with(
         host: &dyn WorkerHost,
         catalog: &AgentCatalog,
@@ -691,7 +728,7 @@ pub mod native_input {
                     .map(Endpoint::Claude),
                 #[cfg(target_os = "macos")]
                 NativeRoute::SessionSocket => {
-                    match until(deadline, host.native_socket_diagnostic(&target)).await {
+                    match select_macos_claude_socket(host, &target, deadline).await {
                         Some(Ok(socket)) => {
                             match compare_native_identity(&identity, &socket.identity) {
                                 Ok(()) => Some(Endpoint::Claude(socket)),
@@ -718,7 +755,11 @@ pub mod native_input {
         })
         .await;
         let (Some(route), Some(endpoint)) = (route, endpoint) else {
-            if Instant::now() >= deadline {
+            #[cfg(target_os = "macos")]
+            let reobservation_exhausted = can_reobserve_foreground(rejection);
+            #[cfg(not(target_os = "macos"))]
+            let reobservation_exhausted = false;
+            if !reobservation_exhausted && Instant::now() >= deadline {
                 return Ok(());
             }
             log_native_deferral("selection", rejection);
@@ -1239,6 +1280,42 @@ pub mod native_input {
             }
         }
 
+        #[cfg(target_os = "macos")]
+        struct TransientHost<'a> {
+            host: &'a Host,
+            socket_checks: AtomicUsize,
+            failed_socket_checks: usize,
+        }
+
+        #[cfg(target_os = "macos")]
+        impl WorkerHost for TransientHost<'_> {
+            fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
+                self.host.observe()
+            }
+
+            fn native_sessions(
+                &self,
+            ) -> HostFuture<'_, Result<Vec<NativeSessionIdentity>, HostUnavailable>> {
+                self.host.native_sessions()
+            }
+
+            fn native_socket_diagnostic<'a>(
+                &'a self,
+                target: &'a TargetId,
+            ) -> HostFuture<'a, Result<NativeSocket, NativeRouteRejection>> {
+                if self.socket_checks.fetch_add(1, Ordering::Relaxed) < self.failed_socket_checks {
+                    return Box::pin(std::future::ready(Err(
+                        NativeRouteRejection::ForegroundCountMismatch,
+                    )));
+                }
+                self.host.native_socket_diagnostic(target)
+            }
+
+            fn submit<'a>(&'a self, request: Submission<'a>) -> HostFuture<'a, SubmissionOutcome> {
+                self.host.submit(request)
+            }
+        }
+
         fn offer() -> Delivery {
             let mut offer = Delivery {
                 action: DeliveryAction::HandOff.into(),
@@ -1419,6 +1496,12 @@ exit 1
                     },
                 }),
             };
+            #[cfg(target_os = "macos")]
+            let host = TransientHost {
+                host: &host,
+                socket_checks: AtomicUsize::new(0),
+                failed_socket_checks: 1,
+            };
             let catalog = runtime_catalog().unwrap();
             for _ in 0..2 {
                 handle_offer_with(
@@ -1457,6 +1540,46 @@ exit 1
                     .await
                     .is_err()
             );
+            server.await.unwrap();
+        }
+
+        #[cfg(target_os = "macos")]
+        #[tokio::test]
+        async fn persistent_foreground_mismatch_defers_once_without_requesting_input() {
+            let (worker, server) = connect_fixture_worker(vec![(
+                "/azami.v1.WorkerService/ReportDeliveryDeferral",
+                "200 OK",
+                "application/proto",
+                b"\x0a\x08deferred".to_vec(),
+            )])
+            .await;
+            let offer = offer();
+            let gate = DeliveryInputGate::for_offer(&offer, "generation");
+            let host = Host {
+                agent: "claude",
+                socket: None,
+                changes: AtomicUsize::new(0),
+                replace_after_selection: false,
+                failed_lookups: 0,
+                lookup_delay: Duration::ZERO,
+            };
+            let host = TransientHost {
+                host: &host,
+                socket_checks: AtomicUsize::new(0),
+                failed_socket_checks: usize::MAX,
+            };
+            handle_offer_with(
+                &host,
+                &runtime_catalog().unwrap(),
+                &worker,
+                &gate,
+                offer,
+                Duration::from_millis(500),
+                async |_, _| panic!("Claude cannot select the queue"),
+            )
+            .await
+            .unwrap();
+            assert!(host.socket_checks.load(Ordering::Relaxed) > 1);
             server.await.unwrap();
         }
 

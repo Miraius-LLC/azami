@@ -200,7 +200,7 @@ async fn macos_claude_socket(
     let process_generation = macos_process_generation(process.pid, &process.name, uid)?;
     let identity = macos_claude_session(herdr, target).await?;
     if macos_foreground_process(herdr, target).await? != process {
-        return Err(NativeRouteRejection::ForegroundMismatch);
+        return Err(NativeRouteRejection::ForegroundChanged);
     }
     if macos_process_generation(process.pid, &process.name, uid)? != process_generation {
         return Err(NativeRouteRejection::ProcessGenerationMismatch);
@@ -247,7 +247,7 @@ fn macos_process_generation(
         .map_err(|_| unavailable)?
         .ok_or(unavailable)?;
     if info.pbi_pid.0 != pid || bsd_process_name(&info.pbi_comm).as_deref() != Some(name) {
-        return Err(NativeRouteRejection::ForegroundMismatch);
+        return Err(NativeRouteRejection::ForegroundIdentityMismatch);
     }
     if info.pbi_uid != uid {
         return Err(NativeRouteRejection::ProcessUidMismatch);
@@ -369,7 +369,7 @@ mod tests {
         );
         assert_eq!(
             macos_process_generation(pid, "different-name", info.pbi_uid),
-            Err(NativeRouteRejection::ForegroundMismatch)
+            Err(NativeRouteRejection::ForegroundIdentityMismatch)
         );
         assert_eq!(
             macos_process_generation(0, &name, info.pbi_uid),

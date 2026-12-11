@@ -105,6 +105,7 @@ cli-delivery-non-submission-reason = { $reason ->
     }
 cli-delivery-pending = Delivery { $delivery } for Assignment { $assignment } is pending: { cli-delivery-reason }.
 cli-delivery-deferred = Delivery { $delivery } for Assignment { $assignment } was deferred: { cli-delivery-reason }.
+cli-delivery-check-native-route = Run { $command } to check the target pane and its binding. Check the Worker log for the route rejection.
 cli-delivery-abandoned = Input for Delivery { $delivery } (Assignment { $assignment }) was abandoned: { cli-delivery-reason }. Recorded explanation: { $detail }
 cli-delivery-non-submission = Route: { cli-delivery-route }. Input was not submitted because { cli-delivery-non-submission-reason }.
 cli-command-run = Manage a Run.

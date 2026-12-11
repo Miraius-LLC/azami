@@ -2498,7 +2498,7 @@ mod worker_connection {
             .unwrap();
         let deferred = operator_status().await;
         let latest_deferral = format!(
-            r#""latest_delivery_deferral":{{"delivery_id":"delivery:assign-fixture","assignment_id":"assignment:assign-fixture","reason":{},"reason_code":"no_eligible_native_route"}}"#,
+            r#""latest_delivery_deferral":{{"delivery_id":"delivery:assign-fixture","assignment_id":"assignment:assign-fixture","reason":{},"reason_code":"no_eligible_native_route","next_commands":["azami run panes --json"]}}"#,
             reason as i32
         );
         for field in [
@@ -2508,6 +2508,21 @@ mod worker_connection {
             &latest_deferral,
         ] {
             assert!(deferred.contains(field), "{deferred}");
+        }
+
+        for (language, hint) in [("en", "Check the Worker log"), ("ja", "Worker ログ")] {
+            let output = invoke_with_format(
+                "lead-pane",
+                &["--lang", language],
+                &["status", "--run", run],
+                None,
+            )
+            .await
+            .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            let text = String::from_utf8(output.stdout).unwrap();
+            assert!(text.contains("azami run panes --json"), "{text}");
+            assert!(text.contains(hint), "{text}");
         }
 
         let inbox = invoke(
