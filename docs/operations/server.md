@@ -202,16 +202,36 @@ for `tls_cert` and `tls_key`. Grant the container's UID/GID 10001 read
 access to the files and traversal access to their directories. Restrict
 access to the TOML and private key. Publish only the API port.
 
-Before first startup, [generate the first Operator's Client token and its SHA-256 digest](../getting-started.md#start-a-local-server).
-Put the digest in `client_token_sha256` in the deployment TOML and give
-the Operator the token through a protected channel. After the container
-passes readiness, [set the origin and token in the Operator terminal](../getting-started.md#start-a-formation-run)
-and use `azami --json run panes` to verify authenticated access. An empty
-pane list is expected before enrolling a Worker.
+Before first startup, set `operator_token_file` to an unused path in
+an existing protected directory. Generate the first Operator's Client
+token, then print its SHA-256 digest.
 
-A readiness probe can fail while startup is still in progress. Use the
-[startup and readiness guidance](#check-readiness) before proceeding to
-the Operator access check.
+```sh
+(umask 077; set -C; openssl rand -hex 32 > "$operator_token_file") &&
+  printf '%s' "$(cat "$operator_token_file")" | openssl dgst -sha256 -r
+```
+
+Put the digest (the first field) in `client_token_sha256` in the
+deployment TOML. Give the Operator the token through a protected channel.
+
+For both startup paths below, follow the server log in a separate
+terminal. Wait for `Server listening` from the current startup, then
+run the readiness probe. Stop following the log with Ctrl+C. If the
+process exits or logs a startup error before listening, investigate
+using the [startup guidance](#check-readiness).
+
+After readiness succeeds, set `AZAMI_SERVER_URL` in the Operator terminal
+to an HTTPS origin using the certificate's DNS name and the client-facing
+port. Use the same origin for the Worker. When publishing on loopback,
+arrange for the certificate name to reach that bind from the local
+client or use a TCP forwarder. With `operator_token_file` set to the
+private token file on the Operator machine, verify authenticated access.
+
+```sh
+AZAMI_TOKEN="$(cat "$operator_token_file")" azami --json run panes
+```
+
+An empty pane list is expected before enrolling a Worker.
 
 ### Docker Compose reference
 
@@ -264,12 +284,18 @@ and image as startup. It runs only when required by the release.
 compose_server run --rm --no-deps --pull never server migrate
 ```
 
-Once any required migration succeeds, start the server and check
-readiness. Compose also checks readiness inside the container.
+Once any required migration succeeds, start the server and follow its
+log. Compose also probes readiness inside the container.
 
 ```sh
-compose_server up -d --no-build --pull never server &&
-  compose_server exec -T server azami server --check-ready
+compose_server up -d --no-build --pull never server
+compose_server logs --follow server
+```
+
+After `Server listening` appears, check readiness.
+
+```sh
+compose_server exec -T server azami server --check-ready
 ```
 
 ### Build and run from source
@@ -284,7 +310,7 @@ checkout. Run the following from the repository root.
   set -eu
   umask 077
   test "$(git rev-parse HEAD)" = "$revision"
-  test -z "$(git status --porcelain)"
+  test -z "$(git status --porcelain --ignored)"
   image_tag="azami-server:git-$revision"
   docker buildx build --platform linux/amd64 --load \
     --file apps/azami/Dockerfile \
@@ -341,32 +367,40 @@ run_local_image() {
 With the previous server stopped, run
 `run_local_image --rm "$image_id" migrate` only if the release requires an
 explicit migration. Once any required migration succeeds, start the
-server and check readiness. This path uses the local image without
+server and follow its log. This path uses the local image without
 accessing a registry.
 
 ```sh
 run_local_image -d --name "$container_name" --stop-timeout 12 \
-  --publish "$api_host:$published_port:$api_port" "$image_id" &&
-  docker exec "$container_name" azami server --check-ready
+  --publish "$api_host:$published_port:$api_port" "$image_id"
+docker logs --follow "$container_name"
+```
+
+After `Server listening` appears, check readiness.
+
+```sh
+docker exec "$container_name" azami server --check-ready
 ```
 
 ### Replace a container or switch to a published image
 
 1. Stage the replacement while the current server is running. Verify the
-   local archive or pull the release tag and digest. Back up the Ledger
-   and check [migration compatibility](#startup-migrations) for the
+   local archive or pull the release tag and digest. Check [migration compatibility](#startup-migrations) for the
    replacement and the rollback target. Keep the previous image and
    protected configuration available.
 2. Stop the old container with `compose_server stop server` or
-   `docker stop "$old_container_name"`. Confirm it is stopped before
-   starting a replacement. Use the same database, direct TLS origin,
+   `docker stop "$old_container_name"`. Confirm it is stopped, then take
+   a Ledger backup before running any migration or starting a replacement.
+   Use the same database, direct TLS origin,
    and Operator token digest with the new image. To switch from a local
    archive to a published image, stop the local container and use the
    Compose startup steps above.
 3. Check container readiness and authenticated Operator access, then
    [check Worker recovery](#replace-the-server) with existing Worker
    state. See the [release verification record](../release/v0-0-2.md#release-verification)
-   for the replacement checks and their current status.
+   for the Run replacement checks and their current status. The container
+   switch from a local archive to a published image and its rollback
+   still need a deployment rehearsal.
 4. If the replacement fails, capture its logs and stop it. Check whether
    the previous binary can open the current Ledger before starting it
    again. For Compose, restore the previous pinned tag and digest. For a
