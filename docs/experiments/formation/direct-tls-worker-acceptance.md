@@ -3,7 +3,8 @@
 ## Pass criteria
 
 Run a Formation on two hosts, with a central server on one host and a
-Worker on the other. The Worker connects directly over TLS using a
+Worker on the other. Use a disposable SQLite Ledger on the server host
+in both directions. The Worker connects directly over TLS using a
 certificate chained to a public CA. Repeat with the server and Worker
 roles reversed. In each direction, require an authenticated Worker
 connection, an observed pane binding, a delivered Assignment, matching
