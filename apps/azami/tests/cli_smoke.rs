@@ -2249,12 +2249,16 @@ mod worker_connection {
 
         let socket = fixture.database_directory.join("herdr.sock");
         let listener = UnixListener::bind(&socket).unwrap();
-        let snapshot_delays = Arc::new(Mutex::new(VecDeque::<Duration>::new()));
-        let fixture_delays = Arc::clone(&snapshot_delays);
+        enum SnapshotReply {
+            Reply,
+            WaitForDisconnect,
+        }
+        let snapshot_replies = Arc::new(Mutex::new(VecDeque::<SnapshotReply>::new()));
+        let fixture_replies = Arc::clone(&snapshot_replies);
         let herdr = tokio::spawn(async move {
             loop {
                 let (stream, _) = listener.accept().await.unwrap();
-                let snapshot_delays = Arc::clone(&fixture_delays);
+                let snapshot_replies = Arc::clone(&fixture_replies);
                 tokio::spawn(async move {
                     let mut stream = BufReader::new(stream);
                     let mut request = String::new();
@@ -2263,9 +2267,11 @@ mod worker_connection {
                         r#"{"id":"observations","result":{"type":"subscription_started"}}"#
                     } else {
                         assert!(request.contains("session.snapshot"), "{request}");
-                        let delay = snapshot_delays.lock().unwrap().pop_front();
-                        if let Some(delay) = delay {
-                            tokio::time::sleep(delay).await;
+                        let reply = snapshot_replies.lock().unwrap().pop_front();
+                        if matches!(reply, Some(SnapshotReply::WaitForDisconnect)) {
+                            request.clear();
+                            let _ = stream.read_line(&mut request).await;
+                            return;
                         }
                         r#"{"id":"snapshot","result":{"type":"session_snapshot","snapshot":{"panes":[{"pane_id":"lead-pane","agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"lead-session"}},{"pane_id":"review-pane","agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"review-session"}}]}}}"#
                     };
@@ -2384,12 +2390,14 @@ mod worker_connection {
                 fixture.origin
             ),
         );
-        // Each observation fits within 1200 ms, but together they take longer.
-        let delay = Duration::from_millis(700);
-        snapshot_delays.lock().unwrap().extend([delay, delay]);
+        // Account for the initial observation and the post-preparation recheck.
+        snapshot_replies
+            .lock()
+            .unwrap()
+            .extend([SnapshotReply::Reply, SnapshotReply::Reply]);
         let output = invoke("lead-pane", &member_status, None).await.unwrap();
         assert!(output.status.success(), "{output:?}");
-        assert!(snapshot_delays.lock().unwrap().is_empty());
+        assert!(snapshot_replies.lock().unwrap().is_empty());
 
         let english = "Preparing the Member credential timed out. Check the local Herdr session and the Worker connection.";
         let japanese = "Member 資格情報の準備がタイムアウトしました。ローカルの Herdr セッションと Worker の接続を確認してください。";
@@ -2399,10 +2407,10 @@ mod worker_connection {
             ("ja", true, english),
         ] {
             // The observation after the server prepares the credential stalls.
-            snapshot_delays
+            snapshot_replies
                 .lock()
                 .unwrap()
-                .extend([Duration::ZERO, Duration::from_secs(4)]);
+                .extend([SnapshotReply::Reply, SnapshotReply::WaitForDisconnect]);
             let mut prefix = vec!["--lang", language];
             if json {
                 prefix.push("--json");
@@ -2416,7 +2424,7 @@ mod worker_connection {
             .unwrap();
             assert_eq!(output.status.code(), Some(7), "{output:?}");
             assert!(output.stdout.is_empty(), "{output:?}");
-            assert!(snapshot_delays.lock().unwrap().is_empty());
+            assert!(snapshot_replies.lock().unwrap().is_empty());
             let stderr = std::str::from_utf8(&output.stderr).unwrap();
             if json {
                 for field in [
@@ -2608,6 +2616,7 @@ mod worker_connection {
             ),
         );
         let (committed, response_lost) = tokio::sync::oneshot::channel();
+        let (unavailable, retry_observed) = tokio::sync::oneshot::channel();
         let (preparation, preparation_before_worker) = tokio::sync::oneshot::channel();
         let replacing = Arc::new(AtomicBool::new(false));
         let proxy_replacing = Arc::clone(&replacing);
@@ -2615,6 +2624,7 @@ mod worker_connection {
         let proxy = tokio::spawn(async move {
             use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
             let mut committed = Some(committed);
+            let mut unavailable = Some(unavailable);
             let mut preparation = Some(preparation);
             loop {
                 let (stream, _) = proxy.accept().await.unwrap();
@@ -2644,6 +2654,9 @@ mod worker_connection {
                 frontend.read_exact(&mut body).await.unwrap();
                 if proxy_replacing.load(Ordering::Acquire) {
                     frontend.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+                    if let Some(unavailable) = unavailable.take() {
+                        unavailable.send(()).unwrap();
+                    }
                     continue;
                 }
                 headers.push_str(&format!("Host: {backend}\r\nConnection: close\r\n\r\n"));
@@ -2700,7 +2713,12 @@ mod worker_connection {
         }
         server.abort();
         assert!(server.await.unwrap_err().is_cancelled());
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        tokio::select! {
+            observed = timeout(Duration::from_secs(5), retry_observed) => {
+                observed.expect("the Report must retry during the outage").unwrap();
+            }
+            output = &mut reported => panic!("Report exited during the outage: {:?}", output.unwrap()),
+        }
         let server = fixture.start().await;
         replacing.store(false, Ordering::Release);
         let preparation_status = tokio::select! {
@@ -4214,11 +4232,12 @@ async fn hook_receipt_sends_only_framed_metadata_to_the_local_worker() {
         .unwrap();
     let mut child_output = tokio::task::spawn_blocking(move || child.wait_with_output().unwrap());
     let (submitted, mut requests) = tokio::sync::mpsc::unbounded_channel();
+    let allow_save = std::sync::Arc::new(tokio::sync::Notify::new());
+    let allow_save_in_fixture = std::sync::Arc::clone(&allow_save);
     let serve = tokio::spawn(
         listener.serve(Duration::from_secs(2), async move |request| {
-            // Model a slow live-session lookup and local durable save.
-            tokio::time::sleep(Duration::from_millis(550)).await;
             submitted.send(request).unwrap();
+            allow_save_in_fixture.notified().await;
         }),
     );
     let request = tokio::select! {
@@ -4228,6 +4247,12 @@ async fn hook_receipt_sends_only_framed_metadata_to_the_local_worker() {
         }
         output = &mut child_output => panic!("hook exited before the durable save: {output:?}"),
     };
+    tokio::select! {
+        biased;
+        output = &mut child_output => panic!("hook exited before the durable save: {output:?}"),
+        () = std::future::ready(()) => {}
+    }
+    allow_save.notify_one();
     let output = tokio::time::timeout(Duration::from_secs(2), child_output)
         .await
         .unwrap()

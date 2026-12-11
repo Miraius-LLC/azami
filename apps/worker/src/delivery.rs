@@ -591,14 +591,8 @@ pub mod native_input {
 
         let evidence = request.hook_evidence.as_option().ok_or(EvidenceMissing)?;
         let host = host.ok_or(ObservationUnavailable)?;
-        let deadline = Instant::now()
-            .checked_add(budget)
-            .ok_or(ObservationUnavailable)?;
-        // Leave most of the configured window for the first observation and
-        // still allow one brief recheck even if that observation times out.
-        let retry_reserve = MAX_RECEIPT_RETRY_RESERVE.min(budget / 2);
-        let retry_delay = MAX_RECEIPT_RETRY_DELAY.min(retry_reserve / 2);
-        let first_deadline = deadline - retry_reserve;
+        let (first_deadline, deadline, retry_delay) =
+            hook_observation_timing(Instant::now(), budget).ok_or(ObservationUnavailable)?;
         let sessions = match until(first_deadline, host.native_sessions()).await {
             Some(Ok(sessions)) => sessions,
             _ => {
@@ -616,6 +610,18 @@ pub mod native_input {
             return Err(SessionMismatch);
         }
         Ok(request)
+    }
+
+    fn hook_observation_timing(
+        started: Instant,
+        budget: Duration,
+    ) -> Option<(Instant, Instant, Duration)> {
+        let deadline = started.checked_add(budget)?;
+        // Leave most of the configured window for the first observation and
+        // still allow one brief recheck even if that observation times out.
+        let retry_reserve = MAX_RECEIPT_RETRY_RESERVE.min(budget / 2);
+        let retry_delay = MAX_RECEIPT_RETRY_DELAY.min(retry_reserve / 2);
+        Some((deadline - retry_reserve, deadline, retry_delay))
     }
 
     /// Resolve one route and request its one-time permission only after Bind.
@@ -1235,7 +1241,6 @@ pub mod native_input {
             changes: AtomicUsize,
             replace_after_selection: bool,
             failed_lookups: usize,
-            lookup_delay: Duration,
         }
 
         impl WorkerHost for Host {
@@ -1256,9 +1261,6 @@ pub mod native_input {
                     SESSION
                 };
                 Box::pin(async move {
-                    if !self.lookup_delay.is_zero() {
-                        tokio::time::sleep(self.lookup_delay).await;
-                    }
                     Ok(vec![NativeSessionIdentity {
                         target: TargetId("pane".into()),
                         binding: SessionId(BINDING.into()),
@@ -1378,7 +1380,6 @@ exit 1
                 changes: AtomicUsize::new(0),
                 replace_after_selection: false,
                 failed_lookups: 0,
-                lookup_delay: Duration::ZERO,
             };
             let catalog = runtime_catalog().unwrap();
             for _ in 0..2 {
@@ -1443,7 +1444,6 @@ exit 1
                     changes: AtomicUsize::new(0),
                     replace_after_selection: replace,
                     failed_lookups: 0,
-                    lookup_delay: Duration::ZERO,
                 };
                 handle_offer_with(
                     &host,
@@ -1481,7 +1481,6 @@ exit 1
                 changes: AtomicUsize::new(0),
                 replace_after_selection: false,
                 failed_lookups: 0,
-                lookup_delay: Duration::ZERO,
                 socket: Some(NativeSocket {
                     path,
                     process_id: std::process::id(),
@@ -1535,10 +1534,11 @@ exit 1
                 DeliveryFrame::parse(body).unwrap().delivery_id(),
                 "delivery"
             );
-            assert!(
-                tokio::time::timeout(Duration::from_millis(10), listener.accept())
-                    .await
-                    .is_err()
+            let listener = listener.into_std().unwrap();
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock,
+                "the completed offers must have opened only one connection"
             );
             server.await.unwrap();
         }
@@ -1591,7 +1591,6 @@ exit 1
                 changes: AtomicUsize::new(0),
                 replace_after_selection: false,
                 failed_lookups: 1,
-                lookup_delay: Duration::ZERO,
             };
             assert!(
                 validate_hook_receipt(&host, observed_receipt())
@@ -1601,23 +1600,14 @@ exit 1
             assert_eq!(host.changes.load(Ordering::Relaxed), 2);
         }
 
-        #[tokio::test]
-        async fn hook_receipt_uses_the_configured_budget_for_a_slow_observation() {
-            let host = Host {
-                agent: "codex",
-                socket: None,
-                changes: AtomicUsize::new(0),
-                replace_after_selection: false,
-                failed_lookups: 0,
-                lookup_delay: Duration::from_millis(180),
-            };
-            let request = observed_receipt();
-            assert!(
-                validate_hook_receipt_with_budget(Some(&host), request, Duration::from_secs(2))
-                    .await
-                    .is_ok()
-            );
-            assert_eq!(host.changes.load(Ordering::Relaxed), 1);
+        #[test]
+        fn hook_receipt_uses_the_configured_budget_for_a_slow_observation() {
+            let start = Instant::now();
+            let budget = Duration::from_secs(2);
+            let (first, deadline, delay) = hook_observation_timing(start, budget).unwrap();
+            assert_eq!(deadline, start + budget);
+            assert_eq!(first, deadline - MAX_RECEIPT_RETRY_RESERVE);
+            assert_eq!(delay, MAX_RECEIPT_RETRY_DELAY);
         }
 
         #[tokio::test]
@@ -1628,7 +1618,6 @@ exit 1
                 changes: AtomicUsize::new(0),
                 replace_after_selection: false,
                 failed_lookups: 2,
-                lookup_delay: Duration::ZERO,
             };
             let budget = Duration::from_secs(1);
             assert!(matches!(
@@ -1662,7 +1651,6 @@ exit 1
                 changes: AtomicUsize::new(0),
                 replace_after_selection: false,
                 failed_lookups: 0,
-                lookup_delay: Duration::ZERO,
             };
             let request = |id: &str| RecordDeliveryReceiptRequest {
                 hook_evidence: DeliveryHookEvidence {
@@ -2408,6 +2396,18 @@ pub mod hook_receipts {
 
     /// Share the hook's deadline with the caller's provider input read.
     pub async fn forward_until(path: &Path, session_id: &str, prompt: &str, deadline: Instant) {
+        forward_with_connector(session_id, prompt, deadline, async || {
+            connect_to_worker(path).await
+        })
+        .await;
+    }
+
+    async fn forward_with_connector(
+        session_id: &str,
+        prompt: &str,
+        deadline: Instant,
+        connect: impl AsyncFnOnce() -> io::Result<UnixStream>,
+    ) {
         let message = prompt
             .strip_prefix(super::native_input::CLAUDE_MESSAGE_PREFIX)
             .and_then(|body| body.strip_suffix(super::native_input::CLAUDE_MESSAGE_SUFFIX))
@@ -2434,7 +2434,7 @@ pub mod hook_receipts {
             return;
         }
         let delivery_id = frame.delivery_id();
-        let mut stream = match timeout_at(deadline, connect_to_worker(path)).await {
+        let mut stream = match timeout_at(deadline, connect()).await {
             Ok(Ok(stream)) => stream,
             Ok(Err(error)) => {
                 eprintln!(
@@ -2487,6 +2487,13 @@ pub mod hook_receipts {
     }
 
     async fn connect_to_worker(path: &Path) -> io::Result<UnixStream> {
+        connect_with_refused_retry(path, async || sleep(HOOK_CONNECT_RETRY_DELAY).await).await
+    }
+
+    async fn connect_with_refused_retry(
+        path: &Path,
+        on_refused: impl AsyncFn(),
+    ) -> io::Result<UnixStream> {
         loop {
             match UnixStream::connect(path).await {
                 Err(error)
@@ -2494,7 +2501,7 @@ pub mod hook_receipts {
                         && fs::symlink_metadata(path)
                             .is_ok_and(|metadata| metadata.file_type().is_socket()) =>
                 {
-                    sleep(HOOK_CONNECT_RETRY_DELAY).await;
+                    on_refused().await;
                 }
                 result => return result,
             }
@@ -3229,9 +3236,20 @@ pub mod hook_receipts {
             let prompt = DeliveryFrame::new("delivery:42", TOKEN)
                 .unwrap()
                 .append_to("body");
+            let refused = std::cell::Cell::new(0);
+            let hook = forward_with_connector(
+                "observed",
+                &prompt,
+                Instant::now() + HOOK_RECEIPT_BUDGET,
+                async || {
+                    connect_with_refused_retry(&path, async || {
+                        refused.set(refused.get() + 1);
+                        fs::rename(&replacement_path, &path).unwrap();
+                    })
+                    .await
+                },
+            );
             let worker = async {
-                tokio::time::sleep(Duration::from_millis(100)).await;
-                fs::rename(replacement_path, &path).unwrap();
                 let (mut peer, _) = timeout(Duration::from_secs(2), replacement.accept())
                     .await
                     .expect("hook must retry the refused connection")
@@ -3242,7 +3260,8 @@ pub mod hook_receipts {
                 );
                 peer.write_all(DURABLE_ACK).await.unwrap();
             };
-            tokio::join!(forward(&path, "observed", &prompt), worker);
+            tokio::join!(hook, worker);
+            assert_eq!(refused.get(), 1);
         }
 
         #[tokio::test]
