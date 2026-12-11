@@ -1,10 +1,10 @@
 //! Installation and removal of Azami delivery receipt hooks.
 
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fs::{File, OpenOptions, TryLockError},
     io::{self, Write as _},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use serde_json::{Value, json};
@@ -13,14 +13,36 @@ use crate::{Failure, HOOK_RECEIPT_COMMAND};
 
 const LEGACY_COMMAND: &str = "azami hook-receipt";
 const COMMAND_TAIL: &str = "' hook-receipt >/dev/null 2>&1 || :";
+const OWNERSHIP_MARKER: &str = " # azami-delivery-receipt:v1";
 
 pub(super) fn receipt_hook_command(executable: &Path) -> Result<String, Failure> {
     let path = executable.to_str().ok_or(Failure::HookInstallFailed)?;
     // Use an absolute path and keep the provider running if Azami cannot start.
     let quoted = path.replace('\'', "'\\''");
     Ok(format!(
-        "'{quoted}' {HOOK_RECEIPT_COMMAND} >/dev/null 2>&1 || :"
+        "'{quoted}' {HOOK_RECEIPT_COMMAND} >/dev/null 2>&1 || :{OWNERSHIP_MARKER}"
     ))
+}
+
+fn stable_homebrew_executable(executable: &Path) -> Option<PathBuf> {
+    // Linux resolves the launcher symlink to the keg. Recover the public link
+    // from that installation's layout and verify where it points.
+    if !executable.ends_with("bin/azami") {
+        return None;
+    }
+    let keg = executable.parent()?.parent()?;
+    let formula = keg.parent()?;
+    let cellar = formula.parent()?;
+    if formula.file_name()? != "azami" || cellar.file_name()? != "Cellar" {
+        return None;
+    }
+    let launcher = cellar.parent()?.join("bin/azami");
+    if !std::fs::symlink_metadata(&launcher).ok()?.is_symlink()
+        || launcher.canonicalize().ok()? != executable.canonicalize().ok()?
+    {
+        return None;
+    }
+    Some(launcher)
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -31,7 +53,9 @@ fn is_managed(command: &str) -> Result<bool, InvalidSettings> {
     if command == LEGACY_COMMAND {
         return Ok(true);
     }
-    if let Some(encoded) = command
+    let marked = command.strip_suffix(OWNERSHIP_MARKER);
+    if let Some(encoded) = marked
+        .unwrap_or(command)
         .strip_prefix('\'')
         .and_then(|prefix| prefix.strip_suffix(COMMAND_TAIL))
     {
@@ -40,13 +64,18 @@ fn is_managed(command: &str) -> Result<bool, InvalidSettings> {
             && decoded.starts_with('/')
             && Path::new(&decoded).file_name().is_some()
         {
-            return Ok(true);
+            return Ok(
+                marked.is_some() || Path::new(&decoded).file_name() == Some(OsStr::new("azami"))
+            );
         }
-        return Err(InvalidSettings);
     }
-    // A modified Azami receipt command could also perform user actions.
-    // Refuse to remove it unless it matches one of our installed forms.
-    if command.contains(HOOK_RECEIPT_COMMAND) && command.contains("azami") {
+    // An edited Azami hook may perform user actions. Preserve the settings
+    // when a command claims our ownership but no longer has our shape.
+    if marked.is_some()
+        || command
+            .strip_prefix(LEGACY_COMMAND)
+            .is_some_and(|tail| tail.starts_with(char::is_whitespace))
+    {
         return Err(InvalidSettings);
     }
     Ok(false)
@@ -305,6 +334,7 @@ fn provider_paths() -> Option<(std::path::PathBuf, std::path::PathBuf)> {
 pub(super) fn install_agent_hooks() -> Result<(), Failure> {
     let (claude, codex) = provider_paths().ok_or(Failure::HookInstallFailed)?;
     let executable = std::env::current_exe().map_err(|_| Failure::HookInstallFailed)?;
+    let executable = stable_homebrew_executable(&executable).unwrap_or(executable);
     let command = receipt_hook_command(&executable)?;
     apply_to_files(&claude, &codex, Action::Install(&command), persist)
 }
@@ -319,6 +349,59 @@ mod tests {
     use azami_i18n::Language;
 
     use super::*;
+
+    #[test]
+    fn install_and_uninstall_preserve_hooks_without_azami_ownership() {
+        let unrelated = [
+            "'/usr/local/bin/my-audit' hook-receipt >/dev/null 2>&1 || :",
+            "'/usr/local/bin/my-azami' hook-receipt >/dev/null 2>&1 || :",
+            "my-audit hook-receipt --source azami",
+        ];
+        let legacy = "'/usr/local/bin/azami' hook-receipt >/dev/null 2>&1 || :";
+        let command = receipt_hook_command(Path::new("/opt/Azami's binary")).unwrap();
+        let handlers = |commands: &[&str]| {
+            commands
+                .iter()
+                .map(|command| json!({"type": "command", "command": command}))
+                .collect::<Vec<_>>()
+        };
+        let settings = |commands: &[&str]| json!({"hooks": {"UserPromptSubmit": [{"hooks": handlers(commands)}]}});
+
+        let mut commands = unrelated.to_vec();
+        commands.push(legacy);
+        let installed = edit(settings(&commands), Action::Install(&command))
+            .unwrap()
+            .unwrap();
+        commands[unrelated.len()] = &command;
+        assert_eq!(installed, settings(&commands));
+        assert_eq!(
+            edit(installed, Action::Uninstall).unwrap(),
+            Some(settings(&unrelated))
+        );
+        assert_eq!(edit(settings(&unrelated), Action::Uninstall).unwrap(), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn homebrew_launcher_must_link_to_the_running_keg() {
+        use std::os::unix::fs::symlink;
+
+        let prefix = tempfile::tempdir().unwrap();
+        let first = prefix.path().join("Cellar/azami/first/bin/azami");
+        let next = prefix.path().join("Cellar/azami/next/bin/azami");
+        let launcher = prefix.path().join("bin/azami");
+        for executable in [&first, &next, &launcher] {
+            std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
+        }
+        std::fs::write(&first, "").unwrap();
+        std::fs::write(&next, "").unwrap();
+        assert_eq!(stable_homebrew_executable(&first), None);
+
+        symlink("../Cellar/azami/first/bin/azami", &launcher).unwrap();
+        assert_eq!(stable_homebrew_executable(&first), Some(launcher.clone()));
+        assert_eq!(stable_homebrew_executable(&launcher), None);
+        assert_eq!(stable_homebrew_executable(&next), None);
+    }
 
     #[test]
     fn competing_hook_writers_preserve_settings() {
