@@ -1830,76 +1830,64 @@ async fn report_retry_diagnostic_requires_the_original_stdin() {
     let next = "azami report --run='fixture-run' --as-member='fixture-member' --assignment='fixture-assignment' --kind=result --command-id='fixture-report'";
     let english = "pass the original Report body on standard input";
 
-    for (format, guidance) in [
-        (&["--lang", "en"][..], english),
-        (
-            &["--lang", "ja"][..],
-            "元と同じ Report 本文を標準入力で渡してください",
-        ),
-        (&["--lang", "ja", "--json"][..], english),
-    ] {
-        let mut child = fixture
-            .azami()
-            .args(format)
-            .args([
-                "report",
-                "--run",
-                "fixture-run",
-                "--as-member",
-                "fixture-member",
-                "--assignment",
-                "fixture-assignment",
-                "--kind",
-                "result",
-                "--command-id",
-                "fixture-report",
-            ])
-            .env("HERDR_PANE_ID", "fixture-pane")
-            .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(body.as_bytes())
-            .unwrap();
+    let mut child = fixture
+        .azami()
+        .args(["--lang", "ja", "--json"])
+        .args([
+            "report",
+            "--run",
+            "fixture-run",
+            "--as-member",
+            "fixture-member",
+            "--assignment",
+            "fixture-assignment",
+            "--kind",
+            "result",
+            "--command-id",
+            "fixture-report",
+        ])
+        .env("HERDR_PANE_ID", "fixture-pane")
+        .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(body.as_bytes())
+        .unwrap();
 
-        let mut output = tokio::task::spawn_blocking(move || child.wait_with_output().unwrap());
-        let (connection, _) = timeout(Duration::from_secs(5), listener.accept())
-            .await
-            .expect("the Report should start Member preparation")
-            .unwrap();
-        // Keep the observation pending until the shared Report deadline expires.
-        let result = timeout(Duration::from_secs(3), &mut output).await;
-        drop(connection);
-        let output = match result {
-            Ok(output) => output.unwrap(),
-            Err(_) => {
-                output.await.unwrap();
-                panic!("the Report should time out while preparation is pending");
-            }
-        };
-        assert_eq!(output.status.code(), Some(7), "{output:?}");
-        assert!(output.stdout.is_empty(), "{output:?}");
-        let stderr = String::from_utf8(output.stderr).unwrap();
-        if format.contains(&"--json") {
-            for field in [
-                r#""code":"client_deadline_exceeded""#,
-                r#""retry_safe":true"#,
-                &format!(r#""next_commands":["{next}"]"#),
-            ] {
-                assert!(stderr.contains(field), "{stderr}");
-            }
-        } else {
-            assert_failure(stderr.as_bytes(), "client_deadline_exceeded", true, next);
+    let mut output = tokio::task::spawn_blocking(move || child.wait_with_output().unwrap());
+    let (connection, _) = timeout(Duration::from_secs(5), listener.accept())
+        .await
+        .expect("the Report should start Member preparation")
+        .unwrap();
+    // Keep the observation pending until the shared Report deadline expires.
+    let result = timeout(Duration::from_secs(3), &mut output).await;
+    drop(connection);
+    let output = match result {
+        Ok(output) => output.unwrap(),
+        Err(_) => {
+            output.await.unwrap();
+            panic!("the Report should time out while preparation is pending");
         }
-        assert!(stderr.contains(guidance), "{stderr}");
-        assert!(!stderr.contains(body), "{stderr}");
+    };
+    assert_eq!(output.status.code(), Some(7), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    for field in [
+        r#""code":"client_deadline_exceeded""#,
+        r#""retry_safe":true"#,
+        &format!(r#""next_commands":["{next}"]"#),
+        r#""exit_code":7"#,
+    ] {
+        assert!(stderr.contains(field), "{stderr}");
     }
+    assert!(stderr.contains(english), "{stderr}");
+    assert!(!stderr.contains(body), "{stderr}");
 }
 
 mod worker_connection {
@@ -2737,50 +2725,35 @@ mod worker_connection {
         assert!(snapshot_replies.lock().unwrap().is_empty());
 
         let english = "Preparing the Member credential timed out. Check the local Herdr session and the Worker connection.";
-        let japanese = "Member 資格情報の準備がタイムアウトしました。ローカルの Herdr セッションと Worker の接続を確認してください。";
-        for (language, json, message) in [
-            ("en", false, english),
-            ("ja", false, japanese),
-            ("ja", true, english),
+        // The observation after the server prepares the credential stalls.
+        snapshot_replies
+            .lock()
+            .unwrap()
+            .extend([SnapshotReply::Reply, SnapshotReply::WaitForDisconnect]);
+        let output = timeout(
+            Duration::from_secs(3),
+            invoke_with_format(
+                "lead-pane",
+                &["--lang", "ja", "--json"],
+                &member_status,
+                None,
+            ),
+        )
+        .await
+        .expect("rechecking the Herdr binding should have its own deadline")
+        .unwrap();
+        assert_eq!(output.status.code(), Some(7), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert!(snapshot_replies.lock().unwrap().is_empty());
+        let stderr = std::str::from_utf8(&output.stderr).unwrap();
+        for field in [
+            r#""code":"client_deadline_exceeded""#,
+            r#""retry_safe":false"#,
+            r#""next_commands":["azami worker --help"]"#,
+            r#""exit_code":7"#,
+            &format!(r#""message":"{english}""#),
         ] {
-            // The observation after the server prepares the credential stalls.
-            snapshot_replies
-                .lock()
-                .unwrap()
-                .extend([SnapshotReply::Reply, SnapshotReply::WaitForDisconnect]);
-            let mut prefix = vec!["--lang", language];
-            if json {
-                prefix.push("--json");
-            }
-            let output = timeout(
-                Duration::from_secs(3),
-                invoke_with_format("lead-pane", &prefix, &member_status, None),
-            )
-            .await
-            .expect("rechecking the Herdr binding should have its own deadline")
-            .unwrap();
-            assert_eq!(output.status.code(), Some(7), "{output:?}");
-            assert!(output.stdout.is_empty(), "{output:?}");
-            assert!(snapshot_replies.lock().unwrap().is_empty());
-            let stderr = std::str::from_utf8(&output.stderr).unwrap();
-            if json {
-                for field in [
-                    r#""code":"client_deadline_exceeded""#,
-                    r#""retry_safe":false"#,
-                    r#""next_commands":["azami worker --help"]"#,
-                    r#""exit_code":7"#,
-                    &format!(r#""message":"{message}""#),
-                ] {
-                    assert!(stderr.contains(field), "{stderr}");
-                }
-            } else {
-                assert_eq!(
-                    stderr,
-                    format!(
-                        "client_deadline_exceeded: {message}\nretry_safe: false\nnext: azami worker --help\n"
-                    ),
-                );
-            }
+            assert!(stderr.contains(field), "{stderr}");
         }
 
         let mut offers = worker.subscribe_deliveries().await.unwrap();

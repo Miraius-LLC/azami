@@ -114,6 +114,27 @@ fn readiness_report_and_worker_store_diagnostics_preserve_their_outputs() {
             "台帳の reader 登録が commit の段階で 10 秒の上限に達しました。SQLite が使用中の場合は、実行中のトランザクションが終了してから同じ設定で再試行してください。",
         ),
         (
+            Failure::MemberPreparationTimedOut,
+            "client_deadline_exceeded",
+            false,
+            "azami worker --help",
+            7,
+            "Preparing the Member credential timed out. Check the local Herdr session and the Worker connection.",
+            "Member 資格情報の準備がタイムアウトしました。ローカルの Herdr セッションと Worker の接続を確認してください。",
+        ),
+        (
+            Failure::ReportRetry {
+                error: ClientError::DeadlineExceeded,
+                retry_command: "azami report --run='fixture-run' --as-member='fixture-member' --assignment='fixture-assignment' --kind=result --command-id='fixture-report'".into(),
+            },
+            "client_deadline_exceeded",
+            true,
+            "azami report --run='fixture-run' --as-member='fixture-member' --assignment='fixture-assignment' --kind=result --command-id='fixture-report'",
+            7,
+            "The server call exceeded its deadline. When retrying, pass the original Report body on standard input.",
+            "サーバー呼び出しが期限を超えました。 再試行するときは、元と同じ Report 本文を標準入力で渡してください。",
+        ),
+        (
             Failure::ReportInput,
             "invalid_arguments",
             false,
