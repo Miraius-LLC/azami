@@ -39,6 +39,10 @@ pre-push hook applies the same rule to a single fast-forward update to the
 integration branch. Other paths, including `docs/experiments/`, and an
 unavailable or inconclusive classification trigger the full check.
 
+For changes that affect the Ledger, test with SQLite and
+[PostgreSQL 19](#continuous-integration) and report the results separately
+for each backend.
+
 On a shared development machine, use `mise run check:shared` to queue the
 full check through
 `run-heavy-check`. If the helper is absent, the shared task runs Cargo
