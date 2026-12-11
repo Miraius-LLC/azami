@@ -159,6 +159,7 @@ pub struct NativeSessionIdentity {
 /// A fixed-code diagnostic for a rejected native route.
 ///
 /// These reasons carry no input, credentials, paths, or session identifiers.
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NativeRouteRejection {
     NoEligibleRoute,
