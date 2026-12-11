@@ -2,6 +2,7 @@ use std::{
     collections::{BTreeMap, VecDeque},
     path::{Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 
 use azami_plugin::worker::NativeSessionIdentity;
@@ -20,12 +21,23 @@ use tokio::{
 const SUBSCRIPTION_ID: &str = "observations";
 const SNAPSHOT_ID: &str = "snapshot";
 const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
+const OBSERVATION_SNAPSHOT_BUDGET: Duration = Duration::from_secs(2);
+const SNAPSHOT_ATTEMPTS: usize = 8;
 
 type Panes = BTreeMap<String, PaneObservation>;
 
 pub(crate) async fn observe(
     socket: Arc<PathBuf>,
 ) -> Result<ObservationSubscription, HostUnavailable> {
+    tokio::time::timeout(OBSERVATION_SNAPSHOT_BUDGET, subscribe(socket))
+        .await
+        .map_err(|_| {
+            tracing::warn!("Herdr observation subscription timed out before a stable snapshot");
+            HostUnavailable
+        })?
+}
+
+async fn subscribe(socket: Arc<PathBuf>) -> Result<ObservationSubscription, HostUnavailable> {
     let mut stream = Wire::connect(&socket).await.map_err(|_| HostUnavailable)?;
     stream
         .request(
@@ -47,7 +59,7 @@ pub(crate) async fn observe(
         .await
         .map_err(|_| HostUnavailable)?;
 
-    let current = refresh(&socket, &mut stream)
+    let current = read_stable_snapshot(&socket, &mut stream)
         .await
         .map_err(|_| HostUnavailable)?;
     let initial = ObservationSnapshot {
@@ -120,10 +132,23 @@ fn differences(previous: &Panes, current: &Panes) -> VecDeque<ObservationChange>
     removed.chain(updated).collect()
 }
 
-// Herdr events invalidate cached state. A snapshot has no shared event
-// sequence, so refreshes are serialized and never replay an event payload.
+// Herdr has no shared snapshot/event sequence. Only publish a snapshot
+// whose request completed without an observed invalidation on the same
+// subscription. Discard that subscription on a gap.
 async fn refresh(socket: &Path, stream: &mut Wire) -> Result<Panes, ContinuityLost> {
-    loop {
+    tokio::time::timeout(
+        OBSERVATION_SNAPSHOT_BUDGET,
+        read_stable_snapshot(socket, stream),
+    )
+    .await
+    .map_err(|_| {
+        tracing::warn!("Herdr observation snapshot timed out; continuity lost");
+        ContinuityLost::Gap
+    })?
+}
+
+async fn read_stable_snapshot(socket: &Path, stream: &mut Wire) -> Result<Panes, ContinuityLost> {
+    for _ in 0..SNAPSHOT_ATTEMPTS {
         let reading = snapshot(socket);
         tokio::pin!(reading);
         let mut dirty = false;
@@ -144,6 +169,8 @@ async fn refresh(socket: &Path, stream: &mut Wire) -> Result<Panes, ContinuityLo
             }
         }
     }
+    tracing::warn!("Herdr observation snapshots repeatedly invalidated; continuity lost");
+    Err(ContinuityLost::Gap)
 }
 
 async fn snapshot(socket: &Path) -> Result<Panes, ContinuityLost> {
@@ -580,6 +607,44 @@ mod tests {
         })
         .await
         .expect("fake host should complete without waiting for another request");
+    }
+
+    #[tokio::test]
+    async fn continuous_invalidation_reports_a_gap_instead_of_retrying_forever() {
+        timeout(Duration::from_secs(5), async {
+            let directory = tempfile::tempdir().unwrap();
+            let path = Arc::new(directory.path().join("herdr.sock"));
+            let listener = UnixListener::bind(path.as_ref()).unwrap();
+            let (observed, mut host) = tokio::join!(observe(path), subscribe(&listener, "initial"));
+            let mut observed = observed.unwrap();
+            let event = json!({"event": "pane_updated", "data": {}});
+            send(&mut host, event.clone()).await;
+
+            let result = tokio::select! {
+                result = observed.updates.next() => result,
+                () = async {
+                    for _ in 0..16 {
+                        let mut wire = accept(&listener).await;
+                        let request = wire.frame().await.unwrap();
+                        assert_eq!(request["method"], "session.snapshot");
+                        send(&mut host, event.clone()).await;
+                        send(&mut wire, json!({
+                            "id": request["id"],
+                            "result": {
+                                "type": "session_snapshot",
+                                "snapshot": {"panes": [{"pane_id": "w1:p1", "label": "changed"}]}
+                            }
+                        })).await;
+                    }
+                    serve_snapshot(&listener, json!({"pane_id": "w1:p1", "label": "quiet"})).await;
+                    std::future::pending::<()>().await;
+                } => unreachable!(),
+            };
+            assert_eq!(result, Err(ContinuityLost::Gap));
+            assert_eq!(observed.updates.next().await, Err(ContinuityLost::Gap));
+        })
+        .await
+        .expect("the observation refresh must have a bounded recovery path");
     }
 
     #[tokio::test]

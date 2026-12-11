@@ -59,6 +59,7 @@ pub struct ObservationReports {
     catalog: Arc<AgentCatalog>,
     sequence: u64,
     snapshot: Option<SnapshotSource>,
+    backoff_before_snapshot: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -83,6 +84,7 @@ impl ActiveHost {
             catalog,
             sequence: 0,
             snapshot: Some(SnapshotSource::CurrentView),
+            backoff_before_snapshot: false,
         };
         (host, reports)
     }
@@ -101,6 +103,7 @@ impl ObservationReports {
             catalog,
             sequence: 0,
             snapshot: Some(SnapshotSource::FreshSubscription),
+            backoff_before_snapshot: false,
         }
     }
 
@@ -110,8 +113,19 @@ impl ObservationReports {
         mut wait: impl AsyncFnMut(Duration),
     ) -> Result<ObservationReport, ContinuityLost> {
         let mut delay = timing.reconnect_initial_delay;
+        if std::mem::take(&mut self.backoff_before_snapshot) {
+            wait(delay).await;
+            delay = next_retry_delay(delay, timing.reconnect_max_delay);
+        }
         loop {
             match self.next_report().await {
+                Ok(report) => {
+                    if let ObservationPayload::ContinuityLost(reason) = &report.payload {
+                        eprintln!("Worker observation continuity lost ({reason:?}); resubscribing");
+                        self.backoff_before_snapshot = true;
+                    }
+                    return Ok(report);
+                }
                 // Keep renewing the lease while the local subscription is unavailable.
                 // Each successful report ends this retry sequence.
                 Err(ContinuityLost::Disconnected) => {
@@ -172,6 +186,7 @@ impl ObservationReports {
             self.connection_generation = connection_generation;
             self.sequence = 0;
             self.snapshot = Some(SnapshotSource::FreshSubscription);
+            self.backoff_before_snapshot = false;
         }
     }
 
@@ -507,6 +522,46 @@ mod tests {
             ObservationPayload::Snapshot(panes) if panes[0].pane_id == "restored",
         ));
         assert_eq!(attempts, [100, 300, 550, 800, 900]);
+    }
+
+    #[tokio::test]
+    async fn continuity_gap_backs_off_before_subscribing_again() {
+        let host = Box::new(FixtureHost(Mutex::new(VecDeque::from([
+            subscription(vec![pane("first", "codex")], [Err(ContinuityLost::Gap)]),
+            subscription(vec![pane("fresh", "codex")], []),
+        ]))));
+        let catalog = Arc::new(AgentCatalog::bundled().unwrap());
+        let mut reports = ObservationReports::for_host(host, "generation-1".into(), catalog);
+        let timing = azami_config::WorkerDeployment::default().resolve().unwrap();
+        let mut delays = Vec::new();
+        let mut record_wait = async |delay| delays.push(delay);
+
+        assert_eq!(
+            reports
+                .next_report_with_retry(timing, &mut record_wait)
+                .await
+                .unwrap()
+                .sequence,
+            1
+        );
+        let loss = reports
+            .next_report_with_retry(timing, &mut record_wait)
+            .await
+            .unwrap();
+        assert_eq!(loss.sequence, 2);
+        assert!(matches!(
+            loss.payload,
+            ObservationPayload::ContinuityLost(ContinuityLost::Gap)
+        ));
+        let restored = reports
+            .next_report_with_retry(timing, record_wait)
+            .await
+            .unwrap();
+        assert_eq!(restored.sequence, 3);
+        assert!(
+            matches!(restored.payload, ObservationPayload::Snapshot(panes) if panes[0].pane_id == "fresh")
+        );
+        assert_eq!(delays, [timing.reconnect_initial_delay]);
     }
 
     #[tokio::test]
