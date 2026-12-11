@@ -194,11 +194,9 @@ interfaces, so both startup paths require the
 even when the published host port is bound to loopback. For remote
 access, publish the API on an address reachable by the intended clients.
 
-Before starting the server, check that the host name in `database_url`
-resolves from inside a container with the server's network settings.
-If the lookup fails, configure DNS that the container can reach or add
-an `extra_hosts` entry to the Compose `server` service, then repeat the
-lookup with the updated settings.
+Before starting the server, set `db_host` to the host name from
+`database_url`. Use the lookup in your startup path below to check the
+name from a container with the server's network settings.
 
 Keep the deployment TOML, certificate files, registry settings, host
 addresses, and credentials in protected files outside the source checkout.
@@ -280,6 +278,18 @@ compose_server() {
 }
 compose_server config --quiet && compose_server pull server
 ```
+
+Check the database host name from a one-off container for the `server`
+service.
+
+```sh
+compose_server run --rm --no-deps --pull never --entrypoint getent server hosts "$db_host"
+```
+
+If the lookup fails, configure reachable DNS or add an `extra_hosts`
+entry for `server` in a protected Compose override outside the checkout.
+When using an override, add its `-f` option after the base file in
+`compose_server`. Repeat the lookup before continuing.
 
 When the image is available locally and the previous server is stopped,
 follow any [explicit migration instructions](#startup-migrations) for
@@ -369,6 +379,16 @@ run_local_image() {
     --mount "type=bind,source=$tls_dir,target=/run/azami/tls,readonly" "$@"
 }
 ```
+
+Check the database host name from the local image.
+
+```sh
+run_local_image --rm --entrypoint getent "$image_id" hosts "$db_host"
+```
+
+If the lookup fails, configure reachable DNS or pass `--add-host` with
+the database host mapping before `"$image_id"` in each `run_local_image`
+call. Repeat the lookup with the updated settings before continuing.
 
 With the previous server stopped, run
 `run_local_image --rm "$image_id" migrate` only if the release requires an
