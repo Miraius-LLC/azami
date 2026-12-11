@@ -42,7 +42,7 @@ use config::{DEFAULT_DATABASE_URL, TokenHash, TokenHashes};
 
 const STARTUP_BUDGET: Duration = Duration::from_secs(10);
 const LEDGER_PROBE_BUDGET: Duration = Duration::from_secs(1);
-const REQUEST_DRAIN: Duration = Duration::from_secs(9);
+const REQUEST_DRAIN: Duration = Duration::from_secs(2);
 const SHUTDOWN_BUDGET: Duration = Duration::from_secs(10);
 const REPORT_PURGE_INTERVAL: Duration = Duration::from_secs(60);
 const REPORT_PURGE_BUDGET: Duration = Duration::from_secs(2);
