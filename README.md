@@ -18,16 +18,34 @@
 coordinating coding agents. It puts team roles and work defaults in a reusable
 file so collaborators can see who does what and what counts as done.
 
+## One Formation across many machines
+
+Seat agents on several machines in one Formation Run. A coordinator can
+assign work to Members on other machines and read their Reports from the
+same Run. A single central Azami server keeps the Run Ledger. To add a
+machine, enroll and connect a Worker. Each Worker delivers Messages to
+agent panes on its own machine.
+
+<img src="./docs/assets/readme/formation-topology-light.svg#gh-light-mode-only" alt="One central Azami server keeps a shared Ledger for a coordinator and Members on separate machines. Each machine has a Worker that connects over direct TLS and delivers Messages to local agent panes." width="840">
+<img src="./docs/assets/readme/formation-topology-dark.svg#gh-dark-mode-only" alt="One central Azami server keeps a shared Ledger for a coordinator and Members on separate machines. Each machine has a Worker that connects over direct TLS and delivers Messages to local agent panes." width="840">
+
+In a [live Formation across two machines](docs/experiments/formation/live-formation-with-server-replacement.md),
+a coordinator assigned work to two Members, including Codex on the other
+machine, and read both Reports after replacing the server. Readiness
+returned 9.00 seconds after the stop request, including backup. All
+18 Events and 29 Ledger rows compared for the Run matched across the
+switch. Both Workers reconnected without intervention in that trial and
+in a [separate VM reboot trial](docs/release/v0-0-2.md#live-vm-acceptance).
+
+Inspect recorded Receipts for each Delivery, including turn-start
+evidence when available. Choose SQLite or PostgreSQL for the Ledger.
+Use one Formation across sites, on machines that host development or
+production environments, or to divide a large project across machines.
+
 ## How a Formation works
 
 A Run is one execution of a Formation. Its coordinator is a Member seated
 in the Role that assigns work and receives reports.
-
-Worker machines can connect to a central azami server over direct TLS.
-The server is the source of truth for each Run.
-
-<img src="./docs/assets/readme/formation-topology-light.svg#gh-light-mode-only" alt="One central azami server uses PostgreSQL or SQLite for its Ledger. Three example Worker machines connect over direct TLS, with multiple Members on each machine." width="840">
-<img src="./docs/assets/readme/formation-topology-dark.svg#gh-dark-mode-only" alt="One central azami server uses PostgreSQL or SQLite for its Ledger. Three example Worker machines connect over direct TLS, with multiple Members on each machine." width="840">
 
 On each machine, the Worker observes the agent sessions in Herdr panes.
 It uses native input for verified Codex and Claude Code sessions when
@@ -38,9 +56,8 @@ for live Receipt and recovery evidence.
 <img src="./docs/assets/readme/worker-machine-light.svg#gh-light-mode-only" alt="A Worker observes Herdr panes containing Claude Code and Codex Members and delivers Messages to eligible sessions. Agent hooks return turn-start evidence to the Worker." width="840">
 <img src="./docs/assets/readme/worker-machine-dark.svg#gh-dark-mode-only" alt="A Worker observes Herdr panes containing Claude Code and Codex Members and delivers Messages to eligible sessions. Agent hooks return turn-start evidence to the Worker." width="840">
 
-The server records Run Events in the Ledger and replays them to recover
-the Run's history after a restart. SQLite and PostgreSQL both support
-Formation Ledger reads and writes, and CI exercises both backends. See the
+The server replays recorded Run Events to recover the Run's history after
+a restart. CI exercises both Ledger backends. See the
 [v0.0.2 release record](docs/release/v0-0-2.md#second-machine-acceptance-status)
 for direct TLS acceptance by database and placement.
 

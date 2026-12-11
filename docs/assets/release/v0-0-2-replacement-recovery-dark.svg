@@ -2,7 +2,6 @@
   <title id="figure-title">Recovery after Server replacement</title>
   <desc id="figure-description">The old Server drains and its replacement starts against the same Ledger. The Worker saves hook Receipts during downtime, reconnects, and subscribes again. The Server scans for eligible unadmitted Deliveries. The Worker resends saved Receipts and the CLI retries Reports with their original command IDs. The recovery paths run independently.</desc>
   <defs>
-    <linearGradient id="accent"><stop stop-color="#a844ad"/><stop offset=".53" stop-color="#d46bd0"/><stop offset="1" stop-color="#ed9be4"/></linearGradient>
     <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0l8 4-8 4z" fill="#d46bd0"/></marker>
   </defs>
   <style>
@@ -12,7 +11,7 @@
     .emphasis { fill: #36243c; }
     .inset { fill: #261a2c; }
     rect { stroke: #986794; }
-    .accent { fill: url(#accent); stroke: none; }
+    .accent { fill: #d46bd0; stroke: none; }
     .title { font-size: 27px; font-weight: 700; }
     .heading { font-size: 22px; font-weight: 700; }
     .label { font-size: 18px; font-weight: 700; }

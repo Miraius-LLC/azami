@@ -73,7 +73,6 @@ struct Theme {
     inset: &'static str,
     border: &'static str,
     accent: &'static str,
-    gradient: [&'static str; 3],
 }
 
 const THEMES: [Theme; 2] = [
@@ -87,7 +86,6 @@ const THEMES: [Theme; 2] = [
         inset: "#fffafd",
         border: "#b877b5",
         accent: "#9b229f",
-        gradient: ["#701487", "#a922ac", "#cb45c6"],
     },
     Theme {
         name: "dark",
@@ -99,7 +97,6 @@ const THEMES: [Theme; 2] = [
         inset: "#261a2c",
         border: "#986794",
         accent: "#d46bd0",
-        gradient: ["#a844ad", "#d46bd0", "#ed9be4"],
     },
 ];
 
@@ -233,7 +230,6 @@ fn render(figure: &Figure, theme: &Theme) -> Result<String, &'static str> {
   <title id="figure-title">{}</title>
   <desc id="figure-description">{}</desc>
   <defs>
-    <linearGradient id="accent"><stop stop-color="{}"/><stop offset=".53" stop-color="{}"/><stop offset="1" stop-color="{}"/></linearGradient>
     <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0l8 4-8 4z" fill="{}"/></marker>
   </defs>
   <style>
@@ -243,7 +239,7 @@ fn render(figure: &Figure, theme: &Theme) -> Result<String, &'static str> {
     .emphasis {{ fill: {}; }}
     .inset {{ fill: {}; }}
     rect {{ stroke: {}; }}
-    .accent {{ fill: url(#accent); stroke: none; }}
+    .accent {{ fill: {}; stroke: none; }}
     .title {{ font-size: 27px; font-weight: 700; }}
     .heading {{ font-size: 22px; font-weight: 700; }}
     .label {{ font-size: 18px; font-weight: 700; }}
@@ -256,9 +252,6 @@ fn render(figure: &Figure, theme: &Theme) -> Result<String, &'static str> {
 "#,
         escape(&figure.title),
         escape(&figure.description),
-        theme.gradient[0],
-        theme.gradient[1],
-        theme.gradient[2],
         theme.accent,
         theme.ink,
         theme.paper,
@@ -266,6 +259,7 @@ fn render(figure: &Figure, theme: &Theme) -> Result<String, &'static str> {
         theme.emphasis,
         theme.inset,
         theme.border,
+        theme.accent,
         theme.muted,
         theme.accent,
         theme.accent,
