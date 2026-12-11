@@ -815,10 +815,6 @@ fn log_readiness_failure(error: &ReadinessError) -> Failure {
 
 fn log_server_failure(error: io::Error, retry_command: Option<String>) -> Failure {
     let cause = error.get_ref();
-    let migration = match cause.and_then(|cause| cause.downcast_ref::<StorageError>()) {
-        Some(StorageError::Migrate(_, failure)) => Some(failure),
-        _ => None,
-    };
     let failure = if let Some(timeout) =
         cause.and_then(|cause| cause.downcast_ref::<LedgerReaderRegistrationTimeout>())
     {
@@ -827,20 +823,26 @@ fn log_server_failure(error: io::Error, retry_command: Option<String>) -> Failur
             budget_seconds: timeout.budget_seconds().to_string(),
             retry_command,
         }
+    } else if let Some(StorageError::Migrate(_, migration)) =
+        cause.and_then(|cause| cause.downcast_ref::<StorageError>())
+    {
+        let log_code = migration.code();
+        match migration.remediation() {
+            MigrationRemediation::RunMigration => Failure::ServerMigrationRequired { log_code },
+            _ => Failure::ServerMigrationFailed { log_code },
+        }
     } else {
-        Failure::ServerFailed {
-            migration_required: migration
-                .is_some_and(|failure| failure.remediation() == MigrationRemediation::RunMigration),
+        match cause.and_then(|cause| cause.downcast_ref::<ListenerConfigError>()) {
+            Some(listener) => Failure::ServerListener {
+                log_code: listener.code(),
+            },
+            None => Failure::ServerFailed {
+                migration_required: false,
+            },
         }
     };
     let report = failure.report();
-    let code = if let Some(migration) = migration {
-        migration.code()
-    } else {
-        cause
-            .and_then(|cause| cause.downcast_ref::<ListenerConfigError>())
-            .map_or(report.code, ListenerConfigError::code)
-    };
+    let code = report.log_code();
     tracing::error!(%code, %error, retryable = report.retry_safe, next = report.next_commands[0]);
     failure
 }
@@ -850,6 +852,83 @@ mod config_environment_tests {
     use std::cell::RefCell;
 
     use super::*;
+
+    #[test]
+    fn startup_failure_report_preserves_process_and_log_contracts() {
+        use azami_storage::{Backend, MigrationFailure};
+
+        let cases = [
+            (
+                io::Error::from(ListenerConfigError::InvalidPort),
+                "invalid_port",
+                "azami server --help",
+            ),
+            (
+                io::Error::from(ListenerConfigError::PortConflict),
+                "port_conflict",
+                "azami server --help",
+            ),
+            (
+                io::Error::other(StorageError::Migrate(
+                    Backend::Sqlite,
+                    MigrationFailure::RequiresMigration,
+                )),
+                "ledger_migration_required",
+                "azami server migrate",
+            ),
+            (
+                io::Error::other(StorageError::Migrate(
+                    Backend::Postgres,
+                    MigrationFailure::StartupTimeout,
+                )),
+                "ledger_migration_timeout",
+                "azami server migrate",
+            ),
+            (
+                io::Error::other(StorageError::Migrate(
+                    Backend::Postgres,
+                    MigrationFailure::InvalidHistory,
+                )),
+                "ledger_history_invalid",
+                "azami server --help",
+            ),
+        ];
+        for (error, log_code, next) in cases {
+            let failure = log_server_failure(error, Some("azami server".into()));
+            let report = failure.report();
+            assert_eq!(report.log_code(), log_code);
+            assert_eq!(report.code, "server_failed");
+            assert!(!report.retry_safe);
+            assert_eq!(report.next_commands, [next]);
+            assert_eq!(report.exit_code, 1);
+
+            let mut json = Vec::new();
+            write_json(&mut json, &report).unwrap();
+            let json = String::from_utf8(json).unwrap();
+            assert!(json.contains(r#""code":"server_failed""#));
+            assert!(!json.contains(log_code));
+        }
+    }
+
+    #[test]
+    fn startup_reader_timeout_preserves_retry_safety_and_exit_code() {
+        for retry_command in [None, Some("azami server --listen 127.0.0.1".to_owned())] {
+            let failure = Failure::LedgerReaderRegistrationTimedOut {
+                budget_seconds: "2".into(),
+                stage: "register",
+                retry_command: retry_command.clone(),
+            };
+            let report = failure.report();
+            assert_eq!(report.code, "ledger_reader_registration_timeout");
+            assert_eq!(report.log_code(), report.code);
+            assert_eq!(report.exit_code, 124);
+            assert_eq!(report.retry_safe, retry_command.is_some());
+            assert_eq!(
+                report.next_commands,
+                [retry_command.as_deref().unwrap_or("azami server --help")]
+            );
+        }
+    }
 
     #[test]
     fn server_start_retry_preserves_explicit_configuration_and_listener() {

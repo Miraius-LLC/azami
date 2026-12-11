@@ -4,7 +4,7 @@ mod decisions;
 mod release_version;
 
 use serde::Deserialize;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
@@ -189,36 +189,162 @@ fn check_postgres_test_targets() -> bool {
     ])
 }
 
+// PostgreSQL integration tests use the postgres_ prefix, regardless of binary.
+const POSTGRES_TEST_FILTER: &str = r"test(/(^|::)postgres_[^:]*$/)";
+const POSTGRES_TEST_ARGS: &[&str] = &[
+    "--workspace",
+    "--locked",
+    "--profile",
+    "ci",
+    "--run-ignored",
+    "only",
+];
+// Every other ignored case must be accounted for by its exact nextest identity.
+const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
+    ("azami-storage", POSTGRES_PREFLIGHT),
+    (
+        "azami::cli_smoke",
+        "worker_connection::worker_connect_latency",
+    ),
+    ("azami-client", "tests::latency::connect_latency"),
+    (
+        "azami-plugin-herdr",
+        "observation::tests::measure_provider_snapshot",
+    ),
+    (
+        "azami-worker::observations",
+        "measure_worker_snapshot_to_current",
+    ),
+];
+
+#[derive(Deserialize)]
+struct NextestList {
+    #[serde(rename = "rust-suites")]
+    suites: BTreeMap<String, NextestSuite>,
+}
+
+#[derive(Deserialize)]
+struct NextestSuite {
+    testcases: BTreeMap<String, NextestCase>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+struct NextestCase {
+    ignored: bool,
+    filter_match: NextestFilterMatch,
+}
+
+#[derive(Deserialize, PartialEq, Eq)]
+#[serde(tag = "status", rename_all = "kebab-case")]
+enum NextestFilterMatch {
+    Matches,
+    Mismatch,
+}
+
+type TestIdentity = (String, String);
+
+fn postgres_selection_errors(inventory: &str, selection: &str) -> serde_json::Result<Vec<String>> {
+    fn ignored_cases(list: &str) -> serde_json::Result<BTreeSet<TestIdentity>> {
+        let mut cases = BTreeSet::new();
+        for (binary, suite) in serde_json::from_str::<NextestList>(list)?.suites {
+            for (name, case) in suite.testcases {
+                if case.ignored && case.filter_match == NextestFilterMatch::Matches {
+                    cases.insert((binary.clone(), name));
+                }
+            }
+        }
+        Ok(cases)
+    }
+
+    let mut expected = ignored_cases(inventory)?;
+    for &(binary, test) in NON_POSTGRES_IGNORED {
+        expected.remove(&(binary.to_owned(), test.to_owned()));
+    }
+    let selected = ignored_cases(selection)?;
+    let missing = expected.difference(&selected).map(|(binary, name)| {
+        format!("Ignored test {binary}::{name} is not selected. Use a postgres_ name for PostgreSQL cases or register an explicit non-PostgreSQL exception.")
+    });
+    let extra = selected.difference(&expected).map(|(binary, name)| {
+        format!("Non-PostgreSQL test {binary}::{name} is unexpectedly selected.")
+    });
+    Ok(missing.chain(extra).collect())
+}
+
+fn nextest_listing(filter: &[&str]) -> io::Result<String> {
+    let output = Command::new("cargo")
+        .args(["nextest", "list", "--message-format", "json"])
+        .args(POSTGRES_TEST_ARGS)
+        .args(filter)
+        .stderr(Stdio::inherit())
+        .output()?;
+    if !output.status.success() {
+        return Err(io::Error::other(format!(
+            "nextest list exited with {}",
+            output.status
+        )));
+    }
+    String::from_utf8(output.stdout).map_err(io::Error::other)
+}
+
 fn run_postgres_test() -> bool {
     let start = std::time::Instant::now();
-    // The preflight already ran before the workspace checks.
-    let filter = format!(
-        "((package(=azami-storage) & kind(lib)) | \
-         (test(/(^|::)postgres_[^:]*$/) & (\
-         (package(=azami-storage) & (binary(=ledger) | binary(=worker_registrations))) | \
-         (package(=azami) & binary(=cli_smoke)) | \
-         (package(=azami-server) & kind(lib))))) & !test(={POSTGRES_PREFLIGHT})"
-    );
-    let passed = run(&[
-        "nextest",
-        "run",
-        "--workspace",
-        "--locked",
-        "--profile",
-        "ci",
-        "--run-ignored",
-        "only",
-        "--no-tests=fail",
-        "-E",
-        // Only PostgreSQL cases in the additional targets belong here. The CLI
-        // binary also contains an unrelated opt-in latency experiment.
-        &filter,
-    ]);
+    let filter = ["-E", POSTGRES_TEST_FILTER];
+    let compare = || -> io::Result<Vec<String>> {
+        let inventory = nextest_listing(&["--ignore-default-filter"])?;
+        let selected = nextest_listing(&filter)?;
+        postgres_selection_errors(&inventory, &selected).map_err(io::Error::other)
+    };
+    match compare() {
+        Ok(errors) if errors.is_empty() => {}
+        Ok(errors) => {
+            for error in errors {
+                eprintln!("{error}");
+            }
+            return false;
+        }
+        Err(error) => {
+            eprintln!("Could not verify PostgreSQL test selection: {error}");
+            return false;
+        }
+    }
+    let mut args = vec!["nextest", "run"];
+    args.extend_from_slice(POSTGRES_TEST_ARGS);
+    args.extend(["--no-tests=fail", filter[0], filter[1]]);
+    let passed = run(&args);
     println!(
         "PostgreSQL adapter check: {:.3} seconds.",
         start.elapsed().as_secs_f64()
     );
     passed
+}
+
+#[cfg(test)]
+mod postgres_selection_tests {
+    use super::*;
+
+    #[test]
+    fn inventories_new_targets_and_rejects_missing_cases() {
+        let inventory = r#"{"rust-suites":{"new-target":{"testcases":{
+            "new_module::postgres_new_test":{"ignored":true,"filter-match":{"status":"matches"}},
+            "new_module::ordinary_test":{"ignored":false,"filter-match":{"status":"matches"}},
+            "other::undeclared_experiment":{"ignored":true,"filter-match":{"status":"matches"}}
+        }}}}"#;
+        let selected = r#"{"rust-suites":{"new-target":{"testcases":{
+            "new_module::postgres_new_test":{"ignored":true,"filter-match":{"status":"matches"}}
+        }}}}"#;
+        let errors = postgres_selection_errors(inventory, selected).unwrap();
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].contains("other::undeclared_experiment"));
+
+        let errors = postgres_selection_errors(inventory, r#"{"rust-suites":{}}"#).unwrap();
+        assert_eq!(errors.len(), 2);
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains("new_module::postgres_new_test"))
+        );
+    }
 }
 
 struct DependencyRule {

@@ -37,6 +37,15 @@ pub enum Failure {
     ServerFailed {
         migration_required: bool,
     },
+    ServerListener {
+        log_code: &'static str,
+    },
+    ServerMigrationRequired {
+        log_code: &'static str,
+    },
+    ServerMigrationFailed {
+        log_code: &'static str,
+    },
     LedgerReaderRegistrationTimedOut {
         budget_seconds: String,
         stage: &'static str,
@@ -113,6 +122,15 @@ pub struct FailureReport<'a> {
     pub abandon_after_unix_ms: Option<i64>,
     #[serde(skip)]
     next_note: Option<String>,
+    #[serde(skip)]
+    log_code: &'static str,
+}
+
+impl FailureReport<'_> {
+    /// Specific server log classification, with the command code as the default.
+    pub fn log_code(&self) -> &'static str {
+        self.log_code
+    }
 }
 
 impl Failure {
@@ -166,6 +184,12 @@ impl Failure {
                     "azami server --help"
                 };
                 ("server_failed", false, next, 1)
+            }
+            Self::ServerListener { .. } | Self::ServerMigrationFailed { .. } => {
+                ("server_failed", false, "azami server --help", 1)
+            }
+            Self::ServerMigrationRequired { .. } => {
+                ("server_failed", false, "azami server migrate", 1)
             }
             Self::LedgerReaderRegistrationTimedOut { retry_command, .. } => (
                 "ledger_reader_registration_timeout",
@@ -315,8 +339,15 @@ impl Failure {
             };
             render(language).or_else(|| render(Language::English))
         });
+        let log_code = match self {
+            Self::ServerListener { log_code }
+            | Self::ServerMigrationRequired { log_code }
+            | Self::ServerMigrationFailed { log_code } => *log_code,
+            _ => code,
+        };
         FailureReport {
             code,
+            log_code,
             message: self.message(code, language),
             retry_safe,
             next_commands: [next_command],
