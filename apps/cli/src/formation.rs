@@ -16,7 +16,7 @@ use azami_client::{
     ListAssignmentReportsRequest, ListAssignmentReportsResponse, ObservationFreshness, PickerSeat,
     ReadInboxRequest, ReadPickerViewRequest, ReadPickerViewResponse, ReadRunStatusRequest,
     ReceiptSource, ReceiptStage, ReportKind, SeatAdd, SeatReseat, SeatTarget, SeatVacate,
-    SeatingChange, StartRunRequest, SubmitReportRequest, start_run_id,
+    SeatingChange, StartRunRequest, SubmitReportRequest, SubmitReportResponse, start_run_id,
 };
 use azami_config::{
     CredentialKeyring, CredentialScope, CredentialStore, CredentialTarget, ResolvedSettings,
@@ -107,7 +107,13 @@ fn formation_client(
         .ok_or(Failure::MissingFormationServerOrigin)?;
     let origin = server.value.as_str();
     let credential = select_credential(origin)?;
-    Client::new(origin, settings.unary_deadline_ms.value.get(), credential).map_err(map_error)
+    Client::new(
+        origin,
+        settings.non_replayable_unary_deadline_ms().get(),
+        credential,
+    )
+    .map(|client| client.with_replayable_unary_deadline(settings.unary_deadline_ms.value))
+    .map_err(map_error)
 }
 
 /// End the selected Run using an already configured shared client.
@@ -515,7 +521,7 @@ async fn write_status(
 }
 
 /// Select the logical Member context that the Worker must verify.
-#[derive(Args)]
+#[derive(Args, Clone)]
 pub struct MemberArgs {
     /// Select the Run by its ID.
     #[arg(long)]
@@ -622,6 +628,25 @@ impl ReportArgs {
     pub async fn execute(
         self,
         client: &Client,
+        input: impl Read,
+        output: impl Write,
+        json: bool,
+        language: Language,
+    ) -> Result<(), Failure> {
+        self.execute_with(
+            async |request| client.submit_report(request).await,
+            input,
+            output,
+            json,
+            language,
+        )
+        .await
+    }
+
+    /// Read Report input once and submit the resolved command.
+    pub async fn execute_with(
+        self,
+        submit: impl AsyncFnOnce(SubmitReportRequest) -> Result<SubmitReportResponse, ClientError>,
         mut input: impl Read,
         output: impl Write,
         json: bool,
@@ -639,21 +664,20 @@ impl ReportArgs {
             ReportType::Progress => ReportKind::Progress,
             ReportType::Result => ReportKind::Result,
         };
-        let result = client
-            .submit_report(SubmitReportRequest {
-                command_id: id.clone(),
-                assignment_id: self.assignment,
-                kind: kind.into(),
-                body,
-                ..Default::default()
-            })
-            .await
-            .map_err(|error| Failure::RunWrite {
-                error,
-                subcommand: "report",
-                command_id: Some(id.clone()),
-                inspect_command: Some(self.actor.status_command()),
-            })?;
+        let result = submit(SubmitReportRequest {
+            command_id: id.clone(),
+            assignment_id: self.assignment,
+            kind: kind.into(),
+            body,
+            ..Default::default()
+        })
+        .await
+        .map_err(|error| Failure::RunWrite {
+            error,
+            subcommand: "report",
+            command_id: Some(id.clone()),
+            inspect_command: Some(self.actor.status_command()),
+        })?;
         write_recorded_command_result(
             output,
             ("report_id", "cli-reported"),

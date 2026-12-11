@@ -2160,7 +2160,10 @@ mod worker_connection {
             collections::VecDeque,
             io::Write as _,
             process::Stdio,
-            sync::{Arc, Mutex},
+            sync::{
+                Arc, Mutex,
+                atomic::{AtomicBool, Ordering},
+            },
         };
 
         use azami_client::{
@@ -2170,7 +2173,7 @@ mod worker_connection {
         };
         use tokio::{
             io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},
-            net::UnixListener,
+            net::{TcpListener as AsyncTcpListener, UnixListener},
         };
 
         fixture.directory.write(
@@ -2215,27 +2218,29 @@ mod worker_connection {
             Some(fixture.directory.0.join("data/azami/credentials")),
             azami_config::OsKeyring,
         )
-        .save_enrollment(&target, Ok(enrollment.credential))
+        .save_enrollment(&target, Ok(enrollment.credential.clone()))
         .unwrap();
 
-        let panes = ["lead", "review"]
-            .into_iter()
-            .map(|name| ObservedPane {
-                pane_id: format!("{name}-pane"),
-                label: Some(name.into()),
-                session: ObservedSession {
-                    session_id: format!(r#"["fixture","claude","{name}-session"]"#),
+        let panes = || {
+            ["lead", "review"]
+                .into_iter()
+                .map(|name| ObservedPane {
+                    pane_id: format!("{name}-pane"),
+                    label: Some(name.into()),
+                    session: ObservedSession {
+                        session_id: format!(r#"["fixture","claude","{name}-session"]"#),
+                        ..Default::default()
+                    }
+                    .into(),
                     ..Default::default()
-                }
-                .into(),
-                ..Default::default()
-            })
-            .collect();
+                })
+                .collect()
+        };
         worker
             .report_observations(
                 1,
                 WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
-                    panes,
+                    panes: panes(),
                     ..Default::default()
                 })),
             )
@@ -2565,7 +2570,97 @@ mod worker_connection {
         .unwrap();
         assert!(progress.status.success(), "{progress:?}");
 
-        let reported = invoke(
+        // Route only the report invocation through a loopback proxy that loses
+        // the committed response, then returns Unavailable until the replacement
+        // Server starts. The replacement accepts RPCs before the Worker reconnects.
+        let proxy = AsyncTcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_origin = format!("http://{}", proxy.local_addr().unwrap());
+        let proxy_target = azami_config::CredentialTarget::new(
+            &proxy_origin,
+            azami_config::CredentialScope::Worker,
+        )
+        .unwrap();
+        azami_config::CredentialStore::new(
+            Some(fixture.directory.0.join("data/azami/credentials")),
+            azami_config::OsKeyring,
+        )
+        .save_enrollment(&proxy_target, Ok(enrollment.credential))
+        .unwrap();
+        fixture.directory.write(
+            "xdg/azami/config.toml",
+            &format!(
+                "version = 1\nserver_url = '{proxy_origin}'\n[client]\nunary_deadline_ms = 10000\n"
+            ),
+        );
+        let (committed, response_lost) = tokio::sync::oneshot::channel();
+        let (preparation, preparation_before_worker) = tokio::sync::oneshot::channel();
+        let replacing = Arc::new(AtomicBool::new(false));
+        let proxy_replacing = Arc::clone(&replacing);
+        let backend = fixture.listeners.api_address();
+        let proxy = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+            let mut committed = Some(committed);
+            let mut preparation = Some(preparation);
+            loop {
+                let (stream, _) = proxy.accept().await.unwrap();
+                let mut frontend = BufReader::new(stream);
+                let mut headers = String::new();
+                let mut line = String::new();
+                let mut length = 0;
+                loop {
+                    line.clear();
+                    assert_ne!(frontend.read_line(&mut line).await.unwrap(), 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some((name, value)) = line.split_once(':') {
+                        if name.eq_ignore_ascii_case("content-length") {
+                            length = value.trim().parse().unwrap();
+                        }
+                        if name.eq_ignore_ascii_case("connection")
+                            || name.eq_ignore_ascii_case("host")
+                        {
+                            continue;
+                        }
+                    }
+                    headers.push_str(&line);
+                }
+                let mut body = vec![0; length];
+                frontend.read_exact(&mut body).await.unwrap();
+                if proxy_replacing.load(Ordering::Acquire) {
+                    frontend.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+                    continue;
+                }
+                headers.push_str(&format!("Host: {backend}\r\nConnection: close\r\n\r\n"));
+                let mut upstream = tokio::net::TcpStream::connect(backend).await.unwrap();
+                upstream.write_all(headers.as_bytes()).await.unwrap();
+                upstream.write_all(&body).await.unwrap();
+                let mut response = Vec::new();
+                upstream.read_to_end(&mut response).await.unwrap();
+                if headers.starts_with("POST /azami.v1.FormationService/SubmitReport ")
+                    && let Some(committed) = committed.take()
+                {
+                    assert!(response.starts_with(b"HTTP/1.1 200 "), "{response:?}");
+                    proxy_replacing.store(true, Ordering::Release);
+                    drop(frontend);
+                    committed.send(()).unwrap();
+                } else {
+                    if committed.is_none()
+                        && headers
+                            .starts_with("POST /azami.v1.WorkerService/PrepareMemberCredential ")
+                        && let Some(preparation) = preparation.take()
+                    {
+                        let status = response.split(|byte| *byte == b'\n').next().unwrap();
+                        preparation
+                            .send(String::from_utf8_lossy(status).into_owned())
+                            .unwrap();
+                    }
+                    let _ = frontend.write_all(&response).await;
+                }
+            }
+        });
+
+        let mut reported = invoke(
             "review-pane",
             &[
                 "report",
@@ -2581,9 +2676,57 @@ mod worker_connection {
                 "report-fixture",
             ],
             Some("Review complete"),
-        )
-        .await
-        .unwrap();
+        );
+        tokio::select! {
+            received = timeout(Duration::from_secs(5), response_lost) => {
+                received.expect("the Report should reach the original server").unwrap();
+            }
+            output = &mut reported => panic!("Report exited before the reply was lost: {:?}", output.unwrap()),
+        }
+        server.abort();
+        assert!(server.await.unwrap_err().is_cancelled());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let server = fixture.start().await;
+        replacing.store(false, Ordering::Release);
+        let preparation_status = tokio::select! {
+            biased;
+            status = timeout(Duration::from_secs(5), preparation_before_worker) => {
+                status.expect("the Report should retry before the Worker reconnects").unwrap()
+            }
+            output = &mut reported => panic!("Report exited before Member preparation: {:?}", output.unwrap()),
+        };
+        assert!(
+            preparation_status.starts_with("HTTP/1.1 503 "),
+            "the new Server must signal temporary loss of the Worker observation: {preparation_status:?}"
+        );
+        let worker = worker_client
+            .connect_input_worker(report(), true)
+            .await
+            .unwrap();
+        worker
+            .report_observations(
+                1,
+                WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
+                    panes: panes(),
+                    ..Default::default()
+                })),
+            )
+            .await
+            .unwrap();
+        let mut offers = worker.subscribe_deliveries().await.unwrap();
+        let reported = timeout(Duration::from_secs(12), reported)
+            .await
+            .expect("the original Report invocation must recover")
+            .unwrap();
+        proxy.abort();
+        assert!(proxy.await.unwrap_err().is_cancelled());
+        fixture.directory.write(
+            "xdg/azami/config.toml",
+            &format!(
+                "version = 1\nserver_url = '{}'\n[client]\nunary_deadline_ms = 1200\n",
+                fixture.origin
+            ),
+        );
         assert!(reported.status.success(), "{reported:?}");
         assert!(String::from_utf8_lossy(&reported.stdout).contains("report:report-fixture"));
 
@@ -3610,11 +3753,27 @@ fn config_explain_uses_defaults_without_creating_configuration_files() {
     assert!(output.stderr.is_empty(), "{output:?}");
     let settings = String::from_utf8(output.stdout).unwrap();
     for expected in [
-        "client.unary_deadline_ms = 10000 (default)",
+        "client.unary_deadline_ms = 30000 (default)",
         "delivery.deadline_ms = 30000 (default)",
     ] {
         assert!(settings.lines().any(|line| line == expected), "{settings}");
     }
+    for (language, replayable, other) in
+        [("en", "30 seconds", "10 seconds"), ("ja", "30 秒", "10 秒")]
+    {
+        let help = fixture
+            .azami()
+            .args(["--lang", language, "config", "explain", "--help"])
+            .output()
+            .unwrap();
+        assert!(help.status.success(), "{help:?}");
+        let help = String::from_utf8(help.stdout).unwrap();
+        let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+        for expected in ["client.unary_deadline_ms", replayable, other] {
+            assert!(help.contains(expected), "{help}");
+        }
+    }
+
     for relative in [
         "xdg/azami/config.toml",
         "home/.config/azami/config.toml",

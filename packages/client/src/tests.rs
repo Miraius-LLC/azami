@@ -432,29 +432,28 @@ fn reports_tls_verification_failure_without_the_transport_message() {
 }
 
 #[tokio::test]
-async fn retries_transient_handshake_once() {
+async fn retries_transient_handshake_with_the_same_credential() {
     let calls = Arc::new(AtomicUsize::default());
     let server = TestServer::start(
         Router::new()
             .route(
                 HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure,
-                post(|State(calls): State<Arc<AtomicUsize>>| async move {
-                    calls.fetch_add(1, Ordering::Relaxed);
-                    Response::builder()
-                        .status(StatusCode::SERVICE_UNAVAILABLE)
-                        .body(Body::empty())
-                        .unwrap()
-                }),
+                post(
+                    |State(calls): State<Arc<AtomicUsize>>, headers: HeaderMap| async move {
+                        assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture-credential");
+                        if calls.fetch_add(1, Ordering::Relaxed) < 2 {
+                            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                        }
+                        handshake_response(1, 1, 1)
+                    },
+                ),
             )
             .with_state(calls.clone()),
     )
     .await;
 
-    assert_eq!(
-        client(&server.origin).connect().await,
-        Err(ClientError::Unavailable)
-    );
-    assert_eq!(calls.load(Ordering::Relaxed), 2);
+    assert_eq!(client(&server.origin).connect().await, Ok(1));
+    assert_eq!(calls.load(Ordering::Relaxed), 3);
 }
 
 #[tokio::test]
@@ -928,9 +927,14 @@ async fn writes_assignments_reports_and_closure_with_the_original_member_credent
                         let request = SubmitReportRequest::decode(&mut body.as_ref()).unwrap();
                         if request.command_id == lost_report.command_id {
                             assert_eq!(request, lost_report);
-                            attempts.fetch_add(1, Ordering::Relaxed);
-                            // The request reached the peer, but the result is unavailable.
-                            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                            if attempts.fetch_add(1, Ordering::Relaxed) < 2 {
+                                // The first submission reached the peer before its reply was lost.
+                                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                            }
+                            return protobuf(&SubmitReportResponse {
+                                report_id: "recorded-before-restart".into(),
+                                ..Default::default()
+                            });
                         }
                         assert_eq!(request, expected);
                         protobuf(&SubmitReportResponse {
@@ -979,10 +983,9 @@ async fn writes_assignments_reports_and_closure_with_the_original_member_credent
         client.submit_report(report).await.unwrap().report_id,
         "report-fixture"
     );
-    let failure = client.submit_report(lost_report).await.unwrap_err();
-    assert_eq!(failure, ClientError::OutcomeUnknown);
-    assert!(!failure.retry_safe());
-    assert_eq!(lost_report_attempts.load(Ordering::Relaxed), 1);
+    let recovered = client.submit_report(lost_report).await.unwrap();
+    assert_eq!(recovered.report_id, "recorded-before-restart");
+    assert_eq!(lost_report_attempts.load(Ordering::Relaxed), 3);
     let closed = client.close_assignment(close).await.unwrap();
     assert_eq!(closed.run_id, "run-fixture");
     assert_eq!(closed.assignment_id, "assignment-fixture");
@@ -1105,6 +1108,69 @@ fn protobuf(message: &impl Message) -> Response<Body> {
         .unwrap()
 }
 
+#[test]
+fn uses_the_extended_deadline_only_for_replayable_calls() {
+    use std::{num::NonZeroU64, time::Duration};
+
+    use super::ReplayPolicy;
+
+    let client = Client::new(
+        "http://127.0.0.1",
+        10_000,
+        Credential::Client(SecretString::from("fixture-credential")),
+    )
+    .unwrap()
+    .with_replayable_unary_deadline(NonZeroU64::new(30_000).unwrap());
+    assert_eq!(
+        client.unary_budget_for(ReplayPolicy::ReadOnly),
+        Duration::from_secs(30)
+    );
+    for has_command_id in [false, true] {
+        let policy = ReplayPolicy::IdempotentCommand { has_command_id };
+        let seconds = if has_command_id { 30 } else { 10 };
+        assert_eq!(
+            client.unary_budget_for(policy),
+            Duration::from_secs(seconds)
+        );
+    }
+    assert_eq!(
+        client.unary_budget_for(ReplayPolicy::Mutation),
+        Duration::from_secs(10)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn unary_retries_across_a_server_replacement_gap() {
+    use std::{cell::RefCell, time::Duration};
+    use tokio::time::Instant;
+
+    let client = Client::new(
+        "http://127.0.0.1",
+        12_000,
+        Credential::Client(SecretString::from("fixture-credential")),
+    )
+    .unwrap();
+    let start = Instant::now();
+    let attempts = RefCell::new(Vec::new());
+    let gap = Duration::from_secs(10);
+    let result = client
+        .retry_unary(super::ReplayPolicy::ReadOnly, async |deadline| {
+            assert_eq!(deadline, start + Duration::from_secs(12));
+            let elapsed = Instant::now() - start;
+            attempts.borrow_mut().push(elapsed);
+            if elapsed < gap {
+                return Err(ClientError::Unavailable);
+            }
+            Ok(())
+        })
+        .await;
+
+    let attempts = attempts.into_inner();
+    assert_eq!(result, Ok(()));
+    assert!(attempts.len() < 32, "{attempts:?}");
+    assert!(attempts.last().unwrap() < &Duration::from_secs(12));
+}
+
 #[tokio::test(start_paused = true)]
 async fn retry_reuses_the_original_deadline() {
     use std::{cell::Cell, time::Duration};
@@ -1119,17 +1185,20 @@ async fn retry_reuses_the_original_deadline() {
     let start = Instant::now();
     let calls = Cell::new(0);
     let failure = client
-        .with_one_retry(async |deadline| -> Result<(), ClientError> {
-            assert_eq!(deadline, start + Duration::from_millis(100));
-            calls.set(calls.get() + 1);
-            if calls.get() == 1 {
-                sleep(Duration::from_millis(50)).await;
-                return Err(ClientError::Unavailable);
-            }
-            timeout_at(deadline, std::future::pending())
-                .await
-                .map_err(|_| ClientError::DeadlineExceeded)
-        })
+        .retry_unary(
+            super::ReplayPolicy::ReadOnly,
+            async |deadline| -> Result<(), ClientError> {
+                assert_eq!(deadline, start + Duration::from_millis(100));
+                calls.set(calls.get() + 1);
+                if calls.get() == 1 {
+                    sleep(Duration::from_millis(50)).await;
+                    return Err(ClientError::Unavailable);
+                }
+                timeout_at(deadline, std::future::pending())
+                    .await
+                    .map_err(|_| ClientError::DeadlineExceeded)
+            },
+        )
         .await;
 
     assert_eq!(failure, Err(ClientError::DeadlineExceeded));

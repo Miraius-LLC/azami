@@ -61,6 +61,7 @@ pub mod enrollment;
 const MINIMUM_WIRE_VERSION: u32 = 1;
 const HIGHEST_WIRE_VERSION: u32 = 1;
 const UNARY_RETRY_DELAY: Duration = Duration::from_millis(25);
+const MAX_UNARY_RETRY_DELAY: Duration = Duration::from_millis(500);
 
 /// The credential for the identity the caller intends to authenticate.
 pub enum Credential {
@@ -338,6 +339,7 @@ impl Error for ClientError {}
 pub struct Client {
     origin: Uri,
     unary_budget: Duration,
+    replayable_unary_budget: Duration,
     credential: Credential,
     delivery_offers: bool,
 }
@@ -829,7 +831,7 @@ impl ConnectedWorker {
 enum ReplayPolicy {
     ReadOnly,
     Mutation,
-    RunStart { has_command_id: bool },
+    IdempotentCommand { has_command_id: bool },
 }
 
 impl ReplayPolicy {
@@ -837,7 +839,7 @@ impl ReplayPolicy {
         match self {
             Self::ReadOnly => true,
             Self::Mutation => false,
-            Self::RunStart { has_command_id } => wire_version == 1 && has_command_id,
+            Self::IdempotentCommand { has_command_id } => wire_version == 1 && has_command_id,
         }
     }
 }
@@ -863,16 +865,24 @@ impl Client {
         Ok(Self {
             origin: validate_origin(origin)?,
             unary_budget: Duration::from_millis(unary_deadline_ms),
+            replayable_unary_budget: Duration::from_millis(unary_deadline_ms),
             credential,
             delivery_offers: false,
         })
+    }
+
+    /// Override the deadline only for unary calls that can be safely replayed.
+    #[must_use]
+    pub fn with_replayable_unary_deadline(mut self, deadline_ms: std::num::NonZeroU64) -> Self {
+        self.replayable_unary_budget = Duration::from_millis(deadline_ms.get());
+        self
     }
 
     /// Authenticate and negotiate one logical connection using the resolved inputs.
     ///
     /// Each invocation, including after a reconnect, negotiates from scratch.
     pub async fn connect(&self) -> Result<u32, ClientError> {
-        self.with_one_retry(async |deadline| {
+        self.retry_unary(ReplayPolicy::ReadOnly, async |deadline| {
             let (transport, config, bearer) = self.prepare()?;
             let client = HandshakeServiceClient::new(transport, config);
             self.handshake(&client, &bearer, deadline, None).await
@@ -1208,7 +1218,7 @@ impl Client {
     ) -> Result<StartRunResponse, ClientError> {
         let has_command_id = !request.command_id.trim().is_empty();
         self.formation_unary(
-            ReplayPolicy::RunStart { has_command_id },
+            ReplayPolicy::IdempotentCommand { has_command_id },
             None,
             |error| self.classify_run_rpc_error(error),
             async |client, options| {
@@ -1316,21 +1326,86 @@ impl Client {
     }
 
     /// Record the assignee's report through the authenticated Member session.
+    ///
+    /// Wire v1 guarantees command replay with the original Report and actor.
     pub async fn submit_report(
         &self,
         request: SubmitReportRequest,
     ) -> Result<SubmitReportResponse, ClientError> {
-        self.formation_unary(
-            ReplayPolicy::Mutation,
-            None,
-            |error| self.classify_run_rpc_error(error),
-            async |client, options| {
-                client
-                    .submit_report_with_options(request.clone(), options)
+        self.submit_report_with_refresh(request, async || {
+            Err(ClientError::MemberCredentialRejected)
+        })
+        .await
+    }
+
+    /// Recover a Report across replacement of the server and its Member token.
+    ///
+    /// The caller must acquire the replacement for the same Run, Member, and
+    /// verified local binding. Refresh and replays share the original deadline.
+    pub async fn submit_report_with_refresh(
+        &self,
+        request: SubmitReportRequest,
+        refresh: impl AsyncFn() -> Result<Self, ClientError>,
+    ) -> Result<SubmitReportResponse, ClientError> {
+        let has_command_id = !request.command_id.trim().is_empty();
+        let policy = ReplayPolicy::IdempotentCommand { has_command_id };
+        let send = async |client: &FormationServiceClient<OriginTransport>, options| {
+            client
+                .submit_report_with_options(request.clone(), options)
+                .await
+                .map(|response| response.into_owned())
+        };
+        let mut refreshed = None;
+        let mut possibly_committed = false;
+        let deadline = deadline_after(self.unary_budget_for(policy))?;
+        retry_unavailable(deadline, async |deadline| {
+            let client = refreshed.as_ref().unwrap_or(self);
+            let result = client
+                .formation_attempt(
+                    deadline,
+                    policy,
+                    None,
+                    &|error| client.classify_run_rpc_error(error),
+                    &send,
+                    &mut possibly_committed,
+                )
+                .await;
+            let error = match result {
+                Err(ClientError::MemberCredentialRejected)
+                    if has_command_id
+                        && refreshed.is_none()
+                        && matches!(&self.credential, Credential::Member(_)) =>
+                {
+                    match retry_unavailable(deadline, async |_| {
+                        timeout_at(deadline, refresh())
+                            .await
+                            .map_err(|_| ClientError::DeadlineExceeded)?
+                    })
                     .await
-                    .map(|response| response.into_owned())
-            },
-        )
+                    {
+                        Ok(client)
+                            if client.origin == self.origin
+                                && matches!(&client.credential, Credential::Member(_)) =>
+                        {
+                            refreshed = Some(client);
+                            return Err(ClientError::Unavailable);
+                        }
+                        Ok(_) => ClientError::MemberCredentialRejected,
+                        Err(error) => error,
+                    }
+                }
+                Err(error) => error,
+                Ok(response) => return Ok(response),
+            };
+            if possibly_committed
+                && !error.retry_safe()
+                && error.code() != "ledger_command_conflict"
+            {
+                Err(ClientError::OutcomeUnknown)
+            } else {
+                Err(error)
+            }
+        })
         .await
     }
 
@@ -1429,38 +1504,72 @@ impl Client {
             CallOptions,
         ) -> Result<T, ConnectError>,
     ) -> Result<T, ClientError> {
-        self.with_one_retry(async |deadline| {
-            let (transport, config, bearer) = self.prepare()?;
-            let handshake = HandshakeServiceClient::new(transport.clone(), config.clone());
-            let wire_version = self
-                .handshake(&handshake, &bearer, deadline, required_capability)
-                .await?;
-            let replay_safe = policy.permits_replay(wire_version);
-            let client = FormationServiceClient::new(transport, config);
-            let options = call_options(&bearer, deadline)?;
-            match timeout_at(deadline, call(&client, options)).await {
-                Ok(Ok(response)) => Ok(response),
-                Ok(Err(error)) => {
-                    let unsent = connect_failed_before_dispatch(&error);
-                    let error = classify_error(error);
-                    Err(if error.retry_safe() && !replay_safe && !unsent {
-                        ClientError::OutcomeUnknown
-                    } else {
-                        error
-                    })
-                }
-                Err(_) if !replay_safe => Err(ClientError::OutcomeUnknown),
-                Err(_) => Err(ClientError::DeadlineExceeded),
-            }
+        self.retry_unary(policy, async |deadline| {
+            self.formation_attempt(
+                deadline,
+                policy,
+                required_capability,
+                &classify_error,
+                &call,
+                &mut false,
+            )
+            .await
         })
         .await
     }
 
-    async fn with_one_retry<T>(
+    async fn formation_attempt<T>(
         &self,
-        attempt: impl AsyncFn(Instant) -> Result<T, ClientError>,
+        deadline: Instant,
+        policy: ReplayPolicy,
+        required_capability: Option<&str>,
+        classify_error: &impl Fn(ConnectError) -> ClientError,
+        call: &impl AsyncFn(
+            &FormationServiceClient<OriginTransport>,
+            CallOptions,
+        ) -> Result<T, ConnectError>,
+        possibly_committed: &mut bool,
     ) -> Result<T, ClientError> {
-        with_one_retry(self.unary_budget, attempt).await
+        let (transport, config, bearer) = self.prepare()?;
+        let handshake = HandshakeServiceClient::new(transport.clone(), config.clone());
+        let wire_version = self
+            .handshake(&handshake, &bearer, deadline, required_capability)
+            .await?;
+        let replay_safe = policy.permits_replay(wire_version);
+        let client = FormationServiceClient::new(transport, config);
+        let options = call_options(&bearer, deadline)?;
+        match timeout_at(deadline, call(&client, options)).await {
+            Ok(Ok(response)) => Ok(response),
+            Ok(Err(error)) => {
+                let unsent = connect_failed_before_dispatch(&error);
+                let error = classify_error(error);
+                if error.retry_safe() && !unsent {
+                    *possibly_committed = true;
+                    if !replay_safe {
+                        return Err(ClientError::OutcomeUnknown);
+                    }
+                }
+                Err(error)
+            }
+            Err(_) if !replay_safe => Err(ClientError::OutcomeUnknown),
+            Err(_) => Err(ClientError::DeadlineExceeded),
+        }
+    }
+
+    fn unary_budget_for(&self, policy: ReplayPolicy) -> Duration {
+        if policy.permits_replay(HIGHEST_WIRE_VERSION) {
+            self.replayable_unary_budget
+        } else {
+            self.unary_budget
+        }
+    }
+
+    async fn retry_unary<T>(
+        &self,
+        policy: ReplayPolicy,
+        attempt: impl AsyncFnMut(Instant) -> Result<T, ClientError>,
+    ) -> Result<T, ClientError> {
+        retry_unavailable(deadline_after(self.unary_budget_for(policy))?, attempt).await
     }
 
     fn prepare(&self) -> Result<(OriginTransport, ClientConfig, HeaderValue), ClientError> {
@@ -1563,6 +1672,26 @@ impl Client {
             ErrorCode::DeadlineExceeded => ClientError::DeadlineExceeded,
             ErrorCode::Unavailable => ClientError::Unavailable,
             _ => ClientError::ServerErrorUnknown,
+        }
+    }
+}
+
+async fn retry_unavailable<T>(
+    deadline: Instant,
+    mut attempt: impl AsyncFnMut(Instant) -> Result<T, ClientError>,
+) -> Result<T, ClientError> {
+    let mut delay = UNARY_RETRY_DELAY;
+    loop {
+        if Instant::now() >= deadline {
+            return Err(ClientError::DeadlineExceeded);
+        }
+        match attempt(deadline).await {
+            Err(ClientError::Unavailable) => {
+                let pause = delay.min(deadline.saturating_duration_since(Instant::now()));
+                sleep(pause).await;
+                delay = (delay * 2).min(MAX_UNARY_RETRY_DELAY);
+            }
+            result => return result,
         }
     }
 }

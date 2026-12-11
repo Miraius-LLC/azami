@@ -43,7 +43,11 @@ fn resolves_personal_and_operational_values_with_declared_sources() {
     };
 
     let resolved = resolve(inputs, &environment, &invocation).unwrap();
-    assert_eq!(resolved.lang.unwrap().origin, Origin::Option("--lang"));
+    assert_eq!(
+        resolved.lang.as_ref().unwrap().origin,
+        Origin::Option("--lang")
+    );
+    assert_eq!(resolved.non_replayable_unary_deadline_ms().get(), 3000);
     assert_eq!(
         resolved.server_url.unwrap().value.as_str(),
         "https://option.example/"
@@ -54,9 +58,10 @@ fn resolves_personal_and_operational_values_with_declared_sources() {
 
     let resolved = resolve(inputs, &environment, &Invocation::default()).unwrap();
     assert_eq!(
-        resolved.lang.unwrap().origin,
+        resolved.lang.as_ref().unwrap().origin,
         Origin::Environment("AZAMI_LANG")
     );
+    assert_eq!(resolved.non_replayable_unary_deadline_ms().get(), 2000);
     assert_eq!(
         resolved.server_url.unwrap().origin,
         Origin::Environment("AZAMI_SERVER_URL")
@@ -64,7 +69,7 @@ fn resolves_personal_and_operational_values_with_declared_sources() {
     assert_eq!(resolved.unary_deadline_ms.value.get(), 2000);
 
     let resolved = resolve(inputs, &Environment::default(), &Invocation::default()).unwrap();
-    assert_eq!(resolved.lang.unwrap().value, "ja");
+    assert_eq!(resolved.lang.as_ref().unwrap().value, "ja");
     assert_eq!(
         resolved.server_url.unwrap().origin,
         Origin::File(FileLayer::User, &user_path),
@@ -79,6 +84,7 @@ fn resolves_personal_and_operational_values_with_declared_sources() {
     )
     .unwrap();
     assert_eq!(resolved.unary_deadline_ms.value.get(), 1000);
+    assert_eq!(resolved.non_replayable_unary_deadline_ms().get(), 1000);
     assert_eq!(
         resolved.server_url.unwrap().origin,
         Origin::File(FileLayer::System, &system_path)
@@ -241,7 +247,8 @@ fn deployment_workflow_has_its_own_scope_and_checks_replace_as_a_group() {
     .unwrap();
     assert!(!resolved.allow_herdr.value);
     assert!(!resolved.workflow.automatic.value);
-    assert_eq!(resolved.unary_deadline_ms.value.get(), 10_000);
+    assert_eq!(resolved.unary_deadline_ms.value.get(), 30_000);
+    assert_eq!(resolved.non_replayable_unary_deadline_ms().get(), 10_000);
 }
 
 #[test]

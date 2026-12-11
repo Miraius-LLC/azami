@@ -27,7 +27,8 @@ pub(crate) const GUIDANCE_ROLES: &str = "guidance.roles";
 const SERVER_URL_OPTION: &str = "--server-url";
 const UNARY_DEADLINE: &str = "client.unary_deadline_ms";
 const DELIVERY_DEADLINE: &str = "delivery.deadline_ms";
-const DEFAULT_UNARY_DEADLINE: NonZeroU64 = NonZeroU64::new(10_000).unwrap();
+const DEFAULT_UNARY_DEADLINE: NonZeroU64 = NonZeroU64::new(30_000).unwrap();
+const DEFAULT_NON_REPLAYABLE_UNARY_DEADLINE: NonZeroU64 = NonZeroU64::new(10_000).unwrap();
 const DEFAULT_DELIVERY_DEADLINE: NonZeroU64 = NonZeroU64::new(30_000).unwrap();
 
 /// The environment names accepted by the shared resolver.
@@ -132,6 +133,18 @@ pub struct ResolvedSettings<'a> {
     /// The host's eligibility input. Message Delivery checks the route guarantee.
     pub allow_herdr: Resolved<'a, bool>,
     pub workflow: WorkflowValues<'a>,
+}
+
+impl ResolvedSettings<'_> {
+    /// The shorter default for calls without an end-to-end replay guarantee.
+    /// An explicit unary deadline applies to every call.
+    pub fn non_replayable_unary_deadline_ms(&self) -> NonZeroU64 {
+        if self.unary_deadline_ms.origin == Origin::Default {
+            DEFAULT_NON_REPLAYABLE_UNARY_DEADLINE
+        } else {
+            self.unary_deadline_ms.value
+        }
+    }
 }
 
 /// Values selected by precedence. The workflow must apply permission locks

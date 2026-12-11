@@ -3,6 +3,7 @@ worker-member-guidance = Follow the instructions for your { $role } role.
 
 cli-command-config = Inspect shared configuration.
 cli-command-explain = Show effective public settings and their sources.
+    Set client.unary_deadline_ms in the user or system configuration to override the unary deadline. Defaults are 30 seconds for replayable calls and 10 seconds for other calls.
 cli-command-server = Run the central server.
 cli-command-worker = Run the enrolled Node Worker.
 cli-command-join = Enroll this Worker using a one-time pairing input from standard input.

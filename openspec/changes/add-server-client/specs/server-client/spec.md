@@ -128,9 +128,12 @@ when advertised and SHALL ignore unknown capabilities.
 ### Requirement: Bound call time and automatic retries
 
 The client SHALL use one deadline for setup and retries, with the budget
-resolved by `azami-config`. Within that deadline, it SHALL retry a transient
-failure at most once and only for a provably unsent request, a retry-safe
-read, or a mutation with a negotiated idempotency guarantee.
+resolved by `azami-config`. Formation unary calls and client handshakes
+SHALL retry transient unavailability with bounded exponential backoff within
+that deadline. Replays are limited to provably unsent requests, retry-safe
+reads, and mutations with a negotiated idempotency guarantee. When the
+setting is omitted, calls eligible for replay use 30 seconds and other
+calls use 10 seconds.
 
 #### Scenario: Exhaust the deadline for a retry-safe call
 
@@ -151,6 +154,14 @@ against the same deployment.
 - **WHEN** an idempotent mutation commits and its response is lost
 - **THEN** the retry sends the original command ID and intent unchanged
 - **AND** the server returns its recorded result without applying the command again
+
+#### Scenario: Recover a Report after server replacement
+
+- **WHEN** a wire v1 Report with a command ID loses its response
+- **THEN** the client retries the original Report against the same deployment within its original deadline
+- **AND** if the Member token is rejected, the CLI verifies the original local pane and session through the Worker's credential exchange before submitting the same Report
+- **AND** the server returns transient unavailability while the authorized Worker has no current observation, so the CLI can wait for recovery within the same deadline
+- **AND** if the Report was already committed, the server returns its existing report ID without adding a second event or body
 
 #### Scenario: Stop after a deadline without a retry guarantee
 
@@ -228,9 +239,9 @@ enrollment credentials.
 | --- | ---: | --- | --- |
 | `client_member_credential_rejected` | 15 | No | `azami status` from the intended Member session after restoring its Worker binding |
 
-#### Scenario: Receive a rejected Member token
+#### Scenario: Receive a rejected Member token without applicable automatic recovery
 
-- **WHEN** the server rejects the supplied Member token as invalid or expired
+- **WHEN** the server rejects the supplied Member token as invalid or expired and automatic Report recovery does not apply
 - **THEN** the client reports `client_member_credential_rejected` without exposing the token or replaying the command
 - **AND** the CLI exits with status 15 and directs the caller to the Worker for binding verification before the server issues a fresh Member token
 - **AND** the caller uses no other actor's credential to recover the Member operation

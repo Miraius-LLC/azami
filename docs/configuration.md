@@ -50,6 +50,16 @@ explicit port must be in the range 1–65535. The
 keys each layer accepts. If a shared file is invalid, correct the version,
 key, or value at the reported position and rerun `azami config explain`.
 
+### Set the client unary deadline
+
+Use `[client].unary_deadline_ms` in the user or system file to set one
+deadline for unary calls. Give it a positive duration in milliseconds.
+When the setting is omitted, calls eligible for replay use 30 seconds
+and other calls use 10 seconds. The deadline covers the handshake and
+any backoff, retry, or Report credential refresh for that call.
+`azami config explain` shows the configured value or the 30-second
+default for replayable calls.
+
 ### Migrate an unversioned server-only user file
 
 The server still accepts the unversioned user file format from v0.0.1. A local

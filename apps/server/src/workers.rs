@@ -263,9 +263,16 @@ impl WorkerTransport {
                 origin,
                 &digest,
                 || {
+                    let observation_unavailable =
+                        || ConnectError::unavailable("The Worker observation is not ready");
                     self.connections
-                        .with_active_projection(&seat.node_id, operation)
-                        .ok_or_else(member_binding_rejected)?
+                        .with_active_projection(&seat.node_id, |generation, projection| {
+                            if !projection.is_current() {
+                                return Err(observation_unavailable());
+                            }
+                            operation(generation, projection)
+                        })
+                        .ok_or_else(observation_unavailable)?
                 },
             )
             .await

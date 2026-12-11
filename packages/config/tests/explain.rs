@@ -67,7 +67,7 @@ fn serializes_public_values_with_registered_source_names() {
     );
     assert_eq!(
         settings["client.unary_deadline_ms"]["value"].as_integer(),
-        Some(10_000)
+        Some(30_000)
     );
     assert_eq!(
         settings["client.unary_deadline_ms"]["source"]["kind"].as_str(),

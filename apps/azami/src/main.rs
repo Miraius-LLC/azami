@@ -203,9 +203,25 @@ async fn run(
                 .await
         }
         Command::Report(args) => {
-            let client = configured_member_client(&args.actor).await?;
-            args.execute(
-                &client,
+            let actor = args.actor.clone();
+            let (client, binding) = configured_member_connection(&actor, None).await?;
+            args.execute_with(
+                async |request| {
+                    client
+                        .submit_report_with_refresh(request, async || {
+                            configured_member_connection(&actor, Some(&binding))
+                                .await
+                                .map(|(client, _)| client)
+                                .map_err(|failure| match failure {
+                                    Failure::MemberConnection(error) => error,
+                                    Failure::MemberPreparationTimedOut => {
+                                        ClientError::DeadlineExceeded
+                                    }
+                                    _ => ClientError::MemberCredentialRejected,
+                                })
+                        })
+                        .await
+                },
                 io::stdin().lock(),
                 io::stdout().lock(),
                 json,
@@ -299,8 +315,24 @@ fn configured_operator_client() -> Result<Client, Failure> {
     )
 }
 
-#[cfg(unix)]
+#[derive(PartialEq, Eq)]
+struct MemberConnectionBinding {
+    origin: String,
+    pane: TargetId,
+    session: SessionId,
+}
+
 async fn configured_member_client(actor: &MemberArgs) -> Result<Client, Failure> {
+    configured_member_connection(actor, None)
+        .await
+        .map(|(client, _)| client)
+}
+
+#[cfg(unix)]
+async fn configured_member_connection(
+    actor: &MemberArgs,
+    expected_binding: Option<&MemberConnectionBinding>,
+) -> Result<(Client, MemberConnectionBinding), Failure> {
     let no_binding = || Failure::MemberConnection(ClientError::MemberCredentialRejected);
     // The pane from the invoking Herdr process is a lookup key. The provider
     // and the Worker exchange verify the current session and the server seat.
@@ -335,7 +367,8 @@ async fn configured_member_client(actor: &MemberArgs) -> Result<Client, Failure>
     let host = azami_worker::activate_provider(Some(&provider), &settings)
         .map_err(|_| Failure::MemberConnection(ClientError::Unavailable))?
         .ok_or_else(no_binding)?;
-    let deadline = std::time::Duration::from_millis(settings.unary_deadline_ms.value.get());
+    let deadline =
+        std::time::Duration::from_millis(settings.non_replayable_unary_deadline_ms().get());
     let observation = tokio::time::timeout(deadline, host.observe())
         .await
         .map_err(|_| Failure::MemberPreparationTimedOut)?
@@ -352,19 +385,36 @@ async fn configured_member_client(actor: &MemberArgs) -> Result<Client, Failure>
         .filter(|_| matches.next().is_none())
         .ok_or_else(no_binding)?;
     apply_saved_worker_origin(&mut settings, origin_path.as_deref())?;
-    formation_member_client(
+    let binding = MemberConnectionBinding {
+        origin: settings
+            .server_url
+            .as_ref()
+            .ok_or(Failure::MemberConnection(ClientError::InvalidConfiguration))?
+            .value
+            .to_string(),
+        pane,
+        session: session.id.clone(),
+    };
+    if expected_binding.is_some_and(|expected| expected != &binding) {
+        return Err(no_binding());
+    }
+    let client = formation_member_client(
         &settings,
         host.as_ref(),
         &actor.run,
         &actor.as_member,
-        &pane,
-        &session.id,
+        &binding.pane,
+        &binding.session,
     )
-    .await
+    .await?;
+    Ok((client, binding))
 }
 
 #[cfg(not(unix))]
-async fn configured_member_client(_: &MemberArgs) -> Result<Client, Failure> {
+async fn configured_member_connection(
+    _: &MemberArgs,
+    _: Option<&MemberConnectionBinding>,
+) -> Result<(Client, MemberConnectionBinding), Failure> {
     Err(Failure::MemberConnection(
         ClientError::MemberCredentialRejected,
     ))
@@ -425,7 +475,7 @@ async fn run_worker(
         socket_environment.as_deref().map(Path::new),
     )
     .map_err(worker_config_failure)?;
-    let unary_deadline_ms = settings.unary_deadline_ms.value.get();
+    let unary_deadline_ms = settings.non_replayable_unary_deadline_ms().get();
     let explicit_origin = || {
         settings
             .server_url
@@ -706,7 +756,7 @@ pub async fn formation_member_client(
         .ok_or(Failure::MemberConnection(ClientError::InvalidConfiguration))?;
     let worker = enrolled_worker_client(
         server.value.as_str(),
-        settings.unary_deadline_ms.value.get(),
+        settings.non_replayable_unary_deadline_ms().get(),
     )?;
     let exchange = azami_worker::exchange_member_credential(
         host,
@@ -715,7 +765,7 @@ pub async fn formation_member_client(
         member_id,
         pane,
         session,
-        std::time::Duration::from_millis(settings.unary_deadline_ms.value.get()),
+        std::time::Duration::from_millis(settings.non_replayable_unary_deadline_ms().get()),
     )
     .await
     .map_err(|error| match error {

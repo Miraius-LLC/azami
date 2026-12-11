@@ -3,6 +3,7 @@ worker-member-guidance = { $role } ロールの指示に従ってください。
 
 cli-command-config = 共有設定を確認します。
 cli-command-explain = 有効な公開設定とその出どころを表示します。
+    ユーザーまたはシステムの設定で client.unary_deadline_ms を指定すると、unary 呼び出しの期限を変更できます。既定は再送可能な呼び出しが 30 秒、それ以外が 10 秒です。
 cli-command-server = 中央サーバーを起動します。
 cli-command-worker = 登録済みの Worker を起動します。
 cli-command-join = 標準入力から単回ペアリング資格情報を読み取り、この Worker を登録します。

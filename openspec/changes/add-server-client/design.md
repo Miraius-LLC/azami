@@ -75,10 +75,12 @@ Use a finite caller-visible deadline for a logical unary call, including
 any handshake, backoff, and retry. The `add-shared-config` key registry
 owns the client settings, including the unary deadline's key, default,
 and allowed sources. The client consumes the resolved finite budget for
-each call. Permit at most one automatic retry for a transient failure
-when enough budget remains and the request was provably unsent, the
-operation is retry-safe and read-only, or the mutation has a negotiated
-idempotency guarantee.
+each call. Use capped exponential backoff for transient unavailability in
+Formation unary calls and client handshakes. Retry within the original
+deadline when the request was provably unsent, the operation is retry-safe
+and read-only, or the mutation has a negotiated idempotency guarantee.
+With no override, replayable calls use 30 seconds and other calls use
+10 seconds. Explicit configuration supplies one deadline for both.
 Stream connection setup uses a finite deadline. The lifetime of an
 established Worker stream is managed by the Worker, which also owns
 reconciliation and its reconnect schedule.
@@ -90,8 +92,14 @@ the client can resend it only when the authenticated server advertises or the ne
 guarantees idempotency for the operation on that deployment. The presence
 of a command ID field alone does not establish that guarantee. Retry safety
 can remain true when the automatic retry budget is exhausted, provided the
-caller retains and reuses the same command. Keep recovery state with the
-caller. The server owns the ledger and the committed result described in
+caller retains and reuses the same command. For Report, wire v1 provides
+this guarantee. The CLI retains the original Report request and uses the
+Worker exchange to replace a rejected token only after verifying the same
+origin, Run, Member, pane, and session. The Report deadline also bounds
+credential refresh. A verified Worker and ledger seat can temporarily lack
+a live observation during replacement. Return Unavailable at that boundary
+and keep refusing credentials and seat bindings that fail authorization.
+The server owns the ledger and the committed result described in
 [`persist-run-ledger`](../../specs/run-ledger/spec.md).
 
 ## Failures and enrollment
