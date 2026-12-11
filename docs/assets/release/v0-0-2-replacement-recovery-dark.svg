@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="331" viewBox="0 0 840 331" role="img" aria-labelledby="figure-title figure-description">
+  <title id="figure-title">Recovery after Server replacement</title>
+  <desc id="figure-description">The old Server drains and its replacement starts against the same Ledger. The Worker saves hook Receipts during downtime, reconnects, and subscribes again. The Server scans for eligible unadmitted Deliveries. The Worker resends saved Receipts and the CLI retries Reports with their original command IDs. The recovery paths run independently.</desc>
+  <defs>
+    <linearGradient id="accent"><stop stop-color="#a844ad"/><stop offset=".53" stop-color="#d46bd0"/><stop offset="1" stop-color="#ed9be4"/></linearGradient>
+    <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0l8 4-8 4z" fill="#d46bd0"/></marker>
+  </defs>
+  <style>
+    text { font-family: system-ui, sans-serif; fill: #f4e9f5; font-size: 15px; }
+    .paper { fill: #18101d; }
+    .panel { fill: #2b1d32; }
+    .emphasis { fill: #36243c; }
+    .inset { fill: #261a2c; }
+    rect { stroke: #986794; }
+    .accent { fill: url(#accent); stroke: none; }
+    .title { font-size: 27px; font-weight: 700; }
+    .heading { font-size: 22px; font-weight: 700; }
+    .label { font-size: 18px; font-weight: 700; }
+    .muted { fill: #d4bed3; }
+    .tag { fill: #d46bd0; font-size: 14px; font-weight: 700; text-anchor: middle; }
+    .chip { font-size: 14px; font-weight: 600; text-anchor: middle; }
+    .line { fill: none; stroke: #d46bd0; stroke-width: 2; }
+    .return { stroke-dasharray: 4 4; }
+  </style>
+  <rect x="1" y="1" width="838" height="329" rx="20" class="paper"/>
+  <text x="28" y="43" class="title">Recovery after Server replacement</text>
+  <rect x="26" y="70" width="246" height="206" rx="14" class="panel"/>
+  <text x="42" y="106" class="label">Server replacement</text>
+  <rect x="40" y="125" width="218" height="36" rx="8" class="inset"/>
+  <text x="52" y="148" class="">Drain the old Server</text>
+  <rect x="40" y="171" width="218" height="36" rx="8" class="inset"/>
+  <text x="52" y="194" class="">Start the new Server</text>
+  <path d="M272 169h20" class="line" marker-end="url(#arrow)"/>
+  <rect x="296" y="70" width="246" height="206" rx="14" class="panel"/>
+  <text x="312" y="106" class="label">Worker reconnect</text>
+  <rect x="310" y="125" width="218" height="36" rx="8" class="inset"/>
+  <text x="322" y="148" class="">Keep queued Receipts</text>
+  <rect x="310" y="171" width="218" height="36" rx="8" class="inset"/>
+  <text x="322" y="194" class="">Reconnect to the Server</text>
+  <rect x="310" y="217" width="218" height="36" rx="8" class="inset"/>
+  <text x="322" y="240" class="">Subscribe to Deliveries</text>
+  <path d="M542 169h20" class="line" marker-end="url(#arrow)"/>
+  <rect x="566" y="70" width="246" height="206" rx="14" class="panel"/>
+  <text x="582" y="106" class="label">Recovery paths</text>
+  <rect x="580" y="125" width="218" height="36" rx="8" class="inset"/>
+  <text x="592" y="148" class="">Scan unadmitted Deliveries</text>
+  <rect x="580" y="171" width="218" height="36" rx="8" class="inset"/>
+  <text x="592" y="194" class="">Resend saved Receipts</text>
+  <rect x="580" y="217" width="218" height="36" rx="8" class="inset"/>
+  <text x="592" y="240" class="">Retry Reports with same IDs</text>
+  <text x="28" y="305" class="muted">Keep the same Server origin and Ledger. Retry saved Receipts and Reports with their original command IDs.</text>
+</svg>

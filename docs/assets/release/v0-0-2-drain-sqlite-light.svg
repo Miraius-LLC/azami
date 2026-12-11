@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="331" viewBox="0 0 840 331" role="img" aria-labelledby="figure-title figure-description">
+  <title id="figure-title">SQLite · Server replacement</title>
+  <desc id="figure-description">With a Worker subscription open, median time from the stop signal to replacement readiness fell from 9055 ms with a nine-second request drain to 2064 ms with a two-second drain. The maximum paired A/A difference was 20 ms.</desc>
+  <defs>
+    <linearGradient id="accent"><stop stop-color="#701487"/><stop offset=".53" stop-color="#a922ac"/><stop offset="1" stop-color="#cb45c6"/></linearGradient>
+    <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0l8 4-8 4z" fill="#9b229f"/></marker>
+  </defs>
+  <style>
+    text { font-family: system-ui, sans-serif; fill: #2b1730; font-size: 15px; }
+    .paper { fill: #fcf8fc; }
+    .panel { fill: #f7edf6; }
+    .emphasis { fill: #f4e5f3; }
+    .inset { fill: #fffafd; }
+    rect { stroke: #b877b5; }
+    .accent { fill: url(#accent); stroke: none; }
+    .title { font-size: 27px; font-weight: 700; }
+    .heading { font-size: 22px; font-weight: 700; }
+    .label { font-size: 18px; font-weight: 700; }
+    .muted { fill: #604964; }
+    .tag { fill: #9b229f; font-size: 14px; font-weight: 700; text-anchor: middle; }
+    .chip { font-size: 14px; font-weight: 600; text-anchor: middle; }
+    .line { fill: none; stroke: #9b229f; stroke-width: 2; }
+    .return { stroke-dasharray: 4 4; }
+  </style>
+  <rect x="1" y="1" width="838" height="329" rx="20" class="paper"/>
+  <text x="28" y="43" class="title">SQLite · Server replacement</text>
+  <defs>
+    <pattern id="aa-hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <path d="M0 0v6" stroke="#2b1730" stroke-width="4"/>
+    </pattern>
+  </defs>
+  <style>
+    .bar-before { fill: #604964; stroke: none; }
+    .bar-after { fill: #9b229f; stroke: none; }
+    .bar-aa { fill: url(#aa-hatch); stroke: #2b1730; }
+  </style>
+  <rect x="26" y="70" width="788" height="206" rx="15" class="panel"/>
+  <g><title>docs/experiments/server/server-replacement-drain.md:96</title>
+  <text x="48" y="114" class="label">Before</text>
+  <rect x="176" y="95" width="472" height="27" rx="6" class="inset"/>
+  <rect x="176" y="95" width="472" height="27" rx="6" class="bar-before"/>
+  <text x="665" y="114" class="">9055 ms</text>
+  </g>
+  <g><title>docs/experiments/server/server-replacement-drain.md:95</title>
+  <text x="48" y="168" class="label">After</text>
+  <rect x="176" y="149" width="472" height="27" rx="6" class="inset"/>
+  <rect x="176" y="149" width="108" height="27" rx="6" class="bar-after"/>
+  <text x="665" y="168" class="">2064 ms</text>
+  </g>
+  <g><title>docs/experiments/server/server-replacement-drain.md:118-121</title>
+  <text x="48" y="222" class="label">A/A width</text>
+  <rect x="176" y="203" width="472" height="27" rx="6" class="inset"/>
+  <rect x="176" y="203" width="1" height="27" rx="6" class="bar-aa"/>
+  <text x="665" y="222" class="">20 ms</text>
+  </g>
+  <text x="28" y="305" class="muted">Open Worker subscription · 2 samples per A/B condition · A/A width is the largest paired difference.</text>
+</svg>

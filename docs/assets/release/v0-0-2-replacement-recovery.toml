@@ -1,0 +1,20 @@
+# See docs/operations/server.md, "Replace the server", and
+# docs/conventions/cli.md, "Report recovery".
+title = "Recovery after Server replacement"
+description = "The old Server drains and its replacement starts against the same Ledger. The Worker saves hook Receipts during downtime, reconnects, and subscribes again. The Server scans for eligible unadmitted Deliveries. The Worker resends saved Receipts and the CLI retries Reports with their original command IDs. The recovery paths run independently."
+caption = "Keep the same Server origin and Ledger. Retry saved Receipts and Reports with their original command IDs."
+
+[diagram]
+kind = "layout"
+
+[[diagram.regions]]
+name = "Server replacement"
+boxes = ["Drain the old Server", "Start the new Server"]
+
+[[diagram.regions]]
+name = "Worker reconnect"
+boxes = ["Keep queued Receipts", "Reconnect to the Server", "Subscribe to Deliveries"]
+
+[[diagram.regions]]
+name = "Recovery paths"
+boxes = ["Scan unadmitted Deliveries", "Resend saved Receipts", "Retry Reports with same IDs"]

@@ -1,0 +1,10 @@
+title = "PostgreSQL 19.0 · Server replacement"
+description = "With a Worker subscription open, median time from the stop signal to replacement readiness fell from 9197 ms with a nine-second request drain to 2102 ms with a two-second drain. The maximum paired A/A difference was 105 ms."
+caption = "Open Worker subscription · 2 samples per A/B condition · A/A width is the largest paired difference."
+
+[diagram]
+kind = "comparison"
+unit = "ms"
+before = { value = 9197, source = "docs/experiments/server/server-replacement-drain.md:90" }
+after = { value = 2102, source = "docs/experiments/server/server-replacement-drain.md:89" }
+aa = { value = 105, source = "docs/experiments/server/server-replacement-drain.md:126-129" }
