@@ -1137,7 +1137,7 @@ pub struct DeliveryReoffer {
 }
 
 impl Storage {
-    /// Find replacement candidates registered after the last scan of this Node.
+    /// Find replacement candidates registered or re-reserved since the last scan.
     ///
     /// Pass zero for the first scan and reuse the returned ledger sequence for
     /// the next one.
@@ -1169,22 +1169,24 @@ impl Storage {
                 return Ok((after, candidates));
             }
 
-            const RUNS: &str = "SELECT DISTINCT registration.run_id
-                FROM azami_ledger_events AS registration
-                WHERE registration.node_id = $1 AND registration.event_type = $2
-                AND registration.sequence > $3
+            const RUNS: &str = "SELECT DISTINCT changed.run_id
+                FROM azami_ledger_events AS changed
+                WHERE changed.node_id = $1 AND changed.event_type IN ($2, $3)
+                AND changed.sequence > $4
                 AND NOT EXISTS (
                     SELECT 1 FROM azami_ledger_events AS ended
-                    WHERE ended.run_id = registration.run_id AND ended.event_type = $4
+                    WHERE ended.run_id = changed.run_id AND ended.event_type = $5
                 )
-                ORDER BY registration.run_id";
-            let kind = GatedEventKind::DeliveryRegistered.name();
+                ORDER BY changed.run_id";
+            let registered = GatedEventKind::DeliveryRegistered.name();
+            let reserved = GatedEventKind::DeliveryFencedOfferReserved.name();
             let ended = GatedEventKind::RunEnded.name();
             let runs = match transaction.connection() {
                 LedgerConnection::Sqlite(conn) => {
                     sqlx::query_scalar::<_, String>(RUNS)
                         .bind(node)
-                        .bind(kind)
+                        .bind(registered)
+                        .bind(reserved)
                         .bind(after)
                         .bind(ended)
                         .fetch_all(conn)
@@ -1193,7 +1195,8 @@ impl Storage {
                 LedgerConnection::Postgres(conn) => {
                     sqlx::query_scalar::<_, String>(RUNS)
                         .bind(node)
-                        .bind(kind)
+                        .bind(registered)
+                        .bind(reserved)
                         .bind(after)
                         .bind(ended)
                         .fetch_all(conn)
@@ -1209,17 +1212,26 @@ impl Storage {
                         .map(|row| (row.sequence, row.entry.event))
                         .unzip();
                 let projection = Run::replay(&history).map_err(|_| LedgerError::InvalidEvent)?;
+                let mut seen = std::collections::HashSet::new();
                 candidates.extend(
                     history
                         .iter()
                         .zip(sequences)
                         .filter_map(|(event, sequence)| {
-                            let RunTransition::RegisterDelivery { delivery, .. } =
-                                &event.transition
-                            else {
-                                return None;
-                            };
                             if sequence <= after {
+                                return None;
+                            }
+                            let delivery = match &event.transition {
+                                RunTransition::RegisterDelivery { delivery, .. }
+                                | RunTransition::ReserveFencedDeliveryOffer {
+                                    delivery,
+                                    previous_generation: Some(_),
+                                    ..
+                                } => delivery,
+                                _ => return None,
+                            };
+                            // Every matching Event uses the same final projection.
+                            if !seen.insert(delivery) {
                                 return None;
                             }
                             let (destination, previous) =

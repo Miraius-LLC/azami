@@ -3038,6 +3038,7 @@ id = 'lead'
         let already_admitted = DeliveryId("delivery:upgrade-redelivery-admitted".into());
         let following = DeliveryId("delivery:upgrade-redelivery-following".into());
         let last = DeliveryId("delivery:upgrade-redelivery-last".into());
+        let rereserved = DeliveryId("delivery:upgrade-redelivery-rereserved".into());
         let assign = async |lifecycle: &RunLifecycle, command: &str, delivery: &DeliveryId| {
             let prior = lifecycle
                 .assign_with_fenced_delivery(
@@ -3076,6 +3077,7 @@ id = 'lead'
             ("upgrade-redelivery-admitted", &already_admitted),
             ("upgrade-redelivery-following", &following),
             ("upgrade-redelivery-last", &last),
+            ("upgrade-redelivery-rereserved", &rereserved),
         ] {
             assign(&before.lifecycle, command, delivery).await;
 
@@ -3274,12 +3276,42 @@ id = 'lead'
             .unwrap();
         assert_eq!(last_offer.delivery_id, last.0);
 
-        // Receiving the last candidate proves that the first scan has finished.
-        // Simulate an old server committing an offer after that snapshot.
+        // The open subscription already scanned this Delivery. A different
+        // connection can replace its fence before the subscription uses it.
+        let (_, candidates) = storage
+            .pending_delivery_reoffers(node, "competing-generation", 0)
+            .await
+            .unwrap();
+        let candidate = candidates
+            .iter()
+            .find(|item| item.delivery == rereserved)
+            .unwrap();
+        assert!(
+            storage
+                .reserve_delivery_reoffer(
+                    candidate,
+                    "competing-generation",
+                    (origin, &credential),
+                    || Ok(())
+                )
+                .await
+                .unwrap()
+                .is_some()
+        );
+        *after.connections.recovery_clock.lock().unwrap() = Some(clock + admission_wait * 2);
+        let offer = tokio::time::timeout(Duration::from_secs(3), recovery.next())
+            .await
+            .expect("the open subscription must recover a newer reservation")
+            .expect("the subscription must stay open")
+            .unwrap();
+        assert_eq!(offer.delivery_id, rereserved.0);
+
+        // The first scan has finished. Simulate a fresh registration that
+        // commits afterward on an old server.
         let late_command = "upgrade-redelivery-late";
         let late = DeliveryId(format!("delivery:{late_command}"));
         assign(&after.lifecycle, late_command, &late).await;
-        *after.connections.recovery_clock.lock().unwrap() = Some(clock + admission_wait * 2);
+        *after.connections.recovery_clock.lock().unwrap() = Some(clock + admission_wait * 3);
         let recovered = tokio::time::timeout(Duration::from_secs(3), recovery.next())
             .await
             .expect("an open subscription must rescan for late commits")

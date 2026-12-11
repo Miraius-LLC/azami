@@ -1,7 +1,7 @@
 //! Worker generations, observation projections, and Delivery subscriptions.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
@@ -819,7 +819,16 @@ impl DeliveryRecovery {
                     .map_err(recovery_error)?;
                 self.scanned_through = through;
                 self.next_scan = Instant::now() + RECOVERY_SCAN_INTERVAL;
-                self.candidates.extend(candidates);
+                if !candidates.is_empty() {
+                    let refreshed: HashSet<_> = candidates
+                        .iter()
+                        .map(|candidate| (&candidate.run, &candidate.delivery))
+                        .collect();
+                    self.candidates.retain(|candidate| {
+                        !refreshed.contains(&(&candidate.run, &candidate.delivery))
+                    });
+                    self.candidates.extend(candidates);
+                }
             }
             if self.candidates.is_empty() {
                 if !self.wait_for_scan_or_observation().await {
