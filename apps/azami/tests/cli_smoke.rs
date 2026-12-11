@@ -3172,6 +3172,56 @@ mod worker_connection {
             }
         }
 
+        let absent = socket_fixture.0.join("absent.sock");
+        let assert_member_socket =
+            async |expected: &UnixListener,
+                   override_socket: Option<&std::path::Path>,
+                   herdr_socket: Option<&std::path::Path>| {
+                let mut member = fixture.directory.azami();
+                member
+                    .args([
+                        "--json",
+                        "inbox",
+                        "--run",
+                        "fixture-run",
+                        "--as-member",
+                        "member",
+                    ])
+                    .env("HERDR_PANE_ID", "pane")
+                    .env("XDG_CONFIG_HOME", &socket_fixture.0)
+                    .env("XDG_DATA_HOME", &data_home)
+                    .env("XDG_RUNTIME_DIR", &socket_fixture.0)
+                    .env_remove("AZAMI_WORKER_PROVIDER_SOCKET")
+                    .env_remove("HERDR_SOCKET_PATH");
+                if let Some(path) = override_socket {
+                    member.env("AZAMI_WORKER_PROVIDER_SOCKET", path);
+                }
+                if let Some(path) = herdr_socket {
+                    member.env("HERDR_SOCKET_PATH", path);
+                }
+                let mut output = tokio::task::spawn_blocking(move || member.output().unwrap());
+                let subscription = tokio::select! {
+                    result = &mut output => {
+                        panic!("Member exited before observing the expected socket: {:?}", result.unwrap());
+                    }
+                    result = timeout(Duration::from_secs(5), subscribe(expected)) => {
+                        result.expect("Member must contact the expected socket")
+                    }
+                };
+                // The fixture exposes a pane without a settled agent session. Member
+                // authorization must reject it after observing the selected socket.
+                let output = timeout(Duration::from_secs(5), output)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert!(
+                    String::from_utf8_lossy(&output.stderr)
+                        .contains("client_member_credential_rejected"),
+                    "{output:?}"
+                );
+                drop(subscription);
+            };
+
         for (explicit, deployment_only) in [(true, false), (false, false), (false, true)] {
             let listener = if deployment_only {
                 let deployment = format!(
@@ -3217,47 +3267,15 @@ mod worker_connection {
                 subscription = recovery => subscription,
             };
             if deployment_only {
-                let mut member = fixture.directory.azami();
-                member
-                    .args([
-                        "--json",
-                        "inbox",
-                        "--run",
-                        "fixture-run",
-                        "--as-member",
-                        "member",
-                    ])
-                    .env("HERDR_PANE_ID", "pane")
-                    .env("HERDR_SOCKET_PATH", socket_fixture.0.join("absent.sock"))
-                    .env("XDG_CONFIG_HOME", &socket_fixture.0)
-                    .env("XDG_DATA_HOME", &data_home)
-                    .env("XDG_RUNTIME_DIR", &socket_fixture.0);
-                let mut output = tokio::task::spawn_blocking(move || member.output().unwrap());
-                let member_subscription = tokio::select! {
-                    result = &mut output => {
-                        panic!("Member did not contact the deployment socket: {:?}", result.unwrap());
-                    }
-                    result = timeout(Duration::from_secs(5), subscribe(listener)) => {
-                        result.expect("Member must contact the deployment socket")
-                    }
-                };
-                // The fixture has no settled agent session. The observation
-                // must reach the provider, then the existing credential guard
-                // must reject this pane.
-                let output = timeout(Duration::from_secs(5), output)
-                    .await
-                    .unwrap()
-                    .unwrap();
-                assert!(
-                    String::from_utf8_lossy(&output.stderr)
-                        .contains("client_member_credential_rejected"),
-                    "{output:?}"
-                );
-                drop(member_subscription);
+                assert_member_socket(listener, None, Some(&absent)).await;
+                assert_member_socket(&default_listener, Some(&socket), Some(&absent)).await;
             }
             // Closing the socket first could let this Worker reconnect into the next case.
             drop(worker);
             drop(subscription);
+            if deployment_only {
+                assert_member_socket(&default_listener, None, None).await;
+            }
         }
 
         server.abort();

@@ -843,8 +843,16 @@ fn write_assignment_reports(
 
 fn escape_terminal_text(text: &str, preserve_layout: bool) -> String {
     let mut escaped = String::with_capacity(text.len());
-    for ch in text.chars() {
-        if ch.is_control() && !(preserve_layout && matches!(ch, '\n' | '\t')) {
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if preserve_layout && ch == '\r' && chars.peek() == Some(&'\n') {
+            continue;
+        }
+        let bidi_control = matches!(
+            ch,
+            '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+        );
+        if bidi_control || (ch.is_control() && !(preserve_layout && matches!(ch, '\n' | '\t'))) {
             escaped.extend(ch.escape_default());
         } else {
             escaped.push(ch);
@@ -1674,7 +1682,7 @@ mod tests {
 
         let report_id = "report\r1";
         let member_id = "member\x07";
-        let body = "日本語\n\tindent\rtext\u{0085}";
+        let body = "日本語\r\n\tindent\rtext\u{0085}\u{202e}\u{2069}\u{200d}";
         let page = ListAssignmentReportsResponse {
             reports: vec![AssignmentReport {
                 report_id: report_id.into(),
@@ -1696,7 +1704,7 @@ mod tests {
         let text = String::from_utf8(output).unwrap();
         assert!(text.contains("report\\r1 member\\u{7}"), "{text:?}");
         assert!(
-            text.contains("日本語\n\tindent\\rtext\\u{85}\n"),
+            text.contains("日本語\n\tindent\\rtext\\u{85}\\u{202e}\\u{2069}\u{200d}\n"),
             "{text:?}"
         );
         assert!(

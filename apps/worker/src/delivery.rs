@@ -522,18 +522,23 @@ pub mod native_input {
         SessionMismatch,
     }
 
+    const DEFAULT_RECEIPT_OBSERVATION_BUDGET: Duration = Duration::from_millis(250);
+    const MAX_RECEIPT_RETRY_RESERVE: Duration = Duration::from_millis(250);
+    const MAX_RECEIPT_RETRY_DELAY: Duration = Duration::from_millis(25);
+
     /// Accept a hook only when its raw session ID identifies one live session.
     /// The server compares that raw ID and token against the durable Bind.
     pub async fn validate_hook_receipt(
         host: &dyn WorkerHost,
         request: RecordDeliveryReceiptRequest,
     ) -> Option<RecordDeliveryReceiptRequest> {
-        validate_hook_receipt_with_budget(Some(host), request, Duration::from_millis(250))
+        validate_hook_receipt_with_budget(Some(host), request, DEFAULT_RECEIPT_OBSERVATION_BUDGET)
             .await
             .ok()
     }
 
-    /// Retry a failed observation once within the receipt budget.
+    /// Retry a failed observation once within the caller's delivery budget.
+    /// Reserve a short window for the retry if the first observation stalls.
     /// A successful observation with a missing or ambiguous session is final.
     pub async fn validate_hook_receipt_with_budget(
         host: Option<&dyn WorkerHost>,
@@ -546,10 +551,14 @@ pub mod native_input {
 
         let evidence = request.hook_evidence.as_option().ok_or(EvidenceMissing)?;
         let host = host.ok_or(ObservationUnavailable)?;
-        let budget = budget.min(Duration::from_millis(250));
-        let deadline = Instant::now() + budget;
-        let retry_delay = Duration::from_millis(25).min(budget / 4);
-        let first_deadline = deadline - budget / 2 - retry_delay;
+        let deadline = Instant::now()
+            .checked_add(budget)
+            .ok_or(ObservationUnavailable)?;
+        // Leave most of the configured window for the first observation and
+        // still allow one brief recheck even if that observation times out.
+        let retry_reserve = MAX_RECEIPT_RETRY_RESERVE.min(budget / 2);
+        let retry_delay = MAX_RECEIPT_RETRY_DELAY.min(retry_reserve / 2);
+        let first_deadline = deadline - retry_reserve;
         let sessions = match until(first_deadline, host.native_sessions()).await {
             Some(Ok(sessions)) => sessions,
             _ => {
@@ -1058,7 +1067,8 @@ pub mod native_input {
             socket: Option<NativeSocket>,
             changes: AtomicUsize,
             replace_after_selection: bool,
-            fail_first_lookup: bool,
+            failed_lookups: usize,
+            lookup_delay: Duration,
         }
 
         impl WorkerHost for Host {
@@ -1070,7 +1080,7 @@ pub mod native_input {
                 &self,
             ) -> HostFuture<'_, Result<Vec<NativeSessionIdentity>, HostUnavailable>> {
                 let read = self.changes.fetch_add(1, Ordering::Relaxed);
-                if self.fail_first_lookup && read == 0 {
+                if read < self.failed_lookups {
                     return Box::pin(std::future::ready(Err(HostUnavailable)));
                 }
                 let id = if self.replace_after_selection && read > 0 {
@@ -1078,12 +1088,17 @@ pub mod native_input {
                 } else {
                     SESSION
                 };
-                Box::pin(std::future::ready(Ok(vec![NativeSessionIdentity {
-                    target: TargetId("pane".into()),
-                    binding: SessionId(BINDING.into()),
-                    agent_label: self.agent.into(),
-                    id: id.into(),
-                }])))
+                Box::pin(async move {
+                    if !self.lookup_delay.is_zero() {
+                        tokio::time::sleep(self.lookup_delay).await;
+                    }
+                    Ok(vec![NativeSessionIdentity {
+                        target: TargetId("pane".into()),
+                        binding: SessionId(BINDING.into()),
+                        agent_label: self.agent.into(),
+                        id: id.into(),
+                    }])
+                })
             }
 
             fn native_socket<'a>(
@@ -1159,7 +1174,8 @@ exit 1
                 socket: None,
                 changes: AtomicUsize::new(0),
                 replace_after_selection: false,
-                fail_first_lookup: false,
+                failed_lookups: 0,
+                lookup_delay: Duration::ZERO,
             };
             let catalog = runtime_catalog().unwrap();
             for _ in 0..2 {
@@ -1223,7 +1239,8 @@ exit 1
                     socket: None,
                     changes: AtomicUsize::new(0),
                     replace_after_selection: replace,
-                    fail_first_lookup: false,
+                    failed_lookups: 0,
+                    lookup_delay: Duration::ZERO,
                 };
                 handle_offer_with(
                     &host,
@@ -1260,7 +1277,8 @@ exit 1
                 agent: "claude",
                 changes: AtomicUsize::new(0),
                 replace_after_selection: false,
-                fail_first_lookup: false,
+                failed_lookups: 0,
+                lookup_delay: Duration::ZERO,
                 socket: Some(NativeSocket {
                     path,
                     process_id: std::process::id(),
@@ -1323,9 +1341,60 @@ exit 1
                 socket: None,
                 changes: AtomicUsize::new(0),
                 replace_after_selection: false,
-                fail_first_lookup: true,
+                failed_lookups: 1,
+                lookup_delay: Duration::ZERO,
             };
-            let request = RecordDeliveryReceiptRequest {
+            assert!(
+                validate_hook_receipt(&host, observed_receipt())
+                    .await
+                    .is_some()
+            );
+            assert_eq!(host.changes.load(Ordering::Relaxed), 2);
+        }
+
+        #[tokio::test]
+        async fn hook_receipt_uses_the_configured_budget_for_a_slow_observation() {
+            let host = Host {
+                agent: "codex",
+                socket: None,
+                changes: AtomicUsize::new(0),
+                replace_after_selection: false,
+                failed_lookups: 0,
+                lookup_delay: Duration::from_millis(180),
+            };
+            let request = observed_receipt();
+            assert!(
+                validate_hook_receipt_with_budget(Some(&host), request, Duration::from_secs(2))
+                    .await
+                    .is_ok()
+            );
+            assert_eq!(host.changes.load(Ordering::Relaxed), 1);
+        }
+
+        #[tokio::test]
+        async fn hook_receipt_returns_unavailable_without_a_matching_observation_source() {
+            let host = Host {
+                agent: "codex",
+                socket: None,
+                changes: AtomicUsize::new(0),
+                replace_after_selection: false,
+                failed_lookups: 2,
+                lookup_delay: Duration::ZERO,
+            };
+            let budget = Duration::from_secs(1);
+            assert!(matches!(
+                validate_hook_receipt_with_budget(Some(&host), observed_receipt(), budget).await,
+                Err(HookReceiptValidationError::ObservationUnavailable)
+            ));
+            assert_eq!(host.changes.load(Ordering::Relaxed), 2);
+            assert!(matches!(
+                validate_hook_receipt_with_budget(None, observed_receipt(), budget).await,
+                Err(HookReceiptValidationError::ObservationUnavailable)
+            ));
+        }
+
+        fn observed_receipt() -> RecordDeliveryReceiptRequest {
+            RecordDeliveryReceiptRequest {
                 hook_evidence: DeliveryHookEvidence {
                     session_id: SESSION.into(),
                     token_digest: vec![7; 32],
@@ -1333,9 +1402,7 @@ exit 1
                 }
                 .into(),
                 ..Default::default()
-            };
-            assert!(validate_hook_receipt(&host, request).await.is_some());
-            assert_eq!(host.changes.load(Ordering::Relaxed), 2);
+            }
         }
 
         #[tokio::test]
@@ -1345,7 +1412,8 @@ exit 1
                 socket: None,
                 changes: AtomicUsize::new(0),
                 replace_after_selection: false,
-                fail_first_lookup: false,
+                failed_lookups: 0,
+                lookup_delay: Duration::ZERO,
             };
             let request = |id: &str| RecordDeliveryReceiptRequest {
                 hook_evidence: DeliveryHookEvidence {
@@ -2168,6 +2236,21 @@ pub mod hook_receipts {
         Ok(Some(socket))
     }
 
+    fn acquire_receipt_lock(
+        mut try_lock: impl FnMut() -> Result<(), fs::TryLockError>,
+    ) -> io::Result<()> {
+        let result = match try_lock() {
+            Err(fs::TryLockError::WouldBlock) => {
+                // A Member briefly takes a shared lock to tell whether a Worker
+                // is active. Give it one chance to finish before refusing startup.
+                std::thread::sleep(Duration::from_millis(10));
+                try_lock()
+            }
+            result => result,
+        };
+        result.map_err(Into::into)
+    }
+
     /// An owner-only listener with one Worker process holding the endpoint.
     pub struct Listener {
         socket: UnixListener,
@@ -2195,7 +2278,7 @@ pub mod hook_receipts {
                 .truncate(false)
                 .mode(0o600)
                 .open(directory.join("receipt.lock"))?;
-            lock.try_lock()?;
+            acquire_receipt_lock(|| lock.try_lock())?;
             remove_if_present(&path.with_file_name(PROVIDER_SOCKET))?;
             remove_if_present(&path.with_file_name(PROVIDER_SOCKET_PENDING))?;
             match fs::symlink_metadata(path) {
@@ -2333,6 +2416,31 @@ pub mod hook_receipts {
                 );
                 assert!(std::os::unix::net::SocketAddr::from_pathname(fallback).is_ok());
             }
+        }
+
+        #[test]
+        fn worker_endpoint_retries_a_transient_shared_lock() {
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("receipt.lock");
+            let exclusive = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+                .unwrap();
+            let mut shared = Some(File::open(&path).unwrap());
+            shared.as_ref().unwrap().try_lock_shared().unwrap();
+            let mut attempts = 0;
+            acquire_receipt_lock(|| {
+                attempts += 1;
+                let result = exclusive.try_lock();
+                if attempts == 1 {
+                    assert!(matches!(result, Err(fs::TryLockError::WouldBlock)));
+                    drop(shared.take());
+                }
+                result
+            })
+            .unwrap();
+            assert_eq!(attempts, 2);
         }
 
         fn report(session: &str) -> HookReport<'_> {
