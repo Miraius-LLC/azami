@@ -3291,13 +3291,25 @@ mod worker_connection {
         assert!(pending_ja.contains("元のメッセージ1件"), "{pending_ja}");
         let pending_json = read(pending_json);
         let inbox_json = read(inbox_json);
-        let pending_notice = concat!(
-            r#""delivery_id":"delivery:assign-input-fixture","assignment_id":"assignment:assign-input-fixture","#,
-            r#""reason_code":"handoff_outcome_unknown","guidance":"If the target is a Claude Code pane"#,
-        );
-        for json in [pending_json, inbox_json] {
-            assert!(json.contains(pending_notice), "{json}");
-            assert!(json.contains("approve the original message once"), "{json}");
+        for (json, notice_key) in [
+            (pending_json, r#""latest_pending_delivery":{"#),
+            (inbox_json, r#""pending_delivery":{"#),
+        ] {
+            let Some((notice, _)) = json
+                .split_once(notice_key)
+                .and_then(|(_, rest)| rest.split_once('}'))
+            else {
+                panic!("Expected a pending Delivery notice: {json}");
+            };
+            for field in [
+                r#""delivery_id":"delivery:assign-input-fixture""#,
+                r#""assignment_id":"assignment:assign-input-fixture""#,
+                r#""reason_code":"handoff_outcome_unknown""#,
+                r#""guidance":"If the target is a Claude Code pane"#,
+                "approve the original message once",
+            ] {
+                assert!(notice.contains(field), "{notice}");
+            }
             assert!(json.contains(r#""delivery_receipts":[]"#), "{json}");
         }
 
