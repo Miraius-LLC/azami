@@ -52,11 +52,10 @@ must match its saved Delivery binding before recording `turn_started`.
 
 ## Claude Code native input on macOS
 
-Claude Code 2.1.341 and 2.1.345 are supported with Herdr's Claude Code
-integration. The integration must report a native Claude session for
-the pane. The Worker and Claude Code must run as the same OS user, and
+Herdr's Claude Code integration must report a native Claude session
+for the pane. The Worker and Claude Code must run as the same OS user.
 Claude Code must expose its PID-named socket in the private
-`/private/tmp/cc-socks` directory.
+`/private/tmp/cc-socks` directory owned by that user.
 
 Before sending input, the Worker rechecks the pane, native session,
 process start time, and socket peer. If any information is missing or has

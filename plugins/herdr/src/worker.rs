@@ -172,13 +172,13 @@ async fn macos_claude_socket(
     herdr: &Path,
     target: &azami_plugin::TargetId,
 ) -> Result<Option<NativeSocket>, HostUnavailable> {
-    use crate::observation::{macos_claude_session, macos_foreground_claude};
+    use crate::observation::{macos_claude_session, macos_foreground_process};
 
     let root = Path::new("/private/tmp/cc-socks");
     let Some(uid) = macos_worker_effective_uid() else {
         return Ok(None);
     };
-    let Some(process) = macos_foreground_claude(herdr, target).await? else {
+    let Some(process) = macos_foreground_process(herdr, target).await? else {
         return Ok(None);
     };
     let Some(process_generation) = macos_process_generation(process.pid, &process.name, uid) else {
@@ -187,7 +187,7 @@ async fn macos_claude_socket(
     let Some(identity) = macos_claude_session(herdr, target).await? else {
         return Ok(None);
     };
-    if macos_foreground_claude(herdr, target).await?.as_ref() != Some(&process)
+    if macos_foreground_process(herdr, target).await?.as_ref() != Some(&process)
         || macos_process_generation(process.pid, &process.name, uid) != Some(process_generation)
     {
         return Ok(None);

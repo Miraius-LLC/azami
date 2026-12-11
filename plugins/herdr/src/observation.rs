@@ -246,7 +246,7 @@ pub(crate) async fn foreground_claude(
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) async fn macos_foreground_claude(
+pub(crate) async fn macos_foreground_process(
     socket: &Path,
     target: &TargetId,
 ) -> Result<Option<ForegroundProcess>, HostUnavailable> {
@@ -255,11 +255,7 @@ pub(crate) async fn macos_foreground_claude(
     else {
         return Ok(None);
     };
-    // Limit this path convention to the versions observed on macOS.
-    Ok(
-        (process.pid != 0 && matches!(process.name.as_str(), "2.1.341" | "2.1.345"))
-            .then_some(process),
-    )
+    Ok((process.pid != 0 && !process.name.is_empty()).then_some(process))
 }
 
 #[cfg(target_os = "macos")]
@@ -460,6 +456,55 @@ mod tests {
         let mut payload = serde_json::to_vec(&value).unwrap();
         payload.push(b'\n');
         wire.socket.get_mut().write_all(&payload).await.unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn macos_foreground_identity_is_independent_of_cli_version() {
+        let directory = tempfile::tempdir_in("/tmp").unwrap();
+        let path = directory.path().join("herdr.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        for (names, expected_name) in [
+            (vec!["2.1.346"], Some("2.1.346")),
+            (vec!["claude"], Some("claude")),
+            (vec!["claude", "other"], None),
+        ] {
+            let response = async {
+                let mut wire = accept(&listener).await;
+                let request = wire.frame().await.unwrap();
+                assert_eq!(request["method"], "pane.process_info");
+                assert_eq!(request["params"]["pane_id"], "pane");
+                let processes: Vec<_> = names
+                    .iter()
+                    .enumerate()
+                    .map(|(index, name)| json!({"name": name, "pid": index + 1}))
+                    .collect();
+                send(
+                    &mut wire,
+                    json!({
+                        "id": request["id"],
+                        "result": {
+                            "type": "pane_process_info",
+                            "process_info": {"pane_id": "pane", "foreground_processes": processes}
+                        }
+                    }),
+                )
+                .await;
+            };
+            let target = TargetId("pane".into());
+            let (observed, ()) = timeout(Duration::from_secs(1), async {
+                tokio::join!(macos_foreground_process(&path, &target), response)
+            })
+            .await
+            .unwrap();
+            assert_eq!(
+                observed
+                    .unwrap()
+                    .as_ref()
+                    .map(|process| process.name.as_str()),
+                expected_name
+            );
+        }
     }
 
     async fn serve_snapshot(listener: &UnixListener, pane: Value) {

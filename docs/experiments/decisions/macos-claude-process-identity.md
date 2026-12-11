@@ -51,3 +51,8 @@ account that owns the Worker and Claude. Checking the executable's
 installation path would restrict supported installations without
 establishing a separate trust boundary for that account. The macOS route
 does not read the executable path.
+
+The socket layout was observed on Claude Code 2.1.341 and 2.1.345. These
+versions are diagnostic facts. Availability depends on the live session,
+matching process names from Herdr and the kernel, and the verified socket
+peer.
