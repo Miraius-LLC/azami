@@ -40,7 +40,9 @@ The CLI displays the selected value and its source. For the example,
 `result.settings`. The command resolves the settings locally. It does
 not connect to the server.
 
-Use a credential-free HTTP or HTTPS origin for `server_url`. The
+For `server_url`, use an HTTPS origin or an HTTP origin with a loopback IP
+literal such as `127.0.0.1` or `[::1]`. The hostname `localhost` is rejected
+for plain HTTP. Keep credentials out of the origin. The
 [key registry](../openspec/changes/add-shared-config/keys.md) lists which
 keys each layer accepts. If a shared file is invalid, correct the version,
 key, or value at the reported position and rerun `azami config explain`.

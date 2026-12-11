@@ -175,7 +175,7 @@ fn keyring_error(error: keyring::Error) -> KeyringError {
 
 #[derive(Debug, Error)]
 pub enum CredentialError {
-    #[error("Use a credential-free HTTP or HTTPS server origin.")]
+    #[error("Set an HTTPS origin or an HTTP origin with a loopback IP literal.")]
     InvalidOrigin,
     #[error("Use a nonempty credential without whitespace or control characters.")]
     InvalidToken,

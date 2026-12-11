@@ -19,7 +19,7 @@ of `<role_id>`.
 | --- | --- | --- | --- | --- | --- |
 | `version` | Integer schema version | Required in versioned files, value `1` | Versioned system, user, and repository TOML | No | Configuration schema |
 | `lang` | Presentation language preference | OS preference, then English | User TOML, `AZAMI_LANG`, `--lang` on native clients | No | Presentation |
-| `server_url` | Credential-free origin URL | Unconfigured | System, user, `AZAMI_SERVER_URL`, `--server-url` | No | Server client |
+| `server_url` | Credential-free HTTPS origin or HTTP origin with a loopback IP literal | Unconfigured | System, user, `AZAMI_SERVER_URL`, `--server-url` | No | Server client |
 | `client.unary_deadline_ms` | Positive finite duration in milliseconds | 10000 | System, user, typed invocation `client.unary_deadline_ms` | No | Server client |
 | `delivery.deadline_ms` | Positive finite duration in milliseconds | 30000 | System, user, typed invocation `delivery.deadline_ms` | No | Message Delivery |
 | `delivery.allow_herdr` | Boolean route eligibility | False | Server deployment policy | No | Message Delivery |
