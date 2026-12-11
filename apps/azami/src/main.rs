@@ -200,25 +200,49 @@ async fn run(
             args.execute(&client, io::stdout().lock(), json, language)
                 .await
         }
+        #[cfg(unix)]
         Command::Report(args) => {
             let actor = args.actor.clone();
-            let (client, binding) = configured_member_connection(&actor, None).await?;
+            let configuration = MemberConfiguration::capture()?;
+            let settings = configuration.resolve()?;
             args.execute_with(
                 async |request| {
+                    let budget = if request.command_id.trim().is_empty() {
+                        settings.non_replayable_unary_deadline_ms()
+                    } else {
+                        settings.unary_deadline_ms.value
+                    };
+                    let deadline = tokio::time::Instant::now()
+                        .checked_add(std::time::Duration::from_millis(budget.get()))
+                        .ok_or(Failure::MemberConnection(ClientError::InvalidConfiguration))?;
+                    let mut binding = None;
+                    let client = connect_member_for_report(
+                        &actor,
+                        &configuration.pane,
+                        &settings,
+                        &mut binding,
+                        deadline,
+                    )
+                    .await?;
                     client
-                        .submit_report_with_refresh(request, async || {
-                            configured_member_connection(&actor, Some(&binding))
-                                .await
-                                .map(|(client, _)| client)
-                                .map_err(|failure| match failure {
-                                    Failure::MemberConnection(error) => error,
-                                    Failure::MemberPreparationTimedOut => {
-                                        ClientError::DeadlineExceeded
-                                    }
-                                    _ => ClientError::MemberCredentialRejected,
-                                })
+                        .submit_report_with_refresh_until(request, deadline, async || {
+                            let mut binding = binding.clone();
+                            configured_member_connection(
+                                &actor,
+                                &configuration.pane,
+                                &settings,
+                                &mut binding,
+                            )
+                            .await
+                            .map_err(|failure| match failure {
+                                Failure::MemberConnection(ClientError::DeadlineExceeded)
+                                | Failure::MemberPreparationTimedOut => ClientError::Unavailable,
+                                Failure::MemberConnection(error) => error,
+                                _ => ClientError::MemberCredentialRejected,
+                            })
                         })
                         .await
+                        .map_err(Failure::MemberConnection)
                 },
                 io::stdin().lock(),
                 io::stdout().lock(),
@@ -227,6 +251,10 @@ async fn run(
             )
             .await
         }
+        #[cfg(not(unix))]
+        Command::Report(_) => Err(Failure::MemberConnection(
+            ClientError::MemberCredentialRejected,
+        )),
         Command::Assign(AssignmentCommand {
             create: None,
             action: Some(AssignSubcommand::Close(args)),
@@ -313,46 +341,124 @@ fn configured_operator_client() -> Result<Client, Failure> {
     )
 }
 
-#[derive(PartialEq, Eq)]
+#[cfg(unix)]
+#[derive(Clone, PartialEq, Eq)]
 struct MemberConnectionBinding {
     origin: String,
     pane: TargetId,
     session: SessionId,
 }
 
+#[cfg(unix)]
+struct MemberConfiguration {
+    pane: TargetId,
+    local: LocalConfig,
+    origin_path: Option<PathBuf>,
+    environment: Environment,
+}
+
+#[cfg(unix)]
+impl MemberConfiguration {
+    fn capture() -> Result<Self, Failure> {
+        // Check for a local Member before reading Worker configuration. The
+        // provider and the Worker still verify the pane session and server seat.
+        let pane = std::env::var("HERDR_PANE_ID")
+            .ok()
+            .filter(|pane| !pane.trim().is_empty())
+            .map(TargetId)
+            .ok_or(Failure::MemberConnection(
+                ClientError::MemberCredentialRejected,
+            ))?;
+        let ((local, origin_path), environment) = capture_config_environment(|xdg, home| {
+            let local = LocalConfig::load(xdg.as_deref(), home.as_deref())
+                .map_err(worker_config_failure)?;
+            Ok((local, worker_origin_path(xdg.as_deref(), home.as_deref())))
+        })?;
+        Ok(Self {
+            pane,
+            local,
+            origin_path,
+            environment,
+        })
+    }
+
+    fn resolve(&self) -> Result<ResolvedSettings<'_>, Failure> {
+        let provider_socket = std::env::var_os(WORKER_PROVIDER_SOCKET_ENV);
+        let mut settings = resolve_worker(
+            self.local.inputs(),
+            &self.environment,
+            &Invocation::default(),
+            None,
+            provider_socket.as_deref().map(Path::new),
+        )
+        .map_err(worker_config_failure)?;
+        apply_saved_worker_origin(&mut settings, self.origin_path.as_deref())?;
+        Ok(settings)
+    }
+}
+
+#[cfg(unix)]
 async fn configured_member_client(actor: &MemberArgs) -> Result<Client, Failure> {
-    configured_member_connection(actor, None)
+    let configuration = MemberConfiguration::capture()?;
+    configured_member_connection(
+        actor,
+        &configuration.pane,
+        &configuration.resolve()?,
+        &mut None,
+    )
+    .await
+}
+
+#[cfg(not(unix))]
+async fn configured_member_client(_: &MemberArgs) -> Result<Client, Failure> {
+    Err(Failure::MemberConnection(
+        ClientError::MemberCredentialRejected,
+    ))
+}
+
+#[cfg(unix)]
+async fn connect_member_for_report(
+    actor: &MemberArgs,
+    pane: &TargetId,
+    settings: &ResolvedSettings<'_>,
+    binding: &mut Option<MemberConnectionBinding>,
+    deadline: tokio::time::Instant,
+) -> Result<Client, Failure> {
+    use std::time::Duration;
+    use tokio::time::{Instant, sleep, timeout_at};
+
+    let mut delay = Duration::from_millis(100);
+    loop {
+        match timeout_at(
+            deadline,
+            configured_member_connection(actor, pane, settings, binding),
+        )
         .await
-        .map(|(client, _)| client)
+        {
+            Ok(Err(
+                Failure::MemberConnection(ClientError::Unavailable | ClientError::DeadlineExceeded)
+                | Failure::MemberPreparationTimedOut,
+            )) => {
+                sleep(delay.min(deadline.saturating_duration_since(Instant::now()))).await;
+                delay = (delay * 2).min(Duration::from_secs(1));
+            }
+            Ok(result) => return result,
+            Err(_) => return Err(Failure::MemberConnection(ClientError::DeadlineExceeded)),
+        }
+        if Instant::now() >= deadline {
+            return Err(Failure::MemberConnection(ClientError::DeadlineExceeded));
+        }
+    }
 }
 
 #[cfg(unix)]
 async fn configured_member_connection(
     actor: &MemberArgs,
-    expected_binding: Option<&MemberConnectionBinding>,
-) -> Result<(Client, MemberConnectionBinding), Failure> {
+    pane: &TargetId,
+    settings: &ResolvedSettings<'_>,
+    verified_binding: &mut Option<MemberConnectionBinding>,
+) -> Result<Client, Failure> {
     let no_binding = || Failure::MemberConnection(ClientError::MemberCredentialRejected);
-    // The pane from the invoking Herdr process is a lookup key. The provider
-    // and the Worker exchange verify the current session and the server seat.
-    let pane = std::env::var("HERDR_PANE_ID")
-        .ok()
-        .filter(|pane| !pane.trim().is_empty())
-        .map(TargetId)
-        .ok_or_else(no_binding)?;
-    let ((local, origin_path), environment) = capture_config_environment(|xdg, home| {
-        let local =
-            LocalConfig::load(xdg.as_deref(), home.as_deref()).map_err(worker_config_failure)?;
-        Ok((local, worker_origin_path(xdg.as_deref(), home.as_deref())))
-    })?;
-    let provider_socket = std::env::var_os(WORKER_PROVIDER_SOCKET_ENV);
-    let mut settings = resolve_worker(
-        local.inputs(),
-        &environment,
-        &Invocation::default(),
-        None,
-        provider_socket.as_deref().map(Path::new),
-    )
-    .map_err(worker_config_failure)?;
     let provider = if settings.worker_provider_socket.is_none() {
         let socket = azami_worker::hook_receipts::socket_path()
             .and_then(|path| azami_worker::hook_receipts::active_provider_socket(&path))
@@ -362,7 +468,7 @@ async fn configured_member_connection(
         None
     }
     .unwrap_or_default();
-    let host = azami_worker::activate_provider(Some(&provider), &settings)
+    let host = azami_worker::activate_provider(Some(&provider), settings)
         .map_err(|_| Failure::MemberConnection(ClientError::Unavailable))?
         .ok_or_else(no_binding)?;
     let deadline =
@@ -375,14 +481,13 @@ async fn configured_member_connection(
         .initial
         .panes
         .iter()
-        .filter(|item| item.target == pane);
+        .filter(|item| &item.target == pane);
     let session = matches
         .next()
         .and_then(|item| item.session.as_ref())
         .filter(|session| !session.id.0.is_empty())
         .filter(|_| matches.next().is_none())
         .ok_or_else(no_binding)?;
-    apply_saved_worker_origin(&mut settings, origin_path.as_deref())?;
     let binding = MemberConnectionBinding {
         origin: settings
             .server_url
@@ -390,32 +495,26 @@ async fn configured_member_connection(
             .ok_or(Failure::MemberConnection(ClientError::InvalidConfiguration))?
             .value
             .to_string(),
-        pane,
+        pane: pane.clone(),
         session: session.id.clone(),
     };
-    if expected_binding.is_some_and(|expected| expected != &binding) {
+    if verified_binding
+        .as_ref()
+        .is_some_and(|expected| expected != &binding)
+    {
         return Err(no_binding());
     }
-    let client = formation_member_client(
-        &settings,
+    // Pin the first locally verified binding before making any Server calls.
+    let binding = verified_binding.get_or_insert(binding);
+    formation_member_client(
+        settings,
         host.as_ref(),
         &actor.run,
         &actor.as_member,
         &binding.pane,
         &binding.session,
     )
-    .await?;
-    Ok((client, binding))
-}
-
-#[cfg(not(unix))]
-async fn configured_member_connection(
-    _: &MemberArgs,
-    _: Option<&MemberConnectionBinding>,
-) -> Result<(Client, MemberConnectionBinding), Failure> {
-    Err(Failure::MemberConnection(
-        ClientError::MemberCredentialRejected,
-    ))
+    .await
 }
 
 async fn run_worker(

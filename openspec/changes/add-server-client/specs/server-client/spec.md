@@ -155,6 +155,12 @@ against the same deployment.
 - **THEN** the retry sends the original command ID and intent unchanged
 - **AND** the server returns its recorded result without applying the command again
 
+#### Scenario: Recover initial Member preparation during server replacement
+
+- **WHEN** Report starts while the server or its Worker observation is temporarily unavailable
+- **THEN** the CLI retries Member preparation for the original binding and sends the original Report with the same command ID
+- **AND** preparation, submission, and recovery use one deadline
+
 #### Scenario: Recover a Report after server replacement
 
 - **WHEN** a wire v1 Report with a command ID loses its response
@@ -162,6 +168,12 @@ against the same deployment.
 - **AND** if the Member token is rejected, the CLI verifies the original local pane and session through the Worker's credential exchange before submitting the same Report
 - **AND** the server returns transient unavailability while the authorized Worker has no current observation, so the CLI can wait for recovery within the same deadline
 - **AND** if the Report was already committed, the server returns its existing report ID without adding a second event or body
+
+#### Scenario: Retry a Report after its recovery deadline
+
+- **WHEN** automatic recovery of a Report with a command ID expires or leaves the outcome unknown
+- **THEN** the CLI marks retry as safe and returns the Report command with the original command ID and arguments
+- **AND** the caller supplies the original Report body on standard input
 
 #### Scenario: Stop after a deadline without a retry guarantee
 

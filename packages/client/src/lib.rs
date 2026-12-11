@@ -568,7 +568,7 @@ impl MemberCredentialExchange {
 /// The outbound delivery subscription for one connected Worker.
 pub struct DeliverySubscription {
     stream:
-        ServerStream<DeliveryBody, azami_protocol::azami::v1::__buffa::view::DeliveryView<'static>>,
+        ServerStream<ObservedBody, azami_protocol::azami::v1::__buffa::view::DeliveryView<'static>>,
     body_ended: Arc<AtomicBool>,
 }
 
@@ -832,10 +832,9 @@ impl ConnectedWorker {
         let options = CallOptions::default().with_header(AUTHORIZATION, self.bearer.clone());
         let body_ended = Arc::new(AtomicBool::new(false));
         let client = WorkerServiceClient::new(
-            DeliveryTransport {
-                origin: self.delivery_transport.clone(),
-                body_ended: Arc::clone(&body_ended),
-            },
+            self.delivery_transport
+                .clone()
+                .observe_body(BodyObservation::EndOrError(Arc::clone(&body_ended))),
             self.client.config().clone(),
         );
         timeout_at(
@@ -860,6 +859,7 @@ enum ReplayPolicy {
     ReadOnly,
     Mutation,
     IdempotentCommand { has_command_id: bool },
+    Report { has_command_id: bool },
 }
 
 impl ReplayPolicy {
@@ -867,7 +867,9 @@ impl ReplayPolicy {
         match self {
             Self::ReadOnly => true,
             Self::Mutation => false,
-            Self::IdempotentCommand { has_command_id } => wire_version == 1 && has_command_id,
+            Self::IdempotentCommand { has_command_id } | Self::Report { has_command_id } => {
+                wire_version == 1 && has_command_id
+            }
         }
     }
 }
@@ -958,7 +960,7 @@ impl Client {
         &self,
         method: Method,
         path: &str,
-    ) -> Result<Response<hyper::body::Incoming>, ClientError> {
+    ) -> Result<Response<ObservedBody>, ClientError> {
         let (transport, _, bearer) = self.prepare()?;
         let mut target = self.origin.clone().into_parts();
         target.path_and_query = Some(
@@ -1376,8 +1378,26 @@ impl Client {
         request: SubmitReportRequest,
         refresh: impl AsyncFn() -> Result<Self, ClientError>,
     ) -> Result<SubmitReportResponse, ClientError> {
+        let policy = ReplayPolicy::Report {
+            has_command_id: !request.command_id.trim().is_empty(),
+        };
+        let deadline = deadline_after(self.unary_budget_for(policy))?;
+        self.submit_report_with_refresh_until(request, deadline, refresh)
+            .await
+    }
+
+    /// Recover a Report within an existing deadline, including when initial
+    /// Member preparation already consumed part of the caller's budget.
+    ///
+    /// The refresh must preserve the original Run, Member, and local binding.
+    pub async fn submit_report_with_refresh_until(
+        &self,
+        request: SubmitReportRequest,
+        deadline: Instant,
+        refresh: impl AsyncFn() -> Result<Self, ClientError>,
+    ) -> Result<SubmitReportResponse, ClientError> {
         let has_command_id = !request.command_id.trim().is_empty();
-        let policy = ReplayPolicy::IdempotentCommand { has_command_id };
+        let policy = ReplayPolicy::Report { has_command_id };
         let send = async |client: &FormationServiceClient<OriginTransport>, options| {
             client
                 .submit_report_with_options(request.clone(), options)
@@ -1386,7 +1406,6 @@ impl Client {
         };
         let mut refreshed = None;
         let mut possibly_committed = false;
-        let deadline = deadline_after(self.unary_budget_for(policy))?;
         retry_unavailable(deadline, async |deadline| {
             let client = refreshed.as_ref().unwrap_or(self);
             let result = client
@@ -1565,13 +1584,26 @@ impl Client {
             .handshake(&handshake, &bearer, deadline, required_capability)
             .await?;
         let replay_safe = policy.permits_replay(wire_version);
+        let response_failed =
+            matches!(policy, ReplayPolicy::Report { .. }).then(|| Arc::new(AtomicBool::new(false)));
+        let transport = match &response_failed {
+            Some(failed) => transport.observe_body(BodyObservation::Error(Arc::clone(failed))),
+            None => transport,
+        };
         let client = FormationServiceClient::new(transport, config);
         let options = call_options(&bearer, deadline)?;
         match timeout_at(deadline, call(&client, options)).await {
             Ok(Ok(response)) => Ok(response),
             Ok(Err(error)) => {
                 let unsent = connect_failed_before_dispatch(&error);
-                let error = classify_error(error);
+                // Connect discards the source of unary body read errors.
+                let error = if error.code == ErrorCode::Internal
+                    && response_failed.is_some_and(|failed| failed.load(Ordering::Relaxed))
+                {
+                    ClientError::Unavailable
+                } else {
+                    classify_error(error)
+                };
                 if error.retry_safe() && !unsent {
                     *possibly_committed = true;
                     if !replay_safe {
@@ -1835,7 +1867,10 @@ fn negotiated_version(response: &HandshakeResponse) -> Result<u32, ClientError> 
 }
 
 #[derive(Clone)]
-struct OriginTransport(HyperClient<HttpsConnector<HttpConnector>, ClientBody>);
+struct OriginTransport {
+    http: HyperClient<HttpsConnector<HttpConnector>, ClientBody>,
+    body_observation: Option<BodyObservation>,
+}
 
 impl OriginTransport {
     #[allow(
@@ -1861,19 +1896,28 @@ impl OriginTransport {
             .build();
         let mut builder = HyperClient::builder(TokioExecutor::new());
         builder.retry_canceled_requests(false);
-        Ok(Self(builder.build(connector)))
+        Ok(Self {
+            http: builder.build(connector),
+            body_observation: None,
+        })
+    }
+
+    fn observe_body(mut self, observation: BodyObservation) -> Self {
+        self.body_observation = Some(observation);
+        self
     }
 }
 
 impl ClientTransport for OriginTransport {
-    type ResponseBody = hyper::body::Incoming;
+    type ResponseBody = ObservedBody;
     type Error = ConnectError;
 
     fn send(
         &self,
         request: Request<ClientBody>,
     ) -> BoxFuture<'static, Result<Response<Self::ResponseBody>, Self::Error>> {
-        let pending_response = self.0.request(request);
+        let pending_response = self.http.request(request);
+        let observation = self.body_observation.clone();
         Box::pin(async move {
             let response = pending_response.await.map_err(|error| {
                 ConnectError::unavailable_from_transport("Connection failed", error)
@@ -1882,41 +1926,23 @@ impl ClientTransport for OriginTransport {
                 return Err(ConnectError::invalid_argument("Redirect rejected")
                     .with_source(ClientError::EndpointRejected));
             }
-            Ok(response)
+            Ok(response.map(|body| ObservedBody { body, observation }))
         })
     }
 }
 
 #[derive(Clone)]
-struct DeliveryTransport {
-    origin: OriginTransport,
-    body_ended: Arc<AtomicBool>,
+enum BodyObservation {
+    Error(Arc<AtomicBool>),
+    EndOrError(Arc<AtomicBool>),
 }
 
-impl ClientTransport for DeliveryTransport {
-    type ResponseBody = DeliveryBody;
-    type Error = ConnectError;
-
-    fn send(
-        &self,
-        request: Request<ClientBody>,
-    ) -> BoxFuture<'static, Result<Response<Self::ResponseBody>, Self::Error>> {
-        let response = self.origin.send(request);
-        let body_ended = Arc::clone(&self.body_ended);
-        Box::pin(async move {
-            Ok(response
-                .await?
-                .map(|body| DeliveryBody { body, body_ended }))
-        })
-    }
-}
-
-struct DeliveryBody {
+struct ObservedBody {
     body: Incoming,
-    body_ended: Arc<AtomicBool>,
+    observation: Option<BodyObservation>,
 }
 
-impl Body for DeliveryBody {
+impl Body for ObservedBody {
     type Data = <Incoming as Body>::Data;
     type Error = <Incoming as Body>::Error;
 
@@ -1926,8 +1952,15 @@ impl Body for DeliveryBody {
     ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
         let this = self.get_mut();
         let frame = Pin::new(&mut this.body).poll_frame(cx);
-        if matches!(frame, Poll::Ready(None | Some(Err(_)))) {
-            this.body_ended.store(true, Ordering::Relaxed);
+        match (&this.observation, &frame) {
+            (
+                Some(BodyObservation::Error(flag) | BodyObservation::EndOrError(flag)),
+                Poll::Ready(Some(Err(_))),
+            )
+            | (Some(BodyObservation::EndOrError(flag)), Poll::Ready(None)) => {
+                flag.store(true, Ordering::Relaxed);
+            }
+            _ => {}
         }
         frame
     }

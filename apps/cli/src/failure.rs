@@ -83,6 +83,10 @@ pub enum Failure {
     OperatorConnection(ClientError),
     MemberConnection(ClientError),
     MemberPreparationTimedOut,
+    ReportRetry {
+        error: ClientError,
+        retry_command: String,
+    },
     RunWrite {
         error: ClientError,
         subcommand: &'static str,
@@ -293,6 +297,15 @@ impl Failure {
                     RecoveryAction::InspectConfiguration => "azami config explain",
                 })
             }
+            Self::ReportRetry {
+                error,
+                retry_command,
+            } => (
+                error.code(),
+                true,
+                retry_command.as_str(),
+                error.exit_code(),
+            ),
             Self::RunWrite {
                 error,
                 inspect_command: Some(command),

@@ -250,7 +250,10 @@ async fn worker_classifies_goaway_for_an_unprocessed_stream_as_unavailable() {
         .build();
     let mut http = HyperClient::builder(TokioExecutor::new());
     http.http2_only(true).retry_canceled_requests(false);
-    let transport = OriginTransport(http.build(connector));
+    let transport = OriginTransport {
+        http: http.build(connector),
+        body_observation: None,
+    };
     let request = http::Request::post(format!(
         "http://{address}/azami.v1.WorkerService/SubscribeDeliveries"
     ))

@@ -2620,9 +2620,12 @@ mod worker_connection {
         let (preparation, preparation_before_worker) = tokio::sync::oneshot::channel();
         let replacing = Arc::new(AtomicBool::new(false));
         let proxy_replacing = Arc::clone(&replacing);
+        let lose_report_responses = Arc::new(AtomicBool::new(false));
+        let proxy_lose_report_responses = Arc::clone(&lose_report_responses);
         let backend = fixture.listeners.api_address();
         let proxy = tokio::spawn(async move {
             use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+            let mut reject_initial_preparation = true;
             let mut committed = Some(committed);
             let mut unavailable = Some(unavailable);
             let mut preparation = Some(preparation);
@@ -2652,6 +2655,13 @@ mod worker_connection {
                 }
                 let mut body = vec![0; length];
                 frontend.read_exact(&mut body).await.unwrap();
+                if reject_initial_preparation
+                    && headers.starts_with("POST /azami.v1.WorkerService/PrepareMemberCredential ")
+                {
+                    reject_initial_preparation = false;
+                    frontend.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+                    continue;
+                }
                 if proxy_replacing.load(Ordering::Acquire) {
                     frontend.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
                     if let Some(unavailable) = unavailable.take() {
@@ -2665,11 +2675,21 @@ mod worker_connection {
                 upstream.write_all(&body).await.unwrap();
                 let mut response = Vec::new();
                 upstream.read_to_end(&mut response).await.unwrap();
-                if headers.starts_with("POST /azami.v1.FormationService/SubmitReport ")
-                    && let Some(committed) = committed.take()
-                {
+                let is_report =
+                    headers.starts_with("POST /azami.v1.FormationService/SubmitReport ");
+                if is_report && proxy_lose_report_responses.load(Ordering::Acquire) {
+                    assert!(response.starts_with(b"HTTP/1.1 200 "), "{response:?}");
+                    continue;
+                }
+                if is_report && let Some(committed) = committed.take() {
                     assert!(response.starts_with(b"HTTP/1.1 200 "), "{response:?}");
                     proxy_replacing.store(true, Ordering::Release);
+                    frontend
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Type: application/proto\r\nContent-Length: 2\r\nConnection: close\r\n\r\n\x00",
+                        )
+                        .await
+                        .unwrap();
                     drop(frontend);
                     committed.send(()).unwrap();
                 } else {
@@ -2688,23 +2708,20 @@ mod worker_connection {
             }
         });
 
-        let mut reported = invoke(
-            "review-pane",
-            &[
-                "report",
-                "--run",
-                run,
-                "--as-member",
-                "reviewer",
-                "--assignment",
-                "assignment:assign-fixture",
-                "--kind",
-                "result",
-                "--command-id",
-                "report-fixture",
-            ],
-            Some("Review complete"),
-        );
+        let report_args = [
+            "report",
+            "--run",
+            run,
+            "--as-member",
+            "reviewer",
+            "--assignment",
+            "assignment:assign-fixture",
+            "--kind",
+            "result",
+            "--command-id",
+            "report-fixture",
+        ];
+        let mut reported = invoke("review-pane", &report_args, Some("Review complete"));
         tokio::select! {
             received = timeout(Duration::from_secs(5), response_lost) => {
                 received.expect("the Report should reach the original server").unwrap();
@@ -2751,6 +2768,37 @@ mod worker_connection {
             .await
             .expect("the original Report invocation must recover")
             .unwrap();
+        assert!(reported.status.success(), "{reported:?}");
+        assert!(String::from_utf8_lossy(&reported.stdout).contains("report:report-fixture"));
+
+        // Lose every reply after dispatch to exercise the recovery diagnostic.
+        lose_report_responses.store(true, Ordering::Release);
+        fixture.directory.write(
+            "xdg/azami/config.toml",
+            &format!(
+                "version = 1\nserver_url = '{proxy_origin}'\n[client]\nunary_deadline_ms = 1500\n"
+            ),
+        );
+        let exhausted = timeout(
+            Duration::from_secs(5),
+            invoke("review-pane", &report_args, Some("Review complete")),
+        )
+        .await
+        .expect("Report recovery must use the original deadline")
+        .unwrap();
+        assert_eq!(exhausted.status.code(), Some(7), "{exhausted:?}");
+        let diagnostic = String::from_utf8(exhausted.stderr).unwrap();
+        let next = format!(
+            r#""next_commands":["azami report --run='{run}' --as-member='reviewer' --assignment='assignment:assign-fixture' --kind=result --command-id='report-fixture'"]"#
+        );
+        for field in [
+            r#""code":"client_deadline_exceeded""#,
+            r#""retry_safe":true"#,
+            &next,
+        ] {
+            assert!(diagnostic.contains(field), "{diagnostic}");
+        }
+        assert!(!diagnostic.contains("Review complete"), "{diagnostic}");
         proxy.abort();
         assert!(proxy.await.unwrap_err().is_cancelled());
         fixture.directory.write(
@@ -2760,8 +2808,6 @@ mod worker_connection {
                 fixture.origin
             ),
         );
-        assert!(reported.status.success(), "{reported:?}");
-        assert!(String::from_utf8_lossy(&reported.stdout).contains("report:report-fixture"));
 
         let status = invoke(
             "review-pane",

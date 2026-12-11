@@ -647,7 +647,12 @@ impl ReportArgs {
         language: Language,
     ) -> Result<(), Failure> {
         self.execute_with(
-            async |request| client.submit_report(request).await,
+            async |request| {
+                client
+                    .submit_report(request)
+                    .await
+                    .map_err(Failure::MemberConnection)
+            },
             input,
             output,
             json,
@@ -659,7 +664,7 @@ impl ReportArgs {
     /// Read Report input once and submit the resolved command.
     pub async fn execute_with(
         self,
-        submit: impl AsyncFnOnce(SubmitReportRequest) -> Result<SubmitReportResponse, ClientError>,
+        submit: impl AsyncFnOnce(SubmitReportRequest) -> Result<SubmitReportResponse, Failure>,
         mut input: impl Read,
         output: impl Write,
         json: bool,
@@ -673,23 +678,40 @@ impl ReportArgs {
             return Err(Failure::ReportInput);
         }
         let id = self.command_id.unwrap_or_else(|| new_command_id("report"));
-        let kind = match self.kind {
-            ReportType::Progress => ReportKind::Progress,
-            ReportType::Result => ReportKind::Result,
+        let (kind, kind_arg) = match self.kind {
+            ReportType::Progress => (ReportKind::Progress, "progress"),
+            ReportType::Result => (ReportKind::Result, "result"),
         };
         let result = submit(SubmitReportRequest {
             command_id: id.clone(),
-            assignment_id: self.assignment,
+            assignment_id: self.assignment.clone(),
             kind: kind.into(),
             body,
             ..Default::default()
         })
         .await
-        .map_err(|error| Failure::RunWrite {
-            error,
-            subcommand: "report",
-            command_id: Some(id.clone()),
-            inspect_command: Some(self.actor.status_command()),
+        .map_err(|failure| match failure {
+            Failure::MemberConnection(
+                error @ (ClientError::Unavailable
+                | ClientError::DeadlineExceeded
+                | ClientError::OutcomeUnknown),
+            ) if !id.trim().is_empty() => Failure::ReportRetry {
+                error,
+                retry_command: format!(
+                    "azami report --run={} --as-member={} --assignment={} --kind={kind_arg} --command-id={}",
+                    shell_argument(&self.actor.run),
+                    shell_argument(&self.actor.as_member),
+                    shell_argument(&self.assignment),
+                    shell_argument(&id)
+                ),
+            },
+            Failure::MemberConnection(error) => Failure::RunWrite {
+                error,
+                subcommand: "report",
+                command_id: Some(id.clone()),
+                inspect_command: Some(self.actor.status_command()),
+            },
+            failure => failure,
         })?;
         write_recorded_command_result(
             output,
