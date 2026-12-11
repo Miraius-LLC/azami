@@ -418,14 +418,21 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
-    async fn connects_and_migrates_postgres() {
+    async fn postgres_connects_and_migrates() {
         let url = super::test_postgres_url("AZAMI_TEST_POSTGRES_URL")
             .expect("The PostgreSQL storage tests need a validated disposable database URL.");
-        let storage = Storage::connect(&url).await.unwrap();
-        let crate::Pool::Postgres(pool) = &storage.pool else {
-            panic!("The CI database URL must select the PostgreSQL adapter.");
+        let options: PgConnectOptions = url.parse().expect("Expected a PostgreSQL URL");
+        let setup = super::connect(&url).await.unwrap();
+        sqlx::query("CREATE SCHEMA azami_migration_contract")
+            .execute(&setup)
+            .await
+            .unwrap();
+
+        let pool = schema_pool(&options, "azami_migration_contract").await;
+        crate::migration_tests::ledger_cases!(&pool, &MIGRATIONS, migrate_with);
+        let storage = Storage {
+            pool: crate::Pool::Postgres(pool),
         };
-        crate::migration_tests::ledger_cases!(pool, &MIGRATIONS, migrate_with);
         storage
             .migrate(MigrationMode::Startup {
                 budget: Duration::from_secs(10),
