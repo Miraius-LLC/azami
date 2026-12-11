@@ -91,10 +91,12 @@ impl MemberAuthFailure {
     }
 }
 
+#[cfg_attr(test, derive(Clone))]
 struct MemberSeatSnapshot {
     binding: MemberBinding,
     role: RoleId,
     ended: bool,
+    run: Run,
     sequence: i64,
 }
 
@@ -104,11 +106,11 @@ impl MemberSeatSnapshot {
             .or_else(|| MemberBinding::ended_coordinator(run, member))
     }
 
-    fn matches(&self, run: &Run) -> bool {
-        let member = MemberId(self.binding.member_id.clone());
-        run.is_ended() == self.ended
-            && run.member_role(&member) == Some(&self.role)
-            && Self::eligible_binding(run, &member).as_ref() == Some(&self.binding)
+    fn matches(run: &Run, binding: &MemberBinding, role: &RoleId, ended: bool) -> bool {
+        let member = MemberId(binding.member_id.clone());
+        run.is_ended() == ended
+            && run.member_role(&member) == Some(role)
+            && Self::eligible_binding(run, &member).as_ref() == Some(binding)
     }
 }
 
@@ -318,6 +320,7 @@ impl WorkerTransport {
             binding,
             role,
             ended: run.is_ended(),
+            run,
             sequence,
         })
     }
@@ -325,17 +328,20 @@ impl WorkerTransport {
     async fn with_current_member_seat<T>(
         &self,
         (origin, digest): (&str, [u8; 32]),
-        snapshot: &MemberSeatSnapshot,
-        operation: impl FnOnce(&str, &ObservationProjection) -> Result<T, ConnectError> + Send,
+        snapshot: MemberSeatSnapshot,
+        operation: impl FnOnce(&MemberBinding, &str, &ObservationProjection) -> Result<T, ConnectError>
+        + Send,
     ) -> Result<T, ConnectError> {
         let seat = &snapshot.binding;
         self.storage
             .with_member_credential_snapshot(
-                (&RunId(seat.run_id.clone()), snapshot.sequence),
+                (snapshot.run, snapshot.sequence),
                 &seat.node_id,
                 origin,
                 &digest,
-                |current| snapshot.matches(current),
+                |current| {
+                    MemberSeatSnapshot::matches(current, seat, &snapshot.role, snapshot.ended)
+                },
                 || {
                     let observation_unavailable =
                         || ConnectError::unavailable("The Worker observation is not ready");
@@ -344,7 +350,7 @@ impl WorkerTransport {
                             if !projection.is_current() {
                                 return Err(observation_unavailable());
                             }
-                            operation(generation, projection)
+                            operation(seat, generation, projection)
                         })
                         .ok_or_else(observation_unavailable)?
                 },
@@ -650,12 +656,11 @@ impl WorkerService for WorkerTransport {
             .lock()
             .expect("Member credentials mutex")
             .prune_expired(std::time::Instant::now());
-        let seat = &snapshot.binding;
         let (revision, proof) = self
             .with_current_member_seat(
                 request_credential(&ctx)?,
-                &snapshot,
-                |generation, projection| {
+                snapshot,
+                |seat, generation, projection| {
                     let pending = PendingMemberCredential::prepare(&node, seat, projection)
                         .ok_or_else(member_binding_rejected)?;
                     let revision = MemberCredentialRevision {
@@ -706,12 +711,11 @@ impl WorkerService for WorkerTransport {
             .into_option()
             .ok_or_else(member_binding_rejected)?;
         let snapshot = self.current_member_seat(&node, binding).await?;
-        let seat = &snapshot.binding;
         let token = self
             .with_current_member_seat(
                 request_credential(&ctx)?,
-                &snapshot,
-                |generation, projection| {
+                snapshot,
+                |seat, generation, projection| {
                     if generation != revision.connection_generation {
                         return Err(member_binding_rejected());
                     }
@@ -2659,6 +2663,10 @@ id = 'worker'
             .unwrap();
 
         let reviewer_preparation = prepare(other_binding.clone()).await;
+        let reviewer_snapshot = transport
+            .current_member_seat("node", other_binding.clone())
+            .await
+            .unwrap();
         let reviewer = exchange(worker, &reviewer_preparation, other_binding)
             .send()
             .await
@@ -2827,9 +2835,19 @@ id = 'worker'
             .unwrap();
         assert_eq!(accepted.status(), StatusCode::OK, "{accepted:?}");
         transport
-            .with_current_member_seat((&origin, digest(worker)), &snapshot, |_, _| Ok(()))
+            .with_current_member_seat(
+                (&origin, digest(worker)),
+                snapshot.clone(),
+                |_, _, _| Ok(()),
+            )
             .await
             .unwrap();
+        let vacated: Result<(), _> = transport
+            .with_current_member_seat((&origin, digest(worker)), reviewer_snapshot, |_, _, _| {
+                panic!("the vacated Member must never reach credential issuance")
+            })
+            .await;
+        assert_eq!(vacated.unwrap_err().code, member_binding_rejected().code);
 
         let accepted = unary("FormationService/EndRun", coordinator)
             .body(end)
@@ -2852,7 +2870,7 @@ id = 'worker'
             })
         );
         let stale_seat: Result<(), _> = transport
-            .with_current_member_seat((&origin, digest(worker)), &snapshot, |_, _| {
+            .with_current_member_seat((&origin, digest(worker)), snapshot.clone(), |_, _, _| {
                 panic!("an expired seat must never reach credential issuance")
             })
             .await;
@@ -2916,7 +2934,7 @@ id = 'worker'
                 .unwrap()
         );
         let revoked: Result<(), _> = transport
-            .with_current_member_seat((&origin, digest(worker)), &snapshot, |_, _| {
+            .with_current_member_seat((&origin, digest(worker)), snapshot, |_, _, _| {
                 panic!("a revoked Worker must never reach credential issuance")
             })
             .await;
@@ -3421,7 +3439,9 @@ id = 'lead'
             Assignment, AssignmentId, FormationDefinition, ReportId, ReportKind, RoleId, RunEvent,
             RunStart, RunTransition, SeatBinding, SeatingActor, SeatingChange,
         };
-        use azami_protocol::azami::v1::{DeliveryReceipt, RecordDeliveryReceiptResponseOwnedView};
+        use azami_protocol::azami::v1::{
+            DeliveryReceipt, ObservationSnapshot, RecordDeliveryReceiptResponseOwnedView,
+        };
         use azami_storage::{LedgerActor, MigrationMode, NewLedgerEvent};
 
         let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
@@ -3501,7 +3521,7 @@ id = 'lead'
                 &coordinator,
                 Assignment {
                     id: assignment.clone(),
-                    member,
+                    member: member.clone(),
                     summary: "Check the example".into(),
                     touching: vec![],
                     acceptance: vec!["The example runs".into()],
@@ -3611,6 +3631,7 @@ id = 'lead'
             vec![
                 WORKER_DELIVERY_INPUT_CAPABILITY.into(),
                 WORKER_DELIVERY_OFFERS_CAPABILITY.into(),
+                WORKER_OBSERVATIONS_CAPABILITY.into(),
             ],
         );
         let begin = |session_id: &str| {
@@ -3680,6 +3701,78 @@ id = 'lead'
             let ended = begin("session").await.unwrap();
             assert_eq!(ended.status(), StatusCode::BAD_REQUEST);
             assert!(ended.text().await.unwrap().contains("run_ended"));
+
+            transport
+                .connections
+                .report_observations(
+                    "node",
+                    ReportObservationsRequest {
+                        connection_generation: "before".into(),
+                        sequence: 1,
+                        report: Some(report_observations_request::Report::Snapshot(Box::new(
+                            ObservationSnapshot {
+                                panes: vec![ObservedPane {
+                                    pane_id: "pane".into(),
+                                    session: ObservedSession {
+                                        session_id: "session".into(),
+                                        ..Default::default()
+                                    }
+                                    .into(),
+                                    ..Default::default()
+                                }],
+                                ..Default::default()
+                            },
+                        ))),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let late_receipt = |command_id| DeliveryCommand {
+                command_id,
+                delivery: &delivery,
+                occurred_at: 5,
+            };
+            transport
+                .lifecycle
+                .record_delivery_receipt(
+                    "node",
+                    &late_receipt("received-after-end"),
+                    None,
+                    DeliveryReceiptEvidence::PaneHandoff,
+                )
+                .await
+                .unwrap();
+            let snapshot = transport
+                .current_member_seat(
+                    "node",
+                    MemberCredentialBinding {
+                        run_id: run.0.clone(),
+                        member_id: member.0,
+                        pane_id: "pane".into(),
+                        session_id: "session".into(),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+            assert!(snapshot.ended);
+            transport
+                .lifecycle
+                .record_delivery_receipt(
+                    "node",
+                    &late_receipt("turn-started-after-end"),
+                    None,
+                    DeliveryReceiptEvidence::AgentHook(DeliveryHookEvidence {
+                        session_id: "native-session".into(),
+                        token_digest: [7; 32],
+                    }),
+                )
+                .await
+                .unwrap();
+            transport
+                .with_current_member_seat((&origin, digest(credential)), snapshot, |_, _, _| Ok(()))
+                .await
+                .unwrap();
             server.abort();
             assert!(server.await.unwrap_err().is_cancelled());
             return;

@@ -776,6 +776,7 @@ impl Storage {
     }
 
     /// Runs a bounded Member credential operation under the ledger writer lock.
+    /// Supply the Run and sequence from the same committed read.
     /// If the Run has advanced, the seat predicate must confirm the Member
     /// still holds the eligible seat from the supplied snapshot.
     /// Both callbacks must finish synchronously and must never access storage.
@@ -784,13 +785,14 @@ impl Storage {
     /// Returns a changed seat, rejected Worker credential, or ledger failure.
     pub async fn with_member_credential_snapshot<T>(
         &self,
-        (run, sequence): (&RunId, i64),
+        (mut snapshot, sequence): (Run, i64),
         node: &str,
         origin: &str,
         worker_digest: &[u8; 32],
         seat_matches: impl FnOnce(&Run) -> bool + Send,
         issue: impl FnOnce() -> T + Send,
     ) -> Result<T, LedgerError> {
+        let run = snapshot.id().clone();
         let mut transaction = self.begin_ledger_write().await?;
         let outcome = async {
             crate::workers::require_worker(&mut transaction, node, origin, worker_digest).await?;
@@ -815,14 +817,10 @@ impl Storage {
                 return Err(LedgerError::SeatBindingChanged);
             };
             if current > sequence {
-                let events: Vec<_> =
-                    read_run_events_through(transaction.connection(), run, current)
-                        .await?
-                        .into_iter()
-                        .map(|stored| stored.entry.event)
-                        .collect();
-                let current = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
-                if !seat_matches(&current) {
+                let advanced =
+                    advance_credential_snapshot(&mut transaction, &mut snapshot, sequence, current)
+                        .await?;
+                if !seat_matches(advanced.as_ref().unwrap_or(&snapshot)) {
                     return Err(LedgerError::SeatBindingChanged);
                 }
             }
@@ -1116,7 +1114,7 @@ impl Storage {
     /// event has unsupported or invalid lifecycle data.
     pub async fn read_run_events(&self, run: &RunId) -> Result<Vec<LedgerEvent>, LedgerError> {
         match &self.pool {
-            Pool::Sqlite(pool) => read(pool, run, i64::MAX).await,
+            Pool::Sqlite(pool) => read(pool, run, i64::MIN, i64::MAX).await,
             Pool::Postgres(_) => {
                 let mut transaction = self.begin_ledger_read().await?;
                 let outcome =
@@ -2880,21 +2878,69 @@ impl EventRow {
     }
 }
 
-const READ_THROUGH: &str =
+/// Applies ordinary progress in place, or returns a replacement from full replay.
+async fn advance_credential_snapshot(
+    transaction: &mut LedgerWriteTx,
+    snapshot: &mut Run,
+    sequence: i64,
+    current: i64,
+) -> Result<Option<Run>, LedgerError> {
+    let tail = read_run_events_range(
+        transaction.connection(),
+        snapshot.id(),
+        sequence + 1,
+        current,
+    )
+    .await?;
+    if tail.last().map(|stored| stored.sequence) != Some(current) {
+        return Err(LedgerError::InvalidEvent);
+    }
+    if tail.iter().all(|stored| {
+        matches!(
+            stored.entry.event.transition,
+            RunTransition::IssueAssignment { .. }
+                | RunTransition::HandoverAssignment { .. }
+                | RunTransition::AcknowledgeAssignment { .. }
+                | RunTransition::RecordReport { .. }
+                | RunTransition::CloseAssignment { .. }
+        )
+    }) {
+        for stored in tail {
+            snapshot
+                .apply(&stored.entry.event)
+                .map_err(|_| LedgerError::InvalidEvent)?;
+        }
+        return Ok(None);
+    }
+    // Seating batches and compatible historical transitions require the full
+    // replay rules. Only ordinary work updates use the incremental path.
+    let events: Vec<_> = read_run_events_through(transaction.connection(), snapshot.id(), current)
+        .await?
+        .into_iter()
+        .map(|stored| stored.entry.event)
+        .collect();
+    Run::replay(&events)
+        .map(Some)
+        .map_err(|_| LedgerError::InvalidEvent)
+}
+
+const READ_RANGE: &str =
     "SELECT sequence, event_id, run_id, assignment_id, event_type, schema_version,
         occurred_at, source_at, actor_member_id, actor_role_id, actor_session_id, node_id,
         command_id, causation_id, transition, actor_kind, actor_operator_id
      FROM azami_ledger_events
-     WHERE run_id = $1 AND sequence <= $2
+     WHERE run_id = $1 AND sequence >= $2 AND sequence <= $3
      ORDER BY sequence";
 
 async fn read<'c>(
     executor: impl SqliteExecutor<'c>,
     run: &RunId,
+    first_sequence: i64,
     last_sequence: i64,
 ) -> Result<Vec<LedgerEvent>, LedgerError> {
-    let rows = sqlx::query_as(READ_THROUGH)
+    let rows = sqlx::query_as(READ_RANGE)
         .bind(&run.0)
+        .bind(first_sequence)
         .bind(last_sequence)
         .fetch_all(executor)
         .await
@@ -2908,11 +2954,23 @@ pub(crate) async fn read_run_events_through(
     run: &RunId,
     last_sequence: i64,
 ) -> Result<Vec<LedgerEvent>, LedgerError> {
+    read_run_events_range(connection, run, i64::MIN, last_sequence).await
+}
+
+async fn read_run_events_range(
+    connection: LedgerConnection<'_>,
+    run: &RunId,
+    first_sequence: i64,
+    last_sequence: i64,
+) -> Result<Vec<LedgerEvent>, LedgerError> {
     match connection {
-        LedgerConnection::Sqlite(connection) => read(connection, run, last_sequence).await,
+        LedgerConnection::Sqlite(connection) => {
+            read(connection, run, first_sequence, last_sequence).await
+        }
         LedgerConnection::Postgres(connection) => {
-            let rows = sqlx::query_as(READ_THROUGH)
+            let rows = sqlx::query_as(READ_RANGE)
                 .bind(&run.0)
+                .bind(first_sequence)
                 .bind(last_sequence)
                 .fetch_all(connection)
                 .await
@@ -3258,8 +3316,20 @@ async fn postgres_worker_delivery_fence_and_credentials() {
 }
 
 #[cfg(test)]
+fn credential_fixture_snapshot(history: &[LedgerEvent]) -> (Run, i64) {
+    let events: Vec<_> = history
+        .iter()
+        .map(|stored| stored.entry.event.clone())
+        .collect();
+    (
+        Run::replay(&events).unwrap(),
+        history.last().unwrap().sequence,
+    )
+}
+
+#[cfg(test)]
 async fn worker_delivery_fence_contract(storage: Storage) {
-    use azami_formation::{Assignment, DeliveryHookEvidence};
+    use azami_formation::{Assignment, DeliveryHookEvidence, Report, ReportId, ReportKind};
 
     storage
         .migrate(crate::MigrationMode::Explicit)
@@ -3379,31 +3449,66 @@ async fn worker_delivery_fence_contract(storage: Storage) {
     }
     write.finish(Ok(())).await.unwrap();
 
-    let seat_sequence = storage
-        .read_run_events(&run)
-        .await
-        .unwrap()
-        .last()
-        .unwrap()
-        .sequence;
-    let assign = event(
-        "worker-fence-assign",
-        LedgerActor {
-            member: Some(member.clone()),
-            role: Some(role.clone()),
-            session_id: Some(binding.session_id.clone()),
-        },
-        RunTransition::IssueAssignment {
-            by: member.clone(),
-            assignment: Assignment {
-                id: AssignmentId("worker-fence-assignment".into()),
-                member: member.clone(),
-                summary: "Check the Worker fence".into(),
-                touching: vec![],
-                acceptance: vec!["Admit input once".into()],
+    let initial = credential_fixture_snapshot(&storage.read_run_events(&run).await.unwrap());
+    let actor = LedgerActor {
+        member: Some(member.clone()),
+        role: Some(role.clone()),
+        session_id: Some(binding.session_id.clone()),
+    };
+    let assignment = |id: &str, assignment_id: &str| {
+        event(
+            id,
+            actor.clone(),
+            RunTransition::IssueAssignment {
+                by: member.clone(),
+                assignment: Assignment {
+                    id: AssignmentId(assignment_id.into()),
+                    member: member.clone(),
+                    summary: "Check the Worker fence".into(),
+                    touching: vec![],
+                    acceptance: vec!["Admit input once".into()],
+                },
             },
-        },
-    );
+        )
+    };
+    let mut checkpoints = vec![initial];
+    let progress = [
+        assignment("worker-fence-progress", "progress"),
+        event(
+            "worker-fence-report",
+            actor.clone(),
+            RunTransition::RecordReport {
+                assignment: AssignmentId("progress".into()),
+                report: Report {
+                    id: ReportId("progress-report".into()),
+                    kind: ReportKind::Progress,
+                    by: member.clone(),
+                },
+            },
+        ),
+        assignment("worker-fence-next", "next"),
+    ];
+    for entry in progress {
+        storage
+            .append_bound_member_command(&entry, &binding)
+            .await
+            .unwrap();
+        let expected = credential_fixture_snapshot(&storage.read_run_events(&run).await.unwrap());
+        let mut transaction = storage.begin_ledger_write().await.unwrap();
+        for (snapshot, sequence) in &checkpoints {
+            let mut actual = snapshot.clone();
+            let replacement =
+                advance_credential_snapshot(&mut transaction, &mut actual, *sequence, expected.1)
+                    .await
+                    .unwrap();
+            assert!(replacement.is_none());
+            assert_eq!(actual, expected.0);
+        }
+        transaction.finish(Ok(())).await.unwrap();
+        checkpoints.push(expected);
+    }
+
+    let assign = assignment("worker-fence-assign", "worker-fence-assignment");
     storage
         .append_assignment_fenced_delivery(&assign, &binding, |_, _| {
             Ok(("generation".into(), true))
@@ -3418,7 +3523,7 @@ async fn worker_delivery_fence_contract(storage: Storage) {
     assert_eq!(
         storage
             .with_member_credential_snapshot(
-                (&run, seat_sequence),
+                checkpoints[0].clone(),
                 &binding.node_id,
                 origin,
                 &digest,
@@ -3479,10 +3584,22 @@ async fn worker_delivery_fence_contract(storage: Storage) {
         )
         .await
         .unwrap();
+    let bound = credential_fixture_snapshot(&storage.read_run_events(&run).await.unwrap());
+    assert_eq!(bound.1, saved.sequences[0]);
+    let mut transaction = storage.begin_ledger_write().await.unwrap();
+    for (snapshot, sequence) in &checkpoints {
+        let mut actual = snapshot.clone();
+        let replacement =
+            advance_credential_snapshot(&mut transaction, &mut actual, *sequence, bound.1)
+                .await
+                .unwrap();
+        assert_eq!(replacement.as_ref(), Some(&bound.0));
+    }
+    transaction.finish(Ok(())).await.unwrap();
     assert_eq!(
         storage
             .with_member_credential_snapshot(
-                (&run, saved.sequences[0]),
+                bound,
                 &binding.node_id,
                 origin,
                 &digest,
@@ -3782,6 +3899,8 @@ async fn rejected_ledger_writes_wait_for_writer_rollback() {
                 },
             )
         };
+        let before_close =
+            credential_fixture_snapshot(&storage.read_run_events(&run).await.unwrap());
         storage
             .append_bound_member_command(&close("close", assignment.clone()), &binding)
             .await
@@ -3834,7 +3953,7 @@ async fn rejected_ledger_writes_wait_for_writer_rollback() {
             let (returned_early, rejection) = observe_rollback(
                 &pool,
                 storage.with_member_credential_snapshot(
-                    (&run, 0),
+                    before_close.clone(),
                     "node",
                     origin,
                     &digest,
