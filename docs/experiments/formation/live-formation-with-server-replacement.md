@@ -28,7 +28,7 @@ CLI entry point. It used `--help` to find the available operations.
 The Operator started the Run and seated all three agents. The coordinator
 issued both Assignments through the CLI. Each Member implemented its task,
 ran the standard-library unit tests, committed its two files, and submitted
-one result report. Each agent transcript contained one input for its
+one result report. Each Member transcript contained one input for its
 Delivery. Each Delivery produced one `turn_started` Receipt from
 `agent_hook`.
 
@@ -37,11 +37,15 @@ Delivery. Each Delivery produced one `turn_started` Receipt from
 | Normalize label case and whitespace in Python | 6 unit tests passed | 2.70 s | 35.05 s | 9 min 8.69 s |
 | Split a length into bounded half-open ranges in Python | 6 unit tests passed | 1.14 s | 44.39 s | 9 min 23.79 s |
 
-These are single wall-clock observations from the agent transcripts and
-Ledger timestamps. The final interval includes the replacement, the
-pause before resuming the coordinator, and its permission prompts.
-Preparation and seating were outside those intervals. The Operator
-confirmed Run end 23.52 s after the second close confirmation.
+These are single wall-clock observations. The assign calls are timed
+from the coordinator's transcript, the Receipts from the server Ledger,
+and the report and close confirmations from the respective CLI results.
+The confirmations for the macOS Member came from a separate host.
+Clock offsets between hosts were not measured, so cross-host intervals
+are approximate. The final column includes the replacement, the pause
+before resuming the coordinator, and its permission prompts. Preparation
+and seating were outside those intervals. The Operator confirmed Run end
+23.52 s after the second close confirmation.
 The final status showed the Run ended, zero open Assignments, zero pending
 Deliveries, and the original two Receipts. An independent fixture check
 confirmed the file scope of both commits and reran both sets of six tests.
@@ -51,7 +55,7 @@ confirmed the file scope of both commits and reran both sets of six tests.
 The coordinator paused before closing either Assignment. The VM
 replacement reached readiness 9.00 s after the stop request, including
 backup. The VM-side comparison across the switch found the same
-18 Events and 29 rows for this Run. The CLI showed Ledger sequence 131,
+18 Events and 29 Ledger rows for this Run. The CLI showed Ledger sequence 131,
 two open Assignments, and both Receipts after readiness.
 
 The Worker connection logs recorded 6.452 s of disconnection on Linux
@@ -70,8 +74,12 @@ operator corrected launch environment variables and relaunched test
 processes when the expected CLI path or session identity was missing.
 The Operator performed the planned Run start and end.
 
-The coordinator displayed seven shell permission prompts in total. Each
-approved command received one-time permission.
+The fixture's permission log records seven coordinator shell prompts.
+It captured one refusal before replacement and six one-time approvals
+after replacement. The earlier help and assignment calls are visible in
+the coordinator transcript without matching prompts in the permission
+log. The log counts recorded interventions, and does not establish
+whether any additional prompts appeared during setup or dispatch.
 
 | Prompt | Count | Decision |
 | --- | ---: | --- |
@@ -81,10 +89,11 @@ approved command received one-time permission.
 | Close each original Assignment | 2 | Approved |
 
 The coordinator had been given an absolute CLI path and used a shell
-variable to shorten it. After the first denial, the operator prompted it
-to call the CLI directly with `--as-member lead`. Direct calls completed
-both Assignments. After the switch, the coordinator used the bare `azami`
-command from the fixture's `PATH` for report reads and close.
+variable to shorten it. After declining the compound status check, the
+fixture operator prompted it to call the CLI directly with
+`--as-member lead`. The coordinator then issued both Assignments before
+the switch. After the switch, it used the bare `azami` command from the
+fixture's `PATH` to read the reports and close the Assignments.
 
 The trial identified several places where the CLI could guide a new
 coordinator more clearly. A Member status example could make
