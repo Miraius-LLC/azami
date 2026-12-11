@@ -36,9 +36,12 @@ The existing Homebrew prefix and tap were outside the rehearsal.
 
 The first baseline install failed because the Homebrew sandbox rejected
 the Cargo target directory. The retry placed the target inside Homebrew's
-writable cache, under the dedicated worktree. The two installs below are
-one sample each and share the build cache. Their elapsed times cover
-`brew install` after acquiring the shared queue slot.
+writable cache, under the dedicated worktree. The successful baseline
+install ran first with an empty build-output directory in that cache.
+The fresh candidate install ran second and reused the populated build
+cache. The failed attempt had already fetched some dependencies.
+Their elapsed times cover `brew install` after acquiring the shared
+queue slot. The two samples represent different cache conditions.
 
 | Install | Revision | Keg | Exit | Elapsed |
 | --- | --- | --- | ---: | ---: |
@@ -47,6 +50,8 @@ one sample each and share the build cache. Their elapsed times cover
 
 Both installed executables reported `azami 0.0.1`, the unchanged manifest
 version. The candidate's local formula revision distinguished its keg.
+The fresh candidate check covered the install and CLI version. Server
+readiness and Worker enrollment were exercised in the separate upgrade trial.
 The isolated installation covers the local source formula. Published tap
 verification is a separate release step.
 
@@ -98,3 +103,13 @@ before any hook trust prompt was observed. Claude Code displayed an
 introductory confirmation and its session had no confirmed binding in
 the Worker observation. Both confirmations were left to the operator.
 The disposable Ledger recorded no Formation events in this attempt.
+
+
+## Cleanup
+
+The trial server, Worker, and named Herdr server were stopped, and both
+normal hook files were restored. The existing Worker was still running
+when checked after the rehearsal. The local taps, local source tags,
+isolated kegs, backups, and disposable database and credentials remain
+in the private rehearsal directories for evidence. The release tap and
+the existing Homebrew launcher were unchanged.
