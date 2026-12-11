@@ -10,7 +10,7 @@ adopted, declined, put on hold, or is in progress.
 | --- | --- |
 | [Checks](check/) | Workspace checks, build costs, test binaries, and CI caching. |
 | [Client](client/) | Latency of the shared Connect client. |
-| [Configuration and CLI](config/) | Configuration loading, CLI presentation, and runtime startup. |
+| [Configuration and CLI](config/) | Configuration loading, CLI presentation, installation, and runtime startup. |
 | [Formation](formation/) | Run replay, delivery acceptance, and agent identity. |
 | [Server and Workers](server/) | Startup, Worker connection and recovery, pane observation, and seating. |
 | [Storage](storage/) | SQLite ledger append, reads, and replay. |

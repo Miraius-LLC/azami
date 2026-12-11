@@ -50,20 +50,20 @@ queue slot. The two samples represent different cache conditions.
 
 Both installed executables reported `azami 0.0.1`, the unchanged manifest
 version. The candidate's local formula revision distinguished its keg.
-The fresh candidate check covered the install and CLI version. Server
-readiness and Worker enrollment were exercised in the separate upgrade trial.
+The fresh candidate check covered the install and CLI version. The
+separate upgrade trial covered server readiness and Worker enrollment.
 The isolated installation covers the local source formula. Published tap
 verification is a separate release step.
 
-
 ## Upgrade, enrollment, and hook settings
 
-The timed upgrade ran from the installed baseline to the candidate keg.
+After both installs, the timed upgrade ran from the installed baseline
+to the candidate keg and reused the warm isolated Cargo build cache.
 The first live attempt stopped when the pairing harness failed to
 collect the expected terminal output. Both settings files were restored.
 In the second attempt, keeping the pseudo-terminal open until collection
-completed allowed the harness to pass the pairing input to join without
-writing it to the record.
+completed allowed the harness to pass the pairing input to join
+without writing it to the record.
 
 | Step | Exit | Elapsed |
 | --- | ---: | ---: |
@@ -74,9 +74,12 @@ writing it to the record.
 
 Each timing is one sample. Readiness covers process launch to the first
 successful probe and used 150 ms polling. The join timing excludes
-pairing. Upgrade wall time includes shared queue admission. After the
-server and Worker restarted from the candidate keg, the Worker connected
-using its saved enrollment.
+pairing. The upgrade timer started before the shared queue wrapper
+and stopped after `brew upgrade` exited. Cargo reported 27.62 s for
+the release build. The captured timings leave the rest of upgrade
+wall time, including the queue wait, without a separate breakdown.
+After the server and Worker restarted from the candidate keg, the
+Worker connected using its saved enrollment.
 
 The regular Claude Code and Codex hook files were backed up before
 installation. Each installed file contained one Azami-owned hook
@@ -104,12 +107,12 @@ introductory confirmation and its session had no confirmed binding in
 the Worker observation. Both confirmations were left to the operator.
 The disposable Ledger recorded no Formation events in this attempt.
 
-
 ## Cleanup
 
-The trial server, Worker, and named Herdr server were stopped, and both
-normal hook files were restored. The existing Worker was still running
-when checked after the rehearsal. The local taps, local source tags,
+The trial server, Worker, and named Herdr server were stopped. A later
+probe confirmed that the trial API, health port, and receipt socket
+were closed. Both normal hook files were restored. A post-trial check
+also found the existing Worker still running. The local taps, local source tags,
 isolated kegs, backups, and disposable database and credentials remain
 in the private rehearsal directories for evidence. The release tap and
 the existing Homebrew launcher were unchanged.
