@@ -261,10 +261,10 @@ codes as follows.
 - **WHEN** the CLI receives `client_server_error_unknown`
 - **THEN** it exits with status 14 and guides the caller to check the client version before inspecting the outcome
 
-### Requirement: Enroll Clients and Workers through the shared client
+### Requirement: Enroll Workers through the shared client
 
-The client SHALL provide an enrollment operation for Clients and Workers
-using a revocable pairing input with a server origin and scope. It SHALL
+The client SHALL provide a Worker enrollment operation using a revocable
+pairing input with a server origin and Worker scope. It SHALL
 treat pairing inputs as secrets and return the server-confirmed
 credential to the calling surface for protected storage. The server
 SHALL validate expiry, revocation, and scope before enrollment succeeds.
@@ -276,6 +276,6 @@ SHALL validate expiry, revocation, and scope before enrollment succeeds.
 
 #### Scenario: Reject an invalid pairing input
 
-- **WHEN** the pairing input is malformed, expired, or revoked, or has the wrong Client or Worker scope
+- **WHEN** the pairing input is malformed, expired, revoked, or outside Worker scope, including a Client-scoped input
 - **THEN** enrollment returns a typed non-retryable failure and indicates how to obtain a new pairing input
 - **AND** it neither replaces the existing credential nor exposes the pairing input

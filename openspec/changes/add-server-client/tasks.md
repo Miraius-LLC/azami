@@ -9,13 +9,12 @@
   - [x] Dispatch the v0.0.2 CLI and Worker operations through the server
     RPCs with resolved credentials, finite deadlines, and classified failures.
   - [ ] Preserve typed Ledger conflict details.
-- [ ] 1.3 Add scoped enrollment to the shared client. Accept a protected pairing
-  input and return the confirmed origin, scope, and protected credential.
-  The CLI and Worker own persistence and retrieval through the existing
-  `azami-config` credential store. Operator enrollment also requires server
-  support for issuing and redeeming Client-scoped pairing inputs.
-  Worker enrollment and persistence are implemented. The server rejects
-  Client-scoped pairing, and the Operator uses a configured Client token.
+- [x] 1.3 Enroll Workers through the shared client using a protected pairing
+  input. Return the confirmed origin, Worker scope, and protected
+  credential. The calling surface persists and retrieves the credential
+  through the existing `azami-config` credential store. The Operator uses
+  a configured Client token. The Client-scoped portion moved to
+  [private-network pairing task 1.2](../trust-private-network-certificates/tasks.md#1-follow-up-pairing-interaction-and-trust-design).
 - [x] 1.5 Use the resolved endpoint and unary budget registered by
   `add-shared-config` for the v0.0.2 Operator, Worker, and Member entry
   points. A loopback test verifies the configured timeout on the shared

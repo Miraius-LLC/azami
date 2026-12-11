@@ -141,9 +141,11 @@ offer an inspection command for the affected resource when available.
 Use caller-owned command templates for guidance. A handshake
 `next_command` value is an advisory hint and is never executed.
 
-Keep enrollment as a small client module. It accepts a protected pairing
-input and the requested Client or Worker scope, verifies the endpoint,
-and uses the typed enrollment flow on the server. The server owns
+Keep enrollment as a small client module. The current server exchange
+accepts a protected Worker pairing input and verifies the endpoint.
+Operators use a configured Client token. The
+[private-network pairing follow-up](../trust-private-network-certificates/tasks.md#1-follow-up-pairing-interaction-and-trust-design)
+owns Client-scoped enrollment. The server owns
 issuance, expiry, revocation, and scope validation. The caller chooses
 the input surface and persists the server-confirmed credential through
 the existing protected credential store after successful enrollment.

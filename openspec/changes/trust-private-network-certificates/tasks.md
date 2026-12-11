@@ -37,6 +37,13 @@
   approval of Worker scope, a separate device secret, expiry, and bounded
   polling. Enforce Client approval authority and test excessive scope,
   Run ownership alone, and Worker or Member approval attempts.
+  This task carries the Client-scoped enrollment portion of
+  [shared client task 1.3](../add-server-client/tasks.md#1-implement-the-shared-client).
+  Issue and redeem a Client-scoped credential through the shared client.
+  Keep pairing inputs secret, validate expiry, revocation, and scope, and
+  return the server-confirmed origin and scope with the credential for
+  protected storage. Verify that rejected enrollment leaves any existing
+  credential intact and does not expose the pairing input.
 - [ ] 1.2a For new deployments, emit only the bootstrap instruction in
   startup logs. Implement server-local `azami server first-code` and
   verify retrieval through Compose, filesystem access, expiry, restart
@@ -50,7 +57,7 @@
   `add-server-client` and `connect-workers-to-server` are archived, convert
   the follow-up's shared client enrollment delta to `MODIFIED` for the
   existing
-  [enrollment requirement](../add-server-client/specs/server-client/spec.md#requirement-enroll-clients-and-workers-through-the-shared-client).
+  [enrollment requirement](../add-server-client/specs/server-client/spec.md#requirement-enroll-workers-through-the-shared-client).
   Update the Worker
   [enrollment and reconnect requirement](../connect-workers-to-server/specs/worker-connection/spec.md#requirement-enroll-and-reconnect-a-worker-to-one-node)
   to reference shared enrollment. Replace the pairing input scenarios
