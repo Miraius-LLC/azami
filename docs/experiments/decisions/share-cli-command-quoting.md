@@ -1,11 +1,11 @@
 +++
-date = "2026-12-10"
+date = "2026-12-12"
 area = "CLI"
 title = "Share CLI command quoting"
-status = "On hold"
-experiment = "Reuse the quoting of shell arguments in recovery commands. Preserve the help fallback for paths that cannot be safely rendered."
-result = "Implementation and verification are pending."
-reason = "Revisit after the removal of unused dependencies and the deferred MCP command. That cleanup touches the same files."
+status = "Adopted"
+experiment = "Share POSIX shell quoting among Formation recovery commands, server recovery guidance, and installed receipt hooks."
+result = "The three entry points use one quoting function. Regression tests cover apostrophes, leading hyphens, control characters, and non-UTF-8 command input or paths."
+reason = "Keep escaping in one place and preserve the server help fallback and the typed hook installation failure."
 +++
 
 The [MCP tools plan](../../../openspec/changes/define-mcp-tools/tasks.md)
