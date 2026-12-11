@@ -6,6 +6,7 @@ mod failure;
 mod formation;
 pub mod formation_picker;
 mod help;
+mod hook_settings;
 mod output;
 mod presentation;
 mod seating_target;
@@ -13,7 +14,7 @@ mod seating_target;
 use std::{
     ffi::{OsStr, OsString},
     net::IpAddr,
-    path::{Path, PathBuf},
+    path::PathBuf,
 };
 
 pub use azami_i18n::Language;
@@ -106,6 +107,11 @@ pub enum Command {
         #[command(subcommand)]
         target: InstallTarget,
     },
+    /// Remove local agent integrations.
+    Uninstall {
+        #[command(subcommand)]
+        target: UninstallTarget,
+    },
     #[command(name = HOOK_RECEIPT_COMMAND, hide = true)]
     HookReceipt,
 }
@@ -129,6 +135,12 @@ pub enum AssignSubcommand {
 #[derive(Subcommand)]
 pub enum InstallTarget {
     /// Install delivery receipt hooks for Claude Code and Codex.
+    Hooks,
+}
+
+#[derive(Subcommand)]
+pub enum UninstallTarget {
+    /// Remove Azami delivery receipt hooks for Claude Code and Codex.
     Hooks,
 }
 
@@ -428,61 +440,19 @@ mod tests {
     }
 }
 
-const LEGACY_RECEIPT_HOOK: &str = "azami hook-receipt";
-
-fn receipt_hook_command(executable: &Path) -> Result<String, Failure> {
-    let path = executable.to_str().ok_or(Failure::HookInstallFailed)?;
-    // A provider may start with a different PATH. The shell also keeps the
-    // prompt flowing if the executable was moved or can no longer start.
-    let quoted = path.replace('\'', "'\\''");
-    Ok(format!(
-        "'{quoted}' {HOOK_RECEIPT_COMMAND} >/dev/null 2>&1 || :"
-    ))
-}
-
-fn is_receipt_hook(command: &str) -> bool {
-    command == LEGACY_RECEIPT_HOOK
-        || (command.starts_with("'/") && command.ends_with("' hook-receipt >/dev/null 2>&1 || :"))
-}
-
-/// Register the Azami receipt handler in the two provider user files.
+/// Register the Azami receipt handler in both provider settings files.
 pub fn install_agent_hooks() -> Result<(), Failure> {
-    let config_home = |variable: &str, fallback: &str| {
-        std::env::var_os(variable)
-            .filter(|path| !path.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| std::env::home_dir().map(|home| home.join(fallback)))
-            .filter(|path| path.is_absolute())
-            .ok_or(Failure::HookInstallFailed)
-    };
-    let claude = config_home("CLAUDE_CONFIG_DIR", ".claude")?.join("settings.json");
-    let codex = config_home("CODEX_HOME", ".codex")?.join("hooks.json");
-    let executable = std::env::current_exe().map_err(|_| Failure::HookInstallFailed)?;
-    let command = receipt_hook_command(&executable)?;
-    install_hook_files(&claude, &codex, &command, persist_hook_install)
+    hook_settings::install_agent_hooks()
 }
 
-fn install_hook_files(
-    claude: &std::path::Path,
-    codex: &std::path::Path,
-    command: &str,
-    mut persist: impl FnMut(&std::path::Path, Option<&[u8]>, &[u8]) -> Result<(), Failure>,
-) -> Result<(), Failure> {
-    let claude_change = prepare_hook_install(claude, command)?;
-    let codex_change = prepare_hook_install(codex, command)?;
-    if let Some((original, content)) = claude_change {
-        persist(claude, original.as_deref(), &content)?;
-    }
-    if let Some((original, content)) = codex_change {
-        persist(codex, original.as_deref(), &content)
-            .map_err(|_| Failure::CodexHookInstallFailedAfterClaude)?;
-    }
-    Ok(())
+/// Remove Azami-managed receipt handlers from both provider settings files.
+pub fn uninstall_agent_hooks() -> Result<(), Failure> {
+    hook_settings::uninstall_agent_hooks()
 }
 
 #[cfg(test)]
 mod hook_install_tests {
-    use super::*;
+    use super::hook_settings::receipt_hook_command;
 
     #[cfg(unix)]
     #[test]
@@ -515,149 +485,6 @@ mod hook_install_tests {
         std::fs::remove_file(&executable).unwrap();
         run();
     }
-
-    #[test]
-    fn hook_install_reports_partial_failure() {
-        let directory = tempfile::tempdir().unwrap();
-        let claude = directory.path().join("claude/settings.json");
-        let codex = directory.path().join("codex/hooks.json");
-        let command = receipt_hook_command(Path::new("/opt/azami")).unwrap();
-        let error = install_hook_files(&claude, &codex, &command, |path, original, content| {
-            if path == codex {
-                return Err(Failure::HookInstallFailed);
-            }
-            persist_hook_install(path, original, content)
-        })
-        .unwrap_err();
-
-        assert!(std::fs::read_to_string(&claude).unwrap().contains(&command));
-        assert!(!codex.exists());
-        let english = error.report();
-        assert_eq!(english.code, "hook_install_failed");
-        assert_eq!(english.exit_code, 1);
-        assert_eq!(
-            english.message,
-            "The Claude Code hook is configured. The Codex hook could not be installed."
-        );
-        assert_eq!(
-            error.terminal_report(Language::Japanese).message,
-            "Claude Code のフックは設定済みです。Codex のフックはインストールできませんでした。"
-        );
-
-        install_hook_files(&claude, &codex, &command, persist_hook_install).unwrap();
-        assert_eq!(
-            std::fs::read_to_string(&claude)
-                .unwrap()
-                .matches(&command)
-                .count(),
-            1
-        );
-        assert!(std::fs::read_to_string(&codex).unwrap().contains(&command));
-    }
-}
-
-fn read_hook_settings(path: &std::path::Path) -> Result<Option<Vec<u8>>, Failure> {
-    match std::fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_file() => std::fs::read(path)
-            .map(Some)
-            .map_err(|_| Failure::HookInstallFailed),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        _ => Err(Failure::HookInstallFailed),
-    }
-}
-
-type HookInstallChange = Option<(Option<Vec<u8>>, Vec<u8>)>;
-
-fn prepare_hook_install(path: &Path, command: &str) -> Result<HookInstallChange, Failure> {
-    use serde_json::{Map, Value, json};
-
-    let original = read_hook_settings(path)?;
-    let mut settings: Value = match &original {
-        Some(bytes) => serde_json::from_slice(bytes).map_err(|_| Failure::HookInstallFailed)?,
-        None => Value::Object(Map::new()),
-    };
-    let groups = settings
-        .as_object_mut()
-        .ok_or(Failure::HookInstallFailed)?
-        .entry("hooks")
-        .or_insert_with(|| json!({}))
-        .as_object_mut()
-        .ok_or(Failure::HookInstallFailed)?
-        .entry("UserPromptSubmit")
-        .or_insert_with(|| json!([]))
-        .as_array_mut()
-        .ok_or(Failure::HookInstallFailed)?;
-    let mut found = false;
-    let mut changed = false;
-    for group in groups.iter_mut().filter(|group| {
-        group
-            .get("matcher")
-            .is_none_or(|matcher| matches!(matcher.as_str(), Some("" | "*")))
-    }) {
-        for handler in group
-            .get_mut("hooks")
-            .and_then(Value::as_array_mut)
-            .into_iter()
-            .flatten()
-        {
-            let existing = handler.get("command").and_then(Value::as_str);
-            if handler.get("type").and_then(Value::as_str) == Some("command")
-                && existing.is_some_and(is_receipt_hook)
-            {
-                found = true;
-                if existing != Some(command) {
-                    handler["command"] = json!(command);
-                    changed = true;
-                }
-            }
-        }
-    }
-    if !found {
-        groups.push(json!({
-            "hooks": [{"type": "command", "command": command, "timeout": 1}]
-        }));
-    } else if !changed {
-        return Ok(None);
-    }
-    let mut output =
-        serde_json::to_vec_pretty(&settings).map_err(|_| Failure::HookInstallFailed)?;
-    output.push(b'\n');
-    Ok(Some((original, output)))
-}
-
-fn persist_hook_install(
-    path: &std::path::Path,
-    original: Option<&[u8]>,
-    content: &[u8],
-) -> Result<(), Failure> {
-    use std::io::Write as _;
-
-    let run = || -> std::io::Result<()> {
-        let parent = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
-        std::fs::create_dir_all(parent)?;
-        let mut pending = tempfile::NamedTempFile::new_in(parent)?;
-        pending.write_all(content)?;
-        if original.is_some() {
-            pending
-                .as_file()
-                .set_permissions(std::fs::symlink_metadata(path)?.permissions())?;
-        }
-        pending.as_file().sync_all()?;
-        if read_hook_settings(path)
-            .map_err(std::io::Error::other)?
-            .as_deref()
-            != original
-        {
-            return Err(std::io::ErrorKind::AlreadyExists.into());
-        }
-        if original.is_some() {
-            pending.persist(path)?;
-        } else {
-            pending.persist_noclobber(path)?;
-        }
-        Ok(())
-    };
-    run().map_err(|_| Failure::HookInstallFailed)
 }
 
 /// Provider input for one prompt hook invocation.

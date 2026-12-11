@@ -254,6 +254,9 @@ async fn run(
         Command::Install {
             target: azami_cli::InstallTarget::Hooks,
         } => azami_cli::install_agent_hooks(),
+        Command::Uninstall {
+            target: azami_cli::UninstallTarget::Hooks,
+        } => azami_cli::uninstall_agent_hooks(),
         Command::HookReceipt => Ok(()),
     }
 }

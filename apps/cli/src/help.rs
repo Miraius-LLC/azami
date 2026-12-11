@@ -11,14 +11,15 @@ pub(super) fn command(language: Language) -> Command {
     };
     let mut command = Cli::command();
     command.build();
-    localize(command, catalog)
+    localize(command, catalog, None)
 }
 
-fn localize(mut command: Command, catalog: &Catalog) -> Command {
-    let key = if command.get_name() == "azami" {
-        "cli-about".to_owned()
-    } else {
-        format!("cli-command-{}", command.get_name())
+fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Command {
+    let name = command.get_name().to_owned();
+    let key = match (parent, name.as_str()) {
+        (None, "azami") => "cli-about".to_owned(),
+        (Some("uninstall"), "hooks") => "cli-command-uninstall-hooks".to_owned(),
+        _ => format!("cli-command-{name}"),
     };
     if let Ok(about) = catalog.render(&key, &[]) {
         command = command.about(about.clone()).long_about(about);
@@ -62,5 +63,5 @@ fn localize(mut command: Command, catalog: &Catalog) -> Command {
                 Err(_) => arg,
             }
         })
-        .mut_subcommands(|child| localize(child, catalog))
+        .mut_subcommands(|child| localize(child, catalog, Some(&name)))
 }

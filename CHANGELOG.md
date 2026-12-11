@@ -67,6 +67,8 @@
   and Codex while preserving existing hooks. If Claude Code was configured
   and the Codex update fails, the command reports which change took effect.
   Prompt submission continues if a receipt hook fails or times out.
+- Use `azami uninstall hooks` to remove Azami delivery receipt hooks from
+  Claude Code and Codex while preserving other hooks and settings.
 - On Unix, the Worker and agent hooks use
   `$XDG_RUNTIME_DIR/azami-hooks/receipt.sock` when the runtime directory is
   absolute, or `/tmp/azami-<UID>-hooks/receipt.sock` otherwise. If the path

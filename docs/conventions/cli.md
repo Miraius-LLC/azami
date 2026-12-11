@@ -214,10 +214,12 @@ address selection, and Client pairing are planned. See the
 ## Installation and updates
 
 `azami install hooks` installs the local delivery receipt hooks for Claude
-Code and Codex. It is the available `install` target.
+Code and Codex. Run `azami uninstall hooks` to remove Azami's receipt
+handlers. Both commands preserve unrelated JSON settings; formatting may change. Removal succeeds
+without writing when there are no Azami receipt handlers.
 
 Plugin, skill, and MCP installation targets, plugin management under
-`azami config`, and the `uninstall` and `update` commands are planned.
+`azami config`, and the `update` command are planned.
 The [plugin lifecycle ADR](../adr/0006-plugins.md) describes how plugin
 installation and enablement will work.
 
@@ -283,6 +285,7 @@ and diagnostics. The `completion` command, `doctor`, and the setup flag
 | `config` | Explain effective configuration. |
 | `worker` | Run, enroll, or administer a Worker. |
 | `install` | Install local agent receipt hooks. |
+| `uninstall` | Remove local Azami receipt hooks. |
 | `help` | Print help for a command. |
 
 The proposed command set also includes `send` for Messages, `recall` for

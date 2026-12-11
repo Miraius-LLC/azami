@@ -202,6 +202,8 @@ fn catalogs_require_the_messages_used_by_cli_failures() {
         Failure::WorkerCredentialStore,
         Failure::HookInstallFailed,
         Failure::CodexHookInstallFailedAfterClaude,
+        Failure::HookUninstallFailed,
+        Failure::CodexHookUninstallFailedAfterClaude,
         Failure::OutputFailed(std::io::ErrorKind::BrokenPipe.into()),
         Failure::RunWrite {
             error: ClientError::OutcomeUnknown,

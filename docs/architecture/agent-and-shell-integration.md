@@ -42,6 +42,12 @@ existing user settings and other handlers. Running it again leaves a
 matching handler in place. Review and trust the new hook in Codex
 through its normal hook controls.
 
+Run `azami uninstall hooks` to remove the Azami receipt handlers. Removal preserves
+other hooks and setting values, including edits made after installation.
+The JSON formatting may change.
+Each changed file is updated atomically. If an update fails after the other
+provider has been updated, Azami reports the partial result.
+
 The handler receives the prompt through provider standard input. It
 forwards only the trailing Delivery frame and the observed session
 identifier over the Worker's owner-only Unix socket. Ordinary prompts

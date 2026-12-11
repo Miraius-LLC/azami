@@ -57,6 +57,8 @@ pub enum Failure {
     },
     HookInstallFailed,
     CodexHookInstallFailedAfterClaude,
+    HookUninstallFailed,
+    CodexHookUninstallFailedAfterClaude,
     OutputFailed(#[source] std::io::Error),
     Client {
         error: ClientError,
@@ -175,6 +177,12 @@ impl Failure {
                 "hook_install_failed",
                 false,
                 "azami install hooks --help",
+                1,
+            ),
+            Self::HookUninstallFailed | Self::CodexHookUninstallFailedAfterClaude => (
+                "hook_uninstall_failed",
+                false,
+                "azami uninstall hooks --help",
                 1,
             ),
             Self::ReadinessCheckFailed => {
@@ -337,6 +345,9 @@ impl Failure {
                 "cli-error-missing-formation-server-origin".to_owned()
             }
             Self::CodexHookInstallFailedAfterClaude => "cli-error-hook-install-partial".to_owned(),
+            Self::CodexHookUninstallFailedAfterClaude => {
+                "cli-error-hook-uninstall-partial".to_owned()
+            }
             Self::MemberPreparationTimedOut => "cli-error-member-preparation-timeout".to_owned(),
             Self::InvalidSeatingSelection { .. } => {
                 "cli-error-invalid-seating-selection".to_owned()

@@ -3576,14 +3576,189 @@ fn hook_install_preserves_handlers_and_is_idempotent() {
 #[cfg(unix)]
 fn installed_receipt_hook(settings: &str) -> &str {
     settings
-        .lines()
-        .find_map(|line| {
-            line.trim()
-                .strip_prefix("\"command\": \"")?
-                .strip_suffix("\",")
-                .filter(|command| command.contains(" hook-receipt "))
-        })
+        .split("\"command\":")
+        .skip(1)
+        .filter_map(|rest| rest.trim_start().strip_prefix('"')?.split_once('"'))
+        .map(|(command, _)| command)
+        .find(|command| command.contains(" hook-receipt "))
         .expect("installed command without JSON escapes")
+}
+
+#[test]
+fn hook_install_and_uninstall_round_trip_settings() {
+    let fixture = ServerConfigFixture::new("hook-round-trip");
+    let settings = [
+        (
+            "claude/settings.json",
+            concat!(
+                "{\n",
+                "  \"hooks\": {\n",
+                "    \"PreToolUse\": [\n",
+                "      {\n",
+                "        \"hooks\": [\n",
+                "          {\n",
+                "            \"command\": \"rtk hook claude\",\n",
+                "            \"type\": \"command\"\n",
+                "          }\n",
+                "        ]\n",
+                "      }\n",
+                "    ]\n",
+                "  },\n",
+                "  \"keep\": true\n",
+                "}\n",
+            ),
+        ),
+        ("codex/hooks.json", "{\n  \"keep\": \":\"\n}\n"),
+    ];
+    for (path, original) in settings {
+        fixture.write(path, original);
+    }
+    for verb in ["install", "install", "uninstall", "uninstall"] {
+        let output = run_hook_settings(&fixture, verb);
+        assert!(output.status.success(), "{verb}: {output:?}");
+    }
+    for (path, expected) in settings {
+        assert_eq!(
+            std::fs::read_to_string(fixture.0.join(path)).unwrap(),
+            expected
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn hook_install_and_uninstall_accept_a_renamed_executable() {
+    let fixture = ServerConfigFixture::new("hook-renamed");
+    let executable = fixture.0.join("azami-dev");
+    std::fs::copy(env!("CARGO_BIN_EXE_azami"), &executable).unwrap();
+    for path in ["claude/settings.json", "codex/hooks.json"] {
+        fixture.write(path, "{}\n");
+    }
+
+    let run = |verb| {
+        let output = Command::new(&executable)
+            .env_clear()
+            .current_dir(&fixture.0)
+            .env("HOME", fixture.0.join("home"))
+            .env("CLAUDE_CONFIG_DIR", fixture.0.join("claude"))
+            .env("CODEX_HOME", fixture.0.join("codex"))
+            .args(["--lang", "en", verb, "hooks"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{verb}: {output:?}");
+    };
+    let settings = || {
+        ["claude/settings.json", "codex/hooks.json"]
+            .map(|path| std::fs::read_to_string(fixture.0.join(path)).unwrap())
+    };
+
+    run("install");
+    let installed = settings();
+    for file in &installed {
+        assert!(installed_receipt_hook(file).contains("/azami-dev"));
+    }
+    run("install");
+    assert_eq!(settings(), installed);
+    run("uninstall");
+    assert_eq!(settings(), ["{}\n", "{}\n"]);
+}
+
+#[test]
+fn hook_uninstall_does_not_write_when_uninstalled() {
+    let fixture = ServerConfigFixture::new("hook-missing");
+    let codex = " {\"hooks\":{\"UserPromptSubmit\":[]}}\n";
+    fixture.write("codex/hooks.json", codex);
+    let output = run_hook_settings(&fixture, "uninstall");
+    assert!(output.status.success(), "{output:?}");
+    assert!(!fixture.0.join("claude/settings.json").exists());
+    assert_eq!(
+        std::fs::read(fixture.0.join("codex/hooks.json")).unwrap(),
+        codex.as_bytes()
+    );
+}
+
+#[test]
+fn hook_uninstall_refuses_invalid_or_ambiguous_settings_before_either_write() {
+    let fixture = ServerConfigFixture::new("hook-uninstall-legacy");
+    let before = r#"{ "hooks": {"UserPromptSubmit":[{"hooks":[{"type":"command","command":"azami hook-receipt"}]}]},"keep":true }"#;
+    fixture.write("claude/settings.json", before);
+    for invalid in [
+        "{",
+        r#"{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"azami hook-receipt --unrecognized"}]}]}}"#,
+    ] {
+        fixture.write("codex/hooks.json", invalid);
+        let output = run_hook_settings(&fixture, "uninstall");
+        assert!(!output.status.success(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("hook_uninstall_failed"));
+        assert_eq!(
+            std::fs::read_to_string(fixture.0.join("claude/settings.json")).unwrap(),
+            before
+        );
+        assert_eq!(
+            std::fs::read_to_string(fixture.0.join("codex/hooks.json")).unwrap(),
+            invalid
+        );
+    }
+
+    fixture.write("codex/hooks.json", before);
+    assert!(run_hook_settings(&fixture, "uninstall").status.success());
+    for path in ["claude/settings.json", "codex/hooks.json"] {
+        assert_eq!(
+            std::fs::read_to_string(fixture.0.join(path)).unwrap(),
+            "{\n  \"keep\": true\n}\n"
+        );
+    }
+}
+
+#[test]
+fn hook_uninstall_keeps_settings_added_after_installation() {
+    let fixture = ServerConfigFixture::new("hook-uninstall-edited");
+    assert!(run_hook_settings(&fixture, "install").status.success());
+    let path = fixture.0.join("claude/settings.json");
+    let installed = std::fs::read_to_string(&path).unwrap();
+    let edited = format!("{{ \"other\": [ 4 ] ,{}", &installed[1..]);
+    std::fs::write(&path, edited).unwrap();
+
+    assert!(run_hook_settings(&fixture, "uninstall").status.success());
+    assert_eq!(
+        std::fs::read_to_string(path).unwrap(),
+        "{\n  \"other\": [\n    4\n  ]\n}\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(fixture.0.join("codex/hooks.json")).unwrap(),
+        "{}\n"
+    );
+}
+
+#[test]
+fn hook_uninstall_help_describes_removal_in_both_languages() {
+    let fixture = ServerConfigFixture::new("hook-uninstall-help");
+    for (language, expected) in [
+        ("en", "Remove Azami delivery receipt hooks"),
+        ("ja", "Azami の受領フックを削除"),
+    ] {
+        let output = fixture
+            .azami()
+            .args(["--lang", language, "uninstall", "hooks", "--help"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains(expected),
+            "{output:?}"
+        );
+    }
+}
+
+fn run_hook_settings(fixture: &ServerConfigFixture, verb: &str) -> std::process::Output {
+    fixture
+        .azami()
+        .args(["--lang", "en", verb, "hooks"])
+        .env("HOME", fixture.0.join("home"))
+        .env("CLAUDE_CONFIG_DIR", fixture.0.join("claude"))
+        .env("CODEX_HOME", fixture.0.join("codex"))
+        .output()
+        .unwrap()
 }
 
 #[test]
