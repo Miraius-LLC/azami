@@ -87,16 +87,30 @@ impl GatedEventKind {
     }
 }
 
+// These pairs require reader agreement before the writer can activate them.
+fn gated_event_versions() -> impl Iterator<Item = (&'static str, i64)> {
+    GatedEventKind::ALL
+        .into_iter()
+        .map(|kind| (kind.name(), SCHEMA_VERSION))
+        .chain([
+            (report_content::KIND, report_content::VERSION),
+            (
+                GatedEventKind::DeliveryFencedOfferReserved.name(),
+                super::FENCED_OFFER_VERSION,
+            ),
+            (
+                GatedEventKind::SeatingPlanApplied.name(),
+                seating::INTENT_VERSION,
+            ),
+            (
+                GatedEventKind::DeliverySessionBound.name(),
+                NATIVE_BIND_VERSION,
+            ),
+        ])
+}
+
 pub(super) fn is_gated(kind: &str, version: i64) -> bool {
-    if kind == report_content::KIND && version == report_content::VERSION {
-        return true;
-    }
-    (kind == GatedEventKind::DeliveryFencedOfferReserved.name()
-        && version == super::FENCED_OFFER_VERSION)
-        || (kind == GatedEventKind::DeliverySessionBound.name() && version == NATIVE_BIND_VERSION)
-        || (kind == GatedEventKind::SeatingPlanApplied.name() && version == seating::INTENT_VERSION)
-        || (version == SCHEMA_VERSION
-            && GatedEventKind::ALL.iter().any(|event| event.name() == kind))
+    gated_event_versions().any(|pair| pair == (kind, version))
 }
 
 /// A running server's ledger reader registration.
@@ -127,25 +141,7 @@ impl Storage {
     ) -> Result<LedgerReaderLease, LedgerError> {
         // Baseline Events are always readable. The registry records the pairs
         // whose activation can change deployment compatibility.
-        let readable: Vec<_> = GatedEventKind::ALL
-            .into_iter()
-            .map(|kind| (kind.name(), SCHEMA_VERSION))
-            .chain([
-                (report_content::KIND, report_content::VERSION),
-                (
-                    GatedEventKind::DeliveryFencedOfferReserved.name(),
-                    super::FENCED_OFFER_VERSION,
-                ),
-                (
-                    GatedEventKind::SeatingPlanApplied.name(),
-                    seating::INTENT_VERSION,
-                ),
-                (
-                    GatedEventKind::DeliverySessionBound.name(),
-                    NATIVE_BIND_VERSION,
-                ),
-            ])
-            .collect();
+        let readable: Vec<_> = gated_event_versions().collect();
         advertise(self, &readable, progress).await
     }
 }
