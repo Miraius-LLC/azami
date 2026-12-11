@@ -53,9 +53,9 @@ look up the recorded result or commit a new command. Command identity is
 deployment-wide. The Run, ordered transitions, and each actor's member
 and role determine intent. The original event IDs, times, sessions,
 Nodes, and causation IDs are delivery facts that survive a matching retry.
-SQLite commits new events and their command result range atomically. It
-reconstructs a matching result from the original events through the
-command's last sequence, so later changes to the Run do not change the
+Both Ledger backends commit new events and their command result range
+atomically. The server reconstructs a matching result from the original
+events through the command's last sequence, so later changes to the Run do not change the
 replayed outcome. A different intent using that ID yields a command
 conflict with no writes. A legacy ID on a single event can be retried
 under the same intent check. An ambiguous legacy ID is a conflict.

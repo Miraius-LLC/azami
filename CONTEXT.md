@@ -114,7 +114,10 @@ The terms under **Avoid** can have other meanings in their own contexts.
 
   **Avoid** ACK, read receipt, or delivered flag as names for a Receipt.
 - **Lease** is a temporary claim with a recorded holder and expiry time.
-  azami automatically releases an expired lease.
+  A **Ledger reader lease** keeps a server in the set of readers that must
+  support a new Event version before activation. An **input admission** is a one-time permit
+  for a Delivery. Its expiry lets the Operator abandon unresolved input
+  explicitly. The admission can still require reconciliation after expiry.
 
   **Avoid** permanent lock or session as names for a Lease.
 - **Event** is an immutable record of a fact, such as an Assignment transition
@@ -125,6 +128,9 @@ The terms under **Avoid** can have other meanings in their own contexts.
   for work state.
 
   **Avoid** transcript or current-state table as names for the Ledger.
+- **Report** records progress or a result for an Assignment. The Run
+  retains its identity, kind, and author in the Ledger. Report text is
+  stored separately and expires 30 days after the recorded Event time.
 - **Projection** is a view derived from Events, such as the current status of
   an Assignment. azami can rebuild a Projection from the Ledger.
 

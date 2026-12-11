@@ -46,6 +46,12 @@ by shared configuration. Use TLS and authentication for remote connections.
 Reject a wrong origin, scope or revoked credential and return a typed next
 action. Credential material stays out of argv, configuration exports and logs.
 
+Enrollment saves the credential before persisting the server origin.
+If origin persistence fails, `azami worker recover SERVER` authenticates
+with the stored Worker credential for that origin and saves the origin.
+The recovery handshake consumes no enrollment input and opens no new
+Worker connection generation.
+
 Negotiate the highest common protocol version and advertised capabilities.
 Report capabilities and available resources as part of the Worker handshake.
 Use the existing outbound Connect server stream for delivery offers, and

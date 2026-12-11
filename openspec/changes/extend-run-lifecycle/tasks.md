@@ -26,7 +26,7 @@ The popup integration from task 1.4.1 moved to
 Integration admission from task 2.3.2a moved to [manual Integration task 2.5](../record-manual-integration/tasks.md#2-verify-and-record-manual-integration).
 
 - [x] 2.3.2g Retain accepted hook Receipts through subscription disconnects and resume pending submissions with their original command IDs after reconnecting.
-- [x] 2.3.3 Store bounded report bodies separately from replay facts. Gate the versioned Event payload on reader capability, preserve metadata-only reports, and expose available content to authorized Assignment report readers.
+- [x] 2.3.3 Store bounded report bodies separately from replay facts. Gate the versioned Event payload on reader capability, preserve metadata-only reports, and expose available content to authorized Assignment report readers. Stop serving report text after 30 days and purge it without changing replay or retry results.
 
 ## 3. Failure handling and verification
 
@@ -35,7 +35,9 @@ Integration admission from task 2.3.2a moved to [manual Integration task 2.5](..
 - [x] 3.2.1 Expose Operator input abandonment with a required reason, show the server deadline on an early rejection, and mark Receipts recorded after Run end in CLI status.
 - [x] 3.4 Run the [SQLite replay fixture](../../../docs/experiments/formation/run-lifecycle-replay.md) for the ledger and application portion of single-host acceptance. Reopen the ledger after losing an Assignment reply and verify that command retries preserve the recorded result without appending another Event.
 - [ ] 3.4.1 Use the [shared single-host acceptance](../../../docs/roadmap/v0-0-2.md#v002-live-session-checks)
-  for interrupted Delivery, Receipt reconciliation, and deferral. The Git
+  for interrupted Delivery, Receipt reconciliation, and deferral. The
+  [isolated recovery retest](../../../docs/experiments/formation/single-host-acceptance.md#isolated-recovery-retest-at-11179531)
+  records the four SQLite recovery cases. The Git
   Integration acceptance portion moved to manual Integration task 2.5.
 
 Controlled measurements from task 3.3 moved to the

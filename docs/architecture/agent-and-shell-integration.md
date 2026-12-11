@@ -25,8 +25,8 @@ the original display text and an absolute timestamp when resolvable.
 
 The CLI is the v0.0.2 interface for agents. See
 [Agent-first interface](../conventions/cli.md#agent-first-interface)
-for the command conventions. The available agent integration installer
-is `azami install hooks`.
+for the command conventions. Use `azami install hooks` and
+`azami uninstall hooks` to manage Delivery Receipt hooks.
 
 Interactive provider setup, skill installation, and MCP registration are
 planned. See [ADR 0006](../adr/0006-plugins.md#installation-and-updates)
@@ -44,7 +44,9 @@ through its normal hook controls.
 
 Run `azami uninstall hooks` to remove the Azami receipt handlers. Removal preserves
 other hooks and setting values, including edits made after installation.
-The JSON formatting may change.
+The JSON formatting and key order may change. Both commands validate the
+two settings files before writing either one. They reject malformed
+settings and commands whose ownership is ambiguous.
 Each changed file is updated atomically. Azami's install and uninstall
 commands use a persistent per-file lock to serialize their writes. If another
 Azami command holds the lock, or the final comparison detects changed settings,
@@ -66,8 +68,8 @@ must match its saved Delivery binding before recording `turn_started`.
 
 Herdr's Claude Code integration must report a native Claude session
 for the pane. The Worker and Claude Code must run as the same OS user.
-Claude Code must expose its PID-named socket in the private
-`/private/tmp/cc-socks` directory owned by that user.
+Claude Code must expose its PID-named session socket in the provider's
+default private socket directory, owned by that user.
 
 Before sending input, the Worker rechecks the pane, native session,
 process start time, and socket peer. If any information is missing or has

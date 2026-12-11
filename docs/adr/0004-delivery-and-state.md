@@ -172,9 +172,9 @@ input stays unconfirmed and reconciliation does not repeat submission.
 
 Automated fixtures cover hook forwarding, durable binding, and Receipt
 replay after reconnect or restart. The
-[shared single-host acceptance Run](../roadmap/v0-0-2.md#v002-live-session-checks)
-still needs evidence from both real agent sessions, including recovery and
-one submission per Delivery.
+[single-host acceptance record](../experiments/formation/single-host-acceptance.md#acceptance-status)
+links live Claude Code and Codex Receipts and an isolated recovery retest.
+Use the recorded result for each exercised route and restart condition.
 
 ## Open questions
 

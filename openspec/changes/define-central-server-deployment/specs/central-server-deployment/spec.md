@@ -64,7 +64,7 @@ non-loopback API listeners in accordance with ADR 0003.
 
 ### Requirement: HTTP liveness and readiness
 A separate configurable health listener SHALL serve `/livez` and `/readyz`
-over plain HTTP on `127.0.0.1` without authentication and return only status.
+over plain HTTP on `127.0.0.1` without authentication and omit connection details.
 In a container, this listener SHALL be reachable only from its own loopback.
 Liveness SHALL reflect process responsiveness. Readiness SHALL require
 completed startup migrations and acceptance of work. It SHALL check ledger
@@ -74,6 +74,10 @@ reachability within the probe budget on each request. Compose SHALL use
 #### Scenario: Server is ready
 - **WHEN** startup has completed, the server can accept work, and the ledger is reachable within the probe budget
 - **THEN** both health endpoints return a successful status
+
+#### Scenario: Readiness while the server starts
+- **WHEN** the loopback health listener receives a readiness request during startup
+- **THEN** `/readyz` returns HTTP 503 with `azami-readiness: starting`
 
 #### Scenario: Server responds while the ledger is unavailable
 - **WHEN** the server is responsive but the ledger is unreachable

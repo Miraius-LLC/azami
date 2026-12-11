@@ -42,8 +42,14 @@ reconnect within the supported version range established by the
 ### Ledger and retention
 
 Formation event storage and replay are implemented on SQLite and
-PostgreSQL. CI exercises both backends, including a disposable PostgreSQL
-service. PostgreSQL also supports connections and migrations over a direct
+PostgreSQL. CI exercises both backends, including a disposable PostgreSQL 19
+service. SQLite starts ledger writes with `BEGIN IMMEDIATE`. PostgreSQL
+uses `READ COMMITTED` and takes a transaction-scoped advisory lock for the
+ledger before reading state for a write. PostgreSQL ledger read transactions
+use `REPEATABLE READ READ ONLY` and do not take the writer lock. Both
+backends use renewable reader leases to gate event kind and version activation.
+
+PostgreSQL also supports connections and migrations over a direct
 Supabase connection. The [second-machine Worker acceptance check with
 PostgreSQL](../release/v0-0-2.md#second-machine-acceptance-status) is still
 pending.

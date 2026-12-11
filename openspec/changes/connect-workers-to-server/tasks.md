@@ -40,7 +40,10 @@
   In Worker connection fixtures, reject a stale target after reconnect and
   ensure an old generation cannot replace the current binding.
 - [x] 3.4 Run workspace checks and strict OpenSpec validation.
-  These checks cover the current implementation. Live acceptance remains open in 3.2.
+  These checks cover the current implementation. The
+  [single-host acceptance record](../../../docs/experiments/formation/single-host-acceptance.md#acceptance-status)
+  supplies live Worker and Receipt evidence. Task 3.2 also requires the
+  reconnect and stale-binding cases listed above.
 
 Controlled measurements from task 3.3 moved to
 [Worker connection measurements](../measure-formation-workflow/tasks.md#3-measure-worker-connections-and-projections).

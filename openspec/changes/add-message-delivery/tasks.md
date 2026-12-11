@@ -69,8 +69,10 @@ Native dispatch and native session binding are recorded by the Worker
 and server. The [Worker Receipt integration fixtures](../../../apps/azami/tests/worker_receipts.rs)
 and [CLI smoke fixtures](../../../apps/azami/tests/cli_smoke.rs) cover
 binding, hook transport, Receipt replay, and explicit abandonment.
-They do not supply the live acceptance evidence in tasks 2.2, 2.4.2,
-and 4.3.
+The [single-host acceptance record](../../../docs/experiments/formation/single-host-acceptance.md#acceptance-status)
+contains live Receipts for both providers and isolated recovery results.
+Tasks 2.2, 2.4.2, and 4.3 still track their remaining route, restart,
+and timing evidence.
 
 ## 3. Client consistency
 

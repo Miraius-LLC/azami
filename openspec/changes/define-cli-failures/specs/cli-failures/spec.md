@@ -10,6 +10,7 @@ failure kind. Exit status 0 is reserved for successful outcomes.
 | Invalid arguments | `invalid_arguments` | 2 | No |
 | Server command failed | `server_failed` | 1 | No |
 | Readiness probe failed | `readiness_check_failed` | 4 | Yes |
+| Server still starting | `readiness_starting` | 16 | Yes |
 
 #### Scenario: Classify a failed server startup
 
@@ -24,8 +25,13 @@ failure kind. Exit status 0 is reserved for successful outcomes.
 
 #### Scenario: Retry an unsuccessful readiness probe
 
-- **WHEN** the server settings load successfully but the readiness probe fails
+- **WHEN** the server settings load successfully but the readiness probe fails without a starting response
 - **THEN** the executable reports `readiness_check_failed` as retry-safe and exits with status 4
+
+#### Scenario: Retry a readiness check while the server starts
+
+- **WHEN** the readiness probe receives HTTP 503 with `azami-readiness: starting`
+- **THEN** the executable reports `readiness_starting` as retry-safe, exits with status 16, and supplies the readiness command for the same settings
 
 #### Scenario: Reject a migration with a readiness flag
 

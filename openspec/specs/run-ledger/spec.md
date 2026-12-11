@@ -9,10 +9,10 @@ after a server restart.
 
 ### Requirement: Persist ordered lifecycle events
 
-The SQLite adapter SHALL append each lifecycle event with the ADR 0004
-envelope, a unique event identifier, and an adapter-assigned global sequence.
-It SHALL read a Run's events in ascending sequence order. The PostgreSQL
-adapter SHALL return an explicit unsupported error for these operations.
+The SQLite and PostgreSQL adapters SHALL append each lifecycle event with
+the ADR 0004 envelope, a unique event identifier, and an adapter-assigned
+global sequence. Each adapter SHALL read a Run's events in ascending
+sequence order. Sequence gaps are allowed.
 
 #### Scenario: Read interleaved Runs
 
@@ -53,7 +53,7 @@ reading so replay cannot silently omit state changes.
 
 ### Requirement: Make lifecycle commands safe to retry
 
-The SQLite ledger SHALL validate the ordered events for a command against
+Both adapters SHALL validate the ordered events for a command against
 lifecycle replay and commit the events and their recorded sequence range in
 one transaction. A command ID identifies one intent across the deployment.
 Intent includes the Run, the ordered transitions, and the member and role
