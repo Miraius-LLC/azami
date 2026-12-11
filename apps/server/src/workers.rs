@@ -126,6 +126,7 @@ impl WorkerTransport {
         node: &str,
         generation: &str,
         credential: (&str, [u8; 32]),
+        admission_wait: Duration,
     ) -> Result<ServiceStream<Delivery>, ConnectError> {
         let subscription = self.connections.subscribe(node, generation)?;
         let recovery = self.connections.recover_deliveries(
@@ -134,6 +135,7 @@ impl WorkerTransport {
             node.to_owned(),
             generation.to_owned(),
             (credential.0.to_owned(), credential.1),
+            admission_wait,
         );
         Ok(Box::pin(futures_util::stream::select(
             subscription,
@@ -552,7 +554,14 @@ impl WorkerService for WorkerTransport {
             .connection_generation
             .as_deref()
             .ok_or_else(|| ConnectError::failed_precondition("Worker handshake required"))?;
-        let subscription = self.subscribe_node_deliveries(&node, generation, (origin, digest))?;
+        let (lease_ms, grace_ms) = self.delivery_input_timing.millis();
+        // A Worker may already have a Delivery in progress when recovery offers
+        // arrive. Allow the default Worker Delivery budget plus the admission
+        // lease and settlement grace before advancing past a stalled offer.
+        let recovery_wait =
+            Duration::from_secs(30) + Duration::from_millis((lease_ms + grace_ms).unsigned_abs());
+        let subscription =
+            self.subscribe_node_deliveries(&node, generation, (origin, digest), recovery_wait)?;
         tracing::info!(event = "worker_connected", node_id = %node, connection_generation = %generation);
         Response::ok(subscription)
     }
@@ -2956,10 +2965,12 @@ id = 'lead'
         let old = "old-generation";
         let already_admitted = DeliveryId("delivery:upgrade-redelivery-admitted".into());
         let following = DeliveryId("delivery:upgrade-redelivery-following".into());
+        let last = DeliveryId("delivery:upgrade-redelivery-last".into());
         for (command, delivery) in [
             (command_id, &delivery_id),
             ("upgrade-redelivery-admitted", &already_admitted),
             ("upgrade-redelivery-following", &following),
+            ("upgrade-redelivery-last", &last),
         ] {
             let prior = before
                 .lifecycle
@@ -3054,7 +3065,12 @@ id = 'lead'
             .collect(),
         );
         let mut subscription = after
-            .subscribe_node_deliveries(node, "new-generation", (origin, credential))
+            .subscribe_node_deliveries(
+                node,
+                "new-generation",
+                (origin, credential),
+                Duration::from_millis(500),
+            )
             .unwrap();
         after
             .connections
@@ -3172,6 +3188,12 @@ id = 'lead'
             .unwrap()
             .unwrap();
         assert_eq!(next.delivery_id, following.0);
+        let last_offer = tokio::time::timeout(Duration::from_secs(2), subscription.next())
+            .await
+            .expect("a preceding offer without a recorded outcome must not block recovery")
+            .expect("the subscription must stay open")
+            .unwrap();
+        assert_eq!(last_offer.delivery_id, last.0);
         assert!(
             tokio::time::timeout(Duration::from_millis(150), subscription.next())
                 .await

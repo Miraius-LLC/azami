@@ -157,6 +157,7 @@ evidence.
 - **AND** the Assignment is still open at the same binding and the Ledger records no input admission, Receipt, or deferral for the Delivery
 - **THEN** the server reserves the same Delivery ID for the new generation in a serialized Ledger write and offers it after commit, without requiring an Assignment retry
 - **AND** the earlier generation cannot obtain input admission for the replaced offer
+- **AND** an offer without a recorded outcome can delay subsequent offers only for a bounded interval
 
 #### Scenario: Reconnect without evidence
 

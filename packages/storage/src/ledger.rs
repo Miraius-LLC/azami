@@ -150,26 +150,40 @@ pub(crate) async fn require_active(
     kind: &str,
     version: i64,
 ) -> Result<(), LedgerError> {
-    const ACTIVE: &str = "SELECT EXISTS (
-        SELECT 1 FROM azami_ledger_active_events WHERE event_type = $1 AND schema_version = $2
-    )";
-    let active: bool = match &mut tx.0 {
-        LedgerTransaction::Sqlite(transaction) => {
-            return event_registry::require_active(transaction, kind, version).await;
-        }
-        LedgerTransaction::Postgres(transaction) => {
-            sqlx::query_scalar(ACTIVE)
-                .bind(kind)
-                .bind(version)
-                .fetch_one(&mut **transaction)
-                .await
-        }
+    if let LedgerTransaction::Sqlite(transaction) = &mut tx.0 {
+        return event_registry::require_active(transaction, kind, version).await;
     }
-    .map_err(|_| LedgerError::Read)?;
-    if !active {
+    if !ledger_event_is_active(tx.connection(), kind, version).await? {
         return Err(LedgerError::EventKindUnavailable);
     }
     Ok(())
+}
+
+async fn ledger_event_is_active(
+    connection: LedgerConnection<'_>,
+    kind: &str,
+    version: i64,
+) -> Result<bool, LedgerError> {
+    const ACTIVE: &str = "SELECT EXISTS (
+        SELECT 1 FROM azami_ledger_active_events WHERE event_type = $1 AND schema_version = $2
+    )";
+    match connection {
+        LedgerConnection::Sqlite(connection) => {
+            sqlx::query_scalar(ACTIVE)
+                .bind(kind)
+                .bind(version)
+                .fetch_one(connection)
+                .await
+        }
+        LedgerConnection::Postgres(connection) => {
+            sqlx::query_scalar(ACTIVE)
+                .bind(kind)
+                .bind(version)
+                .fetch_one(connection)
+                .await
+        }
+    }
+    .map_err(|_| LedgerError::Read)
 }
 
 /// Actor identity captured independently of the transition facts.
@@ -1180,6 +1194,21 @@ impl Storage {
         transaction.finish(result).await
     }
 
+    /// Check the replacement Event gate without taking the ledger writer lock.
+    ///
+    /// # Errors
+    /// Returns an error if the reader cannot check the active Event version.
+    pub async fn delivery_reoffer_event_active(&self) -> Result<bool, LedgerError> {
+        let mut transaction = self.begin_ledger_read().await?;
+        let result = ledger_event_is_active(
+            transaction.connection(),
+            GatedEventKind::DeliveryFencedOfferReserved.name(),
+            FENCED_OFFER_VERSION,
+        )
+        .await;
+        transaction.finish(result).await
+    }
+
     /// Recheck a candidate under the writer lock and replace its input fence.
     /// The original Assignment is returned only after the new reservation commits.
     ///
@@ -1198,6 +1227,12 @@ impl Storage {
             let node = &candidate.destination.node_id;
             crate::workers::require_worker(&mut transaction, node, credential.0, credential.1)
                 .await?;
+            require_active(
+                &mut transaction,
+                GatedEventKind::DeliveryFencedOfferReserved.name(),
+                FENCED_OFFER_VERSION,
+            )
+            .await?;
             let mut projection = load_reoffer_run(&mut transaction, &candidate.run).await?;
             let Some((destination, previous)) =
                 projection.delivery_reoffer_target(&candidate.delivery)
@@ -1214,12 +1249,6 @@ impl Storage {
                 .ok_or(LedgerError::InvalidEvent)?
                 .assignment()
                 .clone();
-            require_active(
-                &mut transaction,
-                GatedEventKind::DeliveryFencedOfferReserved.name(),
-                FENCED_OFFER_VERSION,
-            )
-            .await?;
             append_replacement_offer(
                 &mut transaction,
                 &mut projection,

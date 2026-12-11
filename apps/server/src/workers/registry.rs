@@ -175,6 +175,7 @@ impl WorkerConnections {
         node: String,
         generation: String,
         credential: (String, [u8; 32]),
+        admission_wait: Duration,
     ) -> ServiceStream<Delivery> {
         let Some(observations_changed) = self.recovery_observations(&node, &generation) else {
             return Box::pin(futures_util::stream::empty());
@@ -187,6 +188,8 @@ impl WorkerConnections {
             generation,
             credential,
             observations_changed,
+            admission_wait,
+            gate_retry: None,
             candidates: None,
             in_flight: None,
         };
@@ -744,6 +747,15 @@ fn current<'a>(
     node.connection.as_mut().ok_or_else(fenced)
 }
 
+const RECOVERY_RETRY_INITIAL: Duration = Duration::from_millis(100);
+const RECOVERY_RETRY_MAX: Duration = Duration::from_secs(1);
+
+struct InFlightReoffer {
+    candidate: DeliveryReoffer,
+    deadline: Instant,
+    retry: Duration,
+}
+
 struct DeliveryRecovery {
     connections: Arc<WorkerConnections>,
     storage: Arc<Storage>,
@@ -752,15 +764,16 @@ struct DeliveryRecovery {
     generation: String,
     credential: (String, [u8; 32]),
     observations_changed: watch::Receiver<()>,
+    admission_wait: Duration,
+    gate_retry: Option<Duration>,
     candidates: Option<VecDeque<DeliveryReoffer>>,
-    in_flight: Option<DeliveryReoffer>,
+    in_flight: Option<InFlightReoffer>,
 }
 
 impl DeliveryRecovery {
     async fn next_offer(&mut self) -> Result<Option<Delivery>, ConnectError> {
         // A Worker subscribes before sending observations. Keep the ordinary
         // stream responsive while waiting for its new generation to settle.
-        let retry = Duration::from_millis(100);
         loop {
             self.observations_changed.borrow_and_update();
             match self
@@ -791,24 +804,44 @@ impl DeliveryRecovery {
                 return Ok(None);
             }
 
-            // Feed recovery one offer at a time. After admission or a recorded
-            // outcome, the Worker can queue the next offer while processing it.
-            if let Some(prior) = &self.in_flight {
-                let run =
-                    self.lifecycle.load_run(&prior.run).await.map_err(|_| {
-                        ConnectError::unavailable("Could not read pending Delivery")
-                    })?;
+            // A Worker can finish without recording admission or an outcome.
+            // Bound how long that Delivery can hold up others on this stream.
+            if let Some(prior) = &mut self.in_flight
+                && Instant::now() < prior.deadline
+            {
+                let run = self
+                    .lifecycle
+                    .load_run(&prior.candidate.run)
+                    .await
+                    .map_err(|_| ConnectError::unavailable("Could not read pending Delivery"))?;
                 if run.as_ref().is_some_and(|run| {
-                    run.delivery_reoffer_target(&prior.delivery)
+                    run.delivery_reoffer_target(&prior.candidate.delivery)
                         .is_some_and(|(_, generation)| generation == self.generation)
                 }) {
-                    sleep(retry).await;
+                    sleep_until((Instant::now() + prior.retry).min(prior.deadline)).await;
+                    prior.retry = (prior.retry * 2).min(RECOVERY_RETRY_MAX);
                     continue;
                 }
-                self.in_flight = None;
+            }
+            self.in_flight = None;
+
+            // An inactive Event version is shared by all candidates. Wait for
+            // activation with a read snapshot before attempting another write.
+            if let Some(retry) = self.gate_retry {
+                sleep(retry).await;
+                if !self
+                    .storage
+                    .delivery_reoffer_event_active()
+                    .await
+                    .map_err(recovery_error)?
+                {
+                    self.gate_retry = Some((retry * 2).min(RECOVERY_RETRY_MAX));
+                    continue;
+                }
+                self.gate_retry = None;
+                continue;
             }
 
-            let mut event_gate_pending = false;
             for _ in 0..candidates.len() {
                 let candidate = candidates
                     .pop_front()
@@ -858,20 +891,26 @@ impl DeliveryRecovery {
                             destination,
                             assignment.summary,
                         );
-                        self.in_flight = Some(candidate);
+                        self.in_flight = Some(InFlightReoffer {
+                            candidate,
+                            deadline: Instant::now() + self.admission_wait,
+                            retry: RECOVERY_RETRY_INITIAL,
+                        });
                         return Ok(Some(offer));
                     }
                     Ok(None) => {}
                     Err(LedgerError::EventKindUnavailable) => {
-                        event_gate_pending = true;
-                        candidates.push_back(candidate);
+                        candidates.push_front(candidate);
+                        self.gate_retry = Some(RECOVERY_RETRY_INITIAL);
+                        break;
                     }
                     Err(error) => return Err(recovery_error(error)),
                 }
             }
-            if event_gate_pending {
-                sleep(retry).await;
-            } else if !candidates.is_empty() && self.observations_changed.changed().await.is_err() {
+            if self.gate_retry.is_none()
+                && !candidates.is_empty()
+                && self.observations_changed.changed().await.is_err()
+            {
                 return Ok(None);
             }
         }
