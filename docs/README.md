@@ -9,7 +9,10 @@
 | Set up, inspect, or migrate configuration files | [Configuration files](configuration.md) |
 | Make a contribution | [Contributing](../CONTRIBUTING.md) |
 | Write a Formation file | [Formation file guide](formation-file.md) |
-| Plan v0.0.2 work and acceptance | [v0.0.2 roadmap](roadmap/v0-0-2.md) |
+| Install or remove agent receipt hooks | [Delivery receipt hooks](architecture/agent-and-shell-integration.md#delivery-receipt-hooks) |
+| Find a version's scope, acceptance status, and upgrade guidance | [v0.0.2 release record](release/v0-0-2.md) · [v0.0.1 release record](release/v0-0-1.md) |
+| Plan work for a release | [v0.0.2 roadmap](roadmap/v0-0-2.md) · [v0.0.3 roadmap](roadmap/v0-0-3.md) |
+| Run or reproduce the Formation acceptance checks | [Acceptance protocol](experiments/formation/single-host-acceptance.md) |
 | Look up an azami term | [Context glossary](../CONTEXT.md) |
 | Understand a design decision and its trade-offs | [Architecture decision records](adr/README.md) |
 | Set up development tools and run checks | [Development](development.md) |
@@ -37,4 +40,4 @@
   - [Shepherdr and azami](research/shepherdr-comparison.md)
 - [experiments/](experiments/README.md) holds experiment plans, measurement conditions, and results.
 - [experiments/decisions/](experiments/decisions/README.md) holds one record per improvement proposal.
-- `release/` holds public records for individual versions, with upgrade guidance, user-visible changes, and measured results when available.
+- [release/](release/) holds the version records and their upgrade guidance, acceptance status, and links to evidence.
