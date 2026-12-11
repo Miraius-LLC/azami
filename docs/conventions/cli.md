@@ -121,8 +121,8 @@ supplies the deadline, the terminal shows the earliest abandonment time and
 JSON reports it as `abandon_after_unix_ms`.
 
 With an observed Herdr session, a Worker can use the Codex session queue
-or, on Linux, the Claude Code session socket. The Worker defers an offer
-when it has no eligible native route.
+or, on Linux and macOS, the Claude Code session socket. The Worker defers
+an offer when it has no eligible native route.
 
 Status and inbox display the Receipts available to the authenticated
 actor. Native submission can leave the input outcome unknown. For a
