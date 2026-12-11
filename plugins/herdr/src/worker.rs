@@ -284,11 +284,8 @@ async fn verify_macos_foreground(
         _ => return Err(rejected(Auxiliary::AmbiguousCandidates)),
     };
     let metadata = macos_process_identity(agent.pid, &agent.name, uid)?;
-    let child = macos_process_identity(auxiliary.pid, &auxiliary.name, uid)
-        .map_err(|_| rejected(Auxiliary::IdentityUnavailable))?;
-    if child.parent_id != agent.pid || child.generation < metadata.generation {
-        return Err(rejected(Auxiliary::ParentOrGenerationMismatch));
-    }
+    let child = verify_macos_auxiliary_identity(&auxiliary, uid, agent.pid, metadata.generation)
+        .map_err(rejected)?;
     verify_apple_sleep_prevention_signature(auxiliary.pid)
         .await
         .map_err(rejected)?;
@@ -356,6 +353,21 @@ fn bsd_process_name(name: &[std::ffi::c_char; 16]) -> Option<String> {
 struct MacosProcessIdentity {
     generation: std::num::NonZeroU64,
     parent_id: u32,
+}
+
+#[cfg(target_os = "macos")]
+fn verify_macos_auxiliary_identity(
+    auxiliary: &crate::observation::ForegroundProcess,
+    uid: u32,
+    agent_pid: u32,
+    agent_generation: std::num::NonZeroU64,
+) -> Result<MacosProcessIdentity, ForegroundAuxiliaryRejection> {
+    let child = macos_process_identity(auxiliary.pid, &auxiliary.name, uid)
+        .map_err(|_| ForegroundAuxiliaryRejection::IdentityUnavailable)?;
+    if child.parent_id != agent_pid || child.generation < agent_generation {
+        return Err(ForegroundAuxiliaryRejection::ParentOrGenerationMismatch);
+    }
+    Ok(child)
 }
 
 #[cfg(target_os = "macos")]
@@ -601,6 +613,59 @@ mod tests {
         assert_eq!(
             private_macos_socket_path(&root, pid, uid),
             Err(NativeRouteRejection::SocketPermissions)
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_auxiliary_rejects_a_different_parent_an_older_generation_or_a_different_uid() {
+        use proc_pidinfo::{ProcBSDInfo, proc_pidinfo_self};
+
+        let info = proc_pidinfo_self::<ProcBSDInfo>().unwrap().unwrap();
+        let auxiliary = crate::observation::ForegroundProcess {
+            pid: std::process::id(),
+            name: bsd_process_name(&info.pbi_comm).unwrap(),
+        };
+        let child = macos_process_identity(auxiliary.pid, &auxiliary.name, info.pbi_uid).unwrap();
+        let newer_generation = child.generation.checked_add(1).unwrap();
+        let unrelated_pid = auxiliary.pid;
+        assert_ne!(unrelated_pid, child.parent_id);
+
+        assert_eq!(
+            verify_macos_auxiliary_identity(
+                &auxiliary,
+                info.pbi_uid,
+                child.parent_id,
+                child.generation
+            ),
+            Ok(child),
+        );
+        assert_eq!(
+            verify_macos_auxiliary_identity(
+                &auxiliary,
+                info.pbi_uid,
+                unrelated_pid,
+                child.generation
+            ),
+            Err(ForegroundAuxiliaryRejection::ParentOrGenerationMismatch),
+        );
+        assert_eq!(
+            verify_macos_auxiliary_identity(
+                &auxiliary,
+                info.pbi_uid,
+                child.parent_id,
+                newer_generation
+            ),
+            Err(ForegroundAuxiliaryRejection::ParentOrGenerationMismatch),
+        );
+        assert_eq!(
+            verify_macos_auxiliary_identity(
+                &auxiliary,
+                info.pbi_uid ^ 1,
+                child.parent_id,
+                child.generation
+            ),
+            Err(ForegroundAuxiliaryRejection::IdentityUnavailable),
         );
     }
 
