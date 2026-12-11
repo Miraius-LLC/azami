@@ -232,6 +232,14 @@ interfaces, so both startup paths require the
 even when the published host port is bound to loopback. For remote
 access, publish the API on an address reachable by the intended clients.
 
+When publishing on a specific host address, wait until that address is
+assigned before starting the container. For example, on a systemd host,
+use `Wants=` and `After=` for the service that configures the address, and
+use a bounded `ExecStartPre=` check that succeeds only when the address
+is present. If the container runtime starts the container at boot, put
+the wait before the runtime starts. A port bind failure can prevent the
+container from starting, leaving its restart policy inactive.
+
 Before starting the server, set `db_host` to the host name from
 `database_url`. Use the lookup in your startup path below to check the
 name from a container with the server's network settings.
@@ -261,6 +269,8 @@ terminal. Wait for `Server listening` from the current startup, then
 run the readiness probe. Stop following the log with Ctrl+C. If the
 process exits or logs a startup error before listening, investigate
 using the [startup guidance](#check-readiness).
+After a host reboot, run the `azami server --check-ready` probe for your
+startup path below from inside the running container.
 
 After readiness succeeds, set `AZAMI_SERVER_URL` in the Operator terminal
 to an HTTPS origin using the certificate's DNS name and the client-facing
