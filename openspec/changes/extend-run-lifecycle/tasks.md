@@ -9,7 +9,9 @@
 - [x] 1.2.1 Exercise seating with issued Member tokens, verified bindings, and repository authorization in a server integration test.
 - [x] 1.3 Add codecs starting at schema version 1 per new Event kind. Record Run start and end provenance and the resolved communication tag. Record the tagged actor for each new seat, including initial seating, and replay historical seating without rewriting it. Implement automatic registry activation and admission checks while retaining existing v1 fixtures.
 - [x] 1.4 Exercise replay, command retries, plan failures, swaps, and final seating invariants. Make start, apply-plan, and session observation available in the application independently of Delivery results and candidate Events.
-- [ ] 1.4.1 Connect initial seating, apply-plan, and session observation to picker clients once the shared application authorization policy is available.
+
+The popup integration from task 1.4.1 moved to
+[Herdr picker tasks 1.2 and 1.3](../add-herdr-formation-picker/tasks.md#1-connect-the-picker-to-formation-runs).
 
 ## 2. Candidate and Run completion
 

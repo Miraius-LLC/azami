@@ -16,10 +16,6 @@
   support for issuing and redeeming Client-scoped pairing inputs.
   Worker enrollment and persistence are implemented. The server rejects
   Client-scoped pairing, and the Operator uses a configured Client token.
-- [ ] 1.4 Wire the CLI-hosted picker to server observations through the shared
-  client. Carry the affected binding revisions in seating proposals and coordinate
-  the server freshness check with `add-herdr-formation-picker`. Verify that
-  the popup uses the resolved endpoint and unary budget when it is wired.
 - [x] 1.5 Use the resolved endpoint and unary budget registered by
   `add-shared-config` for the v0.0.2 Operator, Worker, and Member entry
   points. A loopback test verifies the configured timeout on the shared
@@ -46,14 +42,15 @@
 - [x] 2.4 Compare cold, warm, and recovery latency with the direct-stub
   baseline. Record results and any adoption decision under `docs/experiments/`.
   See the [loopback latency experiment](../../../docs/experiments/client/connect-latency.md).
-- [ ] 2.5 Exercise picker refresh through the shared client and rejection of a
-  seating proposal after a displayed pane-to-session binding revision becomes stale.
 - [x] 2.6 Verify that a resolved unary budget bounds the call and its retry.
 - [x] 2.7 Exercise operator and coordinator credentials on Run control calls.
   Verify the recorded actor and that a changed pane-to-session binding
   prevents Member token issuance without falling back to another credential.
   Check that a rejected Member token directs the caller to the Worker,
   with no enrollment fallback or automatic command replay.
+
+The popup wiring and refresh checks from tasks 1.4 and 2.5 moved to
+[Herdr picker tasks 1.2 and 1.2.2](../add-herdr-formation-picker/tasks.md#1-connect-the-picker-to-formation-runs).
 
 ## Deferred after v0.0.2
 

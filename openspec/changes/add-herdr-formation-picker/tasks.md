@@ -13,15 +13,21 @@ view through `add-server-client`, and the public localization API from
   against the documented host version.
 - [ ] 1.2 Read the server's revisioned view of Worker pane and agent
   observations through the client. Read Role order and current seating
-  from the Run interface. Exercise stale and unavailable observations
-  and recovery through the server client.
+  from the Run interface. Use the resolved server endpoint and unary
+  budget for the CLI-hosted popup, and verify both in the wired popup.
+  Exercise stale and unavailable observations and recovery through the
+  shared client.
   - [x] 1.2.1 Open the picker through the shared client and exercise the
     projection at the picker boundary with fixture responses. Keep Role
     order, pane and session identity, and revision checks in the view.
-  - [ ] 1.2.2 Exercise recovery and seating refresh once the server
-    exposes the picker view.
+  - [ ] 1.2.2 Exercise recovery and seating refresh through the shared
+    client. Carry affected pane-to-session binding revisions in the
+    seating proposal for server-side freshness checks. Verify that the
+    server rejects a proposal when a displayed binding becomes stale.
 - [ ] 1.3 Send one Run command per confirmed draft, including all initial
-  seating or all seating changes. Exercise a move of an already seated
+  seating or all seating changes. Use the shared lifecycle start and
+  apply-plan commands with the application authorization policy.
+  Exercise a move of an already seated
   session within the same Run. Verify permission checks, preservation of
   open Assignments, and refresh on a stale observation or seating-plan
   revision without showing either revision. Exercise a failed multi-pane
@@ -30,6 +36,11 @@ view through `add-server-client`, and the public localization API from
   coordinator's follow-on Run of the same Formation. Verify that Events
   preserve ownership and the actor. Exercise recovery from a rejected
   Member token without replaying the command or changing the actor.
+
+Tasks 1.2 and 1.2.2 carry the popup wiring and refresh checks from
+[shared client tasks 1.4 and 2.5](../add-server-client/tasks.md).
+Tasks 1.2 and 1.3 carry the picker integration from
+[Run lifecycle task 1.4.1](../extend-run-lifecycle/tasks.md#1-shared-application-and-seating).
 
 ## 2. Implement keyboard selection and confirmation
 
