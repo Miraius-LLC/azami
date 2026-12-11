@@ -775,19 +775,20 @@ impl Storage {
         true
     }
 
-    /// Runs a bounded Member credential operation if the Run snapshot and
-    /// authenticating Worker are still current, under the ledger writer lock.
-    /// The callback must finish synchronously and must never access storage.
+    /// Runs a bounded Member credential operation under the ledger writer lock.
+    /// If the Run has advanced, the seat predicate must confirm the Member
+    /// still holds the eligible seat from the supplied snapshot.
+    /// Both callbacks must finish synchronously and must never access storage.
     ///
     /// # Errors
     /// Returns a changed seat, rejected Worker credential, or ledger failure.
     pub async fn with_member_credential_snapshot<T>(
         &self,
-        run: &RunId,
-        sequence: i64,
+        (run, sequence): (&RunId, i64),
         node: &str,
         origin: &str,
         worker_digest: &[u8; 32],
+        seat_matches: impl FnOnce(&Run) -> bool + Send,
         issue: impl FnOnce() -> T + Send,
     ) -> Result<T, LedgerError> {
         let mut transaction = self.begin_ledger_write().await?;
@@ -810,8 +811,20 @@ impl Storage {
                 }
             }
             .map_err(|_| LedgerError::Read)?;
-            if current != Some(sequence) {
+            let Some(current) = current.filter(|current| *current >= sequence) else {
                 return Err(LedgerError::SeatBindingChanged);
+            };
+            if current > sequence {
+                let events: Vec<_> =
+                    read_run_events_through(transaction.connection(), run, current)
+                        .await?
+                        .into_iter()
+                        .map(|stored| stored.entry.event)
+                        .collect();
+                let current = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
+                if !seat_matches(&current) {
+                    return Err(LedgerError::SeatBindingChanged);
+                }
             }
             Ok(issue())
         }
@@ -3318,18 +3331,25 @@ async fn worker_delivery_fence_contract(storage: Storage) {
     }
     write.finish(Ok(())).await.unwrap();
 
+    let seat_sequence = storage
+        .read_run_events(&run)
+        .await
+        .unwrap()
+        .last()
+        .unwrap()
+        .sequence;
     let assign = event(
         "worker-fence-assign",
         LedgerActor {
             member: Some(member.clone()),
-            role: Some(role),
+            role: Some(role.clone()),
             session_id: Some(binding.session_id.clone()),
         },
         RunTransition::IssueAssignment {
             by: member.clone(),
             assignment: Assignment {
                 id: AssignmentId("worker-fence-assignment".into()),
-                member,
+                member: member.clone(),
                 summary: "Check the Worker fence".into(),
                 touching: vec![],
                 acceptance: vec!["Admit input once".into()],
@@ -3342,6 +3362,24 @@ async fn worker_delivery_fence_contract(storage: Storage) {
         })
         .await
         .unwrap();
+    let seat_matches = |current: &Run| {
+        !current.is_ended()
+            && current.occupant(&role) == Some(&member)
+            && current.seat_binding(&member) == Some(&binding)
+    };
+    assert_eq!(
+        storage
+            .with_member_credential_snapshot(
+                (&run, seat_sequence),
+                &binding.node_id,
+                origin,
+                &digest,
+                seat_matches,
+                || "issued"
+            )
+            .await,
+        Ok("issued")
+    );
 
     let delivery = DeliveryId("delivery:worker-fence-assign".into());
     let mut bind = event(
@@ -3396,11 +3434,11 @@ async fn worker_delivery_fence_contract(storage: Storage) {
     assert_eq!(
         storage
             .with_member_credential_snapshot(
-                &run,
-                saved.sequences[0],
+                (&run, saved.sequences[0]),
                 &binding.node_id,
                 origin,
                 &digest,
+                |_| panic!("the current sequence needs no seat replay"),
                 || "issued"
             )
             .await,
@@ -3747,9 +3785,14 @@ async fn rejected_ledger_writes_wait_for_writer_rollback() {
         ] {
             let (returned_early, rejection) = observe_rollback(
                 &pool,
-                storage.with_member_credential_snapshot(&run, 0, "node", origin, &digest, || {
-                    panic!("a rejected credential snapshot must not issue a credential");
-                }),
+                storage.with_member_credential_snapshot(
+                    (&run, 0),
+                    "node",
+                    origin,
+                    &digest,
+                    |_| false,
+                    || panic!("a rejected credential snapshot must not issue a credential"),
+                ),
             )
             .await;
             if returned_early {

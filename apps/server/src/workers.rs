@@ -25,7 +25,8 @@ use azami_application::{
 };
 use azami_config::{DeliveryInputTiming, ServerCredentialLifetimes};
 use azami_formation::{
-    DeliveryDeferralReason, DeliveryHookEvidence, DeliveryId, DeliveryInputBinding, MemberId, RunId,
+    DeliveryDeferralReason, DeliveryHookEvidence, DeliveryId, DeliveryInputBinding, MemberId,
+    RoleId, Run, RunId,
 };
 use azami_protocol::{
     ENROLLMENT_CAPABILITY, ENROLLMENT_CREDENTIAL_HEADER, MEMBER_CREDENTIAL_CAPABILITY,
@@ -87,6 +88,27 @@ impl MemberAuthFailure {
             Self::Rejected | Self::RunEnded => StatusCode::UNAUTHORIZED,
             Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
         }
+    }
+}
+
+struct MemberSeatSnapshot {
+    binding: MemberBinding,
+    role: RoleId,
+    ended: bool,
+    sequence: i64,
+}
+
+impl MemberSeatSnapshot {
+    fn eligible_binding(run: &Run, member: &MemberId) -> Option<MemberBinding> {
+        MemberBinding::from_run(run, member)
+            .or_else(|| MemberBinding::ended_coordinator(run, member))
+    }
+
+    fn matches(&self, run: &Run) -> bool {
+        let member = MemberId(self.binding.member_id.clone());
+        run.is_ended() == self.ended
+            && run.member_role(&member) == Some(&self.role)
+            && Self::eligible_binding(run, &member).as_ref() == Some(&self.binding)
     }
 }
 
@@ -273,7 +295,7 @@ impl WorkerTransport {
         &self,
         node: &str,
         binding: MemberCredentialBinding,
-    ) -> Result<(MemberBinding, i64), ConnectError> {
+    ) -> Result<MemberSeatSnapshot, ConnectError> {
         let (run, sequence) = self
             .lifecycle
             .load_run_snapshot(&RunId(binding.run_id))
@@ -281,30 +303,39 @@ impl WorkerTransport {
             .map_err(|_| registry_unavailable())?
             .ok_or_else(member_binding_rejected)?;
         let member = MemberId(binding.member_id);
-        MemberBinding::from_run(&run, &member)
-            .or_else(|| MemberBinding::ended_coordinator(&run, &member))
+        let binding = MemberSeatSnapshot::eligible_binding(&run, &member)
             .filter(|seat| {
                 seat.node_id == node
                     && seat.pane_id == binding.pane_id
                     && seat.session_id == binding.session_id
             })
-            .map(|seat| (seat, sequence))
-            .ok_or_else(member_binding_rejected)
+            .ok_or_else(member_binding_rejected)?;
+        let role = run
+            .member_role(&member)
+            .cloned()
+            .ok_or_else(member_binding_rejected)?;
+        Ok(MemberSeatSnapshot {
+            binding,
+            role,
+            ended: run.is_ended(),
+            sequence,
+        })
     }
 
     async fn with_current_member_seat<T>(
         &self,
         (origin, digest): (&str, [u8; 32]),
-        (seat, sequence): &(MemberBinding, i64),
+        snapshot: &MemberSeatSnapshot,
         operation: impl FnOnce(&str, &ObservationProjection) -> Result<T, ConnectError> + Send,
     ) -> Result<T, ConnectError> {
+        let seat = &snapshot.binding;
         self.storage
             .with_member_credential_snapshot(
-                &RunId(seat.run_id.clone()),
-                *sequence,
+                (&RunId(seat.run_id.clone()), snapshot.sequence),
                 &seat.node_id,
                 origin,
                 &digest,
+                |current| snapshot.matches(current),
                 || {
                     let observation_unavailable =
                         || ConnectError::unavailable("The Worker observation is not ready");
@@ -619,7 +650,7 @@ impl WorkerService for WorkerTransport {
             .lock()
             .expect("Member credentials mutex")
             .prune_expired(std::time::Instant::now());
-        let seat = &snapshot.0;
+        let seat = &snapshot.binding;
         let (revision, proof) = self
             .with_current_member_seat(
                 request_credential(&ctx)?,
@@ -675,7 +706,7 @@ impl WorkerService for WorkerTransport {
             .into_option()
             .ok_or_else(member_binding_rejected)?;
         let snapshot = self.current_member_seat(&node, binding).await?;
-        let seat = &snapshot.0;
+        let seat = &snapshot.binding;
         let token = self
             .with_current_member_seat(
                 request_credential(&ctx)?,
@@ -2748,7 +2779,7 @@ id = 'worker'
         );
 
         let preparation = prepare(verified_binding("session")).await;
-        let run_id = RunId(snapshot.0.run_id.clone());
+        let run_id = RunId(snapshot.binding.run_id.clone());
         let vacate = SeatingChange::Vacate {
             role: RoleId("reviewer".into()),
             member: MemberId("other-member".into()),
@@ -2786,13 +2817,23 @@ id = 'worker'
             let rejected = unary(rpc, reviewer).body(body).send().await.unwrap();
             assert_eq!(rejected.status(), StatusCode::FORBIDDEN, "{rpc}");
         }
-        for (rpc, body) in [
-            ("FormationService/ApplySeatingPlan", seat),
-            ("FormationService/EndRun", end),
-        ] {
-            let accepted = unary(rpc, coordinator).body(body).send().await.unwrap();
-            assert_eq!(accepted.status(), StatusCode::OK, "{rpc}: {accepted:?}");
-        }
+        let accepted = unary("FormationService/ApplySeatingPlan", coordinator)
+            .body(seat)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(accepted.status(), StatusCode::OK, "{accepted:?}");
+        transport
+            .with_current_member_seat((&origin, digest(worker)), &snapshot, |_, _| Ok(()))
+            .await
+            .unwrap();
+
+        let accepted = unary("FormationService/EndRun", coordinator)
+            .body(end)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(accepted.status(), StatusCode::OK, "{accepted:?}");
         let records = transport.storage.read_run_events(&run_id).await.unwrap();
         let ended = records.last().unwrap();
         assert_eq!(
