@@ -783,6 +783,24 @@ impl Run {
         Some((&state.destination, generation))
     }
 
+    /// Returns a replacement target only if the proposed generation has not held this offer.
+    #[must_use]
+    pub fn delivery_reoffer_target_for(
+        &self,
+        delivery: &DeliveryId,
+        generation: &str,
+    ) -> Option<(&SeatBinding, &str)> {
+        if self
+            .deliveries
+            .get(delivery)?
+            .fenced_generations
+            .contains(generation)
+        {
+            return None;
+        }
+        self.delivery_reoffer_target(delivery)
+    }
+
     fn reserve_fenced_delivery_offer(
         &mut self,
         delivery: &DeliveryId,
@@ -791,12 +809,8 @@ impl Run {
     ) -> Result<(), TransitionError> {
         if let Some(previous) = previous_generation {
             if generation.trim().is_empty()
-                || self
-                    .deliveries
-                    .get(delivery)
-                    .is_some_and(|state| state.fenced_generations.contains(generation))
                 || !self
-                    .delivery_reoffer_target(delivery)
+                    .delivery_reoffer_target_for(delivery, generation)
                     .is_some_and(|(_, current)| current == previous)
             {
                 return Err(TransitionError::DeliveryOfferGenerationMismatch);

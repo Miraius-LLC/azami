@@ -1133,10 +1133,14 @@ pub struct DeliveryReoffer {
     pub run: RunId,
     pub delivery: DeliveryId,
     pub destination: SeatBinding,
+    previous_generation: String,
 }
 
 impl Storage {
-    /// Find unadmitted fenced Deliveries for a newly subscribed Node.
+    /// Find replacement candidates registered after the last scan of this Node.
+    ///
+    /// Pass zero for the first scan and reuse the returned ledger sequence for
+    /// the next one.
     ///
     /// # Errors
     /// Returns an error when the ledger snapshot cannot be read or replayed.
@@ -1144,15 +1148,34 @@ impl Storage {
         &self,
         node: &str,
         generation: &str,
-    ) -> Result<Vec<DeliveryReoffer>, LedgerError> {
+        after: i64,
+    ) -> Result<(i64, Vec<DeliveryReoffer>), LedgerError> {
         let mut transaction = self.begin_ledger_read().await?;
         let result = async {
+            // Writers allocate and commit sequences under the same lock.
+            // Read the watermark and candidates in one snapshot.
+            const WATERMARK: &str = "SELECT COALESCE(MAX(sequence), 0) FROM azami_ledger_events";
+            let through = match transaction.connection() {
+                LedgerConnection::Sqlite(conn) => {
+                    sqlx::query_scalar(WATERMARK).fetch_one(conn).await
+                }
+                LedgerConnection::Postgres(conn) => {
+                    sqlx::query_scalar(WATERMARK).fetch_one(conn).await
+                }
+            }
+            .map_err(|_| LedgerError::Read)?;
+            let mut candidates = Vec::new();
+            if through <= after {
+                return Ok((after, candidates));
+            }
+
             const RUNS: &str = "SELECT DISTINCT registration.run_id
                 FROM azami_ledger_events AS registration
                 WHERE registration.node_id = $1 AND registration.event_type = $2
+                AND registration.sequence > $3
                 AND NOT EXISTS (
                     SELECT 1 FROM azami_ledger_events AS ended
-                    WHERE ended.run_id = registration.run_id AND ended.event_type = $3
+                    WHERE ended.run_id = registration.run_id AND ended.event_type = $4
                 )
                 ORDER BY registration.run_id";
             let kind = GatedEventKind::DeliveryRegistered.name();
@@ -1162,6 +1185,7 @@ impl Storage {
                     sqlx::query_scalar::<_, String>(RUNS)
                         .bind(node)
                         .bind(kind)
+                        .bind(after)
                         .bind(ended)
                         .fetch_all(conn)
                         .await
@@ -1170,38 +1194,50 @@ impl Storage {
                     sqlx::query_scalar::<_, String>(RUNS)
                         .bind(node)
                         .bind(kind)
+                        .bind(after)
                         .bind(ended)
                         .fetch_all(conn)
                         .await
                 }
             }
             .map_err(|_| LedgerError::Read)?;
-            let mut candidates = Vec::new();
             for run in runs.into_iter().map(RunId) {
-                let history: Vec<_> =
-                    read_run_events_through(transaction.connection(), &run, i64::MAX)
+                let (sequences, history): (Vec<_>, Vec<_>) =
+                    read_run_events_through(transaction.connection(), &run, through)
                         .await?
                         .into_iter()
-                        .map(|row| row.entry.event)
-                        .collect();
+                        .map(|row| (row.sequence, row.entry.event))
+                        .unzip();
                 let projection = Run::replay(&history).map_err(|_| LedgerError::InvalidEvent)?;
-                candidates.extend(history.iter().filter_map(|event| {
-                    let RunTransition::RegisterDelivery { delivery, .. } = &event.transition else {
-                        return None;
-                    };
-                    let (destination, previous) = projection.delivery_reoffer_target(delivery)?;
-                    if destination.node_id != node || previous == generation {
-                        return None;
-                    }
-                    delivery.0.strip_prefix("delivery:")?;
-                    Some(DeliveryReoffer {
-                        run: run.clone(),
-                        delivery: delivery.clone(),
-                        destination: destination.clone(),
-                    })
-                }));
+                candidates.extend(
+                    history
+                        .iter()
+                        .zip(sequences)
+                        .filter_map(|(event, sequence)| {
+                            let RunTransition::RegisterDelivery { delivery, .. } =
+                                &event.transition
+                            else {
+                                return None;
+                            };
+                            if sequence <= after {
+                                return None;
+                            }
+                            let (destination, previous) =
+                                projection.delivery_reoffer_target_for(delivery, generation)?;
+                            if destination.node_id != node {
+                                return None;
+                            }
+                            delivery.0.strip_prefix("delivery:")?;
+                            Some(DeliveryReoffer {
+                                run: run.clone(),
+                                delivery: delivery.clone(),
+                                destination: destination.clone(),
+                                previous_generation: previous.to_owned(),
+                            })
+                        }),
+                );
             }
-            Ok(candidates)
+            Ok((through, candidates))
         }
         .await;
         transaction.finish(result).await
@@ -1248,11 +1284,11 @@ impl Storage {
             .await?;
             let mut projection = load_reoffer_run(&mut transaction, &candidate.run).await?;
             let Some((destination, previous)) =
-                projection.delivery_reoffer_target(&candidate.delivery)
+                projection.delivery_reoffer_target_for(&candidate.delivery, generation)
             else {
                 return Ok(None);
             };
-            if destination != &candidate.destination || previous == generation {
+            if destination != &candidate.destination || previous != candidate.previous_generation {
                 return Ok(None);
             }
             let previous = previous.to_owned();

@@ -3035,14 +3035,8 @@ id = 'lead'
         let already_admitted = DeliveryId("delivery:upgrade-redelivery-admitted".into());
         let following = DeliveryId("delivery:upgrade-redelivery-following".into());
         let last = DeliveryId("delivery:upgrade-redelivery-last".into());
-        for (command, delivery) in [
-            (command_id, &delivery_id),
-            ("upgrade-redelivery-admitted", &already_admitted),
-            ("upgrade-redelivery-following", &following),
-            ("upgrade-redelivery-last", &last),
-        ] {
-            let prior = before
-                .lifecycle
+        let assign = async |lifecycle: &RunLifecycle, command: &str, delivery: &DeliveryId| {
+            let prior = lifecycle
                 .assign_with_fenced_delivery(
                     &RunCommand {
                         run: &run,
@@ -3073,6 +3067,14 @@ id = 'lead'
                 prior.projection.fenced_delivery_generation(delivery),
                 Some(old)
             );
+        };
+        for (command, delivery) in [
+            (command_id, &delivery_id),
+            ("upgrade-redelivery-admitted", &already_admitted),
+            ("upgrade-redelivery-following", &following),
+            ("upgrade-redelivery-last", &last),
+        ] {
+            assign(&before.lifecycle, command, delivery).await;
 
             let bind = before
                 .lifecycle
@@ -3268,12 +3270,76 @@ id = 'lead'
             .expect("the subscription must stay open")
             .unwrap();
         assert_eq!(last_offer.delivery_id, last.0);
-        assert!(
-            tokio::time::timeout(Duration::from_secs(2), recovery.next())
+
+        // Receiving the last candidate proves that the first scan has finished.
+        // Simulate an old server committing an offer after that snapshot.
+        let late_command = "upgrade-redelivery-late";
+        let late = DeliveryId(format!("delivery:{late_command}"));
+        assign(&after.lifecycle, late_command, &late).await;
+        *after.connections.recovery_clock.lock().unwrap() = Some(clock + admission_wait * 2);
+        let recovered = tokio::time::timeout(Duration::from_secs(3), recovery.next())
+            .await
+            .expect("an open subscription must rescan for late commits")
+            .expect("recovery must stay open after exhausting its first scan")
+            .unwrap();
+        assert_eq!(recovered.delivery_id, late.0);
+        assert_eq!(
+            after
+                .lifecycle
+                .load_run(&run)
                 .await
-                .expect("recovery must finish after its candidates are exhausted")
+                .unwrap()
+                .unwrap()
+                .fenced_delivery_generation(&late),
+            Some("new-generation")
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(1_250), recovery.next())
+                .await
+                .is_err(),
+            "recovery must stay open without repeating an offer"
+        );
+
+        let (_, candidates) = storage
+            .pending_delivery_reoffers(node, "next-generation", 0)
+            .await
+            .unwrap();
+        let candidate = candidates
+            .iter()
+            .find(|item| item.delivery == late)
+            .unwrap();
+        assert!(
+            storage
+                .reserve_delivery_reoffer(
+                    candidate,
+                    "next-generation",
+                    (origin, &credential),
+                    || Ok(())
+                )
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            storage
+                .reserve_delivery_reoffer(
+                    candidate,
+                    "other-generation",
+                    (origin, &credential),
+                    || Ok(())
+                )
+                .await
+                .unwrap()
                 .is_none(),
-            "recovery must not repeat a Delivery within the generation"
+            "a stale scan must not overwrite a newer reservation"
+        );
+        let (_, candidates) = storage
+            .pending_delivery_reoffers(node, "new-generation", 0)
+            .await
+            .unwrap();
+        assert!(
+            candidates.iter().all(|item| item.delivery != late),
+            "a generation that already reserved a Delivery is ineligible"
         );
     }
 

@@ -206,7 +206,9 @@ impl WorkerConnections {
             observations_changed,
             admission_wait,
             gate_retry: None,
-            candidates: None,
+            candidates: VecDeque::new(),
+            scanned_through: 0,
+            next_scan: Instant::now(),
             in_flight: None,
         };
         Box::pin(futures_util::stream::try_unfold(
@@ -765,6 +767,7 @@ fn current<'a>(
 
 const RECOVERY_RETRY_INITIAL: Duration = Duration::from_millis(100);
 const RECOVERY_RETRY_MAX: Duration = Duration::from_secs(1);
+const RECOVERY_SCAN_INTERVAL: Duration = Duration::from_secs(1);
 
 struct InFlightReoffer {
     candidate: DeliveryReoffer,
@@ -782,7 +785,9 @@ struct DeliveryRecovery {
     observations_changed: watch::Receiver<()>,
     admission_wait: Duration,
     gate_retry: Option<Duration>,
-    candidates: Option<VecDeque<DeliveryReoffer>>,
+    candidates: VecDeque<DeliveryReoffer>,
+    scanned_through: i64,
+    next_scan: Instant,
     in_flight: Option<InFlightReoffer>,
 }
 
@@ -806,18 +811,21 @@ impl DeliveryRecovery {
                 Some(true) => {}
             }
 
-            if self.candidates.is_none() {
-                self.candidates = Some(
-                    self.storage
-                        .pending_delivery_reoffers(&self.node, &self.generation)
-                        .await
-                        .map_err(recovery_error)?
-                        .into(),
-                );
+            if Instant::now() >= self.next_scan {
+                let (through, candidates) = self
+                    .storage
+                    .pending_delivery_reoffers(&self.node, &self.generation, self.scanned_through)
+                    .await
+                    .map_err(recovery_error)?;
+                self.scanned_through = through;
+                self.next_scan = Instant::now() + RECOVERY_SCAN_INTERVAL;
+                self.candidates.extend(candidates);
             }
-            let candidates = self.candidates.as_mut().expect("initialized recovery scan");
-            if candidates.is_empty() {
-                return Ok(None);
+            if self.candidates.is_empty() {
+                if !self.wait_for_scan_or_observation().await {
+                    return Ok(None);
+                }
+                continue;
             }
 
             // A Worker can finish without recording admission or an outcome.
@@ -863,8 +871,9 @@ impl DeliveryRecovery {
                 continue;
             }
 
-            for _ in 0..candidates.len() {
-                let candidate = candidates
+            for _ in 0..self.candidates.len() {
+                let candidate = self
+                    .candidates
                     .pop_front()
                     .expect("remaining recovery candidate");
                 let destination = &candidate.destination;
@@ -872,7 +881,7 @@ impl DeliveryRecovery {
                     .connections
                     .recovery_binding(destination, &self.generation)
                 else {
-                    candidates.push_back(candidate);
+                    self.candidates.push_back(candidate);
                     continue;
                 };
                 let confirm = || {
@@ -921,19 +930,23 @@ impl DeliveryRecovery {
                     }
                     Ok(None) => {}
                     Err(LedgerError::EventKindUnavailable) => {
-                        candidates.push_front(candidate);
+                        self.candidates.push_front(candidate);
                         self.gate_retry = Some(RECOVERY_RETRY_INITIAL);
                         break;
                     }
                     Err(error) => return Err(recovery_error(error)),
                 }
             }
-            if self.gate_retry.is_none()
-                && !candidates.is_empty()
-                && self.observations_changed.changed().await.is_err()
-            {
+            if self.gate_retry.is_none() && !self.wait_for_scan_or_observation().await {
                 return Ok(None);
             }
+        }
+    }
+
+    async fn wait_for_scan_or_observation(&mut self) -> bool {
+        tokio::select! {
+            () = sleep_until(self.next_scan) => true,
+            changed = self.observations_changed.changed() => changed.is_ok(),
         }
     }
 }
