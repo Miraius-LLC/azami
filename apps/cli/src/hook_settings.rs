@@ -1,7 +1,7 @@
 //! Installation and removal of Azami delivery receipt hooks.
 
 use std::{
-    ffi::{OsStr, OsString},
+    ffi::OsString,
     fs::{File, OpenOptions, TryLockError},
     io::{self, Write as _},
     path::{Path, PathBuf},
@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use crate::{Failure, HOOK_RECEIPT_COMMAND};
 
 const LEGACY_COMMAND: &str = "azami hook-receipt";
-const COMMAND_TAIL: &str = "' hook-receipt >/dev/null 2>&1 || :";
+const COMMAND_TAIL: &str = " hook-receipt >/dev/null 2>&1 || :";
 const OWNERSHIP_MARKER: &str = " # azami-delivery-receipt:v1";
 
 pub(super) fn receipt_hook_command(executable: &Path) -> Result<String, Failure> {
@@ -98,28 +98,39 @@ fn stable_homebrew_executable(executable: &Path) -> Option<PathBuf> {
 #[error("invalid or ambiguous receipt hook settings")]
 struct InvalidSettings;
 
-fn is_managed(command: &str) -> Result<bool, InvalidSettings> {
+#[derive(Debug, PartialEq, Eq)]
+enum HookOwnership {
+    Managed,
+    UnverifiedLegacy,
+    Unrelated,
+}
+
+fn hook_ownership(
+    command: &str,
+    executable: Option<&Path>,
+) -> Result<HookOwnership, InvalidSettings> {
     if command == LEGACY_COMMAND {
-        return Ok(true);
+        return Ok(HookOwnership::Managed);
     }
     let marked = command.strip_suffix(OWNERSHIP_MARKER);
     if marked.is_some_and(is_codex_hook_command) {
-        return Ok(true);
+        return Ok(HookOwnership::Managed);
     }
-    if let Some(encoded) = marked
-        .unwrap_or(command)
-        .strip_prefix('\'')
-        .and_then(|prefix| prefix.strip_suffix(COMMAND_TAIL))
+    if let Some((path, tail)) = read_quoted_path(marked.unwrap_or(command))
+        && tail == COMMAND_TAIL
+        && path.file_name().is_some()
     {
-        let decoded = encoded.replace("'\\''", "'");
-        if decoded.replace('\'', "'\\''") == encoded
-            && decoded.starts_with('/')
-            && Path::new(&decoded).file_name().is_some()
-        {
-            return Ok(
-                marked.is_some() || Path::new(&decoded).file_name() == Some(OsStr::new("azami"))
-            );
-        }
+        return Ok(
+            if marked.is_some()
+                || executable.is_some_and(|executable| {
+                    path.canonicalize().is_ok_and(|path| path == executable)
+                })
+            {
+                HookOwnership::Managed
+            } else {
+                HookOwnership::UnverifiedLegacy
+            },
+        );
     }
     // An edited Azami hook may perform user actions. Preserve the settings
     // when a command claims our ownership but no longer has our shape.
@@ -130,7 +141,7 @@ fn is_managed(command: &str) -> Result<bool, InvalidSettings> {
     {
         return Err(InvalidSettings);
     }
-    Ok(false)
+    Ok(HookOwnership::Unrelated)
 }
 
 #[derive(Clone, Copy)]
@@ -164,24 +175,35 @@ impl Action<'_> {
     }
 }
 
-fn edit(mut settings: Value, action: Action<'_>) -> Result<Option<Value>, InvalidSettings> {
+#[derive(Default)]
+struct SettingsEdit {
+    replacement: Option<Value>,
+    unverified_legacy: bool,
+}
+
+fn edit(
+    mut settings: Value,
+    action: Action<'_>,
+    executable: Option<&Path>,
+) -> Result<SettingsEdit, InvalidSettings> {
     let settings_object = settings.as_object_mut().ok_or(InvalidSettings)?;
     if matches!(action, Action::Install(_)) {
         settings_object.entry("hooks").or_insert_with(|| json!({}));
     }
     let Some(hooks) = settings_object.get_mut("hooks") else {
-        return Ok(None);
+        return Ok(SettingsEdit::default());
     };
     let hooks = hooks.as_object_mut().ok_or(InvalidSettings)?;
     if matches!(action, Action::Install(_)) {
         hooks.entry("UserPromptSubmit").or_insert_with(|| json!([]));
     }
     let Some(groups) = hooks.get_mut("UserPromptSubmit") else {
-        return Ok(None);
+        return Ok(SettingsEdit::default());
     };
     let groups = groups.as_array_mut().ok_or(InvalidSettings)?;
     let mut changed = false;
     let mut installed = false;
+    let mut unverified_legacy = false;
     let mut retained = Vec::with_capacity(groups.len());
     for mut group in std::mem::take(groups) {
         let group_object = group.as_object_mut().ok_or(InvalidSettings)?;
@@ -206,8 +228,15 @@ fn edit(mut settings: Value, action: Action<'_>) -> Result<Option<Value>, Invali
             if handler_type == "command" {
                 let command = handler.get_mut("command").ok_or(InvalidSettings)?;
                 let text = command.as_str().ok_or(InvalidSettings)?;
-                if is_managed(text)? {
+                let ownership = hook_ownership(text, executable)?;
+                unverified_legacy |= ownership == HookOwnership::UnverifiedLegacy;
+                if ownership == HookOwnership::Managed {
                     match action {
+                        Action::Install(_) if match_all && installed => {
+                            removed = true;
+                            changed = true;
+                            continue;
+                        }
                         Action::Install(replacement) if match_all => {
                             installed = true;
                             if text != replacement {
@@ -247,7 +276,10 @@ fn edit(mut settings: Value, action: Action<'_>) -> Result<Option<Value>, Invali
         }
         _ => {}
     }
-    Ok(changed.then_some(settings))
+    Ok(SettingsEdit {
+        replacement: changed.then_some(settings),
+        unverified_legacy,
+    })
 }
 
 fn read_settings(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
@@ -264,7 +296,11 @@ struct Change {
     replacement: Vec<u8>,
 }
 
-fn prepare(path: &Path, action: Action<'_>) -> Result<Option<Change>, Failure> {
+fn prepare(
+    path: &Path,
+    action: Action<'_>,
+    executable: Option<&Path>,
+) -> Result<Option<Change>, Failure> {
     let failure = || action.failure(false);
     let original = read_settings(path).map_err(|_| failure())?;
     let settings = match &original {
@@ -272,7 +308,14 @@ fn prepare(path: &Path, action: Action<'_>) -> Result<Option<Change>, Failure> {
         None if matches!(action, Action::Uninstall) => return Ok(None),
         None => json!({}),
     };
-    let Some(settings) = edit(settings, action).map_err(|_| failure())? else {
+    let edit = edit(settings, action, executable).map_err(|_| failure())?;
+    if edit.unverified_legacy {
+        let _ = writeln!(
+            io::stderr().lock(),
+            "Unverified legacy receipt hook kept in {path:?}. Use the original Azami executable to migrate an Azami hook, or review the entry before removing it manually."
+        );
+    }
+    let Some(settings) = edit.replacement else {
         return Ok(None);
     };
     let mut replacement = serde_json::to_vec_pretty(&settings).map_err(|_| failure())?;
@@ -355,10 +398,11 @@ fn apply_to_files(
     claude: &Path,
     codex: &Path,
     [claude_action, codex_action]: [Action<'_>; 2],
+    executable: Option<&Path>,
     mut publish: impl FnMut(&Path, &Change) -> Result<(), PublishError>,
 ) -> Result<(), Failure> {
-    let claude_change = prepare(claude, claude_action)?;
-    let codex_change = prepare(codex, codex_action)?;
+    let claude_change = prepare(claude, claude_action, executable)?;
+    let codex_change = prepare(codex, codex_action, executable)?;
     if let Some(change) = &claude_change {
         publish(claude, change).map_err(|error| claude_action.publish_failure(error, false))?;
     }
@@ -386,6 +430,7 @@ fn provider_paths() -> Option<(std::path::PathBuf, std::path::PathBuf)> {
 pub(super) fn install_agent_hooks(codex_socket: Option<&Path>) -> Result<(), Failure> {
     let (claude, codex) = provider_paths().ok_or(Failure::HookInstallFailed)?;
     let executable = std::env::current_exe().map_err(|_| Failure::HookInstallFailed)?;
+    let legacy_executable = executable.canonicalize().ok();
     let executable = stable_homebrew_executable(&executable).unwrap_or(executable);
     let command = receipt_hook_command(&executable)?;
     let codex_command = if let Some(socket) = codex_socket {
@@ -398,13 +443,23 @@ pub(super) fn install_agent_hooks(codex_socket: Option<&Path>) -> Result<(), Fai
         &claude,
         &codex,
         [Action::Install(&command), Action::Install(&codex_command)],
+        legacy_executable.as_deref(),
         persist,
     )
 }
 
 pub(super) fn uninstall_agent_hooks() -> Result<(), Failure> {
     let (claude, codex) = provider_paths().ok_or(Failure::HookUninstallFailed)?;
-    apply_to_files(&claude, &codex, [Action::Uninstall; 2], persist)
+    let executable = std::env::current_exe()
+        .and_then(|executable| executable.canonicalize())
+        .ok();
+    apply_to_files(
+        &claude,
+        &codex,
+        [Action::Uninstall; 2],
+        executable.as_deref(),
+        persist,
+    )
 }
 
 #[cfg(test)]
@@ -414,34 +469,46 @@ mod tests {
     use super::*;
 
     #[test]
-    fn install_and_uninstall_preserve_hooks_without_azami_ownership() {
+    fn install_and_uninstall_migrate_only_verified_legacy_executables() {
+        let directory = tempfile::tempdir().unwrap();
+        let executable = directory.path().join("Azami's binary");
+        std::fs::write(&executable, "").unwrap();
+        let canonical = executable.canonicalize().unwrap();
+        let command = receipt_hook_command(&executable).unwrap();
+        let legacy = command.strip_suffix(OWNERSHIP_MARKER).unwrap();
         let unrelated = [
-            "'/usr/local/bin/my-audit' hook-receipt >/dev/null 2>&1 || :",
-            "'/usr/local/bin/my-azami' hook-receipt >/dev/null 2>&1 || :",
+            "'/usr/local/bin/receipt-proxy' hook-receipt >/dev/null 2>&1 || :",
+            "'/usr/local/bin/azami' hook-receipt >/dev/null 2>&1 || :",
             "my-audit hook-receipt --source azami",
         ];
-        let legacy = "'/usr/local/bin/azami' hook-receipt >/dev/null 2>&1 || :";
-        let command = receipt_hook_command(Path::new("/opt/Azami's binary")).unwrap();
-        let handlers = |commands: &[&str]| {
-            commands
+        let settings = |commands: &[&str]| {
+            let handlers: Vec<_> = commands
                 .iter()
                 .map(|command| json!({"type": "command", "command": command}))
-                .collect::<Vec<_>>()
+                .collect();
+            json!({"hooks": {"UserPromptSubmit": [{"hooks": handlers}]}})
         };
-        let settings = |commands: &[&str]| json!({"hooks": {"UserPromptSubmit": [{"hooks": handlers(commands)}]}});
 
         let mut commands = unrelated.to_vec();
+        commands.extend([legacy, &command]);
+        let installed = edit(
+            settings(&commands),
+            Action::Install(&command),
+            Some(&canonical),
+        )
+        .unwrap();
+        assert!(installed.unverified_legacy);
+        commands.truncate(unrelated.len());
+        commands.push(&command);
+        assert_eq!(installed.replacement, Some(settings(&commands)));
+
         commands.push(legacy);
-        let installed = edit(settings(&commands), Action::Install(&command))
-            .unwrap()
-            .unwrap();
-        commands[unrelated.len()] = &command;
-        assert_eq!(installed, settings(&commands));
-        assert_eq!(
-            edit(installed, Action::Uninstall).unwrap(),
-            Some(settings(&unrelated))
-        );
-        assert_eq!(edit(settings(&unrelated), Action::Uninstall).unwrap(), None);
+        let uninstalled = edit(settings(&commands), Action::Uninstall, Some(&canonical)).unwrap();
+        assert!(uninstalled.unverified_legacy);
+        assert_eq!(uninstalled.replacement, Some(settings(&unrelated)));
+        let untouched = edit(settings(&unrelated), Action::Uninstall, Some(&canonical)).unwrap();
+        assert!(untouched.unverified_legacy);
+        assert_eq!(untouched.replacement, None);
     }
 
     #[test]
@@ -453,10 +520,16 @@ mod tests {
         )
         .unwrap();
 
-        assert!(is_managed(&command).unwrap());
-        assert!(!is_managed(command.strip_suffix(OWNERSHIP_MARKER).unwrap()).unwrap());
+        assert_eq!(
+            hook_ownership(&command, None).unwrap(),
+            HookOwnership::Managed
+        );
+        assert_eq!(
+            hook_ownership(command.strip_suffix(OWNERSHIP_MARKER).unwrap(), None).unwrap(),
+            HookOwnership::Unrelated
+        );
         let modified = command.replace(" >/dev/null", " --unexpected >/dev/null");
-        assert!(is_managed(&modified).is_err());
+        assert!(hook_ownership(&modified, None).is_err());
     }
 
     #[cfg(unix)]
@@ -479,6 +552,17 @@ mod tests {
         assert_eq!(stable_homebrew_executable(&first), Some(launcher.clone()));
         assert_eq!(stable_homebrew_executable(&launcher), None);
         assert_eq!(stable_homebrew_executable(&next), None);
+
+        let command = receipt_hook_command(&launcher).unwrap();
+        let legacy = command.strip_suffix(OWNERSHIP_MARKER).unwrap();
+        assert_eq!(
+            hook_ownership(legacy, Some(&first.canonicalize().unwrap())).unwrap(),
+            HookOwnership::Managed
+        );
+        assert_eq!(
+            hook_ownership(legacy, Some(&next.canonicalize().unwrap())).unwrap(),
+            HookOwnership::UnverifiedLegacy
+        );
     }
 
     #[test]
@@ -495,7 +579,7 @@ mod tests {
                 std::fs::File::create(directory.path().join(".azami-settings.json.lock")).unwrap();
             lock.try_lock().unwrap();
 
-            let failure = apply_to_files(&claude, &codex, [action; 2], persist)
+            let failure = apply_to_files(&claude, &codex, [action; 2], None, persist)
                 .expect_err("the other writer still holds the settings lock");
             assert_eq!(read_settings(&claude).unwrap(), original_claude);
             assert_eq!(read_settings(&codex).unwrap(), original_codex);
@@ -504,7 +588,7 @@ mod tests {
             assert!(!failure.report().retry_safe);
 
             drop(lock);
-            apply_to_files(&claude, &codex, [action; 2], persist).unwrap();
+            apply_to_files(&claude, &codex, [action; 2], None, persist).unwrap();
         }
     }
 
@@ -521,6 +605,7 @@ mod tests {
             &claude,
             &codex,
             [Action::Install(&command); 2],
+            None,
             |path, change| {
                 std::fs::write(path, edited).unwrap();
                 persist(path, change)
@@ -544,7 +629,13 @@ mod tests {
         let lock = std::fs::File::create(directory.path().join(".azami-hooks.json.lock")).unwrap();
         lock.try_lock().unwrap();
 
-        let result = apply_to_files(&claude, &codex, [Action::Install(&command); 2], persist);
+        let result = apply_to_files(
+            &claude,
+            &codex,
+            [Action::Install(&command); 2],
+            None,
+            persist,
+        );
         assert!(matches!(
             result,
             Err(Failure::CodexHookInstallConflictAfterClaude)
@@ -566,8 +657,14 @@ mod tests {
             }
             persist(path, change)
         };
-        let failure = apply_to_files(&claude, &codex, [Action::Install(&command); 2], fail_second)
-            .unwrap_err();
+        let failure = apply_to_files(
+            &claude,
+            &codex,
+            [Action::Install(&command); 2],
+            None,
+            fail_second,
+        )
+        .unwrap_err();
         assert!(matches!(
             failure,
             Failure::CodexHookInstallFailedAfterClaude
@@ -586,13 +683,20 @@ mod tests {
         assert!(std::fs::read_to_string(&claude).unwrap().contains(&command));
         assert!(!codex.exists());
 
-        apply_to_files(&claude, &codex, [Action::Install(&command); 2], persist).unwrap();
+        apply_to_files(
+            &claude,
+            &codex,
+            [Action::Install(&command); 2],
+            None,
+            persist,
+        )
+        .unwrap();
         for path in [&claude, &codex] {
             let settings = std::fs::read_to_string(path).unwrap();
             assert_eq!(settings.matches(&command).count(), 1);
         }
         let failure =
-            apply_to_files(&claude, &codex, [Action::Uninstall; 2], fail_second).unwrap_err();
+            apply_to_files(&claude, &codex, [Action::Uninstall; 2], None, fail_second).unwrap_err();
         assert!(matches!(
             failure,
             Failure::CodexHookUninstallFailedAfterClaude
@@ -611,7 +715,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&claude).unwrap(), "{}\n");
         assert!(std::fs::read_to_string(&codex).unwrap().contains(&command));
 
-        apply_to_files(&claude, &codex, [Action::Uninstall; 2], persist).unwrap();
+        apply_to_files(&claude, &codex, [Action::Uninstall; 2], None, persist).unwrap();
         assert_eq!(std::fs::read_to_string(&codex).unwrap(), "{}\n");
     }
 }
