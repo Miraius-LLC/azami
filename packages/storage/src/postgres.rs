@@ -349,7 +349,14 @@ async fn validate_and_apply(
         deadline,
     )
     .await?;
-    compatibility::apply::<sqlx::Postgres>(connection, migrations, plan, deadline).await
+    compatibility::apply::<sqlx::Postgres>(
+        connection,
+        migrations,
+        plan,
+        deadline,
+        move |connection| Box::pin(set_migration_timeouts(connection, deadline, true)),
+    )
+    .await
 }
 
 #[cfg(test)]

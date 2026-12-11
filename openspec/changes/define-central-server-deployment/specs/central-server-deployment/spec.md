@@ -243,10 +243,6 @@ applying changes.
 - **THEN** it exits without applying any pending migrations, reports the
   migration command to run, and does not report ready
 
-### Requirement: Bounded startup migration waits
-PostgreSQL lock and statement timeouts and SQLite busy waits SHALL use
-the startup migration budget.
-
 #### Scenario: Startup is waiting for a migration
 - **WHEN** the health listener is responsive during a pending migration
 - **THEN** `/livez` succeeds and `/readyz` remains unsuccessful
@@ -255,7 +251,15 @@ the startup migration budget.
 - **WHEN** migration fails or the startup migration window elapses
 - **THEN** startup reports the failure and does not report ready
 - **AND** an unsuccessful migration rolls back its schema, metadata, and history changes
-- **AND** an expired startup migration budget reports `ledger_migration_timeout`
+
+### Requirement: Bounded startup migration waits
+PostgreSQL lock and statement timeouts and SQLite busy waits SHALL use
+the remaining startup migration budget.
+
+#### Scenario: A database lock exhausts the startup migration budget
+- **WHEN** the migration cannot acquire a required lock within the startup budget
+- **THEN** the server reports `ledger_migration_timeout` and stays unready
+- **AND** it leaves the ledger usable by the previous compatible server once the lock is released
 
 ### Requirement: Durable ledger storage
 A container deployment SHALL keep its ledger in external PostgreSQL and

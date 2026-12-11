@@ -21,6 +21,15 @@ macro_rules! ledger_cases {
             $run(pool, baseline, Some(Instant::now())).await,
             Err(MigrationFailure::StartupTimeout),
         );
+        assert_eq!(
+            $run(
+                pool,
+                baseline,
+                Some(Instant::now() + Duration::from_millis(500))
+            )
+            .await,
+            Err(MigrationFailure::RequiresMigration),
+        );
         let with_upgrade = |migrations: &Migrator, version, sql| {
             let mut entries: Vec<_> = migrations.iter().cloned().collect();
             entries.push(Migration::new(

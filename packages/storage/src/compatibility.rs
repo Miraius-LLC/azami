@@ -1,5 +1,6 @@
 use sqlx::migrate::{Migrate, MigrateError, Migration, Migrator};
 use sqlx::{Database, Encode, Executor, IntoArguments, Type};
+use std::pin::Pin;
 use std::time::Duration;
 use tokio::time::{Instant, timeout_at};
 
@@ -317,11 +318,17 @@ pub(super) async fn plan<'a>(
     })
 }
 
+type TimeoutUpdate<'connection> =
+    Pin<Box<dyn Future<Output = Result<(), MigrationFailure>> + Send + 'connection>>;
+
 pub(super) async fn apply<DB: Database>(
     connection: &mut DB::Connection,
     migrations: &Migrator,
     plan: Plan<'_>,
     deadline: Option<Instant>,
+    mut refresh_timeouts: impl for<'connection> FnMut(
+        &'connection mut DB::Connection,
+    ) -> TimeoutUpdate<'connection>,
 ) -> Result<(), MigrationFailure>
 where
     DB::Connection: Migrate,
@@ -332,6 +339,7 @@ where
     if let Some(write) = plan.metadata_write {
         let (statement, minimum) = match write {
             MetadataWrite::Initialize(minimum) => {
+                refresh_timeouts(connection).await?;
                 sqlx::query(CREATE_METADATA)
                     .execute(&mut *connection)
                     .await
@@ -340,6 +348,7 @@ where
             }
             MetadataWrite::RaiseMinimum(minimum) => (UPDATE_MINIMUM, minimum),
         };
+        refresh_timeouts(connection).await?;
         sqlx::query(statement)
             .bind(minimum)
             .execute(&mut *connection)
@@ -348,12 +357,16 @@ where
     }
 
     if !plan.pending.is_empty() {
+        refresh_timeouts(connection).await?;
         connection
             .ensure_migrations_table(&migrations.table_name)
             .await
             .map_err(|error| migration_error(deadline, error, MigrationFailure::Apply))?;
     }
     for migration in plan.pending {
+        // Each step gets only the remaining budget, including on the server
+        // after cancellation of the client request.
+        refresh_timeouts(connection).await?;
         connection
             .apply(&migrations.table_name, migration)
             .await

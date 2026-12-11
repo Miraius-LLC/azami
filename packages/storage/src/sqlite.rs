@@ -192,7 +192,10 @@ async fn validate_and_apply(
         deadline,
     )
     .await?;
-    compatibility::apply::<Sqlite>(transaction, migrations, plan, deadline).await
+    compatibility::apply::<Sqlite>(transaction, migrations, plan, deadline, move |connection| {
+        Box::pin(set_busy_timeout(connection, deadline))
+    })
+    .await
 }
 
 #[cfg(test)]
