@@ -1786,10 +1786,19 @@ mod tests {
     fn rejects_cleartext_remote_origin_for_a_member_credential() {
         let environment = Environment::default();
         let invocation = Invocation {
-            server_url: Some("http://formation.example.test".into()),
+            server_url: Some("https://formation.example.test".into()),
             ..Invocation::default()
         };
-        let settings = resolve(ResolveInputs::default(), &environment, &invocation).unwrap();
+        let mut settings = resolve(ResolveInputs::default(), &environment, &invocation).unwrap();
+        // Resolution rejects this origin too. Exercise the transport boundary
+        // with settings assembled by a caller.
+        settings
+            .server_url
+            .as_mut()
+            .unwrap()
+            .value
+            .set_scheme("http")
+            .unwrap();
         let credential = Credential::Member(SecretString::from("fixture-member"));
 
         let failure = member_client(&settings, Ok(Some(credential)))
