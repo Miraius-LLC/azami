@@ -477,10 +477,11 @@ async fn serve_connection(
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 #[error(
-    "worker_shutdown_receipt_unconfirmed: Hook Receipt for Delivery {delivery_id:?} was not confirmed recorded before Worker shutdown"
+    "worker_shutdown_receipt_unconfirmed: Hook Receipt for Delivery {delivery_id:?} was not confirmed recorded before Worker shutdown{}", if *saved_locally { "; saved locally for retry by the replacement Worker" } else { "" }
 )]
 struct UnconfirmedHookReceipt {
     delivery_id: String,
+    saved_locally: bool,
 }
 
 fn log_shutdown_diagnostic(diagnostic: UnconfirmedHookReceipt) {
@@ -489,11 +490,28 @@ fn log_shutdown_diagnostic(diagnostic: UnconfirmedHookReceipt) {
 
 #[cfg(not(unix))]
 const MAX_PENDING_RECEIPTS: usize = 64;
-const READER_GATE_RETRY: Duration = Duration::from_millis(250);
+const READER_GATE_INITIAL_DELAY: Duration = Duration::from_millis(250);
+const READER_GATE_MAX_DELAY: Duration = Duration::from_secs(5);
 
 struct PendingHookReceipt {
     request: RecordDeliveryReceiptRequest,
     retry_at: Instant,
+    retry_delay: Duration,
+}
+
+impl PendingHookReceipt {
+    fn new(request: RecordDeliveryReceiptRequest) -> Self {
+        Self {
+            request,
+            retry_at: Instant::now(),
+            retry_delay: READER_GATE_INITIAL_DELAY,
+        }
+    }
+
+    fn defer(&mut self, now: Instant) {
+        self.retry_at = now + self.retry_delay;
+        self.retry_delay = next_retry_delay(self.retry_delay, READER_GATE_MAX_DELAY);
+    }
 }
 
 /// A validated Receipt and an optional local peer awaiting durable acknowledgement.
@@ -546,13 +564,7 @@ impl HookReceiptQueue {
     fn load(&self, store: &ReceiptStore) -> Result<(), ClientError> {
         let requests = store.load().map_err(receipt_store_error)?;
         let mut pending = self.pending.lock().expect("hook Receipt queue");
-        *pending = requests
-            .into_iter()
-            .map(|request| PendingHookReceipt {
-                request,
-                retry_at: Instant::now(),
-            })
-            .collect();
+        *pending = requests.into_iter().map(PendingHookReceipt::new).collect();
         self.ready.notify_one();
         self.settled.notify_one();
         Ok(())
@@ -569,10 +581,15 @@ impl HookReceiptQueue {
     }
 
     fn shutdown_diagnostic(&self) -> Option<UnconfirmedHookReceipt> {
+        #[cfg(unix)]
+        let saved_locally = self.store.lock().expect("hook Receipt store").is_some();
+        #[cfg(not(unix))]
+        let saved_locally = false;
         let pending = self.pending.lock().expect("hook Receipt queue");
         let receipt = pending.front()?.request.receipt.as_option()?;
         Some(UnconfirmedHookReceipt {
             delivery_id: receipt.delivery_id.clone(),
+            saved_locally,
         })
     }
 
@@ -580,10 +597,7 @@ impl HookReceiptQueue {
         self.pending
             .lock()
             .expect("hook Receipt queue")
-            .push_back(PendingHookReceipt {
-                request,
-                retry_at: Instant::now(),
-            });
+            .push_back(PendingHookReceipt::new(request));
         self.ready.notify_one();
     }
 
@@ -714,8 +728,7 @@ async fn forward_receipts(
             Err(error @ ClientError::RunRejected(_))
                 if error.code() == "ledger_event_kind_unavailable" =>
             {
-                receipts.pending.lock().expect("hook Receipt queue")[index].retry_at =
-                    Instant::now() + READER_GATE_RETRY;
+                receipts.pending.lock().expect("hook Receipt queue")[index].defer(Instant::now());
                 continue;
             }
             Err(error)
@@ -929,6 +942,68 @@ fn reconnect_wait(delay: Duration, maximum: Duration) -> Duration {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_reader_gate_defers_one_receipt_with_a_bounded_backoff() {
+        let deferred = &mut PendingHookReceipt::new(RecordDeliveryReceiptRequest::default());
+        let ready = PendingHookReceipt::new(RecordDeliveryReceiptRequest::default());
+        let mut now = Instant::now();
+        for delay in [250, 500, 1000, 2000, 4000, 5000, 5000] {
+            deferred.defer(now);
+            assert_eq!(deferred.retry_at, now + Duration::from_millis(delay));
+            assert!(ready.retry_at <= now);
+            now = deferred.retry_at;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_full_hook_receipt_queue_pauses_intake_until_a_receipt_settles() {
+        let slot = HookReceiptQueue::default();
+        for id in 0..MAX_PENDING_RECEIPTS {
+            slot.push(RecordDeliveryReceiptRequest {
+                command_id: id.to_string(),
+                ..Default::default()
+            });
+        }
+        let (received, mut observed) = tokio::sync::oneshot::channel();
+        let mut received = Some(received);
+        let intake = slot.collect(
+            async || {
+                if let Some(received) = received.take() {
+                    received.send(()).unwrap();
+                    return Ok(RecordDeliveryReceiptRequest {
+                        command_id: "next".into(),
+                        ..Default::default()
+                    }
+                    .into());
+                }
+                pending().await
+            },
+            Duration::from_millis(1),
+        );
+        tokio::pin!(intake);
+        tokio::select! {
+            biased;
+            result = &mut intake => panic!("intake stopped: {result:?}"),
+            () = std::future::ready(()) => {}
+        }
+        assert_eq!(
+            observed.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        );
+
+        slot.pending.lock().unwrap().pop_front().unwrap();
+        slot.settled.notify_one();
+        tokio::select! {
+            biased;
+            result = &mut intake => panic!("intake stopped: {result:?}"),
+            result = &mut observed => result.unwrap(),
+            () = std::future::ready(()) => panic!("intake did not resume"),
+        }
+        let pending = slot.pending.lock().unwrap();
+        assert_eq!(pending.len(), MAX_PENDING_RECEIPTS);
+        assert_eq!(pending.back().unwrap().request.command_id, "next");
+    }
+
     fn handoff_gate() -> DeliveryInputGate {
         DeliveryInputGate::for_offer(
             &Delivery {
@@ -1019,7 +1094,8 @@ mod tests {
                 diagnostics,
                 delivery_id
                     .map(|id| UnconfirmedHookReceipt {
-                        delivery_id: id.into()
+                        delivery_id: id.into(),
+                        saved_locally: false,
                     })
                     .into_iter()
                     .collect::<Vec<_>>()
@@ -1232,6 +1308,13 @@ mod tests {
         })
         .await
         .unwrap();
+        assert!(
+            receipts
+                .shutdown_diagnostic()
+                .unwrap()
+                .to_string()
+                .contains("saved locally for retry by the replacement Worker")
+        );
         drop(receipts);
         let reopened = ReceiptStore::open(root.path(), "http://127.0.0.1:7420").unwrap();
         assert_eq!(reopened.load().unwrap(), [request]);
@@ -1315,6 +1398,7 @@ mod tests {
                     slot.shutdown_diagnostic(),
                     result.err().map(|_| UnconfirmedHookReceipt {
                         delivery_id: "delivery".into(),
+                        saved_locally: false,
                     })
                 );
             }

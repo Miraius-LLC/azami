@@ -54,32 +54,30 @@ fn main() -> ExitCode {
 
 #[cfg(unix)]
 fn run_hook_receipt() {
-    use std::time::Duration;
+    use azami_worker::hook_receipts::{HOOK_RECEIPT_BUDGET, forward_until, socket_path};
+    use tokio::time::{Instant, timeout_at};
 
+    let deadline = Instant::now() + HOOK_RECEIPT_BUDGET;
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
     else {
         return;
     };
-    // Keep a margin below the installed provider timeout of one second.
     runtime.block_on(async {
-        let _ = tokio::time::timeout(Duration::from_millis(500), async {
-            let submission =
-                tokio::task::spawn_blocking(|| azami_cli::read_hook_submission(io::stdin().lock()))
-                    .await;
-            if let Ok(Some(submission)) = submission
-                && let Ok(socket) = azami_worker::hook_receipts::socket_path()
-            {
-                azami_worker::hook_receipts::forward(
-                    &socket,
-                    &submission.session_id,
-                    &submission.prompt,
-                )
-                .await;
-            }
-        })
-        .await;
+        let submission =
+            tokio::task::spawn_blocking(|| azami_cli::read_hook_submission(io::stdin().lock()));
+        if let Ok(Ok(Some(submission))) = timeout_at(deadline, submission).await
+            && let Ok(socket) = socket_path()
+        {
+            forward_until(
+                &socket,
+                &submission.session_id,
+                &submission.prompt,
+                deadline,
+            )
+            .await;
+        }
     });
     // A provider can leave its stdin pipe open. Runtime drop would wait for
     // the blocking reader even after the timeout.

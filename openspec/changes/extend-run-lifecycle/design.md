@@ -503,13 +503,20 @@ require separate verification.
   Server commit and before local removal can cause another RPC with
   the same command ID and at most one Ledger Event.
 - Retain the record on timeout, disconnect, generation expiry, or a
-  temporary reader-registry gate. Delay retries for the affected Receipt
+  temporary reader-registry gate. Back off retries for the affected Receipt
   while other ready Receipts and heartbeats proceed. A permanent evidence
   rejection or command conflict ends automatic replay for that record.
   On shutdown, finish any Receipt RPC already in flight and leave the
-  rest on disk for the replacement Worker. Bound the quarantine
+  rest on disk for the replacement Worker. Report when server confirmation
+  is still pending for a locally saved Receipt. Bound the quarantine
   separately from the pending queue. Alternative evidence promotion is
   outside this release.
+- The hook shares a 900 ms deadline across input reading, connection, and
+  acknowledgement, within the installed provider's one-second limit. An
+  absent Worker socket returns immediately. Retry a refused connection
+  only while the socket exists and before any submission. Once connected,
+  send at most once. If the acknowledgement times out, the Worker may have
+  already saved the Receipt.
 - Recovery cannot obtain a new input permit or call the native adapter.
   Evidence accepted after termination follows the existing late Receipt
   rules. If evidence is unavailable or rejected, leave the result

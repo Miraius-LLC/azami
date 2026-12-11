@@ -4197,17 +4197,22 @@ async fn hook_receipt_sends_only_framed_metadata_to_the_local_worker() {
         .unwrap()
         .write_all(input.as_bytes())
         .unwrap();
-    let child_output = tokio::task::spawn_blocking(move || child.wait_with_output().unwrap());
+    let mut child_output = tokio::task::spawn_blocking(move || child.wait_with_output().unwrap());
     let (submitted, mut requests) = tokio::sync::mpsc::unbounded_channel();
     let serve = tokio::spawn(
         listener.serve(Duration::from_secs(2), async move |request| {
+            // Model a slow live-session lookup and local durable save.
+            tokio::time::sleep(Duration::from_millis(550)).await;
             submitted.send(request).unwrap();
         }),
     );
-    let request = tokio::time::timeout(Duration::from_secs(2), requests.recv())
-        .await
-        .expect("Worker did not receive the hook submission")
-        .unwrap();
+    let request = tokio::select! {
+        biased;
+        request = tokio::time::timeout(Duration::from_secs(2), requests.recv()) => {
+            request.expect("Worker did not receive the hook submission").unwrap()
+        }
+        output = &mut child_output => panic!("hook exited before the durable save: {output:?}"),
+    };
     let output = tokio::time::timeout(Duration::from_secs(2), child_output)
         .await
         .unwrap()

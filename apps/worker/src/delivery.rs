@@ -2079,8 +2079,12 @@ pub mod hook_receipts {
     use tokio::{
         io::{AsyncReadExt as _, AsyncWriteExt as _},
         net::{UnixListener, UnixStream},
-        time::timeout,
+        time::{Instant, sleep, timeout, timeout_at},
     };
+
+    /// Leave time for the hook process to exit within the installed provider's one-second limit.
+    pub const HOOK_RECEIPT_BUDGET: Duration = Duration::from_millis(900);
+    const HOOK_CONNECT_RETRY_DELAY: Duration = Duration::from_millis(25);
 
     const MAX_REPORT_BYTES: usize = 8 * 1024;
     const MAX_PROVIDER_PATH_BYTES: usize = 4096;
@@ -2144,6 +2148,17 @@ pub mod hook_receipts {
 
     /// Forward a framed observation without blocking the prompt on failure.
     pub async fn forward(path: &Path, session_id: &str, prompt: &str) {
+        forward_until(
+            path,
+            session_id,
+            prompt,
+            Instant::now() + HOOK_RECEIPT_BUDGET,
+        )
+        .await;
+    }
+
+    /// Share the hook's deadline with the caller's provider input read.
+    pub async fn forward_until(path: &Path, session_id: &str, prompt: &str, deadline: Instant) {
         let message = prompt
             .strip_prefix(super::native_input::CLAUDE_MESSAGE_PREFIX)
             .and_then(|body| body.strip_suffix(super::native_input::CLAUDE_MESSAGE_SUFFIX))
@@ -2169,17 +2184,43 @@ pub mod hook_receipts {
             );
             return;
         }
-        let delivered = timeout(Duration::from_millis(250), async {
-            let mut stream = UnixStream::connect(path).await?;
-            if !is_same_user(&stream, local_uid()?) {
-                return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+        let delivery_id = frame.delivery_id();
+        let mut stream = match timeout_at(deadline, connect_to_worker(path)).await {
+            Ok(Ok(stream)) => stream,
+            Ok(Err(error)) => {
+                eprintln!(
+                    "Hook receipt not acknowledged for Delivery {delivery_id}: {}",
+                    error.kind()
+                );
+                return;
             }
+            Err(_) => {
+                eprintln!(
+                    "Hook receipt not acknowledged for Delivery {delivery_id}: local connection timed out before sending"
+                );
+                return;
+            }
+        };
+        if !local_uid().is_ok_and(|uid| is_same_user(&stream, uid)) {
+            eprintln!(
+                "Hook receipt not acknowledged for Delivery {delivery_id}: permission denied"
+            );
+            return;
+        }
+        if Instant::now() >= deadline {
+            eprintln!(
+                "Hook receipt not acknowledged for Delivery {delivery_id}: local connection timed out before sending"
+            );
+            return;
+        }
+        // Once connected, never resend: a lost ACK does not rule out a durable save.
+        let delivered = timeout_at(deadline, async {
             stream.write_all(&bytes).await?;
             stream.shutdown().await?;
             let mut ack = [0; DURABLE_ACK.len()];
             stream.read_exact(&mut ack).await?;
             if ack != DURABLE_ACK {
-                return Err(io::ErrorKind::InvalidData.into());
+                return Err(io::Error::from(io::ErrorKind::InvalidData));
             }
             Ok(())
         })
@@ -2187,14 +2228,27 @@ pub mod hook_receipts {
         match delivered {
             Ok(Ok(())) => {}
             Ok(Err(error)) => eprintln!(
-                "Hook receipt not acknowledged for Delivery {}: {}",
-                frame.delivery_id(),
+                "Hook receipt not acknowledged for Delivery {delivery_id}: {}; the Worker may already have saved it",
                 error.kind()
             ),
             Err(_) => eprintln!(
-                "Hook receipt not acknowledged for Delivery {}: local acknowledgement timed out",
-                frame.delivery_id()
+                "Hook receipt not acknowledged for Delivery {delivery_id}: local acknowledgement timed out; the Worker may already have saved it"
             ),
+        }
+    }
+
+    async fn connect_to_worker(path: &Path) -> io::Result<UnixStream> {
+        loop {
+            match UnixStream::connect(path).await {
+                Err(error)
+                    if error.kind() == io::ErrorKind::ConnectionRefused
+                        && fs::symlink_metadata(path)
+                            .is_ok_and(|metadata| metadata.file_type().is_socket()) =>
+                {
+                    sleep(HOOK_CONNECT_RETRY_DELAY).await;
+                }
+                result => return result,
+            }
         }
     }
 
@@ -2916,6 +2970,77 @@ pub mod hook_receipts {
         }
 
         #[tokio::test]
+        async fn hook_receipt_reconnects_when_a_stale_socket_is_replaced() {
+            let directory = tempfile::tempdir_in("/tmp").unwrap();
+            let path = directory.path().join("receipt.sock");
+            let stale = UnixListener::bind(&path).unwrap();
+            drop(stale);
+            let replacement_path = directory.path().join("next.sock");
+            let replacement = UnixListener::bind(&replacement_path).unwrap();
+            let prompt = DeliveryFrame::new("delivery:42", TOKEN)
+                .unwrap()
+                .append_to("body");
+            let worker = async {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                fs::rename(replacement_path, &path).unwrap();
+                let (mut peer, _) = timeout(Duration::from_secs(2), replacement.accept())
+                    .await
+                    .expect("hook must retry the refused connection")
+                    .unwrap();
+                assert_eq!(
+                    read_report(&mut peer).await,
+                    request_from_report(report("observed"))
+                );
+                peer.write_all(DURABLE_ACK).await.unwrap();
+            };
+            tokio::join!(forward(&path, "observed", &prompt), worker);
+        }
+
+        #[tokio::test]
+        async fn hook_receipt_does_not_wait_for_an_initially_missing_socket() {
+            let directory = tempfile::tempdir_in("/tmp").unwrap();
+            let path = directory.path().join("absent.sock");
+            let prompt = DeliveryFrame::new("delivery:42", TOKEN)
+                .unwrap()
+                .append_to("body");
+            timeout(
+                Duration::from_millis(100),
+                forward(&path, "observed", &prompt),
+            )
+            .await
+            .expect("an absent Worker should not keep the hook waiting");
+        }
+
+        #[tokio::test]
+        async fn hook_receipt_does_not_resubmit_when_the_ack_is_missing() {
+            let directory = tempfile::tempdir_in("/tmp").unwrap();
+            let path = directory.path().join("receipt.sock");
+            let listener = UnixListener::bind(&path).unwrap();
+            let prompt = DeliveryFrame::new("delivery:42", TOKEN)
+                .unwrap()
+                .append_to("body");
+            let deadline = Instant::now() + Duration::from_millis(150);
+            let hook = forward_until(&path, "observed", &prompt, deadline);
+            let worker = async {
+                let (mut peer, _) = timeout(Duration::from_secs(1), listener.accept())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(
+                    read_report(&mut peer).await,
+                    request_from_report(report("observed"))
+                );
+                peer
+            };
+            let ((), _unacknowledged_peer) = tokio::join!(hook, worker);
+            tokio::select! {
+                biased;
+                result = listener.accept() => panic!("hook attempted a second submission: {result:?}"),
+                () = std::future::ready(()) => {}
+            }
+        }
+
+        #[tokio::test]
         async fn saved_hook_receipts_keep_identity_and_isolate_invalid_records() {
             let root = tempfile::tempdir().unwrap();
             let origin = "http://127.0.0.1:7420";
@@ -2955,6 +3080,22 @@ pub mod hook_receipts {
             );
             store.settle(&request.command_id, false).unwrap();
             assert!(store.load().unwrap().is_empty());
+            store.save(&request).unwrap();
+            store.settle(&request.command_id, true).unwrap();
+            assert_eq!(
+                fs::read_dir(&directory)
+                    .unwrap()
+                    .filter_map(Result::ok)
+                    .filter(|entry| entry
+                        .path()
+                        .extension()
+                        .is_some_and(|ext| ext == "rejected"))
+                    .count(),
+                2
+            );
+            drop(store);
+            let reopened = ReceiptStore::open(root.path(), origin).unwrap();
+            assert!(reopened.load().unwrap().is_empty());
         }
 
         #[test]
