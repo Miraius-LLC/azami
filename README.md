@@ -32,7 +32,7 @@ The server is the source of truth for each Run.
 On each machine, the Worker observes the agent sessions in Herdr panes.
 It uses native input for verified Codex and Claude Code sessions when
 an eligible route is available, and records a deferral when none is available.
-See the [acceptance status](docs/experiments/formation/single-host-acceptance.md#acceptance-status)
+See the [v0.0.2 acceptance results](docs/release/v0-0-2.md#single-host-acceptance-results)
 for live Receipt and recovery evidence.
 
 <img src="./docs/assets/readme/worker-machine-light.svg#gh-light-mode-only" alt="A Worker observes Herdr panes containing Claude Code and Codex Members and delivers Messages to eligible sessions. Agent hooks return turn-start evidence to the Worker." width="840">
