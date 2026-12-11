@@ -39,8 +39,10 @@ in a [separate VM reboot trial](docs/release/v0-0-2.md#live-vm-acceptance).
 
 Inspect recorded Receipts for each Delivery, including turn-start
 evidence when available. Choose SQLite or PostgreSQL for the Ledger.
-Use one Formation across sites, on machines that host development or
-production environments, or to divide a large project across machines.
+
+Bring agents on your organization's machines at different sites into
+one Formation. You can also seat agents on machines that host development
+or production environments, or divide a large project across machines.
 
 ## How a Formation works
 
