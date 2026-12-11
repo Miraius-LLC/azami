@@ -1,21 +1,17 @@
 # Formation acceptance protocol
 
 Use this protocol for the [v0.0.2 live-session checks](../../roadmap/v0-0-2.md#v002-live-session-checks).
-This protocol covers the single-host exercise and the
-[second-machine Worker exercise](#second-machine-worker-acceptance).
+Start at [Fixture and recording](#fixture-and-recording) for the
+single-host procedure or at [Second-machine Worker acceptance](#second-machine-worker-acceptance)
+for the PostgreSQL 19 procedure.
 
 ## Acceptance status
 
-The recorded single-host SQLite path passed Steps 1–5 in the
-[isolated retest](#isolated-retest-on-develop-at-ada3f52b). The
-[recovery retest](#isolated-recovery-retest-at-11179531) passed all four
-Step 6 cases and recorded the Operator ending the Run. The separate
-replacement-seat example and standalone `sent` and `received`
-Receipts remain unconfirmed. The
-[direct TLS trials](direct-tls-worker-acceptance.md) recorded separate
-live Codex and Claude Code Runs with SQLite in both placements. The
-[full second-machine Worker check](#second-machine-worker-acceptance)
-with both live agents and PostgreSQL 19 is pending in both placements.
+See the release record for
+[single-host results](../../release/v0-0-2.md#single-host-acceptance-results)
+and [second-machine status](../../release/v0-0-2.md#second-machine-acceptance-status).
+The [direct TLS experiment record](direct-tls-worker-acceptance.md)
+contains the separate SQLite evidence.
 
 ## Fixture and recording
 
