@@ -124,7 +124,11 @@ impl WorkerHost for HerdrWorkerHost {
         &'a self,
         target: &'a azami_plugin::TargetId,
     ) -> HostFuture<'a, Result<NativeSocket, NativeRouteRejection>> {
-        Box::pin(macos_claude_socket(&self.socket, target))
+        Box::pin(macos_claude_socket(
+            &self.socket,
+            target,
+            Path::new("/private/tmp/cc-socks"),
+        ))
     }
 
     fn submit<'a>(&'a self, submission: Submission<'a>) -> HostFuture<'a, SubmissionOutcome> {
@@ -190,27 +194,120 @@ fn claude_socket(process_id: u32) -> Option<NativeSocket> {
 async fn macos_claude_socket(
     herdr: &Path,
     target: &azami_plugin::TargetId,
+    root: &Path,
 ) -> Result<NativeSocket, NativeRouteRejection> {
-    use crate::observation::{macos_claude_session, macos_foreground_process};
-
-    let root = Path::new("/private/tmp/cc-socks");
     let uid =
         macos_worker_effective_uid().ok_or(NativeRouteRejection::WorkerIdentityUnavailable)?;
-    let process = macos_foreground_process(herdr, target).await?;
-    let process_generation = macos_process_generation(process.pid, &process.name, uid)?;
-    let identity = macos_claude_session(herdr, target).await?;
-    if macos_foreground_process(herdr, target).await? != process {
-        return Err(NativeRouteRejection::ForegroundChanged);
-    }
-    if macos_process_generation(process.pid, &process.name, uid)? != process_generation {
+    let observed = verify_macos_foreground(herdr, target, root, uid).await?;
+    let identity = crate::observation::macos_claude_session(herdr, target).await?;
+    let current = verify_macos_foreground(herdr, target, root, uid).await?;
+    if current.agent.pid == observed.agent.pid
+        && current.metadata.generation != observed.metadata.generation
+    {
         return Err(NativeRouteRejection::ProcessGenerationMismatch);
     }
+    if current != observed {
+        return Err(NativeRouteRejection::ForegroundChanged);
+    }
     Ok(NativeSocket {
-        path: private_macos_socket_path(root, process.pid, uid)?,
-        process_id: process.pid,
-        process_generation,
+        path: observed.path,
+        process_id: observed.agent.pid,
+        process_generation: observed.metadata.generation,
         identity,
     })
+}
+
+#[cfg(target_os = "macos")]
+#[derive(PartialEq)]
+struct VerifiedMacosForeground {
+    agent: crate::observation::ForegroundProcess,
+    metadata: MacosProcessIdentity,
+    auxiliary: Option<(crate::observation::ForegroundProcess, MacosProcessIdentity)>,
+    path: PathBuf,
+}
+
+#[cfg(target_os = "macos")]
+async fn verify_macos_foreground(
+    herdr: &Path,
+    target: &azami_plugin::TargetId,
+    root: &Path,
+    uid: u32,
+) -> Result<VerifiedMacosForeground, NativeRouteRejection> {
+    let mut processes = crate::observation::foreground_processes(herdr, target)
+        .await?
+        .into_iter();
+    let first = processes
+        .next()
+        .ok_or(NativeRouteRejection::ForegroundEmpty)?;
+    let Some(second) = processes.next() else {
+        if first.pid == 0 || first.name.is_empty() {
+            return Err(NativeRouteRejection::ForegroundIdentityMismatch);
+        }
+        let metadata = macos_process_identity(first.pid, &first.name, uid)?;
+        let path = private_macos_socket_path(root, first.pid, uid)?;
+        return Ok(VerifiedMacosForeground {
+            agent: first,
+            metadata,
+            auxiliary: None,
+            path,
+        });
+    };
+    let ambiguous = NativeRouteRejection::ForegroundMultiple;
+    if processes.next().is_some() {
+        return Err(ambiguous);
+    }
+    // A socket identifies a Claude candidate. Require independent proof
+    // of the other foreground process's role.
+    let (agent, auxiliary, path) = match (
+        private_macos_socket_path(root, first.pid, uid),
+        private_macos_socket_path(root, second.pid, uid),
+    ) {
+        (Ok(path), Err(NativeRouteRejection::SocketMissing)) => (first, second, path),
+        (Err(NativeRouteRejection::SocketMissing), Ok(path)) => (second, first, path),
+        _ => return Err(ambiguous),
+    };
+    let metadata = macos_process_identity(agent.pid, &agent.name, uid)?;
+    let child =
+        macos_process_identity(auxiliary.pid, &auxiliary.name, uid).map_err(|_| ambiguous)?;
+    if child.parent_id != agent.pid || child.generation < metadata.generation {
+        return Err(ambiguous);
+    }
+    if !apple_sleep_prevention_child(auxiliary.pid).await
+        || macos_process_identity(auxiliary.pid, &auxiliary.name, uid) != Ok(child)
+    {
+        return Err(ambiguous);
+    }
+    Ok(VerifiedMacosForeground {
+        agent,
+        metadata,
+        auxiliary: Some((auxiliary, child)),
+        path,
+    })
+}
+
+#[cfg(target_os = "macos")]
+async fn apple_sleep_prevention_child(pid: u32) -> bool {
+    use std::{process::Stdio, time::Duration};
+
+    // Verify the code signature of the running process at this PID.
+    let mut verifier = tokio::process::Command::new("/usr/bin/codesign");
+    verifier
+        .args([
+            "--verify",
+            "--test-requirement",
+            r#"=identifier "com.apple.caffeinate" and anchor apple"#,
+        ])
+        .arg(pid.to_string())
+        .env_clear()
+        .current_dir("/")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    matches!(
+        tokio::time::timeout(Duration::from_secs(1), verifier.status()).await,
+        Ok(Ok(status)) if status.success()
+    )
 }
 
 #[cfg(target_os = "macos")]
@@ -232,11 +329,18 @@ fn bsd_process_name(name: &[std::ffi::c_char; 16]) -> Option<String> {
 }
 
 #[cfg(target_os = "macos")]
-fn macos_process_generation(
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct MacosProcessIdentity {
+    generation: std::num::NonZeroU64,
+    parent_id: u32,
+}
+
+#[cfg(target_os = "macos")]
+fn macos_process_identity(
     pid: u32,
     name: &str,
     uid: u32,
-) -> Result<std::num::NonZeroU64, NativeRouteRejection> {
+) -> Result<MacosProcessIdentity, NativeRouteRejection> {
     use proc_pidinfo::{Pid, ProcBSDInfo, proc_pidinfo};
 
     let unavailable = NativeRouteRejection::ProcessUnavailable;
@@ -246,7 +350,10 @@ fn macos_process_generation(
     let info = proc_pidinfo::<ProcBSDInfo>(Pid(pid))
         .map_err(|_| unavailable)?
         .ok_or(unavailable)?;
-    if info.pbi_pid.0 != pid || bsd_process_name(&info.pbi_comm).as_deref() != Some(name) {
+    if name.is_empty()
+        || info.pbi_pid.0 != pid
+        || bsd_process_name(&info.pbi_comm).as_deref() != Some(name)
+    {
         return Err(NativeRouteRejection::ForegroundIdentityMismatch);
     }
     if info.pbi_uid != uid {
@@ -259,6 +366,10 @@ fn macos_process_generation(
         .checked_mul(1_000_000)
         .and_then(|seconds| seconds.checked_add(info.pbi_start_tvusec))
         .and_then(std::num::NonZeroU64::new)
+        .map(|generation| MacosProcessIdentity {
+            generation,
+            parent_id: info.pbi_ppid.0,
+        })
         .ok_or(unavailable)
 }
 
@@ -302,6 +413,116 @@ mod tests {
     use azami_plugin::{SessionId, TargetId};
 
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn macos_socket_accepts_a_verified_apple_sleep_prevention_child() {
+        assert!(
+            macos_foreground_companion_fixture("/usr/bin/caffeinate", &["-i", "-t", "6"], false)
+                .await
+                .is_ok()
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn macos_socket_rejects_an_unverified_child_and_a_second_route_candidate() {
+        for (binary, args, second_socket) in [
+            ("/bin/sleep", &["6"][..], false),
+            ("/usr/bin/caffeinate", &["-i", "-t", "6"][..], true),
+        ] {
+            assert_eq!(
+                macos_foreground_companion_fixture(binary, args, second_socket).await,
+                Err(NativeRouteRejection::ForegroundMultiple)
+            );
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    async fn macos_foreground_companion_fixture(
+        binary: &str,
+        args: &[&str],
+        second_socket: bool,
+    ) -> Result<NativeSocket, NativeRouteRejection> {
+        use proc_pidinfo::{Pid, ProcBSDInfo, proc_pidinfo, proc_pidinfo_self};
+        use std::{fs, os::unix::fs::PermissionsExt, process::Stdio};
+        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+        use tokio::net::UnixListener;
+
+        let directory = tempfile::tempdir_in("/tmp").unwrap();
+        let root = directory.path().join("cc-socks");
+        fs::create_dir(&root).unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        let herdr_path = directory.path().join("herdr.sock");
+        let herdr = UnixListener::bind(&herdr_path).unwrap();
+        let pid = std::process::id();
+        let path = root.join(format!("{pid}.sock"));
+        let _listener = UnixListener::bind(&path).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        let agent_info = proc_pidinfo_self::<ProcBSDInfo>().unwrap().unwrap();
+        let mut child = std::process::Command::new(binary)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let helper_pid = child.id();
+        let _second_listener = second_socket.then(|| {
+            let path = root.join(format!("{helper_pid}.sock"));
+            let listener = UnixListener::bind(&path).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+            listener
+        });
+        let helper_info = proc_pidinfo::<ProcBSDInfo>(Pid(helper_pid))
+            .unwrap()
+            .unwrap();
+        let target = TargetId("pane".into());
+        let serve = async {
+            loop {
+                let (connection, _) = herdr.accept().await.unwrap();
+                let mut stream = BufReader::new(connection);
+                let mut line = String::new();
+                stream.read_line(&mut line).await.unwrap();
+                let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+                let result = match request["method"].as_str().unwrap() {
+                    "pane.process_info" => serde_json::json!({
+                        "type": "pane_process_info",
+                        "process_info": {"pane_id": "pane", "foreground_processes": [
+                            {"pid": pid, "name": bsd_process_name(&agent_info.pbi_comm).unwrap()},
+                            {"pid": helper_pid, "name": bsd_process_name(&helper_info.pbi_comm).unwrap()}
+                        ]}
+                    }),
+                    "session.snapshot" => serde_json::json!({
+                        "type": "session_snapshot",
+                        "snapshot": {"panes": [{"pane_id": "pane", "agent_session": {
+                            "source": "herdr:claude", "agent": "claude", "kind": "id", "value": "native-session"
+                        }}]}
+                    }),
+                    other => panic!("unexpected Herdr request: {other}"),
+                };
+                let response = serde_json::json!({"id": request["id"], "result": result});
+                stream
+                    .get_mut()
+                    .write_all(format!("{response}\n").as_bytes())
+                    .await
+                    .unwrap();
+            }
+        };
+        let selected = tokio::time::timeout(Duration::from_secs(4), async {
+            tokio::select! {
+                value = macos_claude_socket(&herdr_path, &target, &root) => value,
+                () = serve => unreachable!(),
+            }
+        })
+        .await;
+        let _ = child.kill();
+        child.wait().unwrap();
+        let selected = selected.unwrap()?;
+        assert_eq!(selected.process_id, pid);
+        assert_eq!(selected.path, path);
+        Ok(selected)
+    }
 
     #[cfg(target_os = "macos")]
     #[test]
@@ -358,21 +579,21 @@ mod tests {
         let info = proc_pidinfo_self::<ProcBSDInfo>().unwrap().unwrap();
         let pid = std::process::id();
         let name = bsd_process_name(&info.pbi_comm).unwrap();
-        let generation = macos_process_generation(pid, &name, info.pbi_uid).unwrap();
+        let generation = macos_process_identity(pid, &name, info.pbi_uid).unwrap();
         assert_eq!(
-            macos_process_generation(pid, &name, info.pbi_uid),
+            macos_process_identity(pid, &name, info.pbi_uid),
             Ok(generation)
         );
         assert_eq!(
-            macos_process_generation(pid, &name, info.pbi_uid ^ 1),
+            macos_process_identity(pid, &name, info.pbi_uid ^ 1),
             Err(NativeRouteRejection::ProcessUidMismatch)
         );
         assert_eq!(
-            macos_process_generation(pid, "different-name", info.pbi_uid),
+            macos_process_identity(pid, "different-name", info.pbi_uid),
             Err(NativeRouteRejection::ForegroundIdentityMismatch)
         );
         assert_eq!(
-            macos_process_generation(0, &name, info.pbi_uid),
+            macos_process_identity(0, &name, info.pbi_uid),
             Err(NativeRouteRejection::ProcessUnavailable)
         );
     }

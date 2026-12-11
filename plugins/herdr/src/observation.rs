@@ -233,7 +233,7 @@ pub(crate) struct ForegroundProcess {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-async fn foreground_processes(
+pub(crate) async fn foreground_processes(
     socket: &Path,
     target: &TargetId,
 ) -> Result<Vec<ForegroundProcess>, NativeRouteRejection> {
@@ -276,19 +276,6 @@ pub(crate) async fn foreground_claude(
         .filter(|process| process.name == "claude" && process.pid != 0);
     let pid = matches.next().map(|process| process.pid);
     Ok(pid.filter(|_| matches.next().is_none()))
-}
-
-#[cfg(target_os = "macos")]
-pub(crate) async fn macos_foreground_process(
-    socket: &Path,
-    target: &TargetId,
-) -> Result<ForegroundProcess, NativeRouteRejection> {
-    let [process] = <[ForegroundProcess; 1]>::try_from(foreground_processes(socket, target).await?)
-        .map_err(|_| NativeRouteRejection::ForegroundCountMismatch)?;
-    if process.pid == 0 || process.name.is_empty() {
-        return Err(NativeRouteRejection::ForegroundIdentityMismatch);
-    }
-    Ok(process)
 }
 
 #[cfg(target_os = "macos")]
@@ -496,14 +483,15 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[tokio::test]
-    async fn macos_foreground_identity_is_independent_of_cli_version() {
+    async fn macos_observation_preserves_every_foreground_process() {
         let directory = tempfile::tempdir_in("/tmp").unwrap();
         let path = directory.path().join("herdr.sock");
         let listener = UnixListener::bind(&path).unwrap();
-        for (names, expected_name) in [
-            (vec!["2.1.346"], Some("2.1.346")),
-            (vec!["claude"], Some("claude")),
-            (vec!["claude", "other"], None),
+        for names in [
+            vec!["2.1.346"],
+            vec!["claude"],
+            vec![],
+            vec!["claude", "caffeinate"],
         ] {
             let response = async {
                 let mut wire = accept(&listener).await;
@@ -529,13 +517,17 @@ mod tests {
             };
             let target = TargetId("pane".into());
             let (observed, ()) = timeout(Duration::from_secs(1), async {
-                tokio::join!(macos_foreground_process(&path, &target), response)
+                tokio::join!(foreground_processes(&path, &target), response)
             })
             .await
             .unwrap();
+            let observed = observed.unwrap();
             assert_eq!(
-                observed.as_ref().map(|process| process.name.as_str()),
-                expected_name.ok_or(&NativeRouteRejection::ForegroundCountMismatch)
+                observed
+                    .iter()
+                    .map(|process| process.name.as_str())
+                    .collect::<Vec<_>>(),
+                names
             );
         }
     }

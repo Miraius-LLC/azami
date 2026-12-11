@@ -172,6 +172,8 @@ pub enum NativeRouteRejection {
     BindingMismatch,
     ForegroundMismatch,
     ForegroundCountMismatch,
+    ForegroundEmpty,
+    ForegroundMultiple,
     ForegroundIdentityMismatch,
     ForegroundChanged,
     WorkerIdentityUnavailable,
@@ -204,7 +206,9 @@ impl NativeRouteRejection {
             Self::PaneMismatch => "pane_mismatch",
             Self::BindingMismatch => "binding_mismatch",
             Self::ForegroundMismatch => "foreground_mismatch",
-            Self::ForegroundCountMismatch => "foreground_count_mismatch",
+            Self::ForegroundCountMismatch | Self::ForegroundEmpty | Self::ForegroundMultiple => {
+                "foreground_count_mismatch"
+            }
             Self::ForegroundIdentityMismatch => "foreground_identity_mismatch",
             Self::ForegroundChanged => "foreground_changed",
             Self::WorkerIdentityUnavailable => "worker_identity_unavailable",

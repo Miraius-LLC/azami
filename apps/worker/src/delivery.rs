@@ -537,19 +537,32 @@ pub mod native_input {
         Ok(())
     }
 
+    #[derive(serde::Serialize)]
+    struct ForegroundReobservation {
+        last_count_mismatch: Option<&'static str>,
+        observations: u32,
+        last_observation_timed_out: bool,
+        elapsed_ms: u64,
+    }
+
     fn native_deferral_diagnostic(
         stage: &'static str,
         reason: NativeRouteRejection,
+        reobservation: Option<&ForegroundReobservation>,
     ) -> serde_json::Value {
-        serde_json::json!({
+        let mut diagnostic = serde_json::json!({
             "event": "native_delivery_deferred",
             "stage": stage,
             "reason": reason.code(),
-        })
+        });
+        if let Some(reobservation) = reobservation {
+            diagnostic["foreground_reobservation"] = serde_json::json!(reobservation);
+        }
+        diagnostic
     }
 
     fn log_native_deferral(stage: &'static str, reason: NativeRouteRejection) {
-        eprintln!("{}", native_deferral_diagnostic(stage, reason));
+        eprintln!("{}", native_deferral_diagnostic(stage, reason, None));
     }
 
     #[derive(Debug, thiserror::Error)]
@@ -633,41 +646,89 @@ pub mod native_input {
         handle_offer_with(host, catalog, worker, gate, offer, budget, codex_executable).await
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", test))]
     fn can_reobserve_foreground(reason: NativeRouteRejection) -> bool {
         matches!(
             reason,
             NativeRouteRejection::ForegroundCountMismatch
+                | NativeRouteRejection::ForegroundEmpty
+                | NativeRouteRejection::ForegroundMultiple
                 | NativeRouteRejection::ForegroundIdentityMismatch
                 | NativeRouteRejection::ForegroundChanged
         )
     }
 
-    #[cfg(target_os = "macos")]
-    async fn select_macos_claude_socket(
-        host: &dyn WorkerHost,
-        target: &TargetId,
-        deadline: Instant,
-    ) -> Option<Result<NativeSocket, NativeRouteRejection>> {
-        // Allow a short startup settling period while reserving most of the
-        // default 30-second Delivery budget for admission and input.
+    #[cfg(any(target_os = "macos", test))]
+    const fn foreground_count_mismatch(reason: NativeRouteRejection) -> Option<&'static str> {
+        match reason {
+            NativeRouteRejection::ForegroundEmpty => Some("zero"),
+            NativeRouteRejection::ForegroundMultiple => Some("multiple"),
+            _ => None,
+        }
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    struct SelectionRejection {
+        reason: NativeRouteRejection,
+        reobservation: Option<ForegroundReobservation>,
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    async fn select_macos_claude_socket<T>(
+        deadline: tokio::time::Instant,
+        observe: impl AsyncFn() -> Result<T, NativeRouteRejection>,
+    ) -> Option<Result<T, SelectionRejection>> {
+        // The default 30-second Delivery budget retains time for admission and input.
         const MAX_REOBSERVATION: Duration = Duration::from_secs(8);
         const REOBSERVATION_INTERVAL: Duration = Duration::from_millis(100);
-        let mut result = until(deadline, host.native_socket_diagnostic(target)).await?;
-        let retry_deadline = deadline.min(Instant::now() + MAX_REOBSERVATION);
-        while let Err(reason) = result {
-            let next = Instant::now() + REOBSERVATION_INTERVAL;
-            if !can_reobserve_foreground(reason) || next >= retry_deadline {
+        if tokio::time::Instant::now() >= deadline {
+            return None;
+        }
+        let mut reason = match timeout_at(deadline, observe()).await.ok()? {
+            Ok(socket) => return Some(Ok(socket)),
+            Err(reason) => reason,
+        };
+        if !can_reobserve_foreground(reason) {
+            return Some(Err(SelectionRejection {
+                reason,
+                reobservation: None,
+            }));
+        }
+        let started = tokio::time::Instant::now();
+        let retry_deadline = deadline.min(started + MAX_REOBSERVATION);
+        let mut reobservation = ForegroundReobservation {
+            last_count_mismatch: foreground_count_mismatch(reason),
+            observations: 1,
+            last_observation_timed_out: false,
+            elapsed_ms: 0,
+        };
+        while can_reobserve_foreground(reason) {
+            let next = tokio::time::Instant::now() + REOBSERVATION_INTERVAL;
+            if next >= retry_deadline {
                 break;
             }
-            tokio::time::sleep_until(next.into()).await;
-            let Some(observed) = until(retry_deadline, host.native_socket_diagnostic(target)).await
-            else {
+            tokio::time::sleep_until(next).await;
+            if tokio::time::Instant::now() >= retry_deadline {
                 break;
+            }
+            reobservation.observations += 1;
+            reason = match timeout_at(retry_deadline, observe()).await {
+                Ok(Ok(socket)) => return Some(Ok(socket)),
+                Ok(Err(reason)) => reason,
+                Err(_) => {
+                    reobservation.last_observation_timed_out = true;
+                    break;
+                }
             };
-            result = observed;
+            if let Some(count) = foreground_count_mismatch(reason) {
+                reobservation.last_count_mismatch = Some(count);
+            }
         }
-        Some(result)
+        reobservation.elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        Some(Err(SelectionRejection {
+            reason,
+            reobservation: Some(reobservation),
+        }))
     }
 
     async fn handle_offer_with(
@@ -716,6 +777,10 @@ pub mod native_input {
         let mut endpoint = None;
         #[cfg(target_os = "macos")]
         let mut rejection = NativeRouteRejection::NoEligibleRoute;
+        #[cfg(target_os = "macos")]
+        let mut reobservation = None;
+        #[cfg(not(target_os = "macos"))]
+        let reobservation: Option<ForegroundReobservation> = None;
         #[cfg(not(target_os = "macos"))]
         let rejection = NativeRouteRejection::NoEligibleRoute;
         let route = select_native_route(agent, async |route| {
@@ -728,7 +793,11 @@ pub mod native_input {
                     .map(Endpoint::Claude),
                 #[cfg(target_os = "macos")]
                 NativeRoute::SessionSocket => {
-                    match select_macos_claude_socket(host, &target, deadline).await {
+                    match select_macos_claude_socket(deadline.into(), async || {
+                        host.native_socket_diagnostic(&target).await
+                    })
+                    .await
+                    {
                         Some(Ok(socket)) => {
                             match compare_native_identity(&identity, &socket.identity) {
                                 Ok(()) => Some(Endpoint::Claude(socket)),
@@ -738,8 +807,9 @@ pub mod native_input {
                                 }
                             }
                         }
-                        Some(Err(reason)) => {
-                            rejection = reason;
+                        Some(Err(failure)) => {
+                            rejection = failure.reason;
+                            reobservation = failure.reobservation;
                             None
                         }
                         None => None,
@@ -762,7 +832,10 @@ pub mod native_input {
             if !reobservation_exhausted && Instant::now() >= deadline {
                 return Ok(());
             }
-            log_native_deferral("selection", rejection);
+            eprintln!(
+                "{}",
+                native_deferral_diagnostic("selection", rejection, reobservation.as_ref())
+            );
             return defer_unroutable_offer(worker, offer).await;
         };
         let Some(message) = offer.message.as_option() else {
@@ -1214,14 +1287,78 @@ pub mod native_input {
 
         #[test]
         fn native_deferral_diagnostic_contains_only_fixed_codes() {
-            let diagnostic =
-                native_deferral_diagnostic("selection", NativeRouteRejection::AgentSessionMissing);
+            let diagnostic = native_deferral_diagnostic(
+                "selection",
+                NativeRouteRejection::AgentSessionMissing,
+                None,
+            );
             assert_eq!(
                 diagnostic,
                 serde_json::json!({
                     "event": "native_delivery_deferred",
                     "stage": "selection",
                     "reason": "agent_session_missing"
+                })
+            );
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn foreground_hold_records_count_observations_and_final_timeout() {
+            let start = tokio::time::Instant::now();
+            let deadline = start + Duration::from_millis(350);
+            let calls = AtomicUsize::new(0);
+            let result = select_macos_claude_socket(deadline, async || -> Result<(), _> {
+                match calls.fetch_add(1, Ordering::Relaxed) {
+                    0 => Err(NativeRouteRejection::ForegroundEmpty),
+                    1 => Err(NativeRouteRejection::ForegroundMultiple),
+                    _ => std::future::pending().await,
+                }
+            })
+            .await;
+            let Some(Err(failure)) = result else {
+                panic!("the foreground remained unverified");
+            };
+            assert_eq!(
+                native_deferral_diagnostic(
+                    "selection",
+                    failure.reason,
+                    failure.reobservation.as_ref(),
+                ),
+                serde_json::json!({
+                    "event": "native_delivery_deferred",
+                    "stage": "selection",
+                    "reason": "foreground_count_mismatch",
+                    "foreground_reobservation": {
+                        "last_count_mismatch": "multiple",
+                        "observations": 3,
+                        "last_observation_timed_out": true,
+                        "elapsed_ms": 350
+                    }
+                })
+            );
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn foreground_hold_without_a_final_timeout_distinguishes_an_empty_foreground() {
+            let deadline = tokio::time::Instant::now() + Duration::from_millis(250);
+            let result = select_macos_claude_socket(deadline, async || -> Result<(), _> {
+                Err(NativeRouteRejection::ForegroundEmpty)
+            })
+            .await;
+            let Some(Err(failure)) = result else {
+                panic!("the foreground remained empty");
+            };
+            assert_eq!(
+                native_deferral_diagnostic(
+                    "selection",
+                    failure.reason,
+                    failure.reobservation.as_ref(),
+                )["foreground_reobservation"],
+                serde_json::json!({
+                    "last_count_mismatch": "zero",
+                    "observations": 3,
+                    "last_observation_timed_out": false,
+                    "elapsed_ms": 200
                 })
             );
         }
