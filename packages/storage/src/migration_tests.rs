@@ -21,15 +21,6 @@ macro_rules! ledger_cases {
             $run(pool, baseline, Some(Instant::now())).await,
             Err(MigrationFailure::StartupTimeout),
         );
-        assert_eq!(
-            $run(
-                pool,
-                baseline,
-                Some(Instant::now() + Duration::from_millis(500))
-            )
-            .await,
-            Err(MigrationFailure::RequiresMigration),
-        );
         let with_upgrade = |migrations: &Migrator, version, sql| {
             let mut entries: Vec<_> = migrations.iter().cloned().collect();
             entries.push(Migration::new(
@@ -232,6 +223,15 @@ macro_rules! additive_startup_cases {
             ..Migrator::DEFAULT
         };
         let startup = || Some(Instant::now() + Duration::from_secs(10));
+        assert_eq!(
+            $run(
+                pool,
+                &old,
+                Some(Instant::now() + Duration::from_millis(500))
+            )
+            .await,
+            Err(MigrationFailure::RequiresMigration),
+        );
         $run(pool, &old, startup()).await.unwrap();
         sqlx::query("CREATE TABLE azami_old (id BIGINT)")
             .execute(pool)
