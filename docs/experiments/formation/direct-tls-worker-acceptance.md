@@ -137,8 +137,7 @@ Assignment to the single seated Member.
 
 The documentation baseline, `774bd729`, lacks native Claude Code input
 support on the Worker host used in the first placement. That placement
-used separate route candidates. Its results apply to the tested
-candidate builds and leave the baseline's support unchanged.
+used the two route candidates listed below.
 
 | Placement | azami debug revision on both hosts | Observed result |
 | --- | --- | --- |
