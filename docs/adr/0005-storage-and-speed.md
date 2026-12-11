@@ -39,13 +39,13 @@ dropping a column or activating an unreadable Event version, for a separate
 release after older servers are retired. See the
 [v0.0.3 migration follow-ups](../roadmap/v0-0-3.md#follow-up-milestones).
 
-Startup applies declared, bounded additive migrations in one
-transaction before reporting ready. PostgreSQL's lock and statement
-timeouts and SQLite's busy timeout use the same startup migration
-budget. An unsuccessful migration rolls back schema and history changes.
-The previous compatible server can reopen the Ledger after a successful
-expansion. See the [replacement procedure](../operations/server.md#database-and-startup)
-and [recovery rules](0004-delivery-and-state.md#updates-and-leases).
+Apply the schema changes, compatibility metadata, and migration history
+in one transaction. Startup applies only plans declared to fit the
+startup migration budget. See the
+[replacement procedure](../operations/server.md#database-and-startup)
+for lock timeouts, readiness, and restarting the preceding release.
+[Delivery and Report recovery](0004-delivery-and-state.md#updates-and-leases)
+covers work already in flight.
 
 ### Ledger and retention
 
