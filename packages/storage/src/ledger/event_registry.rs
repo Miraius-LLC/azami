@@ -685,7 +685,7 @@ mod tests {
 
     async fn with_postgres_schema(run: impl AsyncFnOnce(&Storage)) {
         let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL")
-            .expect("set AZAMI_TEST_POSTGRES_URL to a disposable PostgreSQL database URL");
+            .expect("The PostgreSQL reader tests need a validated disposable database URL.");
         assert_eq!(crate::Backend::from_url(&url), Ok(crate::Backend::Postgres));
         let admin = crate::postgres::connect(&url).await.unwrap();
         let schema: String =

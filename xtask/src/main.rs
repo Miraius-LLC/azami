@@ -166,27 +166,39 @@ fn run_workspace_tests(postgres: bool) -> bool {
     passed && (!postgres || run_postgres_test())
 }
 
+const POSTGRES_PREFLIGHT: &str = "postgres::target_tests::check_postgres_test_targets";
+
 fn check_postgres_test_targets() -> bool {
-    const REQUIRED: &str = "AZAMI_TEST_POSTGRES_URL";
-    const OPTIONAL: &[&str] = &[
-        "AZAMI_TEST_POSTGRES_REPORT_LEDGER_URL",
-        "AZAMI_TEST_POSTGRES_REPORT_E2E_URL",
-    ];
-    let optional = OPTIONAL
-        .iter()
-        .copied()
-        .filter(|variable| std::env::var_os(variable).is_some());
-    for variable in std::iter::once(REQUIRED).chain(optional) {
-        if let Err(error) = azami_storage::test_postgres_url(variable) {
-            eprintln!("PostgreSQL test target {variable}: {error}");
-            return false;
-        }
-    }
-    true
+    // Only opting into PostgreSQL builds storage for this preflight. Release
+    // and metadata commands keep xtask independent of the database adapter.
+    let filter = format!("test(={POSTGRES_PREFLIGHT})");
+    run(&[
+        "nextest",
+        "run",
+        "--locked",
+        "--profile",
+        "ci",
+        "-p",
+        "azami-storage",
+        "--lib",
+        "--run-ignored",
+        "only",
+        "--no-tests=fail",
+        "-E",
+        &filter,
+    ])
 }
 
 fn run_postgres_test() -> bool {
     let start = std::time::Instant::now();
+    // The preflight already ran before the workspace checks.
+    let filter = format!(
+        "((package(=azami-storage) & kind(lib)) | \
+         (test(/(^|::)postgres_[^:]*$/) & (\
+         (package(=azami-storage) & binary(=ledger)) | \
+         (package(=azami) & binary(=cli_smoke)) | \
+         (package(=azami-server) & kind(lib))))) & !test(={POSTGRES_PREFLIGHT})"
+    );
     let passed = run(&[
         "nextest",
         "run",
@@ -200,13 +212,7 @@ fn run_postgres_test() -> bool {
         "-E",
         // Only PostgreSQL cases in the additional targets belong here. The CLI
         // binary also contains an unrelated opt-in latency experiment.
-        concat!(
-            "(package(=azami-storage) & kind(lib)) | ",
-            "(test(/(^|::)postgres_[^:]*$/) & (",
-            "(package(=azami-storage) & binary(=ledger)) | ",
-            "(package(=azami) & binary(=cli_smoke)) | ",
-            "(package(=azami-server) & kind(lib))))",
-        ),
+        &filter,
     ]);
     println!(
         "PostgreSQL adapter check: {:.3} seconds.",
@@ -348,7 +354,7 @@ const DEPENDENCY_RULES: &[DependencyRule] = &[
     DependencyRule {
         crates: &["xtask"],
         row: "xtask/",
-        allowed: Some(&["packages/storage"]),
+        allowed: Some(&[]),
     },
 ];
 

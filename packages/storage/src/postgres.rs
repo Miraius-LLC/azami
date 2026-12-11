@@ -109,7 +109,26 @@ fn validate_postgres_test_url(
 
 #[cfg(test)]
 mod target_tests {
-    use super::validate_postgres_test_url;
+    use super::{test_postgres_url, validate_postgres_test_url};
+
+    #[test]
+    #[ignore = "preflight for cargo xtask check --postgres"]
+    fn check_postgres_test_targets() -> Result<(), String> {
+        const REQUIRED: &str = "AZAMI_TEST_POSTGRES_URL";
+        const OPTIONAL: &[&str] = &[
+            "AZAMI_TEST_POSTGRES_REPORT_LEDGER_URL",
+            "AZAMI_TEST_POSTGRES_REPORT_E2E_URL",
+        ];
+        let optional = OPTIONAL
+            .iter()
+            .copied()
+            .filter(|variable| std::env::var_os(variable).is_some());
+        for variable in std::iter::once(REQUIRED).chain(optional) {
+            test_postgres_url(variable)
+                .map_err(|error| format!("PostgreSQL test target {variable}: {error}"))?;
+        }
+        Ok(())
+    }
 
     #[test]
     fn rejects_unsafe_database_targets() {
