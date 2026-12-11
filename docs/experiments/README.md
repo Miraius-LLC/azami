@@ -19,6 +19,8 @@ adopted, declined, put on hold, or is in progress.
 
 ## Experiment contract
 
+### Experiment record
+
 Keep one Markdown record per experiment under its topic in
 `docs/experiments/`. Use a descriptive kebab-case name and put the dates
 in the record. Save the plan before measurement and append the outcome
@@ -51,13 +53,15 @@ for guidance on selecting a workload.
    threshold. Record inconclusive results when the effect is within
    ordinary variation. Include failures and each exclusion reason.
 
-Run paired samples one at a time on the same resources. When concurrency
-is part of the workload, hold it fixed across conditions. Record competing
-CPU, memory, storage, or network load and qualify results when it cannot
-be controlled. For CPU-bound work use retired instructions where
+Run paired samples one at a time on the same resources. Keep unrelated
+builds, tests, and experiments off shared CPU, memory, storage, or network
+resources that can affect the metric. When concurrency is part of the
+workload, hold it fixed across conditions. Record any competing load and
+qualify results when it cannot be controlled. For CPU-bound work use retired instructions where
 available, for example `perf stat -e instructions:u`, with wall time
 as supporting evidence. For waits, report p50, p95, and p99 with units and
 sample counts. Mark tail estimates from small samples as descriptive.
+[Linux perf stat manual](https://www.man7.org/linux/man-pages/man1/perf-stat.1.html)
 
 ### Raw records and cleanup
 
@@ -76,8 +80,8 @@ any remaining resources and why they were retained.
 
 ### Comparison figures
 
-Use `cargo xtask figures` once the figure generator is available in the
-checkout. Store each figure's input TOML and generated SVG together under
+The planned figure generator is `cargo xtask figures`. When it is
+available, store each figure's input TOML and generated SVG together under
 `docs/assets/experiments/` and link the SVG from its experiment record.
 Link the source measurement and identify both conditions, units, sample
 counts, and the spread or uncertainty shown. Use the same units and
@@ -89,7 +93,7 @@ registered measurements, and update the TOML and SVG together.
 Before a performance change, refactor, dependency change, or change to
 checks or CI, search [the decision records](decisions/) by affected path
 and approach. Use one Markdown file per proposal and update it when the
-status changes.
+status changes. Set `status` to one of these four values.
 
 - [Adopted](decisions/README.md#adopted)
 - [Declined](decisions/README.md#declined)
@@ -151,7 +155,7 @@ before collecting samples. Use synthetic work and disposable databases.
 | Database and layout | Register each two-host layout, server and Worker roles, provider, and database version. Run SQLite and PostgreSQL as separate cohorts. Each old/new pair uses the same origin, TLS validation, credentials, and disposable ledger. SQLite uses one server-local file per trial. |
 | Workload | Fix Run, Assignment, Worker and Member roles, synthetic inputs and digests, and stable operation IDs. Continue delivery, Member reports, Operator and Member reads, and a foreground check during the replacement. Keep the Worker and agent sessions running. |
 | Boundaries | Register how to observe requests in flight at drain and replacement, including a delivery awaiting its receipt and a report awaiting its reply. Record the actual boundary reached. Mark trials that miss the intended boundary as unobserved. |
-| Sample plan | Register A/A and A/B counts per database and layout, ordering, warm-ups, probe interval and deadlines, maximum trial duration, and the treatment of failures or missed boundaries. Record the load and use monotonic clocks for durations on each host. |
+| Sample plan | Register A/A and A/B counts per database and layout, ordering, warm-ups, probe interval and deadlines, maximum trial duration, and the treatment of failures or missed boundaries. Record the load and use monotonic clocks for durations on each host. For cross-host timeline comparisons, record the clock offset and its uncertainty. |
 
 ### Timing and acceptance
 
