@@ -105,8 +105,9 @@ Controlled Delivery timing and recording work from tasks 4.1–4.2 moved to
   Preserve the verbatim Message body independently of display language.
   Verify that reusing the command ID for the same intent returns the same
   Message ID and recorded Delivery outcome.
-- [ ] 3.1a (MCP) Verify MCP uses the same send intent, command identity,
-  original Message body, and recorded Delivery outcome as the CLI.
+
+MCP send parity from task 3.1a moved to
+[MCP tools task 2.7](../define-mcp-tools/tasks.md#2-serve-the-phase-1-tools).
 
 Guarded Herdr handoff (former 2.1a, 2.2a, and the upstream part of 2.2)
 moved to [deliver-guarded-herdr-text](../deliver-guarded-herdr-text/tasks.md).

@@ -30,12 +30,12 @@
   Client tests cover the connection and redaction behavior. CLI mapping tests
   cover typed connection failures independently of command dispatch.
 - [ ] 2.2 Exercise lost responses after commit, unsafe retries and conflicts,
-  deadline exhaustion, and equivalent CLI and MCP failure classification.
-  Verify that an uncertain mutation without resend safety has no retry or
-  retry command. Assert the distinct CLI exit status for each client failure.
-  The conflict regression covers a non-retryable Connect response. Preserving
-  typed Ledger conflict details remains part of task 1.2. MCP failure
-  parity remains pending with the [MCP tools](../define-mcp-tools/tasks.md).
+  and deadline exhaustion through the shared client and CLI. Verify that an
+  uncertain mutation without resend safety has no retry or retry command.
+  Assert the distinct CLI exit status for each client failure. The conflict
+  regression covers a non-retryable Connect response. Preserving typed Ledger
+  conflict details remains part of task 1.2. The MCP parity portion moved to
+  [MCP tools task 2.2](../define-mcp-tools/tasks.md#2-serve-the-phase-1-tools).
 - [x] 2.3 Exercise successful enrollment and rejection for invalid,
   revoked, expired, and wrong-scope pairing inputs at the shared client
   boundary with a loopback Connect peer.
@@ -52,6 +52,5 @@
 The popup wiring and refresh checks from tasks 1.4 and 2.5 moved to
 [Herdr picker tasks 1.2 and 1.2.2](../add-herdr-formation-picker/tasks.md#1-connect-the-picker-to-formation-runs).
 
-## Deferred after v0.0.2
-
-- [ ] 1.2a (MCP) Wire MCP to the shared client for Formation operations.
+The MCP client wiring from task 1.2a moved to
+[MCP tools task 1.2](../define-mcp-tools/tasks.md#1-compose-the-command-contracts).
