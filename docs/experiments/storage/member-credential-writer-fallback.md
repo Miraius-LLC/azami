@@ -60,8 +60,10 @@ Delivery ID, receipt event ID, and Node in both cohorts.
 
 The observed fallback still held the writer for 45–48 ms at 10,000 Events
 on B. None of the single-pair increases reached the 20 ms investigation
-threshold. Dev repetitions, A/A width, and PostgreSQL observations remain
-pending.
+threshold. The release can proceed with this cross-check. Dev SQLite
+and PostgreSQL 19 A/A and repeated A/B samples were deferred before
+timing because the host was busy. Append the naturally quiet dev
+cohorts here without pooling them with the Apple Silicon pair.
 
 The release storage test binaries were
 `a3ff39b5b9b181a00622d2d256825751347a23e085019f7f0d82152a00bff653` (A)

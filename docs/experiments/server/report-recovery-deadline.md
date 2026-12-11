@@ -51,8 +51,10 @@ were run with the same corrected collector.
 | Lost reply to CLI completion | 216.301 | 220.362 | +4.061 |
 
 The single pair produced a small difference relative to the 100 ms
-investigation threshold. The dev A/A spread, repeated A/B results, and
-PostgreSQL behavior remain pending.
+investigation threshold. The release can proceed with this cross-check.
+Dev SQLite and PostgreSQL 19 A/A and repeated A/B samples were deferred
+before timing because the host was busy. Append them here when dev is
+naturally quiet, using the registered recovery boundaries.
 
 The release CLI smoke-test binaries were
 `15535623b8d5b33fe47f5c77667287d271d4b537ebfb3bc5ff3a1c0f74f1c32e` (A)

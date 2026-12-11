@@ -54,7 +54,15 @@ The test selector was
 `workers::tests::measure_idle_delivery_recovery --ignored --nocapture --test-threads=1`.
 The captured sample journal SHA-256 is
 `bbbdd3695ffdbc8cec0b592a4cd0d10e333e7df40ca5536b45316c20e0dc3c79`.
-The dev A/A, dev SQLite A/B, and PostgreSQL cohorts are still pending.
+## Release decision and remaining measurements
+
+The release can proceed with the SQLite cross-check above. One pair
+per Worker count completed for the CPU and SQLx measurements. The
+registered dev A/A and repeated A/B cohorts for SQLite and PostgreSQL
+19 were deferred before timing because the host load exceeded its
+32 logical CPUs. Run them when the host is naturally quiet and append
+them here. Keep the Apple Silicon results separate from the dev
+cohorts and use the original thresholds and fixture on resumption.
 
 ## Reproducing the cross-check
 
@@ -65,8 +73,10 @@ readers. Its `SHA256SUMS` covers the originals. Keep these temporary
 patches in dedicated checkouts.
 
 1. Check out A and B at the commits listed above and apply the matching
-   probe patch from the artifact. For the writer comparison, use the
-   storage-only A patch at its separately preregistered baseline commit.
+   probe patch from the artifact. The published cross-check used
+   `probes/initial` for subscription and Report runs. For the writer
+   comparison use the corrected patches in `probes` and the storage-only
+   A checkout at its separately preregistered baseline commit.
 2. For the subscription and Report probes, build with
    `cargo test --release --locked --offline -p azami-server -p azami -p azami-storage --lib --test cli_smoke --no-run --message-format=json`
    and retain each build's artifact manifest and log. For the writer
