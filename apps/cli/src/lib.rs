@@ -33,6 +33,11 @@ pub use output::{SuccessReport, write_json};
 const JSON_OPTION: &str = "json";
 const HOOK_RECEIPT_COMMAND: &str = "hook-receipt";
 
+/// Quote one literal argument for a POSIX shell command.
+pub fn quote_shell_word(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
 #[derive(Parser)]
 #[command(
     name = "azami",
@@ -466,6 +471,21 @@ mod tests {
             assert!(matches!(invocation.command, Err(Failure::InvalidArguments)));
         }
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn formation_run_id_must_be_utf8() {
+        use std::os::unix::ffi::OsStringExt as _;
+
+        let mut args: Vec<_> = ["azami", "--json", "status", "--run"]
+            .into_iter()
+            .map(OsString::from)
+            .collect();
+        args.push(OsString::from_vec(vec![b'r', 0xff]));
+        let invocation = parse_invocation(args);
+        assert!(invocation.json);
+        assert!(matches!(invocation.command, Err(Failure::InvalidArguments)));
+    }
 }
 
 /// Register the Azami receipt handler in both provider settings files.
@@ -505,7 +525,7 @@ mod hook_install_tests {
         use std::{os::unix::fs::PermissionsExt as _, process::Command};
 
         let directory = tempfile::tempdir().unwrap();
-        let executable = directory.path().join("Azami's binary");
+        let executable = directory.path().join("-Azami's\nbinary");
         std::fs::write(
             &executable,
             "#!/bin/sh\n[ \"$#:$1\" = 1:hook-receipt ] && : > invoked\necho diagnostic >&2\nexit 2\n",

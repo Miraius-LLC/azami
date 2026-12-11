@@ -29,6 +29,7 @@ use serde::Serialize;
 use crate::{
     Failure, SuccessReport,
     catalog::cached_product_catalog,
+    quote_shell_word,
     seating_target::{TargetSelectionError, observed_target, target_by_label},
     write_json,
 };
@@ -133,14 +134,10 @@ pub async fn end_run(client: &Client, run: String, command_id: &str) -> Result<S
             inspect_command: status_command(&run),
             retry_command: format!(
                 "azami run end --run={} --command-id={}",
-                shell_argument(&run),
-                shell_argument(command_id)
+                quote_shell_word(&run),
+                quote_shell_word(command_id)
             ),
         })
-}
-
-fn shell_argument(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
 }
 
 /// Write the successful result using the selected terminal language or JSON.
@@ -196,7 +193,7 @@ fn render_run_message(
 }
 
 fn status_command(run: &str) -> String {
-    format!("azami status --run={}", shell_argument(run))
+    format!("azami status --run={}", quote_shell_word(run))
 }
 
 /// Read and render the current state of one authorized Run.
@@ -582,7 +579,7 @@ impl MemberArgs {
         format!(
             "{} --as-member={}",
             status_command(&self.run),
-            shell_argument(&self.as_member)
+            quote_shell_word(&self.as_member)
         )
     }
 }
@@ -743,10 +740,10 @@ impl ReportArgs {
                 error,
                 retry_command: format!(
                     "azami report --run={} --as-member={} --assignment={} --kind={kind_arg} --command-id={}",
-                    shell_argument(&self.actor.run),
-                    shell_argument(&self.actor.as_member),
-                    shell_argument(&self.assignment),
-                    shell_argument(&id)
+                    quote_shell_word(&self.actor.run),
+                    quote_shell_word(&self.actor.as_member),
+                    quote_shell_word(&self.assignment),
+                    quote_shell_word(&id)
                 ),
             },
             Failure::MemberConnection(error) => Failure::RunWrite {
@@ -855,11 +852,11 @@ impl AssignmentReportsArgs {
     ) -> Result<(), Failure> {
         let command = format!(
             "azami assign reports {} --run={} --as-member={} --page-size={} --page-token={}",
-            shell_argument(&self.assignment),
-            shell_argument(&self.actor.run),
-            shell_argument(&self.actor.as_member),
+            quote_shell_word(&self.assignment),
+            quote_shell_word(&self.actor.run),
+            quote_shell_word(&self.actor.as_member),
             self.page_size,
-            shell_argument(&self.page_token),
+            quote_shell_word(&self.page_token),
         );
         let page = client
             .list_assignment_reports(ListAssignmentReportsRequest {
@@ -936,7 +933,7 @@ fn write_assignment_reports(
         }
     }
     if let Some(token) = next_page_token {
-        let token = shell_argument(&token);
+        let token = quote_shell_word(&token);
         let message = render_run_message(
             language,
             "cli-assignment-reports-more",
@@ -1024,8 +1021,8 @@ impl InboxArgs {
     ) -> Result<(), Failure> {
         let command = format!(
             "azami inbox --run={} --as-member={} --after={}",
-            shell_argument(&self.actor.run),
-            shell_argument(&self.actor.as_member),
+            quote_shell_word(&self.actor.run),
+            quote_shell_word(&self.actor.as_member),
             self.after
         );
         let page = client
@@ -1681,6 +1678,14 @@ mod tests {
     use azami_config::{Environment, Invocation, ResolveInputs, SecretString, resolve};
 
     use super::*;
+
+    #[test]
+    fn status_guidance_quotes_the_whole_run_id() {
+        assert_eq!(
+            status_command("-run's\nname"),
+            "azami status --run='-run'\\''s\nname'",
+        );
+    }
 
     #[test]
     fn deferral_notice_reports_the_native_route_and_non_submission_reason() {

@@ -10,7 +10,8 @@ use std::{
 use azami_cli::{
     AssignSubcommand, AssignmentCommand, Command, ConfigCommand, Failure, HookSettingsResult,
     Language, LocalConfig, MemberArgs, ServerCommand, SuccessReport, WorkerCommand, explain_config,
-    member_client, operator_client, write_json, write_member_status, write_run_status,
+    member_client, operator_client, quote_shell_word, write_json, write_member_status,
+    write_run_status,
 };
 use azami_client::{Client, ClientError, Credential};
 use azami_config::{
@@ -985,10 +986,8 @@ fn server_retry_command(
     listen: Option<&str>,
     bind_address: Option<std::net::IpAddr>,
 ) -> Option<String> {
-    let shell_word = |value: &str| {
-        (!value.chars().any(char::is_control))
-            .then(|| format!("'{}'", value.replace('\'', "'\\''")))
-    };
+    let shell_word =
+        |value: &str| (!value.chars().any(char::is_control)).then(|| quote_shell_word(value));
     let mut retry = command.to_owned();
     if let Some(config) = config {
         let path = config.to_str()?;
@@ -1291,6 +1290,20 @@ mod config_environment_tests {
             )
             .is_none()
         );
+        assert_eq!(
+            readiness_retry_command(Some(Path::new("newline\n.toml"))),
+            "azami server --help",
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn server_recovery_uses_help_for_non_utf8_configuration() {
+        use std::os::unix::ffi::OsStrExt as _;
+
+        let config = Path::new(std::ffi::OsStr::from_bytes(b"/deploy-\xff.toml"));
+        assert!(server_retry_command("azami server", Some(config), None, None).is_none());
+        assert_eq!(readiness_retry_command(Some(config)), "azami server --help");
     }
 
     #[test]

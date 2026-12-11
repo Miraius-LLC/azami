@@ -10,7 +10,9 @@ use std::{
 use azami_i18n::MessageValue;
 use serde_json::{Value, json};
 
-use crate::{Failure, HOOK_RECEIPT_COMMAND, Language, SuccessReport, catalog, write_json};
+use crate::{
+    Failure, HOOK_RECEIPT_COMMAND, Language, SuccessReport, catalog, quote_shell_word, write_json,
+};
 
 const LEGACY_COMMAND: &str = "azami hook-receipt";
 const COMMAND_TAIL: &str = " hook-receipt >/dev/null 2>&1 || :";
@@ -35,7 +37,7 @@ fn codex_hook_command(executable: &Path, socket: &Path, home: &Path) -> Result<S
 
 fn quote_path(path: &Path) -> Result<String, Failure> {
     let path = path.to_str().ok_or(Failure::HookInstallFailed)?;
-    Ok(format!("'{}'", path.replace('\'', "'\\''")))
+    Ok(quote_shell_word(path))
 }
 
 fn read_quoted_path(input: &str) -> Option<(PathBuf, &str)> {
@@ -518,6 +520,18 @@ mod tests {
     use azami_i18n::Language;
 
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_a_non_utf8_hook_path_with_the_install_failure() {
+        use std::os::unix::ffi::OsStrExt as _;
+
+        let path = Path::new(std::ffi::OsStr::from_bytes(b"/azami-\xff"));
+        assert!(matches!(
+            receipt_hook_command(path),
+            Err(Failure::HookInstallFailed)
+        ));
+    }
 
     #[test]
     fn install_and_uninstall_migrate_only_verified_legacy_executables() {
