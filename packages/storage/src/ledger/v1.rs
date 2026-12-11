@@ -13,7 +13,7 @@ use azami_formation::{
 use serde::{Deserialize, Serialize};
 
 pub(super) fn encode(transition: &RunTransition) -> serde_json::Result<String> {
-    serde_json::to_string(&Payload::from(transition))
+    serde_json::to_string(&Payload::try_from(transition)?)
 }
 
 pub(super) fn decode(json: &str) -> serde_json::Result<RunTransition> {
@@ -82,15 +82,22 @@ enum DeferralReason {
     ObservationUnavailable,
 }
 
-impl From<DeliveryDeferralReason> for DeferralReason {
-    fn from(value: DeliveryDeferralReason) -> Self {
-        match value {
+impl TryFrom<DeliveryDeferralReason> for DeferralReason {
+    type Error = serde_json::Error;
+
+    fn try_from(value: DeliveryDeferralReason) -> Result<Self, Self::Error> {
+        Ok(match value {
             DeliveryDeferralReason::WorkerUnavailable => Self::WorkerUnavailable,
             DeliveryDeferralReason::BindingChanged => Self::BindingChanged,
             DeliveryDeferralReason::NoEligibleNativeRoute => Self::NoEligibleNativeRoute,
             DeliveryDeferralReason::WorkerAtCapacity => Self::WorkerAtCapacity,
             DeliveryDeferralReason::ObservationUnavailable => Self::ObservationUnavailable,
-        }
+            DeliveryDeferralReason::PayloadTooLarge => {
+                return Err(serde::ser::Error::custom(
+                    "payload-size deferral requires codec version 2",
+                ));
+            }
+        })
     }
 }
 
@@ -443,9 +450,11 @@ impl From<Start> for RunStart {
     }
 }
 
-impl From<&RunTransition> for Payload {
-    fn from(transition: &RunTransition) -> Self {
-        match transition {
+impl TryFrom<&RunTransition> for Payload {
+    type Error = serde_json::Error;
+
+    fn try_from(transition: &RunTransition) -> Result<Self, Self::Error> {
+        Ok(match transition {
             RunTransition::Start(start) => Self::RunStarted(Start::from(start)),
             RunTransition::StartWithSeating {
                 start,
@@ -598,7 +607,7 @@ impl From<&RunTransition> for Payload {
             } => Self::DeliveryDeferred {
                 delivery: delivery.0.clone(),
                 generation: generation.clone(),
-                reason: (*reason).into(),
+                reason: (*reason).try_into()?,
             },
             RunTransition::AdmitDeliveryInput {
                 delivery,
@@ -648,7 +657,7 @@ impl From<&RunTransition> for Payload {
                 by: by.0.clone(),
                 assignment: assignment.0.clone(),
             },
-        }
+        })
     }
 }
 
@@ -895,6 +904,18 @@ mod tests {
             assert_eq!(decode(&json).unwrap(), transition);
             assert_eq!(encode(&transition).unwrap(), json);
         }
+        let oversized = RunTransition::DeferDelivery {
+            delivery: DeliveryId("delivery-1".into()),
+            generation: None,
+            reason: PayloadTooLarge,
+        };
+        assert!(encode(&oversized).is_err());
+        assert!(
+            decode(
+                r#"{"delivery_deferred":{"delivery":"delivery-1","generation":null,"reason":"payload_too_large"}}"#
+            )
+            .is_err()
+        );
     }
 
     #[test]

@@ -946,8 +946,14 @@ impl Storage {
                 }
             } else {
                 confirm_admission()?;
-                let kind = transition_fields(&entry.event.transition).0;
-                require_active(&mut transaction, kind, SCHEMA_VERSION).await?;
+                let transition = &entry.event.transition;
+                let kind = transition_fields(transition).0;
+                require_active(
+                    &mut transaction,
+                    kind,
+                    transition_schema_version(transition),
+                )
+                .await?;
                 let events: Vec<_> = history.into_iter().map(|row| row.entry.event).collect();
                 let mut projection = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
                 projection
@@ -1588,6 +1594,22 @@ fn transition_schema_version(transition: &RunTransition) -> i64 {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum PayloadSizeEvent {
+    DeliveryDeferred {
+        delivery: String,
+        generation: Option<String>,
+        reason: PayloadSizeReason,
+    },
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum PayloadSizeReason {
+    PayloadTooLarge,
+}
+
 async fn append(
     connection: LedgerConnection<'_>,
     entry: &NewLedgerEvent,
@@ -1636,7 +1658,19 @@ async fn append(
             entry.actor.session_id.as_deref(),
         ),
     };
-    let facts = v1::encode(transition).map_err(|_| LedgerError::Write)?;
+    let facts = match transition {
+        RunTransition::DeferDelivery {
+            delivery,
+            generation,
+            reason: DeliveryDeferralReason::PayloadTooLarge,
+        } => serde_json::to_string(&PayloadSizeEvent::DeliveryDeferred {
+            delivery: delivery.0.clone(),
+            generation: generation.clone(),
+            reason: PayloadSizeReason::PayloadTooLarge,
+        }),
+        _ => v1::encode(transition),
+    }
+    .map_err(|_| LedgerError::Write)?;
     let (version, data) = match (content, seating_intent) {
         (Some(content), None) => (report_content::VERSION, content.encode(&facts)?),
         (None, Some(digest)) => (
@@ -2817,7 +2851,21 @@ impl EventRow {
             PAYLOAD_SIZE_DEFERRAL_VERSION
                 if self.event_type == GatedEventKind::DeliveryDeferred.name() =>
             {
-                (self.decode_event_facts()?, None, None)
+                let PayloadSizeEvent::DeliveryDeferred {
+                    delivery,
+                    generation,
+                    reason: PayloadSizeReason::PayloadTooLarge,
+                } = serde_json::from_str(&self.transition)
+                    .map_err(|_| LedgerError::InvalidEvent)?;
+                (
+                    RunTransition::DeferDelivery {
+                        delivery: DeliveryId(delivery),
+                        generation,
+                        reason: DeliveryDeferralReason::PayloadTooLarge,
+                    },
+                    None,
+                    None,
+                )
             }
             report_content::VERSION if self.event_type == report_content::KIND => {
                 let (transition, digest) = report_content::decode(&self.transition)?;
@@ -3692,6 +3740,50 @@ async fn worker_delivery_fence_contract(storage: Storage) {
         })
         .await
         .unwrap();
+
+    let oversized = assignment("worker-fence-oversized", "oversized");
+    storage
+        .append_assignment_fenced_delivery(&oversized, &binding, |_, _| {
+            Ok(("generation".into(), true))
+        })
+        .await
+        .unwrap();
+    let oversized_delivery = DeliveryId("delivery:worker-fence-oversized".into());
+    let legacy = event_registry::register_reader_without_payload_size_version(&storage).await;
+    let current = storage.register_ledger_reader().await.unwrap();
+    let defer_oversized = || {
+        storage.append_worker_deferral_with_credential(
+            &oversized_delivery,
+            (&binding.node_id, "generation"),
+            DeliveryDeferralReason::PayloadTooLarge,
+            3,
+            (None, credential),
+            || Ok(()),
+        )
+    };
+    let before_deferral = storage.read_run_events(&run).await.unwrap();
+    let rejected = defer_oversized().await;
+    let after_deferral = storage.read_run_events(&run).await.unwrap();
+    assert_eq!(rejected, Err(LedgerError::EventKindUnavailable));
+    assert_eq!(after_deferral, before_deferral);
+
+    legacy.retire().await.unwrap();
+    let saved = defer_oversized().await.unwrap().unwrap();
+    assert_eq!(defer_oversized().await, Ok(Some(saved.clone())));
+    let events = storage.read_run_events(&run).await.unwrap();
+    assert_eq!(events.len(), before_deferral.len() + 1);
+    let last = events.last().unwrap();
+    assert_eq!(last.entry.event_id, saved);
+    assert_eq!(last.schema_version, PAYLOAD_SIZE_DEFERRAL_VERSION);
+    assert!(matches!(
+        &last.entry.event.transition,
+        RunTransition::DeferDelivery {
+            delivery,
+            reason: DeliveryDeferralReason::PayloadTooLarge,
+            ..
+        } if delivery == &oversized_delivery
+    ));
+    current.retire().await.unwrap();
 
     assert!(
         storage

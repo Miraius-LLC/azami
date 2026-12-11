@@ -113,6 +113,22 @@ fn gated_event_versions() -> impl Iterator<Item = (&'static str, i64)> {
         ])
 }
 
+#[cfg(test)]
+pub(super) async fn register_reader_without_payload_size_version(
+    storage: &Storage,
+) -> LedgerReaderLease {
+    let readable: Vec<_> = gated_event_versions()
+        .filter(|pair| {
+            *pair
+                != (
+                    GatedEventKind::DeliveryDeferred.name(),
+                    PAYLOAD_SIZE_DEFERRAL_VERSION,
+                )
+        })
+        .collect();
+    advertise(storage, &readable, |_| {}).await.unwrap()
+}
+
 pub(super) fn is_gated(kind: &str, version: i64) -> bool {
     gated_event_versions().any(|pair| pair == (kind, version))
 }
