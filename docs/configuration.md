@@ -37,8 +37,9 @@ azami config explain --json
 The CLI displays the selected value and its source. For the example,
 `lang` comes from the user file unless a higher-priority input, such as
 `AZAMI_LANG`, overrides it. The JSON form places settings under
-`result.settings`. The command resolves the settings locally. It does
-not connect to the server.
+`result.settings`. The command resolves local CLI settings and repository
+policy without contacting the server. To trace a Worker or Member
+provider socket, follow [the Herdr endpoint lookup](#share-the-local-herdr-endpoint).
 
 Set the client origin with `server_url` in the user or system file.
 `AZAMI_SERVER_URL` overrides both files. Use an HTTPS origin or an HTTP
@@ -107,16 +108,30 @@ The explanation omits the token, storage path, and credential identifier.
 
 Start the Worker with `azami worker --config worker.toml` to use an
 explicit deployment file. Set `provider_socket` in its `[worker]` table
-to select a Herdr socket. A relative socket path is resolved from the
-deployment file's directory. `AZAMI_WORKER_PROVIDER_SOCKET` overrides
-that setting for the Worker. Relative environment paths are resolved from
-the invoking process's working directory.
+to select a Herdr socket. Relative paths in the file start from its
+directory. Relative environment paths start from the process's working
+directory.
 
 Run Member commands as the same OS user and with the same
 `XDG_RUNTIME_DIR` as the Worker so they can discover its published socket.
-`AZAMI_WORKER_PROVIDER_SOCKET` on a Member command takes precedence.
-With neither an override nor a published socket, the Herdr provider uses
-its usual environment and default socket lookup.
+
+To trace the socket, check these inputs in order for the process that
+uses it.
+
+- **Worker** — Check `AZAMI_WORKER_PROVIDER_SOCKET` in the Worker's launch
+  environment, then `[worker].provider_socket` in the file passed to
+  `azami worker --config`.
+- **Member command** — Check `AZAMI_WORKER_PROVIDER_SOCKET` in the Member
+  session. Otherwise, the command looks for a path published by the
+  running Worker in `$XDG_RUNTIME_DIR/azami-hooks/provider-socket` when
+  `XDG_RUNTIME_DIR` is absolute, or in `/tmp/azami-<uid>-hooks/provider-socket`
+  otherwise. Use the Worker launch environment and deployment file to
+  trace that published path to its source.
+
+If these inputs do not select a socket, check `HERDR_SOCKET_PATH` in the
+same process environment. Herdr then looks for
+`$XDG_CONFIG_HOME/herdr/herdr.sock` if `XDG_CONFIG_HOME` is absolute, or
+`$HOME/.config/herdr/herdr.sock` if `HOME` is absolute.
 
 ## Repository policy
 

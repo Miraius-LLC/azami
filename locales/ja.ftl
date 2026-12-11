@@ -7,6 +7,7 @@ worker-assignment-delivery =
 
 cli-command-config = 共有設定を確認します。
 cli-command-explain = 有効な公開設定とその出どころを表示します。
+    対象はローカルの CLI 設定とリポジトリポリシーです。Worker や Member のプロバイダーソケットを調べるには、AZAMI_WORKER_PROVIDER_SOCKET と Worker のデプロイ設定ファイルを確認してください。ソケットの探索順は設定ガイドを参照してください。
     ユーザーまたはシステムの設定で client.unary_deadline_ms を指定すると、unary 呼び出しの期限を変更できます。既定は再送可能な呼び出しが 30 秒、それ以外が 10 秒です。
 cli-command-server = 中央サーバーを起動します。
 cli-command-worker = 登録済みの Worker を起動します。

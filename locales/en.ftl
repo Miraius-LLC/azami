@@ -7,6 +7,7 @@ worker-assignment-delivery =
 
 cli-command-config = Inspect shared configuration.
 cli-command-explain = Show effective public settings and their sources.
+    This command explains local CLI settings and repository policy. To trace a Worker or Member provider socket, check AZAMI_WORKER_PROVIDER_SOCKET and the Worker's deployment file. See the configuration guide for the socket lookup order.
     Set client.unary_deadline_ms in the user or system configuration to override the unary deadline. Defaults are 30 seconds for replayable calls and 10 seconds for other calls.
 cli-command-server = Run the central server.
 cli-command-worker = Run the enrolled Node Worker.
