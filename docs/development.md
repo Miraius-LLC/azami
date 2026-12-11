@@ -60,12 +60,20 @@ available for this task, and the task calls `mise run check:shared` with the cac
 enabled. The standard setup and pre-push hook work without sccache.
 See [Releasing](release.md) for the maintainer release workflow.
 
-## Regenerate README diagrams
+## Regenerate figures
 
-Edit the figure's TOML source in [docs/assets/readme](assets/readme/).
-The hub layout shows the central server and its Worker machines. The Worker
-layout shows Herdr, panes, and turn-start evidence. Keep labels short and
-preview both themes at the README display size.
+Keep a figure's TOML next to its generated light and dark SVGs. Use
+[docs/assets/readme](assets/readme/) for README figures, `docs/assets/release/`
+for release records, and `docs/assets/experiments/` for experiments.
+
+- `hub` and `worker` are the layouts used by the README.
+- `layout` renders an ordered row of regions with labeled boxes.
+- `comparison` renders before, after, and A/A width on the same scale.
+  The TOML records the unit and a source for each measurement, such as a
+  public evidence path and line number or a SHA-256 digest. The SVG retains
+  those sources as tooltips. Link the TOML alongside a published chart.
+
+Keep labels short and preview both themes at their display size.
 
 ```sh
 mise exec -- cargo xtask figures --write

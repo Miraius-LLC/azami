@@ -24,6 +24,15 @@ enum Diagram {
         evidence: String,
         panes: Vec<Pane>,
     },
+    Comparison {
+        unit: String,
+        before: Measurement,
+        after: Measurement,
+        aa: Measurement,
+    },
+    Layout {
+        regions: Vec<Region>,
+    },
 }
 
 #[derive(Deserialize)]
@@ -38,6 +47,20 @@ struct Machine {
 struct Pane {
     name: String,
     member: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Measurement {
+    value: f64,
+    source: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Region {
+    name: String,
+    boxes: Vec<String>,
 }
 
 struct Theme {
@@ -81,20 +104,36 @@ const THEMES: [Theme; 2] = [
 ];
 
 pub fn run(root: &Path, write: bool) -> io::Result<()> {
-    let dir = root.join("docs/assets/readme");
+    let assets = root.join("docs/assets");
     let mut sources = Vec::new();
     let mut svgs = Vec::new();
-    for entry in fs::read_dir(&dir)? {
-        let path = entry?.path();
-        match path.extension().and_then(|ext| ext.to_str()) {
-            Some("toml") => sources.push(path),
-            Some("svg") => svgs.push(path),
-            _ => {}
+    for folder in ["readme", "release", "experiments"] {
+        let entries = match fs::read_dir(assets.join(folder)) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        for entry in entries {
+            let path = entry?.path();
+            match path.extension().and_then(|ext| ext.to_str()) {
+                Some("toml") => sources.push(path),
+                Some("svg")
+                    if path
+                        .file_stem()
+                        .and_then(|stem| stem.to_str())
+                        .is_some_and(|stem| {
+                            stem.ends_with("-light") || stem.ends_with("-dark")
+                        }) =>
+                {
+                    svgs.push(path);
+                }
+                _ => {}
+            }
         }
     }
     sources.sort();
     if sources.is_empty() {
-        return Err(io::Error::other("No README figure sources found"));
+        return Err(io::Error::other("No figure sources found"));
     }
 
     // Render every input before replacing any output.
@@ -112,7 +151,10 @@ pub fn run(root: &Path, write: bool) -> io::Result<()> {
         for theme in &THEMES {
             let svg = render(&figure, theme)
                 .map_err(|err| io::Error::other(format!("{}: {err}", source.display())))?;
-            outputs.push((dir.join(format!("{stem}-{}.svg", theme.name)), svg));
+            outputs.push((
+                source.with_file_name(format!("{stem}-{}.svg", theme.name)),
+                svg,
+            ));
         }
     }
 
@@ -158,6 +200,31 @@ fn render(figure: &Figure, theme: &Theme) -> Result<String, &'static str> {
             447
         }
         Diagram::Worker { panes, .. } if (1..=3).contains(&panes.len()) => 487,
+        Diagram::Comparison {
+            unit,
+            before,
+            after,
+            aa,
+        } => {
+            let all = [before, after, aa];
+            if unit.trim().is_empty()
+                || all
+                    .iter()
+                    .any(|m| !m.value.is_finite() || m.value < 0.0 || m.source.trim().is_empty())
+            {
+                return Err(
+                    "A comparison needs a unit, finite non-negative values and a source for each value",
+                );
+            }
+            331
+        }
+        Diagram::Layout { regions }
+            if (1..=4).contains(&regions.len())
+                && regions.iter().all(|r| (1..=3).contains(&r.boxes.len())) =>
+        {
+            331
+        }
+        Diagram::Layout { .. } => return Err("A layout needs 1–4 regions with 1–3 boxes each"),
         Diagram::Hub { .. } => return Err("A hub needs 2–4 machines with 1–2 Members each"),
         Diagram::Worker { .. } => return Err("A Worker diagram needs 1–3 panes"),
     };
@@ -219,6 +286,15 @@ fn render(figure: &Figure, theme: &Theme) -> Result<String, &'static str> {
             evidence,
             panes,
         } => worker(&mut svg, summary, evidence, panes),
+        Diagram::Comparison {
+            unit,
+            before,
+            after,
+            aa,
+        } => {
+            comparison(&mut svg, unit, before, after, aa);
+        }
+        Diagram::Layout { regions } => layout(&mut svg, regions),
     }
     text(&mut svg, 28, height - 26, "muted", &figure.caption);
     svg.push_str("</svg>\n");
@@ -299,6 +375,62 @@ fn worker(svg: &mut String, summary: &str, evidence: &str, panes: &[Pane]) {
     text(svg, 477, 409, "tag", evidence);
 }
 
+fn comparison(
+    svg: &mut String,
+    unit: &str,
+    before: &Measurement,
+    after: &Measurement,
+    aa: &Measurement,
+) {
+    card(svg, (26, 70, 788, 206), 15, "panel");
+    let max = before.value.max(after.value).max(aa.value);
+    for (index, (label, measure, class)) in [
+        ("Before", before, "emphasis"),
+        ("After", after, "accent"),
+        ("A/A width", aa, "inset"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let y = 95 + index * 54;
+        writeln!(svg, "  <g><title>{}</title>", escape(&measure.source)).unwrap();
+        text(svg, 48, y + 19, "label", label);
+        card(svg, (176, y, 472, 27), 6, "inset");
+        let width = if max > 0.0 {
+            (measure.value / max * 472.0).round() as usize
+        } else {
+            0
+        };
+        if width > 0 {
+            card(svg, (176, y, width, 27), 6, class);
+        }
+        text(svg, 665, y + 19, "", &format!("{} {unit}", measure.value));
+        svg.push_str("  </g>\n");
+    }
+}
+
+fn layout(svg: &mut String, regions: &[Region]) {
+    let width = (788 - 24 * (regions.len() - 1)) / regions.len();
+    for (index, region) in regions.iter().enumerate() {
+        let x = 26 + index * (width + 24);
+        if index > 0 {
+            writeln!(
+                svg,
+                r#"  <path d="M{} 169h20" class="line" marker-end="url(#arrow)"/>"#,
+                x - 24
+            )
+            .unwrap();
+        }
+        card(svg, (x, 70, width, 206), 14, "panel");
+        text(svg, x + 16, 106, "label", &region.name);
+        for (row, label) in region.boxes.iter().enumerate() {
+            let y = 125 + row * 46;
+            card(svg, (x + 14, y, width - 28, 36), 8, "inset");
+            text(svg, x + 26, y + 23, "", label);
+        }
+    }
+}
+
 fn card(svg: &mut String, (x, y, w, h): (usize, usize, usize, usize), radius: usize, class: &str) {
     writeln!(
         svg,
@@ -333,6 +465,56 @@ fn escape(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generates_release_comparisons_and_experiment_layouts() {
+        let workspace = tempfile::tempdir().unwrap();
+        let assets = workspace.path().join("docs/assets");
+        let release = assets.join("release");
+        let experiments = assets.join("experiments");
+        fs::create_dir_all(&release).unwrap();
+        fs::create_dir(&experiments).unwrap();
+        fs::write(
+            release.join("compare.toml"),
+            r#"
+title = "Deploy time"
+description = "A comparison with a repeated baseline"
+caption = "Same checkout and configuration"
+[diagram]
+kind = "comparison"
+unit = "ms"
+before = { value = 100, source = "measure.md:12" }
+after = { value = 75, source = "measure.md:14" }
+aa = { value = 3, source = "measure.md:10" }
+"#,
+        )
+        .unwrap();
+        fs::write(
+            experiments.join("flow.toml"),
+            r#"
+title = "Deployment flow"
+description = "Two stages"
+caption = "Build the application before running it"
+[diagram]
+kind = "layout"
+regions = [
+    { name = "Build", boxes = ["Compile"] },
+    { name = "Run", boxes = ["Start", "Observe"] },
+]
+"#,
+        )
+        .unwrap();
+        run(workspace.path(), true).unwrap();
+        run(workspace.path(), false).unwrap();
+        let comparison = fs::read_to_string(release.join("compare-light.svg")).unwrap();
+        for label in ["100 ms", "75 ms", "3 ms", "measure.md:14"] {
+            assert!(comparison.contains(label), "{label}");
+        }
+        let flow = fs::read_to_string(experiments.join("flow-dark.svg")).unwrap();
+        assert!(flow.contains("Compile"));
+        assert!(flow.contains("Observe"));
+        assert!(flow.contains("marker-end"));
+    }
 
     #[test]
     fn checks_both_themes_without_rewriting_stale_output() {

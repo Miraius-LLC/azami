@@ -163,7 +163,7 @@ fn check_figures(write: bool) -> bool {
     match figures::run(workspace_root(), write) {
         Ok(()) => true,
         Err(error) => {
-            eprintln!("Could not process README figures: {error}");
+            eprintln!("Could not process figures: {error}");
             false
         }
     }
