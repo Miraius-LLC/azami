@@ -72,16 +72,23 @@ for saving and resending accepted evidence.
 
 ## Claude Code native Delivery approval
 
-Under Claude Code's default inbound policy, each Azami Delivery to a pane
-in `bypassPermissions` mode needs its own approval in Claude Code. If the
-pane still displays the held peer message for the Assignment, approve
-that original message once. If it is gone, the approval dialog may have
-expired. Claude Code's default approval deadline is five minutes.
+If you run Claude Code with ordinary permission prompts, use the
+standard setup. Under Claude Code's default inbound policy, a
+`bypassPermissions` pane holds an incoming Azami message because the
+Worker cannot attest a sender permission mode. You can approve each
+Delivery in the pane or choose a different inbound policy for that
+Claude Code session.
 [Claude Code inbound messaging controls](https://code.claude.com/docs/en/cross-session-messaging#control-inbound-messages)
 
+| Inbound policy for a bypass pane | Claude Code pane | Azami status, inbox, and Receipts |
+| --- | --- | --- |
+| Default, with approval for each Delivery | An approval dialog holds the original message. Approve it once while it is visible. Claude Code drops it when the dialog expires, after five minutes by default. | The Delivery can stay pending with approval guidance while no Receipt is available. Approval can produce a matching `turn_started` Receipt. A message discarded before it reaches Claude produces no such Receipt. |
+| User-selected `crossSessionInbound: accept` | An eligible inbound message reaches Claude without the approval dialog. | A Delivery can still appear pending until its Receipt arrives. For a test Delivery, check the pane for the absence of an approval dialog, then check status or inbox for one matching `turn_started` Receipt and for the pending guidance to clear. |
+
 Check `azami status` or the coordinator's `azami inbox` for Receipts
-for that Delivery. A socket write or a missing Receipt leaves the
-handoff outcome unknown. Silence alone does not make resending safe.
+for that Delivery. A socket write leaves the handoff outcome unknown
+until a matching Receipt or explicit reconciliation resolves it.
+Silence alone does not make resending safe.
 If the input remains unresolved after the input lease and grace period,
 the Operator can record the reason with `azami run abandon-input`.
 If work is still needed, the Assignee can open the same Assignment with
@@ -89,18 +96,29 @@ If work is still needed, the Assignee can open the same Assignment with
 See [CLI recovery](../conventions/cli.md#failure-codes-and-recovery).
 
 Claude Code users can choose `"crossSessionInbound": "accept"` for a
-bypass pane. This applies to the receiving session's inbound messages
-as a whole and can admit messages from other processes running as the
-same OS user. A launch-time `--settings` value applies to one session.
-A user setting applies to sessions that load it, subject to managed
-settings and stricter project or local settings. Azami does not change
-the setting. [Claude Code settings reference](https://code.claude.com/docs/en/settings-reference#crosssessioninbound)
+bypass pane. This is a policy for all inbound messages to the receiving
+session. On Linux and macOS it can admit messages from other processes
+running as the same OS user, with no documented verified-PID allowlist.
+Consider it on a machine you use exclusively and where you trust the
+processes running as your user. Keep per-Delivery approval or use a
+standard-permission pane on shared machines.
+[Claude Code inbox socket](https://code.claude.com/docs/en/cross-session-messaging#the-sessions-inbox-socket)
+
+A launch-time `--settings` value applies to one session. The user
+setting applies to all sessions that load that user configuration.
+Managed settings take precedence, and project or local settings can
+only make the policy stricter. Azami leaves `crossSessionInbound`
+unchanged, including when it installs the Receipt hooks.
+[Claude Code settings reference](https://code.claude.com/docs/en/settings-reference#crosssessioninbound)
 
 In a comparison on Linux with Claude Code 2.1.345, a bypass pane
 launched with `crossSessionInbound` set to `accept` received one Azami
-input and produced one matching `turn_started` Receipt without a
-hold. A separate bypass pane using the default policy held its
-Delivery and produced no input or Receipt during the observation.
+input, returned one response, and produced one matching `turn_started`
+Receipt without a hold. The Assignment was reported and closed, and
+the Run ended. A parallel bypass pane using the default policy held
+its Delivery with no input or Receipt during the observation. Its
+Delivery remained pending. The test used launch-time settings and
+left the settings file unchanged.
 
 ## Claude Code native input on macOS
 

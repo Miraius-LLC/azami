@@ -73,6 +73,7 @@ id = "lead"
 2. [Start a local server and connect a Worker](docs/getting-started.md#start-a-local-server).
    Then [start a Formation Run](docs/getting-started.md#start-a-formation-run)
    with an agent in a Herdr pane.
+   Claude Code panes in bypass permissions mode require approval for each Delivery by default. See [Claude Code Delivery options](docs/architecture/agent-and-shell-integration.md#claude-code-native-delivery-approval).
 3. To expand your setup, [add a Worker on another machine](docs/operations/server.md#connect-a-worker-on-another-machine)
    or [use PostgreSQL 19](docs/operations/server.md#start-with-postgresql).
 
