@@ -196,11 +196,18 @@ fn native_identities(
     Ok(identities)
 }
 
-#[cfg(target_os = "linux")]
-pub(crate) async fn foreground_claude(
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[derive(Debug, Deserialize, Eq, PartialEq)]
+pub(crate) struct ForegroundProcess {
+    pub(crate) name: String,
+    pub(crate) pid: u32,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn foreground_processes(
     socket: &Path,
     target: &TargetId,
-) -> Result<Option<u32>, HostUnavailable> {
+) -> Result<Vec<ForegroundProcess>, HostUnavailable> {
     #[derive(Deserialize)]
     struct Response {
         process_info: ProcessInfo,
@@ -208,12 +215,7 @@ pub(crate) async fn foreground_claude(
     #[derive(Deserialize)]
     struct ProcessInfo {
         pane_id: String,
-        foreground_processes: Vec<Process>,
-    }
-    #[derive(Deserialize)]
-    struct Process {
-        name: String,
-        pid: u32,
+        foreground_processes: Vec<ForegroundProcess>,
     }
     let mut wire = Wire::connect(socket).await.map_err(|_| HostUnavailable)?;
     wire.request("process", "pane.process_info", json!({"pane_id": target.0}))
@@ -227,13 +229,66 @@ pub(crate) async fn foreground_claude(
     if response.process_info.pane_id != target.0 {
         return Err(HostUnavailable);
     }
-    let mut matches = response
-        .process_info
-        .foreground_processes
+    Ok(response.process_info.foreground_processes)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) async fn foreground_claude(
+    socket: &Path,
+    target: &TargetId,
+) -> Result<Option<u32>, HostUnavailable> {
+    let mut matches = foreground_processes(socket, target)
+        .await?
         .into_iter()
         .filter(|process| process.name == "claude" && process.pid != 0);
     let pid = matches.next().map(|process| process.pid);
     Ok(pid.filter(|_| matches.next().is_none()))
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) async fn macos_foreground_claude(
+    socket: &Path,
+    target: &TargetId,
+) -> Result<Option<ForegroundProcess>, HostUnavailable> {
+    let Ok([process]) =
+        <[ForegroundProcess; 1]>::try_from(foreground_processes(socket, target).await?)
+    else {
+        return Ok(None);
+    };
+    // Limit this path convention to the versions observed on macOS.
+    Ok(
+        (process.pid != 0 && matches!(process.name.as_str(), "2.1.341" | "2.1.345"))
+            .then_some(process),
+    )
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) async fn macos_claude_session(
+    socket: &Path,
+    target: &TargetId,
+) -> Result<Option<NativeSessionIdentity>, HostUnavailable> {
+    let snapshot = read_snapshot(socket).await.map_err(|_| HostUnavailable)?;
+    let mut matches = snapshot
+        .panes
+        .into_iter()
+        .filter(|pane| pane.pane_id == target.0);
+    let Some(pane) = matches.next() else {
+        return Ok(None);
+    };
+    if matches.next().is_some() {
+        return Err(HostUnavailable);
+    }
+    Ok(pane.agent_session.and_then(|session| {
+        if session.source != "herdr:claude" || session.agent != "claude" {
+            return None;
+        }
+        Some(NativeSessionIdentity {
+            target: target.clone(),
+            binding: session.binding_id()?,
+            agent_label: session.agent,
+            id: session.value,
+        })
+    }))
 }
 
 #[derive(Deserialize)]

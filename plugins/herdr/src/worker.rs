@@ -6,7 +6,7 @@ use std::{
 };
 
 use azami_plugin::worker::NativeSessionIdentity;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use azami_plugin::worker::NativeSocket;
 use azami_plugin::{
     HostFuture, HostUnavailable, NonSubmissionReason, ObservationSubscription, ProviderSettings,
@@ -100,6 +100,14 @@ impl WorkerHost for HerdrWorkerHost {
         })
     }
 
+    #[cfg(target_os = "macos")]
+    fn native_socket<'a>(
+        &'a self,
+        target: &'a azami_plugin::TargetId,
+    ) -> HostFuture<'a, Result<Option<NativeSocket>, HostUnavailable>> {
+        Box::pin(macos_claude_socket(&self.socket, target))
+    }
+
     fn submit<'a>(&'a self, submission: Submission<'a>) -> HostFuture<'a, SubmissionOutcome> {
         // The supported Herdr socket schema provides no atomic expected-session
         // guard. A prior pane lookup or agent.wait cannot substitute for it.
@@ -159,6 +167,101 @@ fn claude_socket(process_id: u32) -> Option<NativeSocket> {
     })
 }
 
+#[cfg(target_os = "macos")]
+async fn macos_claude_socket(
+    herdr: &Path,
+    target: &azami_plugin::TargetId,
+) -> Result<Option<NativeSocket>, HostUnavailable> {
+    use crate::observation::{macos_claude_session, macos_foreground_claude};
+
+    let root = Path::new("/private/tmp/cc-socks");
+    let Some(uid) = macos_worker_effective_uid() else {
+        return Ok(None);
+    };
+    let Some(process) = macos_foreground_claude(herdr, target).await? else {
+        return Ok(None);
+    };
+    let Some(process_generation) = macos_process_generation(process.pid, &process.name, uid) else {
+        return Ok(None);
+    };
+    let Some(identity) = macos_claude_session(herdr, target).await? else {
+        return Ok(None);
+    };
+    if macos_foreground_claude(herdr, target).await?.as_ref() != Some(&process)
+        || macos_process_generation(process.pid, &process.name, uid) != Some(process_generation)
+    {
+        return Ok(None);
+    }
+    Ok(
+        private_macos_socket_path(root, process.pid, uid).map(|path| NativeSocket {
+            path,
+            process_id: process.pid,
+            process_generation,
+            identity,
+        }),
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn macos_worker_effective_uid() -> Option<u32> {
+    use proc_pidinfo::{ProcBSDInfo, proc_pidinfo_self};
+
+    let info = proc_pidinfo_self::<ProcBSDInfo>().ok()??;
+    (info.pbi_pid.0 == std::process::id()).then_some(info.pbi_uid)
+}
+
+#[cfg(target_os = "macos")]
+fn bsd_process_name(name: &[std::ffi::c_char; 16]) -> Option<String> {
+    let bytes = name.map(|byte| byte.to_ne_bytes()[0]);
+    std::ffi::CStr::from_bytes_until_nul(&bytes)
+        .ok()?
+        .to_str()
+        .ok()
+        .map(str::to_owned)
+}
+
+#[cfg(target_os = "macos")]
+fn macos_process_generation(pid: u32, name: &str, uid: u32) -> Option<std::num::NonZeroU64> {
+    use proc_pidinfo::{Pid, ProcBSDInfo, proc_pidinfo};
+
+    if pid == 0 || i32::try_from(pid).is_err() {
+        return None;
+    }
+    let info = proc_pidinfo::<ProcBSDInfo>(Pid(pid)).ok()??;
+    if info.pbi_pid.0 != pid
+        || info.pbi_uid != uid
+        || bsd_process_name(&info.pbi_comm).as_deref() != Some(name)
+        || info.pbi_start_tvusec >= 1_000_000
+    {
+        return None;
+    }
+    std::num::NonZeroU64::new(
+        info.pbi_start_tvsec
+            .checked_mul(1_000_000)?
+            .checked_add(info.pbi_start_tvusec)?,
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn private_macos_socket_path(root: &Path, pid: u32, uid: u32) -> Option<PathBuf> {
+    use std::{
+        fs,
+        os::unix::fs::{FileTypeExt, MetadataExt},
+    };
+
+    if pid == 0 {
+        return None;
+    }
+    let directory = fs::symlink_metadata(root).ok()?;
+    if !directory.is_dir() || directory.uid() != uid || directory.mode() & 0o077 != 0 {
+        return None;
+    }
+    let path = root.join(format!("{pid}.sock"));
+    let entry = fs::symlink_metadata(&path).ok()?;
+    (entry.file_type().is_socket() && entry.uid() == uid && entry.mode() & 0o077 == 0)
+        .then_some(path)
+}
+
 #[cfg(test)]
 mod tests {
     use std::{num::NonZeroU64, time::Duration};
@@ -166,6 +269,58 @@ mod tests {
     use azami_plugin::{SessionId, TargetId};
 
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_socket_requires_private_owned_directory_and_socket() {
+        use std::{
+            fs,
+            os::unix::{fs::PermissionsExt, net::UnixListener},
+        };
+
+        let temp = tempfile::tempdir_in("/tmp").unwrap();
+        let root = temp.path().join("cc-socks");
+        fs::create_dir(&root).unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        let pid = std::process::id();
+        let uid = macos_worker_effective_uid().unwrap();
+        let path = root.join(format!("{pid}.sock"));
+        let listener = UnixListener::bind(&path).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(
+            private_macos_socket_path(&root, pid, uid),
+            Some(path.clone())
+        );
+        assert!(private_macos_socket_path(&root, pid, uid ^ 1).is_none());
+        assert!(private_macos_socket_path(&root, 0, uid).is_none());
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(private_macos_socket_path(&root, pid, uid).is_none());
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        drop(listener);
+        fs::remove_file(&path).unwrap();
+        let decoy = temp.path().join("decoy.sock");
+        let _decoy = UnixListener::bind(&decoy).unwrap();
+        std::os::unix::fs::symlink(&decoy, &path).unwrap();
+        assert!(private_macos_socket_path(&root, pid, uid).is_none());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_generation_comes_from_the_named_process_owned_by_the_worker() {
+        use proc_pidinfo::{ProcBSDInfo, proc_pidinfo_self};
+
+        let info = proc_pidinfo_self::<ProcBSDInfo>().unwrap().unwrap();
+        let pid = std::process::id();
+        let name = bsd_process_name(&info.pbi_comm).unwrap();
+        let generation = macos_process_generation(pid, &name, info.pbi_uid).unwrap();
+        assert_eq!(
+            macos_process_generation(pid, &name, info.pbi_uid),
+            Some(generation)
+        );
+        assert!(macos_process_generation(pid, &name, info.pbi_uid ^ 1).is_none());
+        assert!(macos_process_generation(pid, "different-name", info.pbi_uid).is_none());
+        assert!(macos_process_generation(0, &name, info.pbi_uid).is_none());
+    }
 
     #[test]
     fn socket_discovery_prefers_the_herdr_environment_and_falls_back_to_config_home() {

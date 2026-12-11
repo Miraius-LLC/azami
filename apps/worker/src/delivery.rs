@@ -472,7 +472,7 @@ pub mod native_input {
     use azami_agent_runtime::AgentCatalog;
     use azami_client::BindDeliverySessionRequest;
     use azami_message::DeliveryFrame;
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     use azami_plugin::worker::NativeSocket;
     use azami_plugin::{SessionId, TargetId, WorkerHost, worker::NativeSessionIdentity};
     use sha2::{Digest, Sha256};
@@ -490,7 +490,7 @@ pub mod native_input {
 
     enum Endpoint {
         Codex(PathBuf),
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         Claude(NativeSocket),
     }
 
@@ -586,7 +586,14 @@ pub mod native_input {
                     .and_then(Result::ok)
                     .flatten()
                     .map(Endpoint::Claude),
-                #[cfg(not(target_os = "linux"))]
+                #[cfg(target_os = "macos")]
+                NativeRoute::SessionSocket => until(deadline, host.native_socket(&target))
+                    .await
+                    .and_then(Result::ok)
+                    .flatten()
+                    .filter(|socket| socket.identity == identity)
+                    .map(Endpoint::Claude),
+                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
                 NativeRoute::SessionSocket => None,
                 NativeRoute::SessionQueue => find_codex(&identity.id, deadline)
                     .await
@@ -742,6 +749,10 @@ pub mod native_input {
                     (Endpoint::Claude(socket), NativeRoute::SessionSocket) => {
                         submit_claude(self.host, socket, &self.identity.id, request).await
                     }
+                    #[cfg(target_os = "macos")]
+                    (Endpoint::Claude(socket), NativeRoute::SessionSocket) => {
+                        submit_macos_claude(self.host, socket, request).await
+                    }
                     _ => SubmissionOutcome::Unavailable,
                 }
             })
@@ -805,15 +816,7 @@ pub mod native_input {
         if !peer_matches {
             return SubmissionOutcome::Unavailable;
         }
-        let mut payload = serde_json::json!({
-            "type": "user",
-            "session_id": session,
-            "message": {
-                "role": "user",
-                "content": format!("{CLAUDE_MESSAGE_PREFIX}{}{CLAUDE_MESSAGE_SUFFIX}", request.text),
-            },
-        }).to_string();
-        payload.push('\n');
+        let payload = claude_payload(session, request.text);
         if Instant::now() >= request.deadline {
             return SubmissionOutcome::DefinitiveNonSubmission(
                 NonSubmissionReason::DeadlineExpired,
@@ -827,46 +830,135 @@ pub mod native_input {
         SubmissionOutcome::Uncertain
     }
 
-    // Keep this probe outside product routing until the real Herdr layout is verified.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn claude_payload(session: &str, text: &str) -> String {
+        let mut payload = serde_json::json!({
+            "type": "user",
+            "session_id": session,
+            "message": {
+                "role": "user",
+                "content": format!("{CLAUDE_MESSAGE_PREFIX}{}{CLAUDE_MESSAGE_SUFFIX}", text),
+            },
+        })
+        .to_string();
+        payload.push('\n');
+        payload
+    }
+
+    #[cfg(target_os = "macos")]
+    async fn submit_macos_claude(
+        host: &dyn WorkerHost,
+        expected: &NativeSocket,
+        request: Submission<'_>,
+    ) -> SubmissionOutcome {
+        use tokio::net::UnixStream;
+
+        let payload = claude_payload(&expected.identity.id, request.text);
+        let Some(Ok(stream)) = until(request.deadline, UnixStream::connect(&expected.path)).await
+        else {
+            return SubmissionOutcome::Unavailable;
+        };
+        if !matches!(
+            until(request.deadline, stream.writable()).await,
+            Some(Ok(()))
+        ) {
+            return SubmissionOutcome::Unavailable;
+        }
+        let observed = until(request.deadline, host.native_socket(request.target))
+            .await
+            .and_then(Result::ok)
+            .flatten();
+
+        write_verified_macos_claude(
+            stream,
+            nix::unistd::geteuid().as_raw(),
+            expected,
+            observed.as_ref(),
+            payload.as_bytes(),
+            request.deadline,
+        )
+        .await
+    }
+
+    #[cfg(target_os = "macos")]
+    async fn write_verified_macos_claude(
+        mut stream: tokio::net::UnixStream,
+        uid: u32,
+        expected: &NativeSocket,
+        observed: Option<&NativeSocket>,
+        payload: &[u8],
+        deadline: Instant,
+    ) -> SubmissionOutcome {
+        use nix::sys::socket::{getsockopt, sockopt::LocalPeerPid};
+        use nix::unistd::getpeereid;
+        use tokio::io::AsyncWriteExt as _;
+
+        if observed != Some(expected) || expected.process_id == 0 {
+            return SubmissionOutcome::Unavailable;
+        }
+        let peer_uid = getpeereid(&stream).ok().map(|(uid, _)| uid.as_raw());
+        let peer_pid = getsockopt(&stream, LocalPeerPid)
+            .ok()
+            .and_then(|pid| u32::try_from(pid).ok());
+        if peer_uid != Some(uid) || peer_pid != Some(expected.process_id) {
+            return SubmissionOutcome::Unavailable;
+        }
+        if Instant::now() >= deadline {
+            return SubmissionOutcome::DefinitiveNonSubmission(
+                NonSubmissionReason::DeadlineExpired,
+            );
+        }
+        // Reconcile once any input may have reached the verified stream.
+        match stream.try_write(payload) {
+            Ok(written) if written > 0 => {
+                let _ = until(deadline, async {
+                    stream.write_all(&payload[written..]).await?;
+                    stream.shutdown().await
+                })
+                .await;
+                SubmissionOutcome::Uncertain
+            }
+            _ => SubmissionOutcome::Unavailable,
+        }
+    }
     #[cfg(all(test, target_os = "macos"))]
     mod macos_socket_fixture {
+        use std::num::NonZeroU64;
         use tokio::{
-            io::{AsyncReadExt as _, AsyncWriteExt as _},
+            io::AsyncReadExt as _,
             net::{UnixListener, UnixStream},
         };
 
         use super::*;
 
-        #[derive(Clone, Debug, Eq, PartialEq)]
-        struct Observation {
-            identity: NativeSessionIdentity,
-            pid: u32,
-            generation: u64,
-        }
-
         #[tokio::test]
         async fn macos_socket_fixture_requires_the_same_peer_and_live_binding() {
-            let expected = Observation {
+            let directory = tempfile::tempdir_in("/tmp").unwrap();
+            let path = directory.path().join("peer.sock");
+            let listener = UnixListener::bind(&path).unwrap();
+            let expected = NativeSocket {
+                path: path.clone(),
                 identity: NativeSessionIdentity {
                     target: TargetId("pane".into()),
                     binding: SessionId("binding".into()),
                     agent_label: "claude".into(),
                     id: "session".into(),
                 },
-                pid: std::process::id(),
-                generation: 1,
+                process_id: std::process::id(),
+                process_generation: NonZeroU64::MIN,
             };
             let uid = nix::unistd::geteuid().as_raw();
             let mut cases = vec![("matched", uid, expected.clone(), Some(expected.clone()))];
             cases.push(("uid", uid ^ 1, expected.clone(), Some(expected.clone())));
             let mut wrong_pid = expected.clone();
-            wrong_pid.pid ^= 1;
+            wrong_pid.process_id ^= 1;
             cases.push(("pid", uid, wrong_pid.clone(), Some(wrong_pid)));
             cases.push(("missing", uid, expected.clone(), None));
             for (name, change) in [
                 (
                     "generation",
-                    (|v: &mut Observation| v.generation += 1) as fn(&mut Observation),
+                    (|v: &mut NativeSocket| v.process_generation = NonZeroU64::new(2).unwrap())
+                        as fn(&mut NativeSocket),
                 ),
                 ("pane", |v| v.identity.target.0.push('2')),
                 ("session", |v| v.identity.id.push('2')),
@@ -877,14 +969,19 @@ pub mod native_input {
                 cases.push((name, uid, expected.clone(), Some(observed)));
             }
 
-            let directory = tempfile::tempdir_in("/tmp").unwrap();
-            let path = directory.path().join("peer.sock");
-            let listener = UnixListener::bind(&path).unwrap();
             for (name, uid, expected, observed) in cases {
                 let stream = UnixStream::connect(&path).await.unwrap();
                 let (mut peer, _) = listener.accept().await.unwrap();
-                let outcome =
-                    write_verified_fixture(stream, uid, &expected, observed.as_ref()).await;
+                stream.writable().await.unwrap();
+                let outcome = write_verified_macos_claude(
+                    stream,
+                    uid,
+                    &expected,
+                    observed.as_ref(),
+                    b"fixture input",
+                    Instant::now() + Duration::from_secs(1),
+                )
+                .await;
                 let mut received = Vec::new();
                 tokio::time::timeout(Duration::from_secs(1), peer.read_to_end(&mut received))
                     .await
@@ -897,36 +994,6 @@ pub mod native_input {
                     assert_eq!(outcome, SubmissionOutcome::Unavailable, "{name}");
                     assert!(received.is_empty(), "{name}");
                 }
-            }
-        }
-
-        async fn write_verified_fixture(
-            mut stream: UnixStream,
-            uid: u32,
-            expected: &Observation,
-            observed: Option<&Observation>,
-        ) -> SubmissionOutcome {
-            use nix::sys::socket::{getsockopt, sockopt::LocalPeerPid};
-            use nix::unistd::getpeereid;
-
-            const PAYLOAD: &[u8] = b"fixture input";
-            let peer_uid = getpeereid(&stream).ok().map(|(uid, _)| uid.as_raw());
-            let peer_pid = getsockopt(&stream, LocalPeerPid)
-                .ok()
-                .and_then(|pid| u32::try_from(pid).ok());
-            if observed != Some(expected)
-                || peer_uid != Some(uid)
-                || expected.pid == 0
-                || peer_pid != Some(expected.pid)
-            {
-                return SubmissionOutcome::Unavailable;
-            }
-            match stream.try_write(PAYLOAD) {
-                Ok(written) if written > 0 => {
-                    let _ = stream.write_all(&PAYLOAD[written..]).await;
-                    SubmissionOutcome::Uncertain
-                }
-                _ => SubmissionOutcome::Unavailable,
             }
         }
     }
@@ -1130,12 +1197,12 @@ exit 1
             assert!(!dir.path().join("transcript").exists());
         }
 
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         #[tokio::test]
         async fn claude_writes_once_to_the_verified_peer_and_reconciles_without_an_ack() {
             use tokio::{io::AsyncReadExt as _, net::UnixListener};
 
-            let dir = tempfile::tempdir().unwrap();
+            let dir = tempfile::tempdir_in("/tmp").unwrap();
             let path = dir.path().join("peer.sock");
             let listener = UnixListener::bind(&path).unwrap();
             let (worker, server) = connect_fixture_worker(vec![bind_ack(), admit()]).await;
@@ -1148,6 +1215,15 @@ exit 1
                 socket: Some(NativeSocket {
                     path,
                     process_id: std::process::id(),
+                    #[cfg(target_os = "macos")]
+                    process_generation: std::num::NonZeroU64::MIN,
+                    #[cfg(target_os = "macos")]
+                    identity: NativeSessionIdentity {
+                        target: TargetId("pane".into()),
+                        binding: SessionId(BINDING.into()),
+                        agent_label: "claude".into(),
+                        id: SESSION.into(),
+                    },
                 }),
             };
             let catalog = runtime_catalog().unwrap();

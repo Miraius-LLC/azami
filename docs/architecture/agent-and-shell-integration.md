@@ -50,6 +50,18 @@ leaves the prompt and its outcome untouched. The Worker sends the token
 digest to the server using its enrolled Worker connection. The server
 must match its saved Delivery binding before recording `turn_started`.
 
+## Claude Code native input on macOS
+
+Claude Code 2.1.341 and 2.1.345 are supported with Herdr's Claude Code
+integration. The integration must report a native Claude session for
+the pane. The Worker and Claude Code must run as the same OS user, and
+Claude Code must expose its PID-named socket in the private
+`/private/tmp/cc-socks` directory.
+
+Before sending input, the Worker rechecks the pane, native session,
+process start time, and socket peer. If any information is missing or has
+changed, the Worker defers delivery without writing input.
+
 ## Shell startup and completion
 
 v0.0.2 has no shell startup editor, completion generator, or `doctor`
