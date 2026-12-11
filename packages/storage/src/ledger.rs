@@ -2012,15 +2012,16 @@ async fn append_in_transaction(
             ));
         }
     }
-    if let RunTransition::BindDeliverySession { delivery, .. } = &first.event.transition {
+    let bind_projection = if let RunTransition::BindDeliverySession { delivery, .. } =
+        &first.event.transition
+    {
         let history = read_run_events_through(transaction.connection(), run, i64::MAX).await?;
-        let projection = Run::replay(
+        let projection = replay_delivery_projection(
             &history
                 .into_iter()
                 .map(|row| row.entry.event)
                 .collect::<Vec<_>>(),
-        )
-        .map_err(|_| LedgerError::InvalidEvent)?;
+        )?;
         if let Some(current) = projection.fenced_delivery_generation(delivery)
             && !matches!(&write, CommandWrite::WorkerEvidence { generation: Some(generation), .. } if *generation == current)
         {
@@ -2028,7 +2029,10 @@ async fn append_in_transaction(
                 TransitionError::DeliveryOfferGenerationMismatch,
             ));
         }
-    }
+        Some(projection)
+    } else {
+        None
+    };
     if let Some(range) = recorded_range(transaction.connection(), command).await? {
         if let CommandWrite::BoundMember { expected, .. } = &write
             && matches!(
@@ -2141,14 +2145,19 @@ async fn append_in_transaction(
     }
 
     let reserve_delivery = write.take_delivery_reservation();
-    let mut projection = project_command(
-        transaction,
-        entries,
-        first,
-        write,
-        reserve_delivery.is_some(),
-    )
-    .await?;
+    let mut projection = match (entries, bind_projection) {
+        ([entry], Some(projection)) => apply_delivery_event(projection, &entry.event)?,
+        _ => {
+            project_command(
+                transaction,
+                entries,
+                first,
+                write,
+                reserve_delivery.is_some(),
+            )
+            .await?
+        }
+    };
     for entry in entries {
         if let RunTransition::RecordDeliveryReceipt { delivery, .. } = &entry.event.transition {
             let (_, destination) =
@@ -2353,6 +2362,24 @@ fn assignment_delivery(
     })
 }
 
+#[cfg(test)]
+thread_local! {
+    static DELIVERY_PROJECTION_REPLAYS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+fn replay_delivery_projection(history: &[RunEvent]) -> Result<Run, LedgerError> {
+    #[cfg(test)]
+    DELIVERY_PROJECTION_REPLAYS.set(DELIVERY_PROJECTION_REPLAYS.get() + 1);
+    Run::replay(history).map_err(|_| LedgerError::InvalidEvent)
+}
+
+fn apply_delivery_event(mut projection: Run, event: &RunEvent) -> Result<Run, LedgerError> {
+    projection
+        .apply(event)
+        .map_err(LedgerError::DeliveryTransition)?;
+    Ok(projection)
+}
+
 async fn project_command(
     transaction: &mut LedgerWriteTx,
     entries: &[NewLedgerEvent],
@@ -2391,16 +2418,11 @@ async fn project_command(
         && matches!(
             first.event.transition,
             RunTransition::SeatMember { .. }
-                | RunTransition::BindDeliverySession { .. }
                 | RunTransition::RecordDeliveryReceipt { .. }
                 | RunTransition::DeferDelivery { .. }
         )
     {
-        let mut projection = Run::replay(&history).map_err(|_| LedgerError::InvalidEvent)?;
-        projection
-            .apply(&first.event)
-            .map_err(LedgerError::DeliveryTransition)?;
-        return Ok(projection);
+        return apply_delivery_event(replay_delivery_projection(&history)?, &first.event);
     }
     match write {
         CommandWrite::BoundMember { expected, .. } => {
@@ -3575,6 +3597,7 @@ async fn worker_delivery_fence_contract(storage: Storage) {
             TransitionError::DeliveryOfferGenerationMismatch
         )),
     ));
+    DELIVERY_PROJECTION_REPLAYS.set(0);
     let saved = storage
         .append_worker_delivery_evidence_with_credential(
             &bind,
@@ -3584,6 +3607,22 @@ async fn worker_delivery_fence_contract(storage: Storage) {
         )
         .await
         .unwrap();
+    assert_eq!(
+        DELIVERY_PROJECTION_REPLAYS.get(),
+        1,
+        "a new Bind must reuse the Run replayed for generation validation"
+    );
+    assert_eq!(
+        storage
+            .append_worker_delivery_evidence_with_credential(
+                &bind,
+                Some("generation"),
+                credential,
+                || Ok(()),
+            )
+            .await,
+        Ok(saved.clone())
+    );
     let bound = credential_fixture_snapshot(&storage.read_run_events(&run).await.unwrap());
     assert_eq!(bound.1, saved.sequences[0]);
     let mut transaction = storage.begin_ledger_write().await.unwrap();
