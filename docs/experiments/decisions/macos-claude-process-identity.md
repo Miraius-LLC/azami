@@ -51,23 +51,28 @@ its effective UID, and have a start time at or after its parent's.
 The Worker uses `/usr/bin/codesign` to verify the live child's Apple
 signature and its signing identifier `com.apple.caffeinate`. The
 signature check has a one-second limit and runs only on the two-process
-path. The Worker rechecks the child's identity after verification and
-compares the two foreground observations, including the child's process
-generation. An unverified auxiliary or ambiguous foreground leaves the
-Delivery deferred.
+path. This path uses Apple's system signing tool at runtime and enables
+Tokio's `process` feature for the Herdr plugin on macOS. Tokio cancels the
+verifier when the observation deadline expires. The Worker rechecks the
+child's identity after verification and compares the two foreground
+observations, including the child's process generation. An unverified
+auxiliary or ambiguous foreground leaves the Delivery deferred.
 
 The route trusts Herdr and the local user account that owns the Worker
 and Claude. A Claude installation can use any executable path that
-satisfies the runtime checks. The signature requirement identifies
-the auxiliary independently of its process name. The socket layout
+satisfies the runtime checks. The Apple signing requirement establishes
+the role of the additional process. Claude still needs the existing
+session, process, and connected-peer checks. The socket layout
 was observed on Claude Code 2.1.341 and 2.1.345. Route availability uses
 the live session, observed process identity, and verified socket peer.
 
 ### Signature verification timing
 
-Measure one verification on macOS with a separate, short-lived
-`/usr/bin/caffeinate -i -t 4` child. Use the same executable, live PID,
-Apple code requirement, empty environment, working directory, and
-one-second timeout as the Worker. Record elapsed wall time and exit
-status from process invocation through completion. The sample checks
-the per-call budget. It does not estimate Delivery latency or variation.
+On Apple Silicon (arm64, macOS 27.2.1), one verification of a separate
+`/usr/bin/caffeinate -i -t 4` child exited with status 0 in 12.603 ms.
+The measurement used the Worker's `/usr/bin/codesign` arguments, live
+PID, Apple code requirement, empty environment, `/` working directory,
+discarded standard streams, and a one-second timeout. A monotonic clock
+measured wall time from process invocation through completion. This
+single sample checks the per-call budget. Delivery latency and timing
+variation remain unmeasured.
