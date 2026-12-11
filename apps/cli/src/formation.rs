@@ -13,10 +13,10 @@ use azami_client::{
     CloseAssignmentRequest, CreateAssignmentRequest, Credential, DeliveryAbandonmentNotice,
     DeliveryAbandonmentReason, DeliveryDeferralNotice, DeliveryDeferralReason, DeliveryNativeRoute,
     DeliveryNonSubmissionReason, DeliveryPendingNotice, DeliveryReceipt, EndRunRequest,
-    ListAssignmentReportsRequest, ObservationFreshness, PickerSeat, ReadInboxRequest,
-    ReadPickerViewRequest, ReadPickerViewResponse, ReadRunStatusRequest, ReceiptSource,
-    ReceiptStage, ReportKind, SeatAdd, SeatReseat, SeatTarget, SeatVacate, SeatingChange,
-    StartRunRequest, SubmitReportRequest, start_run_id,
+    ListAssignmentReportsRequest, ListAssignmentReportsResponse, ObservationFreshness, PickerSeat,
+    ReadInboxRequest, ReadPickerViewRequest, ReadPickerViewResponse, ReadRunStatusRequest,
+    ReceiptSource, ReceiptStage, ReportKind, SeatAdd, SeatReseat, SeatTarget, SeatVacate,
+    SeatingChange, StartRunRequest, SubmitReportRequest, start_run_id,
 };
 use azami_config::{
     CredentialKeyring, CredentialScope, CredentialStore, CredentialTarget, ResolvedSettings,
@@ -393,17 +393,9 @@ impl<'a> From<&'a DeliveryAbandonmentNotice> for DeliveryNoticeOutput<'a> {
 
 impl DeliveryNoticeOutput<'_> {
     fn write(&self, output: &mut impl Write, language: Language) -> Result<(), Failure> {
-        let display_detail = self.detail.map(|detail| {
-            let mut escaped = String::with_capacity(detail.len());
-            for ch in detail.chars() {
-                if ch.is_control() {
-                    escaped.extend(ch.escape_default());
-                } else {
-                    escaped.push(ch);
-                }
-            }
-            escaped
-        });
+        let display_detail = self
+            .detail
+            .map(|detail| escape_terminal_text(detail, false));
         let values = [
             ("delivery", MessageValue::Text(self.delivery_id)),
             ("assignment", MessageValue::Text(self.assignment_id)),
@@ -750,7 +742,7 @@ impl AssignmentReportsArgs {
     pub async fn execute(
         self,
         client: &Client,
-        mut output: impl Write,
+        output: impl Write,
         json: bool,
         language: Language,
     ) -> Result<(), Failure> {
@@ -772,71 +764,93 @@ impl AssignmentReportsArgs {
             })
             .await
             .map_err(|error| Failure::AssignmentReportsRead { error, command })?;
-        let next_page_token = (!page.next_page_token.is_empty()).then_some(page.next_page_token);
-        if json {
-            let reports = page
-                .reports
-                .iter()
-                .map(|report| {
-                    serde_json::json!({
-                        "assignment_id": report.assignment_id,
-                        "report_id": report.report_id,
-                        "member_id": report.member_id,
-                        "kind": report_kind_name(report.kind.as_known()),
-                        "sequence": report.sequence,
-                        "occurred_at": report.occurred_at.as_option().map(|at| {
-                            serde_json::json!({ "seconds": at.seconds, "nanos": at.nanos })
-                        }),
-                        "body": report.body,
-                    })
+        write_assignment_reports(output, page, json, language)
+    }
+}
+
+fn write_assignment_reports(
+    mut output: impl Write,
+    page: ListAssignmentReportsResponse,
+    json: bool,
+    language: Language,
+) -> Result<(), Failure> {
+    let next_page_token = (!page.next_page_token.is_empty()).then_some(page.next_page_token);
+    if json {
+        let reports = page
+            .reports
+            .iter()
+            .map(|report| {
+                serde_json::json!({
+                    "assignment_id": report.assignment_id,
+                    "report_id": report.report_id,
+                    "member_id": report.member_id,
+                    "kind": report_kind_name(report.kind.as_known()),
+                    "sequence": report.sequence,
+                    "occurred_at": report.occurred_at.as_option().map(|at| {
+                        serde_json::json!({ "seconds": at.seconds, "nanos": at.nanos })
+                    }),
+                    "body": report.body,
                 })
-                .collect::<Vec<_>>();
-            return write_json(output, &SuccessReport {
-                result: serde_json::json!({ "reports": reports, "next_page_token": next_page_token }),
-            }).map_err(Failure::OutputFailed);
-        }
-        if page.reports.is_empty() {
-            let message = render_run_message(language, "cli-assignment-reports-empty", &[])
-                .unwrap_or_else(|| "No reports recorded.".to_owned());
-            writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
-        }
-        for report in page.reports {
-            let kind = report_kind_name(report.kind.as_known());
-            let key = format!("cli-assignment-report-kind-{kind}");
-            let label = render_run_message(language, &key, &[]).unwrap_or_else(|| kind.to_owned());
-            writeln!(
-                output,
-                "{} {} ({label})",
-                report.report_id, report.member_id
-            )
-            .map_err(Failure::OutputFailed)?;
-            match report.body {
-                Some(body) => {
-                    write!(output, "{body}").map_err(Failure::OutputFailed)?;
-                    if !body.ends_with('\n') {
-                        writeln!(output).map_err(Failure::OutputFailed)?;
-                    }
-                }
-                None => {
-                    let message =
-                        render_run_message(language, "cli-assignment-report-no-body", &[])
-                            .unwrap_or_else(|| "Report body is unavailable.".to_owned());
-                    writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
+            })
+            .collect::<Vec<_>>();
+        return write_json(output, &SuccessReport {
+            result: serde_json::json!({ "reports": reports, "next_page_token": next_page_token }),
+        }).map_err(Failure::OutputFailed);
+    }
+    if page.reports.is_empty() {
+        let message = render_run_message(language, "cli-assignment-reports-empty", &[])
+            .unwrap_or_else(|| "No reports recorded.".to_owned());
+        writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
+    }
+    for report in page.reports {
+        let kind = report_kind_name(report.kind.as_known());
+        let key = format!("cli-assignment-report-kind-{kind}");
+        let label = render_run_message(language, &key, &[]).unwrap_or_else(|| kind.to_owned());
+        writeln!(
+            output,
+            "{} {} ({label})",
+            escape_terminal_text(&report.report_id, false),
+            escape_terminal_text(&report.member_id, false)
+        )
+        .map_err(Failure::OutputFailed)?;
+        match report.body {
+            Some(body) => {
+                write!(output, "{}", escape_terminal_text(&body, true))
+                    .map_err(Failure::OutputFailed)?;
+                if !body.ends_with('\n') {
+                    writeln!(output).map_err(Failure::OutputFailed)?;
                 }
             }
+            None => {
+                let message = render_run_message(language, "cli-assignment-report-no-body", &[])
+                    .unwrap_or_else(|| "Report body is unavailable.".to_owned());
+                writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
+            }
         }
-        if let Some(token) = next_page_token {
-            let token = shell_argument(&token);
-            let message = render_run_message(
-                language,
-                "cli-assignment-reports-more",
-                &[("token", MessageValue::Text(&token))],
-            )
-            .unwrap_or_else(|| format!("--page-token={token}"));
-            writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
-        }
-        Ok(())
     }
+    if let Some(token) = next_page_token {
+        let token = shell_argument(&token);
+        let message = render_run_message(
+            language,
+            "cli-assignment-reports-more",
+            &[("token", MessageValue::Text(&token))],
+        )
+        .unwrap_or_else(|| format!("--page-token={token}"));
+        writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
+    }
+    Ok(())
+}
+
+fn escape_terminal_text(text: &str, preserve_layout: bool) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if ch.is_control() && !(preserve_layout && matches!(ch, '\n' | '\t')) {
+            escaped.extend(ch.escape_default());
+        } else {
+            escaped.push(ch);
+        }
+    }
+    escaped
 }
 
 fn report_kind_name(kind: Option<ReportKind>) -> &'static str {
@@ -1652,6 +1666,43 @@ mod tests {
             selection.resolve(&view, "seat"),
             Err(Failure::InvalidSeatingSelection { .. })
         ));
+    }
+
+    #[test]
+    fn report_display_escapes_controls_and_keeps_json_text() {
+        use azami_client::AssignmentReport;
+
+        let report_id = "report\r1";
+        let member_id = "member\x07";
+        let body = "日本語\n\tindent\rtext\u{0085}";
+        let page = ListAssignmentReportsResponse {
+            reports: vec![AssignmentReport {
+                report_id: report_id.into(),
+                member_id: member_id.into(),
+                body: Some(body.into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut output = Vec::new();
+        write_assignment_reports(&mut output, page.clone(), true, Language::English).unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(json["result"]["reports"][0]["report_id"], report_id);
+        assert_eq!(json["result"]["reports"][0]["member_id"], member_id);
+        assert_eq!(json["result"]["reports"][0]["body"], body);
+
+        output.clear();
+        write_assignment_reports(&mut output, page, false, Language::English).unwrap();
+        let text = String::from_utf8(output).unwrap();
+        assert!(text.contains("report\\r1 member\\u{7}"), "{text:?}");
+        assert!(
+            text.contains("日本語\n\tindent\\rtext\\u{85}\n"),
+            "{text:?}"
+        );
+        assert!(
+            text.chars()
+                .all(|ch| !ch.is_control() || matches!(ch, '\n' | '\t'))
+        );
     }
 
     #[test]
