@@ -30,7 +30,8 @@ Follow the [naming conventions](docs/conventions/naming.md) and run the
 [workspace check](docs/development.md#set-up-and-check-a-checkout)
 before pushing.
 For changes that affect the Ledger, test with SQLite and
-[PostgreSQL 19](docs/development.md#continuous-integration).
+[PostgreSQL 19](docs/development.md#continuous-integration) and report the
+number of passing tests separately for each backend.
 
 Stage the files you changed before committing. Begin the commit subject with exactly one
 emoji from the [gitmoji list](https://gitmoji.dev/), followed by one ASCII
