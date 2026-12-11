@@ -11,20 +11,38 @@ persistent, writable path or connect to PostgreSQL. For Supabase, supply its
 direct PostgreSQL connection URL. Keep database credentials in protected
 configuration.
 
-To replace the server, stop the previous process and start the new
-version with the same deployment configuration. On an existing ledger,
-startup automatically applies migrations declared to be bounded and
-additive, such as new tables or nullable columns. Expansion and contract
-changes are separated into different releases. See
+### Replace the server
+
+Stop the previous process and start the replacement with the same
+deployment configuration, origin, and Ledger. Keep Workers running
+during the Server replacement. When a reconnected Worker subscribes to
+Deliveries, the Server scans for eligible Deliveries that still lack
+input permission. It can offer them again once the intended binding
+has a current observation. The
+Worker retains saved hook Receipts in its local state and resends them
+with their original command IDs. Preserve that state if replacing the
+Worker too. For a Delivery whose input outcome is uncertain, inspect
+its evidence before taking another write action. For Member reports
+and the limits of automatic retry, see
+[Report recovery](../conventions/cli.md#report-recovery).
+
+### Startup migrations
+
+Startup can automatically apply declared, bounded additive migrations,
+such as new tables or nullable columns. Put additive DDL in the
+expansion release and schedule contract changes for a later release
+after retiring older servers. The preceding compatible binary can reopen
+the Ledger after a successful expansion. See
 [migration compatibility](../adr/0005-storage-and-speed.md#migrations-and-version-compatibility).
 
-The startup migration budget includes lock acquisition. PostgreSQL uses
-lock and statement timeouts, and SQLite uses a busy timeout. If the
-budget expires, startup reports `ledger_migration_timeout` in the server
-log and stays unready. An unsuccessful migration rolls back. After
-checking database availability and contention, retry startup or restart
-the previous compatible binary with the same configuration. A successful
-additive migration also permits that binary to reopen the ledger.
+The Server allows up to 10 seconds for the database connection and
+startup migrations together, including lock waits. PostgreSQL applies
+the remaining time to lock and statement timeouts. SQLite applies it
+to busy waits. An unsuccessful migration rolls back its changes. When
+the migration window expires, startup logs `ledger_migration_timeout`
+and stays unready. Check database availability and contention before
+retrying startup or restarting the previous compatible binary with the
+same configuration.
 
 If a release requires an explicit migration, review its upgrade instructions
 and back up the ledger first. Use the same deployment configuration for
@@ -35,19 +53,26 @@ azami server migrate --config server.toml
 azami server --config server.toml
 ```
 
+### Check readiness
+
 Check readiness from the server host with
 `azami server --config server.toml --check-ready`. Run the check inside the
 server container for container deployments. The command calls `/readyz` on
 the loopback health listener. The probe succeeds after startup while the
 server has a current Ledger reader lease and a Ledger query completes
-within the probe deadline. If the check fails after startup, inspect the
-server log for database reachability and reader renewal errors. A later
+within the probe deadline. The 30-second reader lease normally renews
+every 10 seconds. After startup, check the server log for database
+reachability and reader renewal errors when the probe fails. A later
 probe can succeed if the database recovers while the server is still
 serving. If the server exits after a failed renewal, restore database
 access and start it again. The `/livez` endpoint reports process
 responsiveness independently of the Ledger. If the probe reports
 `readiness_starting` or another failure, use the
 [CLI recovery guidance](../conventions/cli.md#failure-codes-and-recovery).
+
+After a replacement, check that the Worker has reconnected and that
+the intended panes have current observations before assigning new work.
+Use `azami --json run panes` from the Operator terminal.
 
 ### Start with PostgreSQL
 
@@ -150,6 +175,9 @@ ports.
    origin and the Client token. Match the pane's Node ID to the one
    printed during pairing.
 
+See the [release acceptance status](../release/v0-0-2.md#second-machine-acceptance-status)
+for the direct TLS results by database and placement.
+
 If TLS verification fails, check the DNS name, certificate validity, and
 full certificate chain. If enrollment fails, confirm the origin matches
 the one used for pairing, including its port, and check whether the
@@ -161,7 +189,8 @@ pairing input expired or was already used. See
 Use [deploy/compose.yaml](../../deploy/compose.yaml) on a Linux amd64 Docker
 host with an external PostgreSQL service and persistent database storage.
 Obtain the release image reference, including its version tag and SHA-256
-digest, before preparing a deployment.
+digest, before preparing a deployment. For a release without a published
+image, follow [Build and run from source](#build-and-run-from-source).
 
 Set these values in a Compose interpolation file, such as `deployment.env`.
 Use the registry repository, tag, and 64 hexadecimal digits from the release
@@ -242,11 +271,11 @@ tag with the same check workflow. A publish run uploads the image that
 passed the smoke test and records its tag and registry digest in the job
 summary.
 
-Before enabling publication, the owner must configure the
-`server-image-publish` GitHub environment with required owner review, a
-deployment restriction to the default branch, and administrator bypass
-disabled. Set the repository variable `AZAMI_ENABLE_IMAGE_PUBLISH` to
-`true` after approval. The publish job also requires an approved review
+Before enabling publication, configure the `server-image-publish`
+GitHub environment with a required release reviewer, a deployment
+restriction to the default branch, and administrator bypass disabled.
+Set the repository variable `AZAMI_ENABLE_IMAGE_PUBLISH` to `true` after
+approval. The publish job also requires an approved review
 for that environment in the run's GitHub approval history before it can
 log in to the registry. The checked image artifact expires after one day.
 Dispatch a new run if the artifact expires or publication fails.

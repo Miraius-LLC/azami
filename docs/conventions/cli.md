@@ -74,12 +74,15 @@ the success record when the command completes successfully.
 ### Failure codes and recovery
 
 Use `code` and `exit_code` to classify a failure. The `retry_safe` field
-controls automatic retry eligibility. A command in `next_commands` can
-provide help, diagnosis, or manual recovery.
+indicates whether the same operation can be repeated after that failure.
+A command in `next_commands` can provide help, diagnosis, or manual
+recovery. During a call, recoverable unary operations back off on
+temporary unavailability within the
+[configured unary deadline](../configuration.md#set-the-client-unary-deadline).
 
 | CLI code | Exit status | Retry safe | Next action |
 | --- | ---: | --- | --- |
-| `server_failed` | 1 | No | See `azami server --help`. Run `azami server migrate` when the diagnostic calls for a Ledger migration. |
+| `server_failed` | 1 | No | See `azami server --help`. If the log reports `ledger_migration_timeout`, check database connectivity and contention. Run `azami server migrate` when the diagnostic calls for an explicit migration. |
 | `invalid_arguments` | 2 | No | See the help command supplied with the diagnostic. Run help is available through `azami run panes --help`, `azami run start --help`, `azami run seat --help`, and `azami run end --help`. Status uses `azami status --help`. General and migration help are available through `azami --help` and `azami server migrate --help`. |
 | `readiness_check_failed` | 4 | Yes | See `azami server --help` and check the listener and server settings before probing again. |
 | `readiness_starting` | 16 | Yes | Wait for `Server listening`, then repeat `azami server --check-ready` with the same server settings. |
@@ -98,12 +101,13 @@ same ID returns `ledger_command_conflict`. Records made before intent
 tracking still require the original resolved plan.
 
 The following shared client classifications describe Operator and Member
-connection diagnostics and the Run start, seat, end, and status commands.
+connection diagnostics, the Run start, seat, end, and status commands,
+and Member reports.
 
 | Client or Run code | Exit status | Retry safe | Next action |
 | --- | ---: | --- | --- |
 | `client_deadline_exceeded`, `client_unavailable` | 7, 8 respectively | Only when the CLI can repeat the original operation | Use the supplied retry command when `retry_safe` is true. For a start or seating write with no confirmed result, `retry_safe` is false and the CLI supplies `azami status --run` with the affected Run ID. For a connection or picker read failure, follow the command-specific help or configuration guidance supplied with the diagnostic. |
-| `client_outcome_unknown` | 9 | No | For Run start, seat, and end, inspect the affected Run with the supplied `azami status --run` command before submitting another write. |
+| `client_outcome_unknown` | 9 | No | Inspect the affected Run with the supplied `azami status --run` command before submitting another write. For reports, see [Report recovery](#report-recovery). |
 | `client_endpoint_rejected`, `client_tls_failed` | 10, 11 respectively | No | Use `azami config explain` to inspect the resolved origin and settings. |
 | `client_authentication_failed` | 12 | No | For Operator and Run command diagnostics, use `azami config explain`. For Member connection enrollment guidance, see `azami worker join --help`. |
 | `client_protocol_incompatible`, `client_server_error_unknown` | 13, 14 respectively | No | Check the installed client with `azami --version`. |
@@ -172,9 +176,26 @@ rejections with exit status 5 and retry safety false:
 before confirming new intent. An invalid Run RPC argument uses
 `invalid_arguments` and exit status 2.
 
+### Report recovery
+
+A Report is sent with one command ID. If a response is lost during a
+Server replacement, the CLI can retry the same Report. It obtains a
+fresh credential for the same Member when the Server no longer accepts
+the old token and the original local binding can be verified. A Report
+already recorded under that command ID returns its original report ID.
+See the [unary deadline](../configuration.md#set-the-client-unary-deadline)
+for the time available for recovery.
+
+If the command ends without a confirmed result, follow the supplied
+status command and inspect the Assignment's report history. If you can
+continue with the original request, use the same origin, Run, Member,
+Assignment, report kind, command ID, and standard-input body. Use
+`azami report --help` for the `--command-id` option.
+
 ### Report body availability
 
-When a report body has expired, `azami assign reports --json` returns
+Authorized users can read the report body for 30 days. When the body
+has expired, `azami assign reports --json` returns
 `body: null` for that report. The terminal output marks the body as
 unavailable. Report metadata remains visible to authorized readers. See
 [report retention](../adr/0004-delivery-and-state.md#phase-1-ledger-data).
@@ -220,9 +241,11 @@ to `azami worker join SERVER`. The `pairing` and `revoke` commands read
 the Operator's Client credential from standard input.
 
 If `azami worker join SERVER` reports `worker_origin_save_failed`, fix the
-configuration directory and run `azami worker recover SERVER` for the same
-server. Recovery verifies the saved Worker credential before writing the
-origin. It leaves the Worker connection generation untouched.
+configuration directory and run `azami worker recover SERVER` with the
+original origin. Recovery verifies the saved Worker credential before
+writing the origin. The current Worker connection generation stays valid.
+If a pairing input expired or there is no saved credential, have the
+Operator issue a new pairing input.
 
 Interactive and non-interactive `azami setup`, automated Tailscale
 address selection, and Client pairing are planned. See the
@@ -230,35 +253,13 @@ address selection, and Client pairing are planned. See the
 
 ## Installation and updates
 
-See [Delivery receipt hooks](../architecture/agent-and-shell-integration.md#delivery-receipt-hooks)
-for the `azami install hooks` and `azami uninstall hooks` procedures
-and their effects on provider settings. Removal succeeds without rewriting
-provider settings when there are no Azami receipt handlers.
+Install azami using the [Getting started guide](../getting-started.md#install-azami).
+Use the [Delivery receipt hook guide](../architecture/agent-and-shell-integration.md#delivery-receipt-hooks)
+for `azami install hooks`, `azami uninstall hooks`, and their effects on
+provider settings.
 
-Plugin, skill, and MCP installation targets, plugin management under
-`azami config`, and the `update` command are planned.
-The [plugin lifecycle ADR](../adr/0006-plugins.md) describes how plugin
-installation and enablement will work.
-
-The `azami-plugin.toml` manifest declares `id`, `version`, `min_azami_version`,
-`platforms`, `runs_on` (server or node), hooks, and filters. Actions react to
-events through named core hooks. Filters return a transformed value and declare
-a timeout and an `on_error` policy of pass or block.
-
-Install manifest-declared skills where each provider reads them and track the
-installed files so they can be updated or removed with the plugin. Phase 1 fixes
-the manifest and hook contract and uses both for bundled plugins, including
-the Herdr integration. In Phase 2, azami loads user-authored
-plugins in any language from `~/.config/azami/plugins/<id>/` as external
-processes that exchange versioned JSON.
-
-The planned update flow detects the install channel, points Homebrew and
-mise users to their package managers, and verifies checksums before
-atomically switching the `current` symlink for a direct install.
-The plan calls for an opt-out 20-hour version-check cache that stays
-silent in non-interactive use and CI. The plugin lifecycle ADR covers
-bundled item reconciliation, version compatibility, and re-enablement
-when a plugin needs more permissions.
+For planned plugin, skill, and MCP installation, configuration, and updates,
+see the [plugin lifecycle ADR](../adr/0006-plugins.md#installation-and-updates).
 
 ## Shell integration
 

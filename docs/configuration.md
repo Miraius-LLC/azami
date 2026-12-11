@@ -58,7 +58,8 @@ When the setting is omitted, calls eligible for replay use 30 seconds
 and other calls use 10 seconds. The deadline covers the handshake and
 any backoff, retry, or Report credential refresh for that call.
 `azami config explain` shows the configured value or the 30-second
-default for replayable calls.
+default for replayable calls. The Server uses a separate budget for
+[startup migrations](operations/server.md#startup-migrations).
 
 ### Migrate an unversioned server-only user file
 
@@ -82,7 +83,7 @@ To use the same file for personal and server settings:
    following the versioned example above.
 4. If you moved settings to a deployment file, select it with `--config`
    or `AZAMI_CONFIG` for server startup and migration. Keep the same
-   settings when [checking server readiness](operations/server.md#database-and-startup).
+   settings when [checking server readiness](operations/server.md#check-readiness).
 
 See [Server deployment](operations/server.md#configuration-files) for
 moving the separate v0.0.1 working-directory deployment file.

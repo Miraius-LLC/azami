@@ -10,6 +10,17 @@ The steps below require azami v0.0.2 or later. Choose the corresponding
 Verify its checksum, extract it, and place the executable on your
 `PATH`. Run `azami --version` to confirm which build you are using.
 
+### Use Homebrew
+
+If you have access to the Azami tap, use
+`brew install miraius-llc/tap/azami` for a new installation or
+`brew upgrade miraius-llc/tap/azami` to update that formula. Check the
+selected formula if Homebrew prompts you to trust it. Confirm the installed
+version with `azami --version`. See the
+[release guide](release.md#release-assets) for source access requirements
+and the [release record](release/v0-0-2.md#release-verification) for
+verification status.
+
 ### Build from source
 
 Install Git, Rust through rustup, and a native linker. Clone the repository
@@ -58,12 +69,10 @@ same working directory, check readiness:
 azami server --config azami-preview/server.toml --check-ready
 ```
 
-Exit status 0 means the server is ready. If it reports `readiness_starting`,
-wait for `Server listening` and check again. If it reports
-`readiness_check_failed`, check the server log, confirm that both
-terminals use the same configuration, and check the Ledger connection.
-If either port is in use, choose free ports and use the new API port in
-the origin below. See [server startup and readiness](operations/server.md#database-and-startup).
+Exit status 0 means the server is ready. If either port is in use, choose
+free ports and use the new API port in the origin below. For startup
+and connection failures, see
+[Check readiness](operations/server.md#check-readiness).
 
 ## Enroll and start a Worker
 
@@ -98,8 +107,9 @@ and the agent hook need the
 See [native route availability](conventions/cli.md#failure-codes-and-recovery)
 for supported routes. Review the
 [Codex process-argument limitation](release/v0-0-2.md#known-limitations)
-before using native delivery on a shared host. To remove Azami's receipt
-hooks later, run `azami uninstall hooks`.
+before using native delivery on a shared host. For removal and hook
+settings recovery, see
+[Delivery receipt hooks](architecture/agent-and-shell-integration.md#delivery-receipt-hooks).
 
 In the Operator terminal, keep standard output attached to the terminal.
 The pairing command reads the Client token from standard input and
@@ -119,11 +129,8 @@ origin=http://127.0.0.1:7420
 azami worker join "$origin"
 ```
 
-If join reports `worker_origin_save_failed`, fix write access to the
-Worker configuration directory and run `azami worker recover "$origin"`.
-Recovery checks the saved credential for that origin. Issue a fresh
-pairing input if the original input expired or the saved credential
-is unavailable.
+If join reports `worker_origin_save_failed`, follow
+[Worker enrollment recovery](conventions/cli.md#setup-and-remote-access).
 
 Start the Worker in the foreground. With a running Herdr session, use its
 socket so the Worker observes the intended panes. This example uses `jq`
@@ -181,9 +188,9 @@ commands. From your Operator terminal, run `azami status --run RUN_ID`.
 To try the [Assignment and reporting exercise](experiments/formation/single-host-acceptance.md#assign-observe-delivery-and-report),
 start a new Run from a Formation file with a coordinator and an
 assignee Role. Seat both Roles in verified agent panes. The exercise
-provides its own fixture. Report
-bodies are available to authorized callers for 30 days. The Ledger retains
-the report metadata.
+provides its own fixture. See
+[Report body availability](conventions/cli.md#report-body-availability)
+for reading stored reports.
 
 When all Assignments are closed, end the Run with
 `azami run end --run RUN_ID`. Stop the Worker and then the server with
