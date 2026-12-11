@@ -134,6 +134,6 @@ fn sqlite_worker_registry() -> (tempfile::TempDir, String) {
 }
 
 fn postgres_url() -> String {
-    std::env::var("AZAMI_TEST_POSTGRES_URL")
+    azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_URL")
         .expect("The PostgreSQL CI step must supply its disposable database URL.")
 }

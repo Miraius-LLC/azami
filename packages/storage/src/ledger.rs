@@ -2969,7 +2969,7 @@ async fn sqlite_worker_delivery_fence_and_credentials() {
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_worker_delivery_fence_and_credentials() {
-    let url = std::env::var("AZAMI_TEST_POSTGRES_URL")
+    let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL")
         .expect("The PostgreSQL CI step must supply its disposable database URL.");
     let control = Storage::connect(&url).await.unwrap();
     let Pool::Postgres(pool) = &control.pool else {

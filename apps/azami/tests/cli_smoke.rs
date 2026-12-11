@@ -2169,7 +2169,7 @@ mod worker_connection {
     #[tokio::test]
     #[ignore = "requires a dedicated disposable PostgreSQL database supplied by CI"]
     async fn postgres_coordinator_assigns_and_assignee_reads_and_reports_from_verified_panes() {
-        let database_url = std::env::var("AZAMI_TEST_POSTGRES_REPORT_E2E_URL")
+        let database_url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_REPORT_E2E_URL")
             .expect("CI must supply a separate report E2E database");
         assert_eq!(
             azami_storage::Backend::from_url(&database_url).unwrap(),

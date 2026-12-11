@@ -81,8 +81,8 @@ connections, set `sslmode=require`, `verify-ca`, or `verify-full` in the URL.
 Name tests that require PostgreSQL with the `postgres_` prefix and mark them ignored so
 the local workspace check can run without a database. The PostgreSQL CI step
 runs the ignored `azami-storage` library tests and selects prefixed ignored
-tests from the `azami-storage` `ledger` and `azami` `cli_smoke` binaries and
-the `azami-server` library tests.
+tests from the `azami-storage` `ledger` and `worker_registrations` binaries, the
+`azami` `cli_smoke` binary, and the `azami-server` library tests.
 
 CI prepares two separate, empty databases for PostgreSQL report coverage.
 Use `AZAMI_TEST_POSTGRES_REPORT_LEDGER_URL` for new report ledger cases

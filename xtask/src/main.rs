@@ -195,7 +195,7 @@ fn run_postgres_test() -> bool {
     let filter = format!(
         "((package(=azami-storage) & kind(lib)) | \
          (test(/(^|::)postgres_[^:]*$/) & (\
-         (package(=azami-storage) & binary(=ledger)) | \
+         (package(=azami-storage) & (binary(=ledger) | binary(=worker_registrations))) | \
          (package(=azami) & binary(=cli_smoke)) | \
          (package(=azami-server) & kind(lib))))) & !test(={POSTGRES_PREFLIGHT})"
     );

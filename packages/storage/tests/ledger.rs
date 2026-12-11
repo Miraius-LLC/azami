@@ -473,7 +473,7 @@ async fn report_content_keeps_legacy_reports_readable_and_retries_the_original_b
 #[tokio::test]
 #[ignore = "requires a dedicated disposable PostgreSQL database supplied by CI"]
 async fn postgres_report_content_keeps_legacy_reports_readable_and_retries_the_original_body() {
-    let url = std::env::var("AZAMI_TEST_POSTGRES_REPORT_LEDGER_URL")
+    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_REPORT_LEDGER_URL")
         .expect("CI must supply an isolated report contract database");
     assert_eq!(
         azami_storage::Backend::from_url(&url).unwrap(),
