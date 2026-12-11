@@ -174,6 +174,7 @@ pub enum NativeRouteRejection {
     ForegroundCountMismatch,
     ForegroundEmpty,
     ForegroundMultiple,
+    ForegroundAuxiliary(ForegroundAuxiliaryRejection),
     ForegroundIdentityMismatch,
     ForegroundChanged,
     WorkerIdentityUnavailable,
@@ -206,9 +207,10 @@ impl NativeRouteRejection {
             Self::PaneMismatch => "pane_mismatch",
             Self::BindingMismatch => "binding_mismatch",
             Self::ForegroundMismatch => "foreground_mismatch",
-            Self::ForegroundCountMismatch | Self::ForegroundEmpty | Self::ForegroundMultiple => {
-                "foreground_count_mismatch"
-            }
+            Self::ForegroundCountMismatch
+            | Self::ForegroundEmpty
+            | Self::ForegroundMultiple
+            | Self::ForegroundAuxiliary(_) => "foreground_count_mismatch",
             Self::ForegroundIdentityMismatch => "foreground_identity_mismatch",
             Self::ForegroundChanged => "foreground_changed",
             Self::WorkerIdentityUnavailable => "worker_identity_unavailable",
@@ -226,6 +228,34 @@ impl NativeRouteRejection {
             Self::PeerPidMismatch => "peer_pid_mismatch",
             Self::DeadlineExpired => "deadline_expired",
             Self::NoBytesWritten => "no_bytes_written",
+        }
+    }
+}
+
+/// Why an additional foreground process could not be accepted as an auxiliary.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ForegroundAuxiliaryRejection {
+    AmbiguousCandidates,
+    IdentityUnavailable,
+    ParentOrGenerationMismatch,
+    SignatureUnavailable,
+    SignatureTimedOut,
+    SignatureRejected,
+    IdentityChanged,
+}
+
+impl ForegroundAuxiliaryRejection {
+    /// A stable diagnostic code with no process details.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::AmbiguousCandidates => "ambiguous_candidates",
+            Self::IdentityUnavailable => "auxiliary_identity_unavailable",
+            Self::ParentOrGenerationMismatch => "auxiliary_parent_or_generation_mismatch",
+            Self::SignatureUnavailable => "auxiliary_signature_unavailable",
+            Self::SignatureTimedOut => "auxiliary_signature_timed_out",
+            Self::SignatureRejected => "auxiliary_signature_rejected",
+            Self::IdentityChanged => "auxiliary_identity_changed",
         }
     }
 }

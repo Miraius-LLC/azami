@@ -555,6 +555,12 @@ pub mod native_input {
             "stage": stage,
             "reason": reason.code(),
         });
+        if let NativeRouteRejection::ForegroundAuxiliary(rejection) = reason {
+            diagnostic["foreground_auxiliary"] = serde_json::json!({
+                "classification": "rejected",
+                "reason": rejection.code(),
+            });
+        }
         if let Some(reobservation) = reobservation {
             diagnostic["foreground_reobservation"] = serde_json::json!(reobservation);
         }
@@ -653,6 +659,7 @@ pub mod native_input {
             NativeRouteRejection::ForegroundCountMismatch
                 | NativeRouteRejection::ForegroundEmpty
                 | NativeRouteRejection::ForegroundMultiple
+                | NativeRouteRejection::ForegroundAuxiliary(_)
                 | NativeRouteRejection::ForegroundIdentityMismatch
                 | NativeRouteRejection::ForegroundChanged
         )
@@ -662,7 +669,8 @@ pub mod native_input {
     const fn foreground_count_mismatch(reason: NativeRouteRejection) -> Option<&'static str> {
         match reason {
             NativeRouteRejection::ForegroundEmpty => Some("zero"),
-            NativeRouteRejection::ForegroundMultiple => Some("multiple"),
+            NativeRouteRejection::ForegroundMultiple
+            | NativeRouteRejection::ForegroundAuxiliary(_) => Some("multiple"),
             _ => None,
         }
     }
@@ -1299,6 +1307,27 @@ pub mod native_input {
                     "stage": "selection",
                     "reason": "agent_session_missing"
                 })
+            );
+        }
+
+        #[test]
+        fn auxiliary_rejection_keeps_the_existing_reason_code_and_exposes_the_decision() {
+            use azami_plugin::worker::ForegroundAuxiliaryRejection;
+            let reason = NativeRouteRejection::ForegroundAuxiliary(
+                ForegroundAuxiliaryRejection::SignatureRejected,
+            );
+            assert!(can_reobserve_foreground(reason));
+            assert_eq!(
+                native_deferral_diagnostic("selection", reason, None),
+                serde_json::json!({
+                    "event": "native_delivery_deferred",
+                    "stage": "selection",
+                    "reason": "foreground_count_mismatch",
+                    "foreground_auxiliary": {
+                        "classification": "rejected",
+                        "reason": "auxiliary_signature_rejected"
+                    }
+                }),
             );
         }
 

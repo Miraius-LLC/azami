@@ -5,11 +5,11 @@ use std::{
     time::Instant,
 };
 
-#[cfg(target_os = "macos")]
-use azami_plugin::worker::NativeRouteRejection;
 use azami_plugin::worker::NativeSessionIdentity;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use azami_plugin::worker::NativeSocket;
+#[cfg(target_os = "macos")]
+use azami_plugin::worker::{ForegroundAuxiliaryRejection, NativeRouteRejection};
 use azami_plugin::{
     HostFuture, HostUnavailable, NonSubmissionReason, ObservationSubscription, ProviderSettings,
     Submission, SubmissionOutcome, WorkerHost, WorkerProvider,
@@ -207,7 +207,22 @@ async fn macos_claude_socket(
         return Err(NativeRouteRejection::ProcessGenerationMismatch);
     }
     if current != observed {
+        if current.agent == observed.agent && current.auxiliary != observed.auxiliary {
+            return Err(NativeRouteRejection::ForegroundAuxiliary(
+                ForegroundAuxiliaryRejection::IdentityChanged,
+            ));
+        }
         return Err(NativeRouteRejection::ForegroundChanged);
+    }
+    if observed.auxiliary.is_some() {
+        eprintln!(
+            "{}",
+            serde_json::json!({
+                "event": "native_foreground_auxiliary",
+                "classification": "accepted",
+                "reason": "verified_apple_sleep_prevention_child",
+            })
+        );
     }
     Ok(NativeSocket {
         path: observed.path,
@@ -233,6 +248,8 @@ async fn verify_macos_foreground(
     root: &Path,
     uid: u32,
 ) -> Result<VerifiedMacosForeground, NativeRouteRejection> {
+    use ForegroundAuxiliaryRejection as Auxiliary;
+
     let mut processes = crate::observation::foreground_processes(herdr, target)
         .await?
         .into_iter();
@@ -252,9 +269,9 @@ async fn verify_macos_foreground(
             path,
         });
     };
-    let ambiguous = NativeRouteRejection::ForegroundMultiple;
+    let rejected = NativeRouteRejection::ForegroundAuxiliary;
     if processes.next().is_some() {
-        return Err(ambiguous);
+        return Err(rejected(Auxiliary::AmbiguousCandidates));
     }
     // A socket identifies a Claude candidate. Require independent proof
     // of the other foreground process's role.
@@ -264,18 +281,19 @@ async fn verify_macos_foreground(
     ) {
         (Ok(path), Err(NativeRouteRejection::SocketMissing)) => (first, second, path),
         (Err(NativeRouteRejection::SocketMissing), Ok(path)) => (second, first, path),
-        _ => return Err(ambiguous),
+        _ => return Err(rejected(Auxiliary::AmbiguousCandidates)),
     };
     let metadata = macos_process_identity(agent.pid, &agent.name, uid)?;
-    let child =
-        macos_process_identity(auxiliary.pid, &auxiliary.name, uid).map_err(|_| ambiguous)?;
+    let child = macos_process_identity(auxiliary.pid, &auxiliary.name, uid)
+        .map_err(|_| rejected(Auxiliary::IdentityUnavailable))?;
     if child.parent_id != agent.pid || child.generation < metadata.generation {
-        return Err(ambiguous);
+        return Err(rejected(Auxiliary::ParentOrGenerationMismatch));
     }
-    if !apple_sleep_prevention_child(auxiliary.pid).await
-        || macos_process_identity(auxiliary.pid, &auxiliary.name, uid) != Ok(child)
-    {
-        return Err(ambiguous);
+    verify_apple_sleep_prevention_signature(auxiliary.pid)
+        .await
+        .map_err(rejected)?;
+    if macos_process_identity(auxiliary.pid, &auxiliary.name, uid) != Ok(child) {
+        return Err(rejected(Auxiliary::IdentityChanged));
     }
     Ok(VerifiedMacosForeground {
         agent,
@@ -286,7 +304,10 @@ async fn verify_macos_foreground(
 }
 
 #[cfg(target_os = "macos")]
-async fn apple_sleep_prevention_child(pid: u32) -> bool {
+async fn verify_apple_sleep_prevention_signature(
+    pid: u32,
+) -> Result<(), ForegroundAuxiliaryRejection> {
+    use ForegroundAuxiliaryRejection as Auxiliary;
     use std::{process::Stdio, time::Duration};
 
     // Verify the code signature of the running process at this PID.
@@ -304,10 +325,12 @@ async fn apple_sleep_prevention_child(pid: u32) -> bool {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(true);
-    matches!(
-        tokio::time::timeout(Duration::from_secs(1), verifier.status()).await,
-        Ok(Ok(status)) if status.success()
-    )
+    match tokio::time::timeout(Duration::from_secs(1), verifier.status()).await {
+        Ok(Ok(status)) if status.success() => Ok(()),
+        Ok(Ok(_)) => Err(Auxiliary::SignatureRejected),
+        Ok(Err(_)) => Err(Auxiliary::SignatureUnavailable),
+        Err(_) => Err(Auxiliary::SignatureTimedOut),
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -427,13 +450,23 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn macos_socket_rejects_an_unverified_child_and_a_second_route_candidate() {
-        for (binary, args, second_socket) in [
-            ("/bin/sleep", &["6"][..], false),
-            ("/usr/bin/caffeinate", &["-i", "-t", "6"][..], true),
+        for (binary, args, second_socket, expected) in [
+            (
+                "/bin/sleep",
+                &["6"][..],
+                false,
+                ForegroundAuxiliaryRejection::SignatureRejected,
+            ),
+            (
+                "/usr/bin/caffeinate",
+                &["-i", "-t", "6"][..],
+                true,
+                ForegroundAuxiliaryRejection::AmbiguousCandidates,
+            ),
         ] {
             assert_eq!(
                 macos_foreground_companion_fixture(binary, args, second_socket).await,
-                Err(NativeRouteRejection::ForegroundMultiple)
+                Err(NativeRouteRejection::ForegroundAuxiliary(expected))
             );
         }
     }
