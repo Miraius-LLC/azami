@@ -292,7 +292,7 @@ fn render(figure: &Figure, theme: &Theme) -> Result<String, &'static str> {
             after,
             aa,
         } => {
-            comparison(&mut svg, unit, before, after, aa);
+            comparison(&mut svg, theme, unit, before, after, aa);
         }
         Diagram::Layout { regions } => layout(&mut svg, regions),
     }
@@ -377,17 +377,33 @@ fn worker(svg: &mut String, summary: &str, evidence: &str, panes: &[Pane]) {
 
 fn comparison(
     svg: &mut String,
+    theme: &Theme,
     unit: &str,
     before: &Measurement,
     after: &Measurement,
     aa: &Measurement,
 ) {
+    writeln!(
+        svg,
+        r#"  <defs>
+    <pattern id="aa-hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <path d="M0 0v6" stroke="{}" stroke-width="4"/>
+    </pattern>
+  </defs>
+  <style>
+    .bar-before {{ fill: {}; stroke: none; }}
+    .bar-after {{ fill: {}; stroke: none; }}
+    .bar-aa {{ fill: url(#aa-hatch); stroke: {}; }}
+  </style>"#,
+        theme.ink, theme.muted, theme.accent, theme.ink,
+    )
+    .unwrap();
     card(svg, (26, 70, 788, 206), 15, "panel");
     let max = before.value.max(after.value).max(aa.value);
     for (index, (label, measure, class)) in [
-        ("Before", before, "emphasis"),
-        ("After", after, "accent"),
-        ("A/A width", aa, "inset"),
+        ("Before", before, "bar-before"),
+        ("After", after, "bar-after"),
+        ("A/A width", aa, "bar-aa"),
     ]
     .into_iter()
     .enumerate()
@@ -509,6 +525,20 @@ regions = [
         let comparison = fs::read_to_string(release.join("compare-light.svg")).unwrap();
         for label in ["100 ms", "75 ms", "3 ms", "measure.md:14"] {
             assert!(comparison.contains(label), "{label}");
+        }
+        for theme in &THEMES {
+            let svg =
+                fs::read_to_string(release.join(format!("compare-{}.svg", theme.name))).unwrap();
+            for bar in [
+                r#"y="95" width="472" height="27" rx="6" class="bar-before""#,
+                r#"y="149" width="354" height="27" rx="6" class="bar-after""#,
+                r#"y="203" width="14" height="27" rx="6" class="bar-aa""#,
+            ] {
+                assert!(svg.contains(bar), "{bar}");
+            }
+            assert!(svg.contains(&format!(".bar-before {{ fill: {};", theme.muted)));
+            assert!(svg.contains(&format!(".bar-after {{ fill: {};", theme.accent)));
+            assert!(svg.contains(".bar-aa { fill: url(#aa-hatch);"));
         }
         let flow = fs::read_to_string(experiments.join("flow-dark.svg")).unwrap();
         assert!(flow.contains("Compile"));
