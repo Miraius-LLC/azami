@@ -35,8 +35,8 @@ an eligible route is available, and records a deferral when none is available.
 See the [acceptance status](docs/experiments/formation/single-host-acceptance.md#acceptance-status)
 for live Receipt and recovery evidence.
 
-<img src="./docs/assets/readme/worker-machine-light.svg#gh-light-mode-only" alt="A Worker observes Herdr panes containing Claude Code and Codex Members. Agent hooks return turn-start evidence to the Worker." width="840">
-<img src="./docs/assets/readme/worker-machine-dark.svg#gh-dark-mode-only" alt="A Worker observes Herdr panes containing Claude Code and Codex Members. Agent hooks return turn-start evidence to the Worker." width="840">
+<img src="./docs/assets/readme/worker-machine-light.svg#gh-light-mode-only" alt="A Worker observes Herdr panes containing Claude Code and Codex Members and delivers Messages to eligible sessions. Agent hooks return turn-start evidence to the Worker." width="840">
+<img src="./docs/assets/readme/worker-machine-dark.svg#gh-dark-mode-only" alt="A Worker observes Herdr panes containing Claude Code and Codex Members and delivers Messages to eligible sessions. Agent hooks return turn-start evidence to the Worker." width="840">
 
 The server records Run Events in the Ledger and replays them to recover
 the Run's history after a restart. SQLite and PostgreSQL both support

@@ -1,0 +1,21 @@
+title = "One server, many machines"
+description = "One central azami server is the source of truth for Run state and uses either PostgreSQL or SQLite for its Ledger. Three example machines connect by direct TLS. Each machine runs a Worker and hosts multiple Members."
+caption = "Add machines for more Members. The central server remains the source of truth."
+
+[diagram]
+kind = "hub"
+server = "Central azami server"
+ledger = "PostgreSQL or SQLite"
+connection = "Direct TLS"
+
+[[diagram.machines]]
+name = "Machine A"
+members = ["Member", "Member"]
+
+[[diagram.machines]]
+name = "Machine B"
+members = ["Member", "Member"]
+
+[[diagram.machines]]
+name = "Machine C"
+members = ["Member", "Member"]

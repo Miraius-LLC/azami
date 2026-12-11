@@ -60,6 +60,22 @@ available for this task, and the task calls `mise run check:shared` with the cac
 enabled. The standard setup and pre-push hook work without sccache.
 See [Releasing](release.md) for the maintainer release workflow.
 
+## Regenerate README diagrams
+
+Edit the figure's TOML source in [docs/assets/readme](assets/readme/).
+The hub layout shows the central server and its Worker machines. The Worker
+layout shows Herdr, panes, and turn-start evidence. Keep labels short and
+preview both themes at the README display size.
+
+```sh
+mise exec -- cargo xtask figures --write
+mise exec -- cargo xtask figures
+```
+
+Commit the TOML and both generated SVGs together. The second command compares
+the tracked files with fresh renders without writing. The workspace check
+runs that comparison locally and in CI.
+
 ## Check changed dependencies
 
 When adding a dependency, check both its license and advisories against

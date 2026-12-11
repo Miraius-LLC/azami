@@ -1,6 +1,7 @@
 //! Repository tasks: `cargo xtask check` runs the same checks as CI.
 
 mod decisions;
+mod figures;
 mod release_version;
 
 use serde::Deserialize;
@@ -73,6 +74,7 @@ fn main() -> ExitCode {
         (Some("check"), postgres @ (None | Some("--postgres")), None, None) => {
             let ok = (postgres.is_none() || check_postgres_test_targets())
                 && check_workspace()
+                && check_figures(false)
                 && validate_openspec()
                 && run(&["fmt", "--all", "--check"])
                 && run(&[
@@ -107,6 +109,13 @@ fn main() -> ExitCode {
                 }
             }
         }
+        (Some("figures"), write @ (None | Some("--write")), None, None) => {
+            if check_figures(write.is_some()) {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
+        }
         (Some("decisions"), write @ (None | Some("--write")), None, None) => {
             match decisions::run(workspace_root(), write.is_some()) {
                 Ok(()) => ExitCode::SUCCESS,
@@ -139,12 +148,23 @@ fn main() -> ExitCode {
         }
         _ => {
             eprintln!("usage: cargo xtask check [--postgres]");
+            eprintln!("       cargo xtask figures [--write]");
             eprintln!("       cargo xtask decisions [--write]");
             eprintln!("       cargo xtask check-release-version <tag> <object>");
             eprintln!("       cargo xtask require-release-version <tag> <object>");
             eprintln!("       cargo xtask check-plugin-compatibility");
             eprintln!("       cargo xtask compare-release-tags <candidate> <current>");
             ExitCode::from(2)
+        }
+    }
+}
+
+fn check_figures(write: bool) -> bool {
+    match figures::run(workspace_root(), write) {
+        Ok(()) => true,
+        Err(error) => {
+            eprintln!("Could not process README figures: {error}");
+            false
         }
     }
 }

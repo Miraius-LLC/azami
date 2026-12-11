@@ -1,55 +1,61 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="840" height="447" viewBox="0 0 840 447" role="img" aria-labelledby="title desc">
-  <title id="title">One server, many machines</title>
-  <desc id="desc">One central azami server records Formation decisions and uses either PostgreSQL or SQLite for its Ledger. Three example machines connect by direct TLS. Each machine runs a Worker and hosts multiple Members.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="447" viewBox="0 0 840 447" role="img" aria-labelledby="figure-title figure-description">
+  <title id="figure-title">One server, many machines</title>
+  <desc id="figure-description">One central azami server is the source of truth for Run state and uses either PostgreSQL or SQLite for its Ledger. Three example machines connect by direct TLS. Each machine runs a Worker and hosts multiple Members.</desc>
   <defs>
-    <linearGradient id="accent" x2="1" y2="0">
-      <stop stop-color="#701487"/>
-      <stop offset=".53" stop-color="#a922ac"/>
-      <stop offset="1" stop-color="#cb45c6"/>
-    </linearGradient>
+    <linearGradient id="accent"><stop stop-color="#701487"/><stop offset=".53" stop-color="#a922ac"/><stop offset="1" stop-color="#cb45c6"/></linearGradient>
+    <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0l8 4-8 4z" fill="#9b229f"/></marker>
   </defs>
-  <rect x="1" y="1" width="838" height="445" rx="20" fill="#fcf8fc" stroke="#d3b8d0"/>
-  <g font-family="system-ui, sans-serif" fill="#2b1730">
-    <text x="28" y="43" font-size="27" font-weight="700">One server, many machines</text>
-    <rect x="216" y="75" width="408" height="127" rx="15" fill="#f4e5f3" stroke="#b877b5" stroke-width="2"/>
-    <rect x="234" y="93" width="5" height="44" rx="2.5" fill="url(#accent)"/>
-    <text x="250" y="109" font-size="23" font-weight="700">Central azami server</text>
-    <text x="250" y="135" font-size="16" fill="#604964">Decides and records Run state</text>
-    <rect x="234" y="151" width="372" height="35" rx="8" fill="#fffafd" stroke="#c89bc5"/>
-    <text x="249" y="174" font-size="16"><tspan font-weight="700">Ledger</tspan><tspan fill="#604964"> · PostgreSQL or SQLite</tspan></text>
-
-    <path d="M420 202v65M150 267v-22h540v22" fill="none" stroke="#9b229f" stroke-width="2"/>
-    <rect x="370" y="232" width="100" height="26" rx="13" fill="#fcf8fc" stroke="#c89bc5"/>
-    <text x="420" y="250" text-anchor="middle" font-size="14" font-weight="700" fill="#9b229f">Direct TLS</text>
-
-    <g transform="translate(26 267)">
-      <rect width="248" height="115" rx="14" fill="#f7edf6" stroke="#b877b5" stroke-width="2"/>
-      <text x="16" y="31" font-size="20" font-weight="700">Machine A</text>
-      <text x="16" y="54" font-size="15" fill="#604964">Worker</text>
-      <rect x="16" y="68" width="102" height="31" rx="8" fill="#fffafd" stroke="#c89bc5"/>
-      <rect x="130" y="68" width="102" height="31" rx="8" fill="#fffafd" stroke="#c89bc5"/>
-      <text x="67" y="89" text-anchor="middle" font-size="14" font-weight="600">Member</text>
-      <text x="181" y="89" text-anchor="middle" font-size="14" font-weight="600">Member</text>
-    </g>
-    <g transform="translate(296 267)">
-      <rect width="248" height="115" rx="14" fill="#f7edf6" stroke="#b877b5" stroke-width="2"/>
-      <text x="16" y="31" font-size="20" font-weight="700">Machine B</text>
-      <text x="16" y="54" font-size="15" fill="#604964">Worker</text>
-      <rect x="16" y="68" width="102" height="31" rx="8" fill="#fffafd" stroke="#c89bc5"/>
-      <rect x="130" y="68" width="102" height="31" rx="8" fill="#fffafd" stroke="#c89bc5"/>
-      <text x="67" y="89" text-anchor="middle" font-size="14" font-weight="600">Member</text>
-      <text x="181" y="89" text-anchor="middle" font-size="14" font-weight="600">Member</text>
-    </g>
-    <g transform="translate(566 267)">
-      <rect width="248" height="115" rx="14" fill="#f7edf6" stroke="#b877b5" stroke-width="2"/>
-      <text x="16" y="31" font-size="20" font-weight="700">Machine C</text>
-      <text x="16" y="54" font-size="15" fill="#604964">Worker</text>
-      <rect x="16" y="68" width="102" height="31" rx="8" fill="#fffafd" stroke="#c89bc5"/>
-      <rect x="130" y="68" width="102" height="31" rx="8" fill="#fffafd" stroke="#c89bc5"/>
-      <text x="67" y="89" text-anchor="middle" font-size="14" font-weight="600">Member</text>
-      <text x="181" y="89" text-anchor="middle" font-size="14" font-weight="600">Member</text>
-    </g>
-
-    <text x="28" y="421" font-size="15" fill="#604964">Add machines for more Members. The central server remains the source of truth.</text>
-  </g>
+  <style>
+    text { font-family: system-ui, sans-serif; fill: #2b1730; font-size: 15px; }
+    .paper { fill: #fcf8fc; }
+    .panel { fill: #f7edf6; }
+    .emphasis { fill: #f4e5f3; }
+    .inset { fill: #fffafd; }
+    rect { stroke: #b877b5; }
+    .accent { fill: url(#accent); stroke: none; }
+    .title { font-size: 27px; font-weight: 700; }
+    .heading { font-size: 22px; font-weight: 700; }
+    .label { font-size: 18px; font-weight: 700; }
+    .muted { fill: #604964; }
+    .tag { fill: #9b229f; font-size: 14px; font-weight: 700; text-anchor: middle; }
+    .chip { font-size: 14px; font-weight: 600; text-anchor: middle; }
+    .line { fill: none; stroke: #9b229f; stroke-width: 2; }
+    .return { stroke-dasharray: 4 4; }
+  </style>
+  <rect x="1" y="1" width="838" height="445" rx="20" class="paper"/>
+  <text x="28" y="43" class="title">One server, many machines</text>
+  <rect x="216" y="75" width="408" height="127" rx="15" class="emphasis"/>
+  <rect x="234" y="93" width="5" height="44" rx="2" class="accent"/>
+  <text x="250" y="109" class="heading">Central azami server</text>
+  <text x="250" y="135" class="muted">Decides and records Run state</text>
+  <rect x="234" y="151" width="372" height="35" rx="8" class="inset"/>
+  <text x="249" y="174" class="">Ledger · PostgreSQL or SQLite</text>
+  <path d="M420 202v43M150 245H690" class="line"/>
+  <path d="M150 245v22" class="line"/>
+  <rect x="26" y="267" width="248" height="115" rx="14" class="panel"/>
+  <text x="42" y="298" class="label">Machine A</text>
+  <text x="42" y="321" class="muted">Worker</text>
+  <rect x="42" y="335" width="104" height="31" rx="8" class="inset"/>
+  <text x="94" y="356" class="chip">Member</text>
+  <rect x="154" y="335" width="104" height="31" rx="8" class="inset"/>
+  <text x="206" y="356" class="chip">Member</text>
+  <path d="M420 245v22" class="line"/>
+  <rect x="296" y="267" width="248" height="115" rx="14" class="panel"/>
+  <text x="312" y="298" class="label">Machine B</text>
+  <text x="312" y="321" class="muted">Worker</text>
+  <rect x="312" y="335" width="104" height="31" rx="8" class="inset"/>
+  <text x="364" y="356" class="chip">Member</text>
+  <rect x="424" y="335" width="104" height="31" rx="8" class="inset"/>
+  <text x="476" y="356" class="chip">Member</text>
+  <path d="M690 245v22" class="line"/>
+  <rect x="566" y="267" width="248" height="115" rx="14" class="panel"/>
+  <text x="582" y="298" class="label">Machine C</text>
+  <text x="582" y="321" class="muted">Worker</text>
+  <rect x="582" y="335" width="104" height="31" rx="8" class="inset"/>
+  <text x="634" y="356" class="chip">Member</text>
+  <rect x="694" y="335" width="104" height="31" rx="8" class="inset"/>
+  <text x="746" y="356" class="chip">Member</text>
+  <rect x="370" y="232" width="100" height="26" rx="13" class="paper"/>
+  <text x="420" y="250" class="tag">Direct TLS</text>
+  <text x="28" y="421" class="muted">Add machines for more Members. The central server remains the source of truth.</text>
 </svg>
