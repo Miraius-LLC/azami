@@ -262,22 +262,17 @@ fn deserialize_origin<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Opti
     let value = String::deserialize(deserializer)?;
     parse_origin(&value)
         .map(Some)
-        .map_err(|()| de::Error::custom("expected a credential-free HTTP or HTTPS origin"))
+        .map_err(|()| de::Error::custom("expected HTTPS or HTTP with a loopback IP literal"))
 }
 
 pub(crate) fn parse_origin(value: &str) -> Result<Url, ()> {
-    let origin = Url::parse(value).map_err(|_| ())?;
-    is_public_origin(&origin).then_some(origin).ok_or(())
+    azami_origin::parse(value)
+        .map(azami_origin::Origin::into_url)
+        .map_err(|_| ())
 }
 
 pub(crate) fn is_public_origin(origin: &Url) -> bool {
-    matches!(origin.scheme(), "http" | "https")
-        && origin.host().is_some()
-        && origin.username().is_empty()
-        && origin.password().is_none()
-        && origin.path() == "/"
-        && origin.query().is_none()
-        && origin.fragment().is_none()
+    azami_origin::parse(origin.as_str()).is_ok()
 }
 
 /// Unversioned settings shared by legacy server files and explicit deployments.

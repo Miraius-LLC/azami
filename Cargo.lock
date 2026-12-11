@@ -367,6 +367,7 @@ name = "azami-client"
 version = "0.0.1"
 dependencies = [
  "axum",
+ "azami-origin",
  "azami-protocol",
  "base64 0.22.1",
  "buffa",
@@ -388,6 +389,7 @@ dependencies = [
 name = "azami-config"
 version = "0.0.1"
 dependencies = [
+ "azami-origin",
  "getrandom 0.4.3",
  "hex",
  "keyring",
@@ -436,6 +438,15 @@ version = "0.0.1"
 [[package]]
 name = "azami-message"
 version = "0.0.1"
+
+[[package]]
+name = "azami-origin"
+version = "0.0.1"
+dependencies = [
+ "http",
+ "thiserror",
+ "url",
+]
 
 [[package]]
 name = "azami-plugin"

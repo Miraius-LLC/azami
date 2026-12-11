@@ -281,3 +281,47 @@ fn invalid_explicit_origin_overrides_valid_environment() {
     assert_eq!(error.origin, Origin::Option("--server-url"));
     assert!(!error.to_string().contains("private-example"));
 }
+
+#[test]
+fn resolves_only_origins_supported_by_the_client_transport() {
+    for origin in [
+        "http://localhost:7420",
+        "http://127.1:7420",
+        "https://example.org:0",
+    ] {
+        let invocation = Invocation {
+            server_url: Some(origin.into()),
+            ..Invocation::default()
+        };
+        let error = resolve(
+            ResolveInputs::default(),
+            &Environment::default(),
+            &invocation,
+        )
+        .expect_err("the winning option must be connectable");
+        assert_eq!(error.origin, Origin::Option("--server-url"));
+        assert!(!error.to_string().contains(origin));
+    }
+
+    for origin in [
+        "http://127.0.0.1:7420",
+        "http://[::1]:7420",
+        "https://example.org",
+        "https://例え.example",
+    ] {
+        let invocation = Invocation {
+            server_url: Some(origin.into()),
+            ..Invocation::default()
+        };
+        let settings = resolve(
+            ResolveInputs::default(),
+            &Environment::default(),
+            &invocation,
+        )
+        .expect("the winning option is supported");
+        assert_eq!(
+            settings.server_url.unwrap().origin,
+            Origin::Option("--server-url")
+        );
+    }
+}

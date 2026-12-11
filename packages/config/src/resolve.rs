@@ -375,7 +375,7 @@ impl<'a> ClientValues<'a> {
         )? {
             let value = parse_origin(text).map_err(|()| ResolveError {
                 origin,
-                message: "Set a credential-free HTTP or HTTPS origin.",
+                message: "Set an HTTPS origin or an HTTP origin with a loopback IP literal.",
             })?;
             self.server_url = Some(Resolved { value, origin });
         }

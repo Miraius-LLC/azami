@@ -2,7 +2,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::{error::Error, fmt, io, net::IpAddr, sync::Arc, time::Duration};
+use std::{error::Error, fmt, io, sync::Arc, time::Duration};
 
 pub use azami_protocol::azami::v1::{
     AbandonDeliveryInputRequest, AbandonDeliveryInputResponse, ApplySeatingPlanRequest,
@@ -1652,32 +1652,9 @@ fn connect_failed_before_dispatch(error: &ConnectError) -> bool {
 }
 
 fn validate_origin(origin: &str) -> Result<Uri, ClientError> {
-    let invalid = ClientError::EndpointRejected;
-    let uri: Uri = origin.parse().map_err(|_| invalid)?;
-    let authority = uri.authority().ok_or(invalid)?;
-    if origin.contains('#')
-        || authority.as_str().contains('@')
-        || authority.host().is_empty()
-        || (authority.as_str() != authority.host()
-            && !authority.port_u16().is_some_and(|port| port != 0))
-        || uri.path() != "/"
-        || uri.query().is_some()
-    {
-        return Err(invalid);
-    }
-    match uri.scheme_str() {
-        Some("https") => Ok(uri),
-        Some("http") if loopback_literal(authority.host()) => Ok(uri),
-        _ => Err(invalid),
-    }
-}
-
-fn loopback_literal(host: &str) -> bool {
-    let address = host
-        .strip_prefix('[')
-        .and_then(|host| host.strip_suffix(']'))
-        .unwrap_or(host);
-    address.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+    azami_origin::parse(origin)
+        .map(azami_origin::Origin::into_uri)
+        .map_err(|_| ClientError::EndpointRejected)
 }
 
 fn negotiated_version(response: &HandshakeResponse) -> Result<u32, ClientError> {

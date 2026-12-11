@@ -5,6 +5,7 @@ fn accepts_verified_https_and_literal_loopback_http_origins() {
     for origin in [
         "https://example.com",
         "https://example.com:443/",
+        "https://例え.example",
         "http://127.0.0.1:4000",
         "http://[::1]:4000/",
     ] {
@@ -26,6 +27,9 @@ fn rejects_origins_that_could_send_credentials_to_an_unintended_endpoint() {
         "https://example.com/#fragment",
         "https://example.com:0",
         "https://example.com:65536",
+        "https://%00.example.com",
+        "https://token@例え.example",
+        "https://例え.example:0",
         "/relative",
     ] {
         assert!(validate_origin(origin).is_err(), "{origin}");

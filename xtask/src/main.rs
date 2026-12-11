@@ -444,7 +444,7 @@ const DEPENDENCY_RULES: &[DependencyRule] = &[
     DependencyRule {
         crates: &["azami-client"],
         row: "packages/client",
-        allowed: Some(&["packages/protocol"]),
+        allowed: Some(&["packages/origin", "packages/protocol"]),
     },
     DependencyRule {
         crates: &["azami-core"],
@@ -454,6 +454,11 @@ const DEPENDENCY_RULES: &[DependencyRule] = &[
     DependencyRule {
         crates: &["azami-config"],
         row: "packages/config",
+        allowed: Some(&["packages/origin"]),
+    },
+    DependencyRule {
+        crates: &["azami-origin"],
+        row: "packages/origin",
         allowed: Some(&[]),
     },
     DependencyRule {

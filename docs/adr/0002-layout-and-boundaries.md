@@ -63,6 +63,7 @@ the web UI, and bundled plugins.
 | `packages/core` | Execute internal hooks through the public plugin contract. |
 | `packages/i18n` | Select a presentation language and render caller-supplied Fluent catalogs. |
 | `packages/message` | Define reusable text handoff and read-only evidence lookup contracts without workspace dependencies. |
+| `packages/origin` | Validate the central server origin for settings and transport without pulling in either. |
 | `packages/plugin` | Define the public hook, host-service, and versioned wire contracts. |
 | `packages/protocol` | Define and generate the central API types, services, and protocol versions. |
 | `packages/storage` | Provide transactions and SQLite or PostgreSQL adapters for the deployment's single database. |
@@ -126,8 +127,9 @@ API, and the bundled Herdr provider depends only on that API among
 workspace crates. The server calls application use cases
 and storage through their declared boundaries. The workspace check
 rejects every dependency path from the API server to `packages/i18n`.
-`azami-config` has no workspace dependencies. The Formation domain keeps
-transport, storage, and terminal integration outside its boundary.
+The configuration and client crates share origin validation through the
+leaf crate `azami-origin`. The Formation domain keeps transport, storage,
+and terminal integration outside its boundary.
 
 ### Initial priority
 
