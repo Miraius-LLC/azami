@@ -179,11 +179,18 @@ async fn run(
                 .with_span_list(false)
                 .log_internal_errors(!json)
                 .init();
-            let config_path = config.as_deref();
+            let config =
+                azami_server::Config::load(config.as_deref(), listen.clone(), bind_address)
+                    .map_err(|error| log_server_failure(error, None, None))?;
+            let config_path = config.deployment_file();
+            let command = if config.database_url_from_environment() {
+                // Pass the original override through the shell without printing its value.
+                r#"AZAMI_DATABASE_URL="${AZAMI_DATABASE_URL:?Restore the original AZAMI_DATABASE_URL}" azami server"#
+            } else {
+                "azami server"
+            };
             let retry_command =
-                server_retry_command("azami server", config_path, listen.as_deref(), bind_address);
-            let config = azami_server::Config::load(config_path, listen, bind_address)
-                .map_err(|error| log_server_failure(error, None, None))?;
+                server_retry_command(command, config_path, listen.as_deref(), bind_address);
             let migration_command = retry_command
                 .as_ref()
                 .map(|command| format!("{command} migrate"));

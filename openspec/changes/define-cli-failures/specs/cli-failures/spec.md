@@ -32,7 +32,7 @@ failure kind. Exit status 0 is reserved for successful outcomes.
 
 - **WHEN** the readiness probe receives HTTP 503 with `azami-readiness: starting`
 - **THEN** the executable reports `readiness_starting` as retry-safe and exits with status 16
-- **AND** the next command repeats `azami server --check-ready` and includes the same explicit `--config` path when supplied
+- **AND** the next command repeats `azami server --check-ready` and includes the effective deployment file as `--config` when supplied by flag or `AZAMI_CONFIG`
 
 #### Scenario: Reject a migration with a readiness flag
 
@@ -43,7 +43,8 @@ failure kind. Exit status 0 is reserved for successful outcomes.
 
 - **WHEN** startup requires a separate migration
 - **THEN** the CLI reports `ledger_migration_required` with exit status 1 and directs the operator to back up the Ledger and run the explicit migration
-- **AND** the suggested command preserves the original explicit configuration path and listener overrides
+- **AND** the suggested command preserves the effective deployment file as `--config` and the original listener overrides
+- **AND** if `AZAMI_DATABASE_URL` supplied the Ledger URL, the command requires the original environment variable before running and the diagnostic omits its value
 - **AND** if those arguments cannot be represented safely, the CLI gives migration help and tells the operator to reuse the original settings
 
 #### Scenario: Classify a failed Ledger migration

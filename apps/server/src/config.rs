@@ -39,6 +39,8 @@ fn parse_token_hash(value: Option<String>) -> io::Result<Option<TokenHash>> {
 }
 
 pub struct Config {
+    deployment_file: Option<PathBuf>,
+    database_url_from_environment: bool,
     listen: String,
     bind_address: Option<IpAddr>,
     port: Option<NonZeroU16>,
@@ -124,7 +126,21 @@ impl Config {
             user.as_deref(),
             explicit_path.as_deref(),
         )?;
-        Self::resolve(file, listen, bind_address, env_value)
+        let mut config = Self::resolve(file, listen, bind_address, env_value)?;
+        config.deployment_file = explicit_path;
+        Ok(config)
+    }
+
+    /// The deployment file selected by the command line or AZAMI_CONFIG.
+    #[must_use]
+    pub fn deployment_file(&self) -> Option<&Path> {
+        self.deployment_file.as_deref()
+    }
+
+    /// Whether the original server environment supplied the Ledger URL.
+    #[must_use]
+    pub fn database_url_from_environment(&self) -> bool {
+        self.database_url_from_environment
     }
 
     fn resolve(
@@ -168,7 +184,9 @@ impl Config {
                 "Configure separate client and worker bearer tokens",
             ));
         }
-        let database_url = env("AZAMI_DATABASE_URL")?
+        let database_url_override = env("AZAMI_DATABASE_URL")?;
+        let database_url_from_environment = database_url_override.is_some();
+        let database_url = database_url_override
             .or(file.database_url)
             .map(SecretString::from);
         let require_postgres = match env("AZAMI_REQUIRE_POSTGRES")?.as_deref() {
@@ -182,6 +200,8 @@ impl Config {
         )
         .ok_or_else(|| invalid("A server credential lifetime is outside its supported range"))?;
         Ok(Self {
+            deployment_file: None,
+            database_url_from_environment,
             listen,
             bind_address,
             port,

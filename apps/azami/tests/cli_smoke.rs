@@ -570,14 +570,17 @@ fn invalid_display_file_preserves_help_version_and_operational_failures() {
 
 fn assert_ledger_connection_failure(url: &str, cause: &str, retry_safe: bool) {
     let fixture = ServerConfigFixture::new(cause);
+    let config = "fixture's server.toml";
+    fixture.write(config, "");
     let output = fixture
         .azami()
         .args(["--json", "server", "migrate"])
+        .env("AZAMI_CONFIG", config)
         .env("AZAMI_DATABASE_URL", url)
         .output()
         .unwrap();
     let next = if retry_safe {
-        "azami server migrate"
+        r#"AZAMI_DATABASE_URL="${AZAMI_DATABASE_URL:?Restore the original AZAMI_DATABASE_URL}" azami server --config 'fixture'\''s server.toml' migrate"#
     } else {
         "azami server --help"
     };
@@ -820,14 +823,19 @@ fn readiness_distinguishes_startup_from_an_unavailable_ledger() {
 
     let fixture = ServerConfigFixture::new("readiness-phase");
     let config = "fixture's server.toml";
-    for (header, code, exit, next) in [
+    let starting = (
+        "Azami-Readiness: starting\r\n",
+        "readiness_starting",
+        16,
+        "azami server --check-ready --config 'fixture'\\''s server.toml'",
+    );
+    for ((header, code, exit, next), by_flag) in [
+        (starting, true),
+        (starting, false),
         (
-            "Azami-Readiness: starting\r\n",
-            "readiness_starting",
-            16,
-            "azami server --check-ready --config 'fixture'\\''s server.toml'",
+            ("", "readiness_check_failed", 4, "azami server --help"),
+            false,
         ),
-        ("", "readiness_check_failed", 4, "azami server --help"),
     ] {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         fixture.write(
@@ -855,11 +863,16 @@ fn readiness_distinguishes_startup_from_an_unavailable_ledger() {
             )
             .unwrap();
         });
-        let output = fixture
-            .azami()
-            .args(["--json", "server", "--check-ready", "--config", config])
-            .output()
-            .unwrap();
+        let mut command = fixture.azami();
+        command.args(["--json", "server", "--check-ready"]);
+        if by_flag {
+            command
+                .args(["--config", config])
+                .env("AZAMI_CONFIG", "missing.toml");
+        } else {
+            command.env("AZAMI_CONFIG", config);
+        }
+        let output = command.output().unwrap();
         assert_eq!(output.status.code(), Some(exit), "{output:?}");
         server.join().unwrap();
         let failure = std::str::from_utf8(&output.stderr).unwrap();
