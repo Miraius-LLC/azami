@@ -521,7 +521,46 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires a disposable PostgreSQL database in AZAMI_TEST_POSTGRES_URL"]
     async fn postgres_reader_renewal_cannot_outlast_its_local_lease() {
-        with_postgres_schema(postgres_reader_waits_for_writer_and_expires).await;
+        use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+
+        let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL")
+            .expect("The PostgreSQL reader tests need a validated disposable database URL.");
+        let admin = crate::postgres::connect(&url).await.unwrap();
+        let database = postgres_fixture_name(&admin).await;
+        // The writer lock is scoped to a database, including across schemas.
+        // Keep the deliberately blocked writer away from other test binaries.
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {database}")))
+            .execute(&admin)
+            .await
+            .unwrap();
+
+        let run = tokio::spawn({
+            let options = url.parse::<PgConnectOptions>().unwrap().database(&database);
+            async move {
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "The contention test owns a disposable PostgreSQL database."
+                )]
+                let pool = PgPoolOptions::new().connect_with(options).await.unwrap();
+                let storage = Storage {
+                    pool: Pool::Postgres(pool.clone()),
+                };
+                storage.migrate(MigrationMode::Explicit).await.unwrap();
+                postgres_reader_waits_for_writer_and_expires(&storage).await;
+                pool.close().await;
+            }
+        })
+        .await;
+        // Finish cleanup even when the contention assertion fails.
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DROP DATABASE {database} WITH (FORCE)"
+        )))
+        .execute(&admin)
+        .await
+        .unwrap();
+        if let Err(error) = run {
+            std::panic::resume_unwind(error.into_panic());
+        }
     }
 
     async fn postgres_reader_waits_for_writer_and_expires(storage: &Storage) {
@@ -817,16 +856,7 @@ mod tests {
             .expect("The PostgreSQL reader tests need a validated disposable database URL.");
         assert_eq!(crate::Backend::from_url(&url), Ok(crate::Backend::Postgres));
         let admin = crate::postgres::connect(&url).await.unwrap();
-        let schema: String =
-            sqlx::query_scalar("SELECT 'registry_' || replace(gen_random_uuid()::text, '-', '')")
-                .fetch_one(&admin)
-                .await
-                .unwrap();
-        // SQL identifiers cannot be bound. Restrict the generated name to the
-        // prefix and the hexadecimal UUID before interpolating it.
-        let suffix = schema.strip_prefix("registry_").unwrap();
-        assert_eq!(suffix.len(), 32);
-        assert!(suffix.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        let schema = postgres_fixture_name(&admin).await;
         sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
             .execute(&admin)
             .await
@@ -844,5 +874,19 @@ mod tests {
             .execute(&admin)
             .await
             .unwrap();
+    }
+
+    async fn postgres_fixture_name(admin: &sqlx::PgPool) -> String {
+        let name: String =
+            sqlx::query_scalar("SELECT 'registry_' || replace(gen_random_uuid()::text, '-', '')")
+                .fetch_one(admin)
+                .await
+                .unwrap();
+        // SQL identifiers cannot be bound. Validate the generated name before
+        // interpolating it into statements that create and drop fixtures.
+        let suffix = name.strip_prefix("registry_").unwrap();
+        assert_eq!(suffix.len(), 32);
+        assert!(suffix.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        name
     }
 }
