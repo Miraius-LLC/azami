@@ -579,7 +579,7 @@ async fn serve_inner(
         listen: listen.to_string(),
     });
 
-    let (signal_result, drained) = {
+    let (signal_result, drained, drain_started) = {
         let renew_reader = renew_ledger_reader(&reader);
         tokio::pin!(api_server, renew_reader);
         let (signal_result, renewal_stopped) = {
@@ -595,25 +595,50 @@ async fn serve_inner(
         };
 
         phase.send_replace(ServerPhase::Draining);
-        tracing::info!("Server draining");
+        let drain_started = Instant::now();
+        tracing::info!(
+            event = "server_drain_started",
+            api_connections = api_handle.connection_count(),
+            health_connections = probe_handle.connection_count(),
+            grace_ms = REQUEST_DRAIN.as_millis(),
+            "Server draining"
+        );
         api_handle.graceful_shutdown(Some(REQUEST_DRAIN));
         probe_handle.graceful_shutdown(Some(REQUEST_DRAIN));
         let drain = timeout(SHUTDOWN_BUDGET, async {
-            tokio::try_join!(api_server, probe_server)
+            let timed = |listener, result: io::Result<()>| {
+                tracing::info!(
+                    event = "server_listener_drained",
+                    listener,
+                    elapsed_ms = drain_started.elapsed().as_millis(),
+                    "Server listener drained"
+                );
+                result
+            };
+            tokio::try_join!(async { timed("api", api_server.await) }, async {
+                timed("health", probe_server.await)
+            },)
         });
         let drained = tokio::select! {
             result = drain => result,
             result = &mut renew_reader, if !renewal_stopped => return result,
         };
-        (signal_result, drained)
+        (signal_result, drained, drain_started)
     }; // Drop any in-flight renewal before retiring the reader.
     match drained {
         Ok(result) => {
             result?;
+            let retirement_started = Instant::now();
             timeout(LEDGER_PROBE_BUDGET, reader.retire())
                 .await
                 .map_err(io::Error::other)?
                 .map_err(io::Error::other)?;
+            tracing::info!(
+                event = "server_reader_retired",
+                elapsed_ms = drain_started.elapsed().as_millis(),
+                retirement_ms = retirement_started.elapsed().as_millis(),
+                "Ledger reader retired"
+            );
         }
         Err(_) => tracing::warn!("Shutdown deadline reached"),
     }

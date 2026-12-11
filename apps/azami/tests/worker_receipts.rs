@@ -88,7 +88,13 @@ async fn verify_accepted_hook_receipt_recovery(database_url: Option<&str>) {
         )
     });
     let initial = server_config(root.path().join("initial.toml"), &database_url, &listeners);
-    let server = listeners.start(&initial).await;
+    let replacement = server_config(
+        root.path().join("replacement.toml"),
+        &database_url,
+        &listeners,
+    );
+    drop(listeners);
+    let server = ReceiptServerProcess::start(receipt_server_binary(), &initial).await;
     let operator = Client::new(
         &origin,
         RPC_DEADLINE_MS,
@@ -136,7 +142,7 @@ async fn verify_accepted_hook_receipt_recovery(database_url: Option<&str>) {
     };
     let mut store = ReceiptStore::open(root.path(), &origin).unwrap();
     store.select_node(worker.node_id()).unwrap();
-    stop_server(server).await;
+    let _ = server.stop().await;
     drop(stream);
     drop(worker);
 
@@ -211,12 +217,7 @@ async fn verify_accepted_hook_receipt_recovery(database_url: Option<&str>) {
         );
     }
 
-    let replacement = server_config(
-        root.path().join("replacement.toml"),
-        &database_url,
-        &listeners,
-    );
-    let server = listeners.start(&replacement).await;
+    let server = ReceiptServerProcess::start(receipt_server_binary(), &replacement).await;
     let client = load_worker(&target, &credentials);
     let (shutdown, shutdown_signal) = oneshot::channel();
     let store = ReceiptStore::open(root.path(), &origin).unwrap();
@@ -260,7 +261,169 @@ async fn verify_accepted_hook_receipt_recovery(database_url: Option<&str>) {
             1
         );
     }
-    stop_server(server).await;
+    let _ = server.stop().await;
+}
+
+#[cfg(unix)]
+fn receipt_server_binary() -> &'static Path {
+    Path::new(env!("CARGO_BIN_EXE_azami"))
+}
+
+#[cfg(unix)]
+struct ReceiptServerProcess {
+    child: tokio::process::Child,
+    log: PathBuf,
+}
+
+#[cfg(unix)]
+impl ReceiptServerProcess {
+    async fn start(binary: &Path, config: &Path) -> Self {
+        let log = config.with_extension("log");
+        let output = std::fs::File::create(&log).unwrap();
+        let child = tokio::process::Command::new(binary)
+            .args(["server", "--config"])
+            .arg(config)
+            .env("TOKIO_WORKER_THREADS", "2")
+            .stdin(std::process::Stdio::null())
+            .stdout(output.try_clone().unwrap())
+            .stderr(output)
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut server = Self { child, log };
+        let config = azami_server::Config::load(Some(config), None, None).unwrap();
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                assert!(
+                    server.child.try_wait().unwrap().is_none(),
+                    "server exited before readiness: {}",
+                    server.read_log()
+                );
+                if matches!(
+                    azami_server::check_ready(&config).await,
+                    Ok(azami_server::ReadinessStatus::Ready)
+                ) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("server did not become ready: {}", server.read_log()));
+        server
+    }
+
+    async fn stop(mut self) -> (Duration, String) {
+        let started = Instant::now();
+        let status = tokio::process::Command::new("kill")
+            .args(["-TERM", &self.child.id().unwrap().to_string()])
+            .status()
+            .await
+            .unwrap();
+        assert!(status.success());
+        let exit = tokio::time::timeout(Duration::from_secs(15), self.child.wait())
+            .await
+            .expect("server did not stop")
+            .unwrap();
+        let elapsed = started.elapsed();
+        let log = self.read_log();
+        assert!(exit.success(), "server shutdown failed: {log}");
+        (elapsed, log)
+    }
+
+    fn read_log(&self) -> String {
+        std::fs::read_to_string(&self.log).unwrap()
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "manual paired replacement measurement"]
+async fn measure_sqlite_replacement_drain() {
+    measure_replacement_drain(None).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "manual paired replacement measurement on a disposable PostgreSQL database"]
+async fn postgres_measure_replacement_drain() {
+    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_REPORT_E2E_URL").unwrap();
+    measure_replacement_drain(Some(&url)).await;
+}
+
+#[cfg(unix)]
+async fn measure_replacement_drain(database_url: Option<&str>) {
+    let root = tempfile::tempdir().unwrap();
+    let database_url = database_url.map(str::to_owned).unwrap_or_else(|| {
+        format!(
+            "sqlite://{}?mode=rwc",
+            root.path().join("ledger.db").display()
+        )
+    });
+    let listeners = ServerListeners::reserve();
+    let origin = format!("http://{}", listeners.api_address());
+    let config = server_config(root.path().join("measure.toml"), &database_url, &listeners);
+    drop(listeners);
+    let baseline = std::env::var_os("AZAMI_DRAIN_BASELINE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| receipt_server_binary().to_owned());
+    let candidate = std::env::var_os("AZAMI_DRAIN_CANDIDATE").map(PathBuf::from);
+    let second = candidate.as_deref().unwrap_or(&baseline);
+    let warmup = ReceiptServerProcess::start(&baseline, &config).await;
+    let _ = warmup.stop().await;
+    for hold in [false, true] {
+        for (pair, binaries) in [[&baseline, second], [second, &baseline]]
+            .into_iter()
+            .enumerate()
+        {
+            for (slot, binary) in binaries.into_iter().enumerate() {
+                let server = ReceiptServerProcess::start(binary, &config).await;
+                let stream = if hold {
+                    let operator = Client::new(
+                        &origin,
+                        RPC_DEADLINE_MS,
+                        Credential::Client("test-operator".into()),
+                    )
+                    .unwrap();
+                    let pairing = operator.grant_worker_pairing().await.unwrap();
+                    let enrollment =
+                        Client::enroll_worker(&origin, RPC_DEADLINE_MS, pairing.pairing_input)
+                            .await
+                            .unwrap();
+                    let client = Client::new(
+                        &origin,
+                        RPC_DEADLINE_MS,
+                        Credential::Worker(enrollment.credential.secret),
+                    )
+                    .unwrap();
+                    let worker = client.connect_worker(handshake()).await.unwrap();
+                    Some(worker.subscribe_deliveries().await.unwrap())
+                } else {
+                    None
+                };
+                let replacement_started = Instant::now();
+                let (old_exit, log) = server.stop().await;
+                drop(stream);
+                let replacement = ReceiptServerProcess::start(binary, &config).await;
+                let new_ready = replacement_started.elapsed();
+                let _ = replacement.stop().await;
+                println!(
+                    "sample held={hold} pair={} slot={} old_exit_ms={} new_ready_ms={}",
+                    pair + 1,
+                    slot + 1,
+                    old_exit.as_millis(),
+                    new_ready.as_millis(),
+                );
+                for line in log.lines().filter(|line| {
+                    line.contains("server_drain_started")
+                        || line.contains("server_listener_drained")
+                        || line.contains("server_reader_retired")
+                }) {
+                    println!("{line}");
+                }
+            }
+        }
+    }
 }
 
 #[cfg(unix)]
