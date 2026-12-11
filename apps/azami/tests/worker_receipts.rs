@@ -320,7 +320,9 @@ async fn verify_running_worker_replacement(database_url: Option<&str>, interrupt
         .await
         .unwrap();
     let node = enrollment.node_id;
-    let run = RunId("running-worker-replacement".into());
+    // PostgreSQL integration tests can share one Ledger.
+    let run = RunId(format!("running-worker-replacement:{node}"));
+    let command_id = |action| format!("{}:{action}", run.0);
     let storage = Arc::new(Storage::connect(&database_url).await.unwrap());
     let _reader = storage.register_ledger_reader().await.unwrap();
     let lifecycle = RunLifecycle::new(storage);
@@ -370,7 +372,7 @@ async fn verify_running_worker_replacement(database_url: Option<&str>, interrupt
         let member = replacement_fixture_member(&client, &origin, &binding).await;
         let assignment = member
             .create_assignment(CreateAssignmentRequest {
-                command_id: "replacement-assignment".into(),
+                command_id: command_id("assignment"),
                 run_id: run.0.clone(),
                 member_id: "member".into(),
                 summary: "Check recovery".into(),
@@ -410,7 +412,7 @@ async fn verify_running_worker_replacement(database_url: Option<&str>, interrupt
         let member = replacement_fixture_member(&client, &origin, &binding).await;
         let report = member
             .submit_report(SubmitReportRequest {
-                command_id: "replacement-report".into(),
+                command_id: command_id("report"),
                 assignment_id: assignment.assignment_id.clone(),
                 kind: ReportKind::Result.into(),
                 body: "Worker reconnected".into(),
@@ -421,7 +423,7 @@ async fn verify_running_worker_replacement(database_url: Option<&str>, interrupt
         assert!(!report.report_id.is_empty());
         let closed = member
             .close_assignment(CloseAssignmentRequest {
-                command_id: "replacement-close".into(),
+                command_id: command_id("close"),
                 run_id: run.0.clone(),
                 assignment_id: assignment.assignment_id.clone(),
                 ..Default::default()
@@ -431,7 +433,7 @@ async fn verify_running_worker_replacement(database_url: Option<&str>, interrupt
         assert_eq!(closed.assignment_id, assignment.assignment_id);
         let ended = member
             .end_run(EndRunRequest {
-                command_id: "replacement-end".into(),
+                command_id: command_id("end"),
                 run_id: run.0.clone(),
                 ..Default::default()
             })
@@ -1114,7 +1116,7 @@ async fn seed_receipt_run(
         .start_with_seating(
             &SeatingCommand {
                 run,
-                command_id: &format!("start:{id}"),
+                command_id: &format!("start:{}:{id}", run.0),
                 occurred_at: 1,
                 actor: &SeatingActor::Operator {
                     operator_id: "operator".into(),
