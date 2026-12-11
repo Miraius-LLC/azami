@@ -190,7 +190,7 @@ See [hook Receipt durability](../../openspec/changes/extend-run-lifecycle/design
 for the persisted evidence, its limits, and when the Worker can replay it.
 
 See the [release record](../release/v0-0-2.md#single-host-acceptance-results)
-for acceptance evidence by route and restart condition.
+for acceptance results and links to the experiment records.
 
 ## Open questions
 

@@ -179,7 +179,5 @@ scraping. [Herdr's API and program status documentation](https://herdr.dev/core/
 ## Open questions
 
 - How long should releases retain compatibility before a contract change?
-- What expiration periods apply to other content classes, and which
-  limits bound recall results?
 - Which workloads, datasets, and metrics should form the initial
   benchmark suite for storage, startup, and command latency?

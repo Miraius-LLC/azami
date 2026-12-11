@@ -57,7 +57,8 @@ can still change a file during the update, so finish editing before running
 either command.
 
 The handler forwards the trailing Delivery frame and observed session
-identifier to the local Worker. A missing Worker or failed local
+identifier to the local Worker. Ordinary prompts produce no report.
+A missing Worker or failed local
 acceptance lets the prompt proceed and may leave the Delivery outcome
 unknown. See [Delivery and Report recovery](../adr/0004-delivery-and-state.md#updates-and-leases)
 for saving and resending accepted evidence.
