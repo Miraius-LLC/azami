@@ -70,3 +70,6 @@ The selector was
 `ledger::writer_fallback_measurement::measure_writer_fallback --ignored --nocapture --test-threads=1`.
 The captured sample journal SHA-256 is
 `15b0ba2f98c3acb6c2437fdb66b37ca14520f3bc3d7a0d2ce4011da16ffebafd`.
+
+The probe patches and runner use the
+[shared reproduction procedure](../server/idle-delivery-recovery-cost.md#reproducing-the-cross-check).

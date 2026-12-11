@@ -55,3 +55,27 @@ The test selector was
 The captured sample journal SHA-256 is
 `bbbdd3695ffdbc8cec0b592a4cd0d10e333e7df40ca5536b45316c20e0dc3c79`.
 The dev A/A, dev SQLite A/B, and PostgreSQL cohorts are still pending.
+
+## Reproducing the cross-check
+
+The internal experiment artifact `p6-latency-r2-20261212` contains the
+three probe patches, runner, sample journals, and failed trial output.
+The Formation report records the artifact location for authorized
+readers. Its `SHA256SUMS` covers the originals. Keep these temporary
+patches in dedicated checkouts.
+
+1. Check out A and B at the commits listed above and apply the matching
+   probe patch from the artifact. For the writer comparison, use the
+   storage-only A patch at its separately preregistered baseline commit.
+2. For the subscription and Report probes, build with
+   `cargo test --release --locked --offline -p azami-server -p azami -p azami-storage --lib --test cli_smoke --no-run --message-format=json`
+   and retain each build's artifact manifest and log. For the writer
+   baseline, build with `-p azami-storage --lib` and the same release
+   options. Keep distinct targets so the Report fixture can still invoke
+   its own revision's executable.
+3. On the ARM host, invoke the artifact's `run.py` with its build
+   manifest folder, a fresh output directory, the experiment name
+   (`idle`, `writer`, or `report`), and `--mini`. The runner records
+   process outputs, per-trial results, and executable hashes. Run
+   `summarize.py` on the result directories to reproduce the paired
+   differences.

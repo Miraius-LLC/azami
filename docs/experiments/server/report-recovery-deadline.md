@@ -61,3 +61,6 @@ The selector was
 `worker_connection::coordinator_assigns_and_assignee_reads_and_reports_from_verified_panes --nocapture --test-threads=1`.
 The captured sample journal SHA-256 is
 `8e27eea959636b247bdce672fed4dd7ab9660dc4d36c6cb7ae62d8807661439f`.
+
+The probe patches and runner use the
+[shared reproduction procedure](idle-delivery-recovery-cost.md#reproducing-the-cross-check).
