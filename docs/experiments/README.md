@@ -1,25 +1,103 @@
 # Experiments
 
-Keep a Markdown record for each question under its topic directory in
-`docs/experiments/`. Use a descriptive file name without a date. Link
-improvement experiments from their [decision records](decisions/README.md).
-See [ADR 0005](../adr/0005-storage-and-speed.md#distribution-and-performance)
-for guidance on selecting a workload and evaluating performance.
+Use the topic index to find experiment records, the measurement index to
+find timings and raw samples, and the decision index to see what was
+adopted, declined, put on hold, or is in progress.
 
-Record the conditions and decision criteria before collecting results. Add the
-observed results and outcome to the record afterward. Keep failed and
-inconclusive trials with the conditions that produced them.
+## Topic index
+
+| Topic | Records |
+| --- | --- |
+| [Checks](check/) | Workspace checks, build costs, test binaries, and CI caching. |
+| [Client](client/) | Latency of the shared Connect client. |
+| [Configuration and CLI](config/) | Configuration loading, CLI presentation, and runtime startup. |
+| [Formation](formation/) | Run replay, delivery acceptance, and agent identity. |
+| [Server and Workers](server/) | Startup, Worker connection and recovery, pane observation, and seating. |
+| [Storage](storage/) | SQLite ledger append, reads, and replay. |
+| [Decisions](decisions/README.md) | Individual records for improvement proposals and their outcomes. |
+| [Improvements](improvements/README.md) | Entry point for finding prior work by decision status. |
+
+## Experiment contract
+
+Keep one Markdown record per experiment under its topic in
+`docs/experiments/`. Use a descriptive kebab-case name and put the dates
+in the record. Save the plan before measurement and append the outcome
+afterward. Keep failed, interrupted, and inconclusive trials. If the
+plan changes after collection starts, record the change and keep the
+original cohort identifiable. See [ADR 0005](../adr/0005-storage-and-speed.md#distribution-and-performance)
+for guidance on selecting a workload.
+
+### Preregistration
+
+| Item | Record before measuring |
+| --- | --- |
+| Question | Hypothesis, the factor to vary, fixed conditions, primary metric, behavior to preserve, and adoption and stop criteria. |
+| Versions and environment | Baseline and candidate commits and binary digests, platform, CPU, OS, toolchain, build profile, resource limits, cache state, concurrency, and expected background load. Check actual conditions when starting. |
+| Fixture and entry point | Input source or generation steps, parameters, seeds, content digest, and the exact command and arguments. Use the entry point relevant to the claim and the same workload on both sides. |
+| Sampling | Unit of a sample, counts for A/A and A/B, warm-ups, run order, and time or resource budget. Specify how to handle failed, invalid, interrupted, and unobserved runs. State what the sample count can support. |
+
+### A/A and A/B comparisons
+
+1. Run **A/A** with the same baseline revision on both sides. Verify
+   equivalent outputs and measure ordinary variation with the intended
+   fixture and harness. Investigate unexplained differences before
+   interpreting A/B data.
+2. Run **A/B** with the baseline and candidate under matched conditions.
+   Alternate pair order (A then B, B then A) when the setup allows it.
+   Compare normalized outputs, exit statuses, and error codes. Record and
+   justify any normalization before measuring.
+3. Report values and units, attempted and completed sample counts,
+   observed spread, and the difference relative to A/A and the registered
+   threshold. Record inconclusive results when the effect is within
+   ordinary variation. Include failures and each exclusion reason.
+
+Run paired samples one at a time on the same resources. When concurrency
+is part of the workload, hold it fixed across conditions. Record competing
+CPU, memory, storage, or network load and qualify results when it cannot
+be controlled. For CPU-bound work use retired instructions where
+available, for example `perf stat -e instructions:u`, with wall time
+as supporting evidence. For waits, report p50, p95, and p99 with units and
+sample counts. Mark tail estimates from small samples as descriptive.
+
+### Raw records and cleanup
+
+Keep small publishable fixtures and raw outputs beside the record.
+Save larger originals in durable artifact storage and record a stable
+link or artifact ID, checksum, and how authorized readers can obtain it.
+Mark missing originals as unverified. Use public-safe environment
+descriptions and portable commands. Keep credentials, internal
+hostnames and paths, and private raw records out of Git.
+
+Before cleanup, identify experiment-owned processes and artifacts.
+Stop the fixture, verify that listeners and resources have been released,
+and preserve originals and checksums before removing disposable data.
+Record the cleanup result separately from the experiment outcome, with
+any remaining resources and why they were retained.
+
+### Comparison figures
+
+Use `cargo xtask figures` once the figure generator is available in the
+checkout. Store each figure's input TOML and generated SVG together under
+`docs/assets/experiments/` and link the SVG from its experiment record.
+Link the source measurement and identify both conditions, units, sample
+counts, and the spread or uncertainty shown. Use the same units and
+scales for comparable panels. Check the generated SVG against the
+registered measurements, and update the TOML and SVG together.
 
 ## Record decisions
 
-Before a performance change, refactor, dependency addition or replacement,
-check change, or CI change, search [the decision records](decisions/) by
-affected path and approach. Use a descriptive kebab-case file name without a
-date under `docs/experiments/decisions/`. Keep one Markdown file per proposal
-and update that file when its status changes.
+Before a performance change, refactor, dependency change, or change to
+checks or CI, search [the decision records](decisions/) by affected path
+and approach. Use one Markdown file per proposal and update it when the
+status changes.
 
-Start the file with TOML front matter between lines containing only `+++`.
-The optional Markdown body can hold further context.
+- [Adopted](decisions/README.md#adopted)
+- [Declined](decisions/README.md#declined)
+- [On hold](decisions/README.md#on-hold)
+- [In progress](decisions/README.md#in-progress)
+
+Start the file with TOML front matter between lines containing only
+`+++`. The optional Markdown body can hold further context.
 
 ```toml
 +++
@@ -33,52 +111,67 @@ reason = "Revisit when the workload has a representative fixture."
 +++
 ```
 
-Use a date in `YYYY-MM-DD` format. Choose `Adopted`, `Declined`, `On hold`,
-or `In progress` for the status. When a detailed experiment record exists,
-add a `details` field with a Markdown link relative to the decision file.
-Include units and sample counts for measured results. Mark missing evidence
-`unverified` and unmeasured values `not measured`.
+Use a date in `YYYY-MM-DD` format and add a `details` field with a relative
+Markdown link when a detailed experiment record exists. Include units,
+sample counts, and the rationale or condition for revisiting. Use
+`unverified` for missing evidence and `not measured` for unmeasured values.
+Run `cargo xtask decisions` for the current table. The checked-in table
+is refreshed during [release preparation](../release.md).
 
-Run `cargo xtask decisions` to view the current table. Update individual
-records as proposals change. The checked-in table is refreshed during
-[release preparation](../release.md).
+## Measurement index
 
-## Experiment record
+Conditions, sample counts, results, and original locations are recorded
+in the linked records. A sample file below is linked only when it is
+tracked in the repository.
 
-| Record | Include |
+| Area | Measurement record | Scope and recorded samples |
+| --- | --- | --- |
+| Checks | [Workspace check latency](check/workspace-check-latency-v0-0-1.md), [Apple Silicon workspace check](check/apple-silicon-macos-workspace-check.md), [limited debug information](check/limited-development-debug-info.md) | Check time, developer wait, macOS verification, and build profile effects. |
+| Checks | [Storage test binaries](check/storage-integration-test-binaries.md), [Rust cache policy](check/shared-rust-cache-policy.md) | Test build cost and CI cache behavior. [Test binary samples](check/storage-integration-test-binaries.csv). |
+| Client | [Connect client latency](client/connect-latency.md) | Shared client timings. [Samples](client/connect-latency-samples.csv). |
+| Configuration and CLI | [CLI presentation](config/cli-presentation-startup.md), [CLI runtime](config/cli-runtime-startup.md), [shared configuration](config/shared-config-startup.md) | Startup overhead and output checks. [Presentation samples](config/cli-presentation-startup-samples.csv). |
+| Formation | [Formation acceptance](formation/single-host-acceptance.md), [timing procedure](formation/single-host-acceptance-timings.md), [direct TLS acceptance](formation/direct-tls-worker-acceptance.md) | Command, delivery, and deployment acceptance conditions. Consult the records for observed coverage. |
+| Server | [SQLite startup](server/sqlite-startup-baseline.md), [provider latency](server/plugin-host-provider-latency.md) | Server start and readiness, and provider call overhead. |
+| Storage | [SQLite ledger baseline](storage/sqlite-ledger-baseline.md), [ledger reads during replay](storage/ledger-replay-read.md) | Append, read, and replay costs. [Replay samples](storage/fixtures/ledger-replay/samples.csv). |
+
+### Planned measurements
+
+- [Server replacement preregistration](#server-replacement-preregistration).
+  This template contains no measured results.
+
+## Server replacement preregistration
+
+Copy this section into the experiment record and fill in the values
+before collecting samples. Use synthetic work and disposable databases.
+
+| Field | Fill in before the run |
 | --- | --- |
-| Question and decision criteria | Before measuring, state the hypothesis, the one factor to vary, the fixed conditions, the primary metric, the adoption threshold, the behavior to preserve, and the stop conditions. |
-| Versions and conditions | Pin the baseline and candidate revisions. Record the machine, CPU, OS, Rust toolchain version, build profile, resource limits, concurrency, cache state, warm-up, sample count, and relevant background load. |
-| Inputs | Record the fixture, its source or generation steps, parameters, seeds, and a content digest. Use the same inputs and workload for both sides of a comparison. |
-| Entry point | Record the exact command, arguments, and setup needed to reproduce the run. Measure the entry point that users exercise when making a claim about their workload. |
-| Results and outcome | Record the before and after values, units, sample counts, spread, and output comparison. Note failures, excluded samples and their reasons, remaining uncertainty, and the decision with its scope. |
-| Original results | Keep small public inputs and raw outputs beside the record. For larger originals, use durable artifact storage and record a stable link or artifact ID, checksum, and access requirements. Publish only material that can be shared. |
+| Question and pass criteria | Can a Formation keep working through the replacement with no lost or duplicate delivery receipts or Member reports, unchanged work identity, and no manual recovery? Set interruption limits per operation and a deployment time limit. |
+| Versions | Pin old and candidate commits, binary digests, protocol versions, and schema state. Register same-version replacement as A/A. List the compatible old-to-new pairs for A/B. Record unsupported paths and any migration that requires a separate maintenance trial. |
+| Database and layout | Register each two-host layout, server and Worker roles, provider, and database version. Run SQLite and PostgreSQL as separate cohorts. Each old/new pair uses the same origin, TLS validation, credentials, and disposable ledger. SQLite uses one server-local file per trial. |
+| Workload | Fix Run, Assignment, Worker and Member roles, synthetic inputs and digests, and stable operation IDs. Continue delivery, Member reports, Operator and Member reads, and a foreground check during the replacement. Keep the Worker and agent sessions running. |
+| Boundaries | Register how to observe requests in flight at drain and replacement, including a delivery awaiting its receipt and a report awaiting its reply. Record the actual boundary reached. Mark trials that miss the intended boundary as unobserved. |
+| Sample plan | Register A/A and A/B counts per database and layout, ordering, warm-ups, probe interval and deadlines, maximum trial duration, and the treatment of failures or missed boundaries. Record the load and use monotonic clocks for durations on each host. |
 
-## A/A and A/B comparisons
+### Timing and acceptance
 
-1. Run **A/A** using the same baseline revision on both sides with the intended
-   harness, input, and conditions. Use it to check that the outputs agree and
-   to estimate normal measurement variation. Investigate unexplained differences
-   or excessive variation before interpreting an A/B result.
-2. Run **A/B** with the baseline on one side and the candidate on the other.
-   Keep the inputs, entry point, and setup fixed. Run each pair in alternating
-   order: A then B, followed by B then A. Verify equivalent outputs, exit
-   statuses, and error codes for matching cases.
-3. Report the measured difference and its variation alongside the A/A spread
-   and the predefined threshold. If the effect cannot be distinguished from
-   ordinary variation, record it as inconclusive.
-
-For CPU-bound work, use retired instructions as the primary metric, for
-example `perf stat -e instructions:u`. Record elapsed wall time as supporting
-evidence. For waits, report p50, p95, and p99 with units and sample counts.
-[Linux perf stat manual](https://www.man7.org/linux/man-pages/man1/perf-stat.1.html)
-
-## Separate concurrent workloads
-
-Run the compared samples one at a time on the same measurement resources.
-Keep unrelated builds, tests, and experiments off shared CPU, memory, storage,
-or network resources that could affect the metric. When the workload itself
-requires concurrency, set and record the same concurrency on both sides.
-If interference cannot be controlled, record it and qualify the result.
-
-Add the outcome and a link to the experiment in its decision record.
+- **Deployment time:** From acceptance of the pinned candidate SHA by the
+  deployment command to the first successful readiness probe on the
+  replacement process. Confirm its identity and sustained readiness.
+  Record fetch, queue, build or package retrieval, drain, process
+  replacement, migration, and startup boundaries where observable.
+- **User-visible interruption:** For each operation at the same origin,
+  record the last success, first and last failure or missed deadline,
+  and first recovery success. Report the probe interval and the longest
+  interruption. If no failure was sampled, record that observation
+  with the probe interval. Measure readiness, Worker reconnection, and
+  durable report or receipt convergence separately.
+- **Correctness:** Match operation identities before and after the
+  replacement. Check the ledger and local evidence for one durable
+  result per receipt or report, continuing Formation work, and no manual
+  repair. Record duplicates, losses, typed failures, and manual recovery
+  as outcomes. Do not count manual recovery as automatic recovery.
+- **Results and cleanup:** Record timestamps, counts, timings, exits,
+  evidence references and checksums, remaining limitations, and the
+  decision for each cohort. Save the originals and record the outcome
+  of fixture teardown separately.
