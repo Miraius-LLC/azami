@@ -116,7 +116,13 @@ fn executable_localizes_root_and_nested_help_using_display_precedence() {
         (
             &["--lang", "ja", "--help"][..],
             "en",
-            &["使い方:", "フォーメーションを調整", "--lang", "使用例:"][..],
+            &[
+                "使い方:",
+                "フォーメーションを調整",
+                "--lang",
+                "使用例:",
+                "azami assign reports --help",
+            ][..],
         ),
         (
             &["--lang=ja", "server", "migrate", "--help"][..],
@@ -126,7 +132,11 @@ fn executable_localizes_root_and_nested_help_using_display_precedence() {
         (
             &["--lang", "en", "--help"][..],
             "ja",
-            &["Usage:", "Coordinate coding agents"][..],
+            &[
+                "Usage:",
+                "Coordinate coding agents",
+                "azami assign reports --help",
+            ][..],
         ),
         (
             &["--lang=", "--help"][..],
@@ -255,6 +265,12 @@ fn executable_localizes_member_commands_without_raw_binding_options() {
         ),
         ("report", "--kind", "standard input", "標準入力"),
         ("inbox", "--after", "previous page", "前のページ"),
+        (
+            "status",
+            "--run",
+            "Member access requires --as-member",
+            "Member として確認する場合は --as-member が必要",
+        ),
     ] {
         for (lang, expected) in [("en", english), ("ja", japanese)] {
             let output = Command::new(env!("CARGO_BIN_EXE_azami"))
@@ -266,6 +282,12 @@ fn executable_localizes_member_commands_without_raw_binding_options() {
             for item in [expected, option, "--as-member", "--run"] {
                 assert!(text.contains(item), "{text}");
             }
+            if command == "status" {
+                assert!(
+                    text.contains("azami status --run run-1 --as-member lead"),
+                    "{text}"
+                );
+            }
             for raw in ["--pane", "--session", "--binding-revision"] {
                 assert!(!text.contains(raw), "{text}");
             }
@@ -275,9 +297,33 @@ fn executable_localizes_member_commands_without_raw_binding_options() {
 
 #[test]
 fn executable_localizes_nested_assignment_close_help() {
-    for (lang, assign, close) in [
-        ("en", "close an Assignment", "Accept the result"),
-        ("ja", "Assignment を閉じます", "結果を受理"),
+    for (lang, assign, close, summary, acceptance, retry, example_text) in [
+        (
+            "en",
+            "close an Assignment",
+            "Accept the result",
+            "Describe the work the receiving Member should do",
+            "Repeat --acceptance for each condition",
+            "recover an unknown result",
+            [
+                "--summary \"Review the patch\"",
+                "--acceptance \"Review every changed file\"",
+                "--acceptance \"Report findings\"",
+            ],
+        ),
+        (
+            "ja",
+            "Assignment を閉じます",
+            "結果を受理",
+            "受け取る Member が行う作業を説明",
+            "条件ごとに --acceptance を指定",
+            "結果が不明な場合",
+            [
+                "--summary \"パッチをレビューする\"",
+                "--acceptance \"変更した全ファイルを確認する\"",
+                "--acceptance \"指摘事項を報告する\"",
+            ],
+        ),
     ] {
         let root = Command::new(env!("CARGO_BIN_EXE_azami"))
             .args(["--lang", lang, "assign", "--help"])
@@ -285,7 +331,20 @@ fn executable_localizes_nested_assignment_close_help() {
             .unwrap();
         assert!(root.status.success(), "{root:?}");
         let root = String::from_utf8(root.stdout).unwrap();
-        assert!(root.contains(assign) && root.contains("close"), "{root}");
+        for item in [
+            assign,
+            summary,
+            acceptance,
+            retry,
+            "azami assign reports --help",
+            "azami assign --run run-1 --as-member lead --member reviewer",
+            "--command-id assign-review-1",
+        ]
+        .into_iter()
+        .chain(example_text)
+        {
+            assert!(root.contains(item), "{root}");
+        }
 
         let output = Command::new(env!("CARGO_BIN_EXE_azami"))
             .args(["--lang", lang, "assign", "close", "--help"])
@@ -299,7 +358,9 @@ fn executable_localizes_nested_assignment_close_help() {
             "<ASSIGNMENT>",
             "--run",
             "--as-member",
-            "--command-id",
+            "--command-id <COMMAND_ID>",
+            "--command-id close-review-1",
+            retry,
         ] {
             assert!(help.contains(item), "{help}");
         }

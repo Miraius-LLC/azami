@@ -49,8 +49,14 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
         command = command.help_template(template);
     }
 
-    if command.get_name() == "azami"
-        && let Ok(example) = catalog.render("cli-example", &[])
+    let example_key = match (parent, name.as_str()) {
+        (None, "azami") => Some("cli-example"),
+        (Some("azami"), "assign") => Some("cli-example-assign"),
+        (Some("azami"), "status") => Some("cli-example-status"),
+        _ => None,
+    };
+    if let Some(key) = example_key
+        && let Ok(example) = catalog.render(key, &[])
     {
         command = command.after_help(example);
     }

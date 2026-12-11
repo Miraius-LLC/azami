@@ -36,7 +36,7 @@ cli-assignment-report-kind-result = result
 cli-assignment-report-kind-unknown = unknown type
 cli-assignment-report-no-body = Report body is unavailable.
 cli-assignment-reports-more = Continue with --page-token={ $token }.
-cli-option-close-command-id = Use a caller-chosen command ID. Use the original ID to repeat the same closure.
+cli-option-close-command-id = Choose a command ID, for example --command-id close-review-1. { -cli-command-id-recovery }
 cli-assignment-closed = Closed Assignment { $id } (command { $command }).
 cli-error-assignment-already-closed = This Assignment is already closed.
 cli-error-assignment-not-found = This Assignment was not found in the selected Run.
@@ -44,9 +44,9 @@ cli-error-assignment-result-required = The assigned Member must record a result 
 cli-command-inbox = Read a page of incoming Assignment notices.
 cli-option-as-member = Select the Member context verified by the local Worker.
 cli-option-member = Select the Member who will receive the Assignment.
-cli-option-summary = Describe the work.
+cli-option-summary = Describe the work the receiving Member should do.
 cli-option-touching = Allow edits to this repository-relative path. Repeat to add paths.
-cli-option-acceptance = State a condition for accepting the work. Repeat to add conditions.
+cli-option-acceptance = State what must be true before accepting the result. Repeat --acceptance for each condition.
 cli-option-assignment = Select the Assignment by its ID.
 cli-option-kind = Select progress or result. The report text is read from standard input.
 cli-option-after = Continue after the sequence returned by the previous page.
@@ -125,7 +125,8 @@ cli-option-seats = Seat a Member in a Role using an exact, unique current pane l
 cli-option-vacate = Vacate the current Member of a Role. Repeat for each removal.
 cli-option-reseat = Move the current Member and session to another Role. Repeat in one plan to swap Roles.
 cli-option-run = Select the Run by its ID.
-cli-option-command-id = Use a caller-chosen command ID. When recovering Run end, reuse the original ID.
+-cli-command-id-recovery = To recover an unknown result, check recorded state first. If you can retry, repeat the command with the same ID and inputs.
+cli-option-command-id = Choose a command ID, for example --command-id review-1. { -cli-command-id-recovery }
 cli-heading-usage = Usage
 cli-heading-commands = Commands
 cli-heading-arguments = Arguments
@@ -134,6 +135,18 @@ cli-example =
     Examples:
       azami --lang en server --help
       azami --lang ja server migrate --help
+      azami assign reports --help
+cli-example-assign =
+    Examples:
+      azami assign --run run-1 --as-member lead --member reviewer \
+        --summary "Review the patch" --acceptance "Review every changed file" \
+        --acceptance "Report findings" --command-id assign-review-1
+      azami assign reports --help
+cli-example-status =
+    Member access requires --as-member with your verified Member ID.
+
+    Example:
+      azami status --run run-1 --as-member lead
 
 picker-new-run = Start { $formation }
 picker-active-run = { $formation } · { $time }

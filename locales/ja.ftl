@@ -36,7 +36,7 @@ cli-assignment-report-kind-result = 結果
 cli-assignment-report-kind-unknown = 不明な種類
 cli-assignment-report-no-body = 報告本文を取得できません。
 cli-assignment-reports-more = 続きは --page-token={ $token } を指定してください。
-cli-option-close-command-id = コマンド ID を指定します。同じ終了操作を繰り返すときは元の ID を使用します。
+cli-option-close-command-id = コマンド ID を指定します。例は --command-id close-review-1 です。{ -cli-command-id-recovery }
 cli-assignment-closed = Assignment { $id } を閉じました（command { $command }）。
 cli-error-assignment-already-closed = この Assignment はすでに閉じられています。
 cli-error-assignment-not-found = 選択した Run にこの Assignment が見つかりません。
@@ -44,9 +44,9 @@ cli-error-assignment-result-required = coordinator がこの Assignment を閉�
 cli-command-inbox = 届いた Assignment の通知を1ページ読み取ります。
 cli-option-as-member = ローカルの Worker が検証する Member を指定します。
 cli-option-member = Assignment を受け取る Member を指定します。
-cli-option-summary = 作業内容を指定します。
+cli-option-summary = 依頼を受け取る Member が行う作業を説明します。
 cli-option-touching = 編集を許可するリポジトリ相対パスです。複数回指定できます。
-cli-option-acceptance = 受け入れ条件を指定します。複数回指定できます。
+cli-option-acceptance = 結果を受け入れるための条件を示します。条件ごとに --acceptance を指定します。
 cli-option-assignment = Assignment を ID で指定します。
 cli-option-kind = 進捗または結果を選びます。本文は標準入力から読み取ります。
 cli-option-after = 前のページが返したシーケンスの次から読み取ります。
@@ -125,7 +125,8 @@ cli-option-seats = 現在のペインの一意なラベルを完全一致で指�
 cli-option-vacate = Role に配席されている Member の席を外します。外す席ごとに指定します。
 cli-option-reseat = 現在の Member とセッションを別の Role に移します。Role を交換するには、同じ計画で移動を繰り返し指定します。
 cli-option-run = ID で Run を指定します。
-cli-option-command-id = 呼び出し元が選んだコマンド ID を使います。終了結果を回収する際は元の ID を使ってください。
+-cli-command-id-recovery = 結果が不明な場合は、まず記録済みの状態を確認してください。再試行できる場合は、同じ ID と入力で実行してください。
+cli-option-command-id = コマンド ID を指定します。例は --command-id review-1 です。{ -cli-command-id-recovery }
 cli-heading-usage = 使い方
 cli-heading-commands = コマンド
 cli-heading-arguments = 引数
@@ -134,6 +135,18 @@ cli-example =
     使用例:
       azami --lang en server --help
       azami --lang ja server migrate --help
+      azami assign reports --help
+cli-example-assign =
+    使用例:
+      azami assign --run run-1 --as-member lead --member reviewer \
+        --summary "パッチをレビューする" --acceptance "変更した全ファイルを確認する" \
+        --acceptance "指摘事項を報告する" --command-id assign-review-1
+      azami assign reports --help
+cli-example-status =
+    Member として確認する場合は --as-member が必要です。検証済みの自分の Member ID を指定してください。
+
+    使用例:
+      azami status --run run-1 --as-member lead
 
 picker-new-run = { $formation }を開始
 picker-active-run = { $formation } · { $time }

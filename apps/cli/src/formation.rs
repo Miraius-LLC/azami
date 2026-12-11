@@ -586,13 +586,13 @@ pub struct AssignArgs {
     /// Select the Member who will receive the Assignment.
     #[arg(long)]
     member: String,
-    /// Describe the work.
+    /// Describe the work the receiving Member should do.
     #[arg(long)]
     summary: String,
     /// Allow edits to this repository-relative path. Repeat to add paths.
     #[arg(long)]
     touching: Vec<String>,
-    /// State a condition for accepting the work. Repeat to add conditions.
+    /// State what must be true before accepting the result. Repeat for each condition.
     #[arg(long, required = true)]
     acceptance: Vec<String>,
     /// Use this command ID for the write.
@@ -755,7 +755,11 @@ pub struct CloseArgs {
     #[arg(value_name = "ASSIGNMENT")]
     assignment: String,
     /// Use a caller-chosen command ID. Use the original ID to repeat the same closure.
-    #[arg(long = "command-id", id = "close_command_id")]
+    #[arg(
+        long = "command-id",
+        id = "close_command_id",
+        value_name = "COMMAND_ID"
+    )]
     command_id: Option<String>,
 }
 
