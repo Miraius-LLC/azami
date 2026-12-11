@@ -31,7 +31,8 @@ failure kind. Exit status 0 is reserved for successful outcomes.
 #### Scenario: Retry a readiness check while the server starts
 
 - **WHEN** the readiness probe receives HTTP 503 with `azami-readiness: starting`
-- **THEN** the executable reports `readiness_starting` as retry-safe, exits with status 16, and supplies the readiness command for the same settings
+- **THEN** the executable reports `readiness_starting` as retry-safe and exits with status 16
+- **AND** the next command repeats `azami server --check-ready` and includes the same explicit `--config` path when supplied
 
 #### Scenario: Reject a migration with a readiness flag
 
