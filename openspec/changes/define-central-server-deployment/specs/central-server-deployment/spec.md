@@ -403,9 +403,9 @@ image no longer needs the old structure.
 - **WHEN** the executable contains a migration with no compatibility declaration
 - **THEN** startup and the separate migration command fail with `ledger_migration_policy_missing` before applying changes
 
-#### Scenario: A restored SQLite ledger lacks the event table
+#### Scenario: A restored ledger lacks the event table
 
-- **WHEN** SQLite records the ledger event migration as applied but the event table is absent
+- **WHEN** SQLite or PostgreSQL records the ledger event migration as applied but the event table is absent
 - **THEN** startup and the separate migration command fail with `ledger_schema_incomplete` and preserve the database for recovery from a complete backup
 
 #### Scenario: Known migration history is invalid

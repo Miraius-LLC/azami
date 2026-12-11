@@ -10,7 +10,10 @@ use crate::{Backend, MigrationFailure};
 const SERVER_GENERATION: i64 = 1;
 const BASELINE_GENERATION: i64 = 1;
 const BASELINE_VERSION: i64 = 1;
-pub(super) const SQLITE_LEDGER_EVENTS_VERSION: i64 = 2;
+const SQLITE_LEDGER_EVENTS_VERSION: i64 = 2;
+const POSTGRES_LEDGER_EVENTS_VERSION: i64 = 3;
+
+const EVENT_TABLE: &str = "azami_ledger_events";
 
 const METADATA_TABLE: &str = "azami_ledger_compatibility";
 const CREATE_METADATA: &str = "CREATE TABLE azami_ledger_compatibility (
@@ -71,7 +74,7 @@ fn policy(backend: Backend, version: i64) -> Option<Policy> {
         }),
         // The PostgreSQL ledger starts with empty tables and indexes. The
         // existing Worker registrations and compatibility floor remain valid.
-        (Backend::Postgres, 3) => Some(Policy {
+        (Backend::Postgres, POSTGRES_LEDGER_EVENTS_VERSION) => Some(Policy {
             fresh_bound: Duration::from_secs(1),
             additive_upgrade_bound: Some(Duration::from_secs(1)),
             minimum: BASELINE_GENERATION,
@@ -110,22 +113,27 @@ pub(super) struct Relations {
     pub metadata_exists: bool,
     pub history_exists: bool,
     occupied: bool,
+    event_table_exists: bool,
 }
 
 impl Relations {
-    pub(super) fn classify(names: &[String], migrations: &Migrator) -> Self {
+    pub(super) fn classify(entries: &[(String, bool)], migrations: &Migrator) -> Self {
         let mut relations = Self {
             metadata_exists: false,
             history_exists: false,
             occupied: false,
+            event_table_exists: false,
         };
-        for name in names {
+        for (name, is_table) in entries {
             if name == METADATA_TABLE {
                 relations.metadata_exists = true;
             } else if name == migrations.table_name.as_ref() {
                 relations.history_exists = true;
             } else {
                 relations.occupied = true;
+                if name == EVENT_TABLE && *is_table {
+                    relations.event_table_exists = true;
+                }
             }
         }
         relations
@@ -258,6 +266,17 @@ pub(super) async fn plan<'a>(
             return Err(InvalidHistory);
         }
         last_version = entry.version;
+    }
+    let event_table_version = match backend {
+        Backend::Sqlite => SQLITE_LEDGER_EVENTS_VERSION,
+        Backend::Postgres => POSTGRES_LEDGER_EVENTS_VERSION,
+    };
+    if !relations.event_table_exists
+        && applied
+            .iter()
+            .any(|entry| entry.version == event_table_version)
+    {
+        return Err(MigrationFailure::IncompleteSchema);
     }
     let initialize = if fresh {
         Some(SERVER_GENERATION)

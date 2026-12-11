@@ -369,15 +369,15 @@ async fn validate_and_apply(
     migrations: &Migrator,
     deadline: Option<Instant>,
 ) -> Result<(), MigrationFailure> {
-    let tables: Vec<String> = sqlx::query_scalar(
-        "SELECT c.relname::text FROM pg_class c
+    let entries: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT c.relname::text, c.relkind IN ('r', 'p') FROM pg_class c
          JOIN pg_namespace n ON n.oid = c.relnamespace
          WHERE n.nspname = current_schema() AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')",
     )
     .fetch_all(&mut *connection)
     .await
     .map_err(|error| compatibility::database_failure(deadline, &error, MigrationFailure::Apply))?;
-    let relations = compatibility::Relations::classify(&tables, migrations);
+    let relations = compatibility::Relations::classify(&entries, migrations);
     if relations.history_exists {
         let unsuccessful: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM _sqlx_migrations WHERE success IS DISTINCT FROM TRUE)",
@@ -454,6 +454,21 @@ mod tests {
             .connect_with(options.clone().options([("search_path", schema)]))
             .await
             .unwrap()
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+    async fn postgres_rejects_applied_migration_without_event_table() {
+        let url = super::test_postgres_url("AZAMI_TEST_POSTGRES_URL")
+            .expect("The PostgreSQL storage tests need a validated disposable database URL.");
+        let options: PgConnectOptions = url.parse().unwrap();
+        let setup = super::connect(&url).await.unwrap();
+        sqlx::query("CREATE SCHEMA azami_incomplete_restore")
+            .execute(&setup)
+            .await
+            .unwrap();
+        let pool = schema_pool(&options, "azami_incomplete_restore").await;
+        crate::migration_tests::missing_event_table_cases!(&pool, &MIGRATIONS, migrate_with);
     }
 
     #[tokio::test]

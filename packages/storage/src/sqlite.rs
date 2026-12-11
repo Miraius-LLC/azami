@@ -164,24 +164,20 @@ async fn validate_and_apply(
     migrations: &Migrator,
     deadline: Option<Instant>,
 ) -> Result<(), MigrationFailure> {
-    let tables: Vec<String> = sqlx::query_scalar(
-        "SELECT name FROM sqlite_schema
+    let entries: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT name, type = 'table' FROM sqlite_schema
          WHERE type IN ('table', 'view') AND name NOT GLOB 'sqlite_*'",
     )
     .fetch_all(&mut **transaction)
     .await
     .map_err(|error| compatibility::database_failure(deadline, &error, MigrationFailure::Apply))?;
-    let relations = compatibility::Relations::classify(&tables, migrations);
+    let relations = compatibility::Relations::classify(&entries, migrations);
     if relations.history_exists {
-        let (malformed, missing_event_table): (bool, bool) = sqlx::query_as(
+        let malformed: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM _sqlx_migrations
              WHERE typeof(version) != 'integer' OR typeof(checksum) != 'blob'
-                OR typeof(success) != 'integer' OR success != 1),
-             EXISTS (SELECT 1 FROM _sqlx_migrations WHERE version = ?)
-                AND NOT EXISTS (SELECT 1 FROM sqlite_schema
-                                WHERE type = 'table' AND name = 'azami_ledger_events')",
+                OR typeof(success) != 'integer' OR success != 1)",
         )
-        .bind(compatibility::SQLITE_LEDGER_EVENTS_VERSION)
         .fetch_one(&mut **transaction)
         .await
         .map_err(|error| {
@@ -189,9 +185,6 @@ async fn validate_and_apply(
         })?;
         if malformed {
             return Err(MigrationFailure::InvalidHistory);
-        }
-        if missing_event_table {
-            return Err(MigrationFailure::IncompleteSchema);
         }
     }
     let metadata = if relations.metadata_exists {
@@ -260,6 +253,17 @@ async fn verifies_sqlite_ledger_compatibility() {
         .await
         .unwrap();
     crate::migration_tests::ledger_cases!(&pool, &MIGRATIONS, migrate_with);
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn sqlite_rejects_applied_migration_without_event_table() {
+    let directory = tempfile::tempdir().unwrap();
+    let database = directory.path().join("restored.sqlite");
+    let pool = connect(&format!("sqlite://{}?mode=rwc", database.display()))
+        .await
+        .unwrap();
+    crate::migration_tests::missing_event_table_cases!(&pool, &MIGRATIONS, migrate_with);
 }
 
 #[cfg(test)]
