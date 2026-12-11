@@ -1,6 +1,9 @@
 //! Version 2 report payloads and separately retained report text.
 
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use azami_formation::{RunId, RunTransition};
 use serde::{Deserialize, Serialize};
@@ -13,6 +16,8 @@ use crate::Storage;
 pub(super) const KIND: &str = "assignment_reported";
 pub(super) const VERSION: i64 = 2;
 pub(super) const MAX_BODY_BYTES: usize = 64 * 1024;
+const REPORT_RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1_000;
+const REPORT_PURGE_BATCH_SIZE: i64 = 256;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -125,18 +130,68 @@ impl Storage {
             return Ok(BTreeMap::new());
         }
         let mut transaction = self.begin_ledger_read().await?;
-        let result = read_bodies(transaction.connection(), run, sequences).await;
+        let result = async {
+            let cutoff = retention_cutoff().ok_or(LedgerError::Read)?;
+            read_bodies(transaction.connection(), run, sequences, cutoff).await
+        }
+        .await;
         transaction
             .finish(result)
             .await
             .map_err(|_| LedgerError::Read)
     }
+
+    /// Delete one bounded batch of expired report bodies, preserving ledger Events.
+    ///
+    /// # Errors
+    /// Returns a typed error if the clock is unavailable or the batch cannot commit.
+    pub async fn purge_expired_report_bodies(&self) -> Result<u64, LedgerError> {
+        const DELETE: &str = "DELETE FROM azami_report_content WHERE event_sequence IN (
+            SELECT content.event_sequence FROM azami_report_content AS content
+            JOIN azami_ledger_events AS event ON event.sequence = content.event_sequence
+            WHERE content.retention_class = 'report' AND event.event_type = $1
+              AND event.schema_version = $2 AND event.occurred_at <= $3
+            ORDER BY content.event_sequence LIMIT $4
+        )";
+
+        let mut transaction = self.begin_ledger_write().await?;
+        let result = async {
+            let cutoff = retention_cutoff().ok_or(LedgerError::Write)?;
+            match transaction.connection() {
+                LedgerConnection::Sqlite(connection) => sqlx::query(DELETE)
+                    .bind(KIND)
+                    .bind(VERSION)
+                    .bind(cutoff)
+                    .bind(REPORT_PURGE_BATCH_SIZE)
+                    .execute(connection)
+                    .await
+                    .map(|result| result.rows_affected()),
+                LedgerConnection::Postgres(connection) => sqlx::query(DELETE)
+                    .bind(KIND)
+                    .bind(VERSION)
+                    .bind(cutoff)
+                    .bind(REPORT_PURGE_BATCH_SIZE)
+                    .execute(connection)
+                    .await
+                    .map(|result| result.rows_affected()),
+            }
+            .map_err(|_| LedgerError::Write)
+        }
+        .await;
+        transaction.finish(result).await
+    }
+}
+
+fn retention_cutoff() -> Option<i64> {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
+    Some(i64::try_from(now.as_millis()).ok()? - REPORT_RETENTION_MS)
 }
 
 async fn read_bodies(
     connection: LedgerConnection<'_>,
     run: &RunId,
     sequences: &[i64],
+    cutoff: i64,
 ) -> Result<BTreeMap<i64, String>, LedgerError> {
     let rows: Vec<(i64, String)> = match connection {
         LedgerConnection::Sqlite(connection) => {
@@ -146,12 +201,14 @@ async fn read_bodies(
                  FROM json_each(?) AS wanted
                  JOIN azami_ledger_events AS event ON event.sequence = wanted.value
                  JOIN azami_report_content AS content ON content.event_sequence = event.sequence
-                 WHERE event.run_id = ? AND event.event_type = ? AND event.schema_version = ?",
+                 WHERE event.run_id = ? AND event.event_type = ? AND event.schema_version = ?
+                   AND content.retention_class = 'report' AND event.occurred_at > ?",
             )
             .bind(sequences)
             .bind(&run.0)
             .bind(KIND)
             .bind(VERSION)
+            .bind(cutoff)
             .fetch_all(connection)
             .await
         }
@@ -161,12 +218,14 @@ async fn read_bodies(
              FROM azami_ledger_events AS event
              JOIN azami_report_content AS content ON content.event_sequence = event.sequence
              WHERE event.run_id = $1 AND event.event_type = $2 AND event.schema_version = $3
-             AND event.sequence = ANY($4)",
+             AND content.retention_class = 'report' AND event.sequence = ANY($4)
+             AND event.occurred_at > $5",
             )
             .bind(&run.0)
             .bind(KIND)
             .bind(VERSION)
             .bind(sequences)
+            .bind(cutoff)
             .fetch_all(connection)
             .await
         }

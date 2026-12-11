@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use azami_application::{
     DeliveryCommand, DeliveryReceiptEvidence, InitialSeating, ReadRunError, RunCommand,
@@ -155,7 +156,13 @@ async fn reads_committed_work_without_delivery_and_pages_only_the_recipient() {
     };
     let modern = RunCommand {
         command_id: "modern",
-        occurred_at: 55,
+        occurred_at: i64::try_from(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_millis(),
+        )
+        .unwrap(),
         ..legacy
     };
     lifecycle

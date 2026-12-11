@@ -110,9 +110,13 @@ availability.
 9. **Content and retention.** Keep Message and report bodies in a separate
    content table with a digest, redaction state, and retention class.
    Bodies may expire under their retention policy. Run and Assignment
-   metadata are retained indefinitely. v0.0.2 stores report bodies in
-   dedicated content storage. General Message and failure-reason retention
-   are planned.
+   metadata are retained indefinitely. In v0.0.2, the `report` content class
+   expires 30 days after the server-recorded Event time, including bodies
+   already stored. SQLite and PostgreSQL stop returning the body at that
+   boundary. The server deletes expired bodies in bounded batches while it
+   runs. Events, digests, and command result ranges remain available, and a
+   matching command retry does not restore the body. General Message and
+   failure-reason retention are planned.
 10. **Versions at run start.** Record the azami version, Formation
     definition digest, and policy version for before-and-after comparisons.
 
@@ -174,7 +178,7 @@ one submission per Delivery.
 
 ## Open questions
 
-- What retention periods apply to each content class, and what limits
+- What retention periods apply to other content classes, and what limits
   bound recall results?
 - Which resource measurements and confidence levels should Phase 1
   expose, and how should clients present unavailable measurements?

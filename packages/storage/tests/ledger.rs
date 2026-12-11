@@ -491,12 +491,14 @@ async fn postgres_report_content_keeps_legacy_reports_readable_and_retries_the_o
 }
 
 async fn report_content_contract(f: Fixture, mut connection: ReportContractConnection) {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
     f.storage
         .append_bound_member_command(&f.assign(), &f.lead_binding)
         .await
         .unwrap();
 
-    let report = |id: &str| {
+    let make_report = |id: &str| {
         f.event(
             id,
             id,
@@ -513,10 +515,17 @@ async fn report_content_contract(f: Fixture, mut connection: ReportContractConne
     };
     let legacy = f
         .storage
-        .append_bound_member_command(&report("legacy"), &f.worker_binding)
+        .append_bound_member_command(&make_report("legacy"), &f.worker_binding)
         .await
         .unwrap();
-    let report = report("with-content");
+    let mut report = make_report("with-content");
+    report.occurred_at = i64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap();
     let before = f.storage.read_run_events(&f.run).await.unwrap();
     let oversized = "é".repeat(32 * 1024 + 1);
     assert_eq!(
@@ -679,6 +688,55 @@ async fn report_content_contract(f: Fixture, mut connection: ReportContractConne
             Err(LedgerError::CommandConflict),
         );
     }
+
+    const DAY_MS: i64 = 24 * 60 * 60 * 1_000;
+    let mut expired = make_report("expired-content");
+    expired.occurred_at = report.occurred_at - 31 * DAY_MS;
+    let expired_result = f
+        .storage
+        .append_bound_member_report(&expired, &f.worker_binding, "expired body")
+        .await
+        .unwrap();
+    let mut retained = make_report("retained-content");
+    retained.occurred_at = report.occurred_at - 29 * DAY_MS;
+    let retained_result = f
+        .storage
+        .append_bound_member_report(&retained, &f.worker_binding, "retained body")
+        .await
+        .unwrap();
+    let sequences = [expired_result.sequences[0], retained_result.sequences[0]];
+    assert!(
+        f.storage
+            .read_report_bodies(&f.run, &expired_result.sequences)
+            .await
+            .unwrap()
+            .is_empty(),
+        "an expired report should be hidden before physical deletion"
+    );
+    let before_purge = f.storage.read_run_events(&f.run).await.unwrap();
+    let body_count = connection.body_count().await;
+    assert_eq!(f.storage.purge_expired_report_bodies().await.unwrap(), 1);
+    assert_eq!(connection.body_count().await, body_count - 1);
+    assert_eq!(f.storage.purge_expired_report_bodies().await.unwrap(), 0);
+    assert_eq!(
+        f.storage.read_run_events(&f.run).await.unwrap(),
+        before_purge
+    );
+    assert_eq!(
+        f.storage
+            .append_bound_member_report(&expired, &f.worker_binding, "expired body")
+            .await
+            .unwrap(),
+        expired_result
+    );
+    assert_eq!(connection.body_count().await, body_count - 1);
+    assert_eq!(
+        f.storage
+            .read_report_bodies(&f.run, &sequences)
+            .await
+            .unwrap(),
+        [(sequences[1], "retained body".into())].into()
+    );
 }
 
 #[tokio::test]

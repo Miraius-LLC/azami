@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::{Extension, http::StatusCode};
 use azami_application::{
@@ -112,7 +112,13 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
         .report_with_body(
             &RunCommand {
                 command_id: "report",
-                occurred_at: 3,
+                occurred_at: i64::try_from(
+                    SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap()
+                        .as_millis(),
+                )
+                .unwrap(),
                 ..assign
             },
             &principal,
