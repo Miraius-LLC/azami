@@ -90,6 +90,15 @@ the durable notice.
 - **THEN** the Worker defers without sending input
 - **AND** the coordinator can read the recorded route and reason through status or the durable notice in inbox
 
+#### Scenario: Report unavailable observation before input admission
+
+- **WHEN** the offered session's snapshot fails or exceeds the Delivery budget,
+  or the initial macOS socket observation is unavailable or exceeds that budget
+- **THEN** the Worker reports an observation-unavailable deferral without binding
+  the Delivery or requesting input admission
+- **AND** the server records the reason and the CLI directs the coordinator to
+  check the Worker observation and the target pane
+
 ### Requirement: Record Receipt stages from matching evidence
 
 The server SHALL record `sent` when it accepts the Message for

@@ -3396,6 +3396,94 @@ mod worker_connection {
         .await
         .unwrap();
         assert!(closed.status.success(), "{closed:?}");
+
+        let mut assign_observation = assign;
+        *assign_observation.last_mut().unwrap() = "assign-observation-fixture";
+        let assigned = invoke("lead-pane", &assign_observation, None)
+            .await
+            .unwrap();
+        assert!(assigned.status.success(), "{assigned:?}");
+        let observation_offer = timeout(Duration::from_secs(2), offers.receive())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            observation_offer.delivery_id,
+            "delivery:assign-observation-fixture"
+        );
+        worker
+            .report_delivery_deferral(ReportDeliveryDeferralRequest {
+                command_id: "defer-observation-fixture".into(),
+                delivery_id: observation_offer.delivery_id,
+                reason: DeliveryDeferralReason::ObservationUnavailable.into(),
+                ..Default::default()
+            })
+            .await
+            .expect("the Worker can report unavailable observation before admission");
+
+        let status = operator_status().await;
+        assert!(
+            status.contains(r#""latest_delivery_deferral":{"delivery_id":"delivery:assign-observation-fixture","assignment_id":"assignment:assign-observation-fixture","reason":4,"reason_code":"observation_unavailable","next_commands":["azami run panes --json"]}"#),
+            "{status}"
+        );
+        let inbox = invoke("lead-pane", &coordinator_inbox, None).await.unwrap();
+        assert!(inbox.status.success(), "{inbox:?}");
+        let inbox = String::from_utf8(inbox.stdout).unwrap();
+        assert!(
+            inbox.contains(r#""reason_code":"observation_unavailable""#),
+            "{inbox}"
+        );
+        for (language, guidance) in [
+            ("en", "Check the Worker observation"),
+            ("ja", "Worker の観測状況"),
+        ] {
+            let output =
+                invoke_with_format("lead-pane", &["--lang", language], &coordinator_inbox, None)
+                    .await
+                    .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            let output = String::from_utf8(output.stdout).unwrap();
+            assert!(output.contains(guidance), "{output}");
+            assert!(output.contains("azami run panes --json"), "{output}");
+        }
+
+        let observation_assignment = "assignment:assign-observation-fixture";
+        let reported = invoke(
+            "review-pane",
+            &[
+                "report",
+                "--run",
+                run,
+                "--as-member",
+                "reviewer",
+                "--assignment",
+                observation_assignment,
+                "--kind",
+                "result",
+            ],
+            Some("Observation check complete"),
+        )
+        .await
+        .unwrap();
+        assert!(reported.status.success(), "{reported:?}");
+        let closed = invoke(
+            "lead-pane",
+            &[
+                "assign",
+                "close",
+                observation_assignment,
+                "--run",
+                run,
+                "--as-member",
+                "leader",
+            ],
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(closed.status.success(), "{closed:?}");
+
         let ended = invoke("lead-pane", &["run", "end", "--run", run], None)
             .await
             .unwrap();

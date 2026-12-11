@@ -106,6 +106,7 @@ cli-delivery-non-submission-reason = { $reason ->
 cli-delivery-pending = Assignment { $assignment } の Delivery { $delivery } は保留中です。{ cli-delivery-reason }。
 cli-delivery-deferred = Assignment { $assignment } の Delivery { $delivery } は延期されました。{ cli-delivery-reason }。
 cli-delivery-check-native-route = { $command } で対象ペインと binding を確認し、Worker ログで経路が使えなかった理由を確認してください。
+cli-delivery-check-observation = { $command } で Worker の観測状況と対象ペインを確認してください。観測がないか古い場合は、Worker と Herdr の接続を確認してください。
 cli-delivery-abandoned = Assignment { $assignment } の Delivery { $delivery } の入力は放棄されました。{ cli-delivery-reason }。記録理由は「{ $detail }」です。
 cli-delivery-non-submission = { cli-delivery-route } 経由の入力は送信されませんでした。{ cli-delivery-non-submission-reason }。
 cli-command-run = Run を操作します。

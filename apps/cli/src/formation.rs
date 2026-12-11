@@ -373,8 +373,13 @@ impl<'a> From<&'a DeliveryDeferralNotice> for DeliveryNoticeOutput<'a> {
             assignment_id: &notice.assignment_id,
             reason: Some(notice.reason.to_i32()),
             reason_code,
-            next_commands: (notice.reason.as_known()
-                == Some(DeliveryDeferralReason::NoEligibleNativeRoute))
+            next_commands: matches!(
+                notice.reason.as_known(),
+                Some(
+                    DeliveryDeferralReason::NoEligibleNativeRoute
+                        | DeliveryDeferralReason::ObservationUnavailable
+                )
+            )
             .then_some(["azami run panes --json"]),
             detail: None,
             non_submission,
@@ -432,7 +437,12 @@ impl DeliveryNoticeOutput<'_> {
         }
         if let Some([command]) = self.next_commands {
             let values = [("command", MessageValue::Text(command))];
-            let message = render_run_message(language, "cli-delivery-check-native-route", &values)
+            let guidance = if self.reason_code == "observation_unavailable" {
+                "cli-delivery-check-observation"
+            } else {
+                "cli-delivery-check-native-route"
+            };
+            let message = render_run_message(language, guidance, &values)
                 .unwrap_or_else(|| command.to_owned());
             writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
         }

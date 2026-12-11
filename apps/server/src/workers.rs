@@ -887,6 +887,9 @@ impl WorkerService for WorkerTransport {
             Some(WireReason::NoEligibleNativeRoute) => {
                 DeliveryDeferralReason::NoEligibleNativeRoute
             }
+            Some(WireReason::ObservationUnavailable) => {
+                DeliveryDeferralReason::ObservationUnavailable
+            }
             Some(WireReason::BindingChanged) => DeliveryDeferralReason::BindingChanged,
             Some(WireReason::WorkerAtCapacity) => DeliveryDeferralReason::WorkerAtCapacity,
             _ => {

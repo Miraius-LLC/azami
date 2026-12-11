@@ -72,6 +72,7 @@ pub(crate) fn delivery_refused(error: &ClientError) -> bool {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OfferDeferralReason {
     NoEligibleRoute,
+    ObservationUnavailable,
     BindingChanged,
     AtCapacity,
 }
@@ -99,6 +100,9 @@ fn deferral_request(
 ) -> Result<ReportDeliveryDeferralRequest, ClientError> {
     let reason = match reason {
         OfferDeferralReason::NoEligibleRoute => DeliveryDeferralReason::NoEligibleNativeRoute,
+        OfferDeferralReason::ObservationUnavailable => {
+            DeliveryDeferralReason::ObservationUnavailable
+        }
         OfferDeferralReason::BindingChanged => DeliveryDeferralReason::BindingChanged,
         OfferDeferralReason::AtCapacity => DeliveryDeferralReason::WorkerAtCapacity,
     };
@@ -685,22 +689,25 @@ pub mod native_input {
     async fn select_macos_claude_socket<T>(
         deadline: tokio::time::Instant,
         observe: impl AsyncFn() -> Result<T, NativeRouteRejection>,
-    ) -> Option<Result<T, SelectionRejection>> {
+    ) -> Result<T, SelectionRejection> {
         // The default 30-second Delivery budget retains time for admission and input.
         const MAX_REOBSERVATION: Duration = Duration::from_secs(8);
         const REOBSERVATION_INTERVAL: Duration = Duration::from_millis(100);
-        if tokio::time::Instant::now() >= deadline {
-            return None;
-        }
-        let mut reason = match timeout_at(deadline, observe()).await.ok()? {
-            Ok(socket) => return Some(Ok(socket)),
-            Err(reason) => reason,
+        let initial = if tokio::time::Instant::now() < deadline {
+            timeout_at(deadline, observe()).await.ok()
+        } else {
+            None
+        };
+        let mut reason = match initial {
+            Some(Ok(socket)) => return Ok(socket),
+            Some(Err(reason)) => reason,
+            None => NativeRouteRejection::ObservationUnavailable,
         };
         if !can_reobserve_foreground(reason) {
-            return Some(Err(SelectionRejection {
+            return Err(SelectionRejection {
                 reason,
                 reobservation: None,
-            }));
+            });
         }
         let started = tokio::time::Instant::now();
         let retry_deadline = deadline.min(started + MAX_REOBSERVATION);
@@ -721,7 +728,7 @@ pub mod native_input {
             }
             reobservation.observations += 1;
             reason = match timeout_at(retry_deadline, observe()).await {
-                Ok(Ok(socket)) => return Some(Ok(socket)),
+                Ok(Ok(socket)) => return Ok(socket),
                 Ok(Err(reason)) => reason,
                 Err(_) => {
                     reobservation.last_observation_timed_out = true;
@@ -733,10 +740,10 @@ pub mod native_input {
             }
         }
         reobservation.elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        Some(Err(SelectionRejection {
+        Err(SelectionRejection {
             reason,
             reobservation: Some(reobservation),
-        }))
+        })
     }
 
     async fn handle_offer_with(
@@ -763,11 +770,12 @@ pub mod native_input {
             .ok_or(ClientError::InvalidConfiguration)?;
         let sessions = match until(deadline, host.native_sessions()).await {
             Some(Ok(sessions)) => sessions,
-            Some(Err(_)) => {
+            Some(Err(_)) | None => {
                 log_native_deferral("selection", NativeRouteRejection::ObservationUnavailable);
-                return defer_unroutable_offer(worker, offer).await;
+                return OfferDeferralReason::ObservationUnavailable
+                    .report(worker, offer)
+                    .await;
             }
-            None => return Ok(()),
         };
         let identity = match bound_session(sessions, &target, &binding) {
             Ok(identity) => identity,
@@ -806,21 +814,18 @@ pub mod native_input {
                     })
                     .await
                     {
-                        Some(Ok(socket)) => {
-                            match compare_native_identity(&identity, &socket.identity) {
-                                Ok(()) => Some(Endpoint::Claude(socket)),
-                                Err(reason) => {
-                                    rejection = reason;
-                                    None
-                                }
+                        Ok(socket) => match compare_native_identity(&identity, &socket.identity) {
+                            Ok(()) => Some(Endpoint::Claude(socket)),
+                            Err(reason) => {
+                                rejection = reason;
+                                None
                             }
-                        }
-                        Some(Err(failure)) => {
+                        },
+                        Err(failure) => {
                             rejection = failure.reason;
                             reobservation = failure.reobservation;
                             None
                         }
-                        None => None,
                     }
                 }
                 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -837,13 +842,19 @@ pub mod native_input {
             let reobservation_exhausted = can_reobserve_foreground(rejection);
             #[cfg(not(target_os = "macos"))]
             let reobservation_exhausted = false;
-            if !reobservation_exhausted && Instant::now() >= deadline {
+            let observation_unavailable = rejection == NativeRouteRejection::ObservationUnavailable;
+            if !observation_unavailable && !reobservation_exhausted && Instant::now() >= deadline {
                 return Ok(());
             }
             eprintln!(
                 "{}",
                 native_deferral_diagnostic("selection", rejection, reobservation.as_ref())
             );
+            if observation_unavailable {
+                return OfferDeferralReason::ObservationUnavailable
+                    .report(worker, offer)
+                    .await;
+            }
             return defer_unroutable_offer(worker, offer).await;
         };
         let Some(message) = offer.message.as_option() else {
@@ -1344,7 +1355,7 @@ pub mod native_input {
                 }
             })
             .await;
-            let Some(Err(failure)) = result else {
+            let Err(failure) = result else {
                 panic!("the foreground remained unverified");
             };
             assert_eq!(
@@ -1374,7 +1385,7 @@ pub mod native_input {
                 Err(NativeRouteRejection::ForegroundEmpty)
             })
             .await;
-            let Some(Err(failure)) = result else {
+            let Err(failure) = result else {
                 panic!("the foreground remained empty");
             };
             assert_eq!(
@@ -1390,6 +1401,20 @@ pub mod native_input {
                     "elapsed_ms": 200
                 })
             );
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn first_macos_socket_observation_timeout_has_a_deferral_reason() {
+            let deadline = tokio::time::Instant::now() + Duration::from_millis(250);
+            let result = select_macos_claude_socket(deadline, async || -> Result<(), _> {
+                std::future::pending().await
+            })
+            .await;
+            let Err(failure) = result else {
+                panic!("the first observation timed out without a deferral reason");
+            };
+            assert_eq!(failure.reason, NativeRouteRejection::ObservationUnavailable);
+            assert!(failure.reobservation.is_none());
         }
 
         const SESSION: &str = "e7393f7a-5df7-4984-a32e-5e805aa92377";
@@ -1710,6 +1735,46 @@ exit 1
             server.await.unwrap();
         }
 
+        #[tokio::test]
+        async fn unavailable_snapshot_defers_without_requesting_input() {
+            for (failed_lookups, lookup_delay) in
+                [(1, Duration::ZERO), (0, Duration::from_secs(60))]
+            {
+                let (worker, server) = connect_fixture_worker(vec![(
+                    "/azami.v1.WorkerService/ReportDeliveryDeferral",
+                    "200 OK",
+                    "application/proto",
+                    b"\x0a\x08deferred".to_vec(),
+                )])
+                .await;
+                let offer = offer();
+                let gate = DeliveryInputGate::for_offer(&offer, "generation");
+                let host = Host {
+                    agent: "codex",
+                    socket: None,
+                    changes: AtomicUsize::new(0),
+                    replace_after_selection: false,
+                    failed_lookups,
+                    lookup_delay,
+                };
+                handle_offer_with(
+                    &host,
+                    &runtime_catalog().unwrap(),
+                    &worker,
+                    &gate,
+                    offer,
+                    Duration::from_millis(100),
+                    async |_, _| panic!("the unverified snapshot cannot select a route"),
+                )
+                .await
+                .unwrap();
+                tokio::time::timeout(Duration::from_secs(3), server)
+                    .await
+                    .expect("observation failure must report a deferral")
+                    .unwrap();
+            }
+        }
+
         #[cfg(target_os = "macos")]
         #[tokio::test]
         async fn persistent_foreground_mismatch_defers_once_without_requesting_input() {
@@ -1885,6 +1950,10 @@ pub(super) mod tests {
             (
                 OfferDeferralReason::NoEligibleRoute,
                 DeliveryDeferralReason::NoEligibleNativeRoute,
+            ),
+            (
+                OfferDeferralReason::ObservationUnavailable,
+                DeliveryDeferralReason::ObservationUnavailable,
             ),
             (
                 OfferDeferralReason::BindingChanged,
