@@ -458,29 +458,122 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reader_renewal_cannot_outlast_its_local_lease() {
-        with_sqlite_file(reader_renewal_deadline_contract).await;
+    async fn sqlite_writer_rejects_a_contender_when_the_database_is_busy() {
+        use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+
+        let directory = tempfile::tempdir().unwrap();
+        let options = SqliteConnectOptions::new()
+            .filename(directory.path().join("writer.sqlite"))
+            .create_if_missing(true)
+            .busy_timeout(Duration::ZERO);
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "The writer test owns a pool with a fail-fast SQLite busy handler."
+        )]
+        let pool = SqlitePoolOptions::new()
+            .max_connections(2)
+            .connect_with(options)
+            .await
+            .unwrap();
+        let storage = Storage {
+            pool: Pool::Sqlite(pool.clone()),
+        };
+        storage.migrate(MigrationMode::Explicit).await.unwrap();
+
+        let blocker = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        let error = sqlx::query("BEGIN IMMEDIATE")
+            .execute(&pool)
+            .await
+            .expect_err("the competing connection must see SQLite writer contention");
+        assert_eq!(
+            error
+                .as_database_error()
+                .and_then(sqlx::error::DatabaseError::code)
+                .as_deref(),
+            Some("5"),
+            "expected SQLITE_BUSY, got {error}"
+        );
+        assert!(
+            matches!(storage.begin_ledger_write().await, Err(LedgerError::Write)),
+            "the Ledger must acquire the writer lock before returning a transaction"
+        );
+        blocker.rollback().await.unwrap();
+        storage
+            .begin_ledger_write()
+            .await
+            .unwrap()
+            .finish(Ok(()))
+            .await
+            .unwrap();
+
+        // Exercise the local deadline independently of the database's busy
+        // policy. Both connections are reserved before renewal starts.
+        let reader = storage.register_ledger_reader().await.unwrap();
+        let first = pool.acquire().await.unwrap();
+        let second = pool.acquire().await.unwrap();
+        *reader.local_deadline.write().unwrap() = Some(Instant::now() + Duration::from_millis(100));
+        assert_eq!(reader.renew().await, Err(LedgerError::ReaderLeaseExpired));
+        assert!(!reader.is_current());
+        drop((first, second));
+        reader.retire().await.unwrap();
     }
 
     #[tokio::test]
     #[ignore = "requires a disposable PostgreSQL database in AZAMI_TEST_POSTGRES_URL"]
     async fn postgres_reader_renewal_cannot_outlast_its_local_lease() {
-        with_postgres_schema(reader_renewal_deadline_contract).await;
+        with_postgres_schema(postgres_reader_waits_for_writer_and_expires).await;
     }
 
-    async fn reader_renewal_deadline_contract(storage: &Storage) {
+    async fn postgres_reader_waits_for_writer_and_expires(storage: &Storage) {
+        let Pool::Postgres(pool) = &storage.pool else {
+            panic!("expected a PostgreSQL fixture");
+        };
         let reader = storage.register_ledger_reader().await.unwrap();
-        let writer = storage.begin_ledger_write().await.unwrap();
-        let deadline = Instant::now() + Duration::from_millis(100);
-        *reader.local_deadline.write().unwrap() = Some(deadline);
-
-        let (renewed, released) = tokio::join!(reader.renew(), async {
-            tokio::time::sleep_until(deadline + Duration::from_millis(20)).await;
-            writer.finish(Ok(())).await
-        });
-        released.unwrap();
-        assert_eq!(renewed, Err(LedgerError::ReaderLeaseExpired));
+        let mut blocker = pool.begin().await.unwrap();
+        let blocker_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *blocker)
+            .await
+            .unwrap();
+        // Acquire the reference lock directly, independently of the code under test.
+        sqlx::query("SELECT pg_advisory_xact_lock(1096433997, 1)")
+            .execute(&mut *blocker)
+            .await
+            .unwrap();
+        let mut observer = pool.acquire().await.unwrap();
+        let see_wait = async {
+            loop {
+                let waiting: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (
+                         SELECT 1 FROM pg_stat_activity activity
+                         JOIN pg_locks locks ON locks.pid = activity.pid
+                         WHERE activity.wait_event_type = 'Lock'
+                           AND activity.wait_event = 'advisory'
+                           AND $1 = ANY(pg_blocking_pids(activity.pid))
+                           AND locks.locktype = 'advisory'
+                           AND locks.classid = 1096433997 AND locks.objid = 1
+                           AND locks.objsubid = 2 AND NOT locks.granted
+                     )",
+                )
+                .bind(blocker_pid)
+                .fetch_one(&mut *observer)
+                .await
+                .unwrap();
+                if waiting {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        };
+        *reader.local_deadline.write().unwrap() = Some(Instant::now() + Duration::from_secs(5));
+        let renewal = reader.renew();
+        tokio::pin!(renewal);
+        tokio::select! {
+            result = &mut renewal => panic!("renewal finished before the database reported the writer wait: {result:?}"),
+            () = see_wait => {}
+        }
+        assert_eq!(renewal.await, Err(LedgerError::ReaderLeaseExpired));
         assert!(!reader.is_current());
+        blocker.rollback().await.unwrap();
         reader.retire().await.unwrap();
     }
 

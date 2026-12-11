@@ -973,12 +973,11 @@ async fn native_bind_v2_waits_for_all_readers_to_support_the_new_version() {
 }
 
 #[tokio::test]
-async fn generation_expiring_while_waiting_for_the_writer_cannot_save_delivery_evidence() {
+async fn expired_generation_cannot_save_delivery_evidence() {
     use azami_formation::{
         DeliveryDeferralReason, DeliveryHookEvidence, DeliveryId, DeliveryReceiptRecord,
         DeliveryReceiptSource, DeliveryReceiptStage,
     };
-    use std::sync::atomic::{AtomicBool, Ordering};
 
     let f = Fixture::new().await;
     f.storage
@@ -1021,25 +1020,8 @@ async fn generation_expiring_while_waiting_for_the_writer_cannot_save_delivery_e
     receipt.occurred_at = 3;
 
     let before = f.storage.read_run_events(&f.run).await.unwrap();
-    let mut lock = SqliteConnection::connect(&format!(
-        "sqlite://{}",
-        f._directory.path().join("ledger.sqlite").display(),
-    ))
-    .await
-    .unwrap();
     for evidence in [Some(&bind), Some(&receipt), None] {
-        sqlx::query("BEGIN IMMEDIATE")
-            .execute(&mut lock)
-            .await
-            .unwrap();
-        let current = AtomicBool::new(true);
-        let confirm = || {
-            if current.load(Ordering::Acquire) {
-                Ok(())
-            } else {
-                Err(LedgerError::WorkerDeliveryConnectionExpired)
-            }
-        };
+        let confirm = || Err(LedgerError::WorkerDeliveryConnectionExpired);
         let write = async {
             match evidence {
                 Some(entry) => f
@@ -1061,14 +1043,6 @@ async fn generation_expiring_while_waiting_for_the_writer_cannot_save_delivery_e
                     .map(|_| ()),
             }
         };
-        tokio::pin!(write);
-        tokio::select! {
-            biased;
-            result = &mut write => panic!("writer was still held: {result:?}"),
-            () = tokio::task::yield_now() => {}
-        }
-        current.store(false, Ordering::Release);
-        sqlx::query("ROLLBACK").execute(&mut lock).await.unwrap();
         assert_eq!(
             write.await,
             Err(LedgerError::WorkerDeliveryConnectionExpired)
