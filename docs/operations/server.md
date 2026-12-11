@@ -188,6 +188,29 @@ the one used for pairing, including its port, and check whether the
 pairing input expired or was already used. See
 [CLI failure codes and recovery](../conventions/cli.md#failure-codes-and-recovery).
 
+#### Read Worker logs
+
+The Worker writes connection diagnostics to standard error. A foreground
+Worker shows them in its terminal. For a managed process, use the launcher's
+standard-error capture. Azami does not create a Worker log file by default.
+To append diagnostics to a file from a shell, run:
+
+```sh
+azami worker 2>>worker.log
+```
+
+Look for JSON events at the `info` level:
+
+- `worker_connection_lost` records when an established connection ended and
+  gives a safe `reason` code.
+- `worker_reconnect_attempt` records the attempt number and the completed
+  `backoff_ms`. It is emitted for attempts 1, 2, 4, 8, and so on.
+- `worker_reconnected` records when a new Delivery subscription opened and
+  how long the Worker was disconnected in `disconnected_ms`.
+
+Each record has a `timestamp_unix_ms` value. The duration uses a monotonic
+clock. The records omit server addresses and credentials.
+
 ## Deploy a container
 
 Use a Linux amd64 Docker host that can reach an external PostgreSQL 19

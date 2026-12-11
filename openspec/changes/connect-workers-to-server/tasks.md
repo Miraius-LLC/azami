@@ -36,6 +36,10 @@
     after disconnection, server restart, Worker restart, and replacement.
   - [x] 3.1.2 After the server records durable Delivery Receipts, retry the
     same receipt across a generation change and verify one recorded Event.
+  - [x] 3.1.3 Verify Worker connection loss, sampled reconnect attempts, and
+    recovery timing in the replacement fixture. Document where operators
+    can read Worker diagnostics.
+
 - [ ] 3.2 Use the [shared single-host acceptance](../../../docs/roadmap/v0-0-2.md#v002-live-session-checks) for live evidence.
   In Worker connection fixtures, reject a stale target after reconnect and
   ensure an old generation cannot replace the current binding.

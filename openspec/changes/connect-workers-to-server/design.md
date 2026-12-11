@@ -68,6 +68,13 @@ lifetime and bounded, jittered reconnect backoff. Incompatible peers and
 revoked pairings need Operator action. A transient failure resumes with the
 same Node binding.
 
+The Worker emits a JSON information event to standard error when an established
+connection is lost, when reconnect attempt numbers are powers of two, and when
+a new Delivery subscription opens. The elapsed outage uses a monotonic clock
+and spans failed reconnect attempts. Event timestamps use Unix milliseconds.
+Records carry fixed failure codes and retry timing without addresses or
+credentials. A launcher can capture standard error in the usual way.
+
 ### Issue short-lived Member credentials
 
 The server resolves the current seat for the requested Run and Member

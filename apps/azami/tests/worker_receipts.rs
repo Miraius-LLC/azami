@@ -329,6 +329,32 @@ async fn verify_running_worker_replacement(database_url: Option<&str>, interrupt
         ReportKind, SubmitReportRequest,
     };
 
+    // Run the same fixture in a test child to capture its real stderr
+    // without changing the process-wide stderr of other tests.
+    const LOG_CHILD: &str = "AZAMI_TEST_WORKER_RECONNECT_LOG_CHILD";
+    let case = match (database_url.is_some(), interrupted) {
+        (true, _) => "postgres_running_worker_resubscribes_after_server_replacement",
+        (false, true) => "running_worker_resubscribes_after_an_interrupted_subscription",
+        (false, false) => "running_worker_resubscribes_after_server_replacement",
+    };
+    if std::env::var_os(LOG_CHILD).as_deref() != Some(std::ffi::OsStr::new(case)) {
+        let output = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", case, "--include-ignored", "--nocapture"])
+            .env(LOG_CHILD, case)
+            .kill_on_drop(true)
+            .output()
+            .await
+            .unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            output.status.success(),
+            "Worker replacement fixture failed: {}\n{stderr}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        assert_worker_reconnect_log(&stderr);
+        return;
+    }
+
     let root = tempfile::tempdir().unwrap();
     let listeners = ServerListeners::reserve();
     let origin = format!("http://{}", listeners.api_address());
@@ -492,6 +518,55 @@ async fn verify_running_worker_replacement(database_url: Option<&str>, interrupt
     stop.send(()).unwrap();
     worker.await.unwrap();
     let _ = server.stop().await;
+}
+
+#[cfg(unix)]
+fn assert_worker_reconnect_log(stderr: &str) {
+    let events: Vec<_> = stderr
+        .lines()
+        .filter(|line| {
+            line.contains(r#""event":"worker_connection_lost""#)
+                || line.contains(r#""event":"worker_reconnect_attempt""#)
+                || line.contains(r#""event":"worker_reconnected""#)
+        })
+        .collect();
+    let [lost, attempts @ .., recovered] = events.as_slice() else {
+        panic!("Worker stderr must record loss, an attempt, and recovery: {stderr}");
+    };
+    assert!(
+        lost.contains(r#""event":"worker_connection_lost""#),
+        "{lost}"
+    );
+    assert!(lost.contains(r#""reason":"client_"#), "{lost}");
+    assert!(!attempts.is_empty(), "{stderr}");
+    assert!(attempts[0].contains(r#""attempt":1"#), "{attempts:?}");
+    assert!(
+        recovered.contains(r#""event":"worker_reconnected""#),
+        "{recovered}"
+    );
+    let number = |line: &str, field: &str| -> u128 {
+        line.split_once(&format!(r#""{field}":"#))
+            .and_then(|(_, value)| value.split([',', '}']).next())
+            .and_then(|value| value.parse().ok())
+            .unwrap_or_else(|| panic!("expected numeric {field}: {line}"))
+    };
+    assert!(number(recovered, "disconnected_ms") > 0, "{recovered}");
+    for event in &events {
+        assert!(event.contains(r#""level":"info""#), "{event}");
+        assert!(number(event, "timestamp_unix_ms") > 0, "{event}");
+        assert!(
+            !event.contains("http") && !event.contains("test-operator"),
+            "{event}"
+        );
+    }
+    for attempt in attempts {
+        assert!(
+            attempt.contains(r#""event":"worker_reconnect_attempt""#),
+            "{attempt}"
+        );
+        assert!(number(attempt, "attempt").is_power_of_two(), "{attempt}");
+        assert!(number(attempt, "backoff_ms") > 0, "{attempt}");
+    }
 }
 
 #[cfg(unix)]

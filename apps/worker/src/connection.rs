@@ -4,10 +4,11 @@ use std::{
     collections::{VecDeque, hash_map::RandomState},
     future::{Future, pending, poll_fn},
     hash::BuildHasher,
+    io::Write as _,
     pin::Pin,
     sync::{Arc, Mutex},
     task::Poll,
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 #[cfg(unix)]
@@ -207,6 +208,44 @@ async fn run_connection_inner(
     result
 }
 
+#[derive(serde::Serialize)]
+#[serde(tag = "event")]
+enum ConnectionEvent {
+    #[serde(rename = "worker_connection_lost")]
+    Lost { reason: &'static str },
+    #[serde(rename = "worker_reconnect_attempt")]
+    Attempt { attempt: u64, backoff_ms: u128 },
+    #[serde(rename = "worker_reconnected")]
+    Recovered { disconnected_ms: u128 },
+}
+
+fn log_connection_event(event: ConnectionEvent) {
+    #[derive(serde::Serialize)]
+    struct Record {
+        level: &'static str,
+        timestamp_unix_ms: Option<u128>,
+        #[serde(flatten)]
+        event: ConnectionEvent,
+    }
+
+    let record = Record {
+        level: "info",
+        timestamp_unix_ms: SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()
+            .map(|elapsed| elapsed.as_millis()),
+        event,
+    };
+    if let Ok(line) = serde_json::to_string(&record) {
+        let _ = writeln!(std::io::stderr().lock(), "{line}");
+    }
+}
+
+struct Outage {
+    started_at: Instant,
+    attempts: u64,
+}
+
 async fn run_connections(
     client: &Client,
     timing: WorkerTiming,
@@ -223,6 +262,7 @@ async fn run_connections(
     tokio::pin!(shutdown);
     let mut reports: Option<ObservationReports> = None;
     let mut delay = timing.reconnect_initial_delay;
+    let mut outage: Option<Outage> = None;
     let report = WorkerHandshake {
         heartbeat_interval_ms: timing.heartbeat_interval_ms.get(),
         resources: WorkerResources {
@@ -278,6 +318,11 @@ async fn run_connections(
                 } else {
                     None
                 };
+                if let Some(outage) = outage.take() {
+                    log_connection_event(ConnectionEvent::Recovered {
+                        disconnected_ms: outage.started_at.elapsed().as_millis(),
+                    });
+                }
                 on_connected(&worker);
                 let mut renewed = false;
                 let result = serve_connection(
@@ -295,7 +340,16 @@ async fn run_connections(
                 }
                 match result {
                     ConnectionEnd::Stopped(result) => return result,
-                    ConnectionEnd::Disconnected(failure) => failure,
+                    ConnectionEnd::Disconnected(failure) => {
+                        outage = Some(Outage {
+                            started_at: Instant::now(),
+                            attempts: 0,
+                        });
+                        log_connection_event(ConnectionEvent::Lost {
+                            reason: failure.code(),
+                        });
+                        failure
+                    }
                 }
             }
             Err(failure) => failure,
@@ -303,10 +357,20 @@ async fn run_connections(
         if !should_reconnect(failure) {
             return Err(failure);
         }
+        let backoff = reconnect_wait(delay, timing.reconnect_max_delay);
         tokio::select! {
             biased;
             () = &mut shutdown => return Ok(()),
-            () = sleep(reconnect_wait(delay, timing.reconnect_max_delay)) => {}
+            () = sleep(backoff) => {}
+        }
+        if let Some(outage) = &mut outage {
+            outage.attempts = outage.attempts.saturating_add(1);
+            if outage.attempts.is_power_of_two() {
+                log_connection_event(ConnectionEvent::Attempt {
+                    attempt: outage.attempts,
+                    backoff_ms: backoff.as_millis(),
+                });
+            }
         }
         delay = next_retry_delay(delay, timing.reconnect_max_delay);
     }

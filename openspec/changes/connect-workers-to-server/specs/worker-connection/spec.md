@@ -19,6 +19,14 @@ binding and SHALL fence superseded connections.
 - **THEN** the server resumes the same Node identity, records the Worker's handshake capabilities and resource report, and accepts one current connection generation
 - **AND** a late message from the superseded connection cannot update that Node's view
 
+#### Scenario: Observe an established Worker connection recovering
+
+- **WHEN** an established Worker connection is lost
+- **THEN** the Worker emits an information record with a timestamp and safe reason code
+- **AND** it records selected reconnect attempts without logging every backoff cycle
+- **AND** once a replacement Delivery subscription opens it records the outage duration
+- **AND** these records omit addresses and credentials
+
 #### Scenario: Reject invalid enrollment or connection
 
 - **WHEN** pairing or connection fails origin, scope, revocation or protocol checks

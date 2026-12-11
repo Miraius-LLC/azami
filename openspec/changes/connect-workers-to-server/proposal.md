@@ -10,7 +10,8 @@ repository inputs while the server keeps the Run durable across reconnection.
 
 - Enroll a Worker for one Node and server origin. Negotiate the protocol before
   opening an outbound delivery stream. Reconcile interrupted deliveries on
-  reconnect without repeating possible input.
+  reconnect without repeating possible input. Record connection loss, sampled
+  reconnect attempts, and recovery in local Worker diagnostics.
 - Report pane and session observations from the Worker. Expose the same
   revisioned view to client pickers and to server seating validation.
 - Route authorized, immutable repository reads to a Worker and record the
