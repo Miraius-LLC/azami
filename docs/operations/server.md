@@ -2,7 +2,7 @@
 
 For a first Run with SQLite, follow [Getting started](../getting-started.md).
 Use this guide to start the server with PostgreSQL, connect a Worker over
-HTTPS, or deploy the reference Docker Compose configuration.
+HTTPS, or deploy a container on a Linux host.
 
 ## Database and startup
 
@@ -184,13 +184,35 @@ the one used for pairing, including its port, and check whether the
 pairing input expired or was already used. See
 [CLI failure codes and recovery](../conventions/cli.md#failure-codes-and-recovery).
 
-## Docker Compose reference
+## Deploy a container
 
-Use [deploy/compose.yaml](../../deploy/compose.yaml) on a Linux amd64 Docker
-host with an external PostgreSQL service and persistent database storage.
-Obtain the release image reference, including its version tag and SHA-256
-digest, before preparing a deployment. For a release without a published
-image, follow [Build and run from source](#build-and-run-from-source).
+Use a Linux amd64 Docker host that can reach an external PostgreSQL 19
+database. Prepare the [database and schema permissions](#start-with-postgresql)
+before starting the container. A remote deployment also needs the
+[direct TLS configuration](#remote-access) and an API address reachable
+from the intended clients.
+
+Keep the deployment TOML, certificate files, registry settings, host
+addresses, and credentials in protected files outside the source checkout.
+Mount the standalone TOML at `/run/azami/server.toml` and the PEM directory
+at `/run/azami/tls`, both read-only. Use the container paths in the TOML
+for `tls_cert` and `tls_key`. Grant the container's UID/GID 10001 read
+access to the files and traversal access to their directories. Restrict
+access to the TOML and private key. Publish only the API port.
+
+Before first startup, [generate the first Operator's Client token and its SHA-256 digest](../getting-started.md#start-a-local-server).
+Put the digest in `client_token_sha256` in the deployment TOML and give
+the Operator the token through a protected channel. After the container
+passes readiness, [set the origin and token in the Operator terminal](../getting-started.md#start-a-formation-run)
+and use `azami --json run panes` to verify authenticated access. An empty
+pane list is expected before enrolling a Worker.
+
+### Docker Compose reference
+
+Use [deploy/compose.yaml](../../deploy/compose.yaml) with the published
+release image. Obtain the version tag and SHA-256 registry digest
+from the release image reference. While a published image is pending,
+follow [Build and run from source](#build-and-run-from-source).
 
 Set these values in a Compose interpolation file, such as `deployment.env`.
 Use the registry repository, tag, and 64 hexadecimal digits from the release
@@ -207,15 +229,6 @@ image reference.
 | `AZAMI_API_PUBLISHED_PORT` | Host API port, default `7420` |
 | `AZAMI_API_PORT` | Container API port, default `7420` |
 
-Compose mounts the TOML file at `/run/azami/server.toml` and mounts the PEM
-directory at `/run/azami/tls`. Both mounts are read-only. Supply the
-`database_url`, `tls_cert`, `tls_key`, and the applicable
-`client_token_sha256` or `worker_token_sha256` digests in the deployment
-TOML. Use container paths for `tls_cert` and `tls_key`.
-Use the public CA's full certificate chain for the fully qualified hostname
-in the client's HTTPS URL. Grant UID/GID 10001 access to the TOML, certificate,
-and key, and restrict access to the configuration and private key.
-
 The default host bind makes the API available to a local forwarder. To
 expose it directly to authorized remote clients, set `AZAMI_API_HOST` to
 the host IP on the intended network. An external TCP forwarder can pass
@@ -225,37 +238,138 @@ example. The host operator is responsible for obtaining and renewing the
 certificate, preserving key permissions, and restarting the server to load
 renewed files.
 
-Start from the repository root, or copy the Compose file to the deployment
-host and pass its path to `-f`.
+Use the Compose file from the release checkout or copy it to the
+deployment host. Point `-f` and `--env-file` at the files on that host.
+Use the same Compose project for each release replacement.
 
 ```sh
-docker compose --env-file deployment.env -f deploy/compose.yaml pull
-docker compose --env-file deployment.env -f deploy/compose.yaml up -d
+compose_server() {
+  docker compose --env-file deployment.env -f deploy/compose.yaml "$@"
+}
+compose_server config --quiet && compose_server pull server
 ```
 
-Compose checks readiness inside the container. Only the API port is
-published. Stop or replace the container without removing the external
-PostgreSQL ledger. For a rollback, select the previous release tag and digest
-and follow that release's database compatibility instructions.
+When the image is available locally and the previous server is stopped,
+follow any [explicit migration instructions](#startup-migrations) for
+that release. The migration command uses the same mounts, environment,
+and image as startup. It runs only when required by the release.
+
+```sh
+compose_server run --rm --no-deps --pull never server migrate
+```
+
+Once any required migration succeeds, start the server and check
+readiness. Compose also checks readiness inside the container.
+
+```sh
+compose_server up -d --no-build --pull never server &&
+  compose_server exec -T server azami server --check-ready
+```
+
+A readiness probe can fail while startup is still in progress. Use the
+[startup and readiness guidance](#check-readiness) before proceeding to
+the Operator access check.
 
 ### Build and run from source
 
-From a checkout of the desired release, build the image from the repository
-root. Use the same server TOML and certificate directory as above. The
-following example assumes an absolute `config_path` and `tls_dir`, with
-PostgreSQL reachable from the container.
+Before a release image is published, build from a clean checkout on a
+Docker host with Buildx. Set `revision` to the approved full commit ID
+and `artifact_dir` to an existing protected directory outside the
+checkout. Run the following from the repository root.
 
 ```sh
-docker build --platform linux/amd64 -f apps/azami/Dockerfile -t azami:local .
-docker run --rm --name azami \
-  --env AZAMI_CONFIG=/run/azami/server.toml \
-  --mount "type=bind,source=$config_path,target=/run/azami/server.toml,readonly" \
-  --mount "type=bind,source=$tls_dir,target=/run/azami/tls,readonly" \
-  --publish 127.0.0.1:7420:7420 azami:local
+(
+  set -eu
+  umask 077
+  test "$(git rev-parse HEAD)" = "$revision"
+  test -z "$(git status --porcelain)"
+  image_tag="azami-server:git-$revision"
+  docker buildx build --platform linux/amd64 --load \
+    --file apps/azami/Dockerfile \
+    --label "org.opencontainers.image.revision=$revision" \
+    --tag "$image_tag" .
+  docker image inspect --format \
+    '{{.Id}} {{.Os}}/{{.Architecture}} {{.Config.User}} {{index .Config.Labels "org.opencontainers.image.revision"}}' \
+    "$image_tag"
+  docker image save --output "$artifact_dir/azami-server.tar" "$image_tag"
+  cd "$artifact_dir"
+  sha256sum azami-server.tar > azami-server.tar.sha256
+)
 ```
 
-In another terminal, check readiness with
-`docker exec azami azami server --check-ready`.
+Transfer the archive and checksum to a protected directory on the Docker
+host over an authenticated channel such as SSH. Send the commit ID,
+image ID, and archive checksum in the deployment record so the receiving
+operator can verify the transfer. The archive contains the image layers.
+Keep the deployment TOML, PEM files, and Operator token out of the build
+context and transfer them separately through protected configuration.
+
+On the deployment host, compare the received checksum with the deployment
+record, then verify the file and load the image. Set `revision` from the
+record before inspecting the image.
+
+```sh
+sha256sum --check azami-server.tar.sha256 &&
+  docker image load --input azami-server.tar &&
+  docker image inspect --format \
+    '{{.Id}} {{.Os}}/{{.Architecture}} {{.Config.User}} {{index .Config.Labels "org.opencontainers.image.revision"}}' \
+    "azami-server:git-$revision"
+```
+
+Verify the loaded image ID and commit against the deployment record,
+and verify that the output includes `linux/amd64` and `10001:10001`.
+Set `image_id` to the verified image ID, including the `sha256:` prefix.
+Set `config_path` and `tls_dir` to the absolute paths prepared above.
+Set `api_host` to the host IP reachable by authorized clients and
+`published_port` and `api_port` to the host and container API ports.
+Choose a unique `container_name` for this replacement so the previous
+stopped container can be retained for rollback.
+
+```sh
+run_local_image() {
+  docker run --pull=never --platform linux/amd64 \
+    --env AZAMI_CONFIG=/run/azami/server.toml \
+    --env "PORT=$api_port" \
+    --mount "type=bind,source=$config_path,target=/run/azami/server.toml,readonly" \
+    --mount "type=bind,source=$tls_dir,target=/run/azami/tls,readonly" "$@"
+}
+```
+
+With the previous server stopped, run
+`run_local_image --rm "$image_id" migrate` only if the release requires an
+explicit migration. Once any required migration succeeds, start the
+server and check readiness. This path uses the local image without
+accessing a registry.
+
+```sh
+run_local_image -d --name "$container_name" --stop-timeout 12 \
+  --publish "$api_host:$published_port:$api_port" "$image_id" &&
+  docker exec "$container_name" azami server --check-ready
+```
+
+### Replace a container or switch to a published image
+
+1. Stage the replacement while the current server is running. Verify the
+   local archive or pull the release tag and digest. Back up the Ledger
+   and check [migration compatibility](#startup-migrations) for the
+   replacement and the rollback target. Keep the previous image and
+   protected configuration available.
+2. Stop the old container with `compose_server stop server` or
+   `docker stop "$old_container_name"`. Confirm it is stopped before
+   starting a replacement. Use the same database, direct TLS origin,
+   and Operator token digest with the new image. To switch from a local
+   archive to a published image, stop the local container and use the
+   Compose startup steps above.
+3. Check container readiness and authenticated Operator access, then
+   [check Worker recovery](#replace-the-server) with existing Worker
+   state. See the [release verification record](../release/v0-0-2.md#release-verification)
+   for tested replacement scenarios.
+4. If the replacement fails, capture its logs and stop it. Check whether
+   the previous binary can open the current Ledger before starting it
+   again. For Compose, restore the previous pinned tag and digest. For a
+   local image, restore the previous deployment configuration and start
+   the retained container. If a rollback requires database recovery,
+   follow the deployment's backup and restore procedure before restart.
 
 ### Verify and publish a release image
 
