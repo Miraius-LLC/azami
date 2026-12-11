@@ -38,6 +38,10 @@ pub struct WorkerConnections {
     nodes: Mutex<HashMap<String, Node>>,
     input_admissions: Mutex<HashMap<DeliveryId, Instant>>,
     pub(super) lease_timeout: Duration,
+    #[cfg(test)]
+    pub(super) recovery_clock: Mutex<Option<Instant>>,
+    #[cfg(test)]
+    pub(super) recovery_waiting_for_admission: tokio::sync::Notify,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -103,7 +107,19 @@ impl WorkerConnections {
             nodes: Mutex::default(),
             input_admissions: Mutex::default(),
             lease_timeout,
+            #[cfg(test)]
+            recovery_clock: Mutex::default(),
+            #[cfg(test)]
+            recovery_waiting_for_admission: tokio::sync::Notify::new(),
         }
+    }
+
+    fn recovery_now(&self) -> Instant {
+        #[cfg(test)]
+        if let Some(now) = *self.recovery_clock.lock().unwrap() {
+            return now;
+        }
+        Instant::now()
     }
 
     pub(crate) fn connect(
@@ -807,7 +823,7 @@ impl DeliveryRecovery {
             // A Worker can finish without recording admission or an outcome.
             // Bound how long that Delivery can hold up others on this stream.
             if let Some(prior) = &mut self.in_flight
-                && Instant::now() < prior.deadline
+                && self.connections.recovery_now() < prior.deadline
             {
                 let run = self
                     .lifecycle
@@ -818,7 +834,12 @@ impl DeliveryRecovery {
                     run.delivery_reoffer_target(&prior.candidate.delivery)
                         .is_some_and(|(_, generation)| generation == self.generation)
                 }) {
-                    sleep_until((Instant::now() + prior.retry).min(prior.deadline)).await;
+                    #[cfg(test)]
+                    self.connections.recovery_waiting_for_admission.notify_one();
+                    let remaining = prior
+                        .deadline
+                        .saturating_duration_since(self.connections.recovery_now());
+                    sleep(prior.retry.min(remaining)).await;
                     prior.retry = (prior.retry * 2).min(RECOVERY_RETRY_MAX);
                     continue;
                 }
@@ -893,7 +914,7 @@ impl DeliveryRecovery {
                         );
                         self.in_flight = Some(InFlightReoffer {
                             candidate,
-                            deadline: Instant::now() + self.admission_wait,
+                            deadline: self.connections.recovery_now() + self.admission_wait,
                             retry: RECOVERY_RETRY_INITIAL,
                         });
                         return Ok(Some(offer));

@@ -1,7 +1,7 @@
-use std::time::Duration;
+use std::{future::Future, time::Duration};
 
 use azami_client::{Client, ClientError, Credential, MemberCredentialBinding};
-use azami_plugin::{SessionId, TargetId, WorkerHost};
+use azami_plugin::{HostUnavailable, SessionId, TargetId, WorkerHost};
 
 use crate::observations::verify_local_binding;
 
@@ -38,23 +38,34 @@ pub async fn exchange_member_credential(
         ..Default::default()
     };
     let exchange = worker_client.member_credential_exchange().await?;
-    let revision = exchange.prepare_member_credential(binding.clone()).await?;
-    let verified = tokio::time::timeout(
-        observation_deadline,
+    let Some(revision) = prepare_verified_revision(
+        exchange.prepare_member_credential(binding.clone()),
         verify_local_binding(host, pane, session),
+        observation_deadline,
     )
-    .await
-    .map_err(|_| MemberCredentialExchangeError::ObservationTimedOut)?
-    .map_err(|_| ClientError::Unavailable)?;
-    if !verified {
+    .await?
+    else {
         return Ok(None);
-    }
+    };
     member_credential(
         exchange
             .exchange_member_credential(binding, revision)
             .await?,
     )
     .map_err(Into::into)
+}
+
+async fn prepare_verified_revision<T>(
+    prepare: impl Future<Output = Result<T, ClientError>>,
+    verify: impl Future<Output = Result<bool, HostUnavailable>>,
+    observation_budget: Duration,
+) -> Result<Option<T>, MemberCredentialExchangeError> {
+    let revision = prepare.await?;
+    let verified = tokio::time::timeout(observation_budget, verify)
+        .await
+        .map_err(|_| MemberCredentialExchangeError::ObservationTimedOut)?
+        .map_err(|_| ClientError::Unavailable)?;
+    Ok(verified.then_some(revision))
 }
 
 /// Request or recover a Member credential for the same authorized local
@@ -83,5 +94,34 @@ fn member_credential(credential: Credential) -> Result<Option<Credential>, Clien
     match credential {
         Credential::Member(_) => Ok(Some(credential)),
         _ => Err(ClientError::ProtocolIncompatible),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::time::{Instant, sleep};
+
+    #[tokio::test(start_paused = true)]
+    async fn local_recheck_gets_its_own_budget_after_member_preparation() {
+        let started = Instant::now();
+        let stage = Duration::from_millis(700);
+        let budget = Duration::from_millis(1_200);
+        let result = prepare_verified_revision(
+            async {
+                sleep(stage).await;
+                Ok(42)
+            },
+            async {
+                assert_eq!(started.elapsed(), stage);
+                sleep(stage).await;
+                Ok(true)
+            },
+            budget,
+        )
+        .await
+        .unwrap();
+        assert_eq!(result, Some(42));
+        assert_eq!(started.elapsed(), stage * 2);
     }
 }

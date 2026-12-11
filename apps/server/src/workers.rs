@@ -3092,14 +3092,20 @@ id = 'lead'
             .map(str::to_owned)
             .collect(),
         );
-        let mut subscription = after
-            .subscribe_node_deliveries(
-                node,
-                "new-generation",
-                (origin, credential),
-                Duration::from_millis(500),
-            )
-            .unwrap();
+        // Keep the normal subscription open while observing the recovery
+        // stream separately, so EOF proves that recovery is exhausted.
+        let _subscription = after.connections.subscribe(node, "new-generation").unwrap();
+        let clock = Instant::now();
+        let admission_wait = Duration::from_millis(500);
+        *after.connections.recovery_clock.lock().unwrap() = Some(clock);
+        let mut recovery = after.connections.recover_deliveries(
+            Arc::clone(&storage),
+            Arc::clone(&after.lifecycle),
+            node.to_owned(),
+            "new-generation".to_owned(),
+            (origin.to_owned(), credential),
+            admission_wait,
+        );
         after
             .connections
             .report_observations(
@@ -3126,7 +3132,7 @@ id = 'lead'
             )
             .unwrap();
 
-        let offer = tokio::time::timeout(Duration::from_secs(2), subscription.next())
+        let offer = tokio::time::timeout(Duration::from_secs(2), recovery.next())
             .await
             .expect("the new subscription must recover the committed offer")
             .expect("the subscription must stay open")
@@ -3147,12 +3153,9 @@ id = 'lead'
             projection.fenced_delivery_generation(&already_admitted),
             Some(old)
         );
-        assert!(
-            tokio::time::timeout(Duration::from_millis(150), subscription.next())
-                .await
-                .is_err(),
-            "recovery must wait for the preceding offer to reach admission or an outcome"
-        );
+        wait_for_recovery_admission(&after.connections, &mut recovery).await;
+        let waiting = after.lifecycle.load_run(&run).await.unwrap().unwrap();
+        assert_eq!(waiting.fenced_delivery_generation(&following), Some(old));
         let command = DeliveryCommand {
             delivery: &delivery_id,
             command_id: "upgrade-redelivery-replacement-bind",
@@ -3210,24 +3213,43 @@ id = 'lead'
                 .unwrap()
                 .is_some()
         );
-        let next = tokio::time::timeout(Duration::from_secs(2), subscription.next())
+        let next = tokio::time::timeout(Duration::from_secs(2), recovery.next())
             .await
             .unwrap()
             .unwrap()
             .unwrap();
         assert_eq!(next.delivery_id, following.0);
-        let last_offer = tokio::time::timeout(Duration::from_secs(2), subscription.next())
+        wait_for_recovery_admission(&after.connections, &mut recovery).await;
+        *after.connections.recovery_clock.lock().unwrap() = Some(clock + admission_wait);
+        let last_offer = tokio::time::timeout(Duration::from_secs(2), recovery.next())
             .await
             .expect("a preceding offer without a recorded outcome must not block recovery")
             .expect("the subscription must stay open")
             .unwrap();
         assert_eq!(last_offer.delivery_id, last.0);
         assert!(
-            tokio::time::timeout(Duration::from_millis(150), subscription.next())
+            tokio::time::timeout(Duration::from_secs(2), recovery.next())
                 .await
-                .is_err(),
+                .expect("recovery must finish after its candidates are exhausted")
+                .is_none(),
             "recovery must not repeat a Delivery within the generation"
         );
+    }
+
+    async fn wait_for_recovery_admission(
+        connections: &WorkerConnections,
+        recovery: &mut ServiceStream<Delivery>,
+    ) {
+        use futures_util::StreamExt as _;
+
+        tokio::select! {
+            biased;
+            offer = recovery.next() => panic!("recovery advanced before admission: {offer:?}"),
+            observed = tokio::time::timeout(
+                Duration::from_secs(2),
+                connections.recovery_waiting_for_admission.notified(),
+            ) => observed.expect("recovery must reach the in-flight admission wait"),
+        }
     }
 
     #[tokio::test]
