@@ -2941,12 +2941,18 @@ pub mod hook_receipts {
             drop(store);
 
             let mut store = ReceiptStore::open(root.path(), origin).unwrap();
-            assert_eq!(store.load().unwrap(), [request.clone()]);
+            assert_eq!(
+                store.load().unwrap().as_slice(),
+                std::slice::from_ref(&request)
+            );
             assert!(directory.join("broken.rejected").exists());
             store.select_node("replaced-node").unwrap();
             assert!(store.load().unwrap().is_empty());
             store.select_node("first-node").unwrap();
-            assert_eq!(store.load().unwrap(), [request.clone()]);
+            assert_eq!(
+                store.load().unwrap().as_slice(),
+                std::slice::from_ref(&request)
+            );
             store.settle(&request.command_id, false).unwrap();
             assert!(store.load().unwrap().is_empty());
         }

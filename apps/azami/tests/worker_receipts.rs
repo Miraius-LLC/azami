@@ -620,7 +620,7 @@ async fn seed_delivery_with_id(database_url: &str, run: &RunId, node: &str, id: 
         } else {
             format!("pane:{id}")
         },
-        session_id: fixture_session(id).into(),
+        session_id: fixture_session(id),
     };
     lifecycle
         .start_with_seating(
