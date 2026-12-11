@@ -188,9 +188,11 @@ pairing input expired or was already used. See
 
 Use a Linux amd64 Docker host that can reach an external PostgreSQL 19
 database. Prepare the [database and schema permissions](#start-with-postgresql)
-before starting the container. A remote deployment also needs the
-[direct TLS configuration](#remote-access) and an API address reachable
-from the intended clients.
+before starting the container. The image binds to all container
+interfaces, so both startup paths require the
+[direct TLS and bearer authentication configuration](#remote-access),
+even when the published host port is bound to loopback. For remote
+access, publish the API on an address reachable by the intended clients.
 
 Keep the deployment TOML, certificate files, registry settings, host
 addresses, and credentials in protected files outside the source checkout.
@@ -206,6 +208,10 @@ the Operator the token through a protected channel. After the container
 passes readiness, [set the origin and token in the Operator terminal](../getting-started.md#start-a-formation-run)
 and use `azami --json run panes` to verify authenticated access. An empty
 pane list is expected before enrolling a Worker.
+
+A readiness probe can fail while startup is still in progress. Use the
+[startup and readiness guidance](#check-readiness) before proceeding to
+the Operator access check.
 
 ### Docker Compose reference
 
@@ -266,10 +272,6 @@ compose_server up -d --no-build --pull never server &&
   compose_server exec -T server azami server --check-ready
 ```
 
-A readiness probe can fail while startup is still in progress. Use the
-[startup and readiness guidance](#check-readiness) before proceeding to
-the Operator access check.
-
 ### Build and run from source
 
 Before a release image is published, build from a clean checkout on a
@@ -304,7 +306,8 @@ operator can verify the transfer. The archive contains the image layers.
 Keep the deployment TOML, PEM files, and Operator token out of the build
 context and transfer them separately through protected configuration.
 
-On the deployment host, compare the received checksum with the deployment
+On the deployment host, change to the directory containing the archive
+and checksum file. Compare the received checksum with the deployment
 record, then verify the file and load the image. Set `revision` from the
 record before inspecting the image.
 
@@ -363,7 +366,7 @@ run_local_image -d --name "$container_name" --stop-timeout 12 \
 3. Check container readiness and authenticated Operator access, then
    [check Worker recovery](#replace-the-server) with existing Worker
    state. See the [release verification record](../release/v0-0-2.md#release-verification)
-   for tested replacement scenarios.
+   for the replacement checks and their current status.
 4. If the replacement fails, capture its logs and stop it. Check whether
    the previous binary can open the current Ledger before starting it
    again. For Compose, restore the previous pinned tag and digest. For a
