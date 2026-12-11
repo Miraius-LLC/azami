@@ -469,6 +469,47 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+    async fn postgres_migration_timeouts_do_not_hide_other_sqlstates() {
+        let url = super::test_postgres_url("AZAMI_TEST_POSTGRES_URL")
+            .expect("The PostgreSQL storage tests need a validated disposable database URL.");
+        let pool = super::connect(&url).await.unwrap();
+        for (statement, expected) in [
+            (
+                "DO $$ BEGIN RAISE SQLSTATE '42501'; END $$",
+                MigrationFailure::Apply,
+            ),
+            (
+                "DO $$ BEGIN RAISE SQLSTATE '22021'; END $$",
+                MigrationFailure::Apply,
+            ),
+            (
+                "DO $$ BEGIN RAISE SQLSTATE '55P03'; END $$",
+                MigrationFailure::StartupTimeout,
+            ),
+            (
+                "DO $$ BEGIN RAISE SQLSTATE '57014'; END $$",
+                MigrationFailure::StartupTimeout,
+            ),
+        ] {
+            let error = sqlx::query(statement).execute(&pool).await.unwrap_err();
+            assert_eq!(
+                compatibility::database_failure(
+                    Some(Instant::now() + Duration::from_secs(1)),
+                    &error,
+                    MigrationFailure::Apply,
+                ),
+                expected,
+                "{statement}"
+            );
+            assert_eq!(
+                compatibility::database_failure(None, &error, MigrationFailure::Apply),
+                MigrationFailure::Apply
+            );
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
     async fn postgres_additive_startup_preserves_the_previous_image() {
         let url = super::test_postgres_url("AZAMI_TEST_POSTGRES_URL")
             .expect("The PostgreSQL storage tests need a validated disposable database URL.");

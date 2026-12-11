@@ -162,18 +162,21 @@ pub(super) fn database_failure(
     error: &sqlx::Error,
     fallback: MigrationFailure,
 ) -> MigrationFailure {
-    let timed_out = error
-        .as_database_error()
-        .and_then(sqlx::error::DatabaseError::code)
-        .is_some_and(|code| {
-            // PostgreSQL lock_not_available / query_canceled. SQLite reports
-            // an extended numeric code whose low byte is BUSY or LOCKED.
-            matches!(code.as_ref(), "55P03" | "57014")
-                || code
-                    .parse::<u32>()
-                    .is_ok_and(|code| matches!(code & 0xff, 5 | 6))
-        });
-    if deadline.is_some() && timed_out {
+    let Some(database) = error.as_database_error().filter(|_| deadline.is_some()) else {
+        return fallback;
+    };
+    let timed_out =
+        if let Some(postgres) = database.try_downcast_ref::<sqlx::postgres::PgDatabaseError>() {
+            matches!(postgres.code(), "55P03" | "57014")
+        } else if let Some(sqlite) = database.try_downcast_ref::<sqlx::sqlite::SqliteError>() {
+            // SQLite extended codes keep BUSY or LOCKED in the low byte.
+            sqlx::error::DatabaseError::code(sqlite)
+                .and_then(|code| code.parse::<u32>().ok())
+                .is_some_and(|code| matches!(code & 0xff, 5 | 6))
+        } else {
+            false
+        };
+    if timed_out {
         MigrationFailure::StartupTimeout
     } else {
         fallback
