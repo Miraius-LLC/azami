@@ -4247,11 +4247,6 @@ async fn hook_receipt_sends_only_framed_metadata_to_the_local_worker() {
         }
         output = &mut child_output => panic!("hook exited before the durable save: {output:?}"),
     };
-    tokio::select! {
-        biased;
-        output = &mut child_output => panic!("hook exited before the durable save: {output:?}"),
-        () = std::future::ready(()) => {}
-    }
     allow_save.notify_one();
     let output = tokio::time::timeout(Duration::from_secs(2), child_output)
         .await
