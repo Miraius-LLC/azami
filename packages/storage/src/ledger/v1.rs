@@ -5,10 +5,10 @@
 
 use azami_formation::{
     Assignment, AssignmentDefaults, AssignmentId, DeliveryDeferralReason, DeliveryHookEvidence,
-    DeliveryId, DeliveryInputAdmission, DeliveryNonSubmission, DeliveryReceiptRecord,
-    DeliveryReceiptSource, DeliveryReceiptStage, FormationDefinition, FormationId, MemberId,
-    Report, ReportId, ReportKind, Role, RoleId, RunId, RunStart, RunTransition, SeatBinding,
-    SeatingChange,
+    DeliveryId, DeliveryInputAdmission, DeliveryNativeRoute, DeliveryNonSubmission,
+    DeliveryNonSubmissionReason, DeliveryReceiptRecord, DeliveryReceiptSource,
+    DeliveryReceiptStage, FormationDefinition, FormationId, MemberId, Report, ReportId, ReportKind,
+    Role, RoleId, RunId, RunStart, RunTransition, SeatBinding, SeatingChange,
 };
 use serde::{Deserialize, Serialize};
 
@@ -64,6 +64,128 @@ impl From<HookEvidence> for DeliveryHookEvidence {
         Self {
             session_id: evidence.session_id,
             token_digest: evidence.token_digest,
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+enum DeferralReason {
+    #[serde(rename = "worker_unavailable")]
+    WorkerUnavailable,
+    #[serde(rename = "binding_changed")]
+    BindingChanged,
+    #[serde(rename = "no_eligible_native_route")]
+    NoEligibleNativeRoute,
+    #[serde(rename = "worker_at_capacity")]
+    WorkerAtCapacity,
+    #[serde(rename = "observation_unavailable")]
+    ObservationUnavailable,
+}
+
+impl From<DeliveryDeferralReason> for DeferralReason {
+    fn from(value: DeliveryDeferralReason) -> Self {
+        match value {
+            DeliveryDeferralReason::WorkerUnavailable => Self::WorkerUnavailable,
+            DeliveryDeferralReason::BindingChanged => Self::BindingChanged,
+            DeliveryDeferralReason::NoEligibleNativeRoute => Self::NoEligibleNativeRoute,
+            DeliveryDeferralReason::WorkerAtCapacity => Self::WorkerAtCapacity,
+            DeliveryDeferralReason::ObservationUnavailable => Self::ObservationUnavailable,
+        }
+    }
+}
+
+impl From<DeferralReason> for DeliveryDeferralReason {
+    fn from(value: DeferralReason) -> Self {
+        match value {
+            DeferralReason::WorkerUnavailable => Self::WorkerUnavailable,
+            DeferralReason::BindingChanged => Self::BindingChanged,
+            DeferralReason::NoEligibleNativeRoute => Self::NoEligibleNativeRoute,
+            DeferralReason::WorkerAtCapacity => Self::WorkerAtCapacity,
+            DeferralReason::ObservationUnavailable => Self::ObservationUnavailable,
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+enum NativeRoute {
+    #[serde(rename = "session_queue")]
+    SessionQueue,
+    #[serde(rename = "session_socket")]
+    SessionSocket,
+}
+
+impl From<DeliveryNativeRoute> for NativeRoute {
+    fn from(value: DeliveryNativeRoute) -> Self {
+        match value {
+            DeliveryNativeRoute::SessionQueue => Self::SessionQueue,
+            DeliveryNativeRoute::SessionSocket => Self::SessionSocket,
+        }
+    }
+}
+
+impl From<NativeRoute> for DeliveryNativeRoute {
+    fn from(value: NativeRoute) -> Self {
+        match value {
+            NativeRoute::SessionQueue => Self::SessionQueue,
+            NativeRoute::SessionSocket => Self::SessionSocket,
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+enum NonSubmissionReason {
+    #[serde(rename = "deadline_expired")]
+    DeadlineExpired,
+    #[serde(rename = "session_mismatch")]
+    SessionMismatch,
+    #[serde(rename = "rejected_before_input")]
+    RejectedBeforeInput,
+    #[serde(rename = "unavailable")]
+    Unavailable,
+}
+
+impl From<DeliveryNonSubmissionReason> for NonSubmissionReason {
+    fn from(value: DeliveryNonSubmissionReason) -> Self {
+        match value {
+            DeliveryNonSubmissionReason::DeadlineExpired => Self::DeadlineExpired,
+            DeliveryNonSubmissionReason::SessionMismatch => Self::SessionMismatch,
+            DeliveryNonSubmissionReason::RejectedBeforeInput => Self::RejectedBeforeInput,
+            DeliveryNonSubmissionReason::Unavailable => Self::Unavailable,
+        }
+    }
+}
+
+impl From<NonSubmissionReason> for DeliveryNonSubmissionReason {
+    fn from(value: NonSubmissionReason) -> Self {
+        match value {
+            NonSubmissionReason::DeadlineExpired => Self::DeadlineExpired,
+            NonSubmissionReason::SessionMismatch => Self::SessionMismatch,
+            NonSubmissionReason::RejectedBeforeInput => Self::RejectedBeforeInput,
+            NonSubmissionReason::Unavailable => Self::Unavailable,
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+struct NonSubmission {
+    route: NativeRoute,
+    reason: NonSubmissionReason,
+}
+
+impl From<DeliveryNonSubmission> for NonSubmission {
+    fn from(details: DeliveryNonSubmission) -> Self {
+        Self {
+            route: details.route.into(),
+            reason: details.reason.into(),
+        }
+    }
+}
+
+impl From<NonSubmission> for DeliveryNonSubmission {
+    fn from(details: NonSubmission) -> Self {
+        Self {
+            route: details.route.into(),
+            reason: details.reason.into(),
         }
     }
 }
@@ -157,7 +279,7 @@ enum Payload {
     DeliveryDeferred {
         delivery: String,
         generation: Option<String>,
-        reason: DeliveryDeferralReason,
+        reason: DeferralReason,
     },
     #[serde(rename = "delivery_input_admitted")]
     DeliveryInputAdmitted {
@@ -173,7 +295,7 @@ enum Payload {
         generation: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         admission_event_id: Option<String>,
-        details: DeliveryNonSubmission,
+        details: NonSubmission,
     },
     #[serde(rename = "delivery_input_abandoned")]
     DeliveryInputAbandoned { delivery_id: String, reason: String },
@@ -476,7 +598,7 @@ impl From<&RunTransition> for Payload {
             } => Self::DeliveryDeferred {
                 delivery: delivery.0.clone(),
                 generation: generation.clone(),
-                reason: *reason,
+                reason: (*reason).into(),
             },
             RunTransition::AdmitDeliveryInput {
                 delivery,
@@ -497,7 +619,7 @@ impl From<&RunTransition> for Payload {
                 delivery_id: delivery.0.clone(),
                 generation: generation.clone(),
                 admission_event_id: admission_event_id.clone(),
-                details: *details,
+                details: (*details).into(),
             },
             RunTransition::AbandonDeliveryInput {
                 delivery, reason, ..
@@ -679,7 +801,7 @@ impl Payload {
             } => DeferDelivery {
                 delivery: DeliveryId(delivery),
                 generation,
-                reason,
+                reason: reason.into(),
             },
             Payload::DeliveryInputAdmitted {
                 delivery_id,
@@ -705,7 +827,7 @@ impl Payload {
                 delivery: DeliveryId(delivery_id),
                 generation,
                 admission_event_id,
-                details,
+                details: details.into(),
             },
             Payload::DeliveryInputAbandoned {
                 delivery_id,
@@ -743,6 +865,77 @@ impl Payload {
                 by: MemberId(by),
                 assignment: AssignmentId(assignment),
             },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delivery_deferral_preserves_v1_payloads() {
+        use DeliveryDeferralReason::*;
+
+        for (reason, stored) in [
+            (WorkerUnavailable, "worker_unavailable"),
+            (BindingChanged, "binding_changed"),
+            (NoEligibleNativeRoute, "no_eligible_native_route"),
+            (WorkerAtCapacity, "worker_at_capacity"),
+            (ObservationUnavailable, "observation_unavailable"),
+        ] {
+            let json = format!(
+                r#"{{"delivery_deferred":{{"delivery":"delivery-1","generation":null,"reason":"{stored}"}}}}"#
+            );
+            let transition = RunTransition::DeferDelivery {
+                delivery: DeliveryId("delivery-1".into()),
+                generation: None,
+                reason,
+            };
+            assert_eq!(decode(&json).unwrap(), transition);
+            assert_eq!(encode(&transition).unwrap(), json);
+        }
+    }
+
+    #[test]
+    fn delivery_non_submission_preserves_v1_payloads() {
+        use DeliveryNativeRoute::{SessionQueue, SessionSocket};
+        use DeliveryNonSubmissionReason::*;
+
+        for (route, reason, admission, json) in [
+            (
+                SessionQueue,
+                DeadlineExpired,
+                None,
+                r#"{"delivery_input_not_sent":{"delivery_id":"delivery-1","generation":"g1","details":{"route":"session_queue","reason":"deadline_expired"}}}"#,
+            ),
+            (
+                SessionSocket,
+                SessionMismatch,
+                Some("admission-1"),
+                r#"{"delivery_input_not_sent":{"delivery_id":"delivery-1","generation":"g1","admission_event_id":"admission-1","details":{"route":"session_socket","reason":"session_mismatch"}}}"#,
+            ),
+            (
+                SessionQueue,
+                RejectedBeforeInput,
+                Some("admission-1"),
+                r#"{"delivery_input_not_sent":{"delivery_id":"delivery-1","generation":"g1","admission_event_id":"admission-1","details":{"route":"session_queue","reason":"rejected_before_input"}}}"#,
+            ),
+            (
+                SessionSocket,
+                Unavailable,
+                None,
+                r#"{"delivery_input_not_sent":{"delivery_id":"delivery-1","generation":"g1","details":{"route":"session_socket","reason":"unavailable"}}}"#,
+            ),
+        ] {
+            let transition = RunTransition::ConfirmDeliveryNoInput {
+                delivery: DeliveryId("delivery-1".into()),
+                generation: "g1".into(),
+                admission_event_id: admission.map(str::to_owned),
+                details: DeliveryNonSubmission { route, reason },
+            };
+            assert_eq!(decode(json).unwrap(), transition);
+            assert_eq!(encode(&transition).unwrap(), json);
         }
     }
 }
