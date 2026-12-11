@@ -84,13 +84,26 @@ impl Storage {
     ///
     /// Returns an error if the URL is unsupported or the connection fails.
     pub async fn connect(url: &str) -> Result<Self, StorageError> {
+        Self::connect_with_timeout(url, Duration::from_secs(30)).await
+    }
+
+    /// Connect within the caller's remaining startup budget.
+    ///
+    /// # Errors
+    /// Returns a redacted error if the URL, connection, or deadline fails.
+    pub async fn connect_with_timeout(url: &str, budget: Duration) -> Result<Self, StorageError> {
         let backend = Backend::from_url(url).map_err(|_| StorageError::InvalidUrl)?;
         let url = url.trim();
-        let pool = match backend {
-            Backend::Postgres => postgres::connect(url).await.map(Pool::Postgres),
-            Backend::Sqlite => sqlite::connect(url).await.map(Pool::Sqlite),
-        }
-        .map_err(|_| StorageError::Connect(backend))?;
+        let connect = async {
+            match backend {
+                Backend::Postgres => postgres::connect(url).await.map(Pool::Postgres),
+                Backend::Sqlite => sqlite::connect(url).await.map(Pool::Sqlite),
+            }
+        };
+        let pool = tokio::time::timeout(budget, connect)
+            .await
+            .map_err(|_| StorageError::Connect(backend, ConnectionFailure::Timeout))?
+            .map_err(|cause| StorageError::Connect(backend, cause))?;
         Ok(Self { pool })
     }
 
@@ -222,31 +235,68 @@ impl std::fmt::Display for MigrationFailure {
 
 /// A storage operation that could not complete. Connection URLs and driver
 /// diagnostics are omitted because they may contain credentials.
-#[derive(Debug, PartialEq, Eq)]
-pub enum StorageError {
-    InvalidUrl,
-    Connect(Backend),
-    Migrate(Backend, MigrationFailure),
+/// A connection failure whose values are safe to expose in diagnostics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ConnectionFailure {
+    #[error("The Ledger connection settings are invalid.")]
+    InvalidConfiguration,
+    #[error("The Ledger network endpoint is unreachable.")]
+    NetworkUnreachable,
+    #[error("The Ledger host could not be resolved.")]
+    NameResolution,
+    #[error("The Ledger TLS handshake failed.")]
+    TlsFailed,
+    #[error("The Ledger rejected authentication.")]
+    AuthenticationRejected,
+    #[error("The configured PostgreSQL database does not exist.")]
+    DatabaseMissing,
+    #[error("The Ledger connection timed out.")]
+    Timeout,
+    #[error("The Ledger is temporarily busy or locked.")]
+    Busy,
+    #[error("The SQLite Ledger file could not be opened. Check the file path and permissions.")]
+    FileInaccessible,
+    #[error("The Ledger denied access.")]
+    PermissionDenied,
+    #[error("The Ledger connection failed for an unknown reason.")]
+    Unknown,
 }
 
-impl std::fmt::Display for StorageError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl ConnectionFailure {
+    /// Stable cause in machine-readable diagnostics.
+    #[must_use]
+    pub const fn code(self) -> &'static str {
         match self {
-            Self::InvalidUrl => {
-                f.write_str("Use a postgres://, postgresql://, or sqlite:// database URL.")
-            }
-            Self::Connect(Backend::Postgres) => f.write_str(
-                "Could not connect to PostgreSQL. Check the database address and credentials.",
-            ),
-            Self::Connect(Backend::Sqlite) => f.write_str(
-                "Could not open the SQLite database. Check the file path and permissions.",
-            ),
-            Self::Migrate(_, failure) => failure.fmt(f),
+            Self::InvalidConfiguration => "invalid_configuration",
+            Self::NetworkUnreachable => "network_unreachable",
+            Self::NameResolution => "name_resolution",
+            Self::TlsFailed => "tls_failed",
+            Self::AuthenticationRejected => "authentication_rejected",
+            Self::DatabaseMissing => "database_missing",
+            Self::Timeout => "timeout",
+            Self::Busy => "busy",
+            Self::FileInaccessible => "file_inaccessible",
+            Self::PermissionDenied => "permission_denied",
+            Self::Unknown => "unknown",
         }
+    }
+
+    /// Whether this cause permits retrying a connection without correcting input.
+    #[must_use]
+    pub const fn retry_safe(self) -> bool {
+        matches!(self, Self::NetworkUnreachable | Self::Timeout | Self::Busy)
     }
 }
 
-impl std::error::Error for StorageError {}
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum StorageError {
+    #[error("Use a postgres://, postgresql://, or sqlite:// database URL.")]
+    InvalidUrl,
+    #[error("Could not connect to the {0:?} Ledger. {1}")]
+    Connect(Backend, ConnectionFailure),
+    #[error("{1}")]
+    Migrate(Backend, MigrationFailure),
+}
 
 #[cfg(test)]
 mod tests {

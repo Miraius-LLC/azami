@@ -5,10 +5,29 @@ use azami_formation::{
     Run, RunEvent, RunId, RunStart, RunTransition,
 };
 use azami_storage::{
-    Backend, LedgerActor, LedgerError, MigrationMode, NewLedgerEvent, Storage, StorageError,
+    Backend, ConnectionFailure, LedgerActor, LedgerError, MigrationMode, NewLedgerEvent, Storage,
+    StorageError,
 };
 use proptest::prelude::*;
 use sqlx::{Connection, SqliteConnection};
+
+#[tokio::test]
+async fn stalled_postgres_connection_keeps_the_supplied_deadline_cause() {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let url = format!(
+        "postgres://azami:private-value@{}/ledger?sslmode=disable",
+        listener.local_addr().unwrap()
+    );
+    let error = Storage::connect_with_timeout(&url, Duration::from_millis(100))
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(
+        error,
+        StorageError::Connect(Backend::Postgres, ConnectionFailure::Timeout)
+    );
+    assert!(!error.to_string().contains("private-value"));
+}
 
 // SQLite connection and migration
 
@@ -66,8 +85,12 @@ async fn reports_an_unavailable_sqlite_file() {
     let url = format!("sqlite://{}?mode=rwc", database.display());
 
     let error = Storage::connect(&url).await.err().unwrap();
-    assert!(matches!(error, StorageError::Connect(Backend::Sqlite)));
+    assert_eq!(
+        error,
+        StorageError::Connect(Backend::Sqlite, ConnectionFailure::FileInaccessible)
+    );
     assert!(error.to_string().contains("Check the file path"));
+    assert!(!error.to_string().contains(database.to_str().unwrap()));
 }
 
 // Ledger replay

@@ -1,7 +1,7 @@
 //! Central server for the Formation ledger and its client API.
 
 pub use azami_formation as formation;
-pub use azami_storage::{MigrationRemediation, StorageError};
+pub use azami_storage::{ConnectionFailure, MigrationRemediation, StorageError};
 
 mod config;
 pub mod formation_reads;
@@ -36,7 +36,7 @@ use sha2::{Digest as _, Sha256};
 use subtle::ConstantTimeEq as _;
 use tokio::net::TcpListener;
 use tokio::sync::watch;
-use tokio::time::{Instant, timeout, timeout_at};
+use tokio::time::{Instant, timeout};
 
 use config::{DEFAULT_DATABASE_URL, TokenHash, TokenHashes};
 
@@ -372,15 +372,12 @@ fn database_url(config: &mut Config, remote: bool) -> io::Result<SecretString> {
 
 async fn migrate_at_startup(database_url: SecretString) -> io::Result<Storage> {
     let deadline = Instant::now() + STARTUP_BUDGET;
-    let storage = timeout_at(deadline, Storage::connect(database_url.expose_secret()))
-        .await
-        .map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::TimedOut,
-                "Timed out connecting to the ledger",
-            )
-        })?
-        .map_err(io::Error::other)?;
+    let storage = Storage::connect_with_timeout(
+        database_url.expose_secret(),
+        deadline.saturating_duration_since(Instant::now()),
+    )
+    .await
+    .map_err(io::Error::other)?;
     storage
         .migrate(MigrationMode::Startup {
             budget: deadline.saturating_duration_since(Instant::now()),

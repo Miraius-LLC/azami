@@ -1,4 +1,4 @@
-use crate::{MigrationFailure, compatibility};
+use crate::{ConnectionFailure, MigrationFailure, compatibility};
 use sqlx::migrate::Migrator;
 use sqlx::pool::PoolConnection;
 use sqlx::{Connection, Sqlite, SqliteConnection, SqlitePool, Transaction};
@@ -10,8 +10,36 @@ static MIGRATIONS: Migrator = sqlx::migrate!("./migrations/sqlite");
     clippy::disallowed_methods,
     reason = "The SQLite adapter owns its pool."
 )]
-pub(super) async fn connect(url: &str) -> Result<SqlitePool, sqlx::Error> {
-    SqlitePool::connect(url).await
+pub(super) async fn connect(url: &str) -> Result<SqlitePool, ConnectionFailure> {
+    SqlitePool::connect(url).await.map_err(connection_failure)
+}
+
+fn connection_failure(error: sqlx::Error) -> ConnectionFailure {
+    use ConnectionFailure as Cause;
+    match error {
+        sqlx::Error::Configuration(_) => Cause::InvalidConfiguration,
+        sqlx::Error::PoolTimedOut => Cause::Timeout,
+        sqlx::Error::Database(error) => {
+            // Extended SQLite codes retain the primary code in the low byte.
+            match error
+                .code()
+                .and_then(|code| code.parse::<u32>().ok())
+                .map(|code| code & 0xff)
+            {
+                Some(5 | 6) => Cause::Busy,                  // BUSY, LOCKED
+                Some(3 | 8 | 23) => Cause::PermissionDenied, // PERM, READONLY, AUTH
+                Some(10 | 14) => Cause::FileInaccessible,    // IOERR, CANTOPEN
+                _ => Cause::Unknown,
+            }
+        }
+        sqlx::Error::Io(error) => match error.kind() {
+            std::io::ErrorKind::PermissionDenied => Cause::PermissionDenied,
+            std::io::ErrorKind::NotFound => Cause::FileInaccessible,
+            std::io::ErrorKind::TimedOut => Cause::Timeout,
+            _ => Cause::Unknown,
+        },
+        _ => Cause::Unknown,
+    }
 }
 
 pub(super) async fn migrate(
@@ -196,6 +224,28 @@ async fn validate_and_apply(
         Box::pin(set_busy_timeout(connection, deadline))
     })
     .await
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn sqlite_busy_code_preserves_the_lock_cause() {
+    let directory = tempfile::tempdir().unwrap();
+    let database = directory.path().join("ledger.db");
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(database)
+        .create_if_missing(true)
+        .busy_timeout(std::time::Duration::ZERO);
+    let mut owner = SqliteConnection::connect_with(&options).await.unwrap();
+    let mut contender = SqliteConnection::connect_with(&options).await.unwrap();
+    sqlx::query("BEGIN IMMEDIATE")
+        .execute(&mut owner)
+        .await
+        .unwrap();
+    let error = sqlx::query("BEGIN IMMEDIATE")
+        .execute(&mut contender)
+        .await
+        .unwrap_err();
+    assert_eq!(connection_failure(error), ConnectionFailure::Busy);
 }
 
 #[cfg(test)]

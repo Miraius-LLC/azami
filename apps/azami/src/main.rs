@@ -161,9 +161,13 @@ async fn run(
             let config = azami_server::Config::load(config_path, listen, bind_address)
                 .map_err(|error| log_server_failure(error, None))?;
             if let Some(ServerCommand::Migrate) = action {
+                let retry_command = retry_command.map(|mut command| {
+                    command.push_str(" migrate");
+                    command
+                });
                 azami_server::migrate(config)
                     .await
-                    .map_err(|error| log_server_failure(error, None))?;
+                    .map_err(|error| log_server_failure(error, retry_command))?;
                 tracing::info!("Ledger migrations are complete");
                 return Ok(());
             }
@@ -1016,14 +1020,8 @@ fn log_server_failure(error: io::Error, retry_command: Option<String>) -> Failur
             budget_seconds: timeout.budget_seconds().to_string(),
             retry_command,
         }
-    } else if let Some(StorageError::Migrate(_, migration)) =
-        cause.and_then(|cause| cause.downcast_ref::<StorageError>())
-    {
-        let log_code = migration.code();
-        match migration.remediation() {
-            MigrationRemediation::RunMigration => Failure::ServerMigrationRequired { log_code },
-            _ => Failure::ServerMigrationFailed { log_code },
-        }
+    } else if let Some(error) = cause.and_then(|cause| cause.downcast_ref::<StorageError>()) {
+        classify_storage_failure(error, retry_command)
     } else {
         match cause.and_then(|cause| cause.downcast_ref::<ListenerConfigError>()) {
             Some(listener) => Failure::ServerListener {
@@ -1036,8 +1034,33 @@ fn log_server_failure(error: io::Error, retry_command: Option<String>) -> Failur
     };
     let report = failure.report();
     let code = report.log_code();
-    tracing::error!(%code, %error, retryable = report.retry_safe, next = report.next_commands[0]);
+    if let Some(cause) = report.cause {
+        tracing::error!(%code, %cause, %error, retryable = report.retry_safe, next = report.next_commands[0]);
+    } else {
+        tracing::error!(%code, %error, retryable = report.retry_safe, next = report.next_commands[0]);
+    }
     failure
+}
+
+fn classify_storage_failure(error: &StorageError, retry_command: Option<String>) -> Failure {
+    use azami_server::ConnectionFailure;
+
+    let connection_failure = match error {
+        StorageError::Connect(_, cause) => *cause,
+        StorageError::InvalidUrl => ConnectionFailure::InvalidConfiguration,
+        StorageError::Migrate(_, migration) => {
+            let log_code = migration.code();
+            return match migration.remediation() {
+                MigrationRemediation::RunMigration => Failure::ServerMigrationRequired { log_code },
+                _ => Failure::ServerMigrationFailed { log_code },
+            };
+        }
+    };
+    Failure::LedgerUnavailable {
+        cause: connection_failure.code(),
+        retry_safe: connection_failure.retry_safe(),
+        retry_command,
+    }
 }
 
 #[cfg(test)]

@@ -37,6 +37,11 @@ pub enum Failure {
     ServerFailed {
         migration_required: bool,
     },
+    LedgerUnavailable {
+        cause: &'static str,
+        retry_safe: bool,
+        retry_command: Option<String>,
+    },
     ServerListener {
         log_code: &'static str,
     },
@@ -118,6 +123,9 @@ pub enum Failure {
 pub struct FailureReport<'a> {
     pub code: &'static str,
     pub message: String,
+    /// A redacted reason within the public failure code, when available.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cause: Option<&'static str>,
     /// Whether the failed operation is eligible for automatic retry.
     pub retry_safe: bool,
     /// Suggested recovery commands. Their presence does not authorize automatic retry.
@@ -194,6 +202,20 @@ impl Failure {
                 };
                 ("server_failed", false, next, 1)
             }
+            Self::LedgerUnavailable {
+                retry_safe,
+                retry_command,
+                ..
+            } => (
+                "ledger_unavailable",
+                *retry_safe,
+                if *retry_safe {
+                    retry_command.as_deref().unwrap_or("azami config explain")
+                } else {
+                    "azami config explain"
+                },
+                1,
+            ),
             Self::ServerListener { .. } | Self::ServerMigrationFailed { .. } => {
                 ("server_failed", false, "azami server --help", 1)
             }
@@ -379,6 +401,10 @@ impl Failure {
             code,
             log_code,
             message: self.message(code, language),
+            cause: match self {
+                Self::LedgerUnavailable { cause, .. } => Some(cause),
+                _ => None,
+            },
             retry_safe,
             next_commands: [next_command],
             exit_code,
@@ -400,6 +426,9 @@ impl Failure {
         match self {
             Self::InvalidMigrationOptions => "cli-error-invalid-migrate-arguments".to_owned(),
             Self::FormationFile(_) => "cli-error-formation-file".to_owned(),
+            Self::LedgerUnavailable { cause, .. } => {
+                format!("cli-error-ledger-connect-{}", cause.replace('_', "-"))
+            }
             Self::LedgerReaderRegistrationTimedOut { .. } => "cli-error-timeout".to_owned(),
             Self::ReportInput => "cli-error-report-input".to_owned(),
             Self::MissingFormationServerOrigin => {

@@ -213,6 +213,37 @@ fn hook_conflicts_offer_the_original_command_after_the_other_writer_finishes() {
 }
 
 #[test]
+fn ledger_connection_reports_preserve_classification_in_both_languages() {
+    for (cause, retry_safe, next) in [
+        (
+            "network_unreachable",
+            true,
+            "azami server --config 'fixture.toml'",
+        ),
+        ("tls_failed", false, "azami config explain"),
+        ("authentication_rejected", false, "azami config explain"),
+        ("file_inaccessible", false, "azami config explain"),
+        ("busy", true, "azami server --config 'fixture.toml'"),
+    ] {
+        let failure = Failure::LedgerUnavailable {
+            cause,
+            retry_safe,
+            retry_command: Some("azami server --config 'fixture.toml'".into()),
+        };
+        let english = failure.report();
+        let japanese = failure.terminal_report(Language::Japanese);
+        assert_ne!(english.message, japanese.message);
+        for report in [english, japanese] {
+            assert_eq!(report.code, "ledger_unavailable");
+            assert_eq!(report.cause, Some(cause));
+            assert_eq!(report.retry_safe, retry_safe);
+            assert_eq!(report.next_commands, [next]);
+            assert_eq!(report.exit_code, 1);
+        }
+    }
+}
+
+#[test]
 fn catalogs_require_the_messages_used_by_cli_failures() {
     use azami_client::RunRejection;
     use azami_i18n::{CatalogCheckError, check_catalogs};

@@ -1,6 +1,6 @@
-use crate::{MigrationFailure, compatibility};
+use crate::{ConnectionFailure, MigrationFailure, compatibility};
 use sqlx::migrate::{Migrate, Migrator};
-use sqlx::postgres::{PgConnectOptions, PgSslMode};
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use sqlx::{ConnectOptions, Connection, PgConnection, PgPool};
 use std::net::IpAddr;
 use tokio::time::Instant;
@@ -214,8 +214,74 @@ static MIGRATIONS: Migrator = sqlx::migrate!("./migrations/postgres");
     clippy::disallowed_methods,
     reason = "The PostgreSQL adapter owns its pool."
 )]
-pub(super) async fn connect(url: &str) -> Result<PgPool, sqlx::Error> {
-    PgPool::connect(url).await
+pub(super) async fn connect(url: &str) -> Result<PgPool, ConnectionFailure> {
+    let options: PgConnectOptions = url
+        .parse()
+        .map_err(|_| ConnectionFailure::InvalidConfiguration)?;
+    // The pool retries connection refusals until its deadline and masks the
+    // I/O cause. Use a single handshake to validate this deployment's settings.
+    let classify = |error| connection_failure(error, &options);
+    let connection = options.connect().await.map_err(classify)?;
+    connection.close().await.map_err(classify)?;
+    PgPoolOptions::new()
+        .connect_with(options.clone())
+        .await
+        .map_err(classify)
+}
+
+fn connection_failure(error: sqlx::Error, options: &PgConnectOptions) -> ConnectionFailure {
+    use ConnectionFailure as Cause;
+    match error {
+        sqlx::Error::Configuration(_) => Cause::InvalidConfiguration,
+        sqlx::Error::Tls(_) => Cause::TlsFailed,
+        sqlx::Error::PoolTimedOut => Cause::Timeout,
+        sqlx::Error::Database(error) => match error.code().as_deref() {
+            Some("3D000") => Cause::DatabaseMissing,
+            Some("42501") => Cause::PermissionDenied,
+            Some("53300" | "57P03") => Cause::Busy,
+            Some(code) if code.starts_with("28") => Cause::AuthenticationRejected,
+            Some("08001" | "08006" | "57P01" | "57P02") => Cause::NetworkUnreachable,
+            _ => Cause::Unknown,
+        },
+        sqlx::Error::Io(error) => postgres_io_failure(&error, options),
+        _ => Cause::Unknown,
+    }
+}
+
+fn postgres_io_failure(error: &std::io::Error, options: &PgConnectOptions) -> ConnectionFailure {
+    use ConnectionFailure as Cause;
+    use std::io::ErrorKind;
+    let uses_tls = !matches!(options.get_ssl_mode(), PgSslMode::Disable);
+    let uses_socket = options.get_socket().is_some() || options.get_host().starts_with('/');
+    match error.kind() {
+        // SQLx may pass rustls handshake I/O errors through without an
+        // Error::Tls wrapper. Rustls reports verification failures as InvalidData.
+        ErrorKind::InvalidData if uses_tls => Cause::TlsFailed,
+        ErrorKind::NotFound if uses_socket => Cause::NetworkUnreachable,
+        ErrorKind::NotFound if uses_tls => Cause::TlsFailed,
+        ErrorKind::TimedOut => Cause::Timeout,
+        ErrorKind::PermissionDenied => Cause::PermissionDenied,
+        ErrorKind::AddrNotAvailable
+        | ErrorKind::ConnectionRefused
+        | ErrorKind::ConnectionReset
+        | ErrorKind::ConnectionAborted
+        | ErrorKind::HostUnreachable
+        | ErrorKind::NetworkUnreachable
+        | ErrorKind::NetworkDown
+        | ErrorKind::NotConnected => Cause::NetworkUnreachable,
+        _ => {
+            // Rust's resolver exposes getaddrinfo failures as an unclassified
+            // I/O error. Match its fixed prefix and discard the diagnostic.
+            let diagnostic = error.to_string();
+            if diagnostic.starts_with("failed to lookup address information:")
+                || diagnostic == "could not resolve to any addresses"
+            {
+                Cause::NameResolution
+            } else {
+                Cause::Unknown
+            }
+        }
+    }
 }
 
 /// Serialize ledger writes until the caller's PostgreSQL transaction ends.
@@ -365,6 +431,18 @@ mod tests {
     use crate::{MigrationMode, Storage};
     use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
     use std::time::Duration;
+
+    #[test]
+    fn resolver_error_uses_a_redacted_connection_cause() {
+        let options = PgConnectOptions::new();
+        let error = sqlx::Error::Io(std::io::Error::other(
+            "failed to lookup address information: private-value",
+        ));
+        let cause = connection_failure(error, &options);
+        assert_eq!(cause, ConnectionFailure::NameResolution);
+        assert!(!cause.retry_safe());
+        assert!(!cause.to_string().contains("private-value"));
+    }
 
     // Use separate schemas so the ignored contract tests can share the CI database.
     #[expect(

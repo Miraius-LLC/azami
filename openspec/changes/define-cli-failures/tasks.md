@@ -8,3 +8,9 @@
 The remaining executable coverage from tasks 1.2 and 1.3 is tracked in
 [define-work-check-failures](../define-work-check-failures/tasks.md).
 The existing report type and renderer from task 1.1 stay here.
+
+## 2. Ledger connection failures
+
+- [x] 2.1 Classify startup and migration connection failures for PostgreSQL and SQLite.
+- [x] 2.2 Expose the redacted cause, retry safety, and recovery guidance in the CLI and server log.
+- [x] 2.3 Verify both backends, including authentication, TLS, reachability, and redaction.

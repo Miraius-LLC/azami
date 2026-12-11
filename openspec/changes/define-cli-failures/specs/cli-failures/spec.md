@@ -14,7 +14,7 @@ failure kind. Exit status 0 is reserved for successful outcomes.
 
 #### Scenario: Classify a failed server startup
 
-- **WHEN** the server command fails during startup
+- **WHEN** the server command fails during startup without a more specific classification
 - **THEN** the executable reports `server_failed` and exits with status 1
 
 #### Scenario: Preserve server operational logs
@@ -44,6 +44,15 @@ failure kind. Exit status 0 is reserved for successful outcomes.
 - **WHEN** startup requires a separate migration
 - **THEN** the failure report gives `azami server migrate` and directs the operator to reuse the server settings
 - **AND** the structured server log retains the storage failure code
+
+#### Scenario: Diagnose a Ledger connection failure
+
+- **WHEN** server startup or explicit migration cannot connect to its configured Ledger
+- **THEN** the executable reports `ledger_unavailable` and exits with status 1
+- **AND** the JSON diagnostic includes a stable cause and the terminal diagnostic explains the cause
+- **AND** connectivity, deadlines, and SQLite lock contention are retry-safe
+- **AND** configuration, name resolution, TLS, authentication, missing databases, inaccessible SQLite files, and unknown causes direct the operator to investigate before retrying
+- **AND** the diagnostics and server log omit the connection URL and raw driver error
 
 ### Requirement: Actionable failure reports
 

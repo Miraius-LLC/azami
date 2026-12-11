@@ -568,6 +568,151 @@ fn invalid_display_file_preserves_help_version_and_operational_failures() {
     );
 }
 
+fn assert_ledger_connection_failure(url: &str, cause: &str, retry_safe: bool) {
+    let fixture = ServerConfigFixture::new(cause);
+    let output = fixture
+        .azami()
+        .args(["--json", "server", "migrate"])
+        .env("AZAMI_DATABASE_URL", url)
+        .output()
+        .unwrap();
+    let next = if retry_safe {
+        "azami server migrate"
+    } else {
+        "azami config explain"
+    };
+    assert_ledger_diagnostic(&output, url, cause, retry_safe, next);
+}
+
+fn assert_ledger_diagnostic(
+    output: &std::process::Output,
+    url: &str,
+    cause: &str,
+    retry_safe: bool,
+    next: &str,
+) {
+    assert_eq!(output.status.code(), Some(1));
+    let diagnostic = String::from_utf8_lossy(&output.stderr);
+    assert!(diagnostic.starts_with('{'), "{diagnostic}");
+    for field in [
+        r#""code":"ledger_unavailable""#.to_owned(),
+        format!(r#""cause":{cause:?}"#),
+        format!(r#""retry_safe":{retry_safe}"#),
+        format!(r#""next_commands":[{next:?}]"#),
+    ] {
+        assert!(diagnostic.contains(&field), "{diagnostic}");
+    }
+    for stream in [&output.stdout, &output.stderr] {
+        let text = String::from_utf8_lossy(stream);
+        assert!(!text.contains("private-value"), "{text}");
+        assert!(!text.contains(url), "{text}");
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("\"code\":\"ledger_unavailable\""),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(&format!("\"cause\":\"{cause}\"")),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn sqlite_missing_ledger_file_reports_its_redacted_cause() {
+    assert_ledger_connection_failure(
+        "sqlite://private-value/missing.db?mode=rw",
+        "file_inaccessible",
+        false,
+    );
+}
+
+#[test]
+fn server_startup_reports_unavailable_ledger_before_readiness() {
+    let fixture = ServerConfigFixture::new("ledger-before-readiness");
+    let health_port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let url = "sqlite://private-value/missing.db?mode=rw";
+    let output = fixture
+        .azami()
+        .args(["--json", "server", "--listen", "127.0.0.1:7420"])
+        .env("AZAMI_HEALTH_PORT", health_port.to_string())
+        .env("AZAMI_DATABASE_URL", url)
+        .output()
+        .unwrap();
+    assert_ne!(health_port, 7420);
+    assert_ledger_diagnostic(
+        &output,
+        url,
+        "file_inaccessible",
+        false,
+        "azami config explain",
+    );
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("Server listening"));
+}
+
+#[test]
+#[ignore = "requires an isolated PostgreSQL server configured for password authentication"]
+fn postgres_ledger_authentication_failure_is_redacted() {
+    let url = if std::env::var_os("AZAMI_TEST_POSTGRES_BAD_PASSWORD_URL").is_some() {
+        azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_BAD_PASSWORD_URL")
+            .expect("expected a disposable PostgreSQL authentication fixture")
+    } else {
+        let base = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_REPORT_E2E_URL")
+            .expect("expected the disposable PostgreSQL CI database");
+        let (scheme, address) = base.split_once("://").expect("database URL scheme");
+        let (credentials, endpoint) = address.split_once('@').expect("database credentials");
+        let username = credentials.split(':').next().expect("database user");
+        format!("{scheme}://{username}:private-value@{endpoint}")
+    };
+    assert_ledger_connection_failure(&url, "authentication_rejected", false);
+}
+
+#[test]
+#[ignore = "requires an isolated PostgreSQL server with an untrusted TLS certificate"]
+fn postgres_ledger_tls_failure_is_redacted() {
+    let url = if std::env::var_os("AZAMI_TEST_POSTGRES_UNTRUSTED_TLS_URL").is_some() {
+        azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_UNTRUSTED_TLS_URL")
+            .expect("expected a disposable PostgreSQL TLS fixture")
+    } else {
+        let base = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_REPORT_E2E_URL")
+            .expect("expected the disposable PostgreSQL CI database");
+        let separator = if base.contains('?') { '&' } else { '?' };
+        format!("{base}{separator}sslmode=verify-full")
+    };
+    assert_ledger_connection_failure(&url, "tls_failed", false);
+}
+
+#[test]
+#[ignore = "requires an isolated PostgreSQL database"]
+fn postgres_ledger_missing_database_is_redacted() {
+    let url = if std::env::var_os("AZAMI_TEST_POSTGRES_MISSING_DB_URL").is_some() {
+        azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_MISSING_DB_URL")
+            .expect("expected a disposable PostgreSQL missing database fixture")
+    } else {
+        let base = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_REPORT_E2E_URL")
+            .expect("expected the disposable PostgreSQL CI database");
+        let (base, query) = base
+            .split_once('?')
+            .map_or((base.as_str(), ""), |parts| parts);
+        let (authority, _) = base.rsplit_once('/').expect("database path");
+        format!("{authority}/private-value?{query}")
+    };
+    assert_ledger_connection_failure(&url, "database_missing", false);
+}
+
+#[test]
+fn postgres_ledger_connection_refusal_is_retry_safe() {
+    assert_ledger_connection_failure(
+        "postgres://azami:private-value@127.0.0.1:0/missing?sslmode=disable",
+        "network_unreachable",
+        true,
+    );
+}
+
 #[test]
 fn rejects_api_and_health_port_conflict_before_binding() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

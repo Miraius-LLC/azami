@@ -83,6 +83,7 @@ on temporary unavailability within the
 | CLI code | Exit status | Retry safe | Next action |
 | --- | ---: | --- | --- |
 | `server_failed` | 1 | No | See `azami server --help`. If the log reports `ledger_migration_timeout`, check database connectivity and contention. Run `azami server migrate` when the diagnostic calls for an explicit migration. |
+| `ledger_unavailable` | 1 | Depends on `cause` | Check the Ledger settings or retry the supplied server command according to the cause. JSON diagnostics and server logs include the cause without exposing the URL or driver message. |
 | `invalid_arguments` | 2 | No | See the help command supplied with the diagnostic. Run help is available through `azami run panes --help`, `azami run start --help`, `azami run seat --help`, and `azami run end --help`. Status uses `azami status --help`. General and migration help are available through `azami --help` and `azami server migrate --help`. |
 | `readiness_check_failed` | 4 | Yes | See `azami server --help` and check the listener and server settings before probing again. |
 | `readiness_starting` | 16 | Yes | Wait for `Server listening`, then repeat `azami server --check-ready` with the same server settings. |
@@ -93,6 +94,17 @@ on temporary unavailability within the
 | `worker_origin_save_failed` | 78 | No | Fix the Worker configuration directory and run `azami worker recover SERVER` with the original server origin. |
 | `ledger_reader_registration_timeout` | 124 | Only when a retry command is supplied | Use the supplied command to retry server startup. Otherwise use `azami server --help` and check the settings. |
 | `worker_receipt_socket_path_too_long` | 78 | No | Shorten `XDG_RUNTIME_DIR` or unset it to use the default. The message identifies the socket path. |
+
+For `ledger_unavailable`, `network_unreachable`, `timeout`, and `busy`
+permit retrying the original server or migration command. Verify the
+endpoint, availability, or lock before retrying. For `name_resolution`,
+`tls_failed`, `authentication_rejected`, and `database_missing`, check DNS,
+TLS trust, credentials, or the database name in `database_url` or
+`AZAMI_DATABASE_URL`. For `file_inaccessible` and `permission_denied`,
+check SQLite file and directory permissions or the PostgreSQL role.
+For `invalid_configuration` and `unknown`, inspect the settings and
+database service before retrying. Diagnostic messages give the relevant
+check and keep connection credentials private.
 
 For `azami run seat`, repeat the same Run, command ID, and selection to
 recover a recorded result. The server checks the stored intent before the

@@ -22,3 +22,16 @@ Rejected arguments use the same reporting boundary.
 - Use the same classification for terminal and JSON reports.
   [Work and check failure classification](../define-work-check-failures/tasks.md)
   tracks command wiring and executable tests for the remaining categories.
+
+## Ledger connection diagnostics
+
+The storage adapter reduces driver failures to a typed cause before returning
+them. The failure report carries a stable cause, a retry classification, and a
+next command. Startup connection deadlines use the same classification.
+Neither the CLI diagnostic nor the structured server log includes the connection
+URL or raw driver error.
+
+The PostgreSQL adapter checks one authenticated connection before opening the
+pool. SQLx otherwise retries a refused connection until the pool deadline and
+loses the original cause. The probe and pool activation share the connection
+budget.
