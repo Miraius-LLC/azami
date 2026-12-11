@@ -20,8 +20,11 @@
 - [x] 2.2.1 Expose the config-side display preference lookup, with separate
   outcomes for explicit values, missing preferences, and unavailable inputs.
   Test precedence and preserve strict operational validation.
-- [ ] 2.2.2 Connect the localized CLI and picker to the display preference
-  lookup. Exercise help, version, English fallback, and OS locale selection.
+- [x] 2.2.2 Connect the localized CLI to the display preference lookup.
+  The [CLI smoke suite](../../../apps/azami/tests/cli_smoke.rs) exercises
+  localized help, help and version with unusable configuration, English
+  fallback, and OS locale selection. The picker portion moved to
+  [Herdr picker task 3.2](../add-herdr-formation-picker/tasks.md#3-render-and-localize-the-picker).
 - [x] 2.3 Read the versioned server user layer and preserve the existing
   unversioned user format, other server layers, and container port behavior.
   Test explicit deployment selection without working-directory discovery,
@@ -52,15 +55,16 @@
 
 - [x] 4.1 Discover the two repository paths at the Git root, reject duplicates,
   validate the versioned policy sections, and report repository origins.
-- [ ] 4.5 Keep presentation, communication, and artifact language independent
-  in CLI and Herdr tests. Verify that repository policy rejects a
-  presentation-language key.
 - [x] 4.7 Test versioned user policy defaults, selector/rules conflicts,
   configured and registered full-suite entry points, and the missing-suite blocker.
 - [x] 4.8.1 Add the shared config validator for Formation version 1
   `[workflow]` and test source positions and typed policy resolution.
 - [ ] 4.12 Verify operator and coordinator Member attribution and the
   visible deferred Delivery and notice when no guaranteed route exists.
+
+Task 4.5, covering CLI and Herdr language independence and rejection of
+repository presentation preferences, moved to
+[localized workflow task 1.1](../localize-formation-workflow/tasks.md#1-extend-localized-workflow-surfaces).
 
 ## Deferred after v0.0.2
 

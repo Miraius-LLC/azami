@@ -68,7 +68,10 @@ Tasks 1.2 and 1.3 carry the picker integration from
 - [ ] 3.2 Use the public localization API for English and Japanese.
   Keep picker text and mappings in the renderer. Preserve user-supplied
   Role names and pane labels, and check the dependency rules delivered
-  by `add-localized-messages`.
+  by `add-localized-messages`. Use the shared display preference lookup
+  and verify OS locale selection and English fallback in the popup.
+  This carries the picker portion of
+  [shared config task 2.2.2](../add-shared-config/tasks.md#2-consumers-and-compatibility).
 - [ ] 3.3 Check the screen in both locales and at a narrow terminal width.
   Verify focus visibility, role selection, confirmation, and readable
   recovery text when seating changes while the picker is open.

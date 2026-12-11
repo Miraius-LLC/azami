@@ -6,8 +6,12 @@ Remove `skip_specs` from `.openspec.yaml` when adding the spec delta.
   resolved repository communication and artifact policy. Preserve
   canonical agent and Formation names, user text, recorded facts,
   actor kind, and identity. Use the existing typed configuration
-  precedence. Sources: `add-localized-messages` 1.6 and the two-language
-  portion of `add-message-delivery` 3.2.
+  precedence. Check the independence of presentation, communication,
+  and artifact language in both CLI and Herdr tests. Verify that
+  repository policy rejects a presentation-language key.
+  Sources: `add-localized-messages` 1.6, the two-language portion of
+  `add-message-delivery` 3.2, and
+  [shared config task 4.5](../add-shared-config/tasks.md#4-repository-policy).
 - [ ] 1.2 Wire picker labels, prompts and feedback through the CLI
   catalog. Test both languages and preserve selected Formation
   identity and user-authored inputs. Compare terminal message identity
