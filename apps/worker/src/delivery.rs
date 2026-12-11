@@ -512,19 +512,61 @@ pub mod native_input {
         (matches.next().is_none() && &session.binding == binding).then_some(session)
     }
 
+    #[derive(Debug, thiserror::Error)]
+    pub enum HookReceiptValidationError {
+        #[error("hook evidence missing")]
+        EvidenceMissing,
+        #[error("live session observation unavailable")]
+        ObservationUnavailable,
+        #[error("hook session did not match exactly one live session")]
+        SessionMismatch,
+    }
+
     /// Accept a hook only when its raw session ID identifies one live session.
     /// The server compares that raw ID and token against the durable Bind.
     pub async fn validate_hook_receipt(
         host: &dyn WorkerHost,
         request: RecordDeliveryReceiptRequest,
     ) -> Option<RecordDeliveryReceiptRequest> {
-        let evidence = request.hook_evidence.as_option()?;
-        let sessions = host.native_sessions().await.ok()?;
+        validate_hook_receipt_with_budget(Some(host), request, Duration::from_millis(250))
+            .await
+            .ok()
+    }
+
+    /// Retry a failed observation once within the receipt budget.
+    /// A successful observation with a missing or ambiguous session is final.
+    pub async fn validate_hook_receipt_with_budget(
+        host: Option<&dyn WorkerHost>,
+        request: RecordDeliveryReceiptRequest,
+        budget: Duration,
+    ) -> Result<RecordDeliveryReceiptRequest, HookReceiptValidationError> {
+        use HookReceiptValidationError::{
+            EvidenceMissing, ObservationUnavailable, SessionMismatch,
+        };
+
+        let evidence = request.hook_evidence.as_option().ok_or(EvidenceMissing)?;
+        let host = host.ok_or(ObservationUnavailable)?;
+        let budget = budget.min(Duration::from_millis(250));
+        let deadline = Instant::now() + budget;
+        let retry_delay = Duration::from_millis(25).min(budget / 4);
+        let first_deadline = deadline - budget / 2 - retry_delay;
+        let sessions = match until(first_deadline, host.native_sessions()).await {
+            Some(Ok(sessions)) => sessions,
+            _ => {
+                tokio::time::sleep(retry_delay).await;
+                until(deadline, host.native_sessions())
+                    .await
+                    .and_then(Result::ok)
+                    .ok_or(ObservationUnavailable)?
+            }
+        };
         let mut matches = sessions
             .iter()
             .filter(|session| session.id == evidence.session_id);
-        matches.next()?;
-        matches.next().is_none().then_some(request)
+        if matches.next().is_none() || matches.next().is_some() {
+            return Err(SessionMismatch);
+        }
+        Ok(request)
     }
 
     /// Resolve one route and request its one-time permission only after Bind.
@@ -1016,6 +1058,7 @@ pub mod native_input {
             socket: Option<NativeSocket>,
             changes: AtomicUsize,
             replace_after_selection: bool,
+            fail_first_lookup: bool,
         }
 
         impl WorkerHost for Host {
@@ -1027,6 +1070,9 @@ pub mod native_input {
                 &self,
             ) -> HostFuture<'_, Result<Vec<NativeSessionIdentity>, HostUnavailable>> {
                 let read = self.changes.fetch_add(1, Ordering::Relaxed);
+                if self.fail_first_lookup && read == 0 {
+                    return Box::pin(std::future::ready(Err(HostUnavailable)));
+                }
                 let id = if self.replace_after_selection && read > 0 {
                     "replacement"
                 } else {
@@ -1113,6 +1159,7 @@ exit 1
                 socket: None,
                 changes: AtomicUsize::new(0),
                 replace_after_selection: false,
+                fail_first_lookup: false,
             };
             let catalog = runtime_catalog().unwrap();
             for _ in 0..2 {
@@ -1176,6 +1223,7 @@ exit 1
                     socket: None,
                     changes: AtomicUsize::new(0),
                     replace_after_selection: replace,
+                    fail_first_lookup: false,
                 };
                 handle_offer_with(
                     &host,
@@ -1212,6 +1260,7 @@ exit 1
                 agent: "claude",
                 changes: AtomicUsize::new(0),
                 replace_after_selection: false,
+                fail_first_lookup: false,
                 socket: Some(NativeSocket {
                     path,
                     process_id: std::process::id(),
@@ -1268,12 +1317,35 @@ exit 1
         }
 
         #[tokio::test]
+        async fn hook_receipt_rechecks_a_temporarily_unavailable_session() {
+            let host = Host {
+                agent: "codex",
+                socket: None,
+                changes: AtomicUsize::new(0),
+                replace_after_selection: false,
+                fail_first_lookup: true,
+            };
+            let request = RecordDeliveryReceiptRequest {
+                hook_evidence: DeliveryHookEvidence {
+                    session_id: SESSION.into(),
+                    token_digest: vec![7; 32],
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            };
+            assert!(validate_hook_receipt(&host, request).await.is_some());
+            assert_eq!(host.changes.load(Ordering::Relaxed), 2);
+        }
+
+        #[tokio::test]
         async fn hook_identity_preserves_only_an_exact_observed_session() {
             let host = Host {
                 agent: "codex",
                 socket: None,
                 changes: AtomicUsize::new(0),
                 replace_after_selection: false,
+                fail_first_lookup: false,
             };
             let request = |id: &str| RecordDeliveryReceiptRequest {
                 hook_evidence: DeliveryHookEvidence {
@@ -1284,11 +1356,16 @@ exit 1
                 .into(),
                 ..Default::default()
             };
-            assert!(
-                validate_hook_receipt(&host, request("replacement"))
-                    .await
-                    .is_none()
-            );
+            assert!(matches!(
+                validate_hook_receipt_with_budget(
+                    Some(&host),
+                    request("replacement"),
+                    Duration::from_millis(250),
+                )
+                .await,
+                Err(HookReceiptValidationError::SessionMismatch)
+            ));
+            assert_eq!(host.changes.load(Ordering::Relaxed), 1);
             assert!(
                 validate_hook_receipt(&host, request(BINDING))
                     .await
@@ -1913,9 +1990,13 @@ native_routes = ["session-queue", "session-socket"]
 pub mod hook_receipts {
     use std::{
         borrow::Cow,
+        ffi::OsString,
         fs::{self, File, OpenOptions},
-        io,
-        os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+        io::{self, Read as _, Write as _},
+        os::unix::{
+            ffi::{OsStrExt, OsStringExt},
+            fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+        },
         path::{Path, PathBuf},
         time::Duration,
     };
@@ -1934,6 +2015,9 @@ pub mod hook_receipts {
     };
 
     const MAX_REPORT_BYTES: usize = 8 * 1024;
+    const MAX_PROVIDER_PATH_BYTES: usize = 4096;
+    const PROVIDER_SOCKET: &str = "provider-socket";
+    const PROVIDER_SOCKET_PENDING: &str = "provider-socket.pending";
 
     /// Resolve the per-user endpoint shared by the Worker and its hooks.
     ///
@@ -2027,6 +2111,63 @@ pub mod hook_receipts {
         peer_uid(stream).is_ok_and(|peer| peer == uid)
     }
 
+    fn check_private_path(path: &Path, uid: u32, directory: bool) -> io::Result<()> {
+        let metadata = fs::symlink_metadata(path)?;
+        let expected_type = if directory {
+            metadata.is_dir()
+        } else {
+            metadata.is_file()
+        };
+        if !expected_type || metadata.uid() != uid || metadata.mode() & 0o077 != 0 {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(())
+    }
+
+    fn remove_if_present(path: &Path) -> io::Result<()> {
+        match fs::remove_file(path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
+    }
+
+    /// Read the active local Worker's configured provider socket, if published.
+    ///
+    /// # Errors
+    /// Rejects unsafe or invalid endpoint metadata.
+    pub fn active_provider_socket(receipt_socket: &Path) -> io::Result<Option<PathBuf>> {
+        let directory = receipt_socket.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        match read_active_provider_socket(directory, local_uid()?) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            result => result,
+        }
+    }
+
+    fn read_active_provider_socket(directory: &Path, uid: u32) -> io::Result<Option<PathBuf>> {
+        check_private_path(directory, uid, true)?;
+        let lock = directory.join("receipt.lock");
+        check_private_path(&lock, uid, false)?;
+        match File::open(lock)?.try_lock_shared() {
+            Ok(()) => return Ok(None),
+            Err(fs::TryLockError::WouldBlock) => {}
+            Err(fs::TryLockError::Error(error)) => return Err(error),
+        }
+        let path = directory.join(PROVIDER_SOCKET);
+        check_private_path(&path, uid, false)?;
+        let mut bytes = Vec::new();
+        File::open(path)?
+            .take((MAX_PROVIDER_PATH_BYTES + 1) as u64)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() > MAX_PROVIDER_PATH_BYTES || bytes.contains(&0) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let socket = PathBuf::from(OsString::from_vec(bytes));
+        if !socket.is_absolute() {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(Some(socket))
+    }
+
     /// An owner-only listener with one Worker process holding the endpoint.
     pub struct Listener {
         socket: UnixListener,
@@ -2046,10 +2187,7 @@ pub mod hook_receipts {
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(error) => return Err(error),
             }
-            let metadata = fs::symlink_metadata(directory)?;
-            if !metadata.is_dir() || metadata.uid() != uid || metadata.mode() & 0o077 != 0 {
-                return Err(io::ErrorKind::PermissionDenied.into());
-            }
+            check_private_path(directory, uid, true)?;
 
             let lock = OpenOptions::new()
                 .write(true)
@@ -2058,6 +2196,8 @@ pub mod hook_receipts {
                 .mode(0o600)
                 .open(directory.join("receipt.lock"))?;
             lock.try_lock()?;
+            remove_if_present(&path.with_file_name(PROVIDER_SOCKET))?;
+            remove_if_present(&path.with_file_name(PROVIDER_SOCKET_PENDING))?;
             match fs::symlink_metadata(path) {
                 Ok(metadata) if metadata.file_type().is_socket() && metadata.uid() == uid => {
                     fs::remove_file(path)?;
@@ -2075,6 +2215,26 @@ pub mod hook_receipts {
             };
             fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
             Ok(listener)
+        }
+
+        /// Publish the provider socket within the Worker's owner-only runtime directory.
+        ///
+        /// # Errors
+        /// Returns invalid paths and failures to write the endpoint metadata.
+        pub fn publish_provider_socket(&self, socket: &Path) -> io::Result<()> {
+            let socket = std::path::absolute(socket)?;
+            let bytes = socket.as_os_str().as_bytes();
+            if bytes.len() > MAX_PROVIDER_PATH_BYTES || bytes.contains(&0) {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            let pending = self.path.with_file_name(PROVIDER_SOCKET_PENDING);
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&pending)?;
+            file.write_all(bytes)?;
+            fs::rename(pending, self.path.with_file_name(PROVIDER_SOCKET))
         }
 
         /// Receive complete local hook reports and submit their protocol evidence.
@@ -2107,6 +2267,8 @@ pub mod hook_receipts {
 
     impl Drop for Listener {
         fn drop(&mut self) {
+            let _ = remove_if_present(&self.path.with_file_name(PROVIDER_SOCKET));
+            let _ = remove_if_present(&self.path.with_file_name(PROVIDER_SOCKET_PENDING));
             let _ = fs::remove_file(&self.path);
         }
     }
@@ -2218,6 +2380,18 @@ pub mod hook_receipts {
             assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
             assert!(Listener::bind(&path).is_err());
 
+            let provider_socket = root.join("herdr.sock");
+            let provider_record = path.with_file_name(PROVIDER_SOCKET);
+            listener.publish_provider_socket(&provider_socket).unwrap();
+            assert_eq!(
+                fs::metadata(&provider_record).unwrap().mode() & 0o777,
+                0o600
+            );
+            assert_eq!(
+                active_provider_socket(&path).unwrap().as_deref(),
+                Some(provider_socket.as_path())
+            );
+
             let (send, mut received) = tokio::sync::mpsc::unbounded_channel();
             let service = tokio::spawn(listener.serve(
                 Duration::from_secs(3),
@@ -2253,6 +2427,20 @@ pub mod hook_receipts {
             service.abort();
             assert!(service.await.unwrap_err().is_cancelled());
             assert!(!path.exists());
+            assert!(!provider_record.exists());
+
+            // A Worker killed without running Drop can leave the record behind.
+            let mut stale_record = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&provider_record)
+                .unwrap();
+            stale_record
+                .write_all(provider_socket.as_os_str().as_bytes())
+                .unwrap();
+            assert_eq!(active_provider_socket(&path).unwrap(), None);
+            fs::remove_file(provider_record).unwrap();
             fs::remove_file(root.join("hooks/receipt.lock")).unwrap();
             fs::remove_dir(root.join("hooks")).unwrap();
             fs::remove_dir(root).unwrap();

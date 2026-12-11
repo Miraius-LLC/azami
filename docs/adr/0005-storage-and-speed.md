@@ -41,9 +41,11 @@ reconnect within the supported version range established by the
 
 ### Ledger and retention
 
-Formation event storage and replay are currently available on SQLite.
-PostgreSQL supports connections and migrations, including with a direct
-Supabase connection. The Formation ledger operations on PostgreSQL remain
+Formation event storage and replay are implemented on SQLite and
+PostgreSQL. CI exercises both backends, including a disposable PostgreSQL
+service. PostgreSQL also supports connections and migrations over a direct
+Supabase connection. The [second-machine Worker acceptance check with
+PostgreSQL](../release/v0-0-2.md#second-machine-acceptance-status) is still
 pending.
 
 All Ledger backends follow the [Event envelope, Projection, and retention

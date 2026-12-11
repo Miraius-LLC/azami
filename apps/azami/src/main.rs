@@ -323,12 +323,18 @@ async fn configured_member_client(actor: &MemberArgs) -> Result<Client, Failure>
         provider_socket.as_deref().map(Path::new),
     )
     .map_err(worker_config_failure)?;
-    let host = azami_worker::activate_provider(
-        Some(&azami_plugin_herdr::HerdrWorkerProvider::default()),
-        &settings,
-    )
-    .map_err(|_| Failure::MemberConnection(ClientError::Unavailable))?
-    .ok_or_else(no_binding)?;
+    let provider = if settings.worker_provider_socket.is_none() {
+        let socket = azami_worker::hook_receipts::socket_path()
+            .and_then(|path| azami_worker::hook_receipts::active_provider_socket(&path))
+            .map_err(|_| Failure::MemberConnection(ClientError::Unavailable))?;
+        socket.map(azami_plugin_herdr::HerdrWorkerProvider::new)
+    } else {
+        None
+    }
+    .unwrap_or_default();
+    let host = azami_worker::activate_provider(Some(&provider), &settings)
+        .map_err(|_| Failure::MemberConnection(ClientError::Unavailable))?
+        .ok_or_else(no_binding)?;
     let deadline = std::time::Duration::from_millis(settings.unary_deadline_ms.value.get());
     let observation = tokio::time::timeout(deadline, host.observe())
         .await
@@ -526,6 +532,11 @@ async fn run_worker(
             let (hook_listener, hook_deadline) = {
                 let listener = azami_worker::hook_receipts::Listener::bind(&receipt_socket)
                     .map_err(|_| worker_failure(ClientError::InvalidConfiguration))?;
+                if let Some(socket) = &settings.worker_provider_socket {
+                    listener
+                        .publish_provider_socket(&socket.value)
+                        .map_err(|_| worker_failure(ClientError::InvalidConfiguration))?;
+                }
                 let deadline =
                     std::time::Duration::from_millis(settings.delivery_deadline_ms.value.get());
                 (listener, deadline)
@@ -537,14 +548,22 @@ async fn run_worker(
                         .receive(hook_deadline)
                         .await
                         .map_err(hook_accept_error)?;
-                    if let Some(host) = host.as_deref()
-                        && let Ok(Some(request)) = tokio::time::timeout(
-                            hook_deadline,
-                            azami_worker::native_input::validate_hook_receipt(host, request),
-                        )
-                        .await
+                    let delivery_id = request
+                        .receipt
+                        .as_option()
+                        .map(|receipt| receipt.delivery_id.clone());
+                    match azami_worker::native_input::validate_hook_receipt_with_budget(
+                        host.as_deref(),
+                        request,
+                        hook_deadline,
+                    )
+                    .await
                     {
-                        return Ok(request);
+                        Ok(request) => return Ok(request),
+                        Err(error) => {
+                            let delivery_id = delivery_id.as_deref().unwrap_or("unknown");
+                            eprintln!("Hook receipt rejected for Delivery {delivery_id}: {error}");
+                        }
                     }
                 }
                 #[cfg(not(unix))]

@@ -45,9 +45,10 @@ sequenceDiagram
 ```
 
 The server records Run Events in the Ledger and replays them to recover
-the Run's history after a restart. SQLite supports Formation Ledger
-reads and writes today. Formation Ledger support for PostgreSQL,
-including Supabase-hosted PostgreSQL, is planned.
+the Run's history after a restart. SQLite and PostgreSQL both support
+Formation Ledger reads and writes, and CI exercises both backends. The
+[second-machine Worker acceptance check](docs/release/v0-0-2.md#second-machine-acceptance-status)
+with a PostgreSQL Ledger is still pending.
 
 ## A Formation makes team roles explicit
 

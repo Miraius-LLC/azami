@@ -87,6 +87,15 @@ explanation reports its kind in `result.credential_source`. For example,
 `environment` indicates a Client credential supplied by `AZAMI_TOKEN`.
 The explanation omits the token, storage path, and credential identifier.
 
+### Share the local Herdr endpoint
+
+When the Worker has an explicit provider socket, such as `[worker].provider_socket`
+in its deployment file, Member commands use the active Worker's socket.
+Run them as the same OS user and with the same `XDG_RUNTIME_DIR` as the
+Worker. An explicit `AZAMI_WORKER_PROVIDER_SOCKET` on a Member command
+takes precedence. Without either setting the Herdr provider uses its
+usual environment and default socket lookup.
+
 ## Repository policy
 
 Put a repository file in one of these locations at the Git root:

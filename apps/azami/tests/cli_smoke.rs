@@ -3117,9 +3117,11 @@ mod worker_connection {
         impl Drop for SocketFixture {
             fn drop(&mut self) {
                 let _ = std::fs::remove_file(self.0.join("herdr/herdr.sock"));
+                let _ = std::fs::remove_file(self.0.join("herdr/deployed.sock"));
                 let _ = std::fs::remove_file(self.0.join("azami/worker-origin"));
                 let _ = std::fs::remove_file(self.0.join("azami-hooks/receipt.sock"));
                 let _ = std::fs::remove_file(self.0.join("azami-hooks/receipt.lock"));
+                let _ = std::fs::remove_file(self.0.join("azami-hooks/provider-socket"));
                 let _ = std::fs::remove_dir(self.0.join("azami-hooks"));
                 let _ = std::fs::remove_dir(self.0.join("herdr"));
                 let _ = std::fs::remove_dir(self.0.join("azami"));
@@ -3141,7 +3143,9 @@ mod worker_connection {
         )
         .unwrap();
         let socket = socket_fixture.0.join("herdr/herdr.sock");
-        let listener = UnixListener::bind(&socket).unwrap();
+        let default_listener = UnixListener::bind(&socket).unwrap();
+        let deployed = socket_fixture.0.join("herdr/deployed.sock");
+        let deployed_listener = UnixListener::bind(&deployed).unwrap();
         fixture
             .directory
             .write("worker.toml", "[worker]\nreconnect_initial_delay_ms = 10\n");
@@ -3168,7 +3172,17 @@ mod worker_connection {
             }
         }
 
-        for explicit in [true, false] {
+        for (explicit, deployment_only) in [(true, false), (false, false), (false, true)] {
+            let listener = if deployment_only {
+                let deployment = format!(
+                    "[worker]\nreconnect_initial_delay_ms = 10\nprovider_socket = {:?}\n",
+                    deployed.to_str().unwrap()
+                );
+                fixture.directory.write("worker.toml", &deployment);
+                &deployed_listener
+            } else {
+                &default_listener
+            };
             let mut command = fixture.directory.azami();
             command
                 .args(["worker", "--config", "worker.toml"])
@@ -3192,7 +3206,7 @@ mod worker_connection {
                     .unwrap();
                 assert!(request.contains("events.subscribe"), "{request}");
                 drop(not_ready);
-                subscribe(&listener).await
+                subscribe(listener).await
             };
             let subscription = tokio::select! {
                 biased;
@@ -3202,6 +3216,45 @@ mod worker_connection {
                 }
                 subscription = recovery => subscription,
             };
+            if deployment_only {
+                let mut member = fixture.directory.azami();
+                member
+                    .args([
+                        "--json",
+                        "inbox",
+                        "--run",
+                        "fixture-run",
+                        "--as-member",
+                        "member",
+                    ])
+                    .env("HERDR_PANE_ID", "pane")
+                    .env("HERDR_SOCKET_PATH", socket_fixture.0.join("absent.sock"))
+                    .env("XDG_CONFIG_HOME", &socket_fixture.0)
+                    .env("XDG_DATA_HOME", &data_home)
+                    .env("XDG_RUNTIME_DIR", &socket_fixture.0);
+                let mut output = tokio::task::spawn_blocking(move || member.output().unwrap());
+                let member_subscription = tokio::select! {
+                    result = &mut output => {
+                        panic!("Member did not contact the deployment socket: {:?}", result.unwrap());
+                    }
+                    result = timeout(Duration::from_secs(5), subscribe(listener)) => {
+                        result.expect("Member must contact the deployment socket")
+                    }
+                };
+                // The fixture has no settled agent session. The observation
+                // must reach the provider, then the existing credential guard
+                // must reject this pane.
+                let output = timeout(Duration::from_secs(5), output)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert!(
+                    String::from_utf8_lossy(&output.stderr)
+                        .contains("client_member_credential_rejected"),
+                    "{output:?}"
+                );
+                drop(member_subscription);
+            }
             // Closing the socket first could let this Worker reconnect into the next case.
             drop(worker);
             drop(subscription);
