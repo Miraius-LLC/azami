@@ -4314,6 +4314,58 @@ fn config_explain_uses_defaults_without_creating_configuration_files() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn hook_install_rejects_an_overlong_receipt_socket_before_changing_settings() {
+    let fixture = ServerConfigFixture::new("install-hooks-overlong-socket");
+    let paths = ["claude/settings.json", "codex/hooks.json"];
+    let originals = ["{\n  \"hooks\": {}\n}\n", "{ \"hooks\": {} }\n"];
+    for (path, original) in paths.into_iter().zip(originals) {
+        fixture.write(path, original);
+    }
+    let runtime = fixture.0.join("r".repeat(160));
+    for (args, message) in [
+        (
+            &["--lang", "en"][..],
+            "The Worker receipt socket path exceeds the Unix socket limit",
+        ),
+        (
+            &["--lang", "ja"][..],
+            "Worker の受領ソケットのパスが Unix ソケットの上限を超えています",
+        ),
+        (
+            &["--json"][..],
+            r#"{"code":"worker_receipt_socket_path_too_long""#,
+        ),
+    ] {
+        let output = fixture
+            .azami()
+            .args(args)
+            .args(["install", "hooks"])
+            .env("HOME", fixture.0.join("home"))
+            .env("CLAUDE_CONFIG_DIR", fixture.0.join("claude"))
+            .env("CODEX_HOME", fixture.0.join("codex"))
+            .env("XDG_RUNTIME_DIR", &runtime)
+            .output()
+            .unwrap();
+        let settings = paths.map(|path| std::fs::read_to_string(fixture.0.join(path)).unwrap());
+        assert_eq!(
+            output.status.code(),
+            Some(78),
+            "{args:?}: {output:?}, settings: {settings:?}"
+        );
+        assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
+        let diagnostic = std::str::from_utf8(&output.stderr).unwrap();
+        assert!(diagnostic.contains(message), "{diagnostic}");
+        assert!(diagnostic.contains("XDG_RUNTIME_DIR"), "{diagnostic}");
+        if args == ["--json"] {
+            assert!(diagnostic.contains(r#""retry_safe":false"#), "{diagnostic}");
+        }
+        assert_eq!(settings, originals.map(str::to_owned));
+        assert!(!runtime.exists());
+    }
+}
+
 #[test]
 #[cfg(unix)]
 fn hook_install_preserves_handlers_and_is_idempotent() {

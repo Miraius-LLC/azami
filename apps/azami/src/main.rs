@@ -310,10 +310,7 @@ async fn run(
             target: azami_cli::InstallTarget::Hooks,
         } => {
             #[cfg(unix)]
-            let socket = Some(
-                azami_worker::hook_receipts::socket_path()
-                    .map_err(|_| Failure::HookInstallFailed)?,
-            );
+            let socket = Some(validated_receipt_socket_path(Failure::HookInstallFailed)?);
             #[cfg(not(unix))]
             let socket: Option<PathBuf> = None;
             azami_cli::install_agent_hooks(socket.as_deref())
@@ -504,6 +501,17 @@ async fn configured_member_connection(
     .await
 }
 
+#[cfg(unix)]
+fn validated_receipt_socket_path(resolution_failure: Failure) -> Result<PathBuf, Failure> {
+    let path = azami_worker::hook_receipts::socket_path().map_err(|_| resolution_failure)?;
+    std::os::unix::net::SocketAddr::from_pathname(&path).map_err(|_| {
+        Failure::WorkerReceiptSocketPathTooLong {
+            path: path.to_string_lossy().into_owned(),
+        }
+    })?;
+    Ok(path)
+}
+
 async fn run_worker(
     deployment: Option<&Path>,
     action: Option<WorkerCommand>,
@@ -630,16 +638,8 @@ async fn run_worker(
         None => {
             let timing = timing()?;
             #[cfg(unix)]
-            let receipt_socket = {
-                let path = azami_worker::hook_receipts::socket_path()
-                    .map_err(|_| worker_failure(ClientError::InvalidConfiguration))?;
-                std::os::unix::net::SocketAddr::from_pathname(&path).map_err(|_| {
-                    Failure::WorkerReceiptSocketPathTooLong {
-                        path: path.to_string_lossy().into_owned(),
-                    }
-                })?;
-                path
-            };
+            let receipt_socket =
+                validated_receipt_socket_path(worker_failure(ClientError::InvalidConfiguration))?;
             apply_saved_worker_origin(&mut settings, Some(&origin_path))?;
             let origin = settings
                 .server_url
