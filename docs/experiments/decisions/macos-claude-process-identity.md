@@ -39,20 +39,35 @@ the license check. The updated workspace passed all four checks with
 
 The Linux route checks the foreground process name and finds its open
 socket before the Worker verifies the peer. The macOS route verifies the
-Herdr Claude session binding, the single foreground process, its
-kernel-reported name and start time, and the UID and PID of the connected
-socket. It only tries the observed PID-derived socket in a private
-directory owned by the Worker user. The socket's filename is a discovery
-hint and the connected peer is the authority on the remote endpoint.
+Herdr Claude session binding and the selected foreground process's
+kernel-reported name, effective UID, PID, and start time. It uses the
+PID-derived socket in a private directory owned by the Worker user.
+The Worker verifies the connected socket peer's effective UID and PID
+before writing input.
 
-These checks address misdelivery to a different user, process, or
-session, including PID reuse. The route trusts Herdr and the local user
-account that owns the Worker and Claude. Checking the executable's
-installation path would restrict supported installations without
-establishing a separate trust boundary for that account. The macOS route
-does not read the executable path.
+With two foreground processes, exactly one must resolve to an eligible
+Claude socket. The other must be a direct child of that process, share
+its effective UID, and have a start time at or after its parent's.
+The Worker uses `/usr/bin/codesign` to verify the live child's Apple
+signature and its signing identifier `com.apple.caffeinate`. The
+signature check has a one-second limit and runs only on the two-process
+path. The Worker rechecks the child's identity after verification and
+compares the two foreground observations, including the child's process
+generation. An unverified auxiliary or ambiguous foreground leaves the
+Delivery deferred.
 
-The socket layout was observed on Claude Code 2.1.341 and 2.1.345. These
-versions are diagnostic facts. Availability depends on the live session,
-matching process names from Herdr and the kernel, and the verified socket
-peer.
+The route trusts Herdr and the local user account that owns the Worker
+and Claude. A Claude installation can use any executable path that
+satisfies the runtime checks. The signature requirement identifies
+the auxiliary independently of its process name. The socket layout
+was observed on Claude Code 2.1.341 and 2.1.345. Route availability uses
+the live session, observed process identity, and verified socket peer.
+
+### Signature verification timing
+
+Measure one verification on macOS with a separate, short-lived
+`/usr/bin/caffeinate -i -t 4` child. Use the same executable, live PID,
+Apple code requirement, empty environment, working directory, and
+one-second timeout as the Worker. Record elapsed wall time and exit
+status from process invocation through completion. The sample checks
+the per-call budget. It does not estimate Delivery latency or variation.
