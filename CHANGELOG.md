@@ -63,8 +63,14 @@
   why input is unresolved or deferred and include the Operator's
   explanation for an abandonment. JSON gives stable reason codes.
 - For an unknown Claude Code Delivery outcome, status and inbox explain
-  how to approve the original message once if the target pane shows it
-  as held. See [Claude Code native Delivery approval](docs/architecture/agent-and-shell-integration.md#claude-code-native-delivery-approval).
+  how to approve the original held Message once, check Receipts if the
+  dialog may have expired, and recover the same Assignment without
+  resending based on silence. See
+  [Claude Code native Delivery approval](docs/architecture/agent-and-shell-integration.md#claude-code-native-delivery-approval).
+- Native Assignment Delivery includes the Run, recipient Member, and
+  Assignment IDs at the start of the prompt, along with a result Report
+  command that reads its body from standard input. See
+  [the first Run guide](docs/getting-started.md#start-a-formation-run).
 - Status and inbox show recorded Receipts within the caller's access.
   Receipt JSON includes the ledger Event ID, stage and source codes, and
   the observation and recording times when available. Receipts recorded
@@ -84,6 +90,9 @@
   cleanly at the start of shutdown so earlier compatible Workers can
   reconnect without upgrading at the same time.
   See [server replacement](docs/operations/server.md#replace-the-server).
+- Worker logs record connection loss, selected reconnect attempts, and
+  the elapsed time until the Delivery subscription reopens. See
+  [Worker connection diagnostics](docs/operations/server.md#read-worker-logs).
 - When the Worker reconnects after server replacement and verifies the
   same destination, the server reoffers eligible Deliveries whose input
   was never admitted. The Operator can leave the original Assignment in
@@ -127,8 +136,10 @@
   Claude Code and Codex while preserving other hooks and settings.
 - Hook installation marks Azami's handlers so later install and
   uninstall operations preserve unrelated hooks. Homebrew installs can
-  use the stable launcher so Receipts continue across upgrades. See
-  [Delivery receipt hooks](docs/architecture/agent-and-shell-integration.md#delivery-receipt-hooks).
+  use the stable launcher so Receipts continue across upgrades. Install
+  and uninstall verify legacy hook ownership against the executable
+  before changing those entries and warn when an unverified hook is
+  preserved. See [Delivery receipt hooks](docs/architecture/agent-and-shell-integration.md#delivery-receipt-hooks).
 - The installed Codex hook sends Receipts to the Worker socket selected
   at installation, even if the Codex App Server lacks the Worker's
   `XDG_RUNTIME_DIR`. Reinstall and review the hook after moving the
@@ -136,8 +147,9 @@
 - On Unix, the Worker and agent hooks use
   `$XDG_RUNTIME_DIR/azami-hooks/receipt.sock` when the runtime directory is
   absolute, or `/tmp/azami-<UID>-hooks/receipt.sock` otherwise. If the path
-  exceeds the Unix socket limit, the Worker reports it and suggests using
-  a shorter runtime directory or the default.
+  exceeds the Unix socket limit, Worker startup and `azami install hooks`
+  report it and suggest a shorter runtime directory or the default.
+  Installation checks the path before changing hook settings.
 - During a rolling ledger upgrade, the Worker stays connected when an older
   reader prevents a Delivery event from being recorded. The Worker logs the
   refusal and continues handling later deliveries and receipts.
@@ -160,6 +172,9 @@
 - The release guidance points to the CLI for Run setup and seating
   while the Herdr Formation picker is unavailable. See
   [starting a Formation Run](docs/getting-started.md#start-a-formation-run).
+- Formation help shows Member status with `--as-member`, Assignment
+  summaries and repeatable acceptance conditions, report lookup, and
+  command ID examples for recovering uncertain results.
 - Protocol incompatibility diagnostics direct you to compare versions
   and update through the original installation channel. See
   [installation and updates](docs/conventions/cli.md#installation-and-updates).
@@ -198,7 +213,9 @@
   as `ledger_unavailable` with a typed cause and retry guidance. The
   diagnostic keeps the database URL and credentials private. Migration
   failures use specific codes and recovery steps, and suggested commands
-  preserve the selected `--config` path. See
+  preserve the deployment file selected by `--config` or `AZAMI_CONFIG`
+  and instruct users to restore any original `AZAMI_DATABASE_URL`
+  override without printing its value. See
   [failure codes and recovery](docs/conventions/cli.md#failure-codes-and-recovery).
 - Startup and explicit migration reject a restored SQLite or PostgreSQL
   Ledger whose Event table is missing despite an applied migration. Use
@@ -210,9 +227,16 @@
 
 ### Documentation and development
 
-- The [README diagrams](README.md#how-a-formation-works) show the server,
-  Ledger, and Worker topology. Contributors can regenerate or verify the
-  diagrams with [`cargo xtask figures`](docs/development.md#regenerate-figures).
+- The [README](README.md#one-formation-across-many-machines) shows how
+  Workers on several machines join one Formation through a shared Ledger
+  and links the live cross-machine Run and server replacement evidence.
+  Contributors can regenerate the figures with
+  [`cargo xtask figures`](docs/development.md#regenerate-figures).
+- The [agent setup guide](docs/getting-started.md#enroll-and-start-a-worker)
+  describes Claude Code inbound choices and links the
+  [`crossSessionInbound` policy and Receipt checks](docs/architecture/agent-and-shell-integration.md#claude-code-native-delivery-approval).
+- Public documentation uses [Azami as the product name](docs/conventions/naming.md),
+  with lowercase spelling for commands, crate names, and paths.
 - The repository uses develop-tools 0.6.32 and excludes generated protocol
   bindings from filename checks. See the
   [repository tooling configuration](.config/develop-tools.json).
