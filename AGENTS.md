@@ -1,4 +1,4 @@
-# AGENTS.md — azami
+# AGENTS.md — Azami
 
 Use this file for repository-wide working rules and the
 [documentation index](docs/README.md) to find detailed references.
@@ -9,7 +9,7 @@ and verification procedures.
 
 ## Project overview
 
-azami is an MIT-licensed project for developers who coordinate coding
+Azami is an MIT-licensed project for developers who coordinate coding
 agents. Formation is the first feature. A coordinator gives Members
 bounded Assignments in a Run and receives their reports. Keep the
 workflow understandable to people and predictable to automation.
@@ -43,7 +43,7 @@ users can follow it without environment overrides or manual workarounds.
   files.
 - Keep verification effective. Preserve the coverage of existing checks
   when changing them. Add safeguards only to prevent real harm to people
-  using or upgrading azami. Match their cost to the operation's frequency
+  using or upgrading Azami. Match their cost to the operation's frequency
   and reversibility. Reuse the caller's established authority and verified
   context, such as the selected Run, for routine actions. Guard rare,
   hard-to-reverse actions at the point where they take effect. Report what

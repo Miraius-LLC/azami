@@ -1,6 +1,6 @@
 # Orchestration references
 
-This survey compares public implementations against the boundaries azami needs
+This survey compares public implementations against the boundaries Azami needs
 for Formation, session lifecycle, extensions, and remote clients. Commit dates
 are the committer dates recorded by Git. Each license identifier comes from
 the root license file at that revision. Implementation and test observations
@@ -8,7 +8,7 @@ come from reading the pinned source. No upstream builds, tests, or services
 were run. A test observation describes what the test asserts.
 
 The dispositions refer to design ideas. **Adopt** means use the idea in
-azami's own design. **Adapt** means change the idea to fit azami's contracts.
+Azami's own design. **Adapt** means change the idea to fit Azami's contracts.
 **Reference only** identifies a comparison point. **Reject** excludes a
 specific design from the proposed scope.
 
@@ -238,7 +238,7 @@ its tab. [`README.md`](https://github.com/nwiizo/ccswarm/blob/2d4f7c7434e1ac1280
 [`crates/ccswarm/src/session/herdr.rs`](https://github.com/nwiizo/ccswarm/blob/2d4f7c7434e1ac1280a8dfb808ae32885803759a/crates/ccswarm/src/session/herdr.rs)
 
 **Azami application — adapt.** Use a thin Herdr manifest and typed adapter for
-panes azami creates. Bind delivery to the current attachment. Keep an
+panes Azami creates. Bind delivery to the current attachment. Keep an
 interactive pane's lifecycle separate from a transient stage tab and require
 explicit ownership before closing it.
 

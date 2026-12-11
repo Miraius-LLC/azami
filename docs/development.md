@@ -2,7 +2,7 @@
 
 ## Set up and check a checkout
 
-Install Git, mise, rustup, and a native linker. From the root of a fresh azami
+Install Git, mise, rustup, and a native linker. From the root of a fresh Azami
 checkout, run these commands in order:
 
 ```sh

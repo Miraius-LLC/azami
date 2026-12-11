@@ -136,7 +136,7 @@ use JSON-RPC errors.
 
 ### Requirement: Use the shared central server client
 
-The MCP endpoint SHALL use the same azami client connection and
+The MCP endpoint SHALL use the same Azami client connection and
 authorization path as the CLI. It SHALL keep credentials out of tool
 arguments and results, and keep stdout reserved for MCP protocol traffic.
 

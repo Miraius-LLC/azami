@@ -39,7 +39,7 @@ reports and the design for reservations, placement, and queuing.
 Phase 1 supports Claude Code and Codex. Use the bundled Herdr integration
 to attach Members to existing agent sessions in Herdr panes. Add pane
 spawning after attachment works. Spawning is a prerequisite for recycling
-sessions through azami. [ADR 0006](0006-plugins.md) defines the bundled
+sessions through Azami. [ADR 0006](0006-plugins.md) defines the bundled
 plugin contract.
 
 The Phase 1 shipping design records Candidate revisions and review evidence
@@ -56,7 +56,7 @@ for selectors, the full-suite fallback, and evidence recording. See
 that policy in Candidate acceptance.
 
 Plugins define other compute workloads, such as running matches or
-training models. azami provides resource reservations, leases, and process
+training models. Azami provides resource reservations, leases, and process
 placement. The plugin owns the job's meaning and results.
 [Nodes and checks](../architecture/nodes-and-checks.md) describes the
 resource boundary, and [ADR 0006](0006-plugins.md) defines the extension
@@ -72,7 +72,7 @@ this milestone.
 
 | Check | Passing evidence |
 | --- | --- |
-| Start the Run | azami validates a TOML Formation and records one Run for it. |
+| Start the Run | Azami validates a TOML Formation and records one Run for it. |
 | Connect the Nodes | One x86-64 Linux Node and two Arm64 macOS Nodes register with the same server. The ledger contains a resource report for each Worker handshake. |
 | Seat the coordinator and Members | In the same Run, attach to existing agent sessions in Herdr panes and seat at least one Member on each of the three Nodes. The seating records show a Member in the coordinator Role and Members using both Claude Code and Codex. |
 | Deliver work and report back | Deliver an Assignment across Nodes and verify both Claude Code and Codex native routes. For each route, the ledger records dispatch and matching agent-hook evidence of turn start. Record a pane-handoff Receipt when Worker evidence establishes it. A Member's report reaches the coordinator and is recorded against the Assignment. |
@@ -99,7 +99,7 @@ Before the first public release, pass the run checks above and complete this aud
 - **Run all agents on the server.** This simplifies placement. It also makes
   one computer supply all compute and leaves remote interactive sessions
   outside the shared Run.
-- **Classify changes in azami.** Common rules could simplify initial setup.
+- **Classify changes in Azami.** Common rules could simplify initial setup.
   Repositories have different entry points and dependencies, so a shared
   classification would miss distinctions that each repository can express.
 - **Automate merging in Phase 1.** This would complete more of the shipping

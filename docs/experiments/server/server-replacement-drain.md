@@ -59,7 +59,7 @@ work started by the fixture. The readiness probe retries every 20 ms
 after a failed attempt. SQLite was bundled SQLite 3.54.1. PostgreSQL
 was 19.0 over an isolated Unix socket.
 
-| Condition | Build commit | azami binary SHA-256 |
+| Condition | Build commit | Azami binary SHA-256 |
 | --- | --- | --- |
 | A, 9 s | `2790dc28899249e9790ae240ade0c888e2547b60` | `1e4fb06ed93a2c3e4d89a8bbcc54a2e895f2218337a8b08b22080ddfaff231f6` |
 | B, 2 s | `46518511f02f91098ddcff8c21a97dc618598965` | `63726bcd9588b0cdb34c97f95873e25cfb89d2be5d46762f95a669f5fcf94196` |

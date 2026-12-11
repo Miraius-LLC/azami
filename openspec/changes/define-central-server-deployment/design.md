@@ -37,7 +37,7 @@ in the image. The host supplies a compatible container runtime. Deployment
 inputs supply settings, credentials, and access to external PostgreSQL.
 Accept those inputs through environment variables and configuration files
 whose sources are chosen by the deployment. The image owns any paths that
-its process uses inside the container. Server startup requires no azami
+its process uses inside the container. Server startup requires no Azami
 tools or services installed on the host.
 
 ### Resolve settings before starting the server
@@ -68,7 +68,7 @@ with a one-second deadline. The probe returns 503 during initialization or
 shutdown, or when the query fails or times out. A later request can succeed
 when connectivity returns. Liveness stays independent of the pool.
 
-The API listener authenticates requests and terminates TLS inside azami
+The API listener authenticates requests and terminates TLS inside Azami
 on non-loopback addresses. Follow
 [ADR 0003](../../../docs/adr/0003-protocol-transport-and-auth.md) for
 certificates, including on a tailnet. Compose publishes only the API port.
@@ -101,9 +101,9 @@ published host IP and port independently of the internal API port. The
 health port stays inside the container.
 
 Use a publicly trusted certificate for the client-facing hostname and
-terminate TLS in azami. A TCP forwarder can pass the TLS connection through
+terminate TLS in Azami. A TCP forwarder can pass the TLS connection through
 without handling credentials. The deployment operator renews the certificate
-and restarts azami to load the renewed files.
+and restarts Azami to load the renewed files.
 
 ### Verify images before publishing
 
@@ -146,7 +146,7 @@ budget. Treat unclassified migrations and migrations that raise the minimum
 compatible generation as requiring the separate command. Exit unready with
 instructions to run that command if the lock or migration plan cannot fit.
 
-For a new database with no azami tables, migration history, or compatibility
+For a new database with no Azami tables, migration history, or compatibility
 record, validate the fresh database migration plan under the same lock.
 Audit its startup bound separately from the upgrade plan, since it has
 no existing records to backfill. Include steps that would raise the minimum

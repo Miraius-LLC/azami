@@ -2,7 +2,7 @@
 
 ## Context
 
-[ADR 0001](0001-architecture.md) sets the initial architecture for azami.
+[ADR 0001](0001-architecture.md) sets the initial architecture for Azami.
 This ADR defines the repository layout and responsibility boundaries.
 
 The central API routes requests through shared Formation use cases so that

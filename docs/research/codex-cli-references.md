@@ -5,7 +5,7 @@ that ships it. The reference is [`rust-v0.174.0`][release], at commit
 [`2d42293d1d32079068f1e4ed8aa70fdbf146ec01`][commit]. All source links
 are pinned to that commit. Observations come from static inspection.
 No Codex binaries, installers, release jobs, or network services were
-exercised. The azami recommendations are design options.
+exercised. The Azami recommendations are design options.
 
 ## Authentication and credential storage
 
@@ -23,7 +23,7 @@ input is enabled and API-key authentication is permitted.
 [`codex-rs/login/src/auth/manager.rs`][auth-manager],
 [`codex-rs/cli/src/login.rs`][login].
 
-**azami — adopt the storage pattern with different defaults.** Keep
+**Azami — adopt the storage pattern with different defaults.** Keep
 Auto as the default for client credentials. Use the keyring when
 available and atomically replace a private `0600` file on Unix when
 fallback is necessary. Keep the separate Worker file path and the
@@ -31,7 +31,7 @@ client and Worker token scopes defined in [ADR 0003][azami-protocol].
 Pairing should work without an environment variable. Standard input
 and an optional environment input serve non-interactive clients.
 Keep tokens out of arguments, errors, and logs. A file-first default
-would conflict with azami's Auto policy.
+would conflict with Azami's Auto policy.
 
 ## Install detection and updates
 
@@ -54,7 +54,7 @@ startup check.
 [`scripts/install/install.sh`][installer],
 [`codex-rs/tui/src/updates.rs`][updates].
 
-**azami — adopt channel-aware updates and verified activation.** Use the
+**Azami — adopt channel-aware updates and verified activation.** Use the
 resolved executable path and installation layout to identify Homebrew,
 mise, or a managed direct installation. Treat an uncertain match as
 unknown so that it cannot overwrite a managed binary. Keep the previous
@@ -62,7 +62,7 @@ selection on verification or staging failure. Preserve the 20-hour cache
 and keep checks silent and off the command path in non-interactive use
 and CI. For Homebrew and mise, show the package manager's update command.
 For a managed direct installation, verify the checksum before switching
-`current` atomically. Running the package manager from azami, adding an
+`current` atomically. Running the package manager from Azami, adding an
 npm channel, or relying on a user-supplied channel marker would diverge
 from the current update and distribution policy.
 
@@ -80,8 +80,8 @@ Strict validation can report an unknown key with its source location.
 [`codex-rs/config/src/state.rs`][config-state],
 [`codex-rs/config/src/strict_config.rs`][strict].
 
-**azami — adopt per-key provenance.** Report the effective value and
-its source in `azami config explain`, redacting secrets. Keep azami's
+**Azami — adopt per-key provenance.** Report the effective value and
+its source in `azami config explain`, redacting secrets. Keep Azami's
 four layers in order from system to user to project to environment and
 flags. Reject unknown keys with the TOML location by default. Limit
 project settings to keys the project can legitimately control.
@@ -100,7 +100,7 @@ startup file.
 [`codex-rs/cli/src/main.rs`][cli],
 [`scripts/install/install.sh`][installer].
 
-**azami — adopt a shared command specification.** Generate help and
+**Azami — adopt a shared command specification.** Generate help and
 static Bash and Zsh completions from the same specification as the
 parser. Check the generated surface against command behavior. Keep
 completion distribution in the Homebrew formula and leave shell files
@@ -125,13 +125,13 @@ the command, working directory, reason, and requested permissions.
 [`codex-rs/sandboxing/src/manager.rs`][sandbox],
 [`codex-rs/app-server-protocol/src/protocol/v2/item.rs`][approval].
 
-**azami — adopt explicit permission decisions.** Keep authorization
-for azami operations separate from isolation of commands run by an agent.
+**Azami — adopt explicit permission decisions.** Keep authorization
+for Azami operations separate from isolation of commands run by an agent.
 The server decides whether an operation is allowed or requires approval.
 Present the action and scope to a human when required. A non-interactive
 caller should receive a typed denial or approval-required result with
 the next supported action. Defer a general-purpose command sandbox until
-azami owns execution that needs its own isolation. A repository setting
+Azami owns execution that needs its own isolation. A repository setting
 should have no authority to grant itself more privileges.
 
 ## Telemetry and consent
@@ -146,7 +146,7 @@ response, and assessment content logging default to off.
 [`codex-rs/core/config.schema.json`][config-schema],
 [`codex-rs/app-server/src/analytics_utils.rs`][analytics].
 
-**azami — adopt separate controls and defer product telemetry.** Keep
+**Azami — adopt separate controls and defer product telemetry.** Keep
 the local operational ledger independent of outbound telemetry. Make
 operator-configured export opt-in, with explicit destination and scope.
 Keep prompts, Message bodies, and credentials out of exported telemetry
@@ -169,14 +169,14 @@ carry the child process exit status separately.
 [`codex-rs/exec/src/exec_events.rs`][exec-events],
 [`codex-rs/exec/src/event_processor_with_jsonl_output.rs`][exec-json].
 
-**azami — adopt distinct channels for human and machine output.** Keep
+**Azami — adopt distinct channels for human and machine output.** Keep
 human diagnostics on standard error and return a stable enum, retry
 safety, and the next supported action in JSON. Give failure categories
 distinct process exit statuses, including an error applying to the
 invocation itself, and keep a child's exit status as result data. For
 example, an interrupted check and a completed failing check need different
 retry decisions. A single status 1 and a message-only JSON error would
-conflict with azami's CLI contract.
+conflict with Azami's CLI contract.
 
 ## Release construction and publication
 
@@ -192,7 +192,7 @@ after the release job succeeds.
 [`.github/scripts/publish-github-release.sh`][publish-script],
 [`scripts/install/install.sh`][installer].
 
-**azami — adopt one verified artifact set per version.** Build first for
+**Azami — adopt one verified artifact set per version.** Build first for
 x86-64 Linux and arm64 macOS. Use standard Rust target triples in asset
 names so mise can resolve the downloads. Publish a checksum manifest
 with the direct-install archives and generate the Homebrew formula in

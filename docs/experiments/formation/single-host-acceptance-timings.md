@@ -15,7 +15,7 @@ isolated.
 
 | Condition | Record before the run |
 | --- | --- |
-| Revision and tools | Acceptance revision, azami build profile, Rust toolchain, OS, CPU and architecture, Herdr and agent runtime versions |
+| Revision and tools | Acceptance revision, Azami build profile, Rust toolchain, OS, CPU and architecture, Herdr and agent runtime versions |
 | Resources | Resource limits, other load, cache state, concurrency, and any restarts |
 | Fixture | Formation fixture or generation steps, digest of the shareable inputs, seed if used, and the scenario and pane aliases |
 | Sampling | Warm-up count, planned measured attempts per command or delivery scenario, and the timeout and stop conditions |

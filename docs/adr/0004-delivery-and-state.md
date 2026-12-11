@@ -136,7 +136,7 @@ availability.
    runs. Events, digests, and command result ranges remain available, and a
    matching command retry does not restore the body. General Message and
    failure-reason retention are planned.
-10. **Versions at run start.** Record the azami version, Formation
+10. **Versions at run start.** Record the Azami version, Formation
     definition digest, and policy version for before-and-after comparisons.
 
 The append-only event table is the source of truth. Update current-state

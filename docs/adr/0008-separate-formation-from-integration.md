@@ -47,7 +47,7 @@ the identity of the Member and the rationale for the Assignment.
 
 ### Candidate acceptance and roles
 
-azami evaluates the
+Azami evaluates the
 [repository policy](../configuration.md#repository-policy) for required
 checks, CI, and independent review. This policy also defines check
 selection and supersedes the separate verification file in the original
@@ -74,7 +74,7 @@ locks apply only to the user's own CLI or picker actions.
 
 The Shipper Role is a Formation Role. An agent or an automated service
 can occupy it as a Member. In the planned manual workflow, a Shipper
-Member performs Integration. azami records the Candidate, check results,
+Member performs Integration. Azami records the Candidate, check results,
 and verified landing in the Ledger. The separate Integration domain
 is deferred. The manual workflow requires fast-forward merges or merge
 commits so the Candidate head remains in the target's history.
@@ -92,7 +92,7 @@ and will have a separate configuration key.
 - Represent ordinary queue waiting separately from a stop that needs
   intervention. Notify only for stops that need attention. Limit a stop
   to the affected target and candidates whose dependencies require it.
-- Obtain check, already-integrated, and landing evidence through azami.
+- Obtain check, already-integrated, and landing evidence through Azami.
   Use Git ancestry to verify whether the Candidate head is already in the
   target's history. Record the verified target revision in the Ledger.
 - Keep the reviewed `base..head` range distinct from the revision prepared

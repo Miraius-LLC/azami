@@ -11,7 +11,7 @@ reason = "Use the published BSD process start time through a typed API that chec
 The Worker checks the socket peer's effective UID and PID using the existing
 `nix` dependency. The standard library and `nix` 0.29.0 do not expose an
 external process's start time. The existing `libc` binding would require
-unsafe code in azami. Darwin's process unique identifier is a private API.
+unsafe code in Azami. Darwin's process unique identifier is a private API.
 
 [`proc_pidinfo` 0.1.4](https://docs.rs/crate/proc_pidinfo/0.1.4) exposes
 `PROC_PIDTBSDINFO` through a typed wrapper that rejects short responses.

@@ -10,7 +10,7 @@ through Delivery, Member reporting, and coordinator closure.
 ### Requirement: Start a Run from a TOML Formation
 
 The server SHALL validate a TOML Formation before starting a Run. Each
-successful start SHALL record the Formation definition digest, azami
+successful start SHALL record the Formation definition digest, Azami
 version, and policy version with the Run.
 
 #### Scenario: Start a valid Formation

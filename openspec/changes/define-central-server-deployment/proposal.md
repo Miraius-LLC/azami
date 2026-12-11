@@ -14,7 +14,7 @@ the server and its ledger across upgrades explicit.
   secondary path.
 - Give both paths one server command, one TOML configuration with an environment
   overlay, and a common contract for health, ports, logs, and service identity.
-- Require API authentication and terminate TLS in azami on non-loopback API
+- Require API authentication and terminate TLS in Azami on non-loopback API
   listeners. Give both deployment paths a separate loopback-only health
   listener with its own configurable port. Compose uses that listener for
   its healthcheck. Prometheus scrapes readiness and ledger probe metrics there.
@@ -48,5 +48,5 @@ and systemd packaging.
 
 ## Open Questions
 
-- Should azami accept h2c behind a TLS-terminating proxy? Decide after
+- Should Azami accept h2c behind a TLS-terminating proxy? Decide after
   measuring gRPC traffic through a proxy on a VM.

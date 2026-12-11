@@ -1,7 +1,7 @@
 # Live Formation with server replacement
 
 On December 12, 2026, a coordinator agent assigned two implementation
-tasks to agents on Linux and macOS through a central azami server. The
+tasks to agents on Linux and macOS through a central Azami server. The
 coordinator read their reports and closed both Assignments after a live
 server replacement. The Operator ended the Run.
 

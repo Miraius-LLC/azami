@@ -1,11 +1,11 @@
 # Getting started
 
-Install azami, start a local SQLite server, enroll a Worker, and seat a
+Install Azami, start a local SQLite server, enroll a Worker, and seat a
 Member in a Formation Run.
 
-## Install azami
+## Install Azami
 
-The steps below require azami v0.0.2 or later. Choose the corresponding
+The steps below require Azami v0.0.2 or later. Choose the corresponding
 [release archive for your platform](release.md#release-assets) when available.
 Verify its checksum, extract it, and place the executable on your
 `PATH`. Run `azami --version` to confirm which build you are using.

@@ -11,7 +11,7 @@
 - [ ] 0.2 Provide a CLI-guided trust export and import. Export the configured
   public CA certificate and exact HTTPS origin from the server side.
   Document trusted transfer and show the origin during import. Store the
-  imported CA through azami so users can complete join without searching
+  imported CA through Azami so users can complete join without searching
   for certificate files or editing a system trust store. Exclude private
   keys and enrollment secrets from the trust package.
 - [ ] 0.3 Resolve imported trust for the exact HTTPS origin on Worker join

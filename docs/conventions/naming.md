@@ -1,5 +1,11 @@
 # Naming conventions
 
+## Product name
+
+Write Azami in prose, headings, and link labels, including changelog
+entries. Keep `azami` lowercase in commands, CLI output, crate names, paths,
+code, configuration keys, logs, and URLs.
+
 ## Files, directories, and crates
 
 Use lowercase kebab-case for file and directory names by default. A single word

@@ -170,7 +170,7 @@ ports.
    ```
 
    Transfer the one-time pairing input to the Worker securely.
-3. On the second machine, install azami and
+3. On the second machine, install Azami and
    [prepare the agent and Herdr](../getting-started.md#enroll-and-start-a-worker).
    Set `origin` in the Worker terminal to the same HTTPS origin. Run
    `azami worker join "$origin"` and give the pairing input on standard
@@ -289,7 +289,7 @@ image reference.
 The default host bind makes the API available to a local forwarder. To
 expose it directly to authorized remote clients, set `AZAMI_API_HOST` to
 the host IP on the intended network. An external TCP forwarder can pass
-TLS through to azami, preserving certificate validation, HTTP/2 ALPN, and
+TLS through to Azami, preserving certificate validation, HTTP/2 ALPN, and
 bearer authentication. Tailscale Serve in raw TCP forwarding mode is one
 example. The host operator is responsible for obtaining and renewing the
 certificate, preserving key permissions, and restarting the server to load

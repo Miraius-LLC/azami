@@ -3,7 +3,7 @@ date = "2026-12-07"
 area = "Agent runtime"
 title = "Bundle two versioned agent runtime definitions"
 status = "Adopted"
-experiment = "Compare public agent and extension declarations with pre-release azami design snapshot b3e674d, then parse two versioned TOML fixtures in a standalone Rust crate."
+experiment = "Compare public agent and extension declarations with pre-release Azami design snapshot b3e674d, then parse two versioned TOML fixtures in a standalone Rust crate."
 result = "Nine tests passed for the initial scalar-route prototype. The accepted ordered route and host alias contract extends that prototype. Performance: not measured."
 reason = "Bundle ordered native route candidates and optional host aliases so the Worker resolves typed routes and runtime identity from definitions. Adapters verify the session and perform delivery."
 +++
@@ -29,16 +29,16 @@ whitespace-only required identity fields. Programmatic construction goes
 through the same normalization and validation with `build`. These are source
 observations from `src/manifest/mod.rs`. [Manifest API](https://docs.rs/agentplane/latest/agentplane/manifest/struct.Manifest.html) · [Published 0.62.0 source archive](https://static.crates.io/crates/agentplane/agentplane-0.62.0.crate)
 
-| Feature | Recommendation for azami |
+| Feature | Recommendation for Azami |
 | --- | --- |
 | Envelope and version | Use a required integer `version = 1`, matching the Formation file. A dedicated loader already determines the document kind. Add a kind discriminator if the same loader later accepts different kinds. Read the version before validating the v1 fields so future fields can produce an unsupported-version diagnostic. |
 | Strict shape and nonblank values | Adopt `deny_unknown_fields` for each typed structure and separate semantic validation for supported versions, valid unique IDs, and nonblank product names. Typos should fail at load time. Unknown delivery variants also fail. |
 | Generated JSON Schema | agentplane derives a Draft 7 schema via Schemars for editor feedback. Its parser still enforces semantic rules. For two bundled fixtures, start with the Serde types, examples, and executable tests. Generate a schema from the same types when users can author files. Cross-file ID uniqueness and runtime availability still require application checks. |
-| Content digest | agentplane hashes a normalized canonical JSON representation and uses per-document digests for pinning and audit. Defer a digest for azami's compiled-in metadata. The azami release identifies the bundled inputs. Revisit if independently updated definitions need to be pinned or audited, and then specify canonicalization. |
+| Content digest | agentplane hashes a normalized canonical JSON representation and uses per-document digests for pinning and audit. Defer a digest for Azami's compiled-in metadata. The Azami release identifies the bundled inputs. Revisit if independently updated definitions need to be pinned or audited, and then specify canonicalization. |
 | Multiple documents | agentplane's `parse_all` handles YAML documents separated by `---`, validates each, and rejects repeated names. `parse_each` collects individually sourced definitions and checks name uniqueness. Adopt the one-source-per-ID pattern and duplicate-ID check. Two embedded TOML files need neither a multi-document grammar nor a bundle manifest. |
 
 agentplane's model, tool, budget, and policy grants belong to its execution
-contract. azami's definition supplies runtime identity and ordered native
+contract. Azami's definition supplies runtime identity and ordered native
 route candidates for the Worker to consider at handoff time.
 
 ### Other precedents
@@ -49,7 +49,7 @@ route candidates for the Worker to consider at handoff time.
 | MCP server declaration | The Registry `server.json` declares a publisher-scoped name, package version, schema, and install or remote endpoints. MCP `initialize` separately negotiates protocol version and capabilities and exchanges implementation information. Keep declaration format, installed product version, and live capability evidence separate. [Registry format](https://github.com/modelcontextprotocol/registry/blob/main/docs/reference/server-json/generic-server-json.md) · [MCP initialization](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle#initialization) |
 | agmsg | Registration identifies a recipient by team and agent name, with projects stored as registration metadata. The same name can follow a recipient across projects. This is an addressing identity that belongs at the Formation or session boundary. [agmsg team operations](https://github.com/fujibee/agmsg/blob/main/docs/teams.md#how-identity-works) |
 | agent-bus | This Rust broker addresses registrations as `team/alias` and accepts an optional card, including for ephemeral guests. Alias and card describe a mailbox registration. Runtime family IDs should still match across all registrations that use the same runtime. [agent-bus commands and identity](https://github.com/tanguc/agent-bus#commands) |
-| Herdr | Herdr associates a foreground process with an agent and uses integration status or per-agent screen rules. Wrapper identity can be hinted with `HERDR_AGENT`. Its bundled detection manifests have their own update and override lifecycle. Map Herdr's structured agent identity, such as `claude` or `codex`, to the azami runtime ID at the integration boundary. azami follows the public OpenRPC and OSC 7501 contract in ADR 0005 and leaves screen rules to Herdr. [Herdr agent detection](https://herdr.dev/tui/docs/agents/#how-status-works) · [ADR 0005](../../adr/0005-storage-and-speed.md) |
+| Herdr | Herdr associates a foreground process with an agent and uses integration status or per-agent screen rules. Wrapper identity can be hinted with `HERDR_AGENT`. Its bundled detection manifests have their own update and override lifecycle. Map Herdr's structured agent identity, such as `claude` or `codex`, to the Azami runtime ID at the integration boundary. Azami follows the public OpenRPC and OSC 7501 contract in ADR 0005 and leaves screen rules to Herdr. [Herdr agent detection](https://herdr.dev/tui/docs/agents/#how-status-works) · [ADR 0005](../../adr/0005-storage-and-speed.md) |
 | Zed Rust extension API | Zed uses one `extension.toml` per extension with distinct `id`, `name`, release `version`, and `schema_version`. This supports a small typed TOML declaration and separate version concepts. Its author attribution, repository, Wasm package, and extension version belong to a distributable plugin. [Zed extension manifest](https://zed.dev/docs/extensions/developing-extensions#directory-structure-of-a-zed-extension) · [Rust extension API](https://docs.rs/crate/zed_extension_api/latest/source/README.md) |
 
 ## Definition fields and boundaries
@@ -109,7 +109,7 @@ surface Herdr's observations. The Herdr plugin and the shared server
 client remain independent of the runtime crate. The Worker resolves agent
 identity and adapters at the host boundary. [Application boundaries](../../adr/0002-layout-and-boundaries.md) · [Plugin contracts](../../adr/0006-plugins.md)
 
-Users install and update their agent CLI. azami records an observed version
+Users install and update their agent CLI. Azami records an observed version
 and its source solely for diagnostics. The adapter can obtain the version
 from a supported handshake tied to the session or from `--version` on a
 verified executable. A default executable on `PATH` identifies only that

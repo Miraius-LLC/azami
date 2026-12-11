@@ -240,7 +240,7 @@
 
 - **Reduce SQLite ledger replay overhead (2026-12-07/⏳)**: Decode selected columns by position to reduce the work of reading events before replay.
 
-- **Publish release archives and checksums (2026-12-07/⏳)**: Download the azami executable for x86-64 Linux or Apple silicon macOS and verify its SHA-256 checksum.
+- **Publish release archives and checksums (2026-12-07/⏳)**: Download the Azami executable for x86-64 Linux or Apple silicon macOS and verify its SHA-256 checksum.
 
 - **Validate ledger migrations before startup (2026-12-07/⏳)**: Inspect ledger metadata before writing, apply eligible migrations, and report when a migration needs explicit execution.
 
@@ -262,6 +262,6 @@
 
 - **Add the central server container (2026-12-07/⏳)**: Run the server in the reference Docker Compose deployment with PostgreSQL.
 
-- **Assemble one azami executable (2026-12-06/⏳)**: Use one command line for server startup, migration, and help.
+- **Assemble one Azami executable (2026-12-06/⏳)**: Use one command line for server startup, migration, and help.
 
 - **Connect to SQLite and PostgreSQL (2026-12-06/⏳)**: Use one configured database per deployment, including a direct PostgreSQL connection for Supabase.

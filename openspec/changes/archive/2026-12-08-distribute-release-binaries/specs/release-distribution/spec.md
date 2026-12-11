@@ -1,8 +1,8 @@
 ## ADDED Requirements
 
-### Requirement: Publish verified azami binaries
+### Requirement: Publish verified Azami binaries
 
-A GitHub Release for a version tag beginning with `v` SHALL provide azami
+A GitHub Release for a version tag beginning with `v` SHALL provide Azami
 archives for `x86_64-unknown-linux-gnu` and `aarch64-apple-darwin`, with
 a matching SHA-256 checksum for each archive.
 

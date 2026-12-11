@@ -2,7 +2,7 @@
 
 ## Context
 
-An azami deployment coordinates work across multiple nodes. It needs one
+An Azami deployment coordinates work across multiple nodes. It needs one
 durable ledger for that work, a way to upgrade while work is in flight, and
 release binaries that run on the supported platforms. The ledger must
 capture facts from the first release so later analysis can use them.
@@ -75,7 +75,7 @@ are part of its storage contract. New dependencies must pass
 
 ### Distribution and performance
 
-Distribute azami through Homebrew, direct installation from GitHub
+Distribute Azami through Homebrew, direct installation from GitHub
 Releases, and mise's `github:` backend. Direct installation supports
 archives with SHA-256 checksum verification. Name release
 assets with standard target triples. The first targets are x86-64 Linux
@@ -86,7 +86,7 @@ for installation and upgrade verification.
 
 Ship generic binaries and detect CPU features once at startup. Build
 releases with link-time optimization (LTO) and one code generation unit.
-Keep azami's unsafe code in a dedicated crate.
+Keep Azami's unsafe code in a dedicated crate.
 
 Measure a representative workload before choosing an optimization.
 Adopt SIMD, `target-cpu=native`, or allocator changes only when
@@ -97,8 +97,8 @@ observed results in `docs/experiments`.
 
 ### Library baseline
 
-Prefer maintained libraries for general-purpose work so azami's code
-stays small and focused. azami defines its event envelope, projections,
+Prefer maintained libraries for general-purpose work so Azami's code
+stays small and focused. Azami defines its event envelope, projections,
 database-row leases, and plugin wire contract. Every new dependency must
 pass `cargo-deny` checks for MIT-compatible licensing and unresolved
 security advisories.
@@ -147,9 +147,9 @@ scraping. [Herdr's API and program status documentation](https://herdr.dev/core/
 #### Excluded approaches
 
 - **Event-sourcing frameworks** impose conventions on event envelopes,
-  replay, and projections. Keep those contracts under azami's control.
+  replay, and projections. Keep those contracts under Azami's control.
 - **Dynamic-library plugin loading** couples extensions to a native
-  binary interface and runs third-party code in azami's address space.
+  binary interface and runs third-party code in Azami's address space.
   Use the versioned wire contract for third-party extensions as defined
   in [ADR 0006](0006-plugins.md).
 
@@ -167,7 +167,7 @@ scraping. [Herdr's API and program status documentation](https://herdr.dev/core/
   round trip. A database per deployment gives events one global order
   and gives reconnecting workers a common record to reconcile against.
 - **Use an event-sourcing framework.** A framework supplies conventions
-  for replay and projections. Keeping this logic in azami preserves
+  for replay and projections. Keeping this logic in Azami preserves
   control over the shared envelope and the projections rebuilt from it.
 - **Retain event facts and message bodies together.** A single table
   simplifies initial reads. Separate storage lets bodies expire while

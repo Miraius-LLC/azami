@@ -2,7 +2,7 @@
 
 ## Worker reports in v0.0.2
 
-A Node is a computer running an azami Worker. The Worker reports the
+A Node is a computer running an Azami Worker. The Worker reports the
 operating system, architecture, and logical CPU count when available
 during its handshake. The server retains the latest report in its Worker
 connection registry. Memory and storage capacity are optional fields and
@@ -57,7 +57,7 @@ Keep failure evidence according to the
 The sections below describe the planned manual Integration and Phase 4
 merge queue. [ADR 0008](../adr/0008-separate-formation-from-integration.md)
 defines the Formation boundary and current release status. In the manual
-design the Shipper Member handles merges and pushes and azami records the
+design the Shipper Member handles merges and pushes and Azami records the
 evidence. The Phase 4 merge queue starts with one Candidate per attempt and
 can later add batching,
 speculative checks on idle Nodes, and reuse of earlier check results when
@@ -85,7 +85,7 @@ coordinator accepts it.
 ### Close an already integrated Assignment
 
 A Member can report a Candidate after it has landed through another
-integration path. azami uses Git to verify that the Candidate head is an
+integration path. Azami uses Git to verify that the Candidate head is an
 ancestor of the current tip of the configured integration branch. This
 evidence permits the coordinator to close the Assignment as already
 integrated without a review record. The
@@ -125,14 +125,14 @@ Queue status shows normal waiting, even when it lasts longer than expected.
 Notify the coordinator only when a blocked candidate needs intervention.
 
 A repository that operates its own integration queue can report when a
-Candidate with a fixed `base..head` range enters that queue. azami records
+Candidate with a fixed `base..head` range enters that queue. Azami records
 the candidate as queued and shows its position and predecessors when the
 external queue provides that information.
 
 ### Cleanup after integration
 
 Cleanup follows a recorded `integration_landed` Event. Before removing
-the Candidate's worktree, branch, or temporary storage, azami verifies all
+the Candidate's worktree, branch, or temporary storage, Azami verifies all
 three conditions:
 
 1. The Candidate's head is an ancestor of the integration branch's current tip.

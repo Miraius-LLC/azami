@@ -1,4 +1,4 @@
-# Releasing azami
+# Releasing Azami
 
 Use a clean checkout and the tools in
 [Development](development.md#set-up-and-check-a-checkout). Run the release
@@ -149,9 +149,9 @@ the full archive filename. If verification succeeds, extract the archive,
 place `azami` in a directory already on your `PATH`, and run
 `azami --version`.
 
-While the repository is private, Homebrew builds azami from the source
+While the repository is private, Homebrew builds Azami from the source
 formula. The Git client on the installation machine needs SSH read access
-to the azami repository. Once the archives are publicly downloadable,
+to the Azami repository. Once the archives are publicly downloadable,
 update the tap's formula to install each platform's archive using its
 SHA-256 checksum, and retire the workflow that updates the source formula.
 

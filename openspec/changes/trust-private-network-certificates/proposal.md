@@ -14,7 +14,7 @@ the one-time pairing interaction.
 
 ### First delivery: Private CA trust for Workers
 
-- Guide the Operator through exporting a trust package from azami's
+- Guide the Operator through exporting a trust package from Azami's
   configured private CA and HTTPS origin. Guide the Worker operator
   through importing it after transfer through a trusted channel. The CLI
   identifies the configured CA and manages the saved trust so users have

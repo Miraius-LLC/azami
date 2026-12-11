@@ -140,7 +140,7 @@ The documentation baseline, `774bd729`, lacks native Claude Code input
 support on the Worker host used in the first placement. That placement
 used the two route candidates listed below.
 
-| Placement | azami debug revision on both hosts | Observed result |
+| Placement | Azami debug revision on both hosts | Observed result |
 | --- | --- | --- |
 | Reversed placement | `774bd729` | The Worker joined and seated the pane. One matching response and one correlated `turn_started` Receipt were observed. |
 | First placement, earlier route candidate | `db81144d` | The corrected fixture produced one matching response and one correlated `turn_started` Receipt. Review rejected the candidate's fixed list of Claude Code versions because an agent update could disable delivery. |
@@ -175,7 +175,7 @@ receipt hooks.
 The first placement passed the PostgreSQL 19 part of the
 [second-machine Worker check](single-host-acceptance.md#second-machine-worker-acceptance).
 The reversed placement was not run with PostgreSQL. The earlier SQLite
-trials cover both placements. This trial used azami revision `4a2eda16`
+trials cover both placements. This trial used Azami revision `4a2eda16`
 on both hosts and replaced the procedure's SQLite Ledger with a
 disposable PostgreSQL 19
 database marked for the experiment and reached through a Unix socket.
@@ -209,7 +209,7 @@ The Worker registration was revoked. The server, Worker, PostgreSQL
 instance, and fixture Herdr session stopped. The disposable databases,
 experimental certificate copies, and experiment credentials were
 removed. The Worker host retained its existing Claude Code and Codex
-logins. Its normal hook settings contained no azami receipt hook after
+logins. Its normal hook settings contained no Azami receipt hook after
 cleanup.
 
 ## VM deployment and live replacement
@@ -251,7 +251,7 @@ receipt hooks installed from the same revision.
 ### Unresolved observations and retained Runs
 
 - After both bypass dialogs expired in Claude Code, the corresponding
-  Deliveries stayed pending as `handoff_outcome_unknown` in azami. The
+  Deliveries stayed pending as `handoff_outcome_unknown` in Azami. The
   approval guidance remained visible in Operator status and in the
   retry's coordinator inbox. The Ledger-backed status sequence stayed
   unchanged for both Runs, and neither Delivery acquired a Receipt or

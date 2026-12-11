@@ -12,7 +12,7 @@ and the [release roadmap](../roadmap/v0-0-2.md).
   decision included separate SQLite and Supabase adapters.
   [ADR 0005](0005-storage-and-speed.md#storage-boundary) supersedes the Supabase
   adapter with a direct connection through the PostgreSQL adapter.
-- azami defines its own database schema and stored data format. It provides no database schema or data compatibility with other orchestration systems.
+- Azami defines its own database schema and stored data format. It provides no database schema or data compatibility with other orchestration systems.
 - Plugins hook into the core through named actions and filters, in the style of WordPress. Plugins live in `plugins/`.
 - [ADR 0002](0002-layout-and-boundaries.md) defines the repository layout and dependency boundaries.
 - First applications: `apps/cli`, `apps/mcp`, `apps/web`. First plugin: `plugins/herdr`. Formation is built first.

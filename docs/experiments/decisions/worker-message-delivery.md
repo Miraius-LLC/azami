@@ -3,7 +3,7 @@ date = "2026-12-07"
 area = "Architecture"
 title = "Deliver Messages through a Worker-side adapter"
 status = "Adopted"
-experiment = "Inspect the Worker, Delivery protocol, local agent messaging approaches, and Herdr's documented prompt behavior at azami snapshot b3e674d."
+experiment = "Inspect the Worker, Delivery protocol, local agent messaging approaches, and Herdr's documented prompt behavior at Azami snapshot b3e674d."
 result = "Socket writes and queue insertion provide transport evidence. Guarded Herdr handoff and end-to-end agent acceptance are unverified. Performance: not measured."
 reason = "A small Worker-side boundary can reuse the server's Delivery and Receipt contracts while keeping agent-specific transport details local to the Node."
 +++

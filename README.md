@@ -87,7 +87,7 @@ id = "lead"
 
 ## Quick start
 
-1. [Install azami](docs/getting-started.md#install-azami) from a release archive
+1. [Install Azami](docs/getting-started.md#install-azami) from a release archive
    or build it from source.
 2. [Start a local server and connect a Worker](docs/getting-started.md#start-a-local-server).
    Then [start a Formation Run](docs/getting-started.md#start-a-formation-run)

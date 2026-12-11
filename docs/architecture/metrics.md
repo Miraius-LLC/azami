@@ -128,4 +128,4 @@ a later integration.
 ## Open questions
 
 - Which bucket boundaries fit acknowledgment waits and Worker handoff durations?
-- How should azami enable and authenticate the optional Worker scrape listener?
+- How should Azami enable and authenticate the optional Worker scrape listener?

@@ -23,7 +23,7 @@ Role and one Member Role. Keep the same server configuration and Ledger
 when restarting. Use a distinct, harmless Assignment body per case and
 preserve its Message and Delivery references.
 
-Before the Run, record the Git revision, OS and architecture, azami
+Before the Run, record the Git revision, OS and architecture, Azami
 version and build profile, Herdr and agent runtime versions, and the
 fixture definition and starting pane-to-session bindings. Use neutral
 pane aliases in the published record. Keep protected credentials, raw
@@ -186,7 +186,7 @@ integration setup and the named Herdr server. First inspect the
 locations reported by integration status. Continue only when the
 Claude Code and Codex targets are inside the fixture directories.
 Install the integrations through the fixture environment, followed by
-the azami receipt hooks from the tested binary.
+the Azami receipt hooks from the tested binary.
 
 ```sh
 fixture_exec herdr integration status
@@ -687,18 +687,18 @@ The separate `sent` and `received` Receipt stages were unconfirmed.
 
 `azami install hooks` exited 0 and added one `UserPromptSubmit` handler
 to each user configuration. In the Codex review screen, the existing
-prompt receipt handler and the new azami handler were both trusted after
+prompt receipt handler and the new Azami handler were both trusted after
 approval. The initial Codex configuration blocked the first fixture prompt
-with `invalid_arguments`. The older installed azami on the profile's
+with `invalid_arguments`. The older installed Azami on the profile's
 PATH reproduced that error for `hook-receipt`. The tested build
 accepted the command. A per-launch PATH override did not resolve it.
 
 The successful Codex run used an isolated `CODEX_HOME` with copies of
-the two hook definitions. It selected the tested azami by absolute
+the two hook definitions. It selected the tested Azami by absolute
 path. Timing wrappers recorded only elapsed time and exit status.
 The Worker used the same `CODEX_HOME` for queue submission. Both panes
 and the Worker used the same private `XDG_RUNTIME_DIR`. At the delivered
-Codex prompt, azami took 9.83 ms and the existing receipt handler
+Codex prompt, Azami took 9.83 ms and the existing receipt handler
 took 125.83 ms. Both exited 0. These are single wall-clock observations of the wrapped
 commands. Claude hook timings were unconfirmed.
 
@@ -720,7 +720,7 @@ The build used `16a705a8`, based on `ada3f52b` with reader
 registration diagnostics in `e238767e` and `d8095115`. It included the fail-open hook change `c74c447`. The debug
 build completed in 47.19 s on Linux x86_64. The exercise used a fresh
 loopback SQLite Ledger and one session per provider in an isolated
-Herdr workspace. The fixture used only the Herdr integration and azami receipt hooks.
+Herdr workspace. The fixture used only the Herdr integration and Azami receipt hooks.
 
 The provider panes and Worker used the same private runtime directory.
 Both panes used a private `HOME`, `CLAUDE_CONFIG_DIR`, and `CODEX_HOME`.
@@ -754,7 +754,7 @@ Delivery that stays unknown after a successful restart.
 ## Isolated recovery retest at `11179531`
 
 The four recovery cases and the Operator ending the Run passed. The
-Linux x86_64 debug build of azami 0.0.1 completed in 28.98 s. A fresh
+Linux x86_64 debug build of Azami 0.0.1 completed in 28.98 s. A fresh
 loopback SQLite Ledger, a paired Worker, and one Claude Code pane and
 one Codex pane were used. Both panes reported a verified binding before
 seating. The absolute path to the tested binary appeared in the receipt

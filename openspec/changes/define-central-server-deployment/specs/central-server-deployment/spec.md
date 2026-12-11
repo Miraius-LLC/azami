@@ -17,7 +17,7 @@ The image build SHALL use the repository root as its build context.
 
 #### Scenario: Start with Docker Compose
 - **WHEN** an operator starts the documented Docker Compose deployment
-- **THEN** Compose starts the server with `azami server` from the azami image
+- **THEN** Compose starts the server with `azami server` from the Azami image
 
 #### Scenario: Start as a system service
 - **WHEN** an operator starts the installed systemd unit
@@ -41,7 +41,7 @@ running the image from source.
   explicit opt-in and approval, and records its tag and digest
 
 ### Requirement: Self-contained server image
-The image SHALL include the azami binary and all runtime dependencies needed
+The image SHALL include the Azami binary and all runtime dependencies needed
 by the server. The host SHALL need only a compatible container runtime.
 The deployment SHALL provide environment-specific settings and credentials
 through environment variables and configuration inputs. The image SHALL
@@ -51,16 +51,16 @@ specific hosting platform.
 #### Scenario: Run the same image on a different host
 - **WHEN** an operator starts the image on a host with a compatible runtime
   and provides the deployment settings and external PostgreSQL connection
-- **THEN** the server runs without host-installed azami tools, host services
-  specific to azami, or files required at particular host paths
+- **THEN** the server runs without host-installed Azami tools, host services
+  specific to Azami, or files required at particular host paths
 
 ### Requirement: API transport and authentication
-API requests SHALL require authentication. azami SHALL terminate TLS on
+API requests SHALL require authentication. Azami SHALL terminate TLS on
 non-loopback API listeners in accordance with ADR 0003.
 
 #### Scenario: Access the API from outside loopback
 - **WHEN** a client connects to a non-loopback API listener
-- **THEN** azami terminates TLS and only authenticated requests can use the API
+- **THEN** Azami terminates TLS and only authenticated requests can use the API
 
 ### Requirement: HTTP liveness and readiness
 A separate configurable health listener SHALL serve `/livez` and `/readyz`
@@ -120,19 +120,19 @@ have fixed keys and finite values and SHALL exclude identifiers.
 ### Requirement: Configurable server port
 The image's default invocation SHALL set only the API listen address to
 `0.0.0.0`. In either deployment, the first available API port SHALL win:
-`PORT`, a flag that explicitly supplies an API port, azami API listener
+`PORT`, a flag that explicitly supplies an API port, Azami API listener
 environment setting, resolved TOML, built-in default. `PORT` SHALL leave
 the resolved address and the health port unchanged. The health listener
 SHALL use its own configured port, different from the effective API port.
 
 #### Scenario: Change the API port without changing the image command
 - **WHEN** the default image invocation is used and `PORT` is unset
-- **THEN** the API listens on the port from the azami service environment
+- **THEN** the API listens on the port from the Azami service environment
   or, when absent there, the port from TOML if specified
 - **AND** the Compose healthcheck continues to use the health port
 
 #### Scenario: Runtime provides an API port
-- **WHEN** a runtime supplies `PORT` and listener flags, azami environment
+- **WHEN** a runtime supplies `PORT` and listener flags, Azami environment
   settings, or TOML specify a different API port
 - **THEN** the API listens on the port supplied through `PORT` and the
   Compose healthcheck continues to use the health port
@@ -195,7 +195,7 @@ credentials.
 
 #### Scenario: Connect to PostgreSQL
 - **WHEN** deployment configuration supplies the PostgreSQL connection settings
-- **THEN** azami connects to that database without reading those settings
+- **THEN** Azami connects to that database without reading those settings
   from tracked files or exposing them in logs
 
 ### Requirement: Database migrations

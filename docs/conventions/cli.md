@@ -282,7 +282,7 @@ address selection, and Client pairing are planned. See the
 
 ## Installation and updates
 
-Install azami using the [Getting started guide](../getting-started.md#install-azami).
+Install Azami using the [Getting started guide](../getting-started.md#install-azami).
 Use the [Delivery receipt hook guide](../architecture/agent-and-shell-integration.md#delivery-receipt-hooks)
 for `azami install hooks`, `azami uninstall hooks`, and their effects on
 provider settings. If no Azami receipt handlers are present, uninstall
@@ -293,7 +293,7 @@ see the [plugin lifecycle ADR](../adr/0006-plugins.md#installation-and-updates).
 
 On a protocol incompatibility, run `azami --version`, check the server
 version, and update the incompatible component through its original
-installation channel. See [Install azami](../getting-started.md#install-azami)
+installation channel. See [Install Azami](../getting-started.md#install-azami)
 for Homebrew, release archives, and source builds.
 
 The planned `azami update` command detects the installation channel.

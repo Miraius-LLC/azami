@@ -2,7 +2,7 @@
 
 ## Context
 
-A central azami server serves clients and Workers across multiple computers.
+A central Azami server serves clients and Workers across multiple computers.
 Each Worker runs on a Node.
 Remote access over a private network is a first-class use case. The server
 and workers can be replaced while assignments and deliveries are in flight.
@@ -81,7 +81,7 @@ replacement and readiness instructions.
 ## Alternatives
 
 - **Native gRPC with tonic.** It also provides typed Protobuf RPCs and
-  streaming. Connect provides the unary and server-streaming calls azami needs
+  streaming. Connect provides the unary and server-streaming calls Azami needs
   on the axum HTTP server without requiring the native gRPC transport.
 - **WebSocket for all traffic.** A single bidirectional channel could carry
   both deliveries and commands. It would need application-level conventions

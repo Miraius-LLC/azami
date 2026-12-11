@@ -1,6 +1,6 @@
 # Context
 
-Use these terms consistently in azami's interface, documentation, and code.
+Use these terms consistently in Azami's interface, documentation, and code.
 The terms under **Avoid** can have other meanings in their own contexts.
 
 ## Formation
@@ -48,7 +48,7 @@ The terms under **Avoid** can have other meanings in their own contexts.
 - **Message** is a unit of communication sent to a recipient in a Run.
 
   **Avoid** payload, prompt, or delivery as names for a Message.
-- **Node** is a computer that runs an azami Worker.
+- **Node** is a computer that runs an Azami Worker.
 
   **Avoid** host, runner, or worker as names for a registered Node.
 - **Worker** is the process on a Node that observes agent sessions, delivers
@@ -88,7 +88,7 @@ The terms under **Avoid** can have other meanings in their own contexts.
   interface text. Preferences are resolved by the client.
 - **Communication language** governs shared Formation communication.
   The **Run communication tag** records that setting at Run start.
-- **Member guidance** is azami-authored text for events such as seating
+- **Member guidance** is Azami-authored text for events such as seating
   notices or Assignment instructions. The Delivery records its message key
   and named arguments. The Worker renders it using the Run communication
   tag and preserves the submitted Message, Assignment, or report body.
@@ -136,7 +136,7 @@ The terms under **Avoid** can have other meanings in their own contexts.
   [Ledger retention policy](docs/adr/0004-delivery-and-state.md#phase-1-ledger-data)
   defines when the body expires and which facts remain.
 - **Projection** is a view derived from Events, such as the current status of
-  an Assignment. azami can rebuild a Projection from the Ledger.
+  an Assignment. Azami can rebuild a Projection from the Ledger.
 
   **Avoid** source of truth, event log, or cache as names for a Projection.
 
@@ -170,15 +170,15 @@ authorized repository reads as deferred work.
 ## Extensions and storage
 
 - **Plugin** is an extension that registers actions or filters at named hook
-  points exposed by azami. The `azami-plugin` crate defines the public
+  points exposed by Azami. The `azami-plugin` crate defines the public
   Rust hook contract. The `plugins/` directory contains implementations.
 
   **Avoid** core patch or storage adapter as names for a Plugin.
-- **Plugin host** is the azami side of the public plugin boundary. The
+- **Plugin host** is the Azami side of the public plugin boundary. The
   Worker uses the public contract to obtain observations, request guarded
   submission, and supply resolved non-secret settings. A **provider**
   implements these services for an external runtime and owns its native I/O.
-- **Storage adapter** connects azami to its chosen database through the common
+- **Storage adapter** connects Azami to its chosen database through the common
   storage interface.
 
   **Avoid** plugin or ledger as names for a Storage adapter.

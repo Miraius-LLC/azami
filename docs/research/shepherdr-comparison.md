@@ -1,4 +1,4 @@
-# Shepherdr and azami
+# Shepherdr and Azami
 
 Shepherdr gives people a browser workspace for starting and supervising coding
 agents across their own machines. Its web host brings together project chats,
@@ -43,7 +43,7 @@ can move the web host and its shared data to an always-on machine.
 API. Let the server own the assignment ledger and authorize transitions. Node
 workers deliver messages and return observations and receipts. Hosting a
 shared view and owning work state are separate responsibilities in the
-[azami architecture].
+[Azami architecture].
 
 ## Agent integration
 
@@ -56,7 +56,7 @@ given directly to the agent. [Install and hook integration][install]
 
 **Azami application.** Keep provider and terminal differences in the worker
 integration. Give people a route to the underlying session when an agent
-needs their input. Expose Formation operations through azami's CLI and MCP
+needs their input. Expose Formation operations through Azami's CLI and MCP
 clients, with provider-specific receipts feeding the same server contract.
 
 ## Delivery and persisted state
@@ -99,7 +99,7 @@ web plugin follows a source registration and build step.
 [Plugin registry and build process][plugins]
 
 **Azami application.** Name extension points so their effects are visible
-to the operator. Use the [azami plugin contract] for server and worker
+to the operator. Use the [Azami plugin contract] for server and worker
 actions and filters. Keep installation and enablement separate, and keep
 presentation extensions from becoming an alternate authority for assignment
 or delivery state.
@@ -117,7 +117,7 @@ and setup in a single agent-first command surface. Put `report`, `send`,
 `inbox`, and `status` first. Follow the [CLI conventions] for one call per
 intent, observed context, JSON output, and failures that tell callers whether
 a retry is safe and what to do next. A routine assignment operation should
-use azami's interface without requiring the agent to drive the terminal tool.
+use Azami's interface without requiring the agent to drive the terminal tool.
 
 ## Distribution and licensing
 
@@ -145,7 +145,7 @@ scale or establish recovery guarantees. [v3.2.33 release][release]
 · [Machine-limit tests][machine-tests]
 
 **Azami application.** Publish upgrade behavior and supported versions as
-the product develops. Evaluate azami's own maturity against observable
+the product develops. Evaluate Azami's own maturity against observable
 multi-node delivery and restart cases, including reconciliation while
 assignments are in flight. [Azami delivery and restart requirements][delivery ledger]
 

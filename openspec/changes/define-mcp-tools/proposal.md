@@ -4,7 +4,7 @@
 
 Agents that use MCP need a stable way to act on a Formation Run. The
 [agent integration design](../../../docs/architecture/agent-and-shell-integration.md)
-defines how providers launch azami. This change defines the operations
+defines how providers launch Azami. This change defines the operations
 they can discover and call.
 
 ## What Changes
@@ -28,7 +28,7 @@ they can discover and call.
 ## Impact
 
 Implementation touches the MCP and CLI libraries and their composition
-in the azami executable. It depends on the corresponding CLI operations,
+in the Azami executable. It depends on the corresponding CLI operations,
 central API methods, and the
 [CLI failure](../define-cli-failures/specs/cli-failures/spec.md) and
 [Run ledger](../../specs/run-ledger/spec.md) contracts.

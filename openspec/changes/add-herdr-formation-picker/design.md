@@ -75,7 +75,7 @@ and [socket API](https://github.com/herdrdev/herdr/blob/v0.9.5/docs/next/website
 The bundled schema from `herdr api schema --json` documents the host
 capabilities used at the plugin and Worker provider boundaries.
 
-| Surface | Herdr owns | The azami plugin supplies |
+| Surface | Herdr owns | The Azami plugin supplies |
 | --- | --- | --- |
 | Launch | Manifest actions for workspace and pane contexts, keybindings, and structured invocation context | Start or edit actions that pass the relevant context to the picker |
 | Window | Manifest popup entrypoint and `plugin.pane.open`; Herdr manages the frame, focus, terminal input, sizing, and close lifecycle | Formation-specific pane rows, Role selection, and confirmation inside the popup |

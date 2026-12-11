@@ -4,7 +4,7 @@
 
 | I want to | Start here |
 | --- | --- |
-| Build azami and start a local server | [Getting started](getting-started.md) |
+| Build Azami and start a local server | [Getting started](getting-started.md) |
 | Enroll a Worker and start a Formation Run | [Worker enrollment](getting-started.md#enroll-and-start-a-worker) · [First Run](getting-started.md#start-a-formation-run) |
 | Deploy and operate a server | [Server deployment](operations/server.md) |
 | Set up, inspect, or migrate configuration files | [Configuration files](configuration.md) |
@@ -14,7 +14,7 @@
 | Find a version's scope, acceptance status, and upgrade guidance | [v0.0.2 release record](release/v0-0-2.md) · [v0.0.1 release record](release/v0-0-1.md) |
 | Plan work for a release | [v0.0.2 roadmap](roadmap/v0-0-2.md) · [v0.0.3 roadmap](roadmap/v0-0-3.md) |
 | Run or reproduce Formation acceptance checks | [Single-host procedure](experiments/formation/single-host-acceptance.md) · [Direct TLS trials](experiments/formation/direct-tls-worker-acceptance.md) |
-| Look up an azami term | [Context glossary](../CONTEXT.md) |
+| Look up an Azami term | [Context glossary](../CONTEXT.md) |
 | Understand a design decision and its trade-offs | [Architecture decision records](adr/README.md) |
 | Set up development tools and run checks | [Development](development.md) |
 | Publish a release as a maintainer | [Releasing](release.md) |
@@ -38,7 +38,7 @@
 - [research/](research/) records investigations and their sources.
   - [Codex CLI implementation references](research/codex-cli-references.md)
   - [Orchestration references](research/orchestration-references.md)
-  - [Shepherdr and azami](research/shepherdr-comparison.md)
+  - [Shepherdr and Azami](research/shepherdr-comparison.md)
 - [experiments/](experiments/README.md) holds experiment plans, measurement conditions, and results.
 - [experiments/decisions/](experiments/decisions/README.md) holds one record per improvement proposal.
 - [release/](release/) holds the version records and their upgrade guidance, acceptance status, and links to evidence.

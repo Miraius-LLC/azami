@@ -2,7 +2,7 @@
 
 ## Context
 
-azami needs extensions that can react to events, adjust selected values,
+Azami needs extensions that can react to events, adjust selected values,
 and integrate with the tools agents use. An operator needs to know what
 an extension will run, where it will run, and what access it requires
 before enabling it.
@@ -25,10 +25,10 @@ The design has two kinds of named hooks, following the WordPress model.
   a Node placement and returns the value the core uses.
 
 Plugins depend only on the public hook and versioned wire contracts. They
-extend azami through these contracts without patching the core.
+extend Azami through these contracts without patching the core.
 
 The planned `azami-plugin.toml` manifest declares its ID, version,
-minimum azami version (`min_azami_version`), supported platforms,
+minimum Azami version (`min_azami_version`), supported platforms,
 execution location (`runs_on`, either `server` or `node`), hooks, filters,
 and required permissions. Each filter declares a `timeout` and an
 `on_error` policy. The policy is `pass` to continue or `block` to stop the
@@ -38,12 +38,12 @@ operation when the filter fails.
 
 Phase 1 calls for bundled plugins to use the same manifest and hooks as
 other plugins. In v0.0.2, the Rust provider at `plugins/herdr` is compiled
-into azami and uses the public hook contract. Its manifest and registration
+into Azami and uses the public hook contract. Its manifest and registration
 lifecycle are planned.
 
 Phase 2 adds user-authored drop-in plugins under
 `~/.config/azami/plugins/<id>/`. These plugins can be written in any
-language. azami launches them as external processes and exchanges
+language. Azami launches them as external processes and exchanges
 versioned JSON messages with them.
 
 The planned plugin registry tracks installations. Installation and
@@ -81,25 +81,25 @@ The plugin manager and its lifecycle below are planned.
 `azami install <target>` installs a target, `azami uninstall <target>`
 removes it, and `azami update <target>` updates one target. A target can
 be a plugin name such as `herdr`, a local plugin directory such as
-`./path`, a GitHub source such as `github:owner/repo[@version]`, azami's
+`./path`, a GitHub source such as `github:owner/repo[@version]`, Azami's
 `skills`, or its `mcp` registration. Without a target, `azami update`
-updates azami through its installation channel and updates the external
+updates Azami through its installation channel and updates the external
 plugins.
 
 The Herdr install flow explicitly enables the bundled plugin and
 registers its UI manifest with Herdr. Installation prompts are available
 in interactive use. Flags support non-interactive installation and
-enablement. azami also offers installation of its own skills and MCP
+enablement. Azami also offers installation of its own skills and MCP
 registration through `azami setup`. Each node is set up separately.
 
-Plugin manifests can declare skills. azami installs them in the location
+Plugin manifests can declare skills. Azami installs them in the location
 used by the agent provider, records what it installed, and updates or
-removes those files with the plugin. The bundled Herdr plugin, azami
-skills, and MCP registration follow the azami binary's version and are
+removes those files with the plugin. The bundled Herdr plugin, Azami
+skills, and MCP registration follow the Azami binary's version and are
 reconciled the first time a new version runs.
 
 External plugin updates skip any version whose `min_azami_version` is
-higher than the installed azami version. When an update expands the
+higher than the installed Azami version. When an update expands the
 required permissions, such as extending execution from a node to the
 server, the plugin requires explicit enablement again.
 
@@ -107,10 +107,10 @@ server, the plugin requires explicit enablement again.
 
 - **Load third-party dynamic libraries into the host process.** This
   would make third-party plugins depend on a native ABI and run in
-  azami's address space. External processes use the same versioned
+  Azami's address space. External processes use the same versioned
   message contract across languages and keep third-party code outside
   the host process.
-- **Compile all plugins into azami.** This works for officially bundled
+- **Compile all plugins into Azami.** This works for officially bundled
   Rust plugins. It ties every user extension to a rebuild of the binary,
   while an external process can be installed and updated independently.
 - **Allow plugins to patch core code.** This would require plugins to
@@ -125,6 +125,6 @@ server, the plugin requires explicit enablement again.
 - Which permissions appear in the public manifest, and how are they
   enforced for bundled and external plugins?
 - How do external processes negotiate wire protocol versions, and which
-  changes are compatible across azami releases?
+  changes are compatible across Azami releases?
 - How are compatible plugin versions discovered and verified when
   installing or updating from a remote source?

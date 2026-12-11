@@ -1,4 +1,4 @@
-# Contributing to azami
+# Contributing to Azami
 
 By participating, you agree to our [Code of Conduct](CODE_OF_CONDUCT.md).
 
@@ -11,7 +11,7 @@ By participating, you agree to our [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Set up your checkout
 
-Fork azami on GitHub and include the `develop` branch in your fork. Copy the
+Fork Azami on GitHub and include the `develop` branch in your fork. Copy the
 clone URL of your fork and use it in place of `YOUR_FORK_URL`.
 
 ```sh
@@ -42,7 +42,7 @@ git commit -m "📝 Clarify setup guidance"
 git push -u origin clarify-setup-docs
 ```
 
-On GitHub, open a pull request from your branch to `develop` in the azami
+On GitHub, open a pull request from your branch to `develop` in the Azami
 repository. Explain what changed and why, link the relevant issue, OpenSpec
 proposal, or ADR when one exists, and include the checks you ran.
 
