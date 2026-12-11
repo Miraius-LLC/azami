@@ -151,6 +151,13 @@ evidence.
 - **WHEN** a repeated `HAND_OFF` arrives with positive evidence of non-submission and an eligible verified destination
 - **THEN** the Worker may submit input under the route selection rules
 
+#### Scenario: Recover an offer after replacing the server
+
+- **WHEN** a Worker subscribes in a new generation and reports a verified destination for a fenced Delivery reserved only in an earlier generation
+- **AND** the Assignment is still open at the same binding and the Ledger records no input admission, Receipt, or deferral for the Delivery
+- **THEN** the server reserves the same Delivery ID for the new generation in a serialized Ledger write and offers it after commit, without requiring an Assignment retry
+- **AND** the earlier generation cannot obtain input admission for the replaced offer
+
 #### Scenario: Reconnect without evidence
 
 - **WHEN** the Worker cannot establish what happened to the original handoff

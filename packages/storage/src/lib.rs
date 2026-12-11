@@ -14,7 +14,9 @@ mod sqlite;
 mod workers;
 
 pub use ledger::event_registry::LedgerReaderLease;
-pub use ledger::{LedgerActor, LedgerCommandResult, LedgerError, LedgerEvent, NewLedgerEvent};
+pub use ledger::{
+    DeliveryReoffer, LedgerActor, LedgerCommandResult, LedgerError, LedgerEvent, NewLedgerEvent,
+};
 #[doc(hidden)]
 pub use postgres::{PostgresTestTargetError, test_postgres_url};
 pub use workers::{WorkerPairingOutcome, WorkerRegistryError};

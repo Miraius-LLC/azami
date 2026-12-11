@@ -121,6 +121,26 @@ impl WorkerTransport {
         }
     }
 
+    fn subscribe_node_deliveries(
+        &self,
+        node: &str,
+        generation: &str,
+        credential: (&str, [u8; 32]),
+    ) -> Result<ServiceStream<Delivery>, ConnectError> {
+        let subscription = self.connections.subscribe(node, generation)?;
+        let recovery = self.connections.recover_deliveries(
+            Arc::clone(&self.storage),
+            Arc::clone(&self.lifecycle),
+            node.to_owned(),
+            generation.to_owned(),
+            (credential.0.to_owned(), credential.1),
+        );
+        Ok(Box::pin(futures_util::stream::select(
+            subscription,
+            recovery,
+        )))
+    }
+
     pub(crate) fn with_delivery_input_timing(mut self, timing: DeliveryInputTiming) -> Self {
         self.delivery_input_timing = timing;
         self
@@ -525,13 +545,14 @@ impl WorkerService for WorkerTransport {
         request: ServiceRequest<'_, SubscribeDeliveriesRequest>,
     ) -> ServiceResult<ServiceStream<impl Encodable<Delivery> + Send + use<>>> {
         let _admission = self.admission.lock().await;
-        let node = self.authenticate(&ctx).await?;
+        let (origin, digest) = request_credential(&ctx)?;
+        let node = self.authenticate_credential(origin, &digest).await?;
         let request = request.to_owned_message();
         let generation = request
             .connection_generation
             .as_deref()
             .ok_or_else(|| ConnectError::failed_precondition("Worker handshake required"))?;
-        let subscription = self.connections.subscribe(&node, generation)?;
+        let subscription = self.subscribe_node_deliveries(&node, generation, (origin, digest))?;
         tracing::info!(event = "worker_connected", node_id = %node, connection_generation = %generation);
         Response::ok(subscription)
     }
@@ -2824,6 +2845,339 @@ id = 'worker'
         );
         server.abort();
         assert!(server.await.unwrap_err().is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn replacement_server_reoffers_committed_delivery_without_assignment_retry() {
+        replacement_server_reoffers_delivery("sqlite://:memory:").await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a disposable PostgreSQL database"]
+    async fn postgres_replacement_server_reoffers_committed_delivery_without_assignment_retry() {
+        let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+        replacement_server_reoffers_delivery(&url).await;
+    }
+
+    async fn replacement_server_reoffers_delivery(database_url: &str) {
+        use azami_application::{InitialSeating, RunCommand, SeatingCommand};
+        use azami_formation::{
+            Assignment, AssignmentId, FormationDefinition, RoleId, RunStart, SeatBinding,
+            SeatingActor, SeatingChange,
+        };
+        use futures_util::StreamExt as _;
+
+        let storage = Arc::new(Storage::connect(database_url).await.unwrap());
+        storage
+            .migrate(azami_storage::MigrationMode::Explicit)
+            .await
+            .unwrap();
+        let reader = storage.register_ledger_reader().await.unwrap();
+        let make_transport = || {
+            WorkerTransport::new(
+                Arc::clone(&storage),
+                Duration::from_secs(30),
+                ServerCredentialLifetimes::resolve(None, None).unwrap(),
+                crate::config::TokenHashes {
+                    client: None,
+                    worker: None,
+                },
+            )
+        };
+        let node = "upgrade-redelivery-node";
+        let origin = "https://upgrade-redelivery.example";
+        let credential = digest("upgrade-redelivery-fixture");
+        assert!(
+            storage
+                .create_worker_pairing(node, origin, &[31; 32], Duration::from_secs(60))
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            storage
+                .redeem_worker_pairing(origin, &[31; 32], &credential)
+                .await
+                .unwrap(),
+            WorkerPairingOutcome::Enrolled(node.into())
+        );
+
+        let before = make_transport();
+        let run = RunId("upgrade-redelivery-run".into());
+        let member = MemberId("coordinator-member".into());
+        let role = RoleId("lead".into());
+        let binding = SeatBinding {
+            node_id: node.into(),
+            pane_id: "pane".into(),
+            session_id: "session".into(),
+        };
+        let operator = SeatingActor::Operator {
+            operator_id: "operator".into(),
+        };
+        before
+            .lifecycle
+            .start_with_seating(
+                &SeatingCommand {
+                    run: &run,
+                    command_id: "upgrade-redelivery-start",
+                    occurred_at: 1,
+                    actor: &operator,
+                },
+                InitialSeating {
+                    start: RunStart {
+                        definition: FormationDefinition::from_toml(
+                            "version = 1
+id = 'team'
+coordinator = 'lead'
+[[roles]]
+id = 'lead'
+",
+                        )
+                        .unwrap(),
+                        definition_digest: "fixture".into(),
+                        azami_version: "0.0.2".into(),
+                        policy_version: "1".into(),
+                    },
+                    operator_id: "operator".into(),
+                    communication_tag: None,
+                    source_run: None,
+                    seats: vec![SeatingChange::Add {
+                        role: role.clone(),
+                        member: member.clone(),
+                        binding: binding.clone(),
+                    }],
+                },
+                |_| true,
+            )
+            .await
+            .unwrap();
+        let command_id = "upgrade-redelivery-assign";
+        let assignment_id = format!("assignment:{command_id}");
+        let delivery_id = DeliveryId(format!("delivery:{command_id}"));
+        let old = "old-generation";
+        let already_admitted = DeliveryId("delivery:upgrade-redelivery-admitted".into());
+        let following = DeliveryId("delivery:upgrade-redelivery-following".into());
+        for (command, delivery) in [
+            (command_id, &delivery_id),
+            ("upgrade-redelivery-admitted", &already_admitted),
+            ("upgrade-redelivery-following", &following),
+        ] {
+            let prior = before
+                .lifecycle
+                .assign_with_fenced_delivery(
+                    &RunCommand {
+                        run: &run,
+                        command_id: command,
+                        occurred_at: 2,
+                    },
+                    &RunPrincipal::Member {
+                        run: run.clone(),
+                        member: member.clone(),
+                        role: role.clone(),
+                        binding: binding.clone(),
+                    },
+                    Assignment {
+                        id: AssignmentId(format!("assignment:{command}")),
+                        member: member.clone(),
+                        summary: "Recover the committed Assignment".into(),
+                        touching: vec![],
+                        acceptance: vec!["Recover it once".into()],
+                    },
+                    |_, previous| {
+                        assert!(previous.is_none());
+                        Ok((old.into(), true))
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                prior.projection.fenced_delivery_generation(delivery),
+                Some(old)
+            );
+
+            let bind = before
+                .lifecycle
+                .bind_delivery_session_with_credential(
+                    (node, Some((origin, &credential))),
+                    &DeliveryCommand {
+                        delivery,
+                        command_id: &format!("{command}-bind"),
+                        occurred_at: 3,
+                    },
+                    DeliveryHookEvidence {
+                        session_id: "session".into(),
+                        token_digest: [7; 32],
+                    },
+                    Some("native-session".into()),
+                    Some(old),
+                    || Ok(()),
+                )
+                .await
+                .unwrap();
+            if delivery == &already_admitted {
+                assert!(
+                    storage
+                        .append_delivery_input_with_credential(
+                            delivery,
+                            node,
+                            DeliveryInputBinding {
+                                generation: old,
+                                expected_session_id: "session",
+                                bind_event_id: &bind
+                            },
+                            (5_000, 20_000),
+                            Some((origin, &credential)),
+                            || Ok(()),
+                        )
+                        .await
+                        .unwrap()
+                        .is_some()
+                );
+            }
+        }
+        drop(before);
+        reader.retire().await.unwrap();
+
+        let _reader = storage.register_ledger_reader().await.unwrap();
+        let after = make_transport();
+        after.connections.connect(
+            node,
+            "new-generation",
+            WorkerResources::default(),
+            [
+                WORKER_OBSERVATIONS_CAPABILITY,
+                WORKER_DELIVERY_REOFFER_CAPABILITY,
+                WORKER_DELIVERY_OFFERS_CAPABILITY,
+                WORKER_DELIVERY_INPUT_CAPABILITY,
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        );
+        let mut subscription = after
+            .subscribe_node_deliveries(node, "new-generation", (origin, credential))
+            .unwrap();
+        after
+            .connections
+            .report_observations(
+                node,
+                ReportObservationsRequest {
+                    connection_generation: "new-generation".into(),
+                    sequence: 1,
+                    report: Some(report_observations_request::Report::Snapshot(Box::new(
+                        azami_protocol::azami::v1::ObservationSnapshot {
+                            panes: vec![ObservedPane {
+                                pane_id: "pane".into(),
+                                session: ObservedSession {
+                                    session_id: "session".into(),
+                                    ..Default::default()
+                                }
+                                .into(),
+                                ..Default::default()
+                            }],
+                            ..Default::default()
+                        },
+                    ))),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        let offer = tokio::time::timeout(Duration::from_secs(2), subscription.next())
+            .await
+            .expect("the new subscription must recover the committed offer")
+            .expect("the subscription must stay open")
+            .unwrap();
+        assert_eq!(offer.delivery_id, delivery_id.0);
+        assert_eq!(offer.assignment_id, assignment_id);
+        assert_eq!(
+            offer.message.as_option().unwrap().body,
+            "Recover the committed Assignment"
+        );
+        let projection = after.lifecycle.load_run(&run).await.unwrap().unwrap();
+        assert_eq!(
+            projection.fenced_delivery_generation(&delivery_id),
+            Some("new-generation")
+        );
+
+        assert_eq!(
+            projection.fenced_delivery_generation(&already_admitted),
+            Some(old)
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(150), subscription.next())
+                .await
+                .is_err(),
+            "recovery must wait for the preceding offer to reach admission or an outcome"
+        );
+        let command = DeliveryCommand {
+            delivery: &delivery_id,
+            command_id: "upgrade-redelivery-replacement-bind",
+            occurred_at: 4,
+        };
+        let evidence = DeliveryHookEvidence {
+            session_id: "session".into(),
+            token_digest: [8; 32],
+        };
+        assert!(matches!(
+            after
+                .lifecycle
+                .bind_delivery_session_with_credential(
+                    (node, Some((origin, &credential))),
+                    &command,
+                    evidence.clone(),
+                    Some("native-session".into()),
+                    Some(old),
+                    || Ok(()),
+                )
+                .await,
+            Err(DeliveryReceiptError::Ledger(
+                LedgerError::DeliveryTransition(
+                    azami_formation::TransitionError::DeliveryOfferGenerationMismatch
+                )
+            ))
+        ));
+        let bind = after
+            .lifecycle
+            .bind_delivery_session_with_credential(
+                (node, Some((origin, &credential))),
+                &command,
+                evidence,
+                Some("native-session".into()),
+                Some("new-generation"),
+                || Ok(()),
+            )
+            .await
+            .unwrap();
+        assert!(
+            storage
+                .append_delivery_input_with_credential(
+                    &delivery_id,
+                    node,
+                    DeliveryInputBinding {
+                        generation: "new-generation",
+                        expected_session_id: "session",
+                        bind_event_id: &bind,
+                    },
+                    (5_000, 20_000),
+                    Some((origin, &credential)),
+                    || Ok(()),
+                )
+                .await
+                .unwrap()
+                .is_some()
+        );
+        let next = tokio::time::timeout(Duration::from_secs(2), subscription.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(next.delivery_id, following.0);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(150), subscription.next())
+                .await
+                .is_err(),
+            "recovery must not repeat a Delivery within the generation"
+        );
     }
 
     #[tokio::test]

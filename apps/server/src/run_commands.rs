@@ -415,22 +415,14 @@ async fn create_assignment(
     if let Some((reserved, destination)) = reservation
         && result.projection.delivery_is_pending(&delivery)
     {
-        let offer = Delivery {
-            delivery_id: delivery.0,
-            run_id: run.0.clone(),
-            assignment_id: id.clone(),
-            member_id: member,
-            pane_id: destination.pane_id.clone(),
-            expected_session_id: destination.session_id.clone(),
-            message: Message {
-                message_id: format!("message:{}", request.command_id),
-                body: summary,
-                ..Default::default()
-            }
-            .into(),
-            action: DeliveryAction::HandOff.into(),
-            ..Default::default()
-        };
+        let offer = assignment_offer(
+            &run,
+            &request.command_id,
+            &id,
+            &member,
+            &destination,
+            summary,
+        );
         workers
             .dispatch_assignment_offer(lifecycle, reserved, offer)
             .await?;
@@ -439,6 +431,32 @@ async fn create_assignment(
         assignment_id: id,
         ..Default::default()
     }))
+}
+
+pub(super) fn assignment_offer(
+    run: &RunId,
+    command_id: &str,
+    assignment_id: &str,
+    member_id: &str,
+    destination: &azami_formation::SeatBinding,
+    summary: String,
+) -> Delivery {
+    Delivery {
+        delivery_id: format!("delivery:{command_id}"),
+        run_id: run.0.clone(),
+        assignment_id: assignment_id.to_owned(),
+        member_id: member_id.to_owned(),
+        pane_id: destination.pane_id.clone(),
+        expected_session_id: destination.session_id.clone(),
+        message: Message {
+            message_id: format!("message:{command_id}"),
+            body: summary,
+            ..Default::default()
+        }
+        .into(),
+        action: DeliveryAction::HandOff.into(),
+        ..Default::default()
+    }
 }
 
 async fn close_assignment(

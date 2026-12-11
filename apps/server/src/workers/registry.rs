@@ -1,7 +1,7 @@
 //! Worker generations, observation projections, and Delivery subscriptions.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
@@ -19,11 +19,11 @@ use azami_protocol::{
         report_observations_response,
     },
 };
-use azami_storage::LedgerError;
+use azami_storage::{DeliveryReoffer, LedgerError, Storage};
 use connectrpc::{ConnectError, ErrorDetail, ServiceStream};
 use tokio::{
     sync::{mpsc, watch},
-    time::{Instant, sleep_until},
+    time::{Instant, sleep, sleep_until},
 };
 
 use crate::observations::{
@@ -91,6 +91,7 @@ impl Node {
 struct Connection {
     generation: String,
     deadline: watch::Sender<Instant>,
+    observations_changed: watch::Sender<()>,
     resources: WorkerResources,
     capabilities: Vec<String>,
     deliveries: Option<mpsc::Sender<Delivery>>,
@@ -121,6 +122,7 @@ impl WorkerConnections {
         node.connection = Some(Connection {
             generation: generation.to_owned(),
             deadline: watch::Sender::new(Instant::now() + self.lease_timeout),
+            observations_changed: watch::Sender::new(()),
             resources,
             capabilities,
             deliveries: None,
@@ -164,6 +166,79 @@ impl WorkerConnections {
                 Some((Ok(delivery), subscription))
             },
         )))
+    }
+
+    pub(super) fn recover_deliveries(
+        self: &Arc<Self>,
+        storage: Arc<Storage>,
+        lifecycle: Arc<RunLifecycle>,
+        node: String,
+        generation: String,
+        credential: (String, [u8; 32]),
+    ) -> ServiceStream<Delivery> {
+        let Some(observations_changed) = self.recovery_observations(&node, &generation) else {
+            return Box::pin(futures_util::stream::empty());
+        };
+        let recovery = DeliveryRecovery {
+            connections: Arc::clone(self),
+            storage,
+            lifecycle,
+            node,
+            generation,
+            credential,
+            observations_changed,
+            candidates: None,
+            in_flight: None,
+        };
+        Box::pin(futures_util::stream::try_unfold(
+            recovery,
+            |mut recovery| async move {
+                recovery
+                    .next_offer()
+                    .await
+                    .map(|offer| offer.map(|item| (item, recovery)))
+            },
+        ))
+    }
+
+    fn recovery_observations(&self, node: &str, generation: &str) -> Option<watch::Receiver<()>> {
+        let mut nodes = self.nodes();
+        let connection = current(&mut nodes, node, generation).ok()?;
+        if ![
+            WORKER_DELIVERY_OFFERS_CAPABILITY,
+            WORKER_DELIVERY_INPUT_CAPABILITY,
+            WORKER_DELIVERY_REOFFER_CAPABILITY,
+            WORKER_OBSERVATIONS_CAPABILITY,
+        ]
+        .into_iter()
+        .all(|capability| connection.capabilities.iter().any(|id| id == capability))
+        {
+            return None;
+        }
+        Some(connection.observations_changed.subscribe())
+    }
+
+    fn recovery_ready(&self, node: &str, generation: &str) -> Option<bool> {
+        let mut nodes = self.nodes();
+        current(&mut nodes, node, generation).ok()?;
+        Some(nodes.get(node)?.projection.is_current())
+    }
+
+    fn recovery_binding(
+        &self,
+        destination: &SeatBinding,
+        generation: &str,
+    ) -> Option<BindingRevision> {
+        let mut nodes = self.nodes();
+        current(&mut nodes, &destination.node_id, generation).ok()?;
+        let projection = &nodes.get(&destination.node_id)?.projection;
+        projection
+            .current_binding_revision(
+                &destination.node_id,
+                &destination.pane_id,
+                &destination.session_id,
+            )
+            .cloned()
     }
 
     // Exercise the underlying stream in tests without an Assignment.
@@ -605,6 +680,9 @@ impl WorkerConnections {
                 ));
             }
         };
+        if let Some(connection) = &node.connection {
+            connection.observations_changed.send_replace(());
+        }
         Ok(ReportObservationsResponse {
             outcome: Some(outcome),
             ..Default::default()
@@ -664,6 +742,149 @@ fn current<'a>(
         return Err(fenced());
     }
     node.connection.as_mut().ok_or_else(fenced)
+}
+
+struct DeliveryRecovery {
+    connections: Arc<WorkerConnections>,
+    storage: Arc<Storage>,
+    lifecycle: Arc<RunLifecycle>,
+    node: String,
+    generation: String,
+    credential: (String, [u8; 32]),
+    observations_changed: watch::Receiver<()>,
+    candidates: Option<VecDeque<DeliveryReoffer>>,
+    in_flight: Option<DeliveryReoffer>,
+}
+
+impl DeliveryRecovery {
+    async fn next_offer(&mut self) -> Result<Option<Delivery>, ConnectError> {
+        // A Worker subscribes before sending observations. Keep the ordinary
+        // stream responsive while waiting for its new generation to settle.
+        let retry = Duration::from_millis(100);
+        loop {
+            self.observations_changed.borrow_and_update();
+            match self
+                .connections
+                .recovery_ready(&self.node, &self.generation)
+            {
+                None => return Ok(None),
+                Some(false) => {
+                    if self.observations_changed.changed().await.is_err() {
+                        return Ok(None);
+                    }
+                    continue;
+                }
+                Some(true) => {}
+            }
+
+            if self.candidates.is_none() {
+                self.candidates = Some(
+                    self.storage
+                        .pending_delivery_reoffers(&self.node, &self.generation)
+                        .await
+                        .map_err(recovery_error)?
+                        .into(),
+                );
+            }
+            let candidates = self.candidates.as_mut().expect("initialized recovery scan");
+            if candidates.is_empty() {
+                return Ok(None);
+            }
+
+            // Feed recovery one offer at a time. After admission or a recorded
+            // outcome, the Worker can queue the next offer while processing it.
+            if let Some(prior) = &self.in_flight {
+                let run =
+                    self.lifecycle.load_run(&prior.run).await.map_err(|_| {
+                        ConnectError::unavailable("Could not read pending Delivery")
+                    })?;
+                if run.as_ref().is_some_and(|run| {
+                    run.delivery_reoffer_target(&prior.delivery)
+                        .is_some_and(|(_, generation)| generation == self.generation)
+                }) {
+                    sleep(retry).await;
+                    continue;
+                }
+                self.in_flight = None;
+            }
+
+            let mut event_gate_pending = false;
+            for _ in 0..candidates.len() {
+                let candidate = candidates
+                    .pop_front()
+                    .expect("remaining recovery candidate");
+                let destination = &candidate.destination;
+                let Some(revision) = self
+                    .connections
+                    .recovery_binding(destination, &self.generation)
+                else {
+                    candidates.push_back(candidate);
+                    continue;
+                };
+                let confirm = || {
+                    (self
+                        .connections
+                        .recovery_binding(destination, &self.generation)
+                        .as_ref()
+                        == Some(&revision))
+                    .then_some(())
+                    .ok_or(LedgerError::WorkerDeliveryConnectionExpired)
+                };
+                let result = self
+                    .storage
+                    .reserve_delivery_reoffer(
+                        &candidate,
+                        &self.generation,
+                        (&self.credential.0, &self.credential.1),
+                        confirm,
+                    )
+                    .await;
+                match result {
+                    Ok(Some(assignment)) => {
+                        // The write has committed. If the binding changed in
+                        // the meantime, close this stream so the replacement
+                        // generation can recover again from the ledger.
+                        confirm().map_err(recovery_error)?;
+                        let command_id = candidate
+                            .delivery
+                            .0
+                            .strip_prefix("delivery:")
+                            .expect("candidate has a recorded Assignment command");
+                        let offer = crate::run_commands::assignment_offer(
+                            &candidate.run,
+                            command_id,
+                            &assignment.id.0,
+                            &assignment.member.0,
+                            destination,
+                            assignment.summary,
+                        );
+                        self.in_flight = Some(candidate);
+                        return Ok(Some(offer));
+                    }
+                    Ok(None) => {}
+                    Err(LedgerError::EventKindUnavailable) => {
+                        event_gate_pending = true;
+                        candidates.push_back(candidate);
+                    }
+                    Err(error) => return Err(recovery_error(error)),
+                }
+            }
+            if event_gate_pending {
+                sleep(retry).await;
+            } else if !candidates.is_empty() && self.observations_changed.changed().await.is_err() {
+                return Ok(None);
+            }
+        }
+    }
+}
+
+fn recovery_error(error: LedgerError) -> ConnectError {
+    match error {
+        LedgerError::WorkerCredentialRejected => {
+            delivery_receipt_error(DeliveryReceiptError::Ledger(error))
+        }
+        _ => ConnectError::unavailable("Could not recover pending Deliveries"),
+    }
 }
 
 struct Subscription {

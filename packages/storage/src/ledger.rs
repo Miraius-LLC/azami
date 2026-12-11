@@ -1,7 +1,8 @@
 use azami_formation::{
-    AssignmentId, DeliveryDeferralReason, DeliveryId, DeliveryInputAdmission, DeliveryInputBinding,
-    DeliveryNonSubmissionReport, MemberId, ReplayError, RoleId, Run, RunEvent, RunId,
-    RunTransition, SeatBinding, SeatingActor, SeatingChange, SeatingPlanError, TransitionError,
+    Assignment, AssignmentId, DeliveryDeferralReason, DeliveryId, DeliveryInputAdmission,
+    DeliveryInputBinding, DeliveryNonSubmissionReport, MemberId, ReplayError, RoleId, Run,
+    RunEvent, RunId, RunTransition, SeatBinding, SeatingActor, SeatingChange, SeatingPlanError,
+    TransitionError,
 };
 use sqlx::{
     FromRow, PgConnection, Postgres, Row, Sqlite, SqliteConnection, SqliteExecutor, Transaction,
@@ -1096,6 +1097,143 @@ impl Storage {
                 transaction.finish(outcome).await
             }
         }
+    }
+}
+
+/// A fenced Delivery whose unchanged destination may accept a replacement offer.
+#[derive(Debug)]
+pub struct DeliveryReoffer {
+    pub run: RunId,
+    pub delivery: DeliveryId,
+    pub destination: SeatBinding,
+}
+
+impl Storage {
+    /// Find unadmitted fenced Deliveries for a newly subscribed Node.
+    ///
+    /// # Errors
+    /// Returns an error when the ledger snapshot cannot be read or replayed.
+    pub async fn pending_delivery_reoffers(
+        &self,
+        node: &str,
+        generation: &str,
+    ) -> Result<Vec<DeliveryReoffer>, LedgerError> {
+        let mut transaction = self.begin_ledger_read().await?;
+        let result = async {
+            const RUNS: &str = "SELECT DISTINCT registration.run_id
+                FROM azami_ledger_events AS registration
+                WHERE registration.node_id = $1 AND registration.event_type = $2
+                AND NOT EXISTS (
+                    SELECT 1 FROM azami_ledger_events AS ended
+                    WHERE ended.run_id = registration.run_id AND ended.event_type = $3
+                )
+                ORDER BY registration.run_id";
+            let kind = GatedEventKind::DeliveryRegistered.name();
+            let ended = GatedEventKind::RunEnded.name();
+            let runs = match transaction.connection() {
+                LedgerConnection::Sqlite(conn) => {
+                    sqlx::query_scalar::<_, String>(RUNS)
+                        .bind(node)
+                        .bind(kind)
+                        .bind(ended)
+                        .fetch_all(conn)
+                        .await
+                }
+                LedgerConnection::Postgres(conn) => {
+                    sqlx::query_scalar::<_, String>(RUNS)
+                        .bind(node)
+                        .bind(kind)
+                        .bind(ended)
+                        .fetch_all(conn)
+                        .await
+                }
+            }
+            .map_err(|_| LedgerError::Read)?;
+            let mut candidates = Vec::new();
+            for run in runs.into_iter().map(RunId) {
+                let history: Vec<_> =
+                    read_run_events_through(transaction.connection(), &run, i64::MAX)
+                        .await?
+                        .into_iter()
+                        .map(|row| row.entry.event)
+                        .collect();
+                let projection = Run::replay(&history).map_err(|_| LedgerError::InvalidEvent)?;
+                candidates.extend(history.iter().filter_map(|event| {
+                    let RunTransition::RegisterDelivery { delivery, .. } = &event.transition else {
+                        return None;
+                    };
+                    let (destination, previous) = projection.delivery_reoffer_target(delivery)?;
+                    if destination.node_id != node || previous == generation {
+                        return None;
+                    }
+                    delivery.0.strip_prefix("delivery:")?;
+                    Some(DeliveryReoffer {
+                        run: run.clone(),
+                        delivery: delivery.clone(),
+                        destination: destination.clone(),
+                    })
+                }));
+            }
+            Ok(candidates)
+        }
+        .await;
+        transaction.finish(result).await
+    }
+
+    /// Recheck a candidate under the writer lock and replace its input fence.
+    /// The original Assignment is returned only after the new reservation commits.
+    ///
+    /// # Errors
+    /// Returns an error when authentication, the observation check, or the
+    /// ledger write fails, or the replacement Event version is inactive.
+    pub async fn reserve_delivery_reoffer(
+        &self,
+        candidate: &DeliveryReoffer,
+        generation: &str,
+        credential: (&str, &[u8; 32]),
+        confirm_binding: impl FnOnce() -> Result<(), LedgerError> + Send,
+    ) -> Result<Option<Assignment>, LedgerError> {
+        let mut transaction = self.begin_ledger_write().await?;
+        let result = async {
+            let node = &candidate.destination.node_id;
+            crate::workers::require_worker(&mut transaction, node, credential.0, credential.1)
+                .await?;
+            let mut projection = load_reoffer_run(&mut transaction, &candidate.run).await?;
+            let Some((destination, previous)) =
+                projection.delivery_reoffer_target(&candidate.delivery)
+            else {
+                return Ok(None);
+            };
+            if destination != &candidate.destination || previous == generation {
+                return Ok(None);
+            }
+            let previous = previous.to_owned();
+            let assignment = projection
+                .delivery_binding(&candidate.delivery)
+                .and_then(|(id, _)| projection.assignment(id))
+                .ok_or(LedgerError::InvalidEvent)?
+                .assignment()
+                .clone();
+            require_active(
+                &mut transaction,
+                GatedEventKind::DeliveryFencedOfferReserved.name(),
+                FENCED_OFFER_VERSION,
+            )
+            .await?;
+            append_replacement_offer(
+                &mut transaction,
+                &mut projection,
+                candidate.delivery.clone(),
+                node,
+                generation.to_owned(),
+                previous,
+            )
+            .await?;
+            confirm_binding()?;
+            Ok(Some(assignment))
+        }
+        .await;
+        transaction.finish(result).await
     }
 }
 
@@ -2278,14 +2416,7 @@ async fn reoffer_unadmitted_delivery(
     caller: &SeatBinding,
     reserve: DeliveryReservation<'_>,
 ) -> Result<(), LedgerError> {
-    let mut projection = Run::replay(
-        &read_run_events_through(transaction.connection(), &original.event.run, i64::MAX)
-            .await?
-            .into_iter()
-            .map(|row| row.entry.event)
-            .collect::<Vec<_>>(),
-    )
-    .map_err(|_| LedgerError::InvalidEvent)?;
+    let mut projection = load_reoffer_run(transaction, &original.event.run).await?;
     let delivery = DeliveryId(format!("delivery:{command}"));
     let Some((destination, previous)) = projection.delivery_reoffer_target(&delivery) else {
         return Ok(());
@@ -2322,20 +2453,57 @@ async fn reoffer_unadmitted_delivery(
             TransitionError::DeliveryOfferGenerationMismatch,
         ));
     }
+    let node = destination.node_id.clone();
+    let previous = previous.to_owned();
+    append_replacement_offer(
+        transaction,
+        &mut projection,
+        delivery,
+        &node,
+        generation,
+        previous,
+    )
+    .await
+}
+
+async fn load_reoffer_run(
+    transaction: &mut LedgerWriteTx,
+    run: &RunId,
+) -> Result<Run, LedgerError> {
+    let history: Vec<_> = read_run_events_through(transaction.connection(), run, i64::MAX)
+        .await?
+        .into_iter()
+        .map(|row| row.entry.event)
+        .collect();
+    Run::replay(&history).map_err(|_| LedgerError::InvalidEvent)
+}
+
+async fn append_replacement_offer(
+    transaction: &mut LedgerWriteTx,
+    projection: &mut Run,
+    delivery: DeliveryId,
+    node: &str,
+    generation: String,
+    previous: String,
+) -> Result<(), LedgerError> {
+    let command = delivery
+        .0
+        .strip_prefix("delivery:")
+        .ok_or(LedgerError::InvalidEvent)?;
     let entry = NewLedgerEvent {
         event_id: format!("delivery-reoffer:{command}:{generation}"),
         occurred_at: database_time_ms(transaction).await?,
         source_at: None,
         actor: LedgerActor::default(),
-        node_id: Some(destination.node_id.clone()),
+        node_id: Some(node.to_owned()),
         command_id: None,
         causation_id: Some(delivery.0.clone()),
         event: RunEvent {
-            run: original.event.run.clone(),
+            run: projection.id().clone(),
             transition: RunTransition::ReserveFencedDeliveryOffer {
                 delivery,
                 generation,
-                previous_generation: Some(previous.to_owned()),
+                previous_generation: Some(previous),
             },
         },
     };
