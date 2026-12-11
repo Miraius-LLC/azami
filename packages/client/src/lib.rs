@@ -2,7 +2,17 @@
 
 #![forbid(unsafe_code)]
 
-use std::{error::Error, fmt, io, sync::Arc, time::Duration};
+use std::{
+    error::Error,
+    fmt, io,
+    pin::Pin,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    task::{Context, Poll},
+    time::Duration,
+};
 
 pub use azami_protocol::azami::v1::{
     AbandonDeliveryInputRequest, AbandonDeliveryInputResponse, ApplySeatingPlanRequest,
@@ -48,6 +58,7 @@ use connectrpc::{
     client::{BoxFuture, CallOptions, ClientBody, ClientConfig, ClientTransport, ServerStream},
 };
 use http::{HeaderValue, Method, Request, Response, StatusCode, Uri, header::AUTHORIZATION};
+use hyper::body::{Body, Frame, Incoming, SizeHint};
 use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
 use hyper_util::{
     client::legacy::{Client as HyperClient, connect::HttpConnector},
@@ -456,6 +467,7 @@ pub struct ConnectedWorker {
     delivery_input_supported: bool,
     delivery_offers_supported: bool,
     client: WorkerServiceClient<OriginTransport>,
+    delivery_transport: OriginTransport,
     bearer: HeaderValue,
     unary_budget: Duration,
 }
@@ -554,21 +566,29 @@ impl MemberCredentialExchange {
 }
 
 /// The outbound delivery subscription for one connected Worker.
-pub struct DeliverySubscription(
-    ServerStream<
-        hyper::body::Incoming,
-        azami_protocol::azami::v1::__buffa::view::DeliveryView<'static>,
-    >,
-);
+pub struct DeliverySubscription {
+    stream:
+        ServerStream<DeliveryBody, azami_protocol::azami::v1::__buffa::view::DeliveryView<'static>>,
+    body_ended: Arc<AtomicBool>,
+}
 
 impl DeliverySubscription {
     /// Receive the next delivery. A closed stream has no further deliveries.
     pub async fn receive(&mut self) -> Result<Option<Delivery>, ClientError> {
-        self.0
+        self.stream
             .message::<Delivery>()
             .await
             .map(|delivery| delivery.map(|delivery| delivery.to_owned_message()))
-            .map_err(worker_rpc_error)
+            .map_err(|error| {
+                // Connect maps a transport read error or EOF without an end
+                // envelope to Internal without preserving its origin. Valid
+                // end envelopes are decoded before the next body poll.
+                if error.code == ErrorCode::Internal && self.body_ended.load(Ordering::Relaxed) {
+                    ClientError::Unavailable
+                } else {
+                    worker_rpc_error(error)
+                }
+            })
     }
 }
 
@@ -810,9 +830,17 @@ impl ConnectedWorker {
     pub async fn subscribe_deliveries(&self) -> Result<DeliverySubscription, ClientError> {
         let deadline = deadline_after(self.unary_budget)?;
         let options = CallOptions::default().with_header(AUTHORIZATION, self.bearer.clone());
+        let body_ended = Arc::new(AtomicBool::new(false));
+        let client = WorkerServiceClient::new(
+            DeliveryTransport {
+                origin: self.delivery_transport.clone(),
+                body_ended: Arc::clone(&body_ended),
+            },
+            self.client.config().clone(),
+        );
         timeout_at(
             deadline,
-            self.client.subscribe_deliveries_with_options(
+            client.subscribe_deliveries_with_options(
                 SubscribeDeliveriesRequest {
                     connection_generation: Some(self.generation.clone()),
                     ..Default::default()
@@ -822,7 +850,7 @@ impl ConnectedWorker {
         )
         .await
         .map_err(|_| ClientError::DeadlineExceeded)?
-        .map(DeliverySubscription)
+        .map(|stream| DeliverySubscription { stream, body_ended })
         .map_err(worker_rpc_error)
     }
 }
@@ -1202,7 +1230,8 @@ impl Client {
                     .capabilities
                     .iter()
                     .any(|capability| capability == WORKER_DELIVERY_OFFERS_CAPABILITY),
-            client: WorkerServiceClient::new(transport, config),
+            client: WorkerServiceClient::new(transport.clone(), config),
+            delivery_transport: transport,
             bearer,
             unary_budget: self.unary_budget,
         })
@@ -1855,6 +1884,60 @@ impl ClientTransport for OriginTransport {
             }
             Ok(response)
         })
+    }
+}
+
+#[derive(Clone)]
+struct DeliveryTransport {
+    origin: OriginTransport,
+    body_ended: Arc<AtomicBool>,
+}
+
+impl ClientTransport for DeliveryTransport {
+    type ResponseBody = DeliveryBody;
+    type Error = ConnectError;
+
+    fn send(
+        &self,
+        request: Request<ClientBody>,
+    ) -> BoxFuture<'static, Result<Response<Self::ResponseBody>, Self::Error>> {
+        let response = self.origin.send(request);
+        let body_ended = Arc::clone(&self.body_ended);
+        Box::pin(async move {
+            Ok(response
+                .await?
+                .map(|body| DeliveryBody { body, body_ended }))
+        })
+    }
+}
+
+struct DeliveryBody {
+    body: Incoming,
+    body_ended: Arc<AtomicBool>,
+}
+
+impl Body for DeliveryBody {
+    type Data = <Incoming as Body>::Data;
+    type Error = <Incoming as Body>::Error;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
+        let this = self.get_mut();
+        let frame = Pin::new(&mut this.body).poll_frame(cx);
+        if matches!(frame, Poll::Ready(None | Some(Err(_)))) {
+            this.body_ended.store(true, Ordering::Relaxed);
+        }
+        frame
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.body.size_hint()
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
     }
 }
 

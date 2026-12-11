@@ -100,6 +100,7 @@ pub(crate) struct WorkerTransport {
     delivery_input_timing: DeliveryInputTiming,
     hashes: crate::config::TokenHashes,
     admission: tokio::sync::Mutex<()>,
+    server_phase: Option<tokio::sync::watch::Receiver<crate::ServerPhase>>,
 }
 
 impl WorkerTransport {
@@ -118,7 +119,16 @@ impl WorkerTransport {
             delivery_input_timing: DeliveryInputTiming::default(),
             hashes,
             admission: tokio::sync::Mutex::new(()),
+            server_phase: None,
         }
+    }
+
+    pub(crate) fn with_server_phase(
+        mut self,
+        phase: tokio::sync::watch::Receiver<crate::ServerPhase>,
+    ) -> Self {
+        self.server_phase = Some(phase);
+        self
     }
 
     fn subscribe_node_deliveries(
@@ -137,10 +147,21 @@ impl WorkerTransport {
             (credential.0.to_owned(), credential.1),
             admission_wait,
         );
-        Ok(Box::pin(futures_util::stream::select(
-            subscription,
-            recovery,
-        )))
+        let stream = futures_util::stream::select(subscription, recovery);
+        if let Some(mut phase) = self.server_phase.clone() {
+            use futures_util::StreamExt as _;
+
+            // A normal stream end lets existing Workers reconnect before
+            // the HTTP drain deadline can truncate the response body.
+            let draining = async move {
+                let _ = phase
+                    .wait_for(|phase| *phase == crate::ServerPhase::Draining)
+                    .await;
+            };
+            Ok(Box::pin(stream.take_until(draining)))
+        } else {
+            Ok(Box::pin(stream))
+        }
     }
 
     pub(crate) fn with_delivery_input_timing(mut self, timing: DeliveryInputTiming) -> Self {
@@ -549,6 +570,13 @@ impl WorkerService for WorkerTransport {
         let _admission = self.admission.lock().await;
         let (origin, digest) = request_credential(&ctx)?;
         let node = self.authenticate_credential(origin, &digest).await?;
+        if self
+            .server_phase
+            .as_ref()
+            .is_some_and(|phase| *phase.borrow() == crate::ServerPhase::Draining)
+        {
+            return Err(ConnectError::unavailable("Server is draining"));
+        }
         let request = request.to_owned_message();
         let generation = request
             .connection_generation

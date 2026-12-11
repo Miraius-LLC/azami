@@ -265,6 +265,277 @@ async fn verify_accepted_hook_receipt_recovery(database_url: Option<&str>) {
 }
 
 #[cfg(unix)]
+#[tokio::test]
+async fn running_worker_resubscribes_after_server_replacement() {
+    verify_running_worker_replacement(None, false).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn running_worker_resubscribes_after_an_interrupted_subscription() {
+    verify_running_worker_replacement(None, true).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_running_worker_resubscribes_after_server_replacement() {
+    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_REPORT_E2E_URL")
+        .expect("the PostgreSQL check requires an isolated database URL");
+    verify_running_worker_replacement(Some(&url), false).await;
+}
+
+#[cfg(unix)]
+async fn verify_running_worker_replacement(database_url: Option<&str>, interrupted: bool) {
+    use azami_client::{
+        CloseAssignmentRequest, CreateAssignmentRequest, EndRunRequest, MemberCredentialBinding,
+        ReportKind, SubmitReportRequest,
+    };
+
+    let root = tempfile::tempdir().unwrap();
+    let listeners = ServerListeners::reserve();
+    let origin = format!("http://{}", listeners.api_address());
+    let database_url = database_url.map(str::to_owned).unwrap_or_else(|| {
+        format!(
+            "sqlite://{}?mode=rwc",
+            root.path().join("ledger.db").display()
+        )
+    });
+    let initial = server_config(root.path().join("initial.toml"), &database_url, &listeners);
+    let replacement = server_config(
+        root.path().join("replacement.toml"),
+        &database_url,
+        &listeners,
+    );
+    drop(listeners);
+    let server = ReceiptServerProcess::start(receipt_server_binary(), &initial).await;
+    let operator = Client::new(
+        &origin,
+        RPC_DEADLINE_MS,
+        Credential::Client("test-operator".into()),
+    )
+    .unwrap();
+    let pairing = operator.grant_worker_pairing().await.unwrap();
+    let enrollment = Client::enroll_worker(&origin, RPC_DEADLINE_MS, pairing.pairing_input)
+        .await
+        .unwrap();
+    let node = enrollment.node_id;
+    let run = RunId("running-worker-replacement".into());
+    let storage = Arc::new(Storage::connect(&database_url).await.unwrap());
+    let _reader = storage.register_ledger_reader().await.unwrap();
+    let lifecycle = RunLifecycle::new(storage);
+    seed_receipt_run(&lifecycle, &run, &node, DELIVERY).await;
+    let client = Client::new(
+        &origin,
+        RPC_DEADLINE_MS,
+        Credential::Worker(enrollment.credential),
+    )
+    .unwrap()
+    .with_delivery_offers();
+    let timing = azami_config::WorkerDeployment::default().resolve().unwrap();
+    let (stop, shutdown) = oneshot::channel();
+    let (connected, mut connections) = tokio::sync::mpsc::unbounded_channel();
+    let (offered, mut offers) = tokio::sync::mpsc::unbounded_channel();
+    let worker = azami_worker::run_connection_with_input_gate(
+        &client,
+        timing,
+        Some(Box::new(ReplacementFixtureHost)),
+        async {
+            let _ = shutdown.await;
+        },
+        move |worker| {
+            connected
+                .send((worker.node_id().to_owned(), worker.generation().to_owned()))
+                .unwrap();
+        },
+        async |_, offer| {
+            offered.send(offer.delivery_id).unwrap();
+            Ok(())
+        },
+    );
+    tokio::pin!(worker);
+    let replacement = async {
+        let first = tokio::time::timeout(Duration::from_secs(10), connections.recv())
+            .await
+            .expect("Worker must subscribe")
+            .expect("initial subscription");
+        assert_eq!(first.0, node);
+        let binding = MemberCredentialBinding {
+            run_id: run.0.clone(),
+            member_id: "member".into(),
+            pane_id: "pane".into(),
+            session_id: SESSION.into(),
+            ..Default::default()
+        };
+        let member = replacement_fixture_member(&client, &origin, &binding).await;
+        let assignment = member
+            .create_assignment(CreateAssignmentRequest {
+                command_id: "replacement-assignment".into(),
+                run_id: run.0.clone(),
+                member_id: "member".into(),
+                summary: "Check recovery".into(),
+                acceptance_criteria: vec!["The recovered Member can report".into()],
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let original_offer = tokio::time::timeout(Duration::from_secs(10), offers.recv())
+            .await
+            .unwrap()
+            .expect("initial committed offer");
+        if interrupted {
+            server.interrupt().await;
+        } else {
+            let _ = server.stop().await;
+        }
+        assert!(
+            Client::new(&origin, 500, Credential::Client("test-operator".into()))
+                .unwrap()
+                .grant_worker_pairing()
+                .await
+                .is_err_and(ClientError::retry_safe)
+        );
+        let server = ReceiptServerProcess::start(receipt_server_binary(), &replacement).await;
+        let second = tokio::time::timeout(Duration::from_secs(10), connections.recv())
+            .await
+            .expect("Worker must resubscribe")
+            .expect("replacement subscription");
+        assert_eq!(second.0, node);
+        assert_ne!(second.1, first.1);
+        let recovered_offer = tokio::time::timeout(Duration::from_secs(10), offers.recv())
+            .await
+            .unwrap()
+            .expect("replacement must rescan the committed offer");
+        assert_eq!(recovered_offer, original_offer);
+        let member = replacement_fixture_member(&client, &origin, &binding).await;
+        let report = member
+            .submit_report(SubmitReportRequest {
+                command_id: "replacement-report".into(),
+                assignment_id: assignment.assignment_id.clone(),
+                kind: ReportKind::Result.into(),
+                body: "Worker reconnected".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert!(!report.report_id.is_empty());
+        let closed = member
+            .close_assignment(CloseAssignmentRequest {
+                command_id: "replacement-close".into(),
+                run_id: run.0.clone(),
+                assignment_id: assignment.assignment_id.clone(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(closed.assignment_id, assignment.assignment_id);
+        let ended = member
+            .end_run(EndRunRequest {
+                command_id: "replacement-end".into(),
+                run_id: run.0.clone(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(ended.run_id, run.0);
+        let log = server.read_log();
+        assert!(
+            log.contains("worker_connected") && log.contains(&second.1),
+            "{log}"
+        );
+        server
+    };
+    let server = tokio::select! {
+        biased;
+        result = &mut worker => panic!("running Worker stopped during Server replacement: {result:?}"),
+        server = replacement => server,
+    };
+    stop.send(()).unwrap();
+    worker.await.unwrap();
+    let _ = server.stop().await;
+}
+
+#[cfg(unix)]
+async fn replacement_fixture_member(
+    worker: &Client,
+    origin: &str,
+    binding: &azami_client::MemberCredentialBinding,
+) -> Client {
+    let exchange = worker.member_credential_exchange().await.unwrap();
+    let preparation = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match exchange.prepare_member_credential(binding.clone()).await {
+                Err(ClientError::Unavailable) => {
+                    // Subscription opens before the initial observation is recorded.
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                other => break other,
+            }
+        }
+    })
+    .await
+    .expect("the Worker must restore its observation snapshot")
+    .unwrap();
+    let credential = exchange
+        .exchange_member_credential(binding.clone(), preparation)
+        .await
+        .unwrap();
+    Client::new(origin, RPC_DEADLINE_MS, credential).unwrap()
+}
+
+#[cfg(unix)]
+struct ReplacementFixtureHost;
+
+#[cfg(unix)]
+impl azami_plugin::WorkerHost for ReplacementFixtureHost {
+    fn observe(
+        &self,
+    ) -> azami_plugin::HostFuture<
+        '_,
+        Result<azami_plugin::ObservationSubscription, azami_plugin::HostUnavailable>,
+    > {
+        Box::pin(std::future::ready(Ok(
+            azami_plugin::ObservationSubscription {
+                initial: azami_plugin::ObservationSnapshot {
+                    panes: vec![azami_plugin::PaneObservation {
+                        target: azami_plugin::TargetId("pane".into()),
+                        label: None,
+                        session: Some(azami_plugin::SessionObservation {
+                            id: azami_plugin::SessionId(SESSION.into()),
+                            agent_label: Some("claude".into()),
+                            activity: None,
+                        }),
+                    }],
+                },
+                updates: Box::new(ReplacementFixtureUpdates),
+            },
+        )))
+    }
+
+    fn submit<'a>(
+        &'a self,
+        _: azami_plugin::Submission<'a>,
+    ) -> azami_plugin::HostFuture<'a, azami_plugin::SubmissionOutcome> {
+        panic!("the subscription must never submit input itself")
+    }
+}
+
+#[cfg(unix)]
+struct ReplacementFixtureUpdates;
+
+#[cfg(unix)]
+impl azami_plugin::ObservationUpdates for ReplacementFixtureUpdates {
+    fn next(
+        &mut self,
+    ) -> azami_plugin::HostFuture<
+        '_,
+        Result<azami_plugin::ObservationChange, azami_plugin::ContinuityLost>,
+    > {
+        Box::pin(std::future::pending())
+    }
+}
+
+#[cfg(unix)]
 fn receipt_server_binary() -> &'static Path {
     Path::new(env!("CARGO_BIN_EXE_azami"))
 }
@@ -311,6 +582,11 @@ impl ReceiptServerProcess {
         .await
         .unwrap_or_else(|_| panic!("server did not become ready: {}", server.read_log()));
         server
+    }
+
+    async fn interrupt(mut self) {
+        self.child.kill().await.unwrap();
+        assert!(!self.child.wait().await.unwrap().success());
     }
 
     async fn stop(mut self) -> (Duration, String) {
@@ -768,50 +1044,9 @@ async fn seed_delivery_with_id(database_url: &str, run: &RunId, node: &str, id: 
     let storage = Arc::new(Storage::connect(database_url).await.unwrap());
     let _reader = storage.register_ledger_reader().await.unwrap();
     let lifecycle = RunLifecycle::new(Arc::clone(&storage));
+    let binding = seed_receipt_run(&lifecycle, run, node, id).await;
     let member = MemberId("member".into());
     let role = RoleId("coordinator".into());
-    let binding = SeatBinding {
-        node_id: node.into(),
-        pane_id: if id == DELIVERY {
-            "pane".into()
-        } else {
-            format!("pane:{id}")
-        },
-        session_id: fixture_session(id),
-    };
-    lifecycle
-        .start_with_seating(
-            &SeatingCommand {
-                run,
-                command_id: &format!("start:{id}"),
-                occurred_at: 1,
-                actor: &SeatingActor::Operator {
-                    operator_id: "operator".into(),
-                },
-            },
-            InitialSeating {
-                start: RunStart {
-                    definition: FormationDefinition::from_toml(
-                        "version = 1\nid = 'team'\ncoordinator = 'coordinator'\n[[roles]]\nid = 'coordinator'\n",
-                    )
-                    .unwrap(),
-                    definition_digest: "fixture-digest".into(),
-                    azami_version: env!("CARGO_PKG_VERSION").into(),
-                    policy_version: "1".into(),
-                },
-                operator_id: "operator".into(),
-                communication_tag: None,
-                source_run: None,
-                seats: vec![SeatingChange::Add {
-                    role: role.clone(),
-                    member: member.clone(),
-                    binding: binding.clone(),
-                }],
-            },
-            |_| true,
-        )
-        .await
-        .unwrap();
     let assignment = AssignmentId(format!("assignment:{id}"));
     lifecycle
         .assign(
@@ -856,4 +1091,57 @@ async fn seed_delivery_with_id(database_url: &str, run: &RunId, node: &str, id: 
         }])
         .await
         .unwrap();
+}
+
+async fn seed_receipt_run(
+    lifecycle: &RunLifecycle,
+    run: &RunId,
+    node: &str,
+    id: &str,
+) -> SeatBinding {
+    let member = MemberId("member".into());
+    let role = RoleId("coordinator".into());
+    let binding = SeatBinding {
+        node_id: node.into(),
+        pane_id: if id == DELIVERY {
+            "pane".into()
+        } else {
+            format!("pane:{id}")
+        },
+        session_id: fixture_session(id),
+    };
+    lifecycle
+        .start_with_seating(
+            &SeatingCommand {
+                run,
+                command_id: &format!("start:{id}"),
+                occurred_at: 1,
+                actor: &SeatingActor::Operator {
+                    operator_id: "operator".into(),
+                },
+            },
+            InitialSeating {
+                start: RunStart {
+                    definition: FormationDefinition::from_toml(
+                        "version = 1\nid = 'team'\ncoordinator = 'coordinator'\n[[roles]]\nid = 'coordinator'\n",
+                    )
+                    .unwrap(),
+                    definition_digest: "fixture-digest".into(),
+                    azami_version: env!("CARGO_PKG_VERSION").into(),
+                    policy_version: "1".into(),
+                },
+                operator_id: "operator".into(),
+                communication_tag: None,
+                source_run: None,
+                seats: vec![SeatingChange::Add {
+                    role: role.clone(),
+                    member: member.clone(),
+                    binding: binding.clone(),
+                }],
+            },
+            |_| true,
+        )
+        .await
+        .unwrap();
+    binding
 }

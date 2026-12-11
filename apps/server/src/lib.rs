@@ -532,7 +532,8 @@ async fn serve_inner(
             config.credential_lifetimes(),
             config.token_hashes,
         )
-        .with_delivery_input_timing(config.delivery_input_timing),
+        .with_delivery_input_timing(config.delivery_input_timing)
+        .with_server_phase(phase.subscribe()),
     );
     let lifecycle = Arc::clone(&workers.lifecycle);
     let reads = authenticated_api(

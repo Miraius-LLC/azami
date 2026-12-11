@@ -109,6 +109,193 @@ fn handshake_response(
 }
 
 #[tokio::test]
+async fn worker_subscription_distinguishes_truncation_from_peer_errors() {
+    use crate::WorkerHandshake;
+    use azami_protocol::{
+        WORKER_CONNECTION_CAPABILITY,
+        azami::v1::{WORKER_SERVICE_SUBSCRIBE_DELIVERIES_SPEC, WorkerConnection},
+    };
+
+    let cases = [
+        ("", Err(ClientError::Unavailable), true),
+        ("{}", Ok(None), false),
+        (
+            r#"{"error":{"code":"internal","message":"a server failure"}}"#,
+            Err(ClientError::ServerErrorUnknown),
+            false,
+        ),
+        (
+            r#"{"error":{"code":"unauthenticated","message":"credential revoked"}}"#,
+            Err(ClientError::AuthenticationFailed),
+            false,
+        ),
+    ];
+    for (terminal, expected, truncated) in cases {
+        let router = Router::new()
+            .route(
+                HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure,
+                post(|| async {
+                    protobuf(&HandshakeResponse {
+                        peer: PeerCompatibility {
+                            minimum_supported_version: 1,
+                            version: 1,
+                            capabilities: vec![WORKER_CONNECTION_CAPABILITY.into()],
+                            ..Default::default()
+                        }
+                        .into(),
+                        outcome: Some(Outcome::NegotiatedVersion(1)),
+                        worker: WorkerConnection {
+                            node_id: "node".into(),
+                            generation: "generation".into(),
+                            ..Default::default()
+                        }
+                        .into(),
+                        ..Default::default()
+                    })
+                }),
+            )
+            .route(
+                WORKER_SERVICE_SUBSCRIBE_DELIVERIES_SPEC.procedure,
+                post(move || async move {
+                    // Deliver one decodable message before either valid termination
+                    // metadata or an HTTP EOF with no terminal envelope.
+                    let mut bytes = vec![0, 0, 0, 0, 0];
+                    if !truncated {
+                        bytes.push(2);
+                        bytes.extend_from_slice(
+                            &u32::try_from(terminal.len()).unwrap().to_be_bytes(),
+                        );
+                        bytes.extend_from_slice(terminal.as_bytes());
+                    }
+                    Response::builder()
+                        .header(header::CONTENT_TYPE, "application/connect+proto")
+                        .body(Body::from(bytes))
+                        .unwrap()
+                }),
+            );
+        let server = TestServer::start(router).await;
+        let worker = Client::new(
+            &server.origin,
+            5_000,
+            Credential::Worker("fixture-credential".into()),
+        )
+        .unwrap()
+        .connect_worker(WorkerHandshake::default())
+        .await
+        .unwrap();
+        let mut subscription = worker.subscribe_deliveries().await.unwrap();
+        assert!(subscription.receive().await.unwrap().is_some());
+        let outcome = subscription
+            .receive()
+            .await
+            .map(|delivery| delivery.map(|_| ()));
+        assert_eq!(outcome, expected);
+    }
+}
+
+#[tokio::test]
+#[allow(
+    deprecated,
+    reason = "Use the same explicit provider as OriginTransport for the plaintext HTTP/2 fixture"
+)]
+async fn worker_classifies_goaway_for_an_unprocessed_stream_as_unavailable() {
+    use connectrpc::client::{ClientBody, ClientTransport};
+    use hyper_rustls::HttpsConnectorBuilder;
+    use hyper_util::{client::legacy::Client as HyperClient, rt::TokioExecutor};
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    use super::{OriginTransport, worker_rpc_error};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (finished, hold_connection) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut preface = [0; 24];
+        socket.read_exact(&mut preface).await.unwrap();
+        assert_eq!(&preface, b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
+        let mut header = [0; 9];
+        loop {
+            socket.read_exact(&mut header).await.unwrap();
+            let length = u32::from_be_bytes([0, header[0], header[1], header[2]]);
+            let mut payload = vec![0; usize::try_from(length).unwrap()];
+            socket.read_exact(&mut payload).await.unwrap();
+            if header[3] == 1 {
+                // A HEADERS frame confirms that the request was in flight.
+                break;
+            }
+        }
+        socket
+            .write_all(&[0, 0, 0, 4, 0, 0, 0, 0, 0])
+            .await
+            .unwrap(); // SETTINGS
+        socket
+            .write_all(&[0, 0, 8, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+            .await
+            .unwrap(); // GOAWAY: last processed stream zero, NO_ERROR
+        // Keep TCP open so a missing response is attributed to GOAWAY.
+        hold_connection.await.unwrap();
+    });
+    let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_root_certificates(rustls::RootCertStore::empty())
+    .with_no_client_auth();
+    let connector = HttpsConnectorBuilder::new()
+        .with_tls_config(tls)
+        .https_or_http()
+        .enable_http2()
+        .build();
+    let mut http = HyperClient::builder(TokioExecutor::new());
+    http.http2_only(true).retry_canceled_requests(false);
+    let transport = OriginTransport(http.build(connector));
+    let request = http::Request::post(format!(
+        "http://{address}/azami.v1.WorkerService/SubscribeDeliveries"
+    ))
+    .body(ClientBody::default())
+    .unwrap();
+    let result = tokio::time::timeout(std::time::Duration::from_secs(2), transport.send(request))
+        .await
+        .expect("GOAWAY must reject the unprocessed stream");
+    let Err(error) = result else {
+        panic!("a GOAWAY without a response cannot open a subscription")
+    };
+    assert_eq!(worker_rpc_error(error), ClientError::Unavailable);
+    finished.send(()).unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn worker_startup_treats_refused_connection_and_http_503_as_temporary() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let unavailable_origin = format!("http://{}", listener.local_addr().unwrap());
+    drop(listener);
+
+    let starting = TestServer::start(Router::new().route(
+        HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure,
+        post(|| async { StatusCode::SERVICE_UNAVAILABLE }),
+    ))
+    .await;
+    for origin in [unavailable_origin, starting.origin.clone()] {
+        let worker = Client::new(
+            &origin,
+            1_000,
+            Credential::Worker("fixture-credential".into()),
+        )
+        .unwrap();
+        let Err(error) = worker
+            .connect_worker(super::WorkerHandshake::default())
+            .await
+        else {
+            panic!("a Server that is not ready must not establish a Worker generation");
+        };
+        assert_eq!(error, ClientError::Unavailable, "{origin}");
+    }
+}
+
+#[tokio::test]
 async fn authenticates_and_negotiates_each_logical_connection() {
     let calls = Arc::new(AtomicUsize::default());
     let router = Router::new()
