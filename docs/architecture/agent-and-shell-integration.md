@@ -74,11 +74,33 @@ for saving and resending accepted evidence.
 
 Under Claude Code's default inbound policy, each Azami Delivery to a pane
 in `bypassPermissions` mode needs its own approval in Claude Code. If the
-pane displays a held peer message for the Assignment, approve that original
-message once. A socket write can leave the outcome unknown until a matching
-agent-hook Receipt confirms the turn. Azami preserves the session's settings,
-and missing evidence leaves the original Delivery available for reconciliation.
+pane still displays the held peer message for the Assignment, approve
+that original message once. If it is gone, the approval dialog may have
+expired. Claude Code's default approval deadline is five minutes.
 [Claude Code inbound messaging controls](https://code.claude.com/docs/en/cross-session-messaging#control-inbound-messages)
+
+Check `azami status` or the coordinator's `azami inbox` for Receipts
+for that Delivery. A socket write or a missing Receipt leaves the
+handoff outcome unknown. Silence alone does not make resending safe.
+If the input remains unresolved after the input lease and grace period,
+the Operator can record the reason with `azami run abandon-input`.
+If work is still needed, the Assignee can open the same Assignment with
+`azami inbox`, do the work manually, and submit `azami report`.
+See [CLI recovery](../conventions/cli.md#failure-codes-and-recovery).
+
+Claude Code users can choose `"crossSessionInbound": "accept"` for a
+bypass pane. This applies to the receiving session's inbound messages
+as a whole and can admit messages from other processes running as the
+same OS user. A launch-time `--settings` value applies to one session.
+A user setting applies to sessions that load it, subject to managed
+settings and stricter project or local settings. Azami does not change
+the setting. [Claude Code settings reference](https://code.claude.com/docs/en/settings-reference#crosssessioninbound)
+
+In a comparison on Linux with Claude Code 2.1.345, a bypass pane
+launched with `crossSessionInbound` set to `accept` received one Azami
+input and produced one matching `turn_started` Receipt without a
+hold. A separate bypass pane using the default policy held its
+Delivery and produced no input or Receipt during the observation.
 
 ## Claude Code native input on macOS
 

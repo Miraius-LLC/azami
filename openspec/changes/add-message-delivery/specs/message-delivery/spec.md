@@ -89,9 +89,13 @@ the durable notice.
 - **WHEN** status or inbox displays a Delivery with an unknown handoff outcome
 - **THEN** the CLI provides guidance in English, Japanese, and JSON to check
   the target Claude Code pane and approve the original message once if it is held
+- **AND** if the message is gone, the guidance describes possible dialog expiry
+  and directs the reader to check Receipts for the same Delivery
 - **AND** the guidance does not assert that approval is pending or record a
   provider hold without explicit provider evidence
 - **AND** an absent Receipt does not trigger another submission or a route change
+- **AND** the guidance explains Operator abandonment after the input lease
+  and grace period and how the Assignee can work from the original Assignment
 
 #### Scenario: Report deferral when no native route is verified
 

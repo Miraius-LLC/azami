@@ -3263,8 +3263,8 @@ mod worker_connection {
             .await
             .unwrap();
 
-        // Model a Claude Code pane that waits for approval after input
-        // admission. The Worker has no matching Receipt or evidence of a hold.
+        // Model a Claude Code approval that may have expired after input
+        // admission. There is no Receipt or provider evidence in the Ledger.
         let status_command = ["status", "--run", run];
         let (pending_en, pending_ja, pending_json, inbox_json) = tokio::join!(
             invoke_with_format("lead-pane", &["--lang", "en"], &status_command, None),
@@ -3289,6 +3289,29 @@ mod worker_connection {
             "{pending_en}"
         );
         assert!(pending_ja.contains("元のメッセージ1件"), "{pending_ja}");
+        let recovery_guidance = [
+            "5 minutes by default",
+            "Check Receipts for this Delivery",
+            "Do not resend based on silence",
+            "azami run abandon-input",
+            "input lease and grace period",
+            "azami inbox",
+            "azami report",
+        ];
+        for fragment in recovery_guidance {
+            assert!(pending_en.contains(fragment), "{pending_en}");
+        }
+        for fragment in [
+            "既定は5分",
+            "この Delivery の Receipt",
+            "再送しない",
+            "azami run abandon-input",
+            "入力リースと猶予期間",
+            "azami inbox",
+            "azami report",
+        ] {
+            assert!(pending_ja.contains(fragment), "{pending_ja}");
+        }
         let pending_json = read(pending_json);
         let inbox_json = read(inbox_json);
         for (json, notice_key) in [
@@ -3309,6 +3332,9 @@ mod worker_connection {
                 "approve the original message once",
             ] {
                 assert!(notice.contains(field), "{notice}");
+            }
+            for fragment in recovery_guidance {
+                assert!(notice.contains(fragment), "{notice}");
             }
             assert!(json.contains(r#""delivery_receipts":[]"#), "{json}");
         }
