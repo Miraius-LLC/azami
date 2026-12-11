@@ -61,6 +61,7 @@ pub enum Failure {
         retry_command: Option<&'static str>,
     },
     WorkerCredentialStore,
+    WorkerOriginSaveFailed(#[source] std::io::Error),
     WorkerReceiptSocketPathTooLong {
         path: String,
     },
@@ -232,6 +233,12 @@ impl Failure {
                 "invalid_configuration",
                 false,
                 "azami worker join --help",
+                78,
+            ),
+            Self::WorkerOriginSaveFailed(_) => (
+                "worker_origin_save_failed",
+                false,
+                "azami worker recover --help",
                 78,
             ),
             Self::WorkerReceiptSocketPathTooLong { .. } => (

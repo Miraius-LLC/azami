@@ -138,6 +138,7 @@ cli-error-readiness-check-failed = The readiness probe failed. Check the server 
 cli-error-readiness-starting = The server is starting. Wait for Server listening in the server log, then retry with the same settings.
 cli-error-worker-not-implemented = This Worker operation is pending implementation.
 cli-error-worker-credential-store = Use an owner-only Worker credential file and directory, or enroll this Worker again.
+cli-error-worker-origin-save-failed = The Worker credential is saved, but its server origin could not be saved. Fix the Worker configuration directory and run azami worker recover with the same server.
 cli-error-worker-receipt-socket-path-too-long = The Worker receipt socket path exceeds the Unix socket limit: { $path }. Use a shorter XDG_RUNTIME_DIR or unset it to use the default.
 cli-error-output-failed = The result could not be written. Check the output destination and inspect the command's effects before retrying.
 cli-error-check-failed = The check finished with a failing result.

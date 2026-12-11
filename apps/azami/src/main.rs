@@ -387,6 +387,7 @@ async fn run_worker(
         server_url: match action.as_ref() {
             Some(
                 WorkerCommand::Join { server }
+                | WorkerCommand::Recover { server }
                 | WorkerCommand::Pairing { server }
                 | WorkerCommand::Revoke { server, .. },
             ) => {
@@ -444,7 +445,18 @@ async fn run_worker(
             CredentialStore::from_environment()
                 .save_enrollment(&target, Ok(issued.credential))
                 .map_err(|_| Failure::WorkerCredentialStore)?;
-            save_worker_origin(&origin_path, &origin).map_err(worker_config_failure)
+            save_worker_origin(&origin_path, &origin).map_err(Failure::WorkerOriginSaveFailed)
+        }
+        Some(WorkerCommand::Recover { .. }) => {
+            let origin = explicit_origin()?.origin().ascii_serialization();
+            let client = enrolled_worker_client(&origin, unary_deadline_ms)?;
+            // This authenticated handshake checks the saved credential
+            // without opening a Worker connection generation.
+            client
+                .member_credential_exchange()
+                .await
+                .map_err(worker_failure)?;
+            save_worker_origin(&origin_path, &origin).map_err(Failure::WorkerOriginSaveFailed)
         }
         Some(WorkerCommand::Pairing { .. }) => {
             // This command intentionally writes the one-use secret to the terminal.

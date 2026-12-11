@@ -207,6 +207,11 @@ line is the pairing input. Supply only the second line on standard input
 to `azami worker join SERVER`. The `pairing` and `revoke` commands read
 the Operator's Client credential from standard input.
 
+If `azami worker join SERVER` reports `worker_origin_save_failed`, fix the
+configuration directory and run `azami worker recover SERVER` for the same
+server. Recovery verifies the saved Worker credential before writing the
+origin. It leaves the Worker connection generation untouched.
+
 Interactive and non-interactive `azami setup`, automated Tailscale
 address selection, and Client pairing are planned. See the
 [private-network pairing proposal](../../openspec/changes/trust-private-network-certificates/proposal.md).

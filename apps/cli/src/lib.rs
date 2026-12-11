@@ -154,6 +154,8 @@ pub enum ServerCommand {
 pub enum WorkerCommand {
     /// Join a server using a one-time pairing input read from standard input.
     Join { server: String },
+    /// Restore the server origin using the saved Worker credential.
+    Recover { server: String },
     /// Issue a one-time pairing input as an Operator, authenticated via standard input.
     Pairing { server: String },
     /// Revoke a Worker as an Operator, authenticated via standard input.

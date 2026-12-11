@@ -3283,6 +3283,94 @@ mod worker_connection {
     }
 
     #[tokio::test]
+    async fn worker_recovers_origin_after_pairing_was_consumed() {
+        worker_recovers_origin(None).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+    async fn postgres_worker_recovers_origin_after_pairing_was_consumed() {
+        let database_url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_REPORT_E2E_URL")
+            .expect("the PostgreSQL check requires an isolated database URL");
+        worker_recovers_origin(Some(&database_url)).await;
+    }
+
+    async fn worker_recovers_origin(database_url: Option<&str>) {
+        use secrecy::ExposeSecret as _;
+        use std::{io::Write as _, process::Stdio};
+
+        let fixture = ServerFixture::with_database_url("worker-recover-origin", database_url);
+        let server = fixture.start().await;
+        let operator = Client::new(
+            &fixture.origin,
+            4_000,
+            Credential::Client(SecretString::from(OPERATOR)),
+        )
+        .unwrap();
+        let pairing = operator.grant_worker_pairing().await.unwrap();
+        let origin_path = fixture.directory.0.join("xdg/azami/worker-origin");
+        std::fs::create_dir_all(&origin_path).unwrap();
+
+        let mut join = fixture.directory.azami();
+        join.args(["worker", "join", &fixture.origin]);
+        let input = pairing.pairing_input.clone();
+        let failed = tokio::task::spawn_blocking(move || {
+            let mut child = join
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            writeln!(child.stdin.take().unwrap(), "{}", input.expose_secret()).unwrap();
+            child.wait_with_output().unwrap()
+        })
+        .await
+        .unwrap();
+        assert_eq!(failed.status.code(), Some(78), "{failed:?}");
+        super::assert_failure(
+            &failed.stderr,
+            "worker_origin_save_failed",
+            false,
+            "azami worker recover --help",
+        );
+        assert_eq!(
+            Client::enroll_worker(&fixture.origin, 4_000, pairing.pairing_input)
+                .await
+                .err(),
+            Some(ClientError::WorkerPairingInvalid),
+        );
+        std::fs::remove_dir(&origin_path).unwrap();
+
+        let mut recover = fixture.directory.azami();
+        recover.args(["worker", "recover", &fixture.origin]);
+        let restored = tokio::task::spawn_blocking(move || recover.output().unwrap())
+            .await
+            .unwrap();
+        assert!(restored.status.success(), "{restored:?}");
+        assert!(restored.stdout.is_empty());
+        assert_eq!(
+            fixture
+                .worker_client()
+                .connect_worker(report())
+                .await
+                .unwrap()
+                .node_id(),
+            pairing.node_id,
+        );
+
+        operator.revoke_worker(&pairing.node_id).await.unwrap();
+        std::fs::remove_file(&origin_path).unwrap();
+        let mut recover = fixture.directory.azami();
+        recover.args(["worker", "recover", &fixture.origin]);
+        let rejected = tokio::task::spawn_blocking(move || recover.output().unwrap())
+            .await
+            .unwrap();
+        assert!(!rejected.status.success(), "{rejected:?}");
+        assert!(!origin_path.exists());
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn worker_enrollment_is_operator_only_single_use_and_survives_server_restart() {
         let fixture = ServerFixture::new("worker-connection");
         let first_server = fixture.start().await;
