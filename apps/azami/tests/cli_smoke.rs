@@ -1,3 +1,5 @@
+mod support;
+
 use std::process::Command;
 
 #[test]
@@ -1568,10 +1570,10 @@ mod worker_connection {
     use std::{net::TcpListener, path::PathBuf, time::Duration};
 
     use azami_client::{Client, ClientError, Credential, WorkerHandshake, WorkerResources};
-    use azami_core::Hooks;
-    use azami_server::Config;
     use secrecy::SecretString;
     use tokio::{task::JoinHandle, time::timeout};
+
+    use super::support::ServerListeners;
 
     const OPERATOR: &str = "local-operator";
     const LEGACY_WORKER: &str = "legacy-worker";
@@ -1586,8 +1588,7 @@ mod worker_connection {
         database_url: String,
         origin: String,
         listen: String,
-        api_listener: TcpListener,
-        health_listener: TcpListener,
+        listeners: ServerListeners,
         database_directory: PathBuf,
     }
 
@@ -1604,18 +1605,15 @@ mod worker_connection {
 
         fn with_database_url(name: &str, database_url: Option<&str>) -> Self {
             let root = super::ServerConfigFixture::new(name);
-            let api = TcpListener::bind("127.0.0.1:0").unwrap();
-            let health = TcpListener::bind("127.0.0.1:0").unwrap();
-            api.set_nonblocking(true).unwrap();
-            health.set_nonblocking(true).unwrap();
-            let listen = api.local_addr().unwrap().to_string();
-            let health_port = health.local_addr().unwrap().port();
+            let listeners = ServerListeners::reserve();
+            let listen = listeners.api_address().to_string();
+            let health_port = listeners.health_address().port();
             // Keep durable SQLite startup I/O away from compiler output. The
             // database stays file-backed and is reused when this server restarts.
             let database_directory = std::env::temp_dir().join(format!(
                 "azami-{name}-{}-{}",
                 std::process::id(),
-                api.local_addr().unwrap().port(),
+                listeners.api_address().port(),
             ));
             std::fs::create_dir(&database_directory).unwrap();
             let database_url = database_url.map(str::to_owned).unwrap_or_else(|| {
@@ -1642,8 +1640,7 @@ mod worker_connection {
                 database_url,
                 origin: format!("http://{listen}"),
                 listen,
-                api_listener: api,
-                health_listener: health,
+                listeners,
                 database_directory,
             }
         }
@@ -1665,32 +1662,7 @@ mod worker_connection {
         }
 
         async fn start(&self) -> JoinHandle<std::io::Result<()>> {
-            let config = Config::load(Some(&self.config), Some(self.listen.clone()), None).unwrap();
-            let (started, mut ready) = tokio::sync::mpsc::unbounded_channel();
-            let mut hooks = Hooks::default();
-            hooks.server_started.add(
-                0,
-                Box::new(move |event| {
-                    let _ = started.send(event.listen.clone());
-                }),
-            );
-            // Keep the fixture's sockets bound across server restarts.
-            let api =
-                tokio::net::TcpListener::from_std(self.api_listener.try_clone().unwrap()).unwrap();
-            let health =
-                tokio::net::TcpListener::from_std(self.health_listener.try_clone().unwrap())
-                    .unwrap();
-            let mut server = tokio::spawn(async move {
-                azami_server::serve_with_listeners(config, &hooks, api, health).await
-            });
-            tokio::select! {
-                biased;
-                result = &mut server => panic!("server exited before readiness: {result:?}"),
-                listen = ready.recv() => {
-                    assert_eq!(listen.as_deref(), Some(self.listen.as_str()), "server readiness");
-                }
-            }
-            server
+            self.listeners.start(&self.config).await
         }
     }
 
@@ -1698,8 +1670,8 @@ mod worker_connection {
     async fn server_fixture_keeps_its_ports_reserved_between_starts() {
         let fixture = ServerFixture::new("reserved-server-ports");
         let addresses = [
-            fixture.api_listener.local_addr().unwrap(),
-            fixture.health_listener.local_addr().unwrap(),
+            fixture.listeners.api_address(),
+            fixture.listeners.health_address(),
         ];
         let assert_reserved = || {
             for address in addresses {

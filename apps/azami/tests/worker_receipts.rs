@@ -1,3 +1,5 @@
+mod support;
+
 use std::{
     net::TcpListener,
     path::{Path, PathBuf},
@@ -8,7 +10,6 @@ use std::{
 use azami_application::{InitialSeating, RunCommand, RunLifecycle, RunPrincipal, SeatingCommand};
 use azami_client::{Client, ClientError, ConnectedWorker, Credential, WorkerHandshake};
 use azami_config::{CredentialScope, CredentialStore, CredentialTarget, OsKeyring};
-use azami_core::Hooks;
 use azami_formation::{
     Assignment, AssignmentId, DeliveryId, FormationDefinition, MemberId, RoleId, RunEvent, RunId,
     RunStart, RunTransition, SeatBinding, SeatingActor, SeatingChange,
@@ -16,10 +17,11 @@ use azami_formation::{
 use azami_message::{
     HandoffAdapter, HandoffEvidence, HandoffKey, HandoffOutcome, HandoffRequest, MessageFuture,
 };
-use azami_server::Config;
 use azami_storage::{LedgerActor, NewLedgerEvent, Storage};
 use azami_worker::DeliveryDisposition;
 use tokio::{sync::oneshot, task::JoinHandle};
+
+use support::ServerListeners;
 
 const DELIVERY: &str = "receipt-recovery-delivery";
 const RECEIPT_COMMAND: &str = "receipt-recovery-command";
@@ -89,16 +91,15 @@ async fn native_hook_receipt_matches_the_canonical_id_and_preserves_the_ledger_b
     }
 
     let root = tempfile::tempdir().unwrap();
-    let api = TcpListener::bind("127.0.0.1:0").unwrap();
-    let listen = api.local_addr().unwrap();
+    let listeners = ServerListeners::reserve();
+    let listen = listeners.api_address();
     let origin = format!("http://{listen}");
     let database_url = format!(
         "sqlite://{}?mode=rwc",
         root.path().join("ledger.db").display()
     );
-    let config = server_config(root.path().join("server.toml"), &database_url, listen);
-    drop(api);
-    let server = start_server(&config, listen).await;
+    let config = server_config(root.path().join("server.toml"), &database_url, &listeners);
+    let server = listeners.start(&config).await;
     let operator = Client::new(
         &origin,
         RPC_DEADLINE_MS,
@@ -175,16 +176,15 @@ async fn native_hook_receipt_matches_the_canonical_id_and_preserves_the_ledger_b
 
 async fn verify_receipt_recovery(recovery: Recovery) {
     let root = tempfile::tempdir().unwrap();
-    let api = TcpListener::bind("127.0.0.1:0").unwrap();
-    let listen = api.local_addr().unwrap();
+    let listeners = ServerListeners::reserve();
+    let listen = listeners.api_address();
     let origin = format!("http://{listen}");
     let database_url = format!(
         "sqlite://{}?mode=rwc",
         root.path().join("ledger.db").display()
     );
-    let original = server_config(root.path().join("original.toml"), &database_url, listen);
-    drop(api);
-    let mut server = start_server(&original, listen).await;
+    let original = server_config(root.path().join("original.toml"), &database_url, &listeners);
+    let mut server = listeners.start(&original).await;
     let operator = Client::new(
         &origin,
         RPC_DEADLINE_MS,
@@ -231,13 +231,15 @@ async fn verify_receipt_recovery(recovery: Recovery) {
         }
         Recovery::ServerRestart | Recovery::CompatibleReplacement => {
             let config = match recovery {
-                Recovery::CompatibleReplacement => {
-                    server_config(root.path().join("replacement.toml"), &database_url, listen)
-                }
+                Recovery::CompatibleReplacement => server_config(
+                    root.path().join("replacement.toml"),
+                    &database_url,
+                    &listeners,
+                ),
                 _ => original,
             };
             stop_server(server).await;
-            server = start_server(&config, listen).await;
+            server = listeners.start(&config).await;
         }
     }
     drop(worker);
@@ -257,9 +259,25 @@ async fn verify_receipt_recovery(recovery: Recovery) {
     stop_server(server).await;
 }
 
-fn server_config(path: PathBuf, database_url: &str, listen: std::net::SocketAddr) -> PathBuf {
-    let health = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = health.local_addr().unwrap().port();
+#[test]
+fn receipt_fixture_holds_both_ports_before_server_start() {
+    let root = tempfile::tempdir().unwrap();
+    let listeners = ServerListeners::reserve();
+    server_config(
+        root.path().join("server.toml"),
+        "sqlite::memory:",
+        &listeners,
+    );
+
+    for address in [listeners.api_address(), listeners.health_address()] {
+        let error = TcpListener::bind(address).expect_err("fixture should still own its port");
+        assert_eq!(error.kind(), std::io::ErrorKind::AddrInUse);
+    }
+}
+
+fn server_config(path: PathBuf, database_url: &str, listeners: &ServerListeners) -> PathBuf {
+    let listen = listeners.api_address();
+    let port = listeners.health_address().port();
     // SHA-256 of the test operator credential.
     std::fs::write(
         &path,
@@ -269,28 +287,6 @@ fn server_config(path: PathBuf, database_url: &str, listen: std::net::SocketAddr
     )
     .unwrap();
     path
-}
-
-async fn start_server(
-    path: &Path,
-    listen: std::net::SocketAddr,
-) -> JoinHandle<std::io::Result<()>> {
-    let config = Config::load(Some(path), Some(listen.to_string()), None).unwrap();
-    let (started, mut ready) = tokio::sync::mpsc::unbounded_channel();
-    let mut hooks = Hooks::default();
-    hooks.server_started.add(
-        0,
-        Box::new(move |event| {
-            let _ = started.send(event.listen.clone());
-        }),
-    );
-    let mut server = tokio::spawn(async move { azami_server::serve(config, &hooks).await });
-    tokio::select! {
-        biased;
-        result = &mut server => panic!("server exited before readiness: {result:?}"),
-        address = ready.recv() => assert_eq!(address, Some(listen.to_string())),
-    }
-    server
 }
 
 async fn stop_server(server: JoinHandle<std::io::Result<()>>) {
