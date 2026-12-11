@@ -73,8 +73,12 @@ documentation and scans Git history for secrets. In parallel, the
 [workspace job](../.github/workflows/ci.yml) checks dependency boundaries,
 OpenSpec, formatting, Clippy, workflow syntax, unit and integration tests, and
 documentation tests. It also supplies a disposable PostgreSQL 19 service to
-`cargo xtask check --postgres` through `AZAMI_TEST_POSTGRES_URL`. Name tests
-that require PostgreSQL with the `postgres_` prefix and mark them ignored so
+`cargo xtask check --postgres` through `AZAMI_TEST_POSTGRES_URL`. Set
+`AZAMI_TEST_POSTGRES_DISPOSABLE=1` when running PostgreSQL tests against a
+disposable database. The test URL must use `postgres://` or `postgresql://`.
+Unix sockets and literal loopback addresses can omit TLS. For other
+connections, set `sslmode=require`, `verify-ca`, or `verify-full` in the URL.
+Name tests that require PostgreSQL with the `postgres_` prefix and mark them ignored so
 the local workspace check can run without a database. The PostgreSQL CI step
 runs the ignored `azami-storage` library tests and selects prefixed ignored
 tests from the `azami-storage` `ledger` and `azami` `cli_smoke` binaries and

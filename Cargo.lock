@@ -504,7 +504,9 @@ dependencies = [
  "sha2 0.11.3",
  "sqlx",
  "tempfile",
+ "thiserror",
  "tokio",
+ "url",
 ]
 
 [[package]]
@@ -3802,6 +3804,7 @@ dependencies = [
 name = "xtask"
 version = "0.0.1"
 dependencies = [
+ "azami-storage",
  "serde",
  "serde_json",
  "tempfile",

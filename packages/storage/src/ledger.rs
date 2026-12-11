@@ -2730,7 +2730,7 @@ mod core_contract {
         use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
         use sqlx::{AssertSqlSafe, Connection};
 
-        let url = std::env::var("AZAMI_TEST_POSTGRES_URL").unwrap();
+        let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
         let mut control = PgConnection::connect(&url).await.unwrap();
         let backend: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
             .fetch_one(&mut control)

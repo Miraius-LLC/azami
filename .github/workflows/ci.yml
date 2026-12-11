@@ -85,6 +85,7 @@ jobs:
           SCCACHE_DIR: ${{ runner.temp }}/azami-sccache
           RUSTC_WRAPPER: sccache
           CARGO_INCREMENTAL: '0'
+          AZAMI_TEST_POSTGRES_DISPOSABLE: "1"
           AZAMI_TEST_POSTGRES_URL: postgresql://azami:azami-ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/azami_test
           AZAMI_TEST_POSTGRES_REPORT_LEDGER_URL: postgresql://azami:azami-ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/azami_test_report_ledger
           AZAMI_TEST_POSTGRES_REPORT_E2E_URL: postgresql://azami:azami-ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/azami_test_report_e2e

@@ -1,7 +1,193 @@
 use crate::{MigrationFailure, compatibility};
 use sqlx::migrate::{Migrate, Migrator};
-use sqlx::{Connection, PgConnection, PgPool};
+use sqlx::postgres::{PgConnectOptions, PgSslMode};
+use sqlx::{ConnectOptions, Connection, PgConnection, PgPool};
+use std::net::IpAddr;
 use tokio::time::Instant;
+
+/// A PostgreSQL test URL was rejected before a database connection was opened.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum PostgresTestTargetError {
+    #[error("set AZAMI_TEST_POSTGRES_DISPOSABLE=1 for a disposable test database")]
+    DisposableMarkerRequired,
+    #[error("set {0} to a disposable PostgreSQL test database URL")]
+    MissingUrl(&'static str),
+    #[error("the test database URL must use postgres:// or postgresql://")]
+    InvalidScheme,
+    #[error("the PostgreSQL test database URL is invalid")]
+    InvalidUrl,
+    #[error("the PostgreSQL test URL must explicitly name a host, address, or Unix socket")]
+    MissingEndpoint,
+    #[error(
+        "remote PostgreSQL tests require sslmode=require, verify-ca, or verify-full in the URL"
+    )]
+    TlsRequired,
+}
+
+/// Load and validate the URL for a disposable PostgreSQL test database.
+///
+/// This helper is for test entry points and performs no network I/O.
+///
+/// # Errors
+///
+/// Rejects a missing disposable marker, an invalid target, or a remote URL
+/// that does not require TLS. Error messages omit the URL and credentials.
+pub fn test_postgres_url(variable: &'static str) -> Result<String, PostgresTestTargetError> {
+    let marker = std::env::var("AZAMI_TEST_POSTGRES_DISPOSABLE").ok();
+    require_disposable_marker(marker.as_deref())?;
+    let url = std::env::var(variable).map_err(|_| PostgresTestTargetError::MissingUrl(variable))?;
+    let hostaddr = std::env::var("PGHOSTADDR").ok();
+    validate_postgres_test_url(&url, marker.as_deref(), hostaddr.as_deref())?;
+    Ok(url)
+}
+
+fn require_disposable_marker(marker: Option<&str>) -> Result<(), PostgresTestTargetError> {
+    if marker == Some("1") {
+        Ok(())
+    } else {
+        Err(PostgresTestTargetError::DisposableMarkerRequired)
+    }
+}
+
+fn validate_postgres_test_url(
+    raw: &str,
+    disposable: Option<&str>,
+    inherited_hostaddr: Option<&str>,
+) -> Result<(), PostgresTestTargetError> {
+    use PostgresTestTargetError::{InvalidScheme, InvalidUrl, MissingEndpoint, TlsRequired};
+
+    require_disposable_marker(disposable)?;
+    if !matches!(raw.split_once("://"), Some(("postgres" | "postgresql", _))) {
+        return Err(InvalidScheme);
+    }
+    let url = url::Url::parse(raw).map_err(|_| InvalidUrl)?;
+    let options = PgConnectOptions::from_url(&url).map_err(|_| InvalidUrl)?;
+
+    // Follow SQLx's transport ordering. An explicit socket takes priority over
+    // TCP, and the last hostaddr parameter overrides the inherited PGHOSTADDR.
+    if options.get_socket().is_some() {
+        return Ok(());
+    }
+    let mut hostaddr = inherited_hostaddr.and_then(|address| address.parse::<IpAddr>().ok());
+    let mut explicit_host = url.has_host();
+    let mut explicit_hostaddr = false;
+    let mut explicit_tls_mode = false;
+    for (key, value) in url.query_pairs() {
+        match key.as_ref() {
+            "host" => explicit_host = !value.is_empty(),
+            "hostaddr" => {
+                hostaddr = Some(value.parse().map_err(|_| InvalidUrl)?);
+                explicit_hostaddr = true;
+            }
+            "sslmode" | "ssl-mode" => explicit_tls_mode = true,
+            _ => {}
+        }
+    }
+    if !explicit_host && !explicit_hostaddr {
+        return Err(MissingEndpoint);
+    }
+    let address = hostaddr.or_else(|| {
+        options
+            .get_host()
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse()
+            .ok()
+    });
+    if address.is_some_and(|address| address.is_loopback())
+        || (explicit_tls_mode
+            && matches!(
+                options.get_ssl_mode(),
+                PgSslMode::Require | PgSslMode::VerifyCa | PgSslMode::VerifyFull
+            ))
+    {
+        Ok(())
+    } else {
+        Err(TlsRequired)
+    }
+}
+
+#[cfg(test)]
+mod target_tests {
+    use super::validate_postgres_test_url;
+
+    #[test]
+    fn rejects_unsafe_database_targets() {
+        for (url, marker, hostaddr) in [
+            ("postgres://127.0.0.1/db", None, None),
+            ("postgres://127.0.0.1/db", Some("true"), None),
+            ("sqlite://:memory:", Some("1"), None),
+            ("postgres:example.test", Some("1"), None),
+            ("postgres:///", Some("1"), None),
+            ("postgres://db.example.test/db", Some("1"), None),
+            (
+                "postgres://db.example.test/db?sslmode=prefer",
+                Some("1"),
+                None,
+            ),
+            (
+                "postgres://db.example.test/db?sslmode=allow",
+                Some("1"),
+                None,
+            ),
+            (
+                "postgres://db.example.test/db?sslmode=disable",
+                Some("1"),
+                None,
+            ),
+            (
+                "postgres://db.example.test/db?sslmode=bogus",
+                Some("1"),
+                None,
+            ),
+            (
+                "postgres://db.example.test/db?sslmode=require&ssl-mode=disable",
+                Some("1"),
+                None,
+            ),
+            (
+                "postgres://127.0.0.1/db?host=db.example.test",
+                Some("1"),
+                None,
+            ),
+            (
+                "postgres://127.0.0.1/db?hostaddr=192.0.2.2",
+                Some("1"),
+                None,
+            ),
+            ("postgres://127.0.0.1/db", Some("1"), Some("192.0.2.2")),
+        ] {
+            assert!(
+                validate_postgres_test_url(url, marker, hostaddr).is_err(),
+                "{url}"
+            );
+        }
+    }
+
+    #[test]
+    fn accepts_disposable_local_and_tls_targets() {
+        for (url, hostaddr) in [
+            ("postgres://127.0.0.1/db", None),
+            ("postgresql://[::1]/db", None),
+            (
+                "postgres://localhost/db?host=%2Ftmp%2Fazami-example",
+                Some("192.0.2.2"),
+            ),
+            ("postgresql://db.example.test/db?sslmode=require", None),
+            ("postgresql://db.example.test/db?sslmode=verify-ca", None),
+            ("postgresql://db.example.test/db?sslmode=verify-full", None),
+            (
+                "postgresql://db.example.test/db?hostaddr=127.0.0.1",
+                Some("192.0.2.2"),
+            ),
+        ] {
+            assert!(
+                validate_postgres_test_url(url, Some("1"), hostaddr).is_ok(),
+                "{url}"
+            );
+        }
+    }
+}
 
 static MIGRATIONS: Migrator = sqlx::migrate!("./migrations/postgres");
 
@@ -125,8 +311,8 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
     async fn postgres_formation_schema_preserves_the_worker_registration_baseline() {
-        let url = std::env::var("AZAMI_TEST_POSTGRES_URL")
-            .expect("The PostgreSQL CI step must supply its disposable database URL.");
+        let url = super::test_postgres_url("AZAMI_TEST_POSTGRES_URL")
+            .expect("The PostgreSQL storage tests need a validated disposable database URL.");
         let options: PgConnectOptions = url.parse().expect("Expected a PostgreSQL URL");
         let setup = super::connect(&url).await.unwrap();
         sqlx::raw_sql("CREATE SCHEMA azami_schema_fresh; CREATE SCHEMA azami_schema_upgrade")
@@ -214,8 +400,8 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
     async fn connects_and_migrates_postgres() {
-        let url = std::env::var("AZAMI_TEST_POSTGRES_URL")
-            .expect("The PostgreSQL CI step must supply its disposable database URL.");
+        let url = super::test_postgres_url("AZAMI_TEST_POSTGRES_URL")
+            .expect("The PostgreSQL storage tests need a validated disposable database URL.");
         let storage = Storage::connect(&url).await.unwrap();
         let crate::Pool::Postgres(pool) = &storage.pool else {
             panic!("The CI database URL must select the PostgreSQL adapter.");

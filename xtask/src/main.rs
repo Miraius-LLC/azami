@@ -71,7 +71,8 @@ fn main() -> ExitCode {
         args.next(),
     ) {
         (Some("check"), postgres @ (None | Some("--postgres")), None, None) => {
-            let ok = check_workspace()
+            let ok = (postgres.is_none() || check_postgres_test_targets())
+                && check_workspace()
                 && validate_openspec()
                 && run(&["fmt", "--all", "--check"])
                 && run(&[
@@ -163,6 +164,25 @@ fn run_workspace_tests(postgres: bool) -> bool {
         "ci",
     ]);
     passed && (!postgres || run_postgres_test())
+}
+
+fn check_postgres_test_targets() -> bool {
+    const REQUIRED: &str = "AZAMI_TEST_POSTGRES_URL";
+    const OPTIONAL: &[&str] = &[
+        "AZAMI_TEST_POSTGRES_REPORT_LEDGER_URL",
+        "AZAMI_TEST_POSTGRES_REPORT_E2E_URL",
+    ];
+    let optional = OPTIONAL
+        .iter()
+        .copied()
+        .filter(|variable| std::env::var_os(variable).is_some());
+    for variable in std::iter::once(REQUIRED).chain(optional) {
+        if let Err(error) = azami_storage::test_postgres_url(variable) {
+            eprintln!("PostgreSQL test target {variable}: {error}");
+            return false;
+        }
+    }
+    true
 }
 
 fn run_postgres_test() -> bool {
@@ -328,7 +348,7 @@ const DEPENDENCY_RULES: &[DependencyRule] = &[
     DependencyRule {
         crates: &["xtask"],
         row: "xtask/",
-        allowed: Some(&[]),
+        allowed: Some(&["packages/storage"]),
     },
 ];
 
