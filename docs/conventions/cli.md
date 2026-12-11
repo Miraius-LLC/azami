@@ -83,8 +83,12 @@ provide help, diagnosis, or manual recovery.
 | `invalid_arguments` | 2 | No | See the help command supplied with the diagnostic. Run help is available through `azami run panes --help`, `azami run start --help`, `azami run seat --help`, and `azami run end --help`. Status uses `azami status --help`. General and migration help are available through `azami --help` and `azami server migrate --help`. |
 | `readiness_check_failed` | 4 | Yes | See `azami server --help` and check the listener and server settings before probing again. |
 | `readiness_starting` | 16 | Yes | Wait for `Server listening`, then repeat `azami server --check-ready` with the same server settings. |
+| `hook_install_failed`, `hook_uninstall_failed` | 1 | No | Check the indicated provider settings and follow `azami install hooks --help` or `azami uninstall hooks --help`. |
+| `hook_settings_conflict` | 1 | No | Let the competing update finish before repeating the indicated hook command. A diagnostic may report that the other provider was already updated. |
 | `output_failed` | 74 | No | Check the output destination and inspect the command's effects before retrying. See `azami --help`. |
 | `invalid_configuration` | 78 | No | Use `azami config explain` and correct the source named in the diagnostic. |
+| `worker_origin_save_failed` | 78 | No | Fix the Worker configuration directory and run `azami worker recover SERVER` with the original server origin. |
+| `ledger_reader_registration_timeout` | 124 | Only when a retry command is supplied | Use the supplied command to retry server startup. Otherwise use `azami server --help` and check the settings. |
 | `worker_receipt_socket_path_too_long` | 78 | No | Shorten `XDG_RUNTIME_DIR` or unset it to use the default. The message identifies the socket path. |
 
 For `azami run seat`, repeat the same Run, command ID, and selection to
@@ -147,7 +151,8 @@ and find the affected Delivery. For `no_eligible_native_route`, use
 `azami run panes --json` to locate the target node and pane and check its
 `freshness` and `binding_revision`. On the Worker host, verify that the
 target still runs the expected agent session and that its native route is
-available (Codex session queue or, on Linux, the Claude Code session socket).
+available. For a Claude Code session socket on Linux or macOS, the
+Worker must be able to verify socket ownership for the intended session.
 If `non_submission` is present, its route and reason distinguish an expired
 deadline, a session mismatch, an unavailable adapter, and a refusal before
 input. For `handoff_outcome_unknown`, inspect Receipts for the same Delivery
@@ -166,6 +171,13 @@ rejections with exit status 5 and retry safety false:
 `coordinator_role_required`. Refresh the relevant Run and binding evidence
 before confirming new intent. An invalid Run RPC argument uses
 `invalid_arguments` and exit status 2.
+
+### Report body availability
+
+When a report body has expired, `azami assign reports --json` returns
+`body: null` for that report. The terminal output marks the body as
+unavailable. Report metadata remains visible to authorized readers. See
+[report retention](../adr/0004-delivery-and-state.md#phase-1-ledger-data).
 
 ### Load and failure classification
 

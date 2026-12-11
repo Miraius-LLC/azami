@@ -9,7 +9,7 @@ which settings the CLI resolved and where they came from.
 On Linux and macOS, save the user file at
 `$XDG_CONFIG_HOME/azami/config.toml` when `XDG_CONFIG_HOME` is an
 absolute path. Otherwise, use `$HOME/.config/azami/config.toml`. Create
-the parent directory if needed. The server also reads the system file
+the parent directory if needed. The CLI and server read the system file
 `/etc/azami/config.toml` before the user file.
 
 Start the file with the integer `version = 1`. Put `lang` and
@@ -40,9 +40,12 @@ The CLI displays the selected value and its source. For the example,
 `result.settings`. The command resolves the settings locally. It does
 not connect to the server.
 
-For `server_url`, use an HTTPS origin or an HTTP origin with a loopback IP
-literal such as `127.0.0.1` or `[::1]`. The hostname `localhost` is rejected
-for plain HTTP. Keep credentials out of the origin. The
+Set the client origin with `server_url` in the user or system file.
+`AZAMI_SERVER_URL` overrides both files. Use an HTTPS origin or an HTTP
+origin with a loopback IP literal such as `127.0.0.1` or `[::1]`. Plain HTTP
+with `localhost` is rejected. A trailing slash is allowed. Omit user
+credentials, paths beyond the root slash, queries, and fragments. An
+explicit port must be in the range 1–65535. The
 [key registry](../openspec/changes/add-shared-config/keys.md) lists which
 keys each layer accepts. If a shared file is invalid, correct the version,
 key, or value at the reported position and rerun `azami config explain`.
@@ -91,12 +94,18 @@ The explanation omits the token, storage path, and credential identifier.
 
 ### Share the local Herdr endpoint
 
-When the Worker has an explicit provider socket, such as `[worker].provider_socket`
-in its deployment file, Member commands use the active Worker's socket.
-Run them as the same OS user and with the same `XDG_RUNTIME_DIR` as the
-Worker. An explicit `AZAMI_WORKER_PROVIDER_SOCKET` on a Member command
-takes precedence. Without either setting the Herdr provider uses its
-usual environment and default socket lookup.
+Start the Worker with `azami worker --config worker.toml` to use an
+explicit deployment file. Set `provider_socket` in its `[worker]` table
+to select a Herdr socket. A relative socket path is resolved from the
+deployment file's directory. `AZAMI_WORKER_PROVIDER_SOCKET` overrides
+that setting for the Worker. Relative environment paths are resolved from
+the invoking process's working directory.
+
+Run Member commands as the same OS user and with the same
+`XDG_RUNTIME_DIR` as the Worker so they can discover its published socket.
+`AZAMI_WORKER_PROVIDER_SOCKET` on a Member command takes precedence.
+With neither an override nor a published socket, the Herdr provider uses
+its usual environment and default socket lookup.
 
 ## Repository policy
 

@@ -211,9 +211,10 @@ snake case for each TOML key segment, upper snake case with the
 `AZAMI_` prefix for registered environment variables, and kebab case
 for flags. Declare mappings explicitly, including `--lang`,
 `AZAMI_LANG`, and `lang`, and the connection settings
-`--server-url`, `AZAMI_SERVER_URL`, and `server_url`. A missing server
-URL leaves the client unconfigured until enrollment or explicit
-configuration. Language defaults to the supported OS preference or
+`AZAMI_SERVER_URL` and `server_url`. The Worker management commands
+pass their `SERVER` positional operand as a typed invocation override.
+A missing server URL leaves the client unconfigured until enrollment
+or explicit configuration. Language defaults to the supported OS preference or
 English. Nested names can use distinct environment
 names without inferring them from TOML paths. Hosts supply typed overrides
 using the invocation identifiers declared in the key registry. Each
