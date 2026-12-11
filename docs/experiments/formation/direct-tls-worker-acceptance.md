@@ -270,3 +270,21 @@ receipt hooks installed from the same revision.
 - Five Runs remained open, each with one pending Delivery. Three were
   held across the replacements, and two were from the expired bypass
   attempts.
+
+### VM reboot and automatic recovery
+
+In the first reboot, Docker started before the VPN address was assigned.
+The configured port bind failed and the server container did not start
+automatically. The compared Ledger data matched before and after the reboot.
+
+Before the second reboot, the deployment was configured to wait for the VPN
+address before starting Docker. The container started without intervention
+and passed readiness about 40 seconds after the reboot request. The compared
+Ledger rows and hashes for all four continuing Runs matched before and
+after the reboot. Both existing Worker processes reconnected without
+intervention, and their pane observations returned to `current`. An
+Operator call during the outage returned `client_deadline_exceeded`.
+An Operator call after recovery succeeded.
+
+The Worker logs did not record the reconnections. Reconnection was
+observed through the returning pane observations on both Workers.
