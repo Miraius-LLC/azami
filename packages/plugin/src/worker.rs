@@ -72,6 +72,19 @@ pub trait WorkerHost: Send + Sync {
         Box::pin(std::future::ready(Ok(None)))
     }
 
+    /// Find a native socket and report a value-free reason when it cannot be verified.
+    fn native_socket_diagnostic<'a>(
+        &'a self,
+        target: &'a TargetId,
+    ) -> HostFuture<'a, Result<NativeSocket, NativeRouteRejection>> {
+        Box::pin(async move {
+            self.native_socket(target)
+                .await
+                .map_err(|_| NativeRouteRejection::ObservationUnavailable)?
+                .ok_or(NativeRouteRejection::SocketMissing)
+        })
+    }
+
     /// Attempt one submission with a host-enforced session precondition.
     ///
     /// The precondition covers both text input and any submit action. Return
@@ -96,6 +109,13 @@ impl<T: WorkerHost + ?Sized> WorkerHost for std::sync::Arc<T> {
         target: &'a TargetId,
     ) -> HostFuture<'a, Result<Option<NativeSocket>, HostUnavailable>> {
         (**self).native_socket(target)
+    }
+
+    fn native_socket_diagnostic<'a>(
+        &'a self,
+        target: &'a TargetId,
+    ) -> HostFuture<'a, Result<NativeSocket, NativeRouteRejection>> {
+        (**self).native_socket_diagnostic(target)
     }
 
     fn submit<'a>(&'a self, submission: Submission<'a>) -> HostFuture<'a, SubmissionOutcome> {
@@ -134,6 +154,69 @@ pub struct NativeSessionIdentity {
     pub agent_label: String,
     /// The runtime-issued session ID, as reported by the native hook.
     pub id: String,
+}
+
+/// A fixed-code diagnostic for a rejected native route.
+///
+/// These reasons carry no input, credentials, paths, or session identifiers.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NativeRouteRejection {
+    NoEligibleRoute,
+    ObservationUnavailable,
+    AgentSessionMissing,
+    AgentSessionMismatch,
+    AgentUnsupported,
+    PaneMissing,
+    PaneMismatch,
+    BindingMismatch,
+    ForegroundMismatch,
+    WorkerIdentityUnavailable,
+    ProcessUnavailable,
+    ProcessUidMismatch,
+    ProcessGenerationMismatch,
+    SocketMissing,
+    SocketChanged,
+    SocketMetadataUnavailable,
+    SocketPermissions,
+    SocketConnectFailed,
+    SocketNotWritable,
+    PeerIdentityUnavailable,
+    PeerUidMismatch,
+    PeerPidMismatch,
+    DeadlineExpired,
+    NoBytesWritten,
+}
+
+impl NativeRouteRejection {
+    /// The stable reason code for Worker logs.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::NoEligibleRoute => "no_eligible_native_route",
+            Self::ObservationUnavailable => "observation_unavailable",
+            Self::AgentSessionMissing => "agent_session_missing",
+            Self::AgentSessionMismatch => "agent_session_mismatch",
+            Self::AgentUnsupported => "agent_unsupported",
+            Self::PaneMissing => "pane_missing",
+            Self::PaneMismatch => "pane_mismatch",
+            Self::BindingMismatch => "binding_mismatch",
+            Self::ForegroundMismatch => "foreground_mismatch",
+            Self::WorkerIdentityUnavailable => "worker_identity_unavailable",
+            Self::ProcessUnavailable => "process_unavailable",
+            Self::ProcessUidMismatch => "process_uid_mismatch",
+            Self::ProcessGenerationMismatch => "process_generation_mismatch",
+            Self::SocketMissing => "socket_missing",
+            Self::SocketChanged => "socket_changed",
+            Self::SocketMetadataUnavailable => "socket_metadata_unavailable",
+            Self::SocketPermissions => "socket_permissions",
+            Self::SocketConnectFailed => "socket_connect_failed",
+            Self::SocketNotWritable => "socket_not_writable",
+            Self::PeerIdentityUnavailable => "peer_identity_unavailable",
+            Self::PeerUidMismatch => "peer_uid_mismatch",
+            Self::PeerPidMismatch => "peer_pid_mismatch",
+            Self::DeadlineExpired => "deadline_expired",
+            Self::NoBytesWritten => "no_bytes_written",
+        }
+    }
 }
 
 /// A local native socket discovered from a pane's foreground process.

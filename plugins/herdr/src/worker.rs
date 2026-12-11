@@ -5,6 +5,8 @@ use std::{
     time::Instant,
 };
 
+#[cfg(target_os = "macos")]
+use azami_plugin::worker::NativeRouteRejection;
 use azami_plugin::worker::NativeSessionIdentity;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use azami_plugin::worker::NativeSocket;
@@ -105,6 +107,23 @@ impl WorkerHost for HerdrWorkerHost {
         &'a self,
         target: &'a azami_plugin::TargetId,
     ) -> HostFuture<'a, Result<Option<NativeSocket>, HostUnavailable>> {
+        Box::pin(async move {
+            match self.native_socket_diagnostic(target).await {
+                Ok(socket) => Ok(Some(socket)),
+                Err(
+                    NativeRouteRejection::ObservationUnavailable
+                    | NativeRouteRejection::PaneMismatch,
+                ) => Err(HostUnavailable),
+                Err(_) => Ok(None),
+            }
+        })
+    }
+
+    #[cfg(target_os = "macos")]
+    fn native_socket_diagnostic<'a>(
+        &'a self,
+        target: &'a azami_plugin::TargetId,
+    ) -> HostFuture<'a, Result<NativeSocket, NativeRouteRejection>> {
         Box::pin(macos_claude_socket(&self.socket, target))
     }
 
@@ -171,35 +190,27 @@ fn claude_socket(process_id: u32) -> Option<NativeSocket> {
 async fn macos_claude_socket(
     herdr: &Path,
     target: &azami_plugin::TargetId,
-) -> Result<Option<NativeSocket>, HostUnavailable> {
+) -> Result<NativeSocket, NativeRouteRejection> {
     use crate::observation::{macos_claude_session, macos_foreground_process};
 
     let root = Path::new("/private/tmp/cc-socks");
-    let Some(uid) = macos_worker_effective_uid() else {
-        return Ok(None);
-    };
-    let Some(process) = macos_foreground_process(herdr, target).await? else {
-        return Ok(None);
-    };
-    let Some(process_generation) = macos_process_generation(process.pid, &process.name, uid) else {
-        return Ok(None);
-    };
-    let Some(identity) = macos_claude_session(herdr, target).await? else {
-        return Ok(None);
-    };
-    if macos_foreground_process(herdr, target).await?.as_ref() != Some(&process)
-        || macos_process_generation(process.pid, &process.name, uid) != Some(process_generation)
-    {
-        return Ok(None);
+    let uid =
+        macos_worker_effective_uid().ok_or(NativeRouteRejection::WorkerIdentityUnavailable)?;
+    let process = macos_foreground_process(herdr, target).await?;
+    let process_generation = macos_process_generation(process.pid, &process.name, uid)?;
+    let identity = macos_claude_session(herdr, target).await?;
+    if macos_foreground_process(herdr, target).await? != process {
+        return Err(NativeRouteRejection::ForegroundMismatch);
     }
-    Ok(
-        private_macos_socket_path(root, process.pid, uid).map(|path| NativeSocket {
-            path,
-            process_id: process.pid,
-            process_generation,
-            identity,
-        }),
-    )
+    if macos_process_generation(process.pid, &process.name, uid)? != process_generation {
+        return Err(NativeRouteRejection::ProcessGenerationMismatch);
+    }
+    Ok(NativeSocket {
+        path: private_macos_socket_path(root, process.pid, uid)?,
+        process_id: process.pid,
+        process_generation,
+        identity,
+    })
 }
 
 #[cfg(target_os = "macos")]
@@ -221,45 +232,67 @@ fn bsd_process_name(name: &[std::ffi::c_char; 16]) -> Option<String> {
 }
 
 #[cfg(target_os = "macos")]
-fn macos_process_generation(pid: u32, name: &str, uid: u32) -> Option<std::num::NonZeroU64> {
+fn macos_process_generation(
+    pid: u32,
+    name: &str,
+    uid: u32,
+) -> Result<std::num::NonZeroU64, NativeRouteRejection> {
     use proc_pidinfo::{Pid, ProcBSDInfo, proc_pidinfo};
 
+    let unavailable = NativeRouteRejection::ProcessUnavailable;
     if pid == 0 || i32::try_from(pid).is_err() {
-        return None;
+        return Err(unavailable);
     }
-    let info = proc_pidinfo::<ProcBSDInfo>(Pid(pid)).ok()??;
-    if info.pbi_pid.0 != pid
-        || info.pbi_uid != uid
-        || bsd_process_name(&info.pbi_comm).as_deref() != Some(name)
-        || info.pbi_start_tvusec >= 1_000_000
-    {
-        return None;
+    let info = proc_pidinfo::<ProcBSDInfo>(Pid(pid))
+        .map_err(|_| unavailable)?
+        .ok_or(unavailable)?;
+    if info.pbi_pid.0 != pid || bsd_process_name(&info.pbi_comm).as_deref() != Some(name) {
+        return Err(NativeRouteRejection::ForegroundMismatch);
     }
-    std::num::NonZeroU64::new(
-        info.pbi_start_tvsec
-            .checked_mul(1_000_000)?
-            .checked_add(info.pbi_start_tvusec)?,
-    )
+    if info.pbi_uid != uid {
+        return Err(NativeRouteRejection::ProcessUidMismatch);
+    }
+    if info.pbi_start_tvusec >= 1_000_000 {
+        return Err(unavailable);
+    }
+    info.pbi_start_tvsec
+        .checked_mul(1_000_000)
+        .and_then(|seconds| seconds.checked_add(info.pbi_start_tvusec))
+        .and_then(std::num::NonZeroU64::new)
+        .ok_or(unavailable)
 }
 
 #[cfg(target_os = "macos")]
-fn private_macos_socket_path(root: &Path, pid: u32, uid: u32) -> Option<PathBuf> {
+fn private_macos_socket_path(
+    root: &Path,
+    pid: u32,
+    uid: u32,
+) -> Result<PathBuf, NativeRouteRejection> {
     use std::{
         fs,
+        io::ErrorKind,
         os::unix::fs::{FileTypeExt, MetadataExt},
     };
 
     if pid == 0 {
-        return None;
+        return Err(NativeRouteRejection::ProcessUnavailable);
     }
-    let directory = fs::symlink_metadata(root).ok()?;
+    let metadata = |path: &Path| {
+        fs::symlink_metadata(path).map_err(|err| match err.kind() {
+            ErrorKind::NotFound => NativeRouteRejection::SocketMissing,
+            _ => NativeRouteRejection::SocketMetadataUnavailable,
+        })
+    };
+    let directory = metadata(root)?;
     if !directory.is_dir() || directory.uid() != uid || directory.mode() & 0o077 != 0 {
-        return None;
+        return Err(NativeRouteRejection::SocketPermissions);
     }
     let path = root.join(format!("{pid}.sock"));
-    let entry = fs::symlink_metadata(&path).ok()?;
-    (entry.file_type().is_socket() && entry.uid() == uid && entry.mode() & 0o077 == 0)
-        .then_some(path)
+    let entry = metadata(&path)?;
+    if !entry.file_type().is_socket() || entry.uid() != uid || entry.mode() & 0o077 != 0 {
+        return Err(NativeRouteRejection::SocketPermissions);
+    }
+    Ok(path)
 }
 
 #[cfg(test)]
@@ -285,23 +318,36 @@ mod tests {
         let pid = std::process::id();
         let uid = macos_worker_effective_uid().unwrap();
         let path = root.join(format!("{pid}.sock"));
-        let listener = UnixListener::bind(&path).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
         assert_eq!(
             private_macos_socket_path(&root, pid, uid),
-            Some(path.clone())
+            Err(NativeRouteRejection::SocketMissing)
         );
-        assert!(private_macos_socket_path(&root, pid, uid ^ 1).is_none());
-        assert!(private_macos_socket_path(&root, 0, uid).is_none());
+        let listener = UnixListener::bind(&path).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(private_macos_socket_path(&root, pid, uid), Ok(path.clone()));
+        assert_eq!(
+            private_macos_socket_path(&root, pid, uid ^ 1),
+            Err(NativeRouteRejection::SocketPermissions)
+        );
+        assert_eq!(
+            private_macos_socket_path(&root, 0, uid),
+            Err(NativeRouteRejection::ProcessUnavailable)
+        );
         fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(private_macos_socket_path(&root, pid, uid).is_none());
+        assert_eq!(
+            private_macos_socket_path(&root, pid, uid),
+            Err(NativeRouteRejection::SocketPermissions)
+        );
         fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
         drop(listener);
         fs::remove_file(&path).unwrap();
         let decoy = temp.path().join("decoy.sock");
         let _decoy = UnixListener::bind(&decoy).unwrap();
         std::os::unix::fs::symlink(&decoy, &path).unwrap();
-        assert!(private_macos_socket_path(&root, pid, uid).is_none());
+        assert_eq!(
+            private_macos_socket_path(&root, pid, uid),
+            Err(NativeRouteRejection::SocketPermissions)
+        );
     }
 
     #[cfg(target_os = "macos")]
@@ -315,11 +361,20 @@ mod tests {
         let generation = macos_process_generation(pid, &name, info.pbi_uid).unwrap();
         assert_eq!(
             macos_process_generation(pid, &name, info.pbi_uid),
-            Some(generation)
+            Ok(generation)
         );
-        assert!(macos_process_generation(pid, &name, info.pbi_uid ^ 1).is_none());
-        assert!(macos_process_generation(pid, "different-name", info.pbi_uid).is_none());
-        assert!(macos_process_generation(0, &name, info.pbi_uid).is_none());
+        assert_eq!(
+            macos_process_generation(pid, &name, info.pbi_uid ^ 1),
+            Err(NativeRouteRejection::ProcessUidMismatch)
+        );
+        assert_eq!(
+            macos_process_generation(pid, "different-name", info.pbi_uid),
+            Err(NativeRouteRejection::ForegroundMismatch)
+        );
+        assert_eq!(
+            macos_process_generation(0, &name, info.pbi_uid),
+            Err(NativeRouteRejection::ProcessUnavailable)
+        );
     }
 
     #[test]

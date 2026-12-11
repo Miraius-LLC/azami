@@ -474,7 +474,8 @@ pub mod native_input {
     use azami_message::DeliveryFrame;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     use azami_plugin::worker::NativeSocket;
-    use azami_plugin::{SessionId, TargetId, WorkerHost, worker::NativeSessionIdentity};
+    use azami_plugin::worker::{NativeRouteRejection, NativeSessionIdentity};
+    use azami_plugin::{SessionId, TargetId, WorkerHost};
     use sha2::{Digest, Sha256};
     use tokio::{process::Command, time::timeout_at};
 
@@ -504,12 +505,51 @@ pub mod native_input {
         sessions: Vec<NativeSessionIdentity>,
         target: &TargetId,
         binding: &SessionId,
-    ) -> Option<NativeSessionIdentity> {
+    ) -> Result<NativeSessionIdentity, NativeRouteRejection> {
         let mut matches = sessions
             .into_iter()
             .filter(|session| &session.target == target);
-        let session = matches.next()?;
-        (matches.next().is_none() && &session.binding == binding).then_some(session)
+        let session = matches
+            .next()
+            .ok_or(NativeRouteRejection::AgentSessionMissing)?;
+        if matches.next().is_some() {
+            return Err(NativeRouteRejection::PaneMismatch);
+        }
+        if &session.binding != binding {
+            return Err(NativeRouteRejection::BindingMismatch);
+        }
+        Ok(session)
+    }
+
+    fn compare_native_identity(
+        expected: &NativeSessionIdentity,
+        observed: &NativeSessionIdentity,
+    ) -> Result<(), NativeRouteRejection> {
+        if observed.target != expected.target {
+            return Err(NativeRouteRejection::PaneMismatch);
+        }
+        if observed.binding != expected.binding {
+            return Err(NativeRouteRejection::BindingMismatch);
+        }
+        if observed.id != expected.id || observed.agent_label != expected.agent_label {
+            return Err(NativeRouteRejection::AgentSessionMismatch);
+        }
+        Ok(())
+    }
+
+    fn native_deferral_diagnostic(
+        stage: &'static str,
+        reason: NativeRouteRejection,
+    ) -> serde_json::Value {
+        serde_json::json!({
+            "event": "native_delivery_deferred",
+            "stage": stage,
+            "reason": reason.code(),
+        })
+    }
+
+    fn log_native_deferral(stage: &'static str, reason: NativeRouteRejection) {
+        eprintln!("{}", native_deferral_diagnostic(stage, reason));
     }
 
     #[derive(Debug, thiserror::Error)]
@@ -617,18 +657,30 @@ pub mod native_input {
             .ok_or(ClientError::InvalidConfiguration)?;
         let sessions = match until(deadline, host.native_sessions()).await {
             Some(Ok(sessions)) => sessions,
-            Some(Err(_)) => return defer_unroutable_offer(worker, offer).await,
+            Some(Err(_)) => {
+                log_native_deferral("selection", NativeRouteRejection::ObservationUnavailable);
+                return defer_unroutable_offer(worker, offer).await;
+            }
             None => return Ok(()),
         };
-        let Some(identity) = bound_session(sessions, &target, &binding) else {
-            return OfferDeferralReason::BindingChanged
-                .report(worker, offer)
-                .await;
+        let identity = match bound_session(sessions, &target, &binding) {
+            Ok(identity) => identity,
+            Err(reason) => {
+                log_native_deferral("selection", reason);
+                return OfferDeferralReason::BindingChanged
+                    .report(worker, offer)
+                    .await;
+            }
         };
         let Some(agent) = catalog.resolve_herdr_alias(&identity.agent_label) else {
+            log_native_deferral("selection", NativeRouteRejection::AgentUnsupported);
             return defer_unroutable_offer(worker, offer).await;
         };
         let mut endpoint = None;
+        #[cfg(target_os = "macos")]
+        let mut rejection = NativeRouteRejection::NoEligibleRoute;
+        #[cfg(not(target_os = "macos"))]
+        let rejection = NativeRouteRejection::NoEligibleRoute;
         let route = select_native_route(agent, async |route| {
             endpoint = match route {
                 #[cfg(target_os = "linux")]
@@ -638,12 +690,24 @@ pub mod native_input {
                     .flatten()
                     .map(Endpoint::Claude),
                 #[cfg(target_os = "macos")]
-                NativeRoute::SessionSocket => until(deadline, host.native_socket(&target))
-                    .await
-                    .and_then(Result::ok)
-                    .flatten()
-                    .filter(|socket| socket.identity == identity)
-                    .map(Endpoint::Claude),
+                NativeRoute::SessionSocket => {
+                    match until(deadline, host.native_socket_diagnostic(&target)).await {
+                        Some(Ok(socket)) => {
+                            match compare_native_identity(&identity, &socket.identity) {
+                                Ok(()) => Some(Endpoint::Claude(socket)),
+                                Err(reason) => {
+                                    rejection = reason;
+                                    None
+                                }
+                            }
+                        }
+                        Some(Err(reason)) => {
+                            rejection = reason;
+                            None
+                        }
+                        None => None,
+                    }
+                }
                 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
                 NativeRoute::SessionSocket => None,
                 NativeRoute::SessionQueue => find_codex(&identity.id, deadline)
@@ -657,6 +721,7 @@ pub mod native_input {
             if Instant::now() >= deadline {
                 return Ok(());
             }
+            log_native_deferral("selection", rejection);
             return defer_unroutable_offer(worker, offer).await;
         };
         let Some(message) = offer.message.as_option() else {
@@ -783,11 +848,18 @@ pub mod native_input {
             Box::pin(async move {
                 let Some(Ok(sessions)) = until(request.deadline, self.host.native_sessions()).await
                 else {
+                    log_native_deferral(
+                        "before_input",
+                        NativeRouteRejection::ObservationUnavailable,
+                    );
                     return SubmissionOutcome::Unavailable;
                 };
-                if bound_session(sessions, request.target, request.expected_session).as_ref()
-                    != Some(&self.identity)
+                let live_identity =
+                    bound_session(sessions, request.target, request.expected_session);
+                if let Err(reason) = live_identity
+                    .and_then(|identity| compare_native_identity(&self.identity, &identity))
                 {
+                    log_native_deferral("before_input", reason);
                     return SubmissionOutcome::DefinitiveNonSubmission(
                         NonSubmissionReason::SessionMismatch,
                     );
@@ -905,30 +977,60 @@ pub mod native_input {
         use tokio::net::UnixStream;
 
         let payload = claude_payload(&expected.identity.id, request.text);
-        let Some(Ok(stream)) = until(request.deadline, UnixStream::connect(&expected.path)).await
-        else {
-            return SubmissionOutcome::Unavailable;
+        let stream = match until(request.deadline, UnixStream::connect(&expected.path)).await {
+            Some(Ok(stream)) => stream,
+            Some(Err(_)) => return defer_macos_input(NativeRouteRejection::SocketConnectFailed),
+            None => return defer_macos_input(NativeRouteRejection::DeadlineExpired),
         };
-        if !matches!(
-            until(request.deadline, stream.writable()).await,
-            Some(Ok(()))
-        ) {
-            return SubmissionOutcome::Unavailable;
+        match until(request.deadline, stream.writable()).await {
+            Some(Ok(())) => {}
+            Some(Err(_)) => return defer_macos_input(NativeRouteRejection::SocketNotWritable),
+            None => return defer_macos_input(NativeRouteRejection::DeadlineExpired),
         }
-        let observed = until(request.deadline, host.native_socket(request.target))
-            .await
-            .and_then(Result::ok)
-            .flatten();
+        let observed = match until(
+            request.deadline,
+            host.native_socket_diagnostic(request.target),
+        )
+        .await
+        {
+            Some(Ok(socket)) => socket,
+            Some(Err(reason)) => return defer_macos_input(reason),
+            None => return defer_macos_input(NativeRouteRejection::DeadlineExpired),
+        };
 
         write_verified_macos_claude(
             stream,
             nix::unistd::geteuid().as_raw(),
             expected,
-            observed.as_ref(),
+            Some(&observed),
             payload.as_bytes(),
             request.deadline,
         )
         .await
+    }
+
+    #[cfg(target_os = "macos")]
+    fn defer_macos_input(reason: NativeRouteRejection) -> SubmissionOutcome {
+        log_native_deferral("before_input", reason);
+        SubmissionOutcome::Unavailable
+    }
+
+    #[cfg(target_os = "macos")]
+    fn compare_macos_socket(
+        expected: &NativeSocket,
+        observed: &NativeSocket,
+    ) -> Result<(), NativeRouteRejection> {
+        compare_native_identity(&expected.identity, &observed.identity)?;
+        if observed.process_id != expected.process_id || expected.process_id == 0 {
+            return Err(NativeRouteRejection::ForegroundMismatch);
+        }
+        if observed.process_generation != expected.process_generation {
+            return Err(NativeRouteRejection::ProcessGenerationMismatch);
+        }
+        if observed.path != expected.path {
+            return Err(NativeRouteRejection::SocketChanged);
+        }
+        Ok(())
     }
 
     #[cfg(target_os = "macos")]
@@ -944,17 +1046,27 @@ pub mod native_input {
         use nix::unistd::getpeereid;
         use tokio::io::AsyncWriteExt as _;
 
-        if observed != Some(expected) || expected.process_id == 0 {
-            return SubmissionOutcome::Unavailable;
+        let Some(observed) = observed else {
+            return defer_macos_input(NativeRouteRejection::SocketMissing);
+        };
+        if let Err(reason) = compare_macos_socket(expected, observed) {
+            return defer_macos_input(reason);
         }
         let peer_uid = getpeereid(&stream).ok().map(|(uid, _)| uid.as_raw());
         let peer_pid = getsockopt(&stream, LocalPeerPid)
             .ok()
             .and_then(|pid| u32::try_from(pid).ok());
-        if peer_uid != Some(uid) || peer_pid != Some(expected.process_id) {
-            return SubmissionOutcome::Unavailable;
+        let (Some(peer_uid), Some(peer_pid)) = (peer_uid, peer_pid) else {
+            return defer_macos_input(NativeRouteRejection::PeerIdentityUnavailable);
+        };
+        if peer_uid != uid {
+            return defer_macos_input(NativeRouteRejection::PeerUidMismatch);
+        }
+        if peer_pid != expected.process_id {
+            return defer_macos_input(NativeRouteRejection::PeerPidMismatch);
         }
         if Instant::now() >= deadline {
+            log_native_deferral("before_input", NativeRouteRejection::DeadlineExpired);
             return SubmissionOutcome::DefinitiveNonSubmission(
                 NonSubmissionReason::DeadlineExpired,
             );
@@ -969,7 +1081,7 @@ pub mod native_input {
                 .await;
                 SubmissionOutcome::Uncertain
             }
-            _ => SubmissionOutcome::Unavailable,
+            _ => defer_macos_input(NativeRouteRejection::NoBytesWritten),
         }
     }
     #[cfg(all(test, target_os = "macos"))]
@@ -1058,6 +1170,20 @@ pub mod native_input {
 
         use super::*;
         use crate::delivery::tests::connect_fixture_worker;
+
+        #[test]
+        fn native_deferral_diagnostic_contains_only_fixed_codes() {
+            let diagnostic =
+                native_deferral_diagnostic("selection", NativeRouteRejection::AgentSessionMissing);
+            assert_eq!(
+                diagnostic,
+                serde_json::json!({
+                    "event": "native_delivery_deferred",
+                    "stage": "selection",
+                    "reason": "agent_session_missing"
+                })
+            );
+        }
 
         const SESSION: &str = "e7393f7a-5df7-4984-a32e-5e805aa92377";
         const BINDING: &str = "opaque-binding";

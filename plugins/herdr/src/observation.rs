@@ -5,6 +5,8 @@ use std::{
     time::Duration,
 };
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use azami_plugin::worker::NativeRouteRejection;
 use azami_plugin::worker::NativeSessionIdentity;
 use azami_plugin::{
     ContinuityLost, HostFuture, HostUnavailable, ObservationChange, ObservationSnapshot,
@@ -234,7 +236,7 @@ pub(crate) struct ForegroundProcess {
 async fn foreground_processes(
     socket: &Path,
     target: &TargetId,
-) -> Result<Vec<ForegroundProcess>, HostUnavailable> {
+) -> Result<Vec<ForegroundProcess>, NativeRouteRejection> {
     #[derive(Deserialize)]
     struct Response {
         process_info: ProcessInfo,
@@ -244,17 +246,20 @@ async fn foreground_processes(
         pane_id: String,
         foreground_processes: Vec<ForegroundProcess>,
     }
-    let mut wire = Wire::connect(socket).await.map_err(|_| HostUnavailable)?;
+    let mut wire = Wire::connect(socket)
+        .await
+        .map_err(|_| NativeRouteRejection::ObservationUnavailable)?;
     wire.request("process", "pane.process_info", json!({"pane_id": target.0}))
         .await
-        .map_err(|_| HostUnavailable)?;
+        .map_err(|_| NativeRouteRejection::ObservationUnavailable)?;
     let result = wire
         .response("process", "pane_process_info")
         .await
-        .map_err(|_| HostUnavailable)?;
-    let response: Response = serde_json::from_value(result).map_err(|_| HostUnavailable)?;
+        .map_err(|_| NativeRouteRejection::ObservationUnavailable)?;
+    let response: Response =
+        serde_json::from_value(result).map_err(|_| NativeRouteRejection::ObservationUnavailable)?;
     if response.process_info.pane_id != target.0 {
-        return Err(HostUnavailable);
+        return Err(NativeRouteRejection::PaneMismatch);
     }
     Ok(response.process_info.foreground_processes)
 }
@@ -265,7 +270,8 @@ pub(crate) async fn foreground_claude(
     target: &TargetId,
 ) -> Result<Option<u32>, HostUnavailable> {
     let mut matches = foreground_processes(socket, target)
-        .await?
+        .await
+        .map_err(|_| HostUnavailable)?
         .into_iter()
         .filter(|process| process.name == "claude" && process.pid != 0);
     let pid = matches.next().map(|process| process.pid);
@@ -276,42 +282,45 @@ pub(crate) async fn foreground_claude(
 pub(crate) async fn macos_foreground_process(
     socket: &Path,
     target: &TargetId,
-) -> Result<Option<ForegroundProcess>, HostUnavailable> {
-    let Ok([process]) =
-        <[ForegroundProcess; 1]>::try_from(foreground_processes(socket, target).await?)
-    else {
-        return Ok(None);
-    };
-    Ok((process.pid != 0 && !process.name.is_empty()).then_some(process))
+) -> Result<ForegroundProcess, NativeRouteRejection> {
+    let [process] = <[ForegroundProcess; 1]>::try_from(foreground_processes(socket, target).await?)
+        .map_err(|_| NativeRouteRejection::ForegroundMismatch)?;
+    if process.pid == 0 || process.name.is_empty() {
+        return Err(NativeRouteRejection::ForegroundMismatch);
+    }
+    Ok(process)
 }
 
 #[cfg(target_os = "macos")]
 pub(crate) async fn macos_claude_session(
     socket: &Path,
     target: &TargetId,
-) -> Result<Option<NativeSessionIdentity>, HostUnavailable> {
-    let snapshot = read_snapshot(socket).await.map_err(|_| HostUnavailable)?;
+) -> Result<NativeSessionIdentity, NativeRouteRejection> {
+    let snapshot = read_snapshot(socket)
+        .await
+        .map_err(|_| NativeRouteRejection::ObservationUnavailable)?;
     let mut matches = snapshot
         .panes
         .into_iter()
         .filter(|pane| pane.pane_id == target.0);
-    let Some(pane) = matches.next() else {
-        return Ok(None);
-    };
+    let pane = matches.next().ok_or(NativeRouteRejection::PaneMissing)?;
     if matches.next().is_some() {
-        return Err(HostUnavailable);
+        return Err(NativeRouteRejection::PaneMismatch);
     }
-    Ok(pane.agent_session.and_then(|session| {
-        if session.source != "herdr:claude" || session.agent != "claude" {
-            return None;
-        }
-        Some(NativeSessionIdentity {
-            target: target.clone(),
-            binding: session.binding_id()?,
-            agent_label: session.agent,
-            id: session.value,
-        })
-    }))
+    let session = pane
+        .agent_session
+        .ok_or(NativeRouteRejection::AgentSessionMissing)?;
+    if session.source != "herdr:claude" || session.agent != "claude" {
+        return Err(NativeRouteRejection::AgentSessionMismatch);
+    }
+    Ok(NativeSessionIdentity {
+        target: target.clone(),
+        binding: session
+            .binding_id()
+            .ok_or(NativeRouteRejection::BindingMismatch)?,
+        agent_label: session.agent,
+        id: session.value,
+    })
 }
 
 #[derive(Deserialize)]
@@ -525,11 +534,8 @@ mod tests {
             .await
             .unwrap();
             assert_eq!(
-                observed
-                    .unwrap()
-                    .as_ref()
-                    .map(|process| process.name.as_str()),
-                expected_name
+                observed.as_ref().map(|process| process.name.as_str()),
+                expected_name.ok_or(&NativeRouteRejection::ForegroundMismatch)
             );
         }
     }
