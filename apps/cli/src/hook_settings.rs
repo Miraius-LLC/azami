@@ -1,6 +1,11 @@
 //! Installation and removal of Azami delivery receipt hooks.
 
-use std::{io::Write as _, path::Path};
+use std::{
+    ffi::OsString,
+    fs::{File, OpenOptions, TryLockError},
+    io::{self, Write as _},
+    path::Path,
+};
 
 use serde_json::{Value, json};
 
@@ -60,6 +65,20 @@ impl Action<'_> {
             (Self::Install(_), true) => Failure::CodexHookInstallFailedAfterClaude,
             (Self::Uninstall, false) => Failure::HookUninstallFailed,
             (Self::Uninstall, true) => Failure::CodexHookUninstallFailedAfterClaude,
+        }
+    }
+
+    fn publish_failure(self, error: PublishError, partial: bool) -> Failure {
+        match (error, self, partial) {
+            (PublishError::Conflict, Self::Install(_), false) => Failure::HookInstallConflict,
+            (PublishError::Conflict, Self::Install(_), true) => {
+                Failure::CodexHookInstallConflictAfterClaude
+            }
+            (PublishError::Conflict, Self::Uninstall, false) => Failure::HookUninstallConflict,
+            (PublishError::Conflict, Self::Uninstall, true) => {
+                Failure::CodexHookUninstallConflictAfterClaude
+            }
+            (PublishError::Io(_), _, _) => self.failure(partial),
         }
     }
 }
@@ -183,24 +202,70 @@ fn prepare(path: &Path, action: Action<'_>) -> Result<Option<Change>, Failure> {
     }))
 }
 
-fn persist(path: &Path, change: &Change) -> std::io::Result<()> {
-    let parent = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+#[derive(Debug, thiserror::Error)]
+enum PublishError {
+    #[error("hook settings changed or another writer holds the settings lock")]
+    Conflict,
+    #[error(transparent)]
+    Io(#[from] io::Error),
+}
+
+fn lock_settings(path: &Path) -> Result<File, PublishError> {
+    let mut name = OsString::from(".azami-");
+    name.push(
+        path.file_name()
+            .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?,
+    );
+    name.push(".lock");
+    // Keep the sidecar inode stable when the settings file is replaced.
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let lock = options.open(path.with_file_name(name))?;
+    match lock.try_lock() {
+        Ok(()) => Ok(lock),
+        Err(TryLockError::WouldBlock) => Err(PublishError::Conflict),
+        Err(TryLockError::Error(error)) => Err(error.into()),
+    }
+}
+
+fn persist(path: &Path, change: &Change) -> Result<(), PublishError> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
     std::fs::create_dir_all(parent)?;
+    let _lock = lock_settings(path)?;
+
     let mut pending = tempfile::NamedTempFile::new_in(parent)?;
     pending.write_all(&change.replacement)?;
     if change.original.is_some() {
-        pending
-            .as_file()
-            .set_permissions(std::fs::symlink_metadata(path)?.permissions())?;
+        let metadata = std::fs::symlink_metadata(path).map_err(|error| {
+            if error.kind() == io::ErrorKind::NotFound {
+                PublishError::Conflict
+            } else {
+                error.into()
+            }
+        })?;
+        pending.as_file().set_permissions(metadata.permissions())?;
     }
     pending.as_file().sync_all()?;
     if read_settings(path)? != change.original {
-        return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists));
+        return Err(PublishError::Conflict);
     }
     if change.original.is_some() {
-        pending.persist(path)?;
+        pending.persist(path).map_err(|failure| failure.error)?;
     } else {
-        pending.persist_noclobber(path)?;
+        pending.persist_noclobber(path).map_err(|failure| {
+            if failure.error.kind() == io::ErrorKind::AlreadyExists {
+                PublishError::Conflict
+            } else {
+                failure.error.into()
+            }
+        })?;
     }
     Ok(())
 }
@@ -209,15 +274,16 @@ fn apply_to_files(
     claude: &Path,
     codex: &Path,
     action: Action<'_>,
-    mut publish: impl FnMut(&Path, &Change) -> std::io::Result<()>,
+    mut publish: impl FnMut(&Path, &Change) -> Result<(), PublishError>,
 ) -> Result<(), Failure> {
     let claude_change = prepare(claude, action)?;
     let codex_change = prepare(codex, action)?;
     if let Some(change) = &claude_change {
-        publish(claude, change).map_err(|_| action.failure(false))?;
+        publish(claude, change).map_err(|error| action.publish_failure(error, false))?;
     }
     if let Some(change) = &codex_change {
-        publish(codex, change).map_err(|_| action.failure(claude_change.is_some()))?;
+        publish(codex, change)
+            .map_err(|error| action.publish_failure(error, claude_change.is_some()))?;
     }
     Ok(())
 }
@@ -255,6 +321,78 @@ mod tests {
     use super::*;
 
     #[test]
+    fn competing_hook_writers_preserve_settings() {
+        let directory = tempfile::tempdir().unwrap();
+        let claude = directory.path().join("settings.json");
+        let codex = directory.path().join("hooks.json");
+        let command = receipt_hook_command(Path::new("/opt/azami")).unwrap();
+
+        for action in [Action::Install(&command), Action::Uninstall] {
+            let original_claude = read_settings(&claude).unwrap();
+            let original_codex = read_settings(&codex).unwrap();
+            let lock =
+                std::fs::File::create(directory.path().join(".azami-settings.json.lock")).unwrap();
+            lock.try_lock().unwrap();
+
+            let failure = apply_to_files(&claude, &codex, action, persist)
+                .expect_err("the other writer still holds the settings lock");
+            assert_eq!(read_settings(&claude).unwrap(), original_claude);
+            assert_eq!(read_settings(&codex).unwrap(), original_codex);
+            assert_eq!(failure.report().code, "hook_settings_conflict");
+            assert_eq!(failure.report().exit_code, 1);
+            assert!(!failure.report().retry_safe);
+
+            drop(lock);
+            apply_to_files(&claude, &codex, action, persist).unwrap();
+        }
+    }
+
+    #[test]
+    fn later_hook_settings_are_preserved_when_the_snapshot_is_stale() {
+        let directory = tempfile::tempdir().unwrap();
+        let claude = directory.path().join("settings.json");
+        let codex = directory.path().join("hooks.json");
+        std::fs::write(&claude, b"{}").unwrap();
+        let command = receipt_hook_command(Path::new("/opt/azami")).unwrap();
+
+        let edited = br#"{"custom_setting": true}"#;
+        let failure = apply_to_files(
+            &claude,
+            &codex,
+            Action::Install(&command),
+            |path, change| {
+                std::fs::write(path, edited).unwrap();
+                persist(path, change)
+            },
+        )
+        .unwrap_err();
+
+        assert_eq!(std::fs::read(&claude).unwrap(), edited);
+        assert!(!codex.exists());
+        assert_eq!(failure.report().code, "hook_settings_conflict");
+    }
+
+    #[test]
+    fn a_conflict_on_codex_keeps_its_settings_and_reports_the_claude_update() {
+        let directory = tempfile::tempdir().unwrap();
+        let claude = directory.path().join("settings.json");
+        let codex = directory.path().join("hooks.json");
+        let command = receipt_hook_command(Path::new("/opt/azami")).unwrap();
+        let codex_original = br#"{"custom_setting": true}"#;
+        std::fs::write(&codex, codex_original).unwrap();
+        let lock = std::fs::File::create(directory.path().join(".azami-hooks.json.lock")).unwrap();
+        lock.try_lock().unwrap();
+
+        let result = apply_to_files(&claude, &codex, Action::Install(&command), persist);
+        assert!(matches!(
+            result,
+            Err(Failure::CodexHookInstallConflictAfterClaude)
+        ));
+        assert!(std::fs::read_to_string(&claude).unwrap().contains(&command));
+        assert_eq!(std::fs::read(&codex).unwrap(), codex_original);
+    }
+
+    #[test]
     fn reports_partial_updates_and_can_retry() {
         let directory = tempfile::tempdir().unwrap();
         let claude = directory.path().join("claude/settings.json");
@@ -263,7 +401,7 @@ mod tests {
 
         let fail_second = |path: &Path, change: &Change| {
             if path == codex {
-                return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+                return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
             }
             persist(path, change)
         };

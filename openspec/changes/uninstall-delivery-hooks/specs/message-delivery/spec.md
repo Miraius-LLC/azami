@@ -27,3 +27,23 @@ Each changed file SHALL be updated atomically.
 
 - **WHEN** a provider's JSON is invalid or a candidate hook's ownership is ambiguous
 - **THEN** Azami reports the failure before changing either settings file
+
+### Requirement: Serialize local delivery receipt hook writes
+
+Azami SHALL use the same per-settings-file lock for `azami install hooks` and
+`azami uninstall hooks`. It SHALL hold the lock from final snapshot comparison
+through atomic replacement. If Azami cannot acquire the lock because another
+writer holds it, or finds that the settings changed since it read them, it SHALL
+preserve that file and report `hook_settings_conflict`. If a preceding provider
+file was already updated, the diagnostic SHALL report that partial result.
+
+#### Scenario: Preserve settings when another hook command is updating them
+
+- **WHEN** another Azami hook command holds the lock for settings that would be changed
+- **THEN** the competing command returns `hook_settings_conflict` without replacing those settings
+- **AND** the diagnostic gives the original command as the next action after the competing command finishes
+
+#### Scenario: Preserve a newer settings snapshot
+
+- **WHEN** the final comparison finds settings different from the snapshot used to compute the update
+- **THEN** Azami returns `hook_settings_conflict` and preserves the newer settings

@@ -170,6 +170,49 @@ fn ledger_reader_timeout_does_not_offer_a_lossy_retry_command() {
 }
 
 #[test]
+fn hook_conflicts_offer_the_original_command_after_the_other_writer_finishes() {
+    for (failure, next, partial) in [
+        (Failure::HookInstallConflict, "azami install hooks", false),
+        (
+            Failure::HookUninstallConflict,
+            "azami uninstall hooks",
+            false,
+        ),
+        (
+            Failure::CodexHookInstallConflictAfterClaude,
+            "azami install hooks",
+            true,
+        ),
+        (
+            Failure::CodexHookUninstallConflictAfterClaude,
+            "azami uninstall hooks",
+            true,
+        ),
+    ] {
+        let english = failure.report();
+        let japanese = failure.terminal_report(Language::Japanese);
+        for report in [&english, &japanese] {
+            assert_eq!(report.code, "hook_settings_conflict");
+            assert_eq!(report.exit_code, 1);
+            assert!(!report.retry_safe);
+            assert_eq!(report.next_commands, [next]);
+        }
+        assert!(english.message.contains("another writer"));
+        assert!(japanese.message.contains("別の処理"));
+        assert_eq!(
+            english
+                .message
+                .contains("Claude Code settings were updated"),
+            partial
+        );
+        assert_eq!(
+            japanese.message.contains("Claude Code の設定は更新済み"),
+            partial
+        );
+    }
+}
+
+#[test]
 fn catalogs_require_the_messages_used_by_cli_failures() {
     use azami_client::RunRejection;
     use azami_i18n::{CatalogCheckError, check_catalogs};
@@ -204,6 +247,10 @@ fn catalogs_require_the_messages_used_by_cli_failures() {
         Failure::CodexHookInstallFailedAfterClaude,
         Failure::HookUninstallFailed,
         Failure::CodexHookUninstallFailedAfterClaude,
+        Failure::HookInstallConflict,
+        Failure::CodexHookInstallConflictAfterClaude,
+        Failure::HookUninstallConflict,
+        Failure::CodexHookUninstallConflictAfterClaude,
         Failure::OutputFailed(std::io::ErrorKind::BrokenPipe.into()),
         Failure::RunWrite {
             error: ClientError::OutcomeUnknown,

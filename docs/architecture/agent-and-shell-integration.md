@@ -45,8 +45,14 @@ through its normal hook controls.
 Run `azami uninstall hooks` to remove the Azami receipt handlers. Removal preserves
 other hooks and setting values, including edits made after installation.
 The JSON formatting may change.
-Each changed file is updated atomically. If an update fails after the other
-provider has been updated, Azami reports the partial result.
+Each changed file is updated atomically. Azami's install and uninstall
+commands use a persistent per-file lock to serialize their writes. If another
+Azami command holds the lock, or the final comparison detects changed settings,
+Azami reports `hook_settings_conflict` and preserves the contested file. Retry
+after the competing update finishes. If the other provider was already updated,
+the diagnostic identifies the partial result. Editors that do not use this lock
+can still change a file during the update, so finish editing before running
+either command.
 
 The handler receives the prompt through provider standard input. It
 forwards only the trailing Delivery frame and the observed session

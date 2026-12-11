@@ -69,6 +69,10 @@ pub enum Failure {
     CodexHookInstallFailedAfterClaude,
     HookUninstallFailed,
     CodexHookUninstallFailedAfterClaude,
+    HookInstallConflict,
+    CodexHookInstallConflictAfterClaude,
+    HookUninstallConflict,
+    CodexHookUninstallConflictAfterClaude,
     OutputFailed(#[source] std::io::Error),
     Client {
         error: ClientError,
@@ -210,6 +214,12 @@ impl Failure {
                 "azami uninstall hooks --help",
                 1,
             ),
+            Self::HookInstallConflict | Self::CodexHookInstallConflictAfterClaude => {
+                ("hook_settings_conflict", false, "azami install hooks", 1)
+            }
+            Self::HookUninstallConflict | Self::CodexHookUninstallConflictAfterClaude => {
+                ("hook_settings_conflict", false, "azami uninstall hooks", 1)
+            }
             Self::ReadinessCheckFailed => {
                 ("readiness_check_failed", true, "azami server --help", 4)
             }
@@ -385,6 +395,10 @@ impl Failure {
             Self::CodexHookInstallFailedAfterClaude => "cli-error-hook-install-partial".to_owned(),
             Self::CodexHookUninstallFailedAfterClaude => {
                 "cli-error-hook-uninstall-partial".to_owned()
+            }
+            Self::CodexHookInstallConflictAfterClaude
+            | Self::CodexHookUninstallConflictAfterClaude => {
+                "cli-error-hook-settings-conflict-partial".to_owned()
             }
             Self::MemberPreparationTimedOut => "cli-error-member-preparation-timeout".to_owned(),
             Self::InvalidSeatingSelection { .. } => {
