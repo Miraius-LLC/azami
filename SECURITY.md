@@ -7,5 +7,7 @@ Azami. Open the [repository's Security Advisories page](https://github.com/Mirai
 and select **Report a vulnerability**.
 
 Include the affected version or commit, what is affected, and the potential
-impact. Remove credentials and personal data from supporting material. Keep
-the details in the private report while the maintainers investigate.
+impact. Before sharing diagnostics, remove credentials, personal data,
+private hostnames, and sensitive parts of local paths. Keep the failure code
+and file line and column when relevant. Keep the details in the private
+report while the maintainers investigate.

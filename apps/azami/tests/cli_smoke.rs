@@ -1283,12 +1283,18 @@ fn config_explain_reports_safe_failures_before_writing_stdout() {
     let run = |args: &[&str]| {
         let output = fixture
             .azami()
+            .env("HOME", &fixture.0)
             .args(["config", "explain"])
             .args(args)
             .output()
             .unwrap();
         assert!(output.stdout.is_empty(), "{output:?}");
-        assert!(!String::from_utf8_lossy(&output.stderr).contains("private-value"));
+        let diagnostic = String::from_utf8_lossy(&output.stderr);
+        assert!(!diagnostic.contains("private-value"), "{diagnostic}");
+        assert!(
+            !diagnostic.contains(fixture.0.to_str().unwrap()),
+            "{diagnostic}"
+        );
         output
     };
 
@@ -1300,20 +1306,34 @@ fn config_explain_reports_safe_failures_before_writing_stdout() {
         false,
         "azami config explain",
     );
-    assert!(String::from_utf8_lossy(&human.stderr).contains("config.toml:2:"));
+    assert!(String::from_utf8_lossy(&human.stderr).contains("~/xdg/azami/config.toml:2:"));
 
     let json = run(&["--json"]);
     assert_eq!(json.status.code(), Some(78));
     let diagnostic = String::from_utf8(json.stderr).unwrap();
     for expected in [
         r#""code":"invalid_configuration""#,
-        "config.toml:2:",
+        "~/xdg/azami/config.toml:2:",
         r#""retry_safe":false"#,
         r#""next_commands":["azami config explain"]"#,
         r#""exit_code":78"#,
     ] {
         assert!(diagnostic.contains(expected), "{diagnostic}");
     }
+
+    let outside_home = fixture
+        .azami()
+        .env("HOME", fixture.0.join("xd"))
+        .args(["config", "explain", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(outside_home.status.code(), Some(78));
+    let diagnostic = String::from_utf8(outside_home.stderr).unwrap();
+    let outside_path = fixture.0.join("xdg/azami/config.toml");
+    assert!(
+        diagnostic.contains(outside_path.to_str().unwrap()),
+        "{diagnostic}"
+    );
 
     let invalid = run(&["--json", "--unknown"]);
     assert_eq!(invalid.status.code(), Some(2));
@@ -1900,6 +1920,7 @@ mod worker_connection {
 
     use super::support::ServerListeners;
 
+    // Synthetic credentials and their SHA-256 digests for this server fixture.
     const OPERATOR: &str = "local-operator";
     const LEGACY_WORKER: &str = "legacy-worker";
     const OPERATOR_DIGEST: &str =

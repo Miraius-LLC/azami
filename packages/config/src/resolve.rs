@@ -175,7 +175,7 @@ impl fmt::Display for ResolveError<'_> {
     fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.origin {
             Origin::Environment(name) | Origin::Option(name) => write!(output, "{name}: "),
-            Origin::File(_, path) => write!(output, "{}: ", path.display()),
+            Origin::File(_, path) => write!(output, "{}: ", super::diagnostic_path(path).display()),
             Origin::Default => Ok(()),
         }?;
         output.write_str(self.message)

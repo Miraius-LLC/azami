@@ -1277,11 +1277,13 @@ fn receipt_fixture_holds_both_ports_before_server_start() {
 fn server_config(path: PathBuf, database_url: &str, listeners: &ServerListeners) -> PathBuf {
     let listen = listeners.api_address();
     let port = listeners.health_address().port();
-    // SHA-256 of the test operator credential.
+    // SHA-256 of the synthetic operator credential used by this fixture.
+    const FIXTURE_OPERATOR_DIGEST: &str =
+        "1a3bde4175d7cfb457a7710efe93909a67389f0b4b64e25ce75d182308f2f738"; // gitleaks:allow
     std::fs::write(
         &path,
         format!(
-            "listen = '{listen}'\nhealth_port = {port}\ndatabase_url = '{database_url}'\nclient_token_sha256 = '1a3bde4175d7cfb457a7710efe93909a67389f0b4b64e25ce75d182308f2f738'\n" // gitleaks:allow
+            "listen = '{listen}'\nhealth_port = {port}\ndatabase_url = '{database_url}'\nclient_token_sha256 = '{FIXTURE_OPERATOR_DIGEST}'\n"
         ),
     )
     .unwrap();

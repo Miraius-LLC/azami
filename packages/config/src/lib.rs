@@ -77,6 +77,20 @@ pub enum InvalidConfig {
     Schema,
 }
 
+fn diagnostic_path(path: &Path) -> PathBuf {
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+        return path.to_owned();
+    };
+    if !home.is_absolute() {
+        return path.to_owned();
+    }
+    match path.strip_prefix(home) {
+        Ok(relative) if relative.as_os_str().is_empty() => PathBuf::from("~"),
+        Ok(relative) => Path::new("~").join(relative),
+        Err(_) => path.to_owned(),
+    }
+}
+
 impl fmt::Display for ConfigError {
     fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -84,14 +98,14 @@ impl fmt::Display for ConfigError {
                 write!(
                     output,
                     "Cannot read configuration {} ({kind}). Check the path and access.",
-                    path.display()
+                    diagnostic_path(path).display()
                 )
             }
             Self::DuplicateRepositoryFiles { primary, alternate } => write!(
                 output,
                 "Both {} and {} exist. Keep one repository configuration file.",
-                primary.display(),
-                alternate.display(),
+                diagnostic_path(primary).display(),
+                diagnostic_path(alternate).display(),
             ),
             Self::Invalid {
                 path,
@@ -106,7 +120,11 @@ impl fmt::Display for ConfigError {
                         "Correct the TOML syntax, key, or value at this location"
                     }
                 };
-                write!(output, "{}:{line}:{column}: {message}.", path.display())
+                write!(
+                    output,
+                    "{}:{line}:{column}: {message}.",
+                    diagnostic_path(path).display()
+                )
             }
         }
     }

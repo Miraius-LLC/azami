@@ -92,10 +92,13 @@ publication.
    `main`, and creates the annotated tag. Compare the generated notes
    with the release record. Use that record to prepare additions for the
    GitHub Release body if the generated notes omit reviewed details.
-3. Run `.config/develop-tools/resolve release release push`. This pushes
-   `develop` and `main`, waits for CI on the `main` release commit, and
-   pushes the tag after CI succeeds. If the checks fail, resolve the issue
-   on `develop` before retrying.
+3. For the first public release, make the repository public before running
+   `.config/develop-tools/resolve release release push`. Do not push the
+   release tag while the repository is private. The release workflow
+   publishes GitHub artifact attestations before creating the release.
+   The push command pushes `develop` and `main`, waits for CI on the
+   `main` release commit, and pushes the tag after CI succeeds. If the
+   checks fail, resolve the issue on `develop` before retrying.
    The [Homebrew update workflow](../.github/workflows/homebrew-bump.yml)
    also starts on the tag push. It resolves the tagged commit, requires
    a stable version that matches the manifest and lockfile, and compares
@@ -124,8 +127,9 @@ and obtain release approval before making the repository public.
 - Verify the issue forms and pull request template on the default branch.
   Check that the README logo is legible in light and dark mode on GitHub for iOS.
 - After publication, verify public access to the repository, tag, release notes,
-  downloads, and checksums. When stdio MCP and the server-hosted Web UI ship,
-  include both in the installed-artifact smoke tests.
+  downloads, and checksums. Verify both archive attestations using the commands
+  below. When stdio MCP and the server-hosted Web UI ship, include both in the
+  installed-artifact smoke tests.
 
 ## Release assets
 
@@ -145,9 +149,24 @@ Download the `.tar.xz` archive for your platform and its matching
 `.sha256` file into the same directory. Verify the archive with
 `sha256sum -c <archive>.sha256` on Linux or
 `head -n 1 <archive>.sha256 | shasum -a 256 -c` on macOS, replacing `<archive>` with
-the full archive filename. If verification succeeds, extract the archive,
-place `azami` in a directory already on your `PATH`, and run
-`azami --version`.
+the full archive filename.
+
+For public releases starting with v0.0.2, use an authenticated GitHub CLI to
+verify the archive's build provenance as well. Use the exact tag of the
+release you downloaded. The example verifies the Apple silicon archive.
+
+```sh
+tag=v0.0.2
+archive=azami-aarch64-apple-darwin.tar.xz
+gh attestation verify "$archive" \
+  --repo Miraius-LLC/azami \
+  --signer-workflow Miraius-LLC/azami/.github/workflows/release.yml \
+  --source-ref "refs/tags/$tag"
+```
+
+On Linux, set `archive=azami-x86_64-unknown-linux-gnu.tar.xz` instead.
+After the applicable checks succeed, extract the archive, place `azami` in
+a directory already on your `PATH`, and run `azami --version`.
 
 While the repository is private, Homebrew builds Azami from the source
 formula. The Git client on the installation machine needs SSH read access
