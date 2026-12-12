@@ -836,22 +836,30 @@ pub mod native_input {
             return defer_unroutable_offer(worker, offer).await;
         };
         let mut endpoint = None;
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let mut rejection = NativeRouteRejection::NoEligibleRoute;
         #[cfg(target_os = "macos")]
         let mut reobservation = None;
         #[cfg(not(target_os = "macos"))]
         let reobservation: Option<ForegroundReobservation> = None;
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         let rejection = NativeRouteRejection::NoEligibleRoute;
         let route = select_native_route(agent, async |route| {
             endpoint = match route {
                 #[cfg(target_os = "linux")]
-                NativeRoute::SessionSocket => until(deadline, host.native_socket(&target))
-                    .await
-                    .and_then(Result::ok)
-                    .flatten()
-                    .map(Endpoint::Claude),
+                NativeRoute::SessionSocket => {
+                    match until(deadline, host.native_socket_diagnostic(&target)).await {
+                        Some(Ok(socket)) => Some(Endpoint::Claude(socket)),
+                        Some(Err(reason)) => {
+                            rejection = reason;
+                            None
+                        }
+                        None => {
+                            rejection = NativeRouteRejection::ObservationUnavailable;
+                            None
+                        }
+                    }
+                }
                 #[cfg(target_os = "macos")]
                 NativeRoute::SessionSocket => {
                     match select_macos_claude_socket(deadline.into(), async || {
@@ -1132,7 +1140,7 @@ pub mod native_input {
                     }
                     #[cfg(target_os = "linux")]
                     (Endpoint::Claude(socket), NativeRoute::SessionSocket) => {
-                        submit_claude(self.host, socket, &self.identity.id, request).await
+                        submit_claude(self.host, socket, &self.identity, request).await
                     }
                     #[cfg(target_os = "macos")]
                     (Endpoint::Claude(socket), NativeRoute::SessionSocket) => {
@@ -1175,17 +1183,10 @@ pub mod native_input {
     async fn submit_claude(
         host: &dyn WorkerHost,
         socket: &NativeSocket,
-        session: &str,
+        identity: &NativeSessionIdentity,
         request: Submission<'_>,
     ) -> SubmissionOutcome {
         use tokio::{io::AsyncWriteExt as _, net::UnixStream};
-        let current = until(request.deadline, host.native_socket(request.target))
-            .await
-            .and_then(Result::ok)
-            .flatten();
-        if current.as_ref() != Some(socket) {
-            return SubmissionOutcome::Unavailable;
-        }
         let Some(Ok(mut stream)) = until(request.deadline, UnixStream::connect(&socket.path)).await
         else {
             return SubmissionOutcome::Unavailable;
@@ -1201,7 +1202,25 @@ pub mod native_input {
         if !peer_matches {
             return SubmissionOutcome::Unavailable;
         }
-        let payload = claude_payload(session, request.text);
+        let current = until(
+            request.deadline,
+            host.native_socket_diagnostic(request.target),
+        )
+        .await;
+        match current {
+            Some(Ok(current)) if &current == socket => {}
+            Some(Err(reason)) => return defer_claude_input(reason),
+            _ => return defer_claude_input(NativeRouteRejection::ObservationUnavailable),
+        }
+        let Some(Ok(sessions)) = until(request.deadline, host.native_sessions()).await else {
+            return defer_claude_input(NativeRouteRejection::ObservationUnavailable);
+        };
+        if let Err(reason) = bound_session(sessions, request.target, request.expected_session)
+            .and_then(|current| compare_native_identity(identity, &current))
+        {
+            return defer_claude_input(reason);
+        }
+        let payload = claude_payload(&identity.id, request.text);
         if Instant::now() >= request.deadline {
             return SubmissionOutcome::DefinitiveNonSubmission(
                 NonSubmissionReason::DeadlineExpired,
@@ -1241,13 +1260,13 @@ pub mod native_input {
         let payload = claude_payload(&expected.identity.id, request.text);
         let stream = match until(request.deadline, UnixStream::connect(&expected.path)).await {
             Some(Ok(stream)) => stream,
-            Some(Err(_)) => return defer_macos_input(NativeRouteRejection::SocketConnectFailed),
-            None => return defer_macos_input(NativeRouteRejection::DeadlineExpired),
+            Some(Err(_)) => return defer_claude_input(NativeRouteRejection::SocketConnectFailed),
+            None => return defer_claude_input(NativeRouteRejection::DeadlineExpired),
         };
         match until(request.deadline, stream.writable()).await {
             Some(Ok(())) => {}
-            Some(Err(_)) => return defer_macos_input(NativeRouteRejection::SocketNotWritable),
-            None => return defer_macos_input(NativeRouteRejection::DeadlineExpired),
+            Some(Err(_)) => return defer_claude_input(NativeRouteRejection::SocketNotWritable),
+            None => return defer_claude_input(NativeRouteRejection::DeadlineExpired),
         }
         let observed = match until(
             request.deadline,
@@ -1256,8 +1275,8 @@ pub mod native_input {
         .await
         {
             Some(Ok(socket)) => socket,
-            Some(Err(reason)) => return defer_macos_input(reason),
-            None => return defer_macos_input(NativeRouteRejection::DeadlineExpired),
+            Some(Err(reason)) => return defer_claude_input(reason),
+            None => return defer_claude_input(NativeRouteRejection::DeadlineExpired),
         };
 
         write_verified_macos_claude(
@@ -1271,10 +1290,17 @@ pub mod native_input {
         .await
     }
 
-    #[cfg(target_os = "macos")]
-    fn defer_macos_input(reason: NativeRouteRejection) -> SubmissionOutcome {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn defer_claude_input(reason: NativeRouteRejection) -> SubmissionOutcome {
         log_native_deferral("before_input", reason);
-        SubmissionOutcome::Unavailable
+        if matches!(
+            reason,
+            NativeRouteRejection::AgentSessionMismatch | NativeRouteRejection::BindingMismatch
+        ) {
+            SubmissionOutcome::DefinitiveNonSubmission(NonSubmissionReason::SessionMismatch)
+        } else {
+            SubmissionOutcome::Unavailable
+        }
     }
 
     #[cfg(target_os = "macos")]
@@ -1309,23 +1335,23 @@ pub mod native_input {
         use tokio::io::AsyncWriteExt as _;
 
         let Some(observed) = observed else {
-            return defer_macos_input(NativeRouteRejection::SocketMissing);
+            return defer_claude_input(NativeRouteRejection::SocketMissing);
         };
         if let Err(reason) = compare_macos_socket(expected, observed) {
-            return defer_macos_input(reason);
+            return defer_claude_input(reason);
         }
         let peer_uid = getpeereid(&stream).ok().map(|(uid, _)| uid.as_raw());
         let peer_pid = getsockopt(&stream, LocalPeerPid)
             .ok()
             .and_then(|pid| u32::try_from(pid).ok());
         let (Some(peer_uid), Some(peer_pid)) = (peer_uid, peer_pid) else {
-            return defer_macos_input(NativeRouteRejection::PeerIdentityUnavailable);
+            return defer_claude_input(NativeRouteRejection::PeerIdentityUnavailable);
         };
         if peer_uid != uid {
-            return defer_macos_input(NativeRouteRejection::PeerUidMismatch);
+            return defer_claude_input(NativeRouteRejection::PeerUidMismatch);
         }
         if peer_pid != expected.process_id {
-            return defer_macos_input(NativeRouteRejection::PeerPidMismatch);
+            return defer_claude_input(NativeRouteRejection::PeerPidMismatch);
         }
         if Instant::now() >= deadline {
             log_native_deferral("before_input", NativeRouteRejection::DeadlineExpired);
@@ -1343,7 +1369,7 @@ pub mod native_input {
                 .await;
                 SubmissionOutcome::Uncertain
             }
-            _ => defer_macos_input(NativeRouteRejection::NoBytesWritten),
+            _ => defer_claude_input(NativeRouteRejection::NoBytesWritten),
         }
     }
     #[cfg(all(test, target_os = "macos"))]

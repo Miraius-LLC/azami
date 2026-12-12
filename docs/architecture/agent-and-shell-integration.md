@@ -127,9 +127,17 @@ for the pane. The Worker and Claude Code must run as the same OS user.
 Claude Code must expose its PID-named session socket in the provider's
 default private socket directory, owned by that user.
 
-Before sending input, the Worker rechecks the pane, native session,
-process start time, and socket peer. If any information is missing or has
-changed, the Worker defers delivery without writing input.
+Setting `XDG_RUNTIME_DIR` on Claude Code can move its socket outside that
+directory on macOS. Pass a custom Worker runtime directory to the
+Receipt hook only when Claude needs the default socket location.
+
+On Linux and macOS, the Worker compares the Claude process's own PID
+registration with the seated session and socket before routing and
+again before writing input. After restarting Claude in a reused pane,
+a stale Herdr session or missing registration can cause a deferral.
+Use `azami run panes --json` to inspect the current pane and its binding
+before selecting the intended session. macOS also rechecks process start
+time and socket peer identity before writing input.
 
 ## Shell startup and completion
 

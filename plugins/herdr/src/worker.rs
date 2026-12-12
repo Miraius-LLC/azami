@@ -5,11 +5,11 @@ use std::{
     time::Instant,
 };
 
+#[cfg(target_os = "macos")]
+use azami_plugin::worker::ForegroundAuxiliaryRejection;
 use azami_plugin::worker::NativeSessionIdentity;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-use azami_plugin::worker::NativeSocket;
-#[cfg(target_os = "macos")]
-use azami_plugin::worker::{ForegroundAuxiliaryRejection, NativeRouteRejection};
+use azami_plugin::worker::{NativeRouteRejection, NativeSocket};
 use azami_plugin::{
     HostFuture, HostUnavailable, NonSubmissionReason, ObservationSubscription, ProviderSettings,
     Submission, SubmissionOutcome, WorkerHost, WorkerProvider,
@@ -86,23 +86,7 @@ impl WorkerHost for HerdrWorkerHost {
         Box::pin(crate::observation::native_sessions(&self.socket))
     }
 
-    #[cfg(target_os = "linux")]
-    fn native_socket<'a>(
-        &'a self,
-        target: &'a azami_plugin::TargetId,
-    ) -> HostFuture<'a, Result<Option<NativeSocket>, HostUnavailable>> {
-        Box::pin(async move {
-            let Some(pid) = crate::observation::foreground_claude(&self.socket, target).await?
-            else {
-                return Ok(None);
-            };
-            tokio::task::spawn_blocking(move || claude_socket(pid))
-                .await
-                .map_err(|_| HostUnavailable)
-        })
-    }
-
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn native_socket<'a>(
         &'a self,
         target: &'a azami_plugin::TargetId,
@@ -119,6 +103,35 @@ impl WorkerHost for HerdrWorkerHost {
         })
     }
 
+    #[cfg(target_os = "linux")]
+    fn native_socket_diagnostic<'a>(
+        &'a self,
+        target: &'a azami_plugin::TargetId,
+    ) -> HostFuture<'a, Result<NativeSocket, NativeRouteRejection>> {
+        Box::pin(async move {
+            use NativeRouteRejection as Rejection;
+
+            let pid = crate::observation::foreground_claude(&self.socket, target)
+                .await
+                .map_err(|_| Rejection::ObservationUnavailable)?
+                .ok_or(Rejection::ForegroundIdentityMismatch)?;
+            let identity = crate::observation::native_sessions(&self.socket)
+                .await
+                .map_err(|_| Rejection::ObservationUnavailable)?
+                .into_iter()
+                .find(|identity| identity.target == *target && identity.agent_label == "claude")
+                .ok_or(Rejection::AgentSessionMissing)?;
+            tokio::task::spawn_blocking(move || {
+                let socket = claude_socket(pid).ok_or(Rejection::SocketMissing)?;
+                let config = claude_process_config(pid).ok_or(Rejection::ObservationUnavailable)?;
+                verify_claude_registry(&config, pid, &socket.path, &identity.id)?;
+                Ok(socket)
+            })
+            .await
+            .map_err(|_| Rejection::ObservationUnavailable)?
+        })
+    }
+
     #[cfg(target_os = "macos")]
     fn native_socket_diagnostic<'a>(
         &'a self,
@@ -128,6 +141,7 @@ impl WorkerHost for HerdrWorkerHost {
             &self.socket,
             target,
             Path::new("/private/tmp/cc-socks"),
+            claude_process_config,
         ))
     }
 
@@ -173,7 +187,7 @@ fn claude_socket(process_id: u32) -> Option<NativeSocket> {
             if !(directory == "cc-socks"
                 || directory.strip_prefix("cc-socks-").is_some_and(numeric))
                 || path.extension()?.to_str()? != "sock"
-                || !numeric(name)
+                || name.parse::<u32>().ok()? != process_id
                 || !fs::symlink_metadata(path).ok()?.file_type().is_socket()
             {
                 return None;
@@ -190,16 +204,152 @@ fn claude_socket(process_id: u32) -> Option<NativeSocket> {
     })
 }
 
+#[cfg(target_os = "linux")]
+fn claude_process_config(pid: u32) -> Option<PathBuf> {
+    use std::io::Read as _;
+
+    const MAX_ENV_BYTES: u64 = 1024 * 1024;
+    let mut bytes = Vec::new();
+    std::fs::File::open(format!("/proc/{pid}/environ"))
+        .ok()?
+        .take(MAX_ENV_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > MAX_ENV_BYTES || bytes.last() != Some(&0) {
+        return None;
+    }
+    claude_config_from_environment(bytes[..bytes.len() - 1].split(|byte| *byte == 0))
+}
+
+#[cfg(target_os = "macos")]
+fn claude_process_config(pid: u32) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+
+    let pid = Pid::from_u32(pid);
+    let mut system = System::new().ok()?;
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[pid]),
+        true,
+        ProcessRefreshKind::nothing().with_environ(UpdateKind::Always),
+    );
+    let process = system.process(pid)?;
+    claude_config_from_environment(process.environ().iter().map(|entry| entry.as_bytes()))
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn claude_config_from_environment<'a>(
+    entries: impl IntoIterator<Item = &'a [u8]>,
+) -> Option<PathBuf> {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let mut config = None;
+    let mut home = None;
+    for entry in entries {
+        let (slot, value) = if let Some(value) = entry.strip_prefix(b"CLAUDE_CONFIG_DIR=") {
+            (&mut config, value)
+        } else if let Some(value) = entry.strip_prefix(b"HOME=") {
+            (&mut home, value)
+        } else {
+            continue;
+        };
+        if slot.replace(Path::new(OsStr::from_bytes(value))).is_some() {
+            return None;
+        }
+    }
+    if let Some(config) = config.filter(|path| !path.as_os_str().is_empty()) {
+        return config.is_absolute().then(|| config.to_path_buf());
+    }
+    home.filter(|path| path.is_absolute())
+        .map(|path| path.join(".claude"))
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn verify_claude_registry(
+    config: &Path,
+    pid: u32,
+    socket: &Path,
+    expected_session: &str,
+) -> Result<(), NativeRouteRejection> {
+    use std::fs::{self, OpenOptions};
+    use std::io::Read as _;
+    use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _, OpenOptionsExt as _};
+
+    use NativeRouteRejection as Rejection;
+
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Registration {
+        pid: u32,
+        session_id: String,
+        messaging_socket_path: PathBuf,
+    }
+
+    const MAX_RECORD_BYTES: u64 = 16 * 1024;
+    let unavailable = Rejection::ObservationUnavailable;
+    let socket_metadata = fs::symlink_metadata(socket).map_err(|_| unavailable)?;
+    if !socket_metadata.file_type().is_socket() {
+        return Err(unavailable);
+    }
+    let record = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(config.join("sessions").join(format!("{pid}.json")))
+        .map_err(|_| unavailable)?;
+    let metadata = record.metadata().map_err(|_| unavailable)?;
+    if !metadata.is_file()
+        || metadata.uid() != socket_metadata.uid()
+        || metadata.mode() & 0o022 != 0
+        || metadata.modified().map_err(|_| unavailable)?
+            < socket_metadata.modified().map_err(|_| unavailable)?
+    {
+        return Err(unavailable);
+    }
+    let mut bytes = Vec::new();
+    record
+        .take(MAX_RECORD_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| unavailable)?;
+    if bytes.len() as u64 > MAX_RECORD_BYTES {
+        return Err(unavailable);
+    }
+    let registration: Registration = serde_json::from_slice(&bytes).map_err(|_| unavailable)?;
+    if registration.pid != pid
+        || registration.session_id.is_empty()
+        || !registration.messaging_socket_path.is_absolute()
+        || fs::canonicalize(registration.messaging_socket_path).map_err(|_| unavailable)?
+            != fs::canonicalize(socket).map_err(|_| unavailable)?
+    {
+        return Err(unavailable);
+    }
+    if registration.session_id != expected_session {
+        return Err(Rejection::AgentSessionMismatch);
+    }
+    Ok(())
+}
+
 #[cfg(target_os = "macos")]
 async fn macos_claude_socket(
     herdr: &Path,
     target: &azami_plugin::TargetId,
     root: &Path,
+    process_config: impl FnOnce(u32) -> Option<PathBuf> + Send + 'static,
 ) -> Result<NativeSocket, NativeRouteRejection> {
     let uid =
         macos_worker_effective_uid().ok_or(NativeRouteRejection::WorkerIdentityUnavailable)?;
     let observed = verify_macos_foreground(herdr, target, root, uid).await?;
     let identity = crate::observation::macos_claude_session(herdr, target).await?;
+    let pid = observed.agent.pid;
+    let path = observed.path.clone();
+    let expected_session = identity.id.clone();
+    tokio::task::spawn_blocking(move || {
+        let config = process_config(pid).ok_or(NativeRouteRejection::ObservationUnavailable)?;
+        verify_claude_registry(&config, pid, &path, &expected_session)
+    })
+    .await
+    .map_err(|_| NativeRouteRejection::ObservationUnavailable)??;
     let current = verify_macos_foreground(herdr, target, root, uid).await?;
     if current.agent.pid == observed.agent.pid
         && current.metadata.generation != observed.metadata.generation
@@ -449,13 +599,103 @@ mod tests {
 
     use super::*;
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn reads_the_target_process_config_directory() {
+        use std::io::{BufRead as _, BufReader};
+        use std::process::Stdio;
+
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let config = dir.path().join("Claude test config");
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", "echo ready; read -r ignored"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .env_clear()
+            .env("HOME", dir.path())
+            .env("CLAUDE_CONFIG_DIR", &config)
+            .spawn()
+            .unwrap();
+        let mut ready = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut ready)
+            .unwrap();
+        assert_eq!(ready, "ready\n");
+        let result = claude_process_config(child.id());
+        drop(child.stdin.take());
+        child.wait().unwrap();
+        assert_eq!(result, Some(config));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn requires_a_matching_claude_registry_entry() {
+        use std::{fs, os::unix::net::UnixListener};
+
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let pid = 42;
+        let path = dir.path().join("42.sock");
+        let wrong_path = dir.path().join("43.sock");
+        let _listener = UnixListener::bind(&path).unwrap();
+        let _other_listener = UnixListener::bind(&wrong_path).unwrap();
+        let entries = dir.path().join("sessions");
+        fs::create_dir(&entries).unwrap();
+        let record = entries.join("42.json");
+
+        assert_eq!(
+            verify_claude_registry(dir.path(), pid, &path, "bound"),
+            Err(NativeRouteRejection::ObservationUnavailable)
+        );
+        for (registered_pid, registered_path, session, expected) in [
+            (pid, &path, "bound", Ok(())),
+            (
+                pid,
+                &path,
+                "replacement",
+                Err(NativeRouteRejection::AgentSessionMismatch),
+            ),
+            (
+                43,
+                &path,
+                "bound",
+                Err(NativeRouteRejection::ObservationUnavailable),
+            ),
+            (
+                pid,
+                &wrong_path,
+                "bound",
+                Err(NativeRouteRejection::ObservationUnavailable),
+            ),
+        ] {
+            fs::write(
+                &record,
+                serde_json::json!({
+                    "pid": registered_pid,
+                    "sessionId": session,
+                    "messagingSocketPath": registered_path,
+                })
+                .to_string(),
+            )
+            .unwrap();
+            assert_eq!(
+                verify_claude_registry(dir.path(), pid, &path, "bound"),
+                expected
+            );
+        }
+    }
+
     #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn macos_socket_accepts_a_verified_apple_sleep_prevention_child() {
         assert!(
-            macos_foreground_companion_fixture("/usr/bin/caffeinate", &["-i", "-t", "6"], false)
-                .await
-                .is_ok()
+            macos_foreground_companion_fixture(
+                "/usr/bin/caffeinate",
+                &["-i", "-t", "6"],
+                false,
+                "native-session"
+            )
+            .await
+            .is_ok()
         );
     }
 
@@ -477,10 +717,26 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                macos_foreground_companion_fixture(binary, args, second_socket).await,
+                macos_foreground_companion_fixture(binary, args, second_socket, "native-session")
+                    .await,
                 Err(NativeRouteRejection::ForegroundAuxiliary(expected))
             );
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn macos_socket_rejects_a_stale_herdr_session_before_input() {
+        assert_eq!(
+            macos_foreground_companion_fixture(
+                "/usr/bin/caffeinate",
+                &["-i", "-t", "6"],
+                false,
+                "replacement-session",
+            )
+            .await,
+            Err(NativeRouteRejection::AgentSessionMismatch)
+        );
     }
 
     #[cfg(target_os = "macos")]
@@ -488,6 +744,7 @@ mod tests {
         binary: &str,
         args: &[&str],
         second_socket: bool,
+        registered_session: &str,
     ) -> Result<NativeSocket, NativeRouteRejection> {
         use proc_pidinfo::{Pid, ProcBSDInfo, proc_pidinfo, proc_pidinfo_self};
         use std::{fs, os::unix::fs::PermissionsExt, process::Stdio};
@@ -504,6 +761,18 @@ mod tests {
         let path = root.join(format!("{pid}.sock"));
         let _listener = UnixListener::bind(&path).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        let registry = directory.path().join("sessions");
+        fs::create_dir(&registry).unwrap();
+        fs::write(
+            registry.join(format!("{pid}.json")),
+            serde_json::json!({
+                "pid": pid,
+                "sessionId": registered_session,
+                "messagingSocketPath": path,
+            })
+            .to_string(),
+        )
+        .unwrap();
         let agent_info = proc_pidinfo_self::<ProcBSDInfo>().unwrap().unwrap();
         let mut child = std::process::Command::new(binary)
             .args(args)
@@ -554,9 +823,10 @@ mod tests {
                     .unwrap();
             }
         };
+        let config = directory.path().to_path_buf();
         let selected = tokio::time::timeout(Duration::from_secs(4), async {
             tokio::select! {
-                value = macos_claude_socket(&herdr_path, &target, &root) => value,
+                value = macos_claude_socket(&herdr_path, &target, &root, move |_| Some(config)) => value,
                 () = serve => unreachable!(),
             }
         })

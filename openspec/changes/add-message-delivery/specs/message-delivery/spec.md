@@ -51,6 +51,13 @@ adapter, once.
 - **WHEN** the target is an existing Claude Code or Codex session with verified native availability
 - **THEN** the Worker uses that runtime's native route for the offered Delivery
 
+#### Scenario: Check the live Claude Code identity in a reused pane
+
+- **WHEN** the Worker considers Claude Code socket input on Linux or macOS
+- **THEN** it verifies the foreground Claude process's registration for that PID and socket against the seated session before admission and rechecks it before writing
+- **AND** a mismatch or unavailable registration yields a typed deferral without user input, with a command to inspect the current panes
+- **AND** the Worker neither substitutes a different session for the seat nor resends an earlier Delivery whose outcome remains unknown
+
 #### Scenario: Defer an offer when the Worker is at capacity
 
 - **WHEN** a Worker already holds its one next offer while processing a handoff
