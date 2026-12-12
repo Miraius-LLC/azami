@@ -11,16 +11,19 @@ exercises removal of unresolved Delivery input with
 
 ## Observations
 
-The first run passed 20 of 22 tests. The database used trust
-authentication, which did not exercise the expected password rejection.
+The first run passed 20 of the 22 PostgreSQL-specific tests selected
+across the workspace by `cargo xtask check --postgres`. The database
+used trust authentication, which did not exercise the expected password
+rejection.
 Separately, the input abandonment case reached the client deadline and
 returned `client_outcome_unknown`. A database log recorded a writer
 lock wait of about 2.06 seconds around the failure. The observation did
 not identify that wait as the operation that timed out or establish
 whether the command committed.
 
-A fresh disposable PostgreSQL database using SCRAM passed all 22 tests
-once, including input abandonment. The timeout did not recur in that
+On a fresh disposable PostgreSQL database using SCRAM, the same
+workspace selection passed all 22 tests once, including input
+abandonment. The timeout did not recur in that
 run. These runs do not establish the cause of the timeout or the effect
 of changing authentication on it. No retry policy or timeout change
 was selected.

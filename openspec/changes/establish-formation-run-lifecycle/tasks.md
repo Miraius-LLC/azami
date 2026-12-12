@@ -129,12 +129,16 @@ Integration admission is verified in [manual Integration task 2.5](../record-man
 The controlled measurements are specified in the
 [Run lifecycle measurement plan](../measure-formation-workflow/tasks.md#5-measure-run-lifecycle).
 
-This change introduces `formation-run-lifecycle`. Archive it once
-its acceptance criteria are satisfied, before archiving any dependent
-change that modifies or removes its requirements. During the
-`5b1e5050` audit, strict validation passed for a delta while its base
-was absent from `openspec/specs`. The tool reported the archive
-restriction without an archive attempt.
+This change introduces `formation-run-lifecycle`. Once its acceptance
+criteria are satisfied, archive it before changes that add, modify, or
+remove requirements for that capability. For example,
+[`cancel-formation-assignments`](../cancel-formation-assignments/specs/formation-run-lifecycle/spec.md)
+adds requirements and follows this change in the archive order.
+
+During the `5b1e5050` audit, strict validation passed for the historical
+`extend-run-lifecycle` delta while its base was absent from
+`openspec/specs`. The tool reported the archive restriction without an
+archive attempt.
 
 ## Deferred after v0.0.2
 - [ ] 7.3.2b (Post-release compatibility) Preserve Worker heartbeats during Delivery deferral when the peer lacks input admission.

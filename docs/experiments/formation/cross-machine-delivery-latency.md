@@ -420,11 +420,12 @@ preceded the operator's successful readiness check by 122–168 ms.
 These are distinct events. The logs contain no per-operation commit,
 offer-arrival, adapter, or hook timings.
 
-The comparison includes 240 eligible attempts. The published tables
-contain aggregate results. Recomputing those results requires the
-per-attempt data, which the public checkout does not contain. The trial
-archive identifier and digest and parts of the planned environment
-capture are also missing from this record.
+The measured cohorts include 240 eligible trials: 160 A/A trials and
+80 matched database comparison trials. The published tables contain
+aggregate results. Recomputing those results requires the per-trial
+data, which the public checkout does not contain. The trial archive
+identifier and digest and parts of the planned environment capture are
+also missing from this record.
 
 ### Ledger stage breakdown
 
