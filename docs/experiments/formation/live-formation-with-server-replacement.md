@@ -61,9 +61,33 @@ two open Assignments, and both Receipts after readiness.
 The Worker connection logs recorded 6.452 s of disconnection on Linux
 and 6.053 s on macOS from connection loss to reconnect. Both Workers
 reconnected without intervention, and all three panes returned to
-`current`. Both reports were saved before the stop request. Report
-recovery across replacement with the same command ID remains unverified
-in this exercise. See the [Report recovery procedure](../../conventions/cli.md#report-recovery).
+`current`. Both reports in that Run were saved before the stop request.
+
+## Report retry during a live replacement
+
+A separate Run on December 12, 2026 used the live Linux server with
+direct TLS over HTTP/2 and PostgreSQL 19. An isolated macOS Worker and
+fixture provider supplied the seated Member identity. The fixture
+[used the documented Report recovery path](../../conventions/cli.md#report-recovery)
+with one CLI process, a fixed body on standard input, and a 180-second
+client deadline that included coordination. The probe recorded the
+SubmitReport call and reply boundaries. It held the first call after
+handshake until the client observed the listener become unavailable.
+
+| Observation | Evidence |
+| --- | --- |
+| Identity | Run `run:retry-p2-2139b6a27391`, command `retry-p2-2139b6a27391-report`, Report `report:retry-p2-2139b6a27391-report` |
+| Stop and backup | Stop requested 04:47:36.702 UTC. Docker stop exited 0 at 04:47:36.804. The operator confirmed the container stopped at 04:47:37.383 and the PostgreSQL backup exited 0. |
+| Replacement | The same container started at 04:47:40.837 UTC with image digest `sha256:d7ff7f722a211231a891a48f2cf7e88f9f5efaae58936abd285ded9509b33efe`. The readiness check passed at 04:47:43.911, 7.209 s after the stop request. |
+| First SubmitReport | The client observed the outage at 04:47:36.817131 UTC. The RPC call began at 04:47:36.822527 and returned `Unavailable` at 04:47:36.827983. |
+| Automatic retry | The same CLI process called SubmitReport with the original command ID at 04:47:43.650456 UTC, then received a successful reply at 04:47:43.724205 and exited 0. |
+| Durable result | The server-side query filtered by Run and command ID found one Event of type `assignment_reported` at sequence 142, with `occurred_at` 04:47:43.706 UTC. The CLI history also contained one matching Report. |
+| Cleanup | The coordinator accepted the Result and closed the Assignment. The Operator ended the Run and revoked the fixture Worker. A separate status read confirmed the Run ended with zero open Assignments and zero pending Deliveries. |
+
+The client and server timestamps came from separate clocks. Their
+offset was not measured. The successful retry used the restarted
+server and returned before the operator's successful readiness probe
+was recorded. This was one observed replacement.
 
 ## Human intervention and CLI guidance
 

@@ -6,9 +6,6 @@ Close each item when the stated result holds. Record evidence in the
 [v0.0.2 release record](docs/release/v0-0-2.md) or the linked experiment,
 not here.
 
-- [ ] Observe a Report retry that overlaps a server replacement on a live
-  deployment. Close when the retry with the original command ID is
-  recorded once after the replacement.
 - [ ] Obtain release approval and [publish v0.0.2](docs/release.md#prepare-and-publish-later-releases).
   Close when the [pre-release platform check](.github/workflows/platform-check.yml)
   and CI pass on the exact release commit and the tag points to that
@@ -33,6 +30,7 @@ not here.
 Completed checks are recorded in the release record:
 [server replacement and recovery](docs/release/v0-0-2.md#server-replacement-and-recovery),
 [live VM acceptance](docs/release/v0-0-2.md#live-vm-acceptance),
+[live Report retry during server replacement](docs/experiments/formation/live-formation-with-server-replacement.md#report-retry-during-a-live-replacement),
 [second-machine acceptance](docs/release/v0-0-2.md#second-machine-acceptance-status),
 the [Homebrew pre-release rehearsal](docs/release/v0-0-2.md#homebrew-pre-release-rehearsal),
 the [release distribution rehearsal](docs/release/v0-0-2.md#release-distribution-rehearsal),
