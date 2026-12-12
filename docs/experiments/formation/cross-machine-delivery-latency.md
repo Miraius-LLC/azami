@@ -99,10 +99,19 @@ The rehearsal did not contact the VM or record a Delivery sample.
 
 The replacement fixture uses identical Git tree
 `4f76101ae4f411cb62136ba8cce228b51046139d` on both agent hosts.
-The Formation file defined the coordinator and two Members. Its
-complete SHA-256 could not be verified from the retained evidence.
-The macOS arm64
-release-profile CLI and Worker candidate has SHA-256
+The measured Formation file and its complete SHA-256 could not be
+recovered from the retained evidence. Both Ledger summaries begin with
+three `member_seated_with_actor` Events after Run start. The lane
+labels come from the retained picker output, and the roles and agents
+come from the recorded fixture and trial routes.
+
+| Lane label | Role | Agent |
+| --- | --- | --- |
+| `latency-lead` | Coordinator | Claude Code on Linux |
+| `latency-claude` | Member | Claude Code on Linux |
+| `latency-codex` | Member | Codex on macOS |
+
+The macOS arm64 release-profile CLI and Worker candidate has SHA-256
 `c3f8489b2c9f4f3923f012d05ecf44fb487a3e201ac21c9ba943691bd6454244`.
 The Linux x86-64 release-profile CLI and Worker candidate has SHA-256
 `34cbb1e0669a782f506d265c5e10766541c26296081ae46f3a96edfddedf5e4a`.
