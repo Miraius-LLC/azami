@@ -139,10 +139,13 @@ completed; local CLI intervals and observations will be retained.
 The VM fixture uses the same image for the two database conditions.
 The 05:08 JST build report recorded the locally built `linux/amd64`
 image ID `sha256:d67f30e803a4af78ddb50e7e8f6796e33b2e9bdc8c90e69329d186b06729d512`
-and the source archive SHA-256
+and the `source.tar.gz` SHA-256
 `0ba854ac036d35a7a5b284b5c0240be108f29c286f30db7a90f89b6c482bc3d1`
 for revision `6f3a6b49ba8d9b43fe8d27ab79057aaabe1c56d1`.
-Verification against the retained VM artifacts is pending.
+The server operator confirmed both values by read-only inspection of
+the retained VM artifacts. The image's local `RepoDigests` entry had
+the same digest, and its `org.opencontainers.image.revision` label
+matched the pinned revision.
 The process uses host networking and an independent loopback health
 listener. Both backends use the same resource policy and isolated TLS
 listener. The existing service uses published ports on a container
