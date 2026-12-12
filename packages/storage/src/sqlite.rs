@@ -63,13 +63,7 @@ async fn migrate_with(
         restore_busy_timeout: None,
     };
     let result = lease.migrate(migrations, deadline).await;
-    if let Some(original) = lease.restore_busy_timeout {
-        set_busy_timeout_ms(&mut lease.connection, original)
-            .await
-            .map_err(failed)?;
-        lease.restore_busy_timeout = None;
-    }
-    result
+    lease.finish(result, deadline).await
 }
 
 struct MigrationConnection {
@@ -88,6 +82,28 @@ impl Drop for MigrationConnection {
 }
 
 impl MigrationConnection {
+    async fn finish(
+        mut self,
+        result: Result<(), MigrationFailure>,
+        deadline: Option<Instant>,
+    ) -> Result<(), MigrationFailure> {
+        if matches!(result, Err(MigrationFailure::StartupTimeout)) {
+            // The SQLite worker can still be completing a cancelled request.
+            // Leave the modified handler marked so Drop closes the connection
+            // instead of waiting on that worker or returning it to the pool.
+            return result;
+        }
+        if let Some(original) = self.restore_busy_timeout {
+            set_busy_timeout_ms(&mut self.connection, original)
+                .await
+                .map_err(|error| {
+                    compatibility::database_failure(deadline, &error, MigrationFailure::Apply)
+                })?;
+            self.restore_busy_timeout = None;
+        }
+        result
+    }
+
     async fn migrate(
         &mut self,
         migrations: &Migrator,
@@ -355,6 +371,92 @@ async fn sqlite_additive_startup_preserves_the_previous_image() {
         migrate_with,
         "BEGIN IMMEDIATE",
         "SELECT 1"
+    );
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn sqlite_startup_timeout_does_not_wait_for_busy_handler_restoration() {
+    use std::sync::{Arc, mpsc};
+    use std::time::Duration;
+    use tokio::sync::Notify;
+    use tokio::time::timeout;
+
+    let directory = tempfile::tempdir().unwrap();
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        directory.path().join("ledger.db").display()
+    );
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "The test needs one connection to check whether the old handle returns."
+    )]
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect(&url)
+        .await
+        .unwrap();
+    let mut connection = pool.acquire().await.unwrap();
+    let original: i32 = sqlx::query_scalar("PRAGMA busy_timeout")
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+    set_busy_timeout_ms(&mut connection, 1).await.unwrap();
+    sqlx::query("CREATE TEMP TABLE migration_connection_marker (id INT)")
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+
+    let restore_started = Arc::new(Notify::new());
+    let (release_worker, release) = mpsc::channel::<()>();
+    connection
+        .lock_handle()
+        .await
+        .unwrap()
+        .set_progress_handler(1, {
+            let restore_started = Arc::clone(&restore_started);
+            move || {
+                restore_started.notify_one();
+                let _ = release.recv();
+                true
+            }
+        });
+
+    let lease = MigrationConnection {
+        connection,
+        restore_busy_timeout: Some(original),
+    };
+    let finish = lease.finish(Err(MigrationFailure::StartupTimeout), Some(Instant::now()));
+    let outcome = timeout(Duration::from_secs(3), async {
+        tokio::select! {
+            biased;
+            result = finish => Some(result),
+            () = restore_started.notified() => None,
+        }
+    })
+    .await;
+    drop(release_worker);
+    assert_eq!(
+        outcome.expect("the test must observe a result or the SQLite worker").expect(
+            "an expired startup must return without asking the SQLite worker to restore the busy handler"
+        ),
+        Err(MigrationFailure::StartupTimeout),
+    );
+
+    let mut connection = pool.acquire().await.unwrap();
+    let marker_exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_temp_schema WHERE name = 'migration_connection_marker')",
+    )
+    .fetch_one(&mut *connection)
+    .await
+    .unwrap();
+    assert!(!marker_exists, "the expired connection must be discarded");
+    assert_eq!(
+        sqlx::query_scalar::<_, i32>("PRAGMA busy_timeout")
+            .fetch_one(&mut *connection)
+            .await
+            .unwrap(),
+        original,
     );
 }
 
