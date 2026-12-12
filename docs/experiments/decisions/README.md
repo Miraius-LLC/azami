@@ -1,9 +1,10 @@
 # Improvement decisions
 
-Each proposal has its own Markdown record in this directory. Use
-`cargo xtask decisions` from the repository root to see the current table.
-The checked-in table is a snapshot refreshed during release preparation.
-See [Experiments](../README.md#record-decisions) for the record format.
+Each proposal has its own Markdown record in this directory. From the
+repository root, run `cargo xtask decisions` to preview the table and
+`cargo xtask decisions --write` to refresh it in the same change as the
+decision records. The table includes historical decisions. Follow the
+[current record policy](../README.md#record-decisions) for new changes.
 
 Resolve undated `file:line` references from the original decision table
 against snapshot `900b878`. Some pre-v0.0.1 revisions were never

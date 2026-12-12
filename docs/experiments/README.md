@@ -29,6 +29,13 @@ plan changes after collection starts, record the change and keep the
 original cohort identifiable. See [ADR 0005](../adr/0005-storage-and-speed.md#distribution-and-performance)
 for guidance on selecting a workload.
 
+Record measurements, rehearsals, and live observations under
+`docs/experiments/<topic>/`. Preserve adopted, declined, and deferred
+approaches and failed attempts. Include the record and update the decision
+index in the same change. A candidate that relies on this evidence or
+records an improvement decision can ship only when its records and index
+entries are complete.
+
 ### Preregistration
 
 | Item | Record before measuring |
@@ -125,8 +132,9 @@ Use a date in `YYYY-MM-DD` format and add a `details` field with a relative
 Markdown link when a detailed experiment record exists. Include units,
 sample counts, and the rationale or condition for revisiting. Use
 `unverified` for missing evidence and `not measured` for unmeasured values.
-Run `cargo xtask decisions` for the current table. The checked-in table
-is refreshed during [release preparation](../release.md).
+Run `cargo xtask decisions` to preview the table. Run
+`cargo xtask decisions --write` and include the refreshed index in the
+same change as the decision records it describes.
 
 ## Measurement index
 
