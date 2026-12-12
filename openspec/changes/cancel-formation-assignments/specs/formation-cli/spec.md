@@ -18,6 +18,7 @@ standard command identity and failure conventions.
 - **WHEN** a caller reads a visible canceled Assignment in the inbox
 - **THEN** its work entry identifies the cancellation and recorded reason
 - **AND** a cursor after the original entry can still receive the cancellation notice
+- **AND** the standalone terminal notice starts with its ledger sequence
 - **WHEN** the caller reads Run status
 - **THEN** it identifies the latest visible cancellation and its reason
 - **AND** JSON also exposes the count of cancellations visible to the caller

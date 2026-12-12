@@ -278,6 +278,129 @@ async fn cancellation_reads_respect_assignment_ownership_and_inbox_cursors() {
         inbox.entries[1].kind,
         azami_application::InboxKind::AssignmentCanceled
     );
+
+    let coordinator_inbox = f
+        .lifecycle
+        .read_inbox(&f.leader, &f.run, &MemberId("leader".into()), 0)
+        .await
+        .unwrap();
+    let cancellations: Vec<_> = coordinator_inbox
+        .entries
+        .iter()
+        .filter(|entry| entry.kind == azami_application::InboxKind::AssignmentCanceled)
+        .map(|entry| {
+            let notice = entry.assignment_cancellation.as_ref().unwrap();
+            (notice.assignment.0.as_str(), notice.reason.as_str())
+        })
+        .collect();
+    assert_eq!(
+        cancellations,
+        [
+            ("worker-task", "Work withdrawn"),
+            ("lead-task", "Coordinator-only work withdrawn"),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn cancellation_after_handover_is_visible_to_the_successor() {
+    let f = seated_run().await;
+    let task = AssignmentId("transferred-task".into());
+    let recipient = MemberId("worker".into());
+    let successor = MemberId("successor".into());
+    let role = RoleId("contributor".into());
+    let binding = SeatBinding {
+        node_id: "node".into(),
+        pane_id: "successor-pane".into(),
+        session_id: "successor-session".into(),
+    };
+    let command = |command_id, occurred_at| RunCommand {
+        run: &f.run,
+        command_id,
+        occurred_at,
+    };
+    let issued = f
+        .lifecycle
+        .assign_with_delivery(
+            &command("issue-transfer", 2),
+            &f.leader,
+            Assignment {
+                id: task.clone(),
+                member: recipient.clone(),
+                summary: "Review the example".into(),
+                touching: vec![],
+                acceptance: vec!["Record findings".into()],
+            },
+            |_| Ok("generation".into()),
+        )
+        .await
+        .unwrap();
+    let transfer = [SeatingChange::Transfer {
+        role: role.clone(),
+        outgoing: recipient.clone(),
+        successor: successor.clone(),
+        binding: binding.clone(),
+        assignments: vec![task.clone()],
+    }];
+    let handed_over = f
+        .lifecycle
+        .seat(
+            &command("transfer", 3),
+            &f.leader,
+            &issued.projection.seating_revision(&transfer),
+            &transfer,
+            None,
+            |_| true,
+        )
+        .await
+        .unwrap();
+    let reason = "The example was withdrawn";
+    f.lifecycle
+        .cancel_assignment(
+            &command("cancel-transfer", 4),
+            &f.leader,
+            task.clone(),
+            reason.into(),
+        )
+        .await
+        .unwrap();
+
+    let principal = RunPrincipal::Member {
+        run: f.run.clone(),
+        member: successor.clone(),
+        role,
+        binding,
+    };
+    let inbox = f
+        .lifecycle
+        .read_inbox(&principal, &f.run, &successor, 0)
+        .await
+        .unwrap();
+    assert_eq!(inbox.entries.len(), 2);
+    for (entry, kind) in inbox.entries.iter().zip([
+        azami_application::InboxKind::AssignmentHandedOver,
+        azami_application::InboxKind::AssignmentCanceled,
+    ]) {
+        assert_eq!(entry.kind, kind);
+        assert_eq!(entry.assignment, task);
+        assert_eq!(
+            entry.assignment_cancellation.as_ref().unwrap().reason,
+            reason
+        );
+    }
+    let after = *handed_over.sequences.last().unwrap();
+    let update = f
+        .lifecycle
+        .read_inbox(&principal, &f.run, &successor, after)
+        .await
+        .unwrap();
+    assert_eq!(update.entries, inbox.entries[1..]);
+    assert!(
+        f.lifecycle
+            .read_inbox(&f.assignee, &f.run, &recipient, 0)
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]
@@ -1937,6 +2060,32 @@ async fn late_evidence_is_read_only_and_does_not_change_command_replays() {
         .close_assignment(&command("close"), &f.leader, &assignment)
         .await
         .unwrap();
+    let canceled = AssignmentId("canceled-work".into());
+    let cancellation_reason = "The remaining work was withdrawn";
+    f.lifecycle
+        .assign_with_delivery(
+            &command("issue-canceled-work"),
+            &f.leader,
+            Assignment {
+                id: canceled.clone(),
+                member: MemberId("worker".into()),
+                summary: "Review the remaining work".into(),
+                touching: vec![],
+                acceptance: vec!["Record findings".into()],
+            },
+            |_| Ok("generation".into()),
+        )
+        .await
+        .unwrap();
+    f.lifecycle
+        .cancel_assignment(
+            &command("cancel-work"),
+            &f.leader,
+            canceled.clone(),
+            cancellation_reason.into(),
+        )
+        .await
+        .unwrap();
     f.lifecycle.end(&command("end"), &operator).await.unwrap();
     assert_eq!(
         f.storage
@@ -2001,6 +2150,15 @@ async fn late_evidence_is_read_only_and_does_not_change_command_replays() {
         assert_eq!(status.delivery_receipts[0].receipt.event_id, receipt);
         assert!(status.delivery_receipts[0].receipt.after_run_end);
     }
+    let status = f.lifecycle.read_status(&operator, &f.run).await.unwrap();
+    assert_eq!(status.canceled_assignments, 1);
+    let notice = status.latest_assignment_cancellation.unwrap();
+    assert_eq!(notice.assignment, canceled);
+    assert_eq!(notice.reason, cancellation_reason);
+    let status = f.lifecycle.read_status(&f.leader, &f.run).await.unwrap();
+    assert_eq!(status.canceled_assignments, 0);
+    assert!(status.latest_assignment_cancellation.is_none());
+
     assert!(f.lifecycle.read_status(&f.assignee, &f.run).await.is_err());
     assert!(
         f.lifecycle

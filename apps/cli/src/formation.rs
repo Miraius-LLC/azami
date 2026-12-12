@@ -1180,7 +1180,12 @@ impl InboxArgs {
             }).map_err(Failure::OutputFailed);
         }
         for entry in page.entries {
-            if entry.kind.as_known() != Some(InboxEntryKind::AssignmentCanceled) {
+            let cancellation = entry.assignment_cancellation.as_option();
+            if entry.kind.as_known() == Some(InboxEntryKind::AssignmentCanceled)
+                && cancellation.is_some()
+            {
+                write!(output, "{} ", entry.sequence).map_err(Failure::OutputFailed)?;
+            } else {
                 writeln!(
                     output,
                     "{} {}: {}",
@@ -1188,7 +1193,7 @@ impl InboxArgs {
                 )
                 .map_err(Failure::OutputFailed)?;
             }
-            if let Some(cancellation) = entry.assignment_cancellation.as_option() {
+            if let Some(cancellation) = cancellation {
                 CancellationOutput::from(cancellation).write(&mut output, language)?;
             }
             write_inbox_conditions(&mut output, language, &entry.touching, &entry.acceptance)?;

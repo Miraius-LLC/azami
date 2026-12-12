@@ -146,16 +146,22 @@ An active lease diagnostic supplies the same status command. When the server
 supplies the deadline, the terminal shows the earliest abandonment time and
 JSON reports it as `abandon_after_unix_ms`.
 
-An Operator can cancel an open Assignment with
+The Run Operator or current coordinator can cancel an open Assignment
+without a Result Report. The Operator runs
 `azami assign cancel <ASSIGNMENT> --run <RUN> --reason <REASON>`. The current
-coordinator can add `--as-member <MEMBER>` from its verified pane. Cancellation
+coordinator adds `--as-member <MEMBER>` from their verified pane. Cancellation
 records the reason, preserves existing Reports and Delivery evidence, and
-rejects later Reports. If the command returns `delivery_input_unresolved`, use
-the Delivery ID in the diagnostic to resolve the input through the existing
-abandonment procedure, then cancel the Assignment. Inbox lists the recorded
-cancellation and reason for the recipient. Status shows the latest
-cancellation visible to the caller and JSON includes the visible count. Use `azami run end` once all
-Assignments are terminal and all admitted Delivery inputs are resolved.
+rejects later Reports. If the command returns `delivery_input_unresolved`, the
+Operator uses the Delivery ID in the diagnostic to record the unknown input
+outcome through `azami run abandon-input` after the lease and grace period
+expire. Then the Operator or coordinator can cancel the Assignment.
+
+The recipient and current coordinator can read the cancellation and its reason
+with `azami inbox`. A standalone cancellation notice starts with its ledger
+sequence. Use that sequence with `--after` to read later notices.
+`azami status` shows the latest cancellation visible to the caller, and JSON
+includes the visible count. Use `azami run end` once all Assignments are
+terminal and all admitted Delivery inputs are resolved.
 
 With an observed Herdr session, a Worker can use the Codex session queue
 or, on Linux and macOS, the Claude Code session socket. The Worker defers

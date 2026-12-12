@@ -3945,6 +3945,19 @@ mod worker_connection {
         let inbox = String::from_utf8(inbox.stdout).unwrap();
         assert_eq!(inbox.matches(r#""sequence":"#).count(), 1, "{inbox}");
         assert!(inbox.contains(r#""kind":21"#), "{inbox}");
+        let cancellation_sequence = inbox
+            .split_once(r#""sequence":"#)
+            .unwrap()
+            .1
+            .split([',', '}'])
+            .next()
+            .unwrap()
+            .parse::<u64>()
+            .unwrap();
+        assert!(
+            cancellation_sequence > cursor.parse::<u64>().unwrap(),
+            "{inbox}"
+        );
         assert!(
             inbox.contains(&format!(r#""assignment_cancellation":{cancellation}"#)),
             "{inbox}"
@@ -3955,7 +3968,9 @@ mod worker_connection {
         assert!(terminal.status.success(), "{terminal:?}");
         let terminal = String::from_utf8(terminal.stdout).unwrap();
         assert!(
-            terminal.contains("Assignment assignment:assign-cancel-fixture は取り消されました。理由は「No further work is needed」です。"),
+            terminal.lines().any(|line| line == format!(
+                "{cancellation_sequence} Assignment assignment:assign-cancel-fixture は取り消されました。理由は「No further work is needed」です。"
+            )),
             "{terminal}"
         );
 
