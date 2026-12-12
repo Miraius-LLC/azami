@@ -180,14 +180,23 @@ mod unix {
         // Reuse the built xtask and keep the workflow's Git push inside the fixture.
         let shell = format!(
             "cargo() {{ while [[ \"$1\" != -- ]]; do shift; done; shift; \"$XTASK\" \"$@\"; }}\n\
-             git() {{ if [[ \"$1\" == push ]]; then touch push-requested; else command git \"$@\"; fi; }}\n{}",
+             git() {{ if [[ \"$1\" == push ]]; then touch push-requested; else command git \"$@\"; fi; }}\n\
+             curl() {{ case \"${{!#}}\" in
+               https://api.github.com/repos/Miraius-LLC/homebrew-tap) cat tap.json ;;
+               https://api.github.com/repos/Miraius-LLC/azami/releases/tags/v0.0.2) cat release.json ;;
+               https://github.com/Miraius-LLC/azami/releases/download/v0.0.2/azami-*.tar.xz.sha256)
+                 local url=\"${{!#}}\"; cat \"${{url##*/}}\" ;;
+               *) return 22 ;;
+             esac; }}\n\
+             ruby() {{ [[ \"$1\" == -c && -s \"$2\" ]]; }}\n{}",
             workflow_step(step)
         );
         let mut command = isolated_command("bash");
         command
             .current_dir(root)
             .args(["--noprofile", "--norc", "-eo", "pipefail", "-c", &shell])
-            .env("XTASK", env!("CARGO_BIN_EXE_xtask"));
+            .env("XTASK", env!("CARGO_BIN_EXE_xtask"))
+            .env("RUNNER_TEMP", root);
         command
     }
 
@@ -202,29 +211,35 @@ mod unix {
         snapshot(root, "0.5.0", "0.5.0");
         let output_file = root.join("github-output");
 
-        for (tag, expected) in [
-            ("v0.0.1", true),
-            ("v0.0.1-rc.1", false),
-            ("v0.0.1+build", false),
-            ("v00.0.1", false),
-            ("v0.0.2", false),
+        for (tag, plan_tag, success, publishes) in [
+            ("v0.0.1", "v0.0.1", true, true),
+            ("v0.0.1", "v0.0.2", false, false),
+            ("v0.0.1-rc.1", "v0.0.1-rc.1", true, false),
+            ("v0.0.1+build", "v0.0.1+build", true, false),
+            ("v00.0.1", "v00.0.1", true, false),
+            ("v0.0.2", "v0.0.2", false, false),
         ] {
-            if !expected {
+            if tag != "v0.0.1" {
                 git(root, &["tag", tag, &release]);
             }
             fs::write(&output_file, "").unwrap();
-            let output = workflow_command(root, "Resolve release tag")
+            let output = workflow_command(root, "Resolve stable release tag")
                 .env("GITHUB_REF_NAME", tag)
                 .env("GITHUB_OUTPUT", &output_file)
+                .env(
+                    "DIST_PLAN",
+                    serde_json::json!({
+                        "announcement_tag": plan_tag,
+                        "announcement_is_prerelease": false,
+                    })
+                    .to_string(),
+                )
                 .output()
                 .unwrap();
-            assert_eq!(output.status.success(), expected, "{tag}: {output:?}");
+            assert_eq!(output.status.success(), success, "{tag}: {output:?}");
             let written = fs::read_to_string(&output_file).unwrap();
-            if expected {
-                assert_eq!(
-                    written,
-                    format!("tag={tag}\nversion=0.0.1\nrevision={release}\n")
-                );
+            if publishes {
+                assert_eq!(written, format!("tag={tag}\nversion=0.0.1\n"));
             } else {
                 assert!(written.is_empty(), "{tag}: {written}");
             }
@@ -243,21 +258,24 @@ mod unix {
         git(&tap, &["add", "README.md"]);
         git(&tap, &["commit", "-qm", "Tap fixture"]);
 
+        let formula_path = tap.join("Formula/azami.rb");
         let update = |version: &str| {
-            let output = workflow_command(&tap, "Update azami formula")
+            fs::write(
+                tap.join("azami.rb"),
+                format!(
+                    "class Azami < Formula\n  desc \"Coordinate coding agents in formations\"\n  version \"{version}\"\n  url \"https://github.com/Miraius-LLC/azami/releases/download/v{version}/azami.tar.xz\"\nend\n"
+                ),
+            )
+            .unwrap();
+            let output = workflow_command(&tap, "Publish azami formula")
                 .env("RELEASE_TAG", format!("v{version}"))
                 .env("RELEASE_VERSION", version)
-                .env(
-                    "RELEASE_REVISION",
-                    "0123456789012345678901234567890123456789",
-                )
                 .output()
                 .unwrap();
             assert!(output.status.success(), "{version}: {output:?}");
         };
         update("0.10.0");
         let published = git(&tap, &["rev-parse", "HEAD"]);
-        let formula_path = tap.join("Formula/azami.rb");
         let formula = fs::read_to_string(&formula_path).unwrap();
         assert!(tap.join("push-requested").is_file());
         fs::remove_file(tap.join("push-requested")).unwrap();
@@ -276,5 +294,109 @@ mod unix {
                 .contains("v0.11.0")
         );
         assert!(tap.join("push-requested").is_file());
+    }
+
+    #[test]
+    fn homebrew_replaces_a_source_formula_at_the_same_version() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let tap = root.join("tap");
+        fs::create_dir(root.join("source")).unwrap();
+        fs::create_dir(&tap).unwrap();
+        init_checkout(&tap);
+        fs::create_dir(tap.join("Formula")).unwrap();
+        let formula = tap.join("Formula/azami.rb");
+        fs::write(&formula, "    tag: \"v0.0.2\",\n").unwrap();
+        git(&tap, &["add", "Formula/azami.rb"]);
+        git(&tap, &["commit", "-qm", "Source fixture"]);
+        let archive = "  version \"0.0.2\"\n";
+        fs::write(tap.join("azami.rb"), archive).unwrap();
+
+        let output = workflow_command(&tap, "Publish azami formula")
+            .env("RELEASE_TAG", "v0.0.2")
+            .env("RELEASE_VERSION", "0.0.2")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(fs::read_to_string(formula).unwrap(), archive);
+        assert!(tap.join("push-requested").is_file());
+    }
+
+    #[test]
+    fn homebrew_formula_requires_public_assets_and_matching_checksums() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let download = "https://github.com/Miraius-LLC/azami/releases/download/v0.0.2";
+        let mac = "azami-aarch64-apple-darwin.tar.xz";
+        let linux = "azami-x86_64-unknown-linux-gnu.tar.xz";
+        let mac_hash = "a".repeat(64);
+        let linux_hash = "b".repeat(64);
+        let asset = |name: &str, hash: &str| {
+            serde_json::json!({
+                "name": name,
+                "browser_download_url": format!("{download}/{name}"),
+                "state": "uploaded",
+                "digest": format!("sha256:{hash}"),
+            })
+        };
+        let release = |assets| {
+            serde_json::json!({
+                "tag_name": "v0.0.2",
+                "published_at": "2026-01-01T00:00:00Z",
+                "draft": false,
+                "prerelease": false,
+                "assets": assets,
+            })
+            .to_string()
+        };
+        let assets = vec![asset(mac, &mac_hash), asset(linux, &linux_hash)];
+        let render = || {
+            workflow_command(root, "Verify public assets and render formula")
+                .env("GITHUB_REPOSITORY", "Miraius-LLC/azami")
+                .env("RELEASE_TAG", "v0.0.2")
+                .env("RELEASE_VERSION", "0.0.2")
+                .output()
+                .unwrap()
+        };
+        let formula = root.join("azami.rb");
+        fs::write(
+            root.join("tap.json"),
+            r#"{"private":false,"default_branch":"main"}"#,
+        )
+        .unwrap();
+        fs::write(root.join("release.json"), release(assets.clone())).unwrap();
+        fs::write(
+            root.join(format!("{mac}.sha256")),
+            format!("{mac_hash}  {mac}\n"),
+        )
+        .unwrap();
+        let linux_checksum = root.join(format!("{linux}.sha256"));
+        fs::write(&linux_checksum, format!("{linux_hash} *{linux}\n")).unwrap();
+
+        let output = render();
+        assert!(output.status.success(), "{output:?}");
+        let rendered = fs::read_to_string(&formula).unwrap();
+        for (name, hash) in [(mac, &mac_hash), (linux, &linux_hash)] {
+            assert!(rendered.contains(&format!("url \"{download}/{name}\"")));
+            assert!(rendered.contains(&format!("sha256 \"{hash}\"")));
+        }
+        assert!(rendered.contains("bin.install \"azami\""));
+        fs::remove_file(&formula).unwrap();
+
+        fs::write(&linux_checksum, format!("{mac_hash}  {linux}\n")).unwrap();
+        assert!(!render().status.success());
+        assert!(!formula.exists());
+        fs::write(&linux_checksum, format!("{linux_hash}  {linux}\n")).unwrap();
+        fs::write(root.join("release.json"), release(vec![assets[0].clone()])).unwrap();
+        assert!(!render().status.success());
+        assert!(!formula.exists());
+        fs::write(root.join("release.json"), release(assets)).unwrap();
+        fs::write(
+            root.join("tap.json"),
+            r#"{"private":true,"default_branch":"main"}"#,
+        )
+        .unwrap();
+        assert!(!render().status.success());
+        assert!(!formula.exists());
     }
 }

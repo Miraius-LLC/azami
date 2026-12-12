@@ -167,8 +167,10 @@ its SHA-256 for the selected platform.
 ## Verify Homebrew installation and upgrade
 
 Before publishing, use a temporary local tap and an isolated Homebrew
-installation. Render the candidate formula with the staged archive URLs
-and checksums. Keep the rehearsal tap local.
+installation. Copy the formula template from the asset verification step
+of the [Homebrew update workflow](../.github/workflows/homebrew-bump.yml).
+Fill in the candidate version, staged archive URLs, and their SHA-256
+checksums, then save it as `Formula/azami.rb` in the local tap.
 Check a fresh `brew install <tap>/azami`, then start a separate check with
 the previous version installed and run `brew upgrade <tap>/azami` against
 the candidate formula. For each check, record the archive checksum, the
