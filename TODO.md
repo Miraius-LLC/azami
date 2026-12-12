@@ -24,6 +24,14 @@ See the [v0.0.3 roadmap](docs/roadmap/v0-0-3.md) for deferred work, including
   in a verified pane can get its Run ID and Member ID without an Operator
   token, and an Operator command rejected in that pane points to the
   Member form of the command.
+- [ ] Show that a foreground Worker is running. Close when `azami worker`
+  reports on a terminal that it is connected and must stay open, reports
+  a lost and restored connection, and keeps its diagnostic log events
+  unchanged.
+- [ ] Start the Worker automatically on Linux and macOS. Close when a user
+  can install, check, and remove a per-user systemd unit or launchd agent
+  with Azami, and the Worker reconnects after a login or restart without
+  manual environment variables.
 - [ ] Replace the `HOMEBREW_TAP_TOKEN` used by the
   [Homebrew update workflow](.github/workflows/homebrew-bump.yml) with a
   GitHub App or a deploy key. Close before the current token expires on
