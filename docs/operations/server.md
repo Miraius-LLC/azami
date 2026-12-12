@@ -499,13 +499,14 @@ summary.
 
 After the release tag's image check passes, dispatch **Publish server image**
 from the default branch with that tag and `publish=true`. Review the current
-run's image check before approving the deployment. The publish job checks
-for explicit approval in the run's GitHub approval history before logging
-in to the registry. Dispatch a fresh run if publication fails or if the
+run's image check before approving the deployment. The publish job is
+skipped unless `AZAMI_ENABLE_IMAGE_PUBLISH` is `true`. It checks for
+explicit approval for the protected `server-image-publish` environment in
+the run's GitHub approval history before logging in to the registry. Dispatch a fresh run if publication fails or if the
 checked image artifact expires after one day. A rerun cannot publish.
 
-Before deployment, pull the release tag on a Linux amd64 Docker host with
-no GHCR credentials. Compare the repository digest with the job summary
+Anonymous pulls require a public package. Before deployment, pull the
+release tag on a Linux amd64 Docker host with no GHCR credentials. Compare the repository digest with the job summary
 and pull the full `tag@sha256:digest` reference using the same unauthenticated
 client. Use that verified reference when staging the replacement.
 
