@@ -1,5 +1,5 @@
 name: Feature request
-description: Suggest new or improved behavior for azami.
+description: Suggest new or improved behavior for Azami.
 body:
   - type: textarea
     id: problem
@@ -13,7 +13,7 @@ body:
     id: outcome
     attributes:
       label: What would a good outcome look like?
-      description: Describe what you would like azami to do.
+      description: Describe what you would like Azami to do.
     validations:
       required: true
 

@@ -268,9 +268,9 @@
   [`crossSessionInbound` policy and Receipt checks](docs/architecture/agent-and-shell-integration.md#claude-code-native-delivery-approval).
 - Public documentation uses [Azami as the product name](docs/conventions/naming.md),
   with lowercase spelling for commands, crate names, and paths.
-- The repository uses develop-tools 0.6.32 and excludes generated protocol
-  bindings from filename checks. See the
-  [repository tooling configuration](.config/develop-tools.json).
+- The repository checks skip generated protocol bindings when checking
+  filenames. The [tooling configuration](.config/develop-tools.json) pins
+  develop-tools 0.6.32.
 - The [PostgreSQL test workflow](docs/development.md#continuous-integration)
   requires explicit opt-in for disposable test databases and validates the
   targets before running PostgreSQL tests.
@@ -283,40 +283,43 @@
 
 ## 2026-12
 
-- **Reduce development build work (2026-12-07/⏳)**: Set `debug = 1` for the development profile. Keep the existing Rust cache policy in CI after comparing it with a shared key.
+These December 6–7 development entries describe the
+[v0.0.1 baseline](docs/release/v0-0-1.md).
 
-- **Update serde_json for security fixes (2026-12-07/⏳)**: Use serde_json 1.0.157 in builds from the locked dependencies.
+- **Reduce development build work**: Set `debug = 1` for the development profile. Keep the existing Rust cache policy in CI after comparing it with a shared key.
 
-- **Define the public plugin hook contract (2026-12-07/⏳)**: Register server-start callbacks using the `azami-plugin` crate.
+- **Update serde_json for security fixes**: Use serde_json 1.0.157 in builds from the locked dependencies.
 
-- **Expose server metrics on loopback (2026-12-07/⏳)**: Scrape readiness and ledger reachability counters from the local health listener.
+- **Define the public plugin hook contract**: Register server-start callbacks using the `azami-plugin` crate.
 
-- **Reject credentials before writing ledger events (2026-12-07/⏳)**: Reject events containing recognized credentials and omit the submitted text from the error.
+- **Expose server metrics on loopback**: Scrape readiness and ledger reachability counters from the local health listener.
 
-- **Reduce SQLite ledger replay overhead (2026-12-07/⏳)**: Decode selected columns by position to reduce the work of reading events before replay.
+- **Reject credentials before writing ledger events**: Reject events containing recognized credentials and omit the submitted text from the error.
 
-- **Publish release archives and checksums (2026-12-07/⏳)**: Download the Azami executable for x86-64 Linux or Apple silicon macOS and verify its SHA-256 checksum.
+- **Reduce SQLite ledger replay overhead**: Decode selected columns by position to reduce the work of reading events before replay.
 
-- **Validate ledger migrations before startup (2026-12-07/⏳)**: Inspect ledger metadata before writing, apply eligible migrations, and report when a migration needs explicit execution.
+- **Publish release archives and checksums**: Download the Azami executable for x86-64 Linux or Apple silicon macOS and verify its SHA-256 checksum.
 
-- **Freeze the v1 ledger payload (2026-12-07/⏳)**: Store a versioned event payload so the SQLite ledger can read existing lifecycle events as the domain types evolve.
+- **Validate ledger migrations before startup**: Inspect ledger metadata before writing, apply eligible migrations, and report when a migration needs explicit execution.
 
-- **Make SQLite command retries idempotent (2026-12-07/⏳)**: Return the original result for a matching command ID and report a conflict when the ID is reused for different work.
+- **Freeze the v1 ledger payload**: Store a versioned event payload so the SQLite ledger can read existing lifecycle events as the domain types evolve.
 
-- **Check server readiness against the ledger (2026-12-07/⏳)**: Report ready after database initialization and verify ledger reachability on subsequent probes.
+- **Make SQLite command retries idempotent**: Return the original result for a matching command ID and report a conflict when the ID is reused for different work.
 
-- **Keep the API port consistent in Compose (2026-12-07/⏳)**: Use the configured API port inside and outside the container.
+- **Check server readiness against the ledger**: Report ready after database initialization and verify ledger reachability on subsequent probes.
 
-- **Report stable CLI failures (2026-12-07/⏳)**: Return distinguishable failure codes and exit statuses for server startup, readiness, and migration.
+- **Keep the API port consistent in Compose**: Use the configured API port inside and outside the container.
 
-- **Persist and replay Formation lifecycle events (2026-12-07/⏳)**: Store Run, Member, and Assignment lifecycle events in SQLite and rebuild state in ledger order.
+- **Report stable CLI failures**: Return distinguishable failure codes and exit statuses for server startup, readiness, and migration.
 
-- **Model Assignment handover (2026-12-07/⏳)**: Transfer an open Assignment explicitly and preserve its history as a seat changes hands.
+- **Persist and replay Formation lifecycle events**: Store Run, Member, and Assignment lifecycle events in SQLite and rebuild state in ledger order.
 
-- **Parse versioned Formation files (2026-12-07/⏳)**: Define roles, a coordinator, and assignment defaults in TOML with source diagnostics for invalid input.
+- **Model Assignment handover**: Transfer an open Assignment explicitly and preserve its history as a seat changes hands.
 
-- **Add the central server container (2026-12-07/⏳)**: Run the server in the reference Docker Compose deployment with PostgreSQL.
+- **Parse versioned Formation files**: Define roles, a coordinator, and assignment defaults in TOML with source diagnostics for invalid input.
 
-- **Assemble one Azami executable (2026-12-06/⏳)**: Use one command line for server startup, migration, and help.
+- **Add the central server container**: Run the server in the reference Docker Compose deployment with PostgreSQL.
 
-- **Connect to SQLite and PostgreSQL (2026-12-06/⏳)**: Use one configured database per deployment, including a direct PostgreSQL connection for Supabase.
+- **Assemble one Azami executable**: Use one command line for server startup, migration, and help.
+
+- **Connect to SQLite and PostgreSQL**: Use one configured database per deployment, including a direct PostgreSQL connection for Supabase.

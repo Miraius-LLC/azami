@@ -2,9 +2,9 @@
 
 ## v0.0.2
 
-Close each item when the stated result holds. Record evidence in the
-[v0.0.2 release record](docs/release/v0-0-2.md) or the linked experiment,
-not here.
+This checklist tracks the remaining v0.0.2 release and distribution checks.
+Record results in the [release notes](docs/release/v0-0-2.md) or the linked
+experiment when each check meets its completion criteria.
 
 - [ ] Obtain release approval and [publish v0.0.2](docs/release.md#prepare-and-publish-later-releases).
   Close when the [pre-release platform check](.github/workflows/platform-check.yml)
@@ -27,18 +27,20 @@ not here.
   version and the installed executable passes the server and Worker smoke
   checks.
 
-Completed checks are recorded in the release record:
+For completed checks, see the
 [server replacement and recovery](docs/release/v0-0-2.md#server-replacement-and-recovery),
-[live VM acceptance](docs/release/v0-0-2.md#live-vm-acceptance),
-[live Report retry during server replacement](docs/experiments/formation/live-formation-with-server-replacement.md#report-retry-during-a-live-replacement),
-[second-machine acceptance](docs/release/v0-0-2.md#second-machine-acceptance-status),
-the [Homebrew pre-release rehearsal](docs/release/v0-0-2.md#homebrew-pre-release-rehearsal),
-the [release distribution rehearsal](docs/release/v0-0-2.md#release-distribution-rehearsal),
-the [live Delivery and Receipt after a Homebrew upgrade](docs/experiments/config/homebrew-v002-version-upgrade-rehearsal.md#live-delivery-and-receipt-follow-up),
-and the [cross-machine Delivery latency](docs/experiments/formation/cross-machine-delivery-latency.md#release-decision-inputs).
-The [live Formation across two machines](docs/experiments/formation/live-formation-with-server-replacement.md)
-records a coordinator assigning work across machines through a server
-replacement.
+[live VM acceptance](docs/release/v0-0-2.md#live-vm-acceptance), and
+[second-machine acceptance](docs/release/v0-0-2.md#second-machine-acceptance-status)
+sections of the release notes. The
+[live Formation record](docs/experiments/formation/live-formation-with-server-replacement.md)
+covers cross-machine Assignments and a
+[Report retry during a replacement](docs/experiments/formation/live-formation-with-server-replacement.md#report-retry-during-a-live-replacement).
+For installation evidence, see the
+[release distribution rehearsal](docs/release/v0-0-2.md#release-distribution-rehearsal),
+[Homebrew rehearsal](docs/release/v0-0-2.md#homebrew-pre-release-rehearsal), and
+[post-upgrade Delivery and Receipt check](docs/experiments/config/homebrew-v002-version-upgrade-rehearsal.md#live-delivery-and-receipt-follow-up).
+The [cross-machine Delivery measurements](docs/experiments/formation/cross-machine-delivery-latency.md#release-decision-inputs)
+record the observed latency and follow-up work.
 
 See the [v0.0.3 roadmap](docs/roadmap/v0-0-3.md) for deferred work, including
 [repository shipping settings](docs/roadmap/v0-0-3.md#repository-shipping-policy)

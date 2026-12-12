@@ -1,5 +1,5 @@
 name: Bug report
-description: Report behavior that differs from what you expected in azami.
+description: Report behavior that differs from what you expected in Azami.
 body:
   - type: markdown
     attributes:
@@ -25,7 +25,7 @@ body:
   - type: input
     id: version
     attributes:
-      label: azami version
+      label: Azami version
       description: Enter the release version or commit if known.
 
   - type: input
