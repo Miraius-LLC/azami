@@ -92,9 +92,8 @@ publication.
    `main`, and creates the annotated tag. Compare the generated notes
    with the release record. Use that record to prepare additions for the
    GitHub Release body if the generated notes omit reviewed details.
-3. For the first public release, make the repository public before running
-   `.config/develop-tools/resolve release release push`. Do not push the
-   release tag while the repository is private. The release workflow
+3. Run `.config/develop-tools/resolve release release push` when the
+   repository is public. The release workflow
    publishes GitHub artifact attestations before creating the release.
    The push command pushes `develop` and `main`, waits for CI on the
    `main` release commit, and pushes the tag after CI succeeds. If the
@@ -228,11 +227,9 @@ Store the public record for each published version at
 `docs/release/v{major}-{minor}-{patch}.md`. For example, use
 `docs/release/v0-0-2.md` for `v0.0.2`.
 
-1. Open with what readers can do in this version and how to install or
-   upgrade it. Link to the release and the relevant installation
-   instructions.
-2. Add a table of user-visible changes with their impact and links to the
-   pull requests, commits, or other evidence.
-3. Include a results table when measurements are available. Put comparison
-   scope, measurement conditions, and what was verified in a short section
-   after the reader-facing material. Use public evidence for references.
+1. Explain what changed, what readers gain, and where to find installation
+   and usage instructions. Group the changes by feature.
+2. Keep upgrade requirements and known limitations visible.
+3. Include measurements that help readers understand the change and link
+   to the public evidence. Keep check histories and reproduction details
+   in [experiment records](experiments/README.md).

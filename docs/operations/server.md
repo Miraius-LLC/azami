@@ -472,8 +472,8 @@ docker exec "$container_name" azami server --check-ready
    Compose startup steps above for the replacement.
 3. Check container readiness and authenticated Operator access, then
    [check Worker recovery](#replace-the-server) with existing Worker
-   state. See the [container verification record](../release/v0-0-2.md#container-verification)
-   for the deployment evidence and the remaining rehearsal.
+   state. See the [live replacement evidence](../experiments/formation/live-formation-with-server-replacement.md#server-replacement)
+   for an example of checking Run recovery.
 4. If the replacement fails, capture its logs and stop it. Before
    restarting the previous binary, verify that it can read the current
    Ledger's schema and stored events. For a return to v0.0.1, follow the
@@ -497,16 +497,17 @@ tag with the same check workflow. A publish run uploads the image that
 passed the smoke test and records its tag and registry digest in the job
 summary.
 
-Before enabling publication, configure the `server-image-publish`
-GitHub environment with a required release reviewer, a deployment
-restriction to the default branch, and administrator bypass disabled.
-Set the repository variable `AZAMI_ENABLE_IMAGE_PUBLISH` to `true` after
-approval. The publish job also requires an approved review
-for that environment in the run's GitHub approval history before it can
-log in to the registry. The checked image artifact expires after one day.
-Dispatch a new run if the artifact expires or publication fails.
-GHCR may create the package as private. Public visibility and an anonymous pull of
-the recorded tag and digest are separate release checks.
+After the release tag's image check passes, dispatch **Publish server image**
+from the default branch with that tag and `publish=true`. Review the current
+run's image check before approving the deployment. The publish job checks
+for explicit approval in the run's GitHub approval history before logging
+in to the registry. Dispatch a fresh run if publication fails or if the
+checked image artifact expires after one day. A rerun cannot publish.
+
+Before deployment, pull the release tag on a Linux amd64 Docker host with
+no GHCR credentials. Compare the repository digest with the job summary
+and pull the full `tag@sha256:digest` reference using the same unauthenticated
+client. Use that verified reference when staging the replacement.
 
 The [deployment specification and acceptance checklist](../../openspec/changes/define-central-server-deployment/)
 track validation in a fresh deployment, including the native Worker
