@@ -729,7 +729,7 @@ one receipt hook per provider under that private home, using the
 absolute path to the tested binary. Codex trusted the fixture Herdr
 and receipt hooks in its isolated settings.
 
-Before and after the isolated exercise on 2026-12-11,
+In two checks about five minutes apart on 2026-12-11,
 `grep -n hook-receipt ~/.claude/settings.json ~/.codex/hooks.json`
 returned exit 1 with empty output. SHA-256 checks of both files
 matched between the two observations.

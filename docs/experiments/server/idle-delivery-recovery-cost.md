@@ -71,6 +71,8 @@ sampling boundaries. The exact probe patches, runner, sample journals,
 failed trial output, and checksums are retained in a restricted archive.
 The selector and build instructions below describe the historical run.
 A public checkout alone cannot reproduce the instrumented counts.
+[Request access](../README.md#raw-records-and-cleanup) using this record
+and the sample journal SHA-256 above to identify the archive.
 
 1. Use matching probe code with the listed A and B revisions. The
    subscription and Report runs used the initial probes. The writer run

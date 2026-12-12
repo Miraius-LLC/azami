@@ -15,7 +15,8 @@ Remove `skip_specs` from `.openspec.yaml` when adding the spec delta.
   with a located diagnostic, preserve omission, and allow a valid `shipper`
   alongside `[workflow]`. Record `shipper_role_declared` atomically at Run
   start and restore the declared Role on replay. Keep host workflow
-  validation before Run creation. See the [Run lifecycle requirements](../establish-formation-run-lifecycle/specs/formation-run-lifecycle/spec.md).
+  validation before Run creation. Add the Shipper declaration and
+  replay requirements to this change's spec delta.
   Manual Integration owns handoff eligibility and the vacant-role or
   coordinator fallback.
 - [ ] 1.3 Load the explicitly selected Formation ahead of the repository
@@ -27,8 +28,8 @@ Remove `skip_specs` from `.openspec.yaml` when adding the spec delta.
   each Assignment without changing its body, and pinned Role guidance to
   replacement Members. Preserve authorization and the rule that absent
   optional guidance contributes nothing. Update ADR 0002 and dependency
-  checks with any host edges this work introduces. See the contract for
-  loading a referenced Formation and delivering scoped guidance.
+  checks with any host edges this work introduces. Define the Formation
+  reference and scoped guidance requirements in this change's spec delta.
 
 ## 2. Enforce repository and deployment policy
 
@@ -37,16 +38,16 @@ Remove `skip_specs` from `.openspec.yaml` when adding the spec delta.
   evaluation to the Integration base and record the revision and chosen
   file with the evidence. A Candidate cannot change its own policy.
   Keep missing, duplicate, unsupported-version, and credential-bearing
-  file cases in integration coverage. See the policy resolution and
-  Candidate policy requirements.
+  file cases in integration coverage. Follow [policy resolution by owning section](../add-shared-config/specs/shared-config/spec.md#requirement-resolve-policy-by-owning-section)
+  and define Candidate policy pinning in this change's spec delta.
 - [ ] 2.2 Apply server-deployment and local-user locks in their own
   contexts. Use an inherited value when the lock supplies none. Reject
   weakened review or check requirements and selector replacements that
   cannot establish preservation. Keep locked check and winning value
   provenance separate. Verify the version 1 registry end to end, including
   declared defaults, types, option source identifiers, and ignored
-  unregistered inputs. See the requirements for permission-sensitive
-  overrides and rejected review or check downgrades.
+  unregistered inputs. Define permission-sensitive overrides and
+  rejected review or check downgrades in this change's spec delta.
 - [ ] 2.3 Evaluate change-type review requirements from the pinned
   repository file alone. Preserve required independent review for mixed
   change types, require it for any unclassified change, and refer the

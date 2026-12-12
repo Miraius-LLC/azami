@@ -42,7 +42,9 @@
 See the controlled measurements in the
 [manual Integration measurement plan](../measure-formation-workflow/tasks.md#6-measure-manual-integration).
 
-## Source tasks
+<a id="source-tasks"></a>
+
+## Ownership
 
 [Repository shipping policy task 1.2](../configure-repository-shipping-policy/tasks.md#1-wire-formation-policy-inputs)
 owns the Shipper declaration and Run start and replay. The Integration

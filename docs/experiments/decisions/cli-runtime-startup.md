@@ -114,5 +114,6 @@ The public record gives the library versions, fixture design, and
 measurement boundaries. The exact harness, lockfile, preregistration,
 logs, and raw samples are outside the public checkout. The table can be
 interpreted independently, but the exact run requires those materials.
-The originals archive SHA-256 is
+[Request access](../README.md#raw-records-and-cleanup) using the originals
+archive SHA-256
 `a75c96757eb9ffda42a230758dadbcbcd84836f6784e7ec4f18bbe00dcd9b604`.

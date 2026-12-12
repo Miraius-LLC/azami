@@ -69,9 +69,10 @@ Keep small publishable fixtures and raw outputs beside the record.
 Save larger originals in durable artifact storage and record a checksum
 and a public link when available. For restricted originals, state which
 records are unavailable and how authorized readers can obtain access.
-List the public inputs and execution entry point separately. Say which
-steps cannot be repeated from public materials, and mark missing
-originals as unverified. Use public-safe environment
+For access, contact the project maintainers with the experiment link and
+the archive checksum, sample journal checksum, or artifact ID. List the
+public inputs and execution entry point separately. State which steps
+require restricted materials, and mark missing originals as unverified. Use public-safe environment
 descriptions and portable commands. Keep credentials, internal
 hostnames and paths, and private raw records out of Git.
 

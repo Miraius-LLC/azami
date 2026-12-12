@@ -407,6 +407,8 @@ elapsed times, raw samply and perf captures, symbol sidecars, and
 run logs. It remains access-controlled because captures can contain
 local paths. The public record gives the fixture and measurement
 boundaries. Repeating the exact capture requires the restricted runner.
+[Request access](../README.md#raw-records-and-cleanup) using the originals
+archive checksum below.
 
 | Evidence | SHA-256 |
 | --- | --- |

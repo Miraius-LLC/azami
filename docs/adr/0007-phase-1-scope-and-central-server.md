@@ -82,9 +82,9 @@ this milestone.
 
 #### Public release audit
 
-The first public release audit paired the Run checks above with publication
-checks. Recheck these items when changing the corresponding public
-documentation, assets, or release process.
+Before the first public release, pass the Phase 1 Run checks above and
+complete this publication audit. Recheck the applicable items when
+changing public documentation, assets, or the release process.
 
 - Verify that every author email in the history to be published is suitable for
   public disclosure and that the logo typeface license permits distribution.

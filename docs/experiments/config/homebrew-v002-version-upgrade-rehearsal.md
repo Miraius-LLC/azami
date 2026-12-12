@@ -45,9 +45,9 @@ millisecond. After it exited, the SQLite backup passed
 `PRAGMA integrity_check` and retained migration version 3.
 
 Run `brew upgrade --build-from-source miraius-llc/tap/azami` using the
-isolated prefix and serialize the build with other local builds. This one sample exited 0 in **146.164 s** and switched the launcher
+isolated prefix and a shared build queue. This one sample exited 0 in **146.164 s** and switched the launcher
 from the `0.0.1` keg to `0.0.2`. The installed launcher reported
-`azami 0.0.2`. Wall time covers the queue wrapper and the entire Homebrew
+`azami 0.0.2`. Wall time includes queue wait and the entire Homebrew
 command. The queue reported acquisition after 0 s. Homebrew reported a
 40 s build and fetched homebrew/core during the command. That fetch was
 not timed separately.
