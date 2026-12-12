@@ -30,8 +30,10 @@ See the [v0.0.3 roadmap](docs/roadmap/v0-0-3.md) for deferred work, including
   unchanged.
 - [ ] Start the Worker automatically on Linux and macOS. Close when a user
   can install, check, and remove a per-user systemd unit or launchd agent
-  with Azami, and the Worker reconnects after a login or restart without
-  manual environment variables.
+  with Azami, the Worker reconnects after a login or restart without
+  manual environment variables, and the
+  [getting-started guide](docs/getting-started.md#enroll-and-start-a-worker)
+  leads first-time users through this setup.
 - [ ] Replace the `HOMEBREW_TAP_TOKEN` used by the
   [Homebrew update workflow](.github/workflows/homebrew-bump.yml) with a
   GitHub App or a deploy key. Close before the current token expires on
