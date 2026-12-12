@@ -100,7 +100,12 @@ fn current_authority_and_assignment_determine_access() {
         recipient: &recipient,
     };
 
-    for intent in [RunIntent::Status, RunIntent::Seat, RunIntent::End] {
+    for intent in [
+        RunIntent::Status,
+        RunIntent::Seat,
+        RunIntent::End,
+        RunIntent::CancelAssignment,
+    ] {
         assert!(matches!(
             operator.authorize(&run, intent),
             Ok(SeatingActor::Operator { .. })
@@ -115,6 +120,10 @@ fn current_authority_and_assignment_determine_access() {
         );
     }
 
+    assert_eq!(
+        assignee.authorize(&run, RunIntent::CancelAssignment),
+        Err(RunAuthorizationError::Denied)
+    );
     assert!(coordinator.authorize(&run, assign).is_ok());
     assert!(assignee.authorize(&run, RunIntent::Status).is_ok());
     assert!(assignee.authorize(&run, inbox).is_ok());

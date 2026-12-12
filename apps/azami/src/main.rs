@@ -288,6 +288,18 @@ async fn run(
         }
         Command::Assign(AssignmentCommand {
             create: None,
+            action: Some(AssignSubcommand::Cancel(args)),
+        }) => {
+            let client = if let Some(actor) = args.member_actor() {
+                configured_member_client(&actor).await?
+            } else {
+                configured_operator_client()?
+            };
+            args.execute(&client, io::stdout().lock(), json, language)
+                .await
+        }
+        Command::Assign(AssignmentCommand {
+            create: None,
             action: Some(AssignSubcommand::Reports(args)),
         }) => {
             let client = configured_member_client(&args.actor).await?;

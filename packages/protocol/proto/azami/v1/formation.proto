@@ -115,6 +115,7 @@ service FormationService {
 
   // Accept a result and close a non-code Assignment as the current coordinator.
   rpc CloseAssignment(CloseAssignmentRequest) returns (CloseAssignmentResponse);
+  rpc CancelAssignment(CancelAssignmentRequest) returns (CancelAssignmentResponse);
 
   // Apply a confirmed batch of seating changes to an existing Run.
   rpc ApplySeatingPlan(ApplySeatingPlanRequest) returns (ApplySeatingPlanResponse);
@@ -675,6 +676,21 @@ message CloseAssignmentRequest {
 
 // Confirms the recorded closure, including on a matching retry.
 message CloseAssignmentResponse {
+  string run_id = 1;
+  string assignment_id = 2;
+}
+
+// Cancels open work under the Operator or current coordinator's authority.
+message CancelAssignmentRequest {
+  // Caller-chosen command ID. Reuse it when retrying the same operation.
+  string command_id = 1;
+  string run_id = 2;
+  string assignment_id = 3;
+  string reason = 4;
+}
+
+// Confirms cancellation, including on a matching retry.
+message CancelAssignmentResponse {
   string run_id = 1;
   string assignment_id = 2;
 }

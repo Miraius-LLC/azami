@@ -382,6 +382,61 @@ async fn ends_once_with_tagged_provenance_and_preserves_the_command_result() {
 }
 
 #[tokio::test]
+async fn cancellation_waits_for_compatible_readers_and_records_the_verified_actor() {
+    let f = Fixture::with_reader_support(Some(&[])).await;
+    f.storage
+        .append_bound_member_command(&f.assign(), &f.lead_binding)
+        .await
+        .unwrap();
+    let cancel = f.event(
+        "cancel",
+        "cancel",
+        LedgerActor::default(),
+        RunTransition::CancelAssignment {
+            assignment: AssignmentId("assignment".into()),
+            reason: "Work is no longer needed".into(),
+        },
+    );
+    let before = f.storage.read_run_events(&f.run).await.unwrap();
+    assert_eq!(
+        f.storage
+            .append_assignment_cancellation(&cancel, &f.operator, None)
+            .await,
+        Err(LedgerError::EventKindUnavailable),
+    );
+    assert_eq!(f.storage.read_run_events(&f.run).await.unwrap(), before);
+
+    let path = f._directory.path().join("ledger.sqlite");
+    let mut connection = SqliteConnection::connect(&format!("sqlite://{}", path.display()))
+        .await
+        .unwrap();
+    sqlx::query("UPDATE azami_ledger_readers SET expires_at = 0 WHERE id = 'old-reader'")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    let _reader = f.storage.register_ledger_reader().await.unwrap();
+    let result = f
+        .storage
+        .append_assignment_cancellation(&cancel, &f.operator, None)
+        .await
+        .unwrap();
+    let events = f.storage.read_run_events(&f.run).await.unwrap();
+    let recorded = events.last().unwrap();
+    assert_eq!(events.len(), before.len() + 1);
+    assert_eq!(recorded.schema_version, 1);
+    assert_eq!(recorded.seating_actor.as_ref(), Some(&f.operator));
+    assert_eq!(recorded.entry.event, cancel.event);
+    assert_eq!(
+        f.storage
+            .append_assignment_cancellation(&cancel, &f.operator, None)
+            .await
+            .unwrap(),
+        result,
+    );
+    assert_eq!(f.storage.read_run_events(&f.run).await.unwrap(), events);
+}
+
+#[tokio::test]
 async fn operator_cannot_end_while_an_assignment_is_open() {
     let f = Fixture::new().await;
     f.storage

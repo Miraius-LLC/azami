@@ -198,7 +198,13 @@ input, and an inbox command. Use the inbox command to read the recorded
 allowed paths and acceptance criteria for that Assignment. Follow the
 continuation shown by inbox if the Assignment is on a later page.
 
-When all Assignments are closed, end the Run with
+If work no longer needs a Result Report, the Operator can run
+`azami assign cancel ASSIGNMENT_ID --run RUN_ID --reason "Work is no longer needed"`.
+The current coordinator can add `--as-member MEMBER_ID` from its verified pane.
+See [Delivery input recovery](conventions/cli.md#failure-codes-and-recovery) if an
+unresolved Delivery blocks cancellation.
+
+When all Assignments are closed or canceled, end the Run with
 `azami run end --run RUN_ID`. Stop the Worker and then the server with
 Ctrl+C in their terminals. Unset `AZAMI_TOKEN` in the Operator shell when
 you finish. The SQLite Ledger stays in `azami-preview/`.

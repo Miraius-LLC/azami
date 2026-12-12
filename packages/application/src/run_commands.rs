@@ -508,6 +508,36 @@ impl RunLifecycle {
         .await
     }
 
+    /// Cancels open work as its Run Operator or current coordinator.
+    ///
+    /// # Errors
+    /// Returns a typed failure for authorization, Assignment state, or a
+    /// rejected write to the ledger.
+    pub async fn cancel_assignment(
+        &self,
+        command: &RunCommand<'_>,
+        principal: &RunPrincipal,
+        assignment: AssignmentId,
+        reason: String,
+    ) -> Result<LedgerCommandResult, RunCommandError> {
+        let actor = self
+            .authorize_command(command, principal, RunIntent::CancelAssignment)
+            .await?;
+        let expected = match principal {
+            RunPrincipal::Member { binding, .. } => Some(binding),
+            _ => None,
+        };
+        let entry = command.event(
+            RunTransition::CancelAssignment { assignment, reason },
+            &actor,
+            expected,
+        );
+        Ok(self
+            .storage
+            .append_assignment_cancellation(&entry, &actor, expected)
+            .await?)
+    }
+
     /// Applies a confirmed seating plan under shared Run authorization.
     ///
     /// # Errors

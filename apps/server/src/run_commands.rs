@@ -13,10 +13,11 @@ use azami_formation::{
 };
 use azami_protocol::azami::v1::{
     AbandonDeliveryInputRequest, AbandonDeliveryInputResponse, ApplySeatingPlanRequest,
-    ApplySeatingPlanResponse, CloseAssignmentRequest, CloseAssignmentResponse,
-    CreateAssignmentRequest, CreateAssignmentResponse, Delivery, DeliveryAction,
-    DeliveryInputLeaseActive, EndRunRequest, EndRunResponse,
-    FORMATION_SERVICE_ABANDON_DELIVERY_INPUT_SPEC, FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC,
+    ApplySeatingPlanResponse, CancelAssignmentRequest, CancelAssignmentResponse,
+    CloseAssignmentRequest, CloseAssignmentResponse, CreateAssignmentRequest,
+    CreateAssignmentResponse, Delivery, DeliveryAction, DeliveryInputLeaseActive, EndRunRequest,
+    EndRunResponse, FORMATION_SERVICE_ABANDON_DELIVERY_INPUT_SPEC,
+    FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC, FORMATION_SERVICE_CANCEL_ASSIGNMENT_SPEC,
     FORMATION_SERVICE_CLOSE_ASSIGNMENT_SPEC, FORMATION_SERVICE_CREATE_ASSIGNMENT_SPEC,
     FORMATION_SERVICE_END_RUN_SPEC, FORMATION_SERVICE_READ_PICKER_VIEW_SPEC,
     FORMATION_SERVICE_START_RUN_SPEC, FORMATION_SERVICE_SUBMIT_REPORT_SPEC, Message, PickerSeat,
@@ -45,6 +46,7 @@ pub(crate) fn router(
     let seat = FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC;
     let assign = FORMATION_SERVICE_CREATE_ASSIGNMENT_SPEC;
     let close = FORMATION_SERVICE_CLOSE_ASSIGNMENT_SPEC;
+    let cancel = FORMATION_SERVICE_CANCEL_ASSIGNMENT_SPEC;
     let report = FORMATION_SERVICE_SUBMIT_REPORT_SPEC;
     let service =
         connectrpc::Router::new()
@@ -123,6 +125,17 @@ pub(crate) fn router(
                 }),
             )
             .route(
+                cancel.service(),
+                cancel.method(),
+                FnHandler::new({
+                    let lifecycle = Arc::clone(&lifecycle);
+                    move |context, request| {
+                        let lifecycle = Arc::clone(&lifecycle);
+                        async move { cancel_assignment(&lifecycle, hashes, context, request).await }
+                    }
+                }),
+            )
+            .route(
                 report.service(),
                 report.method(),
                 FnHandler::new({
@@ -152,6 +165,7 @@ pub(crate) fn router(
         .route_service(abandon.procedure, service.clone())
         .route_service(assign.procedure, service.clone())
         .route_service(close.procedure, service.clone())
+        .route_service(cancel.procedure, service.clone())
         .route_service(report.procedure, service.clone())
         .route_service(seat.procedure, service)
 }
@@ -490,6 +504,47 @@ async fn close_assignment(
         .await
         .map_err(command_error)?;
     Ok(Response::new(CloseAssignmentResponse {
+        run_id: run.0,
+        assignment_id: assignment.0,
+        ..Default::default()
+    }))
+}
+
+async fn cancel_assignment(
+    lifecycle: &RunLifecycle,
+    hashes: TokenHashes,
+    context: RequestContext,
+    request: CancelAssignmentRequest,
+) -> ServiceResult<CancelAssignmentResponse> {
+    let principal = authenticate_run_principal(hashes, &context).await?;
+    if request.run_id.trim().is_empty()
+        || request.assignment_id.trim().is_empty()
+        || request.command_id.trim().is_empty()
+        || request.reason.trim().is_empty()
+    {
+        return Err(ConnectError::invalid_argument("invalid_arguments"));
+    }
+    let run = RunId(request.run_id);
+    let assignment = AssignmentId(request.assignment_id);
+    lifecycle
+        .cancel_assignment(
+            &RunCommand {
+                run: &run,
+                command_id: &request.command_id,
+                occurred_at: now()?,
+            },
+            &principal,
+            assignment.clone(),
+            request.reason,
+        )
+        .await
+        .map_err(|error| match error {
+            RunCommandError::Authorization(RunAuthorizationError::Denied) => {
+                ledger_error(LedgerError::RunActorRequired)
+            }
+            other => command_error(other),
+        })?;
+    Ok(Response::new(CancelAssignmentResponse {
         run_id: run.0,
         assignment_id: assignment.0,
         ..Default::default()

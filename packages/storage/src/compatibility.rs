@@ -7,6 +7,8 @@ use tokio::time::{Instant, timeout_at};
 use crate::{Backend, MigrationFailure};
 
 // Change the generation only when older binaries cannot use the ledger.
+// Assignment cancellation extends the versioned Event registry. Reader
+// agreement gates the new Event; it requires no database migration.
 const SERVER_GENERATION: i64 = 1;
 const BASELINE_GENERATION: i64 = 1;
 const BASELINE_VERSION: i64 = 1;

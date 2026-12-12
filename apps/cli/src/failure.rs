@@ -21,6 +21,10 @@ pub enum Failure {
         error: ClientError,
         command: String,
     },
+    CancellationInputUnresolved {
+        delivery_id: String,
+        inspect_command: String,
+    },
     AssignmentReportsRead {
         error: ClientError,
         command: String,
@@ -139,6 +143,9 @@ pub struct FailureReport<'a> {
     /// Earliest server-confirmed time at which the input may be abandoned.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub abandon_after_unix_ms: Option<i64>,
+    /// Delivery blocking an Assignment cancellation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unresolved_delivery_id: Option<&'a str>,
     #[serde(skip)]
     next_note: Option<String>,
     #[serde(skip)]
@@ -179,6 +186,14 @@ impl Failure {
                     run_guidance(*error, action, "azami inbox --help")
                 })
             }
+            Self::CancellationInputUnresolved {
+                inspect_command, ..
+            } => (
+                "delivery_input_unresolved",
+                false,
+                inspect_command.as_str(),
+                5,
+            ),
             Self::AssignmentReportsRead { error, command } => {
                 client_classification(*error, Some(command), |action| {
                     run_guidance(*error, action, "azami assign reports --help")
@@ -414,6 +429,10 @@ impl Failure {
             next_commands: [next_command],
             exit_code,
             abandon_after_unix_ms,
+            unresolved_delivery_id: match self {
+                Self::CancellationInputUnresolved { delivery_id, .. } => Some(delivery_id),
+                _ => None,
+            },
             next_note,
             recovery_action: match self {
                 Self::ServerMigrationRequired { .. } => Some("run_migration"),
@@ -552,6 +571,7 @@ fn formation_write_help(subcommand: &str) -> &'static str {
         "assign" => "azami assign --help",
         "report" => "azami report --help",
         "close" => "azami assign close --help",
+        "cancel" => "azami assign cancel --help",
         _ => "azami run seat --help",
     }
 }
@@ -596,6 +616,9 @@ impl fmt::Display for FailureReport<'_> {
         )?;
         for command in &self.next_commands {
             write!(formatter, "\nnext: {command}")?;
+        }
+        if let Some(delivery) = self.unresolved_delivery_id {
+            write!(formatter, "\nDelivery: {}", delivery.escape_debug())?;
         }
         if let Some(note) = &self.next_note {
             write!(formatter, "\n{note}")?;

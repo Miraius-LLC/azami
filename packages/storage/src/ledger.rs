@@ -629,6 +629,37 @@ impl Storage {
         .await
     }
 
+    /// Records a reasoned cancellation through the Run management transaction.
+    ///
+    /// # Errors
+    /// Rejects unauthorized actors, unresolved admissions, closed Assignments,
+    /// and writes unsupported by live ledger readers.
+    pub async fn append_assignment_cancellation(
+        &self,
+        entry: &NewLedgerEvent,
+        actor: &SeatingActor,
+        expected: Option<&SeatBinding>,
+    ) -> Result<LedgerCommandResult, LedgerError> {
+        if !matches!(
+            &entry.event.transition,
+            RunTransition::CancelAssignment { .. }
+        ) || !matches!(
+            (actor, expected),
+            (SeatingActor::Member { .. }, Some(_)) | (SeatingActor::Operator { .. }, None)
+        ) {
+            return Err(LedgerError::InvalidCommand);
+        }
+        self.write_command(
+            std::slice::from_ref(entry),
+            CommandWrite::End {
+                actor,
+                expected,
+                confirm_lease: None,
+            },
+        )
+        .await
+    }
+
     /// Records an unknown input outcome after the input lease and grace period.
     ///
     /// # Errors
@@ -1437,6 +1468,9 @@ fn transition_fields(transition: &RunTransition) -> (&'static str, Option<&Assig
         RunTransition::CloseAssignment { assignment, .. } => {
             ("assignment_closed", Some(assignment))
         }
+        RunTransition::CancelAssignment { assignment, .. } => {
+            (GatedEventKind::AssignmentCanceled.name(), Some(assignment))
+        }
     }
 }
 
@@ -1444,7 +1478,9 @@ fn requires_lifecycle_actor(transition: &RunTransition) -> bool {
     is_seating_event(transition)
         || matches!(
             transition,
-            RunTransition::End | RunTransition::AbandonDeliveryInput { .. }
+            RunTransition::End
+                | RunTransition::AbandonDeliveryInput { .. }
+                | RunTransition::CancelAssignment { .. }
         )
 }
 
@@ -1901,12 +1937,18 @@ fn apply_single(mut run: Run, entry: &NewLedgerEvent) -> Result<Run, LedgerError
         {
             LedgerError::RunActorRequired
         }
+        TransitionError::CancellationReasonRequired => LedgerError::InvalidCommand,
+        TransitionError::AssignmentClosed
+            if matches!(entry.event.transition, RunTransition::RecordReport { .. }) =>
+        {
+            LedgerError::AssignmentClosure(error)
+        }
         TransitionError::UnknownAssignment
         | TransitionError::AssignmentClosed
         | TransitionError::ResultRequired
             if matches!(
                 entry.event.transition,
-                RunTransition::CloseAssignment { .. }
+                RunTransition::CloseAssignment { .. } | RunTransition::CancelAssignment { .. }
             ) =>
         {
             LedgerError::AssignmentClosure(error)

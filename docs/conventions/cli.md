@@ -145,6 +145,15 @@ An active lease diagnostic supplies the same status command. When the server
 supplies the deadline, the terminal shows the earliest abandonment time and
 JSON reports it as `abandon_after_unix_ms`.
 
+An Operator can cancel an open Assignment with
+`azami assign cancel <ASSIGNMENT> --run <RUN> --reason <REASON>`. The current
+coordinator can add `--as-member <MEMBER>` from its verified pane. Cancellation
+records the reason, preserves existing Reports and Delivery evidence, and
+rejects later Reports. If the command returns `delivery_input_unresolved`, use
+the Delivery ID in the diagnostic to resolve the input through the existing
+abandonment procedure, then cancel the Assignment. Use `azami run end` once all
+Assignments are terminal and all admitted Delivery inputs are resolved.
+
 With an observed Herdr session, a Worker can use the Codex session queue
 or, on Linux and macOS, the Claude Code session socket. The Worker defers
 an offer when it has no eligible native route.

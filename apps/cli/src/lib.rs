@@ -23,9 +23,9 @@ use clap::{Args, FromArgMatches, Parser, Subcommand};
 pub use config::{ConfigCommand, LocalConfig, explain_config};
 pub use failure::{Failure, FailureReport};
 pub use formation::{
-    AssignArgs, AssignmentReportsArgs, CloseArgs, InboxArgs, MemberArgs, ReportArgs, RunSubcommand,
-    end_run, member_client, operator_client, write_member_status, write_run_end_result,
-    write_run_status,
+    AssignArgs, AssignmentReportsArgs, CancelArgs, CloseArgs, InboxArgs, MemberArgs, ReportArgs,
+    RunSubcommand, end_run, member_client, operator_client, write_member_status,
+    write_run_end_result, write_run_status,
 };
 pub use hook_settings::HookSettingsResult;
 pub use output::{SuccessReport, write_json};
@@ -134,6 +134,8 @@ pub struct AssignmentCommand {
 pub enum AssignSubcommand {
     /// Accept the result and close an Assignment.
     Close(CloseArgs),
+    /// Cancel an open Assignment and record the reason.
+    Cancel(CancelArgs),
     /// Read one page of reports for an Assignment.
     Reports(AssignmentReportsArgs),
 }

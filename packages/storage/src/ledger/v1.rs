@@ -315,6 +315,8 @@ enum Payload {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         after_run_end: bool,
     },
+    #[serde(rename = "assignment_canceled")]
+    AssignmentCanceled { assignment: String, reason: String },
     #[serde(rename = "close_assignment")]
     AssignmentClosed { by: String, assignment: String },
 }
@@ -653,6 +655,10 @@ impl TryFrom<&RunTransition> for Payload {
                 hook_evidence: hook_evidence.as_ref().map(HookEvidence::from),
                 after_run_end: receipt.after_run_end,
             },
+            RunTransition::CancelAssignment { assignment, reason } => Self::AssignmentCanceled {
+                assignment: assignment.0.clone(),
+                reason: reason.clone(),
+            },
             RunTransition::CloseAssignment { by, assignment } => Self::AssignmentClosed {
                 by: by.0.clone(),
                 assignment: assignment.0.clone(),
@@ -869,6 +875,10 @@ impl Payload {
                     },
                 },
                 hook_evidence: hook_evidence.map(DeliveryHookEvidence::from),
+            },
+            Payload::AssignmentCanceled { assignment, reason } => CancelAssignment {
+                assignment: AssignmentId(assignment),
+                reason,
             },
             Payload::AssignmentClosed { by, assignment } => CloseAssignment {
                 by: MemberId(by),

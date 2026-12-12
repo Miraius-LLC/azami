@@ -9,14 +9,15 @@ use std::{
 };
 
 use azami_client::{
-    AbandonDeliveryInputRequest, ApplySeatingPlanRequest, Client, ClientError,
-    CloseAssignmentRequest, CreateAssignmentRequest, Credential, DeliveryAbandonmentNotice,
-    DeliveryAbandonmentReason, DeliveryDeferralNotice, DeliveryDeferralReason, DeliveryNativeRoute,
-    DeliveryNonSubmissionReason, DeliveryPendingNotice, DeliveryReceipt, EndRunRequest,
-    ListAssignmentReportsRequest, ListAssignmentReportsResponse, ObservationFreshness, PickerSeat,
-    ReadInboxRequest, ReadPickerViewRequest, ReadPickerViewResponse, ReadRunStatusRequest,
-    ReceiptSource, ReceiptStage, ReportKind, SeatAdd, SeatReseat, SeatTarget, SeatVacate,
-    SeatingChange, StartRunRequest, SubmitReportRequest, SubmitReportResponse, start_run_id,
+    AbandonDeliveryInputRequest, ApplySeatingPlanRequest, CancelAssignmentError,
+    CancelAssignmentRequest, Client, ClientError, CloseAssignmentRequest, CreateAssignmentRequest,
+    Credential, DeliveryAbandonmentNotice, DeliveryAbandonmentReason, DeliveryDeferralNotice,
+    DeliveryDeferralReason, DeliveryNativeRoute, DeliveryNonSubmissionReason,
+    DeliveryPendingNotice, DeliveryReceipt, EndRunRequest, ListAssignmentReportsRequest,
+    ListAssignmentReportsResponse, ObservationFreshness, PickerSeat, ReadInboxRequest,
+    ReadPickerViewRequest, ReadPickerViewResponse, ReadRunStatusRequest, ReceiptSource,
+    ReceiptStage, ReportKind, SeatAdd, SeatReseat, SeatTarget, SeatVacate, SeatingChange,
+    StartRunRequest, SubmitReportRequest, SubmitReportResponse, start_run_id,
 };
 use azami_config::{
     CredentialKeyring, CredentialScope, CredentialStore, CredentialTarget, ResolvedSettings,
@@ -813,6 +814,84 @@ impl CloseArgs {
         write_recorded_command_result(
             output,
             ("assignment_id", "cli-assignment-closed"),
+            result.assignment_id,
+            id,
+            json,
+            language,
+        )
+    }
+}
+
+/// Cancel open work as its Operator or current coordinator.
+#[derive(Args)]
+pub struct CancelArgs {
+    /// Select the Assignment by its ID.
+    #[arg(value_name = "ASSIGNMENT")]
+    assignment: String,
+    /// Select the Run by its ID.
+    #[arg(long)]
+    run: String,
+    /// Act through the verified coordinator seat.
+    #[arg(long)]
+    as_member: Option<String>,
+    /// Record why the Assignment is canceled.
+    #[arg(long = "reason", id = "cancel_reason", value_parser = nonblank_reason)]
+    reason: String,
+    /// Use a caller-chosen command ID. Reuse it for the same cancellation.
+    #[arg(long = "command-id", id = "cancel_command_id")]
+    command_id: Option<String>,
+}
+
+impl CancelArgs {
+    /// Return the verified Member actor requested for this operation, if any.
+    pub fn member_actor(&self) -> Option<MemberArgs> {
+        self.as_member.as_ref().map(|member| MemberArgs {
+            run: self.run.clone(),
+            as_member: member.clone(),
+        })
+    }
+
+    /// Record and render the cancellation.
+    ///
+    /// # Errors
+    /// Returns a typed failure for a rejected or uncertain write or failed output.
+    pub async fn execute(
+        self,
+        client: &Client,
+        output: impl Write,
+        json: bool,
+        language: Language,
+    ) -> Result<(), Failure> {
+        let inspect = self
+            .member_actor()
+            .map_or_else(|| status_command(&self.run), |actor| actor.status_command());
+        let id = self.command_id.unwrap_or_else(|| new_command_id("cancel"));
+        let result = client
+            .cancel_assignment(CancelAssignmentRequest {
+                command_id: id.clone(),
+                run_id: self.run,
+                assignment_id: self.assignment,
+                reason: self.reason,
+                ..Default::default()
+            })
+            .await
+            .map_err(|error| match error {
+                CancelAssignmentError::UnresolvedInput { delivery_id } => {
+                    Failure::CancellationInputUnresolved {
+                        delivery_id,
+                        inspect_command: inspect,
+                    }
+                }
+                CancelAssignmentError::Client(error) => Failure::RunWrite {
+                    error,
+                    subcommand: "cancel",
+                    command_id: Some(id.clone()),
+                    inspect_command: Some(inspect),
+                },
+            })?;
+        write_recorded_command_result(
+            output,
+            ("assignment_id", "cli-assignment-canceled"),
             result.assignment_id,
             id,
             json,

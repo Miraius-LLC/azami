@@ -25,6 +25,7 @@ pub(super) enum GatedEventKind {
     MemberTransferred,
     MemberReseated,
     AssignmentHandedOverByOperator,
+    AssignmentCanceled,
     // Delivery codecs extend schema version 1 without a database migration.
     // Old readers can keep serving before activation. Their live leases block
     // new writes, and admission rejects them once the new kinds are active.
@@ -41,7 +42,7 @@ pub(super) enum GatedEventKind {
 }
 
 impl GatedEventKind {
-    const ALL: [Self; 18] = [
+    const ALL: [Self; 19] = [
         Self::RunStartedWithCommunication,
         Self::RunEnded,
         Self::SeatingPlanApplied,
@@ -50,6 +51,7 @@ impl GatedEventKind {
         Self::MemberTransferred,
         Self::MemberReseated,
         Self::AssignmentHandedOverByOperator,
+        Self::AssignmentCanceled,
         Self::DeliveryRegistered,
         Self::DeliverySessionBound,
         Self::DeliveryReceiptRecorded,
@@ -72,6 +74,7 @@ impl GatedEventKind {
             Self::MemberTransferred => "member_transferred",
             Self::MemberReseated => "member_reseated",
             Self::AssignmentHandedOverByOperator => "assignment_handed_over_by_operator",
+            Self::AssignmentCanceled => "assignment_canceled",
             Self::DeliveryRegistered => "delivery_registered",
             Self::DeliverySessionBound => "delivery_session_bound",
             Self::DeliveryReceiptRecorded => "delivery_receipt_recorded",

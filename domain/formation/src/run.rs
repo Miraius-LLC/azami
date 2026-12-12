@@ -260,6 +260,11 @@ pub enum RunTransition {
         reason: String,
         checked_at_ms: i64,
     },
+    /// Terminates an Assignment without accepting a Result Report.
+    CancelAssignment {
+        assignment: AssignmentId,
+        reason: String,
+    },
     /// Records the coordinator's acceptance of the result.
     CloseAssignment {
         by: MemberId,
@@ -291,7 +296,8 @@ impl RunTransition {
             | Self::RecordDeliveryReceipt { .. }
             | Self::AdmitDeliveryInput { .. }
             | Self::ConfirmDeliveryNoInput { .. }
-            | Self::AbandonDeliveryInput { .. } => None,
+            | Self::AbandonDeliveryInput { .. }
+            | Self::CancelAssignment { .. } => None,
         }
     }
 }
@@ -303,6 +309,7 @@ pub struct AssignmentState {
     generation: usize,
     acknowledged: bool,
     closed: bool,
+    cancellation_reason: Option<String>,
     reports: Vec<Report>,
 }
 
@@ -362,6 +369,8 @@ pub enum TransitionError {
     AlreadyAcknowledged,
     #[error("The Assignment is closed.")]
     AssignmentClosed,
+    #[error("A cancellation needs a nonblank reason.")]
+    CancellationReasonRequired,
     #[error("The report identifier already exists in this Run.")]
     DuplicateReport,
     #[error("The Delivery does not exist in this Run.")]
@@ -572,6 +581,7 @@ impl Run {
         let assignment = match &event.transition {
             RunTransition::IssueAssignment { assignment, .. } => Some(&assignment.id),
             RunTransition::CloseAssignment { assignment, .. }
+            | RunTransition::CancelAssignment { assignment, .. }
             | RunTransition::HandoverAssignment { assignment, .. } => Some(assignment),
             _ => None,
         };
@@ -684,6 +694,17 @@ impl Run {
                 reason,
                 checked_at_ms,
             } => self.abandon_delivery_input(delivery, reason, *checked_at_ms),
+            RunTransition::CancelAssignment { assignment, reason } => {
+                if reason.trim().is_empty() {
+                    return Err(TransitionError::CancellationReasonRequired);
+                }
+                self.open_assignment(assignment)?;
+                self.require_no_unresolved_input(Some(assignment))?;
+                let state = self.open_assignment_mut(assignment)?;
+                state.closed = true;
+                state.cancellation_reason = Some(reason.clone());
+                Ok(())
+            }
             RunTransition::CloseAssignment { by, assignment } => {
                 self.require_coordinator(by)?;
                 self.require_no_unresolved_input(Some(assignment))?;
@@ -710,7 +731,7 @@ impl Run {
         let state = self
             .assignments
             .get(assignment)
-            .filter(|assignment| !assignment.closed)
+            .filter(|assignment| !assignment.is_closed())
             .ok_or(TransitionError::UnknownAssignment)?;
         if delivery.0.trim().is_empty()
             || self.seat_bindings.get(&state.assignment.member) != Some(destination)
@@ -751,6 +772,10 @@ impl Run {
     pub fn delivery_is_pending(&self, delivery: &DeliveryId) -> bool {
         self.deliveries.get(delivery).is_some_and(|state| {
             state.offered_generation.is_some()
+                && self
+                    .assignments
+                    .get(&state.assignment)
+                    .is_some_and(|assignment| assignment.cancellation_reason.is_none())
                 && state.deferred.is_none()
                 && !state.input_abandoned
                 && state.receipts.is_empty()
@@ -843,7 +868,7 @@ impl Run {
         let open_member = self
             .assignments
             .get(&state.assignment)
-            .filter(|assignment| !assignment.closed)
+            .filter(|assignment| !assignment.is_closed())
             .map(|assignment| &assignment.assignment.member);
         if generation.trim().is_empty()
             || open_member.and_then(|member| self.seat_bindings.get(member))
@@ -1127,6 +1152,7 @@ impl Run {
                 generation: 0,
                 acknowledged: false,
                 closed: false,
+                cancellation_reason: None,
                 reports: Vec::new(),
             },
         );
@@ -1224,7 +1250,7 @@ impl AssignmentState {
     }
 
     fn require_open(&self) -> Result<&Self, TransitionError> {
-        if self.closed {
+        if self.is_closed() {
             return Err(TransitionError::AssignmentClosed);
         }
         Ok(self)

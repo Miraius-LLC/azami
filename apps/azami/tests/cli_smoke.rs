@@ -346,6 +346,26 @@ fn executable_localizes_nested_assignment_close_help() {
             assert!(root.contains(item), "{root}");
         }
 
+        let cancel = Command::new(env!("CARGO_BIN_EXE_azami"))
+            .args(["--lang", lang, "assign", "cancel", "--help"])
+            .output()
+            .unwrap();
+        assert!(cancel.status.success(), "{cancel:?}");
+        let cancel = String::from_utf8(cancel.stdout).unwrap();
+        let reason_help = if lang == "ja" {
+            "Assignment を取り消す理由を記録します"
+        } else {
+            "Record why the Assignment is canceled"
+        };
+        for item in [
+            "azami assign cancel",
+            "<ASSIGNMENT>",
+            "--reason",
+            reason_help,
+        ] {
+            assert!(cancel.contains(item), "{cancel}");
+        }
+
         let output = Command::new(env!("CARGO_BIN_EXE_azami"))
             .args(["--lang", lang, "assign", "close", "--help"])
             .output()
@@ -3425,7 +3445,7 @@ mod worker_connection {
                 "--assignment",
                 "assignment:assign-input-fixture",
                 "--kind",
-                "result",
+                "progress",
             ],
             Some("Input outcome could not be verified"),
         )
@@ -3524,6 +3544,32 @@ mod worker_connection {
             }
             assert!(json.contains(r#""delivery_receipts":[]"#), "{json}");
         }
+
+        let blocked_cancel = invoke(
+            "lead-pane",
+            &[
+                "assign",
+                "cancel",
+                "assignment:assign-input-fixture",
+                "--run",
+                run,
+                "--reason",
+                "No further work is needed",
+            ],
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(blocked_cancel.status.code(), Some(5), "{blocked_cancel:?}");
+        let diagnostic = String::from_utf8(blocked_cancel.stderr).unwrap();
+        assert!(
+            diagnostic.contains(r#""code":"delivery_input_unresolved""#),
+            "{diagnostic}"
+        );
+        assert!(
+            diagnostic.contains(r#""unresolved_delivery_id":"delivery:assign-input-fixture""#),
+            "{diagnostic}"
+        );
 
         let abandon = [
             "run",
@@ -3659,7 +3705,30 @@ mod worker_connection {
         )
         .await
         .unwrap();
-        assert!(closed.status.success(), "{closed:?}");
+        assert_eq!(closed.status.code(), Some(5), "{closed:?}");
+        assert!(
+            String::from_utf8_lossy(&closed.stderr)
+                .contains(r#""code":"assignment_result_required""#),
+            "{closed:?}"
+        );
+        let canceled = invoke(
+            "lead-pane",
+            &[
+                "assign",
+                "cancel",
+                "assignment:assign-input-fixture",
+                "--run",
+                run,
+                "--as-member",
+                "leader",
+                "--reason",
+                "No result can be recovered",
+            ],
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(canceled.status.success(), "{canceled:?}");
 
         let mut assign_observation = assign;
         *assign_observation.last_mut().unwrap() = "assign-observation-fixture";
@@ -3747,6 +3816,62 @@ mod worker_connection {
         .await
         .unwrap();
         assert!(closed.status.success(), "{closed:?}");
+
+        let mut assign_cancel = assign;
+        *assign_cancel.last_mut().unwrap() = "assign-cancel-fixture";
+        let assigned = invoke("lead-pane", &assign_cancel, None).await.unwrap();
+        assert!(assigned.status.success(), "{assigned:?}");
+        let cancel_args = [
+            "assign",
+            "cancel",
+            "assignment:assign-cancel-fixture",
+            "--run",
+            run,
+            "--reason",
+            "No further work is needed",
+            "--command-id",
+            "cancel-fixture",
+        ];
+        let mut assignee_cancel = cancel_args.to_vec();
+        assignee_cancel.extend(["--as-member", "reviewer"]);
+        let denied = invoke("review-pane", &assignee_cancel, None).await.unwrap();
+        assert_eq!(denied.status.code(), Some(6), "{denied:?}");
+        assert!(
+            String::from_utf8_lossy(&denied.stderr).contains(r#""code":"run_actor_required""#),
+            "{denied:?}"
+        );
+
+        let canceled = invoke("lead-pane", &cancel_args, None).await.unwrap();
+        assert!(canceled.status.success(), "{canceled:?}");
+        let replay = invoke("lead-pane", &cancel_args, None).await.unwrap();
+        assert!(replay.status.success(), "{replay:?}");
+        assert_eq!(replay.stdout, canceled.stdout);
+
+        let late_report = invoke(
+            "review-pane",
+            &[
+                "report",
+                "--run",
+                run,
+                "--as-member",
+                "reviewer",
+                "--assignment",
+                "assignment:assign-cancel-fixture",
+                "--kind",
+                "result",
+            ],
+            Some("Late result"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(late_report.status.code(), Some(5), "{late_report:?}");
+        assert!(
+            String::from_utf8_lossy(&late_report.stderr)
+                .contains(r#""code":"assignment_already_closed""#),
+            "{late_report:?}"
+        );
+        let status = operator_status().await;
+        assert!(status.contains(r#""open_assignments":0"#), "{status}");
 
         let ended = invoke("lead-pane", &["run", "end", "--run", run], None)
             .await

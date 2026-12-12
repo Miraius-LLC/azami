@@ -16,7 +16,8 @@ use std::{
 
 pub use azami_protocol::azami::v1::{
     AbandonDeliveryInputRequest, AbandonDeliveryInputResponse, ApplySeatingPlanRequest,
-    ApplySeatingPlanResponse, AssignmentReport, BindDeliverySessionRequest, CloseAssignmentRequest,
+    ApplySeatingPlanResponse, AssignmentReport, BindDeliverySessionRequest,
+    CancelAssignmentRequest, CancelAssignmentResponse, CloseAssignmentRequest,
     CloseAssignmentResponse, CreateAssignmentRequest, CreateAssignmentResponse, Delivery,
     DeliveryAbandonmentNotice, DeliveryAbandonmentReason, DeliveryAction, DeliveryDeferralNotice,
     DeliveryDeferralReason, DeliveryHookEvidence, DeliveryInputLeaseActive, DeliveryNativeRoute,
@@ -131,6 +132,38 @@ pub enum ClientError {
     OutcomeUnknown,
 }
 
+/// Failure to cancel an Assignment, with the unresolved Delivery when supplied.
+#[derive(Debug, thiserror::Error)]
+pub enum CancelAssignmentError {
+    #[error("Delivery {delivery_id} has unresolved input.")]
+    UnresolvedInput { delivery_id: String },
+    #[error(transparent)]
+    Client(#[from] ClientError),
+}
+
+fn unresolved_delivery(error: &ConnectError) -> Option<String> {
+    use azami_protocol::azami::v1::UnresolvedDeliveryInput;
+    if error.code != ErrorCode::FailedPrecondition
+        || error.message.as_deref() != Some("delivery_input_unresolved")
+    {
+        return None;
+    }
+    error.details.iter().find_map(|detail| {
+        if detail.type_url != UnresolvedDeliveryInput::FULL_NAME
+            && detail.type_url != UnresolvedDeliveryInput::TYPE_URL
+        {
+            return None;
+        }
+        let value = detail.value.as_ref()?;
+        let bytes = STANDARD_NO_PAD
+            .decode(value)
+            .or_else(|_| STANDARD.decode(value))
+            .ok()?;
+        let detail = UnresolvedDeliveryInput::decode_from_slice(&bytes).ok()?;
+        (!detail.delivery_id.is_empty()).then_some(detail.delivery_id)
+    })
+}
+
 /// A recognized Run rejection with stable classification.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RunRejection {
@@ -145,6 +178,7 @@ impl RunRejection {
         (ErrorCode::NotFound, "run_not_found", 5),
         (ErrorCode::PermissionDenied, "run_actor_required", 6),
         (ErrorCode::InvalidArgument, "invalid_arguments", 2),
+        (ErrorCode::InvalidArgument, "ledger_contains_secret", 2),
     ];
     const INELIGIBLE_SESSION: &'static str = "target_session_ineligible";
     const IDENTITY_PENDING: &'static str = "seat_identity_pending";
@@ -190,10 +224,16 @@ impl RunRejection {
                     .find(|code| *code == message)?;
                 (code, 5)
             }
-            status => Self::DIRECT_CODES
-                .iter()
-                .find(|&&(candidate, _, _)| candidate == status)
-                .map(|&(_, code, exit_code)| (code, exit_code))?,
+            status => {
+                let mut matching = Self::DIRECT_CODES
+                    .iter()
+                    .filter(|&&(candidate, _, _)| candidate == status);
+                let fallback = matching.next()?;
+                let &(_, code, exit_code) = matching
+                    .find(|&&(_, code, _)| error.message.as_deref() == Some(code))
+                    .unwrap_or(fallback);
+                (code, exit_code)
+            }
         };
         let (code, recovery) =
             if code == Self::INELIGIBLE_SESSION && has_identity_pending_detail(error) {
@@ -1351,6 +1391,31 @@ impl Client {
             },
         )
         .await
+    }
+
+    /// Cancel open work as its Run Operator or current coordinator.
+    pub async fn cancel_assignment(
+        &self,
+        request: CancelAssignmentRequest,
+    ) -> Result<CancelAssignmentResponse, CancelAssignmentError> {
+        self.formation_unary(
+            ReplayPolicy::Mutation,
+            None,
+            |error| self.classify_run_rpc_error(error),
+            async |client, options| match client
+                .cancel_assignment_with_options(request.clone(), options)
+                .await
+            {
+                Ok(response) => Ok(Ok(response.into_owned())),
+                Err(error) => match unresolved_delivery(&error) {
+                    Some(delivery_id) => {
+                        Ok(Err(CancelAssignmentError::UnresolvedInput { delivery_id }))
+                    }
+                    None => Err(error),
+                },
+            },
+        )
+        .await?
     }
 
     /// Accept a recorded result as the current coordinator.
