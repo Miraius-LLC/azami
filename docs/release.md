@@ -130,6 +130,15 @@ The workflow publishes these archives and their corresponding
 The release also includes the combined `sha256.sum` and the workflow's
 `dist-manifest.json`.
 
+On the release checkout, run `mise run third-party-notices` after
+dependency or target changes and commit the generated
+`THIRD-PARTY-NOTICES.txt` with those changes. Verify freshness with
+`mise run third-party-notices -- --check`. The task needs Cargo and jq
+and uses the version of cargo-about pinned in the mise configuration.
+Regeneration also retrieves license texts pinned to upstream revisions.
+Inspect both final archives for the project `LICENSE` and the generated
+`THIRD-PARTY-NOTICES.txt` alongside the executable.
+
 Download the `.tar.xz` archive for your platform and its matching
 `.sha256` file into the same directory. Verify the archive with
 `sha256sum -c <archive>.sha256` on Linux or

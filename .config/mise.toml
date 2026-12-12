@@ -5,6 +5,11 @@ cargo-deny = "0.22"
 actionlint = "1"
 lefthook = "2.2"
 gitleaks = "8.30.1"
+"github:EmbarkStudios/cargo-about" = "0.9.3"
+
+[tasks."third-party-notices"]
+description = "Regenerate the release archives' third-party notices"
+run = "bash .config/third-party-notices/generate.sh"
 
 [tool_alias.sccache.versions]
 azami = "0.20.1"

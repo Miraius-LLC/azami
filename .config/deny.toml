@@ -21,6 +21,19 @@ allow = ["ISC"]
 name = "webpki-roots"
 allow = ["CDLA-Permissive-2.0"]
 
+# The crate's manifest covers the Rust bindings. The vendored C library
+# also appears in the Linux binary and is distributed under AFL-2.1.
+[[licenses.exceptions]]
+name = "libdbus-sys"
+version = "=0.2.7"
+allow = ["AFL-2.1"]
+
+[[licenses.clarify]]
+name = "libdbus-sys"
+version = "=0.2.7"
+expression = "(Apache-2.0 OR MIT) AND AFL-2.1"
+license-files = [{ path = "vendor/dbus/COPYING", hash = 0x9794b080 }]
+
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"

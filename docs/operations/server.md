@@ -107,8 +107,25 @@ health_port = 7421
 database_url = "postgres://azami:REPLACE_ME@127.0.0.1:5432/azami"
 ```
 
-For a hosted database, use its direct connection URL and required TLS
-settings. Add the [Operator token digest](../getting-started.md#start-a-local-server)
+For PostgreSQL on another host, use its direct connection URL and verify
+the server's identity. Set `sslmode=verify-full` and specify the trusted
+CA file with `sslrootcert`. Use the database server's certificate name
+in the URL. For example, replace the host, password, and CA path in:
+
+```toml
+database_url = "postgresql://azami:REPLACE_ME@db.example.com:5432/azami?sslmode=verify-full&sslrootcert=/etc/azami/postgres-ca.pem"
+```
+
+Keep the CA file readable by the Azami server process. For a container,
+use the mounted CA path as seen inside the container. Without an explicit
+mode, SQLx defaults to `prefer` unless `PGSSLMODE` overrides it. That
+default can fall back to plaintext even when the Azami API uses HTTPS.
+This release retains the existing default because forcing verification
+at startup would prevent existing deployments without the matching CA
+and certificate name from starting. Configure verification explicitly
+for remote databases before deploying.
+
+Add the [Operator token digest](../getting-started.md#start-a-local-server)
 to the same server configuration before enrolling Workers or using the
 Formation CLI. Start with `azami server --config server.toml`, then run
 `azami server --config server.toml --check-ready` on the server host.
