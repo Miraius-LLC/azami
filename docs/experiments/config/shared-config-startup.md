@@ -1,11 +1,4 @@
 +++
-date = "2026-12-09"
-topic = "config"
-title = "Measure shared configuration startup and resolver cost"
-status = "On hold"
-reason = "Instruction counts rose on the registered fixtures. The wall time comparisons remained within the registered gates."
-revisit_when = "Repeat the same CLI and resolver fixtures with matched output. Compare instruction and batch timing medians to their own A/A p95, and investigate CLI wall p95 only above both 1 ms and its A/A p95."
-
 [[trials]]
 date = "2026-12-09"
 topic = "config"
