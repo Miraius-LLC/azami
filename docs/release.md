@@ -83,17 +83,26 @@ publication.
    The release check also compares the public API of `azami-plugin` with
    the latest stable release tag in the checked commit's history. It skips
    this comparison when no baseline exists, as for the first release.
-2. Prepare the version locally with
-   `.config/develop-tools/resolve release release 0.0.2 --no-ai`, replacing
-   `0.0.2` with the chosen version. With `release.changelog` set to
-   `git-log`, the command generates a dated version subsection under
-   the month's `## YYYY-MM` heading from commit subjects since the previous
-   release tag. It uses the generated subsection for the tag annotation.
-   Keep `changelogStamp` disabled in this mode. The command also updates
-   the declared Cargo version files, commits the changes, fast-forwards
-   `main`, and creates the annotated tag. Compare the generated notes
-   with the release record. Use that record to prepare additions for the
-   GitHub Release body if the generated notes omit reviewed details.
+2. Set `version` to the chosen version number without the tag prefix, then run
+   `.config/develop-tools/resolve release release "$version"`. The
+   [release configuration](../.config/develop-tools.json) selects AI-generated
+   notes in English for a public audience. The command makes at most one
+   AI request. If AI is unavailable or its response cannot be used, the
+   `changelog-additions` fallback builds the notes from `CHANGELOG.md`
+   additions. It records the fallback reason code in
+   `release-notes-fallback.jsonl` under the common Git directory, available
+   through `git rev-parse --git-common-dir`. If the log cannot be written,
+   the command reports a warning.
+
+   With `release.changelog` set to `git-log`, the command generates a
+   dated version subsection under the month's `## YYYY-MM` heading from
+   commit subjects since the previous release tag. Keep `changelogStamp`
+   disabled in this mode. The command updates the declared Cargo version
+   files, commits the changes, fast-forwards `main`, and creates the
+   annotated tag using the generated notes. Read the local tag annotation
+   with `git tag -l --format='%(contents)' "v$version"` and compare it
+   with the version's release record before pushing the tag. Finalize the
+   annotation locally before publishing.
 3. Confirm that the Azami repository and its Homebrew tap are both public
    before pushing the release tag. Then run
    `.config/develop-tools/resolve release release push`. This pushes
@@ -111,11 +120,18 @@ publication.
    formula update against the existing release and preserves any archive
    formula for the same or a newer version.
 4. After the [release workflow](../.github/workflows/release.yml) creates the
-   GitHub Release and uploads its assets, edit the release body for readers.
-   Add any missing upgrade instructions and user-facing changes from the
-   release record. Keep the download and installation details. Confirm
-   that the tag, release notes, archives, and checksums are publicly
-   accessible, and verify both archive attestations using the commands
+   GitHub Release and uploads its assets, use the version's
+   `docs/release/vX-Y-Z.md` as the main content of the release body. Put a
+   link to the detailed notes at the top. Rewrite repository-relative
+   links and section links as absolute GitHub URLs pinned to the published
+   tag, preserving relevant fragments. The detailed notes URL follows
+   `https://github.com/Miraius-LLC/azami/blob/vX.Y.Z/docs/release/vX-Y-Z.md`.
+   For repository-relative images, including HTML `img` sources, use
+   `https://raw.githubusercontent.com/Miraius-LLC/azami/vX.Y.Z/PATH`
+   with the image's repository path and any existing fragment. Keep cargo-dist's
+   download and installation instructions. Confirm that the tag, release
+   notes, archives, and checksums are publicly accessible, and verify both
+   archive attestations using the commands
    below. In a follow-up commit on `develop`, add any missing shipped
    entries to the dated version section of `CHANGELOG.md` and remove those
    entries from `Unreleased`. Leave entries for future versions in
@@ -201,26 +217,27 @@ version. The temporary tap rehearsal is evidence for the candidate build.
 
 ## Release notes
 
-After creating a later release locally, read its generated notes with
-`.config/develop-tools/resolve release release-notes v0.0.2`, replacing
-the example tag with the new tag. To render notes for a fixed range, run
-`.config/develop-tools/resolve release release-notes render --from v0.0.1 --to RELEASE_COMMIT_SHA --tag v0.0.2 --no-ai`.
-Use the previous tag, the full SHA of the version commit that contains
-the generated dated subsection, and the planned tag name. The
-`--no-ai` render can run before creating the tag if the version
-section is already present in the commit.
+Use the local tag annotation to review the notes that travel with the
+tag. If you edit that annotation, use short scoped bullets and
+level-three headings where helpful. Keep it free of emoji and fenced
+code blocks.
 
-Edit the draft for readers upgrading to this version.
+To display the deterministic CHANGELOG extract for an existing tag,
+run `.config/develop-tools/resolve release release-notes "$tag"` with
+`tag` set to the version's full tag name. For a fixed range, use the
+previous tag, version commit SHA, and planned tag name.
 
-- If you publish a preview, link to it from the previous version's notes. When the previewed version ships, remove that link and update the preview page to become the final release notes.
-- Start with one paragraph that explains the release theme and what the
-  upgrade changes for readers. Mention migration or other action when needed.
-- Use level-three headings for relevant groups, such as Features, Fixes,
-  Performance (same output), Robustness, and Docs.
-- Start each bullet with a bold lowercase scope, such as **cli** or
-  **server**. Describe the new behavior in one present-tense sentence and
-  link the pull request or commit behind it.
-- Keep the notes free of emoji and fenced code blocks.
+```sh
+.config/develop-tools/resolve release release-notes render \
+  --from "$previous_tag" --to "$release_commit" --tag "$tag" --no-ai
+```
+
+The fixed-range preview reads the dated version subsection once it exists
+in the specified commit.
+
+If you publish a preview, link to it from the previous version's notes.
+When the previewed version ships, remove that link and update the preview
+page to become the final release notes.
 
 ## Known limitations in v0.0.2
 
@@ -233,8 +250,9 @@ Store the public record for each published version at
 `docs/release/v{major}-{minor}-{patch}.md`. For example, use
 `docs/release/v0-0-2.md` for `v0.0.2`.
 
-1. Explain what changed, what readers gain, and where to find installation
-   and usage instructions. Group the changes by feature.
+1. Start with the release theme and explain what changed, what readers gain,
+   and where to find installation and usage instructions. Group changes by
+   feature and link the relevant pull requests or commits.
 2. Keep upgrade requirements and known limitations visible.
 3. Include measurements that help readers understand the change and link
    to the public evidence. Keep check histories and reproduction details
