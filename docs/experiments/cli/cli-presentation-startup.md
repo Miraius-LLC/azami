@@ -48,3 +48,9 @@ network operations, and ledger reads were unmeasured.
 
 [Raw samples](cli-presentation-startup-samples.csv) have SHA-256 digest
 `cf981ce6c2fdd287141450dd01e5204116828a6a3cc99f83aee554f252ca25be`.
+
+## Trial record
+
+| Method and outcome | Target | Baseline and candidate | Machine conditions | Results | Reason | Machine dependence | Originals (SHA-256) | Restart condition |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 2026-12-08 · Debug version startup with a shared Fluent catalog · **Adopted** | `apps/azami/src/main.rs:9`, `apps/cli/src/catalog.rs:14` at the candidate | `48e6546` → `b5dd768` (measured source and dependencies) | Linux x86-64, Ryzen 9 9955HX, 32 logical CPUs, serial shared check slot, uncontrolled other load. VM status and affinity not recorded. | 20 A/A and 40 A/B pairs. Maximum A/A instruction difference 1.38%. A/B medians 6,952,387 → 7,226,310.5 instructions (+3.94%). Release startup and network latency: Not measured. | Identical output and exit, with the instruction increase inside the registered 5% tolerance. Wall time varied. | Undetermined outside this build, fixture, and host. | [Sample CSV](cli-presentation-startup-samples.csv) `cf981ce6c2fdd287141450dd01e5204116828a6a3cc99f83aee554f252ca25be` | — |
