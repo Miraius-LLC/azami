@@ -474,6 +474,22 @@ of the Codex path from the preceding Ledger Events, but cannot isolate
 time in Herdr observation, the native queue, the agent, Receipt
 forwarding, or database commit.
 
+The measured Azami revision has no fixed two-second wait on the
+successful Codex path. After admission, the Worker refreshes the
+Herdr session snapshot, starts `codex queue` once, and awaits the
+subprocess within the delivery deadline. It does not poll for the
+Codex turn after queueing. Codex invokes the Receipt hook on
+`UserPromptSubmit`, and the Worker makes a newly received Receipt
+eligible for forwarding immediately. The hook socket and session
+observation retry pauses apply when an attempt fails, and forwarding
+backoff applies when the server rejects the Receipt during a Ledger
+upgrade. The measured interval does not separate subprocess time,
+Codex turn start, session observation, or Receipt forwarding. The
+code therefore points to timing those boundaries before choosing a
+v0.0.2 fix. [Worker delivery](../../../apps/worker/src/delivery.rs),
+[hook forwarding](../../../apps/worker/src/hook_receipts.rs), and
+[Worker connection](../../../apps/worker/src/connection.rs).
+
 ### Release decision inputs
 
 | Candidate | Affected stage and expected effect | Implementation and verification cost |
