@@ -4,7 +4,7 @@ area = "Dependencies"
 title = "Read the macOS Claude process environment with sysinfo"
 status = "Adopted"
 experiment = "Compare the normal and build dependency graphs with and without sysinfo, and time one clean plugin build per variant on Apple Silicon."
-result = "The Linux binary graph gained zero packages. The macOS binary graph gained two. Clean macOS plugin builds took 2.540 s without sysinfo and 2.569 s with it."
+result = "The Linux binary graph gained zero packages. The macOS binary graph gained two. Clean macOS plugin builds took 2.563 s without sysinfo and 2.612 s with it."
 reason = "Use a maintained safe API for the target PID, with default features disabled and only the macOS system feature enabled."
 +++
 
@@ -34,7 +34,9 @@ and sources.
 
 ## Dependency and build cost
 
-Compare two copies of the same source and permission fix. The baseline
+Compare two archives of commit `c324abbe44f2af6144a6407500e7db8cf1e90e0c`,
+which includes the registration permission fix and its `rustix` dependency.
+The baseline
 removes the macOS `sysinfo` dependency and uses an unavailable-result
 stub for the macOS configuration lookup. The candidate uses the
 production lookup. The baseline is a build-cost control.
@@ -44,12 +46,12 @@ for each package and target, including the root package.
 
 | Package | Linux x86-64 without / with | macOS arm64 without / with |
 | --- | ---: | ---: |
-| `azami-plugin-herdr` | 27 / 27 | 28 / 32 |
+| `azami-plugin-herdr` | 30 / 30 | 30 / 33 |
 | `azami` | 279 / 279 | 262 / 264 |
 
-The standalone macOS plugin graph adds `bitflags`, `objc2-core-foundation`,
-`objc2-io-kit`, and `sysinfo`. The macOS binary already uses the first
-two, leaving only `objc2-io-kit` and `sysinfo` as additions. The
+The standalone macOS plugin graph adds `objc2-core-foundation`,
+`objc2-io-kit`, and `sysinfo`. The macOS binary already uses
+`objc2-core-foundation`, leaving `objc2-io-kit` and `sysinfo` as additions. The
 workspace lockfile gains 16 package versions, including 14 Windows
 entries inactive on both targets.
 
@@ -62,8 +64,8 @@ dependency downloads, and is measured with a monotonic clock.
 
 | Variant | Packages compiled | Elapsed | Exit |
 | --- | ---: | ---: | ---: |
-| Without `sysinfo` | 28 | 2.540 s | 0 |
-| With `sysinfo` | 32 | 2.569 s | 0 |
+| Without `sysinfo` | 30 | 2.563 s | 0 |
+| With `sysinfo` | 33 | 2.612 s | 0 |
 
-The difference in this pair was 0.029 s. With one sample per variant,
+The difference in this pair was 0.049 s. With one sample per variant,
 timing variation and the full binary build cost remain unmeasured.
