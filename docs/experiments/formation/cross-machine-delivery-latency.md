@@ -99,8 +99,9 @@ The rehearsal did not contact the VM or record a Delivery sample.
 
 The replacement fixture uses identical Git tree
 `4f76101ae4f411cb62136ba8cce228b51046139d` on both agent hosts.
-The Formation file with the coordinator and two Members has SHA-256
-`0e1fc3f74d6a7fb49f708532560110e03f89ba6be45`. The macOS arm64
+The Formation file defined the coordinator and two Members. Its
+complete SHA-256 could not be verified from the retained evidence.
+The macOS arm64
 release-profile CLI and Worker candidate has SHA-256
 `c3f8489b2c9f4f3923f012d05ecf44fb487a3e201ac21c9ba943691bd6454244`.
 The Linux x86-64 release-profile CLI and Worker candidate has SHA-256
@@ -127,8 +128,10 @@ cross-host interval will remain unavailable unless calibration is
 completed; local CLI intervals and observations will be retained.
 
 The VM fixture uses the same image for the two database conditions. The
-image digest starts with `sha256:d67f30e8`; the source archive SHA-256
-starts with `0ba854ac`. Capture the complete digests before collection.
+operator reported the image digest prefix `sha256:d67f30e8` and the
+source archive SHA-256 prefix `0ba854ac`. The complete digests were
+unavailable in the retained evidence, which limits independent
+verification of the deployed artifacts.
 The process uses host networking and an independent loopback health
 listener. Both backends use the same resource policy and isolated TLS
 listener. The existing service uses published ports on a container
@@ -462,8 +465,12 @@ session bind had a median of −16 ms on both routes. For reservation
 to Receipt Event, the median was −28 ms on Claude Code (−55 to +32 ms)
 and +76 ms on Codex (−8,104 to +1,539 ms). The Codex median was
 −175 ms in SQLite-first blocks and +224 ms in PostgreSQL-first blocks.
-These effects fall within the observed A/A spread. The Report and close
-CLI figures above measure their complete invocations. The Ledger time
+For reservation to bind on Codex, the 16 ms magnitude exceeds the
+PostgreSQL A/A maximum of 9 ms and is below the SQLite maximum of
+70 ms. On Claude Code, it is below both A/A maxima (104 and 98 ms).
+For reservation to Receipt Event, the absolute paired medians are below
+both A/A maxima on their respective routes. The Report and close CLI
+figures above measure their complete invocations. The Ledger time
 from Receipt to Report also includes waiting for the agent's answer
 and the harness, and the Report-to-close interval includes readback.
 
