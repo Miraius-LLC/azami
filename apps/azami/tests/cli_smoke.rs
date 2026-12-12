@@ -261,7 +261,7 @@ fn executable_localizes_member_commands_without_raw_binding_options() {
             "assign",
             "--acceptance",
             "Give a Member work",
-            "作業を割り当てるか",
+            "Member に作業を割り当て",
         ),
         ("report", "--kind", "standard input", "標準入力"),
         ("inbox", "--after", "previous page", "前のページ"),
