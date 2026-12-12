@@ -60,6 +60,10 @@ rehearsal base. The planning job passed.
   The log reports 208 checks passed, 71 skipped, and no required
   semver update.
 
-The workflow did not validate macOS on this commit. A subsequent platform
-run should exercise the affected tests with socket fixtures within the
-Unix path limit.
+The workflow did not validate macOS on this commit. Both failures came
+from test fixtures, not the default socket location: without
+`XDG_RUNTIME_DIR`, the Worker receipt socket path is 33 bytes. After the
+fixtures moved to unique short temporary directories, a
+[second platform run](https://github.com/Miraius-LLC/azami/actions/runs/48905069036)
+passed on Linux and macOS, and the plugin API comparison passed again.
+That run's tree matches `develop` at `b8852de8`.

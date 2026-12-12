@@ -6,11 +6,12 @@ Close each item when the stated result holds. Record evidence in the
 [v0.0.2 release record](docs/release/v0-0-2.md) or the linked experiment,
 not here.
 
-- [ ] Upgrade with Homebrew from the published v0.0.1 formula to the
-  v0.0.2 candidate on each supported machine. Close when the upgraded
-  binary starts the server and Worker, the receipt hooks keep working
-  across the upgrade, and a live Delivery to Claude Code and Codex records
-  a Receipt, including the Codex hook trust step.
+- [ ] Deliver to Claude Code and Codex through a Worker upgraded with
+  Homebrew to the v0.0.2 candidate. Close when a live Delivery to each
+  agent records a Receipt, including the first Codex sign-in and the
+  folder and hook trust steps. The
+  [version upgrade rehearsal](docs/experiments/config/homebrew-v002-version-upgrade-rehearsal.md)
+  covers the upgrade itself.
 - [ ] Measure cross-machine Delivery latency on SQLite and PostgreSQL 19
   across machines. Close when the stage breakdown is recorded next to the
   [single-host latency record](docs/experiments/formation/release-latency-p2.md)
@@ -22,17 +23,10 @@ not here.
   roll back](docs/operations/server.md#replace-a-container-or-switch-to-a-published-image).
   Close when an anonymous pull of the recorded tag and digest succeeds
   and the rollback restores the previous image.
-- [ ] [Rehearse the release](docs/release.md#rehearse-without-publishing).
-  Close when the cargo-dist plan keeps the Linux x86-64 and Apple silicon
-  macOS [archives, runners, and checksums](docs/release.md#release-assets),
-  the pre-push version check accepts the candidate manifest and lockfile,
-  and the notes render from the intended version section.
-- [ ] Run the [pre-release platform check](.github/workflows/platform-check.yml)
-  on the intended `develop` commit. Close when the Linux and macOS jobs and
-  the `azami-plugin` public API comparison pass.
 - [ ] Obtain release approval and [publish v0.0.2](docs/release.md#prepare-and-publish-later-releases).
-  Close when CI passes on the exact `main` release commit and the tag
-  points to that commit.
+  Close when the [pre-release platform check](.github/workflows/platform-check.yml)
+  and CI pass on the exact release commit and the tag points to that
+  commit.
 - [ ] Verify the published release. Close when the notes include upgrade
   instructions and known limitations, both archives and checksums are
   available and match, and the CLI version, server readiness, and Worker
@@ -46,7 +40,8 @@ Completed checks are recorded in the release record:
 [server replacement and recovery](docs/release/v0-0-2.md#server-replacement-and-recovery),
 [live VM acceptance](docs/release/v0-0-2.md#live-vm-acceptance),
 [second-machine acceptance](docs/release/v0-0-2.md#second-machine-acceptance-status),
-and the [Homebrew pre-release rehearsal](docs/release/v0-0-2.md#homebrew-pre-release-rehearsal).
+the [Homebrew pre-release rehearsal](docs/release/v0-0-2.md#homebrew-pre-release-rehearsal),
+and the [release distribution rehearsal](docs/release/v0-0-2.md#release-distribution-rehearsal).
 The [live Formation across two machines](docs/experiments/formation/live-formation-with-server-replacement.md)
 records a coordinator assigning work across machines through a server
 replacement.
