@@ -1,8 +1,9 @@
 use std::sync::Arc;
 
 use azami_application::{
-    DeliveryCommand, DeliveryReceiptError, DeliveryReceiptEvidence, InitialSeating,
-    RunAuthorizationError, RunCommand, RunCommandError, RunLifecycle, RunPrincipal, SeatingCommand,
+    DeliveryCommand, DeliveryReceiptError, DeliveryReceiptEvidence, InitialSeating, LoadRunError,
+    ReadRunError, RunAuthorizationError, RunCommand, RunCommandError, RunLifecycle, RunPrincipal,
+    SeatingCommand,
 };
 use azami_formation::{
     Assignment, AssignmentId, DeliveryDeferralReason, DeliveryId, DeliveryInputBinding,
@@ -395,11 +396,18 @@ async fn cancellation_after_handover_is_visible_to_the_successor() {
         .await
         .unwrap();
     assert_eq!(update.entries, inbox.entries[1..]);
+    let former_recipient = f
+        .lifecycle
+        .read_inbox(&f.assignee, &f.run, &recipient, 0)
+        .await;
     assert!(
-        f.lifecycle
-            .read_inbox(&f.assignee, &f.run, &recipient, 0)
-            .await
-            .is_err()
+        matches!(
+            former_recipient,
+            Err(ReadRunError::Load(LoadRunError::Authorization(
+                RunAuthorizationError::Denied
+            )))
+        ),
+        "{former_recipient:?}",
     );
 }
 

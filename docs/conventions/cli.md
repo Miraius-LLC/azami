@@ -161,7 +161,9 @@ with `azami inbox`. A standalone cancellation notice starts with its ledger
 sequence. Use that sequence with `--after` to read later notices.
 `azami status` shows the latest cancellation visible to the caller, and JSON
 includes the visible count. Use `azami run end` once all Assignments are
-terminal and all admitted Delivery inputs are resolved.
+terminal and all admitted Delivery inputs are resolved. After the Run ends,
+the Run Operator can read the latest cancellation and its reason with
+`azami status --run <RUN>`.
 
 With an observed Herdr session, a Worker can use the Codex session queue
 or, on Linux and macOS, the Claude Code session socket. The Worker defers
