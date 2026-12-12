@@ -88,8 +88,9 @@ publication.
    [release configuration](../.config/develop-tools.json) selects AI-generated
    notes in English for a public audience. The command makes at most one
    AI request. If AI is unavailable or its response cannot be used, the
-   `changelog-additions` fallback builds the notes from `CHANGELOG.md`
-   additions. It records the fallback reason code in
+   configured fallback uses the generated version subsection in
+   `CHANGELOG.md` when `release.changelog` is `git-log`. The command
+   records the fallback reason code in
    `release-notes-fallback.jsonl` under the common Git directory, available
    through `git rev-parse --git-common-dir`. If the log cannot be written,
    the command reports a warning.
@@ -218,14 +219,16 @@ version. The temporary tap rehearsal is evidence for the candidate build.
 ## Release notes
 
 Use the local tag annotation to review the notes that travel with the
-tag. If you edit that annotation, use short scoped bullets and
-level-three headings where helpful. Keep it free of emoji and fenced
-code blocks.
+tag. If you recreate the local tag to edit its annotation before pushing,
+pass `--cleanup=verbatim` to `git tag` to preserve Markdown headings, then
+read the annotation again. Use short scoped bullets and level-three
+headings where helpful. Keep it free of emoji and fenced code blocks.
 
 To display the deterministic CHANGELOG extract for an existing tag,
 run `.config/develop-tools/resolve release release-notes "$tag"` with
 `tag` set to the version's full tag name. For a fixed range, use the
-previous tag, version commit SHA, and planned tag name.
+previous tag, full SHA of the version commit for `--to`, and planned
+tag name.
 
 ```sh
 .config/develop-tools/resolve release release-notes render \
