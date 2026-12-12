@@ -129,6 +129,14 @@ Integration admission is verified in [manual Integration task 2.5](../record-man
 The controlled measurements are specified in the
 [Run lifecycle measurement plan](../measure-formation-workflow/tasks.md#5-measure-run-lifecycle).
 
+When archiving the lifecycle changes, check which changes introduce the
+base specification and which modify it. This change introduces
+`formation-run-lifecycle`. Archive it before dependent deltas when its
+acceptance criteria are satisfied. Strict validation of a pending delta
+can pass while the base is absent from `openspec/specs`. A validation
+run reported 27 successful changes alongside that archive restriction.
+No archive was attempted.
+
 ## Deferred after v0.0.2
 - [ ] 7.3.2b (Post-release compatibility) Preserve Worker heartbeats during Delivery deferral when the peer lacks input admission.
 - [ ] 7.3.2c (Post-release observability) Let shared client callers recover the unresolved Delivery ID from a typed closure rejection.

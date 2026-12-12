@@ -101,6 +101,26 @@ and [design spec](https://github.com/tanguc/agent-bus/blob/cb3c040c5bc82670d0b07
   when the identity or readiness is unclear.
   [Herdr agent automation](https://herdr.dev/tui/docs/agent-automation/).
 
+Do not use Worker process or peer-UID verification as proof of a Claude
+Code sender's permission mode. These checks establish local endpoint
+and seat identity. No supported provider contract was found that lets
+an independent Worker assert that sender permission mode. Keep the
+provider's default approval and report uncertain input as pending until
+the original Delivery is resolved. The documented provider opt-in is an
+inbound policy on the receiving session. See the
+[Claude Code approval behavior](../../architecture/agent-and-shell-integration.md#claude-code-native-delivery-approval).
+
+Source inspection confirmed that Codex v0.177.3 runs a pending
+`SessionStart` hook inside the first interactive turn and awaits
+synchronous hook execution. Azami receives `UserPromptSubmit` with a
+matching Delivery frame and observed session ID to record
+`agent_hook / turn_started`. If the seat identity is pending, the
+operator completes one turn and refreshes the pane listing before
+retrying. The startup timing agrees with both paths. This check covered
+the interactive route. See [the Codex turn](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/core/src/session/turn.rs#L356-L396),
+[hook execution](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/core/src/hook_runtime.rs#L143-L207),
+and [seating recovery](../../getting-started.md#start-a-formation-run).
+
 ## Package boundary
 
 1. The server authorizes the sender and recipient in the Run, records

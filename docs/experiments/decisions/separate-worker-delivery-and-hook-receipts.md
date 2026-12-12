@@ -14,3 +14,10 @@ Worker input fence on both databases. Consider separating executable
 startup after the module move. Keep the
 [Worker transport test split](./separate-worker-transport-tests.md) a
 separate proposal so the production and test moves can be reviewed independently.
+
+Before reducing the Receipt API, inventory callers of the listener
+entry point and its forwarding and receive helpers. In particular,
+preserve the supported entry point used by external-process Receipt
+fixtures. Determine whether test-only helpers can move behind the
+test boundary without reducing coverage of local acknowledgement and
+replay. This API change is still on hold.

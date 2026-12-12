@@ -146,6 +146,13 @@ and allows automatic merging of eligible patch and minor updates after
 CI passes. Major updates and Rust toolchain updates require manual approval
 and merging.
 
+For OpenSpec archive preparation, check that the target base
+specification exists for each modified or removed requirement. Strict
+validation of pending changes and eligibility to archive a dependent
+change are separate checks. Archive the accepted change establishing
+the base before the changes that modify it. See the
+[Run lifecycle example](../openspec/changes/establish-formation-run-lifecycle/tasks.md).
+
 ## Record an improvement
 
 1. Search the [decision files](experiments/decisions/) for related work.

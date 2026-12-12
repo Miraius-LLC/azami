@@ -117,3 +117,8 @@ interpreted independently, but the exact run requires those materials.
 [Request access](../README.md#raw-records-and-cleanup) using the originals
 archive SHA-256
 `a75c96757eb9ffda42a230758dadbcbcd84836f6784e7ec4f18bbe00dcd9b604`.
+
+A public reproduction could supply a locked harness or reconstruction
+recipe, with the two TLS setup paths, platform, build profile, and the
+same allocation and timing boundaries. A replacement harness has not
+been verified.

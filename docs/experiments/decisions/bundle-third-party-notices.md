@@ -41,3 +41,17 @@ because passing a license policy does not provide license texts or
 attributions to binary recipients. Rejected relying on cargo-about
 alone because its license report does not collect separately packaged
 NOTICE files.
+
+The individual and aggregate SHA-256 checks matched for both v0.0.1
+archives. The archive listings established the notice omission. If the
+original assets are republished, retain their original hashes and decide
+how to supply the missing notices before publishing. This inspection
+did not verify the final v0.0.2 release assets.
+
+Commit `bfbc7d38` also adds the notice file to the container image.
+The [release guide](../../release.md) documents the freshness check and
+archive inspection in the assets section. A follow-up can put that
+check in the numbered release procedure and verify
+`/usr/share/doc/azami/THIRD-PARTY-NOTICES.txt` in the built image so a
+missing image copy is detectable before publication. This additional
+release gate has not been adopted.

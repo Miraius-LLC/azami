@@ -67,3 +67,14 @@ The captured sample journal SHA-256 is
 
 The probe patches and runner use the
 [shared reproduction procedure](idle-delivery-recovery-cost.md#reproducing-the-cross-check).
+
+## Lost response after a committed Report
+
+The CLI smoke fixture added in commit `a4c96764` creates one committed
+Report, drops its reply, then separately exercises a terminal HTTP 504
+and a client-side deadline on retry. It checks that the retry command
+keeps the original command ID and tells the caller to supply the same
+body, and that history contains one Report. See the
+[CLI smoke tests](../../../apps/azami/tests/cli_smoke.rs).
+The [live replacement](../formation/live-formation-with-server-replacement.md#report-retry-during-a-live-replacement)
+exercised an initial SubmitReport during an outage.

@@ -89,6 +89,12 @@ offset was not measured. The successful retry used the restarted
 server and returned before the operator's successful readiness probe
 was recorded. This was one observed replacement.
 
+For the case where SubmitReport commits before its response is lost,
+see the [scripted CLI recovery fixture](../server/report-recovery-deadline.md#lost-response-after-a-committed-report).
+Its terminal HTTP 504 and client-side deadline were each injected after
+a prior commit. The live replacement recorded here observed
+`Unavailable` on the initial submission during the outage.
+
 ## Human intervention and CLI guidance
 
 A person signed in to the isolated Claude Code profile and confirmed

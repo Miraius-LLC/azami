@@ -269,6 +269,13 @@ for `tls_cert` and `tls_key`. Grant the container's UID/GID 10001 read
 access to the files and traversal access to their directories. Restrict
 access to the TOML and private key. Publish only the API port.
 
+For a container using PostgreSQL with `sslmode=verify-full`, place the
+database server's trusted CA certificate in the host PEM directory
+mounted above. For example, put `postgres-ca.pem` there and set
+`sslrootcert=/run/azami/tls/postgres-ca.pem` in `database_url`. Keep
+the database host name consistent with its certificate and grant the
+container user read access to the CA certificate.
+
 Before first startup, set `operator_token_file` to an unused path in
 an existing protected directory. Generate the first Operator's Client
 token, then print its SHA-256 digest.

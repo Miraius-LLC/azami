@@ -219,6 +219,16 @@ processes are retired. No-stop means the Run and local work survive and
 resume without a global drain. A brief server API interruption is allowed.
 [Storage compatibility](../../../docs/adr/0005-storage-and-speed.md) · [Acceptance scope](../../../docs/adr/0007-phase-1-scope-and-central-server.md)
 
+After an established stream is lost, reconnect logs sample attempts at
+powers of two. Each successful reconnection resets the attempt counter.
+In a repeated loss/recovery cycle of two seconds, the loss, first
+attempt, and recovery would produce about 90 lines a minute. This is a
+rate estimate for that cycle, with no measured log volume. An initial
+unreachable Server does not meet the established-stream condition.
+Keep the existing events and consider a multi-outage fixture and a
+distinct first-connection diagnostic before changing the sampling policy.
+See the [Worker stream loop](../../../apps/worker/src/connection.rs).
+
 ### Configuration and performance
 
 Resolve the five Worker settings in the

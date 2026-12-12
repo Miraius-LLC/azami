@@ -76,3 +76,11 @@ discarded standard streams, and a one-second timeout. A monotonic clock
 measured wall time from process invocation through completion. This
 single sample checks the per-call budget. Delivery latency and timing
 variation remain unmeasured.
+
+The reused-pane verification covered PID registration and seat checks
+with synthetic fixtures on macOS and Linux, including a group-writable
+registration file under a private sessions directory. That run did not
+start Claude Code. A follow-up can exercise the Linux provider adapter
+through the same boundary as the Worker and verify what operators see
+when the sessions directory is a symlink. See the
+[native input requirements](../../architecture/agent-and-shell-integration.md#claude-code-native-input-on-macos).

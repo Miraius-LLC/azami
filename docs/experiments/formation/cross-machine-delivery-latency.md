@@ -420,6 +420,13 @@ preceded the operator's successful readiness check by 122–168 ms.
 These are distinct events. The logs contain no per-operation commit,
 offer-arrival, adapter, or hook timings.
 
+The comparison includes 240 eligible attempts. The available sample
+tables and the nine verified server log checksums support the published
+grouped results. The trial archive identifier and digest, and portions
+of the planned environment capture, are absent from the published
+record. The per-attempt source archive cannot be independently matched
+to the retained tables using this record alone.
+
 ### Ledger stage breakdown
 
 The final metadata extracts matched all 240 eligible trials by

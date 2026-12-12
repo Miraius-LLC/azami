@@ -13,3 +13,11 @@ handle existing reader registrations, and prevent incompatible writes
 before the transition. Exercise an upgrade from existing v0.0.1 SQLite
 data and cover reader and writer compatibility on both supported databases.
 See [the current upgrade instructions](../../operations/server.md#upgrade-from-v001-to-v002).
+
+An early deployment proposal would have let an older Server accept
+unknown newer applied migration IDs if they were compatible. The
+proposal did not give that binary a way to classify an unknown ID as
+safe. The proposed check could not distinguish a harmless addition from
+a ledger change affecting replay. Carry forward the requirements to
+identify the generation explicitly and test mixed-reader and rollback
+behavior. See [storage compatibility](../../adr/0005-storage-and-speed.md#migrations-and-version-compatibility).

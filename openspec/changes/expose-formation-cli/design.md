@@ -115,6 +115,15 @@ outcome failures using the mapping in `add-server-client`. Keep one
 mapping per failure and derive both the process status and JSON
 `exit_code` from it.
 
+Follow-up for terminal inbox presentation: consider applying the
+existing terminal text escaping used for Report fields to Assignment
+conditions as well. Preserve each condition and its order while making
+nonprinting format characters visible. An empty editable-path list
+could also explicitly say that the Assignment is read-only. Both are
+display proposals. The Assignment in the Ledger supplies the values
+shown in the terminal and JSON. See the
+[Formation CLI renderer](../../../apps/cli/src/formation.rs).
+
 ## Risks / Trade-offs
 
 - A valid token can refer to a seat whose authority has changed.
