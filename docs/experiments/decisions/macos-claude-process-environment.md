@@ -71,3 +71,7 @@ dependency downloads, and is measured with a monotonic clock.
 
 The difference in this pair was 0.049 s. With one sample per variant,
 timing variation and the full binary build cost remain unmeasured.
+
+## Trial records
+
+- **On hold — plugin build-cost baseline.** Target: `plugins/herdr/src/worker.rs:225` at `c324abbe44f2af6144a6407500e7db8cf1e90e0c`. Both archives came from that commit; the baseline used a local stub and removed `sysinfo`; there was no separate baseline commit. Conditions: Apple silicon macOS 27.2.1, Rust 1.100.1, empty targets, warm registry, compiler wrappers and incremental compilation disabled; VM, CPU affinity, co-running work and load were not recorded. Result: one A/B pair, 2.563 s without `sysinfo` and 2.612 s with it; A/A: Not measured. Package-version counts are separate from these wall times. Reason: the maintained API was selected for correctness; the single timed pair establishes no timing threshold. Machine dependence: timing variation and full binary build cost are undetermined. Original build log SHA-256: not recorded. Resume with the same two archive variants and repeated wall timings of `cargo build --offline --locked -p azami-plugin-herdr`, matching target and registry state. A timing adoption threshold was not recorded.

@@ -84,3 +84,7 @@ start Claude Code. A follow-up can exercise the Linux provider adapter
 through the same boundary as the Worker and verify what operators see
 when the sessions directory is a symlink. See the
 [native input requirements](../../architecture/agent-and-shell-integration.md#claude-code-native-input-on-macos).
+
+### Trial record
+
+- **On hold — single signature-verification budget observation.** Target: `plugins/herdr/src/worker.rs:307` at implementation commit `ac1009a9756fbd11a1313bca3309ef9374b1dc6e`; `6954f0d82cf951365c2fce65859ce11c0c57b7f2` records the sample. A baseline and the exact measurement checkout were not recorded. Conditions: Apple silicon macOS 27.2.1, live `caffeinate` child and the Worker verifier arguments; VM, CPU affinity, co-running work and load were not recorded. Result: 12.603 ms wall time, exit 0, zero pairs; A/A, A/B and whole Delivery latency: Not measured. Reason: the single invocation fit within the one-second verifier limit. Machine dependence: timing variation and transferability are undetermined. Original timing log SHA-256: not recorded. Resume with repeated invocations using the same live child and verifier arguments and report monotonic wall time from spawn through completion against the one-second limit.

@@ -115,3 +115,7 @@ confirmed that the existing Worker was still running. The temporary
 taps, source tags, isolated kegs, backups, Ledger, and fixture
 credentials were retained as restricted evidence. The release tap and
 existing Homebrew launcher were unchanged.
+
+## Trial records
+
+- **On hold — source-install and startup timing baseline.** Targets: `docs/release.md:158` at the candidate, `apps/server/src/lib.rs:333` and `apps/cli/src/lib.rs:156` for the readiness probe and join command. Baseline `1a419803498ac0dd50d7b280d0e8893cea9a014a`; candidate `5e929567fedc28b08249ecc53005b4f51c9c7848`. Conditions: Apple silicon macOS 27.2.1, isolated Homebrew using four Cargo jobs; the first successful install used an empty target, the second reused the build cache, and the upgrade used the warm cache. VM, CPU affinity and concurrent host load were not recorded. Result: single samples, zero matched pairs; install 38 s / 29 s after queue admission, upgrade 137.10 s including queue wait, readiness 182 ms / 195 ms at 150 ms polling, and baseline join 32 ms excluding pairing. A/A and matched A/B: Not measured. Reason: the rehearsal observed distinct operations and cache states. Machine dependence: yes, for build and readiness timings. Original timing log SHA-256: not recorded. Resume a performance comparison with the same fixture, matched cache and queue boundaries, and repeated install, readiness, or join timings for the chosen entry point. A performance threshold was not recorded.
