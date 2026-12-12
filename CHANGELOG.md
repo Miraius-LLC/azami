@@ -139,6 +139,13 @@
 - On macOS, the Worker can deliver to a verified Claude Code session
   when its foreground also includes an Apple-signed `caffeinate` child.
   See [macOS process verification](docs/experiments/decisions/macos-claude-process-identity.md#executable-path).
+- After Claude Code restarts in the same pane, the Worker checks the
+  session against Claude Code's own process registration before input on
+  Linux and macOS. If the seated session no longer matches or cannot be
+  confirmed, the Worker defers the Delivery with a reason instead of
+  sending input that Claude Code would drop. Registrations written with a
+  group-writable mode are accepted inside a private sessions directory.
+  See [reused panes](openspec/changes/add-message-delivery/specs/message-delivery/spec.md#scenario-check-the-live-claude-code-identity-in-a-reused-pane).
 - When the Worker cannot observe the destination before input admission,
   Delivery notices report `observation_unavailable` and direct you to
   check the Worker and target pane. See
