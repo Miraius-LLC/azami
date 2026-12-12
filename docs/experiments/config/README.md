@@ -7,3 +7,7 @@ Experiments for shared configuration in `packages/config`.
 ## Records
 
 - [Shared configuration startup latency](shared-config-startup.md)
+
+<!-- Generated topic decisions -->
+
+No indexed performance trials.

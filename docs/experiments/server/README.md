@@ -12,3 +12,7 @@ Experiments for `apps/server` and its interfaces with Workers.
 - [Server replacement drain](server-replacement-drain.md)
 - [SQLite server startup baseline](sqlite-startup-baseline.md)
 - [Server projection of Worker observations](worker-observation-projection.md)
+
+<!-- Generated topic decisions -->
+
+No indexed performance trials.

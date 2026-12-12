@@ -48,13 +48,11 @@ users can follow it without environment overrides or manual workarounds.
   context, such as the selected Run, for routine actions. Guard rare,
   hard-to-reverse actions at the point where they take effect. Report what
   actually ran, including failures and skips. Label checks you only inspected
-  as unexecuted. Record measurements, rehearsals, and live observations under
-  `docs/experiments/<topic>/` and update the
-  [decision index](docs/experiments/decisions/README.md) in the same change.
-  Preserve adopted, declined, and deferred approaches and failed attempts.
-  A candidate that relies on this evidence or records an improvement
-  decision can ship only when the relevant records and decision index
-  entries are complete.
+  as unexecuted. Record every performance or latency trial in
+  its [experiment record and generated index](docs/experiments/README.md#shared-experiment-contract)
+  with the same candidate that ships its decision. Preserve stopped and
+  unmeasurable attempts, and check that the indexed decision matches before
+  shipping. Keep other verification in its owning project documents.
 
 ## Read before starting
 

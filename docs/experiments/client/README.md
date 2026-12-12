@@ -12,3 +12,7 @@ Experiments for the shared client in `packages/client`.
 ## Raw samples
 
 - [connect-latency-samples.csv](connect-latency-samples.csv)
+
+<!-- Generated topic decisions -->
+
+No indexed performance trials.

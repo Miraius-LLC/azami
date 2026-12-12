@@ -11,3 +11,15 @@ Experiments for the Worker in `apps/worker`.
 - [Worker connection lifecycle](worker-connection-lifecycle.md)
 - [Worker observation continuity](worker-observation-continuity.md)
 - [Worker connection recovery](worker-recovery.md)
+
+<!-- Generated topic decisions -->
+
+## On hold
+
+| Date | Category | Title | Decision | Reason | Details |
+| --- | --- | --- | --- | --- | --- |
+| 2026-12-12 | Diagnosis | Measure the installed Codex Receipt hook deadline margin | On hold | Measure startup through exit under a missing or unresponsive Worker before changing the hook deadline or diagnostic lifecycle. | [Record](../decisions/measure-codex-receipt-hook-deadline-margin.md) |
+
+## Revisit conditions
+
+- **Measure the installed Codex Receipt hook deadline margin** — Measure startup through exit for the installed hook with a missing or unresponsive Worker before changing the deadline. ([Record](../decisions/measure-codex-receipt-hook-deadline-margin.md))

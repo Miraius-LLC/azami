@@ -8,3 +8,7 @@ Experiments for the wire contracts in `packages/protocol`.
 
 - [Worker connection wire compatibility](worker-connection-wire.md)
 - [Worker observation report wire contract](worker-observation-wire.md)
+
+<!-- Generated topic decisions -->
+
+No indexed performance trials.

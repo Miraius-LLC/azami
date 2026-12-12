@@ -45,10 +45,9 @@ git push -u origin clarify-setup-docs
 On GitHub, open a pull request from your branch to `develop` in the Azami
 repository. Explain what changed and why, link the relevant issue, OpenSpec
 proposal, or ADR when one exists, and include the checks you ran.
-When a change includes a measurement, rehearsal, live observation, or
-improvement decision, include the
-[record and decision index update](docs/experiments/README.md#experiment-contract)
-in the same change. Preserve declined and deferred approaches and failed attempts.
+When a change includes a performance or latency trial, include its
+[record and generated index update](docs/experiments/README.md#record-improvement-decisions)
+in the same change, regardless of its outcome.
 
 ### Design and review
 

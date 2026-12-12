@@ -1,4 +1,4 @@
-//! Render the release index from the individual improvement decisions.
+//! Render the performance trial indexes from the records' front matter.
 
 use serde::Deserialize;
 use std::fmt::Write as _;
@@ -8,77 +8,47 @@ use std::path::{Path, PathBuf};
 
 const TABLE_MARKER: &str = "<!-- Generated decision table -->";
 const TOPIC_TABLE_MARKER: &str = "<!-- Generated topic decisions -->";
+const COLUMNS: &str = "| Date | Category | Title | Decision | Reason | Details |\n\
+                      | --- | --- | --- | --- | --- | --- |\n";
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Decision {
+struct Trial {
     date: String,
-    area: String,
+    topic: String,
     title: String,
     status: Status,
-    experiment: String,
-    result: String,
     reason: String,
-    details: Option<String>,
-    topic: Option<String>,
-    kind: Option<Kind>,
-    evidence: Option<Evidence>,
+    trial_kind: Kind,
     revisit_when: Option<String>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case")]
 enum Kind {
-    Performance,
-    Correctness,
-    Operations,
-    Baseline,
-    Verification,
+    Latency,
+    Instructions,
+    Cpu,
+    Wall,
+    Memory,
+    Io,
+    Size,
+    CiTime,
     Diagnosis,
-    Reproducibility,
-    Design,
 }
 
 impl Kind {
     fn label(&self) -> &'static str {
         match self {
-            Self::Performance => "Performance",
-            Self::Correctness => "Correctness",
-            Self::Operations => "Operations",
-            Self::Baseline => "Baseline",
-            Self::Verification => "Verification",
+            Self::Latency => "Latency",
+            Self::Instructions => "Instructions",
+            Self::Cpu => "CPU",
+            Self::Wall => "Wall",
+            Self::Memory => "Memory",
+            Self::Io => "I/O",
+            Self::Size => "Size",
+            Self::CiTime => "CI time",
             Self::Diagnosis => "Diagnosis",
-            Self::Reproducibility => "Reproducibility",
-            Self::Design => "Design",
         }
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Evidence {
-    baseline: Option<String>,
-    candidate: Option<String>,
-    environment: Option<String>,
-    samples: Option<String>,
-    aa_spread: Option<String>,
-    sha256: Option<String>,
-}
-
-impl Evidence {
-    fn fields(&self) -> String {
-        [
-            ("Baseline", self.baseline.as_deref()),
-            ("Candidate", self.candidate.as_deref()),
-            ("Environment", self.environment.as_deref()),
-            ("Samples", self.samples.as_deref()),
-            ("A/A spread", self.aa_spread.as_deref()),
-            ("SHA-256", self.sha256.as_deref()),
-        ]
-        .into_iter()
-        .filter_map(|(label, value)| value.map(|value| format!("{label}: {}", cell(value))))
-        .collect::<Vec<_>>()
-        .join("<br>")
     }
 }
 
@@ -90,57 +60,90 @@ enum Status {
     OnHold,
     #[serde(rename = "In progress")]
     InProgress,
+    Stopped,
+    Unmeasurable,
+    Unverified,
 }
 
-const SECTIONS: [(Status, &str); 4] = [
+const SECTIONS: [(Status, &str); 7] = [
     (Status::Adopted, "Adopted"),
     (Status::Declined, "Declined"),
     (Status::OnHold, "On hold"),
     (Status::InProgress, "In progress"),
+    (Status::Stopped, "Stopped"),
+    (Status::Unmeasurable, "Unmeasurable"),
+    (Status::Unverified, "Unverified"),
 ];
 
-fn read_record(path: &Path) -> io::Result<Decision> {
-    let content = fs::read_to_string(path)?;
-    let mut lines = content.lines();
-    let header = match lines.next() {
-        Some("+++") => {
-            let mut header = String::new();
-            for line in lines {
-                if line == "+++" {
-                    return toml::from_str(&header).map_err(|error| {
-                        io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            format!("Invalid decision in {}: {error}", path.display()),
-                        )
-                    });
-                }
-                header.push_str(line);
-                header.push('\n');
-            }
-            "Missing closing +++"
-        }
-        _ => "Missing opening +++",
-    };
-    Err(io::Error::new(
+fn invalid(path: &Path, message: impl std::fmt::Display) -> io::Error {
+    io::Error::new(
         io::ErrorKind::InvalidData,
-        format!("{header} in {}", path.display()),
-    ))
+        format!("{}: {message}", path.display()),
+    )
 }
 
-fn load(directory: &Path) -> io::Result<Vec<(PathBuf, Decision)>> {
-    let mut records = Vec::new();
+fn read_trial(path: &Path) -> io::Result<Option<Trial>> {
+    let content = fs::read_to_string(path)?;
+    let mut lines = content.lines();
+    if lines.next() != Some("+++") {
+        return Ok(None);
+    }
+
+    let mut header = String::new();
+    for line in &mut lines {
+        if line == "+++" {
+            let table: toml::Table =
+                toml::from_str(&header).map_err(|error| invalid(path, error))?;
+            if !table.contains_key("trial_kind") {
+                return Ok(None);
+            }
+            return table
+                .try_into()
+                .map(Some)
+                .map_err(|error| invalid(path, error));
+        }
+        writeln!(header, "{line}").expect("writing to String cannot fail");
+    }
+    Err(invalid(path, "missing closing +++"))
+}
+
+fn collect_trials(
+    experiments: &Path,
+    directory: &Path,
+    topics: &[String],
+    records: &mut Vec<(PathBuf, Trial)>,
+) -> io::Result<()> {
     for entry in fs::read_dir(directory)? {
         let entry = entry?;
         let path = entry.path();
-        if entry.file_type()?.is_file()
+        let file_type = entry.file_type()?;
+        if file_type.is_dir() {
+            collect_trials(experiments, &path, topics, records)?;
+        } else if file_type.is_file()
             && path.extension().is_some_and(|extension| extension == "md")
             && entry.file_name() != "README.md"
+            && let Some(trial) = read_trial(&path)?
         {
-            records.push((path.clone(), read_record(&path)?));
+            let relative = path
+                .strip_prefix(experiments)
+                .expect("scanning experiment directories");
+            if !topics.contains(&trial.topic) {
+                return Err(invalid(&path, format!("unknown topic '{}'", trial.topic)));
+            }
+            let area = relative
+                .iter()
+                .next()
+                .expect("record has an area directory");
+            if area != "decisions" && area != trial.topic.as_str() {
+                return Err(invalid(
+                    &path,
+                    format!("topic '{}' differs from the record directory", trial.topic),
+                ));
+            }
+            records.push((relative.to_path_buf(), trial));
         }
     }
-    records.sort_by(|(path_a, a), (path_b, b)| b.date.cmp(&a.date).then(path_a.cmp(path_b)));
-    Ok(records)
+    Ok(())
 }
 
 fn cell(value: &str) -> String {
@@ -151,89 +154,97 @@ fn cell(value: &str) -> String {
         .join("<br>")
 }
 
-fn render(intro: &str, records: &[(PathBuf, Decision)], topic: Option<&str>) -> String {
+fn record_link(path: &Path) -> String {
+    let relative = path
+        .iter()
+        .map(|part| part.to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/");
+    format!("[Record](../{relative})")
+}
+
+fn render(intro: &str, records: &[(PathBuf, Trial)], topic: Option<&str>) -> String {
     let marker = if topic.is_some() {
         TOPIC_TABLE_MARKER
     } else {
         TABLE_MARKER
     };
     let mut output = format!("{intro}{marker}\n");
-    let decision_prefix = if topic.is_some() {
-        "../decisions/"
-    } else {
-        "./"
+    let selected = || {
+        records
+            .iter()
+            .filter(|(_, trial)| topic.is_none_or(|area| area == trial.topic))
     };
     for (status, heading) in SECTIONS {
-        write!(
-            output,
-            "\n## {heading}\n\n| Date | Area | Kind | Improvement | Experiment and conditions | Evidence | Result | Rationale or revisit condition | Details |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n"
-        )
-        .expect("writing to String cannot fail");
-        for (path, decision) in records.iter().filter(|(_, decision)| {
-            decision.status == status && (topic.is_none() || decision.topic.as_deref() == topic)
-        }) {
-            let name = path
-                .file_name()
-                .expect("decision has a file name")
-                .to_string_lossy();
-            let title = cell(&decision.title).replace(']', "\\]");
-            let evidence = decision.evidence.as_ref().map(Evidence::fields);
-            let details = if topic.is_some() && decision.details.is_some() {
-                format!("[See decision record]({decision_prefix}{name})")
+        let mut rows = selected()
+            .filter(|(_, trial)| trial.status == status)
+            .peekable();
+        if rows.peek().is_none() {
+            if topic.is_none() {
+                writeln!(output, "\n## {heading}\n\nNo recorded trials.")
+                    .expect("writing to String cannot fail");
+            }
+            continue;
+        }
+        write!(output, "\n## {heading}\n\n{COLUMNS}").expect("writing to String cannot fail");
+        for (path, trial) in rows {
+            let category = if topic.is_some() {
+                trial.trial_kind.label()
             } else {
-                cell(decision.details.as_deref().unwrap_or("—"))
+                &trial.topic
             };
             writeln!(
                 output,
-                "| {} | {} | {} | [{title}]({decision_prefix}{name}) | {} | {} | {} | {} | {details} |",
-                cell(&decision.date),
-                cell(&decision.area),
-                decision.kind.as_ref().map(Kind::label).unwrap_or("—"),
-                cell(&decision.experiment),
-                evidence.as_deref().filter(|fields| !fields.is_empty()).unwrap_or("—"),
-                cell(&decision.result),
-                cell(&decision.reason),
+                "| {} | {} | {} | {heading} | {} | {} |",
+                cell(&trial.date),
+                cell(category),
+                cell(&trial.title),
+                cell(&trial.reason),
+                record_link(path),
             )
             .expect("writing to String cannot fail");
         }
     }
-    output.push_str(
-        "\n## Revisit conditions\n\n| Improvement | Condition or rationale |\n| --- | --- |\n",
-    );
-    for (path, decision) in records.iter().filter(|(_, decision)| {
-        matches!(decision.status, Status::Declined | Status::OnHold)
-            && (topic.is_none() || decision.topic.as_deref() == topic)
-    }) {
-        if let Some(name) = path.file_name().and_then(|name| name.to_str()) {
-            let title = cell(&decision.title).replace(']', "\\]");
-            let condition = decision.revisit_when.as_deref().unwrap_or(&decision.reason);
-            writeln!(
-                output,
-                "| [{title}]({decision_prefix}{name}) | {} |",
-                cell(condition)
+
+    let mut revisitable = selected()
+        .filter(|(_, trial)| {
+            matches!(
+                trial.status,
+                Status::Declined | Status::OnHold | Status::Stopped
             )
-            .expect("writing to String cannot fail");
-        }
+        })
+        .peekable();
+    if revisitable.peek().is_some() {
+        output.push_str("\n## Revisit conditions\n\n");
+    } else if topic.is_some() && selected().next().is_none() {
+        output.push_str("\nNo indexed performance trials.\n");
+    }
+    for (path, trial) in revisitable {
+        let condition = trial.revisit_when.as_deref().unwrap_or("Unverified");
+        writeln!(
+            output,
+            "- **{}** — {} ({})",
+            trial.title,
+            cell(condition),
+            record_link(path)
+        )
+        .expect("writing to String cannot fail");
     }
     output
 }
 
 pub fn run(root: &Path, write: bool) -> io::Result<()> {
-    let directory = root.join("docs/experiments/decisions");
-    let index_path = directory.join("README.md");
-    let existing = fs::read_to_string(&index_path)?;
-    let (intro, _) = existing.split_once(TABLE_MARKER).ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            "Missing decision table marker in README.md",
-        )
-    })?;
-    let records = load(&directory)?;
     let experiments = root.join("docs/experiments");
+    let index_path = experiments.join("improvements/README.md");
+    let existing = fs::read_to_string(&index_path)?;
+    let (intro, _) = existing
+        .split_once(TABLE_MARKER)
+        .ok_or_else(|| invalid(&index_path, "missing decision table marker"))?;
+
     let mut topics = Vec::new();
     for entry in fs::read_dir(&experiments)? {
         let entry = entry?;
-        let Some(name) = entry.file_name().into_string().ok() else {
+        let Ok(name) = entry.file_name().into_string() else {
             continue;
         };
         if entry.file_type()?.is_dir()
@@ -244,37 +255,32 @@ pub fn run(root: &Path, write: bool) -> io::Result<()> {
         }
     }
     topics.sort();
-    for (path, decision) in &records {
-        if let Some(topic) = &decision.topic
-            && !topics.contains(topic)
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("Unknown topic '{topic}' in {}", path.display()),
-            ));
-        }
+    let mut records = Vec::new();
+    for name in topics.iter().map(String::as_str).chain(["decisions"]) {
+        collect_trials(&experiments, &experiments.join(name), &topics, &mut records)?;
     }
+    records.sort_by(|(path_a, a), (path_b, b)| {
+        (a.date == "Unknown")
+            .cmp(&(b.date == "Unknown"))
+            .then_with(|| b.date.cmp(&a.date))
+            .then_with(|| path_a.cmp(path_b))
+    });
+
     let index = render(intro, &records, None);
-    if write {
-        for topic in topics {
-            let path = experiments.join(&topic).join("README.md");
-            let existing = fs::read_to_string(&path)?;
-            let (intro, had_table) = match existing.split_once(TOPIC_TABLE_MARKER) {
-                Some((intro, _)) => (intro.to_owned(), true),
-                None => (format!("{}\n\n", existing.trim_end()), false),
-            };
-            if had_table
-                || records
-                    .iter()
-                    .any(|(_, decision)| decision.topic.as_deref() == Some(&topic))
-            {
-                fs::write(path, render(&intro, &records, Some(&topic)))?;
-            }
-        }
-        fs::write(index_path, index)
-    } else {
-        io::stdout().lock().write_all(index.as_bytes())
+    if !write {
+        return io::stdout().lock().write_all(index.as_bytes());
     }
+
+    for topic in topics {
+        let path = experiments.join(&topic).join("README.md");
+        let existing = fs::read_to_string(&path)?;
+        let intro = match existing.split_once(TOPIC_TABLE_MARKER) {
+            Some((intro, _)) => intro.to_owned(),
+            None => format!("{}\n\n", existing.trim_end()),
+        };
+        fs::write(path, render(&intro, &records, Some(&topic)))?;
+    }
+    fs::write(index_path, index)
 }
 
 #[cfg(test)]
@@ -282,72 +288,82 @@ mod tests {
     use super::*;
 
     #[test]
-    fn writes_global_and_filtered_topic_tables_from_records() -> io::Result<()> {
+    fn generates_both_indexes_from_performance_records_only() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let experiments = root.path().join("docs/experiments");
         let decisions = experiments.join("decisions");
+        let improvements = experiments.join("improvements");
         let cli = experiments.join("cli");
         let worker = experiments.join("worker");
-        for dir in [&decisions, &cli, &worker] {
+        for dir in [&decisions, &improvements, &cli, &worker] {
             fs::create_dir_all(dir)?;
         }
-        let global_index = decisions.join("README.md");
+        let central_index = improvements.join("README.md");
         let cli_index = cli.join("README.md");
         let worker_index = worker.join("README.md");
-        fs::write(&global_index, format!("# Global\n\n{TABLE_MARKER}\n"))?;
+        fs::write(&central_index, format!("# Index\n\n{TABLE_MARKER}\n"))?;
         fs::write(&cli_index, "# CLI\n\n## Records\n")?;
         fs::write(&worker_index, "# Worker\n")?;
         fs::write(
-            decisions.join("first.md"),
-            r#"+++
-date = "2026-12-12"
-area = "CLI"
-topic = "cli"
-kind = "performance"
-title = "Try a faster startup"
-status = "Declined"
-experiment = "Compare startup"
-result = "Within baseline spread"
-reason = "No observed effect"
-revisit_when = "A new workload is available"
-details = "[Evidence](../cli/record.md)"
-[evidence]
-baseline = "a1234567"
-candidate = "b1234567"
-samples = "20 pairs"
-aa_spread = "2 ms"
-+++
-"#,
-        )?;
-        fs::write(
             decisions.join("legacy.md"),
-            r#"+++
-date = "2026-12-11"
-area = "Server"
-title = "Older decision"
-status = "Adopted"
-experiment = "Inspect behavior"
-result = "Observed"
-reason = "Keep behavior"
-+++
-"#,
+            "+++\nkind = \"operations\"\n+++\n",
         )?;
+        fs::create_dir(cli.join("startup"))?;
+        for (index, (_, status)) in SECTIONS.iter().enumerate() {
+            let record = if index == 0 {
+                cli.join("startup/trial.md")
+            } else {
+                decisions.join(format!("trial-{index}.md"))
+            };
+            fs::write(
+                record,
+                format!(
+                    r#"+++
+date = "2026-12-12"
+topic = "cli"
+trial_kind = "latency"
+title = "Startup | {index}"
+status = "{status}"
+reason = "Observed"
+revisit_when = "A representative fixture is available"
++++
+"#
+                ),
+            )?;
+        }
 
         run(root.path(), true)?;
-        let global = fs::read_to_string(&global_index)?;
-        let cli = fs::read_to_string(&cli_index)?;
-        assert!(global.contains("[Older decision](./legacy.md)"));
-        assert!(global.contains("[Evidence](../cli/record.md)"));
-        assert!(cli.starts_with("# CLI\n\n## Records\n"));
-        assert!(cli.contains("Performance | [Try a faster startup](../decisions/first.md)"));
-        assert!(cli.contains("Samples: 20 pairs<br>A/A spread: 2 ms"));
-        assert!(cli.contains("| A new workload is available |"));
-        assert!(!cli.contains("Older decision"));
-        assert_eq!(fs::read_to_string(&worker_index)?, "# Worker\n");
+        let global = fs::read_to_string(&central_index)?;
+        let area = fs::read_to_string(&cli_index)?;
+        assert!(global.contains(COLUMNS));
+        assert!(global.contains(
+            "| cli | Startup &#124; 0 | Adopted | Observed | [Record](../cli/startup/trial.md) |"
+        ));
+        assert!(area.starts_with("# CLI\n\n## Records\n"));
+        assert!(area.contains("| Latency | Startup &#124; 1 | Declined | Observed | [Record](../decisions/trial-1.md) |"));
+        for (_, status) in SECTIONS {
+            assert!(global.contains(&format!("| {status} | Observed |")));
+        }
+        assert!(global.contains("A representative fixture is available"));
+        assert!(!global.contains("legacy.md"));
+        assert!(!fs::read_to_string(&worker_index)?.contains("Startup"));
 
         run(root.path(), true)?;
-        assert_eq!(fs::read_to_string(&cli_index)?, cli);
-        assert_eq!(fs::read_to_string(&global_index)?, global);
+        assert_eq!(fs::read_to_string(&cli_index)?, area);
+        assert_eq!(fs::read_to_string(&central_index)?, global);
+        Ok(())
+    }
+
+    #[test]
+    fn reports_invalid_trial_metadata() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let record = root.path().join("trial.md");
+        fs::write(&record, "+++\ntrial_kind = \"correctness\"\n+++\n")?;
+        let error = read_trial(&record)
+            .err()
+            .expect("invalid performance front matter");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(error.to_string().contains("trial.md"));
         Ok(())
     }
 }

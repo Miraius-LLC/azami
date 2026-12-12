@@ -1,10 +1,11 @@
 # Experiments
 
-Use the topic index to find experiment records, the measurement index to
-find timings and raw samples, and the decision index to see what was
-adopted, declined, put on hold, or is in progress.
+Find records by workspace area, performance decisions by outcome, and
+measurement evidence by workload.
 
-## Topic index
+<a id="topic-index"></a>
+
+## Index by area
 
 | Topic | Records |
 | --- | --- |
@@ -19,32 +20,69 @@ adopted, declined, put on hold, or is in progress.
 | [Server](server/README.md) | Startup, replacement, and server-side recovery and projection. |
 | [Worker](worker/README.md) | Enrollment, connection recovery, local binding, and observation continuity. |
 | [Storage](storage/README.md) | SQLite ledger append, reads, and replay. |
-| [Decisions](decisions/README.md) | Individual records for improvement proposals and their outcomes. |
-| [Improvements](improvements/README.md) | Entry point for finding prior work by decision status. |
+| [Decisions](decisions/README.md) | Historical decision records and their outcomes. |
+| [Improvements](improvements/README.md) | Generated performance and latency trial index. |
 
-## Experiment contract
+<a id="experiment-contract"></a>
+
+## Shared experiment contract
+
+### Scope
+
+Record every performance or latency trial, including related prototypes,
+investigations, and diagnoses. Keep successful, declined, deferred,
+stopped, and unmeasurable attempts, as well as baseline-only observations
+and A/A runs. The scope includes timing and wait time, retired instructions,
+CPU time, memory (including RSS), I/O, size, and CI or test duration. Include
+an attempt when it measured, compared, or aimed to measure speed or cost.
+
+Keep other diagnoses, correctness and data decisions, operations,
+structural work, and documentation in their existing package records,
+review documents, design documents, or ADRs.
 
 ### Experiment record
 
-Keep one Markdown record per experiment under its topic in
-`docs/experiments/`. Use a descriptive kebab-case name and put the dates
-in the record. Save the plan before measurement and append the outcome
-afterward. Keep failed, interrupted, and inconclusive trials. If the
-plan changes after collection starts, record the change and keep the
-original cohort identifiable. See [ADR 0005](../adr/0005-storage-and-speed.md#distribution-and-performance)
-for guidance on selecting a workload.
+Keep one Markdown record per trial under
+`docs/experiments/<area>/<subject>.md` with a descriptive kebab-case name.
+Use this order for completed records: **Preregistration**, **Conditions**,
+**Results**, **Decision**, and **Revisit conditions**. Retain anchors when
+updating existing records. Keep the original plan and cohorts identifiable
+and append dated outcomes or corrections without erasing earlier values.
 
-Use this order in completed records: **Preregistration**, **Conditions**,
-**Results**, **Decision**, and **Revisit conditions**. For a rehearsal or
-diagnosis, record the verification result and keep only applicable
-sections. Preserve anchor IDs when reorganizing an existing record.
+Use the owning workspace crate as the area when applicable. Azami uses
+`check` and `distribution` for cross-workspace check and packaging trials.
+Use one level by default. Add a second level for a feature only when it
+helps readers find records, register its name in the area index, and
+avoid deeper levels and empty directories. Keep individual records in
+the areas and use `improvements/README.md` as the central index. Existing
+decision files can retain their locations.
 
-Record measurements, rehearsals, and live observations under
-`docs/experiments/<topic>/`. Preserve adopted, declined, and deferred
-approaches and failed attempts. Include the record and update the decision
-index in the same change. A candidate that relies on this evidence or
-records an improvement decision can ship only when its records and index
-entries are complete.
+Record the conclusion, values, conditions, original data references,
+and SHA-256 in the repository. A conclusion available only in a
+handoff, report, evidence store, or conversation is missing from the
+project record.
+
+### Required fields
+
+Every indexed trial row must lead to a record with these nine items.
+
+| Item | What to record |
+| --- | --- |
+| Method and decision | The approach and one of the seven decision values below. |
+| Target | The repository-relative `file:line` of the code or entry point under test. |
+| Revisions | Baseline and candidate commits. |
+| Machine conditions | Public machine role or label, VM conditions, CPU range, colocated activity, and load. |
+| Result | Units, paired sample counts, A/A spread, and A/B values. Distinguish measurements, estimates, and hypotheses. |
+| Reason | Why the outcome or decision follows from the evidence. |
+| Machine dependence | Whether the result depends on the machine, is independent of it, or is undetermined. |
+| Originals | Paths for tracked raw data and SHA-256 for the originals. |
+| Revisit conditions | For Declined, On hold, and Stopped, give the comparable input, entry point, metric, and preregistered criterion for reopening. |
+
+Use `Not measured` for unmeasured values, `Unverified` for values that
+cannot be confirmed from the originals, and `No machine conditions recorded`
+for missing machine information. Use the separate **Unverified** decision
+only when the trial or decision took place and its original evidence
+was lost, leaving the outcome indeterminate.
 
 ### Preregistration
 
@@ -83,7 +121,7 @@ sample counts. Mark tail estimates from small samples as descriptive.
 ### Raw records and cleanup
 
 Keep small publishable fixtures and raw outputs beside the record.
-Save larger originals in durable artifact storage and record a checksum
+Azami stores larger originals in durable artifact storage. Record SHA-256
 and a public link when available. For restricted originals, state which
 records are unavailable and how authorized readers can obtain access.
 For access, contact the project maintainers with the experiment link and
@@ -111,64 +149,66 @@ counts, and the spread or uncertainty shown. Use the same units and
 scales for comparable panels. Check the generated SVG against the
 registered measurements, and update the TOML and SVG together.
 
-## Record decisions
+<a id="record-decisions"></a>
 
-Before a performance change, refactor, dependency change, or change to
-checks or CI, search [the decision records](decisions/) by affected path
-and approach. Use one Markdown file per proposal and update it when the
-status changes. Set `status` to one of these four values.
+## Record improvement decisions
 
-- [Adopted](decisions/README.md#adopted)
-- [Declined](decisions/README.md#declined)
-- [On hold](decisions/README.md#on-hold)
-- [In progress](decisions/README.md#in-progress)
+The [central index](improvements/README.md) and area tables use
+`Date | Category | Title | Decision | Reason | Details`.
+**Category** is the area directory in the central index and the trial
+kind in each area index. Use the decision date for decided trials and the
+observation date for baselines, diagnoses, and stops. Use `Unknown` when
+the date cannot be established.
 
-Start the file with TOML front matter between lines containing only
-`+++`. The optional Markdown body can hold further context.
+| Decision | When to use it |
+| --- | --- |
+| Adopted | The effect was verified and the proposal was adopted. |
+| Declined | The trial was run and the proposal was rejected. |
+| On hold | A decision is pending, the record is a baseline or A/A without an adoption decision, or a proposal has not been prototyped. Record how to revisit it. |
+| In progress | Measurement is still under way at the time of reporting. |
+| Stopped | Prototyping or measurement ended early. Record why it stopped and when to revisit it. |
+| Unmeasurable | Measurement was attempted but the necessary conditions could not be established. |
+| Unverified | The trial or decision took place and its originals were lost, so its outcome cannot be established. Use On hold for baseline observations and untried proposals. |
+
+Start a performance trial record with TOML front matter between lines
+containing only `+++`. Use `topic` for its area and `trial_kind` for its
+primary metric or purpose. Azami uses `latency`, `instructions`, `cpu`,
+`wall`, `memory`, `io`, `size`, `ci-time`, and `diagnosis`.
+Leave `trial_kind` unset for records outside the scope of the index.
 
 ```toml
 +++
-date = "2026-12-07"
-area = "Checks"
+date = "Unknown"
 topic = "check"
-kind = "performance"
-title = "Example check improvement"
+trial_kind = "ci-time"
+title = "Measure a cold workspace check"
 status = "On hold"
-experiment = "Describe the approach, affected file:line, baseline, and conditions."
-result = "Performance: not measured."
-reason = "The available fixture does not represent the workload."
-revisit_when = "A representative fixture is available."
+reason = "A representative check fixture is pending."
+revisit_when = "Run the workspace check on the pinned fixture and compare paired wall time against the preregistered threshold."
 +++
 ```
 
-Use a date in `YYYY-MM-DD` format and add a `details` field with a relative
-Markdown link when a detailed experiment record exists. Include units,
-sample counts, and the rationale or condition for revisiting. Use
-`unverified` for missing evidence and `not measured` for unmeasured values.
-Run `cargo xtask decisions` to preview the table. Run
-`cargo xtask decisions --write` and include the refreshed index in the
-same change as the decision records it describes.
+Keep the nine required items in the linked record. The same front matter
+generates both tables. Use `cargo xtask decisions` to preview the central
+index and `cargo xtask decisions --write` to refresh both index levels.
 
-Use `topic` for a folder name from the [topic index](#topic-index). The
-generator uses it to place the decision in the corresponding topic page.
-Use `kind` for `performance`, `correctness`, `operations`, `baseline`,
-`verification`, `diagnosis`, `reproducibility`, or `design`. The `area`
-field remains the display label in the decision table. Historical records
-without a `topic` still appear in the global table.
+| When | Who | Action |
+| --- | --- | --- |
+| Before measuring | Trial owner | Preregister the record and index row as On hold or In progress. Include the criteria. |
+| At the decision | Trial owner | Update the record and generated row in the same candidate that ships the decision. Append dated results and the decision to a previously On hold record. |
+| When reporting | Member | Include the record location and index row in BLOCKED and CANDIDATE_READY reports. |
+| Before declining an improvement | Trial owner and independent reviewer | Have a reviewer independent of the implementation and measurement verify that the measurement method supports declining the change. |
+| Before shipping | Release coordinator | Check that every included performance trial has a row and that its decision agrees with the candidate, including documentation-only candidates that ship an evidence-based conclusion. |
+| When copying values from quarantine | Trial owner | Copy the originals to durable artifact storage and record SHA-256 before the seven-day quarantine expires. Leave the quarantined originals in place. |
 
-Record comparison conditions under **Conditions** in an experiment. If
-the decision itself is the evidence record, capture its conditions under
-`[evidence]` in its TOML front matter. The fields are `baseline` and
-`candidate` for measured commits, `environment` for a public description,
-`samples` for counts with units, `aa_spread` for the observed baseline
-spread and statistic, and `sha256` for the digest of the named evidence.
-Omit fields that do not apply. Link tracked raw data or the detailed
-experiment in `details`. Give a declined or deferred proposal a
-`revisit_when` field when a specific condition is known.
+Ship a settled performance decision only with its completed row and
+matching status.
 
-## Measurement index
+<a id="measurement-index"></a>
 
-Conditions, sample counts, results, and original locations are recorded
+## Index of speed and cost measurements
+
+Conditions, sample counts, results, and original data references are recorded
 in the linked records. A sample file below is linked only when it is
 tracked in the repository.
 
@@ -177,8 +217,9 @@ tracked in the repository.
 | Checks | [Workspace check latency](check/workspace-check-latency-v0-0-1.md), [Apple Silicon workspace check](check/apple-silicon-macos-workspace-check.md), [limited debug information](check/limited-development-debug-info.md) | Check time, developer wait, macOS verification, and build profile effects. |
 | Checks | [Storage test binaries](check/storage-integration-test-binaries.md), [Rust cache policy](check/shared-rust-cache-policy.md) | Test build cost and CI cache behavior. [Test binary samples](check/storage-integration-test-binaries.csv). |
 | Client | [Connect client latency](client/connect-latency.md) | Shared client timings. [Samples](client/connect-latency-samples.csv). |
-| Configuration and CLI | [CLI presentation](cli/cli-presentation-startup.md), [CLI runtime](cli/cli-runtime-startup.md), [shared configuration](config/shared-config-startup.md), [Homebrew upgrade rehearsal](distribution/homebrew-v002-upgrade-rehearsal.md) | Startup, installation, and output checks. [Presentation samples](cli/cli-presentation-startup-samples.csv). |
-| Formation | [Formation acceptance](formation/single-host-acceptance.md), [timing procedure](formation/single-host-acceptance-timings.md), [direct TLS acceptance](worker/direct-tls-worker-acceptance.md) | Command, delivery, and deployment acceptance conditions. Consult the records for observed coverage. |
+| Configuration and CLI | [CLI presentation](cli/cli-presentation-startup.md), [CLI runtime](cli/cli-runtime-startup.md), [shared configuration](config/shared-config-startup.md) | Startup and output checks. [Presentation samples](cli/cli-presentation-startup-samples.csv). |
+| Distribution | [Homebrew upgrade rehearsal](distribution/homebrew-v002-upgrade-rehearsal.md) | Upgrade durations and timing boundaries. |
+| Formation | [Cross-machine Delivery](formation/cross-machine-delivery-latency.md), [release latency](formation/release-latency-p2.md), [Formation acceptance](formation/single-host-acceptance.md), [timing procedure](formation/single-host-acceptance-timings.md), [direct TLS acceptance](worker/direct-tls-worker-acceptance.md) | Command, delivery, and deployment acceptance conditions. Consult the records for observed coverage. |
 | Server | [SQLite startup](server/sqlite-startup-baseline.md), [provider latency](herdr/plugin-host-provider-latency.md) | Server start and readiness, and provider call overhead. |
 | Storage | [SQLite ledger baseline](storage/sqlite-ledger-baseline.md), [ledger reads during replay](storage/ledger-replay-read.md) | Append, read, and replay costs. [Replay samples](storage/fixtures/ledger-replay/samples.csv). |
 
@@ -187,7 +228,7 @@ tracked in the repository.
 - [Server replacement preregistration](#server-replacement-preregistration).
   This template contains no measured results.
 
-## Server replacement preregistration
+### Server replacement preregistration
 
 Copy this section into the experiment record and fill in the values
 before collecting samples. Use synthetic work and disposable databases.
@@ -201,7 +242,7 @@ before collecting samples. Use synthetic work and disposable databases.
 | Boundaries | Register how to observe requests in flight at drain and replacement, including a delivery awaiting its receipt and a report awaiting its reply. Record the actual boundary reached. Mark trials that miss the intended boundary as unobserved. |
 | Sample plan | Register A/A and A/B counts per database and layout, ordering, warm-ups, probe interval and deadlines, maximum trial duration, and the treatment of failures or missed boundaries. Record the load and use monotonic clocks for durations on each host. For cross-host timeline comparisons, record the clock offset and its uncertainty. |
 
-### Timing and acceptance
+#### Timing and acceptance
 
 - **Deployment time:** From acceptance of the pinned candidate SHA by the
   deployment command to the first successful readiness probe on the

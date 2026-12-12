@@ -6,6 +6,9 @@ status = "On hold"
 experiment = "Trace the installed prompt hook timeout, Worker acknowledgement budget, and local diagnostic write."
 result = "The handler has a 900 ms Receipt budget plus up to 75 ms for the diagnostic within Codex's configured one-second timeout. Process startup adds time. End-to-end timing and interrupted-write behavior were not measured."
 reason = "Measure startup through exit under a missing or unresponsive Worker before changing the hook deadline or diagnostic lifecycle."
+topic = "worker"
+trial_kind = "diagnosis"
+revisit_when = "Measure startup through exit for the installed hook with a missing or unresponsive Worker before changing the deadline."
 +++
 
 The [installer](../../../apps/cli/src/hook_settings.rs) sets a

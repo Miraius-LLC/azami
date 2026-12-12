@@ -8,12 +8,11 @@ and platform hashes from [the release configuration](../.config/develop-tools.js
 A fresh cache requires jq, curl 7.71 or later, tar, and either sha256sum or shasum.
 Publishing also requires GitHub CLI with access to the repository.
 
-Before shipping a candidate that relies on experiment or verification
-evidence or records an improvement decision, verify that its
-[experiment and verification records](experiments/README.md#experiment-contract)
-and [decision index](experiments/decisions/README.md) entries are complete.
-Run `cargo xtask decisions` to render the current index. Refresh the checked-in
-index with `cargo xtask decisions --write` when recording a decision.
+Before shipping a candidate containing a performance or latency trial,
+check that the [record and index row](experiments/improvements/README.md)
+are present and that the recorded decision matches the candidate. Apply
+the same check to documentation-only releases of trial conclusions.
+Regenerate both index levels with `cargo xtask decisions --write`.
 
 To check that the release tool is available, run
 `.config/develop-tools/resolve release release --help`.

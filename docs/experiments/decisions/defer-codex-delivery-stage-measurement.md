@@ -7,4 +7,7 @@ experiment = "Compare the Ledger interval from session bind to Receipt Event and
 result = "The Codex comparison medians were 1,984 ms on PostgreSQL and 2,184 ms on SQLite. The successful Azami path has no fixed two-second wait. The measured interval does not establish which stage accounts for the delay."
 reason = "Measure session observation, queueing, and Receipt handling separately in the v0.0.3 follow-up before choosing an optimization."
 details = "[Release decision inputs](../formation/cross-machine-delivery-latency.md#release-decision-inputs) · [v0.0.3 measurement plan](../../roadmap/v0-0-3.md#measurements)"
+topic = "formation"
+trial_kind = "diagnosis"
+revisit_when = "Measure session observation, queueing, and Receipt handling independently on a pinned cross-machine Delivery fixture."
 +++

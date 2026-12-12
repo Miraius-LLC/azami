@@ -9,4 +9,5 @@ experiment = "Compare the debug version command on the base and on the CLI prese
 result = "The median instruction count increases 3.94% in 40 alternating pairs, within the 5% tolerance. Output and exit status match. Release startup and network latency are unmeasured."
 reason = "Help and terminal diagnostics can share the parsed product catalog within an invocation."
 details = "[CLI presentation startup](../cli/cli-presentation-startup.md)"
+trial_kind = "instructions"
 +++

@@ -9,6 +9,7 @@ experiment = "Compare synchronous help and version output, then a one-worker Tok
 result = "With 30 A/B pairs per case, synchronous help and version saved 8.70–9.39% of instructions. One worker then saved 5.45% for config explain and 5.67% for status against an unavailable endpoint. Output and exits matched."
 reason = "Both changes exceeded the preregistered instruction threshold. Keep the default worker count for Server and Worker. Shared-machine elapsed-time variation limits timing claims."
 details = "[CLI runtime startup](../cli/cli-runtime-startup.md)"
+trial_kind = "instructions"
 +++
 
 ## Initial survey
