@@ -2,7 +2,7 @@
 
 Experiments for the host provider in `plugins/herdr`.
 
-[Experiment guide](../README.md) · [Decision index](../decisions/README.md)
+[Experiment guide](../README.md) · [Improvements index](../improvements/README.md)
 
 ## Records
 

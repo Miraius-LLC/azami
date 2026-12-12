@@ -64,7 +64,9 @@ project record.
 
 ### Required fields
 
-Every indexed trial row must lead to a record with these nine items.
+Every new or updated trial row must lead to a record with these nine
+items. Historical rows may have gaps while their records are being
+brought up to this format.
 
 | Item | What to record |
 | --- | --- |

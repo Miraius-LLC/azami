@@ -2,7 +2,7 @@
 
 Experiments for the shared client in `packages/client`.
 
-[Experiment guide](../README.md) · [Decision index](../decisions/README.md)
+[Experiment guide](../README.md) · [Improvements index](../improvements/README.md)
 
 ## Records
 
@@ -15,4 +15,4 @@ Experiments for the shared client in `packages/client`.
 
 <!-- Generated topic decisions -->
 
-No indexed performance trials.
+No rows generated from trial front matter in this area. See the record list above for earlier measurements.

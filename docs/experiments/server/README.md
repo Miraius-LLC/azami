@@ -2,7 +2,7 @@
 
 Experiments for `apps/server` and its interfaces with Workers.
 
-[Experiment guide](../README.md) · [Decision index](../decisions/README.md)
+[Experiment guide](../README.md) · [Improvements index](../improvements/README.md)
 
 ## Records
 

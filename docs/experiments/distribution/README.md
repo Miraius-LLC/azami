@@ -2,7 +2,7 @@
 
 Release archive, installation, and upgrade rehearsals.
 
-[Experiment guide](../README.md) · [Decision index](../decisions/README.md)
+[Experiment guide](../README.md) · [Improvements index](../improvements/README.md)
 
 ## Records
 
@@ -12,4 +12,4 @@ Release archive, installation, and upgrade rehearsals.
 
 <!-- Generated topic decisions -->
 
-No indexed performance trials.
+No rows generated from trial front matter in this area. See the record list above for earlier measurements.

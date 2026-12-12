@@ -217,7 +217,7 @@ fn render(intro: &str, records: &[(PathBuf, Trial)], topic: Option<&str>) -> Str
     if revisitable.peek().is_some() {
         output.push_str("\n## Revisit conditions\n\n");
     } else if topic.is_some() && selected().next().is_none() {
-        output.push_str("\nNo indexed performance trials.\n");
+        output.push_str("\nNo rows generated from trial front matter in this area. See the record list above for earlier measurements.\n");
     }
     for (path, trial) in revisitable {
         let condition = trial.revisit_when.as_deref().unwrap_or("Not recorded");

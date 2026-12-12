@@ -4,6 +4,11 @@ Performance and latency trials grouped by decision. Category is the
 workspace [area](../README.md#index-by-area). Follow each record link for
 the measurement conditions, results, and evidence.
 
+Historical records are still being migrated to these tables. For existing
+measurements and their raw data, also consult the
+[speed and cost measurements](../README.md#index-of-speed-and-cost-measurements)
+and the record lists in the [area indexes](../README.md#index-by-area).
+
 Run `cargo xtask decisions --write` after updating a trial record.
 See [Record improvement decisions](../README.md#record-improvement-decisions)
 for the source format.
@@ -14,6 +19,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-12 | check | Remove duplicate deadline waits from locale checks | Adopted | The selected tests passed at both revisions. Their combined median execution time fell by 3.371 seconds. | [Record](../check/worker-deadline-test-wait.md) |
 | 2026-12-12 | herdr | Read the macOS Claude process environment with sysinfo | Adopted | Use a maintained safe API for the target PID, with default features disabled and only the macOS system feature enabled. | [Record](../decisions/macos-claude-process-environment.md) |
 | 2026-12-12 | storage | Reduce writer occupancy during Member credential revalidation | Adopted | The reduction exceeded the registered 20 ms threshold on both backends. Apply the committed suffix for ordinary Assignment and Report updates. Use full replay for other Events to retain established seating, Run end, and Receipt rules. | [Record](../decisions/member-credential-seat-replay.md) |
 | 2026-12-11 | cli | Reduce CLI runtime startup cost | Adopted | Both changes exceeded the preregistered instruction threshold. Keep the default worker count for Server and Worker. Shared-machine elapsed-time variation limits timing claims. | [Record](../decisions/cli-runtime-startup.md) |

@@ -157,6 +157,8 @@ the base before the changes that modify it. See the
 
 1. Search the [improvements index](experiments/improvements/README.md)
    and [historical decision records](experiments/decisions/README.md) for related work.
+   Consult the [measurement index](experiments/README.md#index-of-speed-and-cost-measurements)
+   for measurements still being migrated to the generated tables.
 2. Preregister each performance trial in an [area record](experiments/README.md#experiment-record).
    Use the same inputs and entry point for before-and-after comparisons.
 3. Record the [outcome and evidence](experiments/README.md#record-improvement-decisions)

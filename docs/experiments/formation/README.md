@@ -2,7 +2,7 @@
 
 Experiments for `domain/formation` and verification across Formation components.
 
-[Experiment guide](../README.md) · [Decision index](../decisions/README.md)
+[Experiment guide](../README.md) · [Improvements index](../improvements/README.md)
 
 ## Records
 

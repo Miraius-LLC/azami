@@ -2,7 +2,7 @@
 
 Experiments for the Worker in `apps/worker`.
 
-[Experiment guide](../README.md) · [Decision index](../decisions/README.md)
+[Experiment guide](../README.md) · [Improvements index](../improvements/README.md)
 
 ## Records
 

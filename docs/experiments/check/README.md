@@ -2,10 +2,11 @@
 
 Cross-workspace checks, CI, and build and test costs.
 
-[Experiment guide](../README.md) · [Decision index](../decisions/README.md)
+[Experiment guide](../README.md) · [Improvements index](../improvements/README.md)
 
 ## Records
 
+- [Remove duplicate deadline waits from locale checks](worker-deadline-test-wait.md)
 - [Workspace check on Apple Silicon macOS](apple-silicon-macos-workspace-check.md)
 - [Limited development debug information](limited-development-debug-info.md)
 - [GitHub Actions Rust cache policy](shared-rust-cache-policy.md)
@@ -22,6 +23,7 @@ Cross-workspace checks, CI, and build and test costs.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-12 | Wall | Remove duplicate deadline waits from locale checks | Adopted | The selected tests passed at both revisions. Their combined median execution time fell by 3.371 seconds. | [Record](../check/worker-deadline-test-wait.md) |
 | 2026-12-07 | Instructions | Limit development debug information | Adopted | Both instruction reductions exceed the 0.1% A/A bound and wall remains within the 17.13% A/A bound. Revisit if limited debug information impedes common debugging tasks. | [Record](../decisions/limit-development-debug-information.md) |
 | 2026-12-07 | Instructions | Merge storage integration test binaries | Adopted | The candidate exceeds the 0.5% adoption threshold, preserves the test inventory, and leaves ordinary library build instructions within the predefined tolerance. | [Record](../decisions/merge-storage-integration-test-binaries.md) |
 
