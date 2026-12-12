@@ -218,6 +218,10 @@
 
 - Linux and macOS release archives now include third-party license texts
   and notices that were missing from the v0.0.1 archives.
+- The release workflow publishes GitHub artifact attestations for the
+  public Linux and macOS archives. Use `gh attestation verify` to verify an
+  archive's build provenance against the release workflow and tag. See
+  [release asset verification](docs/release.md#release-assets).
 - During server replacement, an eligible `azami report` retry preserves the
   original command ID and report intent. The result can be recovered even
   if the first response was lost. Member preparation, submission, and
@@ -280,6 +284,12 @@
 - The [PostgreSQL test workflow](docs/development.md#continuous-integration)
   requires explicit opt-in for disposable test databases and validates the
   targets before running PostgreSQL tests.
+- The [experiment contract](docs/experiments/README.md#experiment-contract)
+  covers performance and latency trials, including related prototypes,
+  investigations, and diagnoses. Preregister the trial and its criteria
+  before measuring. Record the outcome and evidence, including unsuccessful
+  attempts and baseline-only observations, and ship each decision with its
+  matching [generated index entry](docs/experiments/improvements/README.md).
 
 ### Known limitations
 

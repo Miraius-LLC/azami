@@ -47,11 +47,11 @@ For changes that affect the Ledger, test with SQLite and
 [PostgreSQL 19](#continuous-integration) and report the results separately
 for each backend.
 
-On a shared development machine, use `mise run check:shared` to queue the
-full check through
-`run-heavy-check`. If the helper is absent, the shared task runs Cargo
-directly. A queue failure is reported as a check failure. Formatting and
-standalone version checks run outside the queue.
+The standalone check needs no shared infrastructure. If your development
+machine provides a shared check queue, you can opt in with
+`mise run check:shared`. This task uses `run-heavy-check` when available and
+falls back to `cargo xtask check` when the helper is absent. If the helper
+returns an error, the task reports a check failure.
 
 The workspace check validates dependency boundaries, runs OpenSpec at the
 version pinned in `.config/openspec-ci.json`, and runs formatting, Clippy,

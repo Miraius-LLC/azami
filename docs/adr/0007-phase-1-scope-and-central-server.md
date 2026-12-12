@@ -82,18 +82,16 @@ this milestone.
 
 #### Public release audit
 
-Before the first public release, pass the Phase 1 Run checks above and
-complete this publication audit. Recheck the applicable items when
-changing public documentation, assets, or the release process.
+Use the Phase 1 Run checks above to verify the supported setup. When
+changing documentation, release assets, or the release process, repeat the
+applicable checks.
 
-- Verify that every author email in the history to be published is suitable for
-  public disclosure and that the logo typeface license permits distribution.
-  The logo uses Museo Sans under a license purchased from MyFonts, and the
-  repository contains only outlined artwork for the logo and no font files.
-- Check that public documentation and its links are current. Rehearse setup and
-  release from a fresh checkout.
-- Verify workspace checks on Linux and macOS and run dependency license and
-  advisory checks with `cargo-deny`.
+- Confirm that distributed assets can be shared and that any required
+  third-party notices are included.
+- Check that the documentation and its links are current. Follow the setup
+  instructions and rehearse the release from a fresh checkout.
+- Run workspace checks on Linux and macOS and verify dependency licenses and
+  advisories with `cargo-deny`.
 
 ## Alternatives
 
