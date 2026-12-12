@@ -2,16 +2,8 @@
 
 ## v0.0.2
 
-v0.0.2 is published. The [release notes](docs/release/v0-0-2.md#post-release-verification)
-record the post-release verification of the archives, the official
-Homebrew formula, the published server image, and a rollback from a
-restored backup.
-
-- [ ] Record a fresh installation from the official Homebrew tap. Close
-  when an isolated Homebrew setup without GitHub credentials installs
-  0.0.2, `brew list --versions azami` and `azami --version` report 0.0.2,
-  and the [local server and Worker smoke checks](docs/getting-started.md#start-a-local-server)
-  pass with the installed executable on Linux and macOS.
+v0.0.2 is published. See the
+[release notes](docs/release/v0-0-2.md#post-release-verification) for post-release verification.
 
 ## v0.0.3
 
