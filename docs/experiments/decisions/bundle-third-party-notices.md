@@ -43,10 +43,11 @@ alone because its license report does not collect separately packaged
 NOTICE files.
 
 The individual and aggregate SHA-256 checks matched for both v0.0.1
-archives. The archive listings established the notice omission. If the
-original assets are republished, retain their original hashes and decide
-how to supply the missing notices before publishing. This inspection
-did not verify the final v0.0.2 release assets.
+archives. The archive listings established the notice omission. The
+[v0.0.1 release](../../release/v0-0-1.md#use-a-release-archive) now
+provides the third-party notices as a separate asset. The original
+archives and their checksum files are unchanged. This inspection did
+not verify the final v0.0.2 release assets.
 
 Commit `bfbc7d38` also adds the notice file to the container image.
 The [release guide](../../release.md) documents the freshness check and
