@@ -3,7 +3,8 @@
 Compare the shared client with a caller using generated Connect stubs directly.
 The question is whether the shared client adds observable latency to equivalent
 calls over a loopback connection. Use the client implementation at `9cd83c0`
-for both arms. The experiment adds a harness around that implementation.
+for both arms. Use harness revision `ab9c76c1` to run the comparison.
+That revision includes the test entry point around the client baseline.
 
 ## Plan
 

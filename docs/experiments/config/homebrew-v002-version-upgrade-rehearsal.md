@@ -44,9 +44,8 @@ The v0.0.1 server reached readiness in 181 ms, rounded to the nearest
 millisecond. After it exited, the SQLite backup passed
 `PRAGMA integrity_check` and retained migration version 3.
 
-Under the shared queue wrapper, run
-`brew upgrade --build-from-source miraius-llc/tap/azami` using the isolated
-prefix. This one sample exited 0 in **146.164 s** and switched the launcher
+Run `brew upgrade --build-from-source miraius-llc/tap/azami` using the
+isolated prefix and serialize the build with other local builds. This one sample exited 0 in **146.164 s** and switched the launcher
 from the `0.0.1` keg to `0.0.2`. The installed launcher reported
 `azami 0.0.2`. Wall time covers the queue wrapper and the entire Homebrew
 command. The queue reported acquisition after 0 s. Homebrew reported a
@@ -112,10 +111,9 @@ for the next Run.
 
 Claude Code's OAuth login failed twice with the isolated HOME. The
 operator unlocked the login Keychain and signed in with the normal
-HOME and an isolated `CLAUDE_CONFIG_DIR`. The new Keychain item was
-`Claude Code-credentials-4e4fafc1`. The modification timestamp of the
-normal `Claude Code-credentials` item predated the fixture login and
-stayed the same through cleanup.
+HOME and an isolated `CLAUDE_CONFIG_DIR`. The fixture created a separate Keychain item. The modification
+timestamp of the existing item predated the fixture login and stayed
+the same through cleanup.
 
 The original Claude Delivery, `delivery:brew-live-claude`, remained
 `handoff_outcome_unknown` with no observed response, approval dialog,
@@ -142,5 +140,5 @@ Cleanup stopped the isolated Server, Worker, and Herdr session and
 removed the kegs, temporary tap, and fixture HOME. It verified the
 normal Claude launcher and the normal Claude and Codex settings
 against their baselines. The fixture Keychain item was retained for
-the operator to remove after review. The official v0.0.2 formula
+separate cleanup after review. The official v0.0.2 formula
 upgrade is a separate post-publication check.

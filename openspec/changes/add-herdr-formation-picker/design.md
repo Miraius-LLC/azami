@@ -236,22 +236,22 @@ Fixing a test
 ↑ ↓ Choose pane     ← → Change Role     Enter Start Run     Esc Cancel
 ```
 
-Editing the same Run in Japanese shows the original Role names. This
-example shows a pane staged for removal.
+The edit screen keeps the original Role names in every supported
+language. In this example, one pane is staged for removal.
 
 ```text
-座席を編集
-Release prep · 14:32 開始
+Edit seating
+Release prep
 
-  ペイン              状態                役割
-  Build server        テストを修正中      Build
-  Release notes       文書を編集中        Lead
-> Verify release      検査を実行中        未割り当て
+  Pane              Activity             Role
+  Build server      Fixing a test        Build
+  Release notes     Editing docs         Lead
+> Verify release    Running checks       Unassigned
 
 Verify release
-このペインを Run から外します
+Remove this pane from the Run
 
-↑ ↓ ペインを選ぶ     ← → 役割を変える     Enter 変更を適用     Esc キャンセル
+↑ ↓ Choose pane     ← → Change Role     Enter Apply changes     Esc Cancel
 ```
 
 The disband dialog, deferred until after v0.0.2:

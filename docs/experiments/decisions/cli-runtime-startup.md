@@ -110,7 +110,9 @@ scale without predicting the effect on a complete invocation. The
 first-construction differences on shared Linux were within the A/A
 spread.
 
-The private artifact `rustls-roots-d5c457b5/roots-measurement.tar.gz`
-contains the preregistered protocol, harness, lockfile, logs, and raw
-samples. Request access from the project maintainers. Its SHA-256 is
+The public record gives the library versions, fixture design, and
+measurement boundaries. The exact harness, lockfile, preregistration,
+logs, and raw samples are outside the public checkout. The table can be
+interpreted independently, but the exact run requires those materials.
+The originals archive SHA-256 is
 `a75c96757eb9ffda42a230758dadbcbcd84836f6784e7ec4f18bbe00dcd9b604`.

@@ -66,9 +66,12 @@ sample counts. Mark tail estimates from small samples as descriptive.
 ### Raw records and cleanup
 
 Keep small publishable fixtures and raw outputs beside the record.
-Save larger originals in durable artifact storage and record a stable
-link or artifact ID, checksum, and how authorized readers can obtain it.
-Mark missing originals as unverified. Use public-safe environment
+Save larger originals in durable artifact storage and record a checksum
+and a public link when available. For restricted originals, state which
+records are unavailable and how authorized readers can obtain access.
+List the public inputs and execution entry point separately. Say which
+steps cannot be repeated from public materials, and mark missing
+originals as unverified. Use public-safe environment
 descriptions and portable commands. Keep credentials, internal
 hostnames and paths, and private raw records out of Git.
 

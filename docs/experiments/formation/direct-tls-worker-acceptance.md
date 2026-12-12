@@ -216,7 +216,9 @@ cleanup.
 
 This December 11–12, 2026 exercise used a Linux amd64 VM, a containerized
 server, a PostgreSQL 19 Ledger, and separate Linux and macOS Worker
-fixtures. The clients connected directly to the VM over a private network.
+fixtures. Both Workers connected directly to the VM over a private
+network. The table separates network verification, readiness, and Ledger
+comparison. The agent outcomes below apply to the indicated revisions.
 
 | Stage | Observed result |
 | --- | --- |
@@ -231,11 +233,14 @@ replacement. The timings describe two live exercises at different
 revisions. The round trips are single direct-route observations per
 client and measure the network path only.
 
-At `449b1a77`, Codex answered but produced no `turn_started` Receipt, and
-Claude Code in bypass mode held the peer Message. After the first
-replacement, Workers aligned at `e3b1c5ce`. Default-permission Claude
-Code completed the lifecycle. The Codex pane reused its earlier hook
-and reproduced the missing Receipt.
+The early trials used the same PostgreSQL-backed VM fixture. Receipt
+results depend on the runtime and installed hook, so compare each
+route at the observed revision.
+
+| Revision | Codex | Claude Code |
+| --- | --- | --- |
+| `449b1a77` | Returned a response without a `turn_started` Receipt. | Bypass mode held the peer Message. |
+| `e3b1c5ce` | Reused the earlier hook and again produced no Receipt. | Completed the lifecycle with default permissions. |
 
 ### Final acceptance at 1bfe00ec
 

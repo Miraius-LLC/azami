@@ -2,9 +2,9 @@
 
 ## Why
 
-The workspace has a Formation domain scaffold and storage adapters. Phase 1
-needs a working path for a coordinator to start a Run, send bounded work to a
-Member on another Node, and close the Assignment with its evidence intact.
+A coordinator needs to start a Run, send bounded work to a Member on
+another Node, and close the Assignment with its evidence intact. This
+proposal specifies the durable lifecycle and how to verify it in Phase 1.
 
 ## What Changes
 

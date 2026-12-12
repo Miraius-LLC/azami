@@ -2,10 +2,10 @@
 
 ## Context
 
-The Formation domain has an Assignment model and a well-formedness check.
-The server starts a listener and the storage package can connect and run
-migrations. The existing scaffold has yet to connect those pieces into
-a durable Run workflow. Use [ADR 0002](../../../docs/adr/0002-layout-and-boundaries.md)
+The lifecycle connects Formation validation, Assignment rules, and
+versioned storage into a durable Run workflow. The server exposes the
+workflow to clients and Workers. The scope includes seating, Delivery
+evidence, Report recovery, and authorized Run reads. Use [ADR 0002](../../../docs/adr/0002-layout-and-boundaries.md)
 for dependency boundaries and the [Formation glossary](../../../CONTEXT.md#formation)
 for domain vocabulary.
 

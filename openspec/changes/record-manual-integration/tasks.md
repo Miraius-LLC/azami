@@ -9,7 +9,7 @@
 - [ ] 1.4 Retain the repository, fixed base and head, reviewer, verdict, and
   typed evidence references. Verify that the coordinator and a second
   authorized client can read the record without changing either repository
-  ref. Moved from `establish-formation-run-lifecycle` task 3.5.
+  ref.
 
 ## 2. Verify and record manual Integration
 
@@ -28,8 +28,6 @@
   mapping for exit status 5, no unchanged retry, and an available
   inspection command. Document the mapping in the CLI conventions and
   exercise the same classification in terminal and JSON output.
-  Moved from `extend-run-lifecycle` task 2.3.2a (the Integration portion
-  of the original task 2.3.2) and the Integration portion of task 3.4.1.
 
 ## 3. Verify behavior and latency
 
@@ -41,20 +39,15 @@
   the separate cleanup rule. Link the fixtures for terminal outcomes
   and contradictory evidence.
 
-Controlled measurements from task 3.4 moved to the
+See the controlled measurements in the
 [manual Integration measurement plan](../measure-formation-workflow/tasks.md#6-measure-manual-integration).
 
 ## Source tasks
 
-- `extend-run-lifecycle` 2.1 → 1.1–1.3 and 3.1: policy, decision actor,
-  fixed refs, and fresh coordinator acceptance.
-- `extend-run-lifecycle` 2.2 → 1.3, 2.2–2.3, and 3.1–3.3: Shipper handoff,
-  vacancy and fallback, verified causation, stops, and withdrawal. The
-  Formation declaration and start/replay portion is tracked in
-  [repository shipping policy task 1.2](../configure-repository-shipping-policy/tasks.md#1-wire-formation-policy-inputs).
-- `extend-run-lifecycle` 2.4 → 3.5: published closure and cleanup contract.
-- `extend-run-lifecycle` 2.1a → 1.3a and 3.1a: policy-qualified automatic
-  acceptance and deployment locks, without automated Git writes.
+[Repository shipping policy task 1.2](../configure-repository-shipping-policy/tasks.md#1-wire-formation-policy-inputs)
+owns the Shipper declaration and Run start and replay. The Integration
+tasks above own policy evaluation, Shipper handoff, verified causation,
+withdrawal, and the closure and cleanup contract.
 
 ## Automatic acceptance follow-up
 

@@ -16,4 +16,4 @@ and the [release roadmap](../roadmap/v0-0-2.md).
 - Plugins hook into the core through named actions and filters, in the style of WordPress. Plugins live in `plugins/`.
 - [ADR 0002](0002-layout-and-boundaries.md) defines the repository layout and dependency boundaries.
 - First applications: `apps/cli`, `apps/mcp`, `apps/web`. First plugin: `plugins/herdr`. Formation is built first.
-- Open source under MIT, in English, from the first commit.
+- License Azami under MIT and maintain the project in English.

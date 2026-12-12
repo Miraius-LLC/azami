@@ -60,33 +60,27 @@ The release can proceed with the SQLite cross-check above. One pair
 per Worker count completed for the CPU and SQLx measurements. The
 registered Linux A/A and repeated A/B cohorts for SQLite and PostgreSQL
 19 were deferred before timing because the host load exceeded its
-32 logical CPUs. Run them when the host is naturally quiet and append
-them here. Keep the Apple silicon results separate from the Linux
-cohorts and use the original thresholds and fixture on resumption.
+32 logical CPUs. Any follow-up should use the registered load limit,
+thresholds, and fixture, and report Linux results separately from this
+Apple silicon cross-check.
 
 ## Reproducing the cross-check
 
-The internal experiment artifact `p6-latency-r2-20261212` contains the
-three probe patches, runner, sample journals, and failed trial output.
-The Formation report records the artifact location for authorized
-readers. Its `SHA256SUMS` covers the originals. Keep these temporary
-patches in dedicated checkouts.
+The preregistered protocol above describes the subscription fixture and
+sampling boundaries. The exact probe patches, runner, sample journals,
+failed trial output, and checksums are retained in a restricted archive.
+The selector and build instructions below describe the historical run.
+A public checkout alone cannot reproduce the instrumented counts.
 
-1. Check out A and B at the commits listed above and apply the matching
-   probe patch from the artifact. The published cross-check used
-   `probes/initial` for subscription and Report runs. For the writer
-   comparison use the corrected patches in `probes` and the storage-only
-   A checkout at its separately preregistered baseline commit.
-2. For the subscription and Report probes, build with
-   `cargo test --release --locked --offline -p azami-server -p azami -p azami-storage --lib --test cli_smoke --no-run --message-format=json`
-   and retain each build's artifact manifest and log. For the writer
-   baseline, build with `-p azami-storage --lib` and the same release
-   options. Keep distinct targets so the Report fixture can still invoke
-   its own revision's executable.
-3. On the arm64 macOS cross-check host, invoke the artifact's `run.py` with its build
-   manifest folder, a fresh output directory, the experiment name
-   (`idle`, `writer`, or `report`), and the archived runner's
-   `--mini` option for the macOS cross-check. The runner records
-   process outputs, per-trial results, and executable hashes. Run
-   `summarize.py` on the result directories to reproduce the paired
-   differences.
+1. Use matching probe code with the listed A and B revisions. The
+   subscription and Report runs used the initial probes. The writer run
+   used the corrected probes and its separate storage baseline.
+2. Build the subscription and Report probes with
+   `cargo test --release --locked --offline -p azami-server -p azami -p azami-storage --lib --test cli_smoke --no-run --message-format=json`.
+   Build the writer baseline with `-p azami-storage --lib` and the same
+   release options. Keep separate target directories and retain each
+   build's artifact manifest and log.
+3. Run the three experiments separately on arm64 macOS. Use the
+   registered idle window, writer hold interval, and lost-reply Report
+   boundary. Record process output, per-trial outcomes, and executable
+   hashes. Calculate paired differences from the original samples.

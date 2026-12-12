@@ -86,15 +86,11 @@ coordinator visibility of Member reports in tasks 3.3 and 4.1.
   [shared single-host acceptance](../../../docs/roadmap/v0-0-2.md#v002-live-session-checks) recovery criteria
   to in-flight Deliveries across Nodes.
 
-Sections 6 through 8 and the post-release tasks incorporate the former
-`extend-run-lifecycle` tasks. Their old section numbers 1 through 3 map
-to 6 through 8.
-
 ## 6. Shared application and seating
 
 - [x] 6.1 Create `packages/application` in v0.0.2 for the shared lifecycle operations used by server entry points serving CLI and picker clients.
 
-The MCP lifecycle entry points from task 6.1a moved to
+The MCP lifecycle entry points are tracked in
 [MCP tools task 2.1](../define-mcp-tools/tasks.md#2-serve-the-phase-1-tools).
 
 - [x] 6.2 Implement atomic initial seating and apply-plan commands with authenticated Operator and Member identities, per-seat observation checks, explicit transfers and reseats, and scoped seating-plan revisions. Exercise the Member identity boundary with test inputs.
@@ -102,7 +98,7 @@ The MCP lifecycle entry points from task 6.1a moved to
 - [x] 6.3 Add codecs starting at schema version 1 per new Event kind. Record Run start and end provenance and the resolved communication tag. Record the tagged actor for each new seat, including initial seating, and replay historical seating without rewriting it. Implement automatic registry activation and admission checks while retaining existing v1 fixtures.
 - [x] 6.4 Exercise replay, command retries, plan failures, swaps, and final seating invariants. Make start, apply-plan, and session observation available in the application independently of Delivery results and candidate Events.
 
-The popup integration from task 6.4.1 moved to
+Popup integration is tracked in
 [Herdr picker tasks 1.2 and 1.3](../add-herdr-formation-picker/tasks.md#1-connect-the-picker-to-formation-runs).
 
 ## 7. Candidate and Run completion
@@ -111,7 +107,7 @@ The popup integration from task 6.4.1 moved to
 - [x] 7.3.1 Connect the Assignment, Report, and Run termination ledger commands to the shared authorization policy in the application layer.
 - [x] 7.3.2 Fence old Deliveries with a one-time input admission and verify terminal and unresolved-input cases.
 
-Integration admission from task 7.3.2a moved to [manual Integration task 2.5](../record-manual-integration/tasks.md#2-verify-and-record-manual-integration).
+Integration admission is verified in [manual Integration task 2.5](../record-manual-integration/tasks.md#2-verify-and-record-manual-integration).
 
 - [x] 7.3.2g Retain accepted hook Receipts through subscription disconnects and resume pending submissions with their original command IDs after reconnecting.
 - [x] 7.3.2h Retain Receipts while the reader registry temporarily blocks their Event kind. Allow unrelated Receipts and heartbeats to proceed.
@@ -127,10 +123,10 @@ Integration admission from task 7.3.2a moved to [manual Integration task 2.5](..
 - [ ] 8.4.1 Use the [shared single-host acceptance](../../../docs/roadmap/v0-0-2.md#v002-live-session-checks)
   for interrupted Delivery, Receipt reconciliation, and deferral. The
   [isolated recovery retest](../../../docs/experiments/formation/single-host-acceptance.md#isolated-recovery-retest-at-11179531)
-  records the four SQLite recovery cases. The Git
-  Integration acceptance portion moved to manual Integration task 2.5.
+  records the four SQLite recovery cases. Verify Git Integration separately
+  in manual Integration task 2.5.
 
-Controlled measurements from task 8.3 moved to the
+The controlled measurements are specified in the
 [Run lifecycle measurement plan](../measure-formation-workflow/tasks.md#5-measure-run-lifecycle).
 
 ## Deferred after v0.0.2
@@ -140,8 +136,7 @@ Controlled measurements from task 8.3 moved to the
 - [ ] 7.3.2e (Post-release concurrency) Isolate Worker heartbeat processing from other Nodes waiting for the Delivery writer.
 - [ ] 7.3.2f (Post-release reader registry) Keep reader codec gating conservative when the database wall clock jumps forward.
 
-Former task 6.5 (Shipper declaration, start/replay, and host workflow
-validation) moved to
+Shipper declaration, start and replay, and host workflow validation are
+tracked in
 [repository shipping policy task 1.2](../configure-repository-shipping-policy/tasks.md#1-wire-formation-policy-inputs).
-The remaining Candidate and Integration work from tasks 7.1, 7.2, 7.4,
-and 7.1a belongs to [manual Integration](../record-manual-integration/tasks.md).
+Candidate and Integration work is tracked in [manual Integration](../record-manual-integration/tasks.md).

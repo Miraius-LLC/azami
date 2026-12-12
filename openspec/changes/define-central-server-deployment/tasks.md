@@ -45,7 +45,7 @@
   - [ ] Run the isolated Linux amd64 image check for the selected release tag
     and capture the Compose, readiness, authentication, HTTP/2, and shutdown
     results.
-  - [ ] After owner approval, verify that the published tag resolves to the
+  - [ ] After release approval, verify that the published tag resolves to the
     recorded digest and that the image can be pulled anonymously.
 
 - [ ] 2.2 Provide and document the direct install and systemd unit. Verify

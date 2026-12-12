@@ -21,9 +21,8 @@ Codex requires an operator to trust the hook.
 Record one wall-clock sample for each install and upgrade, and measure
 readiness from process start and enrollment from the start of
 `azami worker join`. Treat the timings as samples for this rehearsal.
-Record failed or unobserved steps alongside completed steps. Use the
-shared check queue on the Mac and keep build output in the dedicated
-worktree.
+Record failed or unobserved steps alongside completed steps. Serialize the macOS builds and keep build output in a dedicated
+checkout.
 
 ## Build and installation observations
 
@@ -74,8 +73,8 @@ without writing it to the record.
 
 Each timing is one sample. Readiness covers process launch to the first
 successful probe and used 150 ms polling. The join timing excludes
-pairing. The upgrade timer started before the shared queue wrapper
-and stopped after `brew upgrade` exited. Cargo reported 27.62 s for
+pairing. The upgrade timer included waiting for the serialized build slot and
+ended when `brew upgrade` exited. Cargo reported 27.62 s for
 the release build. The captured timings leave the rest of upgrade
 wall time, including the queue wait, without a separate breakdown.
 After the server and Worker restarted from the candidate keg, the
@@ -112,7 +111,7 @@ The disposable Ledger recorded no Formation events in this attempt.
 The trial server, Worker, and named Herdr server were stopped. A later
 probe confirmed that the trial API, health port, and receipt socket
 were closed. Both normal hook files were restored. A post-trial check
-also found the existing Worker still running. The local taps, local source tags,
-isolated kegs, backups, and disposable database and credentials remain
-in the private rehearsal directories for evidence. The release tap and
-the existing Homebrew launcher were unchanged.
+confirmed that the existing Worker was still running. The temporary
+taps, source tags, isolated kegs, backups, Ledger, and fixture
+credentials were retained as restricted evidence. The release tap and
+existing Homebrew launcher were unchanged.

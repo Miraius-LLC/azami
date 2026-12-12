@@ -98,26 +98,17 @@ operator corrected launch environment variables and relaunched test
 processes when the expected CLI path or session identity was missing.
 The Operator performed the planned Run start and end.
 
-The fixture's permission log records seven coordinator shell prompts.
-It captured one refusal before replacement and six one-time approvals
-after replacement. The earlier help and assignment calls are visible in
-the coordinator transcript without matching prompts in the permission
-log. The log counts recorded interventions, and does not establish
-whether any additional prompts appeared during setup or dispatch.
+The permission log captured seven coordinator shell prompts: one
+declined compound status check before replacement and six one-time
+approvals afterward. The approvals covered two help calls, two Report
+reads, and two Assignment closures. Earlier help and Assignment calls
+appear only in the transcript, so the log does not establish a complete
+count for setup or dispatch.
 
-| Prompt | Count | Decision |
-| --- | ---: | --- |
-| Compound status check with a shell variable and a pipeline, with `--as-member` missing | 1 | Declined |
-| Help for `assign reports` and `assign close` | 2 | Approved |
-| Read each stored report with `assign reports` | 2 | Approved |
-| Close each original Assignment | 2 | Approved |
-
-The coordinator had been given an absolute CLI path and used a shell
-variable to shorten it. After declining the compound status check, the
-fixture operator prompted it to call the CLI directly with
-`--as-member lead`. The coordinator then issued both Assignments before
-the switch. After the switch, it used the bare `azami` command from the
-fixture's `PATH` to read the reports and close the Assignments.
+The declined status check omitted `--as-member`. After guidance to
+select the Member explicitly, the coordinator issued both Assignments.
+After replacement it used the fixture's configured `azami` executable
+to read and close them.
 
 The trial identified several places where the CLI could guide a new
 coordinator more clearly. A Member status example could make

@@ -54,8 +54,8 @@ were run with the same corrected collector.
 The single pair produced a small difference relative to the 100 ms
 investigation threshold. The release can proceed with this cross-check.
 The primary Linux SQLite and PostgreSQL 19 A/A and repeated A/B samples
-were deferred before timing because the host was busy. Append them here
-when the host is naturally quiet, using the registered recovery boundaries.
+were deferred before timing because host load exceeded the registered
+limit. A follow-up should preserve the registered recovery boundaries.
 
 The release CLI smoke-test binaries were
 `15535623b8d5b33fe47f5c77667287d271d4b537ebfb3bc5ff3a1c0f74f1c32e` (A)

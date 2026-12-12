@@ -122,8 +122,10 @@ cargo test --locked --release -p azami-worker --test observations measure_worker
 cargo test --locked --release -p azami-plugin-herdr measure_provider_snapshot -- --ignored --nocapture --test-threads=1
 ```
 
-To reproduce the historical guarded submission alongside these two cases,
-use `d672c16` and the historical filter above.
+Use fixture revision `d672c16` for both commands and the historical
+guarded submission filter above. The baseline below identifies the
+measured implementation, while the fixture revision supplies the test
+entry point.
 
 The test cases each discard 20 warm-up iterations and report nearest-rank
 p50, p95, and p99 from 200 samples. These timings use different fixtures

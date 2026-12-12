@@ -116,7 +116,8 @@ Keep image publication separate from cargo-dist. The manual publish
 workflow uses the same check for the selected release tag. Export the
 tested image from the verification job so the publish job can load that
 image without rebuilding it. Keep registry writes behind the explicit
-publish input and an approval recorded for the owner-controlled environment.
+publish input and a release reviewer's approval recorded for the GitHub
+deployment environment.
 Record the registry
 digest with the version tag to identify the artifact for deployment.
 

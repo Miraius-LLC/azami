@@ -18,7 +18,7 @@ The localization design defines an implementation comparison for CLI help
 and Worker guidance. Record the baseline, sample counts, output parity,
 and timing results when that comparison is run.
 
-The first library implementation exercises explicit preferences, native
+The library tests cover explicit preferences, native
 Linux locale ordering, Fluent resource errors, and English and Japanese
 rendering with fixtures. The workspace check rejects outgoing workspace
 dependencies from `azami-i18n` and paths from the API server to it.
@@ -56,8 +56,8 @@ An isolated build fixture rendered both languages and failed when one
 translation used a different argument name. The container build context
 copies the same resources. The paired latency measurements remain open in the localization tasks.
 
-The CLI now applies Fluent descriptions, headings, and examples to the
+The CLI applies Fluent descriptions, headings, and examples to the
 clap-derived tree before parsing. Executable tests exercise help in both
 languages, configuration precedence, and rejection of invalid flag
-placement. A unit test covers the argument terminator. The paired
-latency measurements for CLI help and Worker guidance remain in task 4.2.
+placement. A unit test covers the argument terminator. The paired CLI help and Worker guidance timings remain in the
+[workflow measurement plan](../../../openspec/changes/measure-formation-workflow/tasks.md#1-compare-cli-and-worker-rendering).

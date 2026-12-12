@@ -52,8 +52,8 @@ Unix socket through SSH forwarding. The PostgreSQL columns include that
 route and load. Use them to compare stages within the fixture and to size
 the uncertainty. A local DB deployment was only measured for SQLite.
 
-Read the [sample data](release-latency-p2-samples.csv) for the commands,
-the offer series, and the Receipt series. Timings are milliseconds.
+The [release latency sample data](release-latency-p2-samples.csv) covers
+the CLI commands, the offer series, and the Receipt series. Timings are milliseconds.
 Values in brackets are observed minima and maxima. A/B are the medians
 of the two **identical** cohorts and bound normal variation in this run.
 No candidate was benchmarked.

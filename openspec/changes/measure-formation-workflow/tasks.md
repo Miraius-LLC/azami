@@ -2,7 +2,8 @@ Remove `skip_specs` from `.openspec.yaml` when adding the spec delta.
 
 ## 1. Compare CLI and Worker rendering
 
-Source: `add-localized-messages` task 4.2 and its latency design.
+Use the [localization latency design](../add-localized-messages/design.md)
+for the rendering boundaries.
 The [CLI presentation record](../../../docs/experiments/config/cli-presentation-startup.md)
 supplies prior evidence. It does not measure the future live guidance path.
 
@@ -32,7 +33,8 @@ supplies prior evidence. It does not measure the future live guidance path.
 
 ## 2. Measure native Delivery
 
-Sources: `add-message-delivery` tasks 4.1–4.2 and its latency design.
+Use the [Delivery design](../add-message-delivery/design.md) for route
+and stage boundaries.
 The [Worker Message Delivery decision](../../../docs/experiments/decisions/worker-message-delivery.md)
 records the evidence behind the route choices.
 
@@ -61,7 +63,7 @@ records the evidence behind the route choices.
 
 ## 3. Measure Worker connections and projections
 
-Source is `connect-workers-to-server` task 3.3 and its
+Use the
 [provisional Worker budgets](../connect-workers-to-server/design.md).
 
 - [ ] 3.1 Evaluate the design's Worker connect, observation projection,
@@ -83,7 +85,7 @@ Source is `connect-workers-to-server` task 3.3 and its
 
 ## 4. Measure Formation CLI operations
 
-Source is `expose-formation-cli` task 3.4 and its
+Use the
 [CLI design](../expose-formation-cli/design.md). The
 [CLI presentation record](../../../docs/experiments/config/cli-presentation-startup.md)
 provides startup evidence for help output.
@@ -105,7 +107,7 @@ provides startup evidence for help output.
 
 ## 5. Measure Run lifecycle
 
-Source is Run lifecycle task 8.3 and its
+Use the
 [provisional lifecycle budgets](../establish-formation-run-lifecycle/design.md#verification-and-latency).
 The [SQLite replay record](../../../docs/experiments/formation/run-lifecycle-replay.md)
 records the functional replay checks.
@@ -132,7 +134,7 @@ records the functional replay checks.
 
 ## 6. Measure manual Integration
 
-Source is `record-manual-integration` task 3.4 and its
+Use the
 [provisional Integration budget](../record-manual-integration/design.md#risks--trade-offs).
 
 - [ ] 6.1 Once the Integration path is available, use a pinned small

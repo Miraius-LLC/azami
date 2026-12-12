@@ -63,9 +63,9 @@ The observed fallback still held the writer for 45–48 ms at 10,000 Events
 on B. None of the single-pair increases reached the 20 ms investigation
 threshold. The release can proceed with this cross-check. The primary
 x86-64 Linux SQLite and PostgreSQL 19 A/A and repeated A/B samples were
-deferred before timing because the host was busy. Append those samples
-here when the Linux host is naturally quiet and keep them separate from
-the Apple silicon pair.
+deferred before timing because host load exceeded the registered limit.
+A follow-up should report the Linux samples separately from the Apple
+silicon pair.
 
 The release storage test binaries were
 `a3ff39b5b9b181a00622d2d256825751347a23e085019f7f0d82152a00bff653` (A)

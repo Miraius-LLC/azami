@@ -9,5 +9,5 @@ Add a shell installer once cargo-dist can keep shell startup files
 unchanged by default through configuration.
 
 The existing Homebrew workflow continues to update the source formula
-independently. When the repository becomes public, the tap can switch to
-the published archives and their checksums.
+independently. The tap can switch to archive-based installation once its intended users
+can retrieve the release archives and their checksums.

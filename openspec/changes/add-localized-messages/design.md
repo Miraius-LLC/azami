@@ -95,10 +95,11 @@ containing the invocation, and embeds the matched files. From
 provides `t!` for the same Fluent IDs, including hyphenated IDs passed
 as string literals. Topcoat's catalog source uses `fluent-bundle` 0.16.
 Use Topcoat's default `discover` feature to register the macro's catalog.
-A Linux probe rendered one embedded Japanese help message through both
-a clap-derived command and Topcoat after the fixture was removed from the
-runtime path. Verify cross-crate paths and standalone source packaging
-when wiring the Web renderer.
+On Linux, an embedding test rendered one Japanese help message through
+both a clap-derived command and Topcoat after removing the source fixture
+from the runtime path. This confirmed embedding for that fixture. Verify
+cross-crate paths and standalone source packaging when wiring the Web
+renderer.
 [Topcoat localization documentation](https://docs.rs/topcoat/0.12.1/topcoat/l10n/index.html),
 [macro path resolution and embedding source](https://docs.rs/crate/topcoat-l10n-grammar/0.12.1/source/src/fluent/messages.rs),
 [Topcoat catalog source](https://docs.rs/crate/topcoat-l10n/0.12.1/source/src/fluent/catalog.rs).

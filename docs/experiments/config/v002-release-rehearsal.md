@@ -28,7 +28,8 @@ and no Release or assets were published.
   1 and identified the old workspace version, 0.0.1. With the candidate
   manifest and the old lockfile it exited 1 and identified the first
   mismatched workspace lockfile entry, `azami-formation` at 0.0.1.
-- `.config/develop-tools/resolve release release-notes render --from v0.0.1 --to <candidate-sha> --tag v0.0.2 --no-ai`
+- The [release notes preview](../../release.md#release-notes) used
+  `.config/develop-tools/resolve release release-notes render --from v0.0.1 --to <candidate-sha> --tag v0.0.2 --no-ai`. It
   exited 0 and rendered an upgrade summary and the dated section
   (256 lines, 16,647 bytes). The generated compare link refers to the
   planned tag.

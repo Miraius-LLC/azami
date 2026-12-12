@@ -103,7 +103,7 @@ intent is tracked under task 3.1 for v0.0.3.
 
 - [ ] 4.3 Use the [shared single-host acceptance](../../../docs/roadmap/v0-0-2.md#v002-live-session-checks) evidence for both native routes. Record available dispatch, handoff, and Receipt timestamps alongside route, stage, and submission evidence. Keep deterministic behavior and submission-count tests in CI.
 
-Controlled Delivery timing and recording work from tasks 4.1–4.2 moved to
+See the controlled Delivery timing and recording plan in
 [Formation workflow measurements](../measure-formation-workflow/tasks.md#2-measure-native-delivery).
 
 ## Deferred after v0.0.2
@@ -118,10 +118,9 @@ Controlled Delivery timing and recording work from tasks 4.1–4.2 moved to
   Verify that reusing the command ID for the same intent returns the same
   Message ID and recorded Delivery outcome.
 
-MCP send parity from task 3.1a moved to
+The MCP send parity check is tracked in
 [MCP tools task 2.7](../define-mcp-tools/tasks.md#2-serve-the-phase-1-tools).
 
-Guarded Herdr handoff (former 2.1a, 2.2a, and the upstream part of 2.2)
-moved to [deliver-guarded-herdr-text](../deliver-guarded-herdr-text/tasks.md).
-Session-bound quota notices (former 2.5) moved to
+The guarded Herdr handoff is specified in [deliver-guarded-herdr-text](../deliver-guarded-herdr-text/tasks.md).
+Session-bound quota notices are specified in
 [record-runtime-quota-notices](../record-runtime-quota-notices/tasks.md).

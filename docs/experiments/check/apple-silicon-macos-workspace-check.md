@@ -86,9 +86,9 @@ caches. Use the standard debug build, the same check entry point, and
 serial trials. Record the elapsed wall time for `mise run check`, its exit
 status, and the nextest summary. Exclude time waiting for the shared queue.
 
-Use the approved quiet window on macOS. Treat Linux samples from a shared
-development machine as reference values and record background load and
-concurrent work. Record the three samples, their median and range, and
+For the macOS series, reserve a period without competing builds or tests
+and record load and concurrent activity. Treat samples from a shared
+Linux host as reference values and record the same observations. Record the three samples, their median and range, and
 the ratio of the Linux median to the macOS median for each cache
 condition. Record any differences in test selection.
 

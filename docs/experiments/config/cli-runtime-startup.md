@@ -402,11 +402,11 @@ limited in scope. Otherwise, defer it.
 
 ### Evidence
 
-The private artifact `cli-startup-e3ef704/profile-originals.tar.gz`
-contains the fixture runner, per-invocation elapsed times, raw samply and
-perf captures, symbol sidecars, and run logs. Request access from the
-project maintainers. The raw captures may include local paths and remain
-in access-controlled storage.
+The originals archive contains the fixture runner, per-invocation
+elapsed times, raw samply and perf captures, symbol sidecars, and
+run logs. It remains access-controlled because captures can contain
+local paths. The public record gives the fixture and measurement
+boundaries. Repeating the exact capture requires the restricted runner.
 
 | Evidence | SHA-256 |
 | --- | --- |

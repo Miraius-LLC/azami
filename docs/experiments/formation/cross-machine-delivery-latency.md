@@ -28,10 +28,9 @@ Ledger for each backend. Hold server build, listener, TLS verification,
 worker binary revisions, credentials policy, and resource limits fixed.
 Start each timed pair at matched Ledger age and comparable event counts.
 Record connection state and warm up after any deliberate server restart.
-The initial collection window was 06:00–07:00 JST on December 12,
-2026. It ended before provider login was complete, and no samples were
-collected. The replacement collection window is 12:00–13:00 JST on
-December 12, 2026, with a hard stop at 13:00. Note competing load at the
+The first scheduled window on December 12, 2026 ended before the
+provider sessions were ready and produced no samples. The rescheduled
+window lasted one hour with a fixed stop. Record competing load at the
 start and end of each block. The
 isolated TLS listener uses port 8443; the existing service remains live.
 Both conditions use Azami revision
@@ -125,10 +124,9 @@ coordinator's CLI at one-second intervals between completed observations
 and records the monotonic request starts and completions. Transcript
 cursors restrict input and response checks to records added after each
 trial starts. A local rehearsal verified transcript parsing with
-substitute input and confirmed the runner refuses to start outside
-the approved window. The operator reported successful readiness on PostgreSQL at
-11:39:47.882 JST, SQLite at 11:39:50.185, and PostgreSQL again at
-11:39:52.149. The two reported switch durations were 2.15 s and 1.87 s.
+substitute input and confirmed the runner enforced the collection
+window. A preflight sequence switched PostgreSQL → SQLite → PostgreSQL,
+with reported switch durations of 2.15 s and 1.87 s.
 After the restart, a disposable Operator credential authenticated on
 the isolated PostgreSQL listener, and the macOS client again verified
 TLS 1.3. The isolated provider sessions were ready before collection.
@@ -137,7 +135,7 @@ cross-host interval will remain unavailable unless calibration is
 completed; local CLI intervals and observations will be retained.
 
 The VM fixture uses the same image for the two database conditions.
-The 05:08 JST build report recorded the locally built `linux/amd64`
+The build record identifies the locally built `linux/amd64`
 image ID `sha256:d67f30e803a4af78ddb50e7e8f6796e33b2e9bdc8c90e69329d186b06729d512`
 and the `source.tar.gz` SHA-256
 `0ba854ac036d35a7a5b284b5c0240be108f29c286f30db7a90f89b6c482bc3d1`
@@ -151,9 +149,9 @@ listener. Both backends use the same resource policy and isolated TLS
 listener. The existing service uses published ports on a container
 bridge, so times from this fixture describe the host-network deployment.
 SQLite uses the VM's local ext4 disk. The host connecting to PostgreSQL
-still incurs the separate database network hop. The server operator
-reported PostgreSQL readiness at 05:14:23 JST and TCP connections from
-both agent hosts shortly afterward. A separate preflight on each host
+still incurs the separate database network hop. PostgreSQL reached
+readiness, then both agent hosts established TCP connections. An
+independent preflight on each host
 verified the certificate hostname and chain and negotiated TLS 1.3 on
 the isolated port. These checks were outside the timed series.
 Use one disposable Operator token for the two isolated backends.
@@ -273,17 +271,14 @@ only for the matching boundaries.
 
 ## Exclusion log
 
-A neighboring project pushed its deployment branch from 11:33:08 to
-11:33:17 JST on December 12, 2026. Its hosted deployment workflow ran
-from 11:33:25 to 11:38:37 and completed successfully. Its post-deployment
-smoke checks ran from 11:39:17 to 11:39:38. All three intervals ended
-before the 12:00–13:00 collection window. The project scheduled no
-checks on the shared Linux host during that window. This deployment
-therefore does not exclude any trial in the collection window.
+An unrelated deployment and its smoke checks ended before
+collection. No competing checks from that deployment ran on the
+shared Linux host during the timed window, so this preflight excluded
+no trial.
 
 ## Results
 
-PostgreSQL collection began at 12:01:37 JST. A Codex identity probe
+The PostgreSQL cohort ran first. A Codex identity probe
 outside the timed series established its binding. The first Codex
 warm-up failed authentication because the command wrapper used the
 default Worker credential directory. The Operator view confirmed
@@ -300,8 +295,7 @@ stayed fixed. Two subsequent warm-ups per route completed on PostgreSQL.
 
 ### PostgreSQL A/A
 
-Collection ended for this cohort at 12:13:50 JST. The coordinator's
-status reported zero open Assignments and zero pending Deliveries.
+At the end of the cohort, the coordinator's status reported zero open Assignments and zero pending Deliveries.
 An off-cycle Operator picker read overlapped the second trial in one
 Codex pair. That pair remains in the raw record but was replaced with
 a new pair collected under the registered conditions.
@@ -326,18 +320,16 @@ The PostgreSQL cohort alone cannot establish a database effect.
 
 ### SQLite A/A and first comparison block
 
-The server operator reported SQLite readiness at 12:14:42.908 JST after
-a 0.80 s switch. Both Workers enrolled in the SQLite Ledger and the
+SQLite reached readiness after a reported 0.80 s switch. Both Workers enrolled in the SQLite Ledger and the
 Operator view showed three current pane bindings. Both routes passed
 two warm-ups before the SQLite A/A series began. The same binaries,
 agent sessions, assignment body, and command wrappers were retained.
 The database switch and the fresh Run setup were outside the
 timed trials.
 
-The SQLite A/A cohort ended at 12:25:33 JST with 20 eligible pairs
-per route. The first SQLite comparison block ended at 12:26:32 JST
-with five trials per route. No SQLite trials in these two cohorts
-were excluded.
+The SQLite A/A cohort had 20 eligible pairs per route. The first SQLite
+comparison block had five trials per route. No SQLite trial in either
+cohort was excluded.
 
 | Route | Metric | p50 | p95 | Range | Maximum absolute A/A pair delta |
 | --- | --- | ---: | ---: | ---: | ---: |
@@ -366,24 +358,17 @@ SHA-256 of `d489f2c158b25cc89ef30b23ec53184c88e927d0a4dcbb485d90a7f8e8938132`.
 
 ### Paired database comparison
 
-The first return to PostgreSQL reached readiness at 12:27:10.736 JST
-after a 0.85 s switch, as reported by the server operator. The original
-PostgreSQL Run and Worker registrations were reused. The PostgreSQL
-side of blocks 01 and 02 ended at 12:29:53 JST with ten eligible
-trials per route. Both sides of block 01 are now complete.
+The collection alternated database activations. The original PostgreSQL
+Run and Worker registrations were reused. Each completed block supplied
+five matched trials per route.
 
-The second SQLite activation reached readiness at 12:30:26.837 JST
-after a 0.87 s switch. The SQLite side of blocks 02 and 03 ended at
-12:33:10 JST with ten eligible trials per route. Blocks 01 and 02
-have both database sides, with ten matched pairs per route.
+| Activation after the initial SQLite block | Reported time to readiness | Comparison blocks collected |
+| --- | ---: | --- |
+| First return to PostgreSQL | 0.85 s | 01 and 02, ten eligible trials per route |
+| Second SQLite activation | 0.87 s | 02 and 03, ten eligible trials per route |
+| Second return to PostgreSQL | 0.84 s | 03 and 04, ten eligible trials per route |
+| Final SQLite activation | 0.79 s | 04, five eligible trials per route |
 
-The second return to PostgreSQL reached readiness at 12:33:45.700 JST
-after a 0.84 s switch. Its side of blocks 03 and 04 ended at 12:36:21
-JST with ten eligible trials per route. Three blocks, with 15 matched
-pairs per route, now have both database sides.
-
-The final SQLite activation reached readiness at 12:37:05.555 JST
-after a 0.79 s switch. Its side of block 04 finished at 12:38:51 JST.
 All four blocks completed, with 20 matched pairs per route. Each
 database and route also retained 20 A/A pairs. The measured cohorts
 contain 240 eligible trials in total. The two excluded A/A attempts
@@ -426,8 +411,7 @@ Both test Runs ended with zero open Assignments and zero pending
 Deliveries. Test Worker registrations were revoked in both Ledgers.
 Local evidence was archived before the fixture directories and
 terminal sessions were removed. The ordinary Claude Code installations
-were verified before and after cleanup. The server operator reported
-removing the isolated listener and test resources at 12:43 JST.
+were verified before and after cleanup. The isolated listener and test resources were removed.
 
 The nine timestamped server logs matched their published checksums.
 They record process startup, Worker connections, and server shutdown.
