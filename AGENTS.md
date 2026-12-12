@@ -48,7 +48,12 @@ users can follow it without environment overrides or manual workarounds.
   context, such as the selected Run, for routine actions. Guard rare,
   hard-to-reverse actions at the point where they take effect. Report what
   actually ran, including failures and skips. Label checks you only inspected
-  as unexecuted.
+  as unexecuted. Record measurements, rehearsals, and live observations under
+  `docs/experiments/<topic>/` and update the
+  [decision index](docs/experiments/decisions/README.md) in the same change.
+  Preserve adopted, declined, and deferred approaches and failed attempts.
+  A candidate can ship only when its experiment and verification records
+  and decision index entries are complete.
 
 ## Read before starting
 

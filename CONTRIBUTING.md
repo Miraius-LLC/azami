@@ -45,6 +45,7 @@ git push -u origin clarify-setup-docs
 On GitHub, open a pull request from your branch to `develop` in the Azami
 repository. Explain what changed and why, link the relevant issue, OpenSpec
 proposal, or ADR when one exists, and include the checks you ran.
+Include the [experiment or verification record and decision index update](docs/experiments/README.md#experiment-contract) in the same change, including declined and deferred approaches and failed attempts.
 
 ### Design and review
 
