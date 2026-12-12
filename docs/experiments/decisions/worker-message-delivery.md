@@ -116,8 +116,8 @@ synchronous hook execution. Azami receives `UserPromptSubmit` with a
 matching Delivery frame and observed session ID to record
 `agent_hook / turn_started`. If the seat identity is pending, the
 operator completes one turn and refreshes the pane listing before
-retrying. The startup timing agrees with both paths. This check covered
-the interactive route. See [the Codex turn](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/core/src/session/turn.rs#L356-L396),
+retrying. The source order is consistent with seating recovery. This
+check covered the interactive route. See [the Codex turn](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/core/src/session/turn.rs#L356-L396),
 [hook execution](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/core/src/hook_runtime.rs#L143-L207),
 and [seating recovery](../../getting-started.md#start-a-formation-run).
 

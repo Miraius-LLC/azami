@@ -72,9 +72,11 @@ The probe patches and runner use the
 
 The CLI smoke fixture added in commit `a4c96764` creates one committed
 Report, drops its reply, then separately exercises a terminal HTTP 504
-and a client-side deadline on retry. It checks that the retry command
-keeps the original command ID and tells the caller to supply the same
-body, and that history contains one Report. See the
+and a client-side deadline on retry. Both cases check that the retry
+command keeps the original command ID. History contains one Result
+Report for that ID alongside a separate Progress Report. The
+`report_retry_diagnostic_requires_the_original_stdin` test separately
+checks the instruction to supply the original body. See the
 [CLI smoke tests](../../../apps/azami/tests/cli_smoke.rs).
 The [live replacement](../formation/live-formation-with-server-replacement.md#report-retry-during-a-live-replacement)
 exercised an initial SubmitReport during an outage.

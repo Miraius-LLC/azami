@@ -2,8 +2,10 @@
 
 ## Conditions
 
-A v0.0.2 audit used commit `5b1e5050` and a disposable PostgreSQL 19
-database. The [CLI smoke fixture](../../../apps/azami/tests/cli_smoke.rs)
+The December 12, 2026 audit at commit `5b1e5050` used
+`cargo xtask check --postgres` with a disposable PostgreSQL 19.0
+database. The retained result does not specify the OS or concurrent
+load for this attempt. The [CLI smoke fixture](../../../apps/azami/tests/cli_smoke.rs)
 exercises removal of unresolved Delivery input with
 `azami run abandon-input` under a 1,200 ms client unary deadline.
 
