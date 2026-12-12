@@ -16,3 +16,12 @@ The server now closes those subscriptions when shutdown begins, as described
 in the [central server deployment design](../../../openspec/changes/define-central-server-deployment/design.md).
 The two-second request drain remains the upper limit for in-flight requests.
 The historical comparison describes the earlier subscription behavior.
+
+## Trial evidence
+
+The [trial record](../server/server-replacement-drain.md#trial-record)
+provides the code and fixture lines, A/B build revisions, machine
+conditions, paired results, and log digests for this adoption. The
+subsequent subscription-close change `c59a8b75` is outside those
+cohorts. The separate PostgreSQL Report verification timeout and
+fresh retry are recorded with their own digests.

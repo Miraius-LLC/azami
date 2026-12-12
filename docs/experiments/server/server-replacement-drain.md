@@ -153,6 +153,17 @@ The measurement logs have the following SHA-256 digests.
 | ab-sqlite | `7b02af442b0f48944b7bb2ce4b59b9b11db7d47a69d31f5eeea11caecd67a2cc` |
 | ab-pg19 | `4e13af512014fe6c88828fb288b4a35a72715256f25fa962ec3cb46112fc8581` |
 
+### Trial record
+
+The 2026-12-11 decision concerns process replacement before
+`c59a8b75` added explicit Delivery subscription closure at shutdown.
+The two-second drain remains the request grace limit. The test does
+not give the replacement duration of the later implementation.
+
+| Method and outcome | Target | Baseline and candidate | Machine conditions | Result and sampling | Reason | Machine dependence | Original evidence (SHA-256) | Restart condition |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Paired 9 s versus 2 s graceful replacement with and without a live Worker subscription; **Adopted**. | `apps/server/src/lib.rs:45,603–607` and `apps/azami/tests/worker_receipts.rs:342` at the measured builds. | Source baseline `449b1a77`. A `2790dc28`; B `46518511`. | Shared Linux host. VM status and CPU affinity were not recorded. Linux x86-64, Ryzen 9 9955HX, 32 logical CPUs, two Tokio workers per server, disposable local databases. One-minute loads at setup were 99.38 for A/A and 65.61 for A/B. No concurrent work was started by the fixture. | Signal to readiness, ms. Two A/A and two A/B pairs per database and subscription condition. Largest A/A pair difference 105 ms. Open-subscription A→B medians: SQLite 9055→2064; PostgreSQL 9197→2102. Idle medians: SQLite 46.5→45; PostgreSQL 105.5→105. See the sample table for each slot. | Open-stream gains exceeded 5000 ms and the A/A spread in both databases. The final recovery checks passed. The first PostgreSQL Report attempt timed out before replacement and was retained separately. | Undetermined outside this host and workload. The former hold-open behavior was directly observed. | The four measurement-log digests are listed above and were rechecked. Recovery evidence below has separate digests. | Adopted. Revisit with the same fixture if acceptance fails, a held stream is unobserved, or paired A/A variation exceeds 500 ms. |
+
 ### Recovery verification and decision
 
 With the two-second grace, run the same three recovery contracts on
@@ -179,6 +190,17 @@ and recovery contracts exercised above. Keep the outer shutdown budget
 and Ledger reader retirement behavior. The loopback fixture isolates
 drain from the two-host TLS acceptance and from end-to-end deployment
 time.
+
+The verification and timing logs have separate digests. The initial
+PostgreSQL verification includes the timeout before replacement.
+
+| Verification evidence | SHA-256 |
+| --- | --- |
+| SQLite Delivery | `928b064c12d0c99b867f783423b41587eac76512eebbd3e9ae69ecd762a6db2f` |
+| SQLite Receipt | `bd98bfa91404ce101baf9e6130ee2c8ea229d186777594cba9ec7e35e1b532c8` |
+| SQLite Report | `ff2729fb62a89b517dc3edefe46b1b229db09686400b5432661d44ae1d55aa3a` |
+| Initial PostgreSQL verification | `5fb4e2022005393bf9e2ea324ad7a3fd443f08b69ad0a0b44d9f98038dc26d5a` |
+| Fresh PostgreSQL Report | `b23d3de2c5da8927f2598341b5e4aeac36d6203577512be585f932fdb21b9a8e` |
 
 The fixture stopped and reaped its child processes, released its
 temporary listener ports and SQLite files, and the isolated PostgreSQL
