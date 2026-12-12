@@ -86,3 +86,61 @@ Cleanup removed the disposable checkout, tap, kegs, and HOME after
 verifying the checksums of the archived results and Ledger backup.
 The normal Claude launcher resolved to the same executable before and
 after cleanup.
+
+## Live Delivery and Receipt follow-up
+
+A second Apple Silicon trial used the same official v0.0.1 keg and
+an isolated Homebrew prefix and local tap. The v0.0.2 candidate came
+from a local version-only commit, `5f9674a57ad953f7451621b1f4aa072478fec062`,
+based on `80ab5e6f350d1754a97f8bcd0cfed49af6ba1740`. The commit and tap
+stayed local. One `brew upgrade` took 139.974 s and exited 0. The
+launcher reported `azami 0.0.2`. The upgraded Server opened the same
+SQLite Ledger and the installed Worker registered and connected.
+
+| Agent | Delivery | Observation |
+| --- | --- | --- |
+| Codex | `delivery:brew-live-codex-path` | One exact response and one matching `turn_started` Receipt with `agent_hook` provenance. |
+| Claude Code 2.1.346 | `delivery:brew-live-claude-receipt` | One exact response and one matching `turn_started` Receipt with `agent_hook` provenance. |
+
+The operator signed in to Codex and approved the fixture hooks when
+Codex displayed its review prompt. That prompt followed the addition
+of the Herdr integration. Codex showed no further trust prompt during
+the successful Delivery. The first Delivery was deferred as
+`no_eligible_native_route` without input. Adding Codex to the fixture
+Worker's command path and restarting that Worker enabled the route
+for the next Run.
+
+Claude Code's OAuth login failed twice with the isolated HOME. The
+operator unlocked the login Keychain and signed in with the normal
+HOME and an isolated `CLAUDE_CONFIG_DIR`. The new Keychain item was
+`Claude Code-credentials-4e4fafc1`. The modification timestamp of the
+normal `Claude Code-credentials` item predated the fixture login and
+stayed the same through cleanup.
+
+The original Claude Delivery, `delivery:brew-live-claude`, remained
+`handoff_outcome_unknown` with no observed response, approval dialog,
+or Receipt. The fixture kept that outcome and never resent the Delivery.
+In a separate diagnostic Run after restarting Claude in the same pane
+with `crossSessionInbound` set to `accept`, Claude logged
+`session_id mismatch` and dropped the input. The submitted ID matched
+Herdr's reported ID, while the Claude PID registry and socket agreed on
+a different ID. A fresh pane reported the same ID as the Claude
+registry and returned the exact response. The underlying reason for
+the stale Herdr identity in the reused pane remains unverified.
+
+As in the [earlier macOS trial](../formation/direct-tls-worker-acceptance.md#live-claude-code-delivery),
+setting `XDG_RUNTIME_DIR` on Claude Code moved the socket out of the
+private `/tmp/cc-socks` directory checked by the Worker. Leave the
+Claude process on its default socket path and pass the fixture
+`XDG_RUNTIME_DIR` to the Receipt hook alone. An intermediate fresh-pane
+trial returned a response but had no Receipt because its fixture hook
+used the Codex-specific socket argument without a Codex home. With
+the environment set on the Claude hook and a fresh pane, the final
+Run produced both the response and Receipt in the table.
+
+Cleanup stopped the isolated Server, Worker, and Herdr session and
+removed the kegs, temporary tap, and fixture HOME. It verified the
+normal Claude launcher and the normal Claude and Codex settings
+against their baselines. The fixture Keychain item was retained for
+the operator to remove after review. The official v0.0.2 formula
+upgrade is a separate post-publication check.
