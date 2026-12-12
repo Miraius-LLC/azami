@@ -648,7 +648,10 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn requires_a_matching_claude_registry_entry() {
-        use std::{fs, os::unix::net::UnixListener};
+        use std::{
+            fs,
+            os::unix::{fs::PermissionsExt, net::UnixListener},
+        };
 
         let dir = tempfile::tempdir_in("/tmp").unwrap();
         let pid = 42;
@@ -658,6 +661,7 @@ mod tests {
         let _other_listener = UnixListener::bind(&wrong_path).unwrap();
         let entries = dir.path().join("sessions");
         fs::create_dir(&entries).unwrap();
+        fs::set_permissions(&entries, fs::Permissions::from_mode(0o700)).unwrap();
         let record = entries.join("42.json");
 
         assert_eq!(
@@ -815,6 +819,7 @@ mod tests {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
         let registry = directory.path().join("sessions");
         fs::create_dir(&registry).unwrap();
+        fs::set_permissions(&registry, fs::Permissions::from_mode(0o700)).unwrap();
         fs::write(
             registry.join(format!("{pid}.json")),
             serde_json::json!({
