@@ -38,7 +38,7 @@ covers cross-machine Assignments and a
 For installation evidence, see the
 [release distribution rehearsal](docs/release/v0-0-2.md#release-distribution-rehearsal),
 [Homebrew rehearsal](docs/release/v0-0-2.md#homebrew-pre-release-rehearsal), and
-[post-upgrade Delivery and Receipt check](docs/experiments/config/homebrew-v002-version-upgrade-rehearsal.md#live-delivery-and-receipt-follow-up).
+[post-upgrade Delivery and Receipt check](docs/experiments/distribution/homebrew-v002-version-upgrade-rehearsal.md#live-delivery-and-receipt-follow-up).
 The [cross-machine Delivery measurements](docs/experiments/formation/cross-machine-delivery-latency.md#release-decision-inputs)
 record the observed latency and follow-up work.
 

@@ -1,12 +1,14 @@
 +++
 date = "2026-12-11"
 area = "CLI"
+topic = "cli"
+kind = "performance"
 title = "Reduce CLI runtime startup cost"
 status = "Adopted"
 experiment = "Compare synchronous help and version output, then a one-worker Tokio runtime for short-lived commands, against the current CLI."
 result = "With 30 A/B pairs per case, synchronous help and version saved 8.70–9.39% of instructions. One worker then saved 5.45% for config explain and 5.67% for status against an unavailable endpoint. Output and exits matched."
 reason = "Both changes exceeded the preregistered instruction threshold. Keep the default worker count for Server and Worker. Shared-machine elapsed-time variation limits timing claims."
-details = "[CLI runtime startup](../config/cli-runtime-startup.md)"
+details = "[CLI runtime startup](../cli/cli-runtime-startup.md)"
 +++
 
 ## Initial survey
@@ -48,7 +50,7 @@ comparison was inconclusive under its A/A variation criterion.
 
 ## macOS and Linux first-output follow-up
 
-The [first-output profile](../config/cli-runtime-startup.md#apple-silicon-first-output-profile)
+The [first-output profile](../cli/cli-runtime-startup.md#apple-silicon-first-output-profile)
 at `e3ef704` used 100 unprofiled timings and 200 profiler launches per
 command on each host. The Member reads took longer than Operator status
 on both hosts, but their local observation, credential exchange, and read

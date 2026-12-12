@@ -33,7 +33,7 @@ delivery outcomes and their evidence for reconciliation.
 4. Run the Worker and receipt hook against the dedicated Herdr session
    with a shared, short private runtime directory. Give Codex its own
    configuration and fresh login. Follow the
-   [Formation acceptance protocol](single-host-acceptance.md) for seating,
+   [Formation acceptance protocol](../formation/single-host-acceptance.md) for seating,
    Assignment delivery, and evidence. Use a synthetic prompt and apply
    the [Codex route limitation](../../adr/0004-delivery-and-state.md#known-limitations-in-v002)
    when selecting the test host.
@@ -173,7 +173,7 @@ receipt hooks.
 ## PostgreSQL 19 live delivery
 
 The first placement passed the PostgreSQL 19 part of the
-[second-machine Worker check](single-host-acceptance.md#second-machine-worker-acceptance).
+[second-machine Worker check](../formation/single-host-acceptance.md#second-machine-worker-acceptance).
 The reversed placement was not run with PostgreSQL. The earlier SQLite
 trials cover both placements. This trial used Azami revision `4a2eda16`
 on both hosts and replaced the procedure's SQLite Ledger with a

@@ -10,7 +10,7 @@ for the SQLite and PostgreSQL 19 procedures.
 See the release record for
 [single-host results](../../release/v0-0-2.md#single-host-acceptance-results)
 and [second-machine status](../../release/v0-0-2.md#second-machine-acceptance-status).
-The [direct TLS experiment record](direct-tls-worker-acceptance.md)
+The [direct TLS experiment record](../worker/direct-tls-worker-acceptance.md)
 contains the SQLite and PostgreSQL 19 evidence.
 
 ## Fixture and recording
@@ -790,9 +790,9 @@ evidence for Step 5.
 
 ## Second-machine Worker acceptance
 
-The [direct TLS experiment](direct-tls-worker-acceptance.md) records
+The [direct TLS experiment](../worker/direct-tls-worker-acceptance.md) records
 successful SQLite runs in both placements and the successful
-[PostgreSQL 19 first placement](direct-tls-worker-acceptance.md#postgresql-19-live-delivery).
+[PostgreSQL 19 first placement](../worker/direct-tls-worker-acceptance.md#postgresql-19-live-delivery).
 The v0.0.2 release criterion requires SQLite with the server and Worker
 roles exchanged between machines, plus PostgreSQL 19 in the first
 placement.

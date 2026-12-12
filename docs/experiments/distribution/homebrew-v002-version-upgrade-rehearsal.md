@@ -126,7 +126,7 @@ a different ID. A fresh pane reported the same ID as the Claude
 registry and returned the exact response. The underlying reason for
 the stale Herdr identity in the reused pane remains unverified.
 
-As in the [earlier macOS trial](../formation/direct-tls-worker-acceptance.md#live-claude-code-delivery),
+As in the [earlier macOS trial](../worker/direct-tls-worker-acceptance.md#live-claude-code-delivery),
 setting `XDG_RUNTIME_DIR` on Claude Code moved the socket out of the
 private `/tmp/cc-socks` directory checked by the Worker. Leave the
 Claude process on its default socket path and pass the fixture

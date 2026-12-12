@@ -8,12 +8,17 @@ adopted, declined, put on hold, or is in progress.
 
 | Topic | Records |
 | --- | --- |
-| [Checks](check/) | Workspace checks, build costs, test binaries, and CI caching. |
-| [Client](client/) | Latency of the shared Connect client. |
-| [Configuration and CLI](config/) | Configuration loading, CLI presentation, installation, and runtime startup. |
-| [Formation](formation/) | Run replay, delivery acceptance, and agent identity. |
-| [Server and Workers](server/) | Startup, Worker connection and recovery, pane observation, and seating. |
-| [Storage](storage/) | SQLite ledger append, reads, and replay. |
+| [Checks](check/README.md) | Workspace checks, build costs, test binaries, and CI caching. |
+| [Client](client/README.md) | Latency of the shared Connect client. |
+| [CLI](cli/README.md) | CLI presentation and runtime startup. |
+| [Configuration](config/README.md) | Shared configuration loading. |
+| [Distribution](distribution/README.md) | Release archive, installation, and upgrade rehearsals. |
+| [Formation](formation/README.md) | Run replay, delivery acceptance, and agent identity. |
+| [Herdr](herdr/README.md) | Host-provider observation and native agent session identity. |
+| [Protocol](protocol/README.md) | Worker connection and observation wire contracts. |
+| [Server](server/README.md) | Startup, replacement, and server-side recovery and projection. |
+| [Worker](worker/README.md) | Enrollment, connection recovery, local binding, and observation continuity. |
+| [Storage](storage/README.md) | SQLite ledger append, reads, and replay. |
 | [Decisions](decisions/README.md) | Individual records for improvement proposals and their outcomes. |
 | [Improvements](improvements/README.md) | Entry point for finding prior work by decision status. |
 
@@ -28,6 +33,11 @@ afterward. Keep failed, interrupted, and inconclusive trials. If the
 plan changes after collection starts, record the change and keep the
 original cohort identifiable. See [ADR 0005](../adr/0005-storage-and-speed.md#distribution-and-performance)
 for guidance on selecting a workload.
+
+Use this order in completed records: **Preregistration**, **Conditions**,
+**Results**, **Decision**, and **Revisit conditions**. For a rehearsal or
+diagnosis, record the verification result and keep only applicable
+sections. Preserve anchor IDs when reorganizing an existing record.
 
 Record measurements, rehearsals, and live observations under
 `docs/experiments/<topic>/`. Preserve adopted, declined, and deferred
@@ -120,11 +130,14 @@ Start the file with TOML front matter between lines containing only
 +++
 date = "2026-12-07"
 area = "Checks"
+topic = "check"
+kind = "performance"
 title = "Example check improvement"
 status = "On hold"
 experiment = "Describe the approach, affected file:line, baseline, and conditions."
 result = "Performance: not measured."
-reason = "Revisit when the workload has a representative fixture."
+reason = "The available fixture does not represent the workload."
+revisit_when = "A representative fixture is available."
 +++
 ```
 
@@ -135,6 +148,23 @@ sample counts, and the rationale or condition for revisiting. Use
 Run `cargo xtask decisions` to preview the table. Run
 `cargo xtask decisions --write` and include the refreshed index in the
 same change as the decision records it describes.
+
+Use `topic` for a folder name from the [topic index](#topic-index). The
+generator uses it to place the decision in the corresponding topic page.
+Use `kind` for `performance`, `correctness`, `operations`, `baseline`,
+`verification`, `diagnosis`, `reproducibility`, or `design`. The `area`
+field remains the display label in the decision table. Historical records
+without a `topic` still appear in the global table.
+
+Record comparison conditions under **Conditions** in an experiment. If
+the decision itself is the evidence record, capture its conditions under
+`[evidence]` in its TOML front matter. The fields are `baseline` and
+`candidate` for measured commits, `environment` for a public description,
+`samples` for counts with units, `aa_spread` for the observed baseline
+spread and statistic, and `sha256` for the digest of the named evidence.
+Omit fields that do not apply. Link tracked raw data or the detailed
+experiment in `details`. Give a declined or deferred proposal a
+`revisit_when` field when a specific condition is known.
 
 ## Measurement index
 
@@ -147,9 +177,9 @@ tracked in the repository.
 | Checks | [Workspace check latency](check/workspace-check-latency-v0-0-1.md), [Apple Silicon workspace check](check/apple-silicon-macos-workspace-check.md), [limited debug information](check/limited-development-debug-info.md) | Check time, developer wait, macOS verification, and build profile effects. |
 | Checks | [Storage test binaries](check/storage-integration-test-binaries.md), [Rust cache policy](check/shared-rust-cache-policy.md) | Test build cost and CI cache behavior. [Test binary samples](check/storage-integration-test-binaries.csv). |
 | Client | [Connect client latency](client/connect-latency.md) | Shared client timings. [Samples](client/connect-latency-samples.csv). |
-| Configuration and CLI | [CLI presentation](config/cli-presentation-startup.md), [CLI runtime](config/cli-runtime-startup.md), [shared configuration](config/shared-config-startup.md), [Homebrew upgrade rehearsal](config/homebrew-v002-upgrade-rehearsal.md) | Startup, installation, and output checks. [Presentation samples](config/cli-presentation-startup-samples.csv). |
-| Formation | [Formation acceptance](formation/single-host-acceptance.md), [timing procedure](formation/single-host-acceptance-timings.md), [direct TLS acceptance](formation/direct-tls-worker-acceptance.md) | Command, delivery, and deployment acceptance conditions. Consult the records for observed coverage. |
-| Server | [SQLite startup](server/sqlite-startup-baseline.md), [provider latency](server/plugin-host-provider-latency.md) | Server start and readiness, and provider call overhead. |
+| Configuration and CLI | [CLI presentation](cli/cli-presentation-startup.md), [CLI runtime](cli/cli-runtime-startup.md), [shared configuration](config/shared-config-startup.md), [Homebrew upgrade rehearsal](distribution/homebrew-v002-upgrade-rehearsal.md) | Startup, installation, and output checks. [Presentation samples](cli/cli-presentation-startup-samples.csv). |
+| Formation | [Formation acceptance](formation/single-host-acceptance.md), [timing procedure](formation/single-host-acceptance-timings.md), [direct TLS acceptance](worker/direct-tls-worker-acceptance.md) | Command, delivery, and deployment acceptance conditions. Consult the records for observed coverage. |
+| Server | [SQLite startup](server/sqlite-startup-baseline.md), [provider latency](herdr/plugin-host-provider-latency.md) | Server start and readiness, and provider call overhead. |
 | Storage | [SQLite ledger baseline](storage/sqlite-ledger-baseline.md), [ledger reads during replay](storage/ledger-replay-read.md) | Append, read, and replay costs. [Replay samples](storage/fixtures/ledger-replay/samples.csv). |
 
 ### Planned measurements

@@ -13,7 +13,7 @@
 | Install or remove agent receipt hooks | [Delivery receipt hooks](architecture/agent-and-shell-integration.md#delivery-receipt-hooks) |
 | Find a version's scope, acceptance status, and upgrade guidance | [v0.0.2 release record](release/v0-0-2.md) · [v0.0.1 release record](release/v0-0-1.md) |
 | Plan work for a release | [v0.0.2 roadmap](roadmap/v0-0-2.md) · [v0.0.3 roadmap](roadmap/v0-0-3.md) |
-| Run or reproduce Formation acceptance checks | [Single-host procedure](experiments/formation/single-host-acceptance.md) · [Direct TLS trials](experiments/formation/direct-tls-worker-acceptance.md) |
+| Run or reproduce Formation acceptance checks | [Single-host procedure](experiments/formation/single-host-acceptance.md) · [Direct TLS trials](experiments/worker/direct-tls-worker-acceptance.md) |
 | Look up an Azami term | [Context glossary](../CONTEXT.md) |
 | Understand a design decision and its trade-offs | [Architecture decision records](adr/README.md) |
 | Look up the contracts for Runs, Delivery, and Integration | [Run lifecycle](../openspec/changes/establish-formation-run-lifecycle/specs/formation-run-lifecycle/spec.md) · [Message Delivery](../openspec/changes/add-message-delivery/specs/message-delivery/spec.md) · [Formation and Integration](adr/0008-separate-formation-from-integration.md) |
