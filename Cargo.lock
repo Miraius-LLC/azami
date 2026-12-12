@@ -307,7 +307,7 @@ dependencies = [
 
 [[package]]
 name = "azami"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "azami-application",
  "azami-cli",
@@ -330,7 +330,7 @@ dependencies = [
 
 [[package]]
 name = "azami-agent-runtime"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "serde",
  "thiserror",
@@ -339,7 +339,7 @@ dependencies = [
 
 [[package]]
 name = "azami-application"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "azami-formation",
  "azami-storage",
@@ -350,7 +350,7 @@ dependencies = [
 
 [[package]]
 name = "azami-cli"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "azami-client",
  "azami-config",
@@ -364,7 +364,7 @@ dependencies = [
 
 [[package]]
 name = "azami-client"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "axum",
  "azami-origin",
@@ -387,7 +387,7 @@ dependencies = [
 
 [[package]]
 name = "azami-config"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "azami-origin",
  "getrandom 0.4.3",
@@ -405,14 +405,14 @@ dependencies = [
 
 [[package]]
 name = "azami-core"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "azami-plugin",
 ]
 
 [[package]]
 name = "azami-formation"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "proptest",
  "serde",
@@ -423,7 +423,7 @@ dependencies = [
 
 [[package]]
 name = "azami-i18n"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "fluent-bundle",
  "fluent-syntax",
@@ -433,15 +433,15 @@ dependencies = [
 
 [[package]]
 name = "azami-mcp"
-version = "0.0.1"
+version = "0.0.2"
 
 [[package]]
 name = "azami-message"
-version = "0.0.1"
+version = "0.0.2"
 
 [[package]]
 name = "azami-origin"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "http",
  "thiserror",
@@ -450,11 +450,11 @@ dependencies = [
 
 [[package]]
 name = "azami-plugin"
-version = "0.0.1"
+version = "0.0.2"
 
 [[package]]
 name = "azami-plugin-herdr"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "azami-plugin",
  "proc_pidinfo",
@@ -469,7 +469,7 @@ dependencies = [
 
 [[package]]
 name = "azami-protocol"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "buffa",
  "buffa-types",
@@ -481,7 +481,7 @@ dependencies = [
 
 [[package]]
 name = "azami-server"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "axum",
  "axum-server",
@@ -507,7 +507,7 @@ dependencies = [
 
 [[package]]
 name = "azami-storage"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "azami-formation",
  "hex",
@@ -525,11 +525,11 @@ dependencies = [
 
 [[package]]
 name = "azami-web"
-version = "0.0.1"
+version = "0.0.2"
 
 [[package]]
 name = "azami-worker"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "azami-agent-runtime",
  "azami-client",
@@ -3984,7 +3984,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "serde",
  "serde_json",
