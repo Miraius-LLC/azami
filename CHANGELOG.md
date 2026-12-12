@@ -4,7 +4,52 @@
 
 ## Unreleased
 
-### Upgrading from v0.0.1
+## 2026-12
+
+These December 6–7 development entries describe the
+[v0.0.1 baseline](docs/release/v0-0-1.md).
+
+- **Reduce development build work**: Set `debug = 1` for the development profile. Keep the existing Rust cache policy in CI after comparing it with a shared key.
+
+- **Update serde_json for security fixes**: Use serde_json 1.0.157 in builds from the locked dependencies.
+
+- **Define the public plugin hook contract**: Register server-start callbacks using the `azami-plugin` crate.
+
+- **Expose server metrics on loopback**: Scrape readiness and ledger reachability counters from the local health listener.
+
+- **Reject credentials before writing ledger events**: Reject events containing recognized credentials and omit the submitted text from the error.
+
+- **Reduce SQLite ledger replay overhead**: Decode selected columns by position to reduce the work of reading events before replay.
+
+- **Publish release archives and checksums**: Download the Azami executable for x86-64 Linux or Apple silicon macOS and verify its SHA-256 checksum.
+
+- **Validate ledger migrations before startup**: Inspect ledger metadata before writing, apply eligible migrations, and report when a migration needs explicit execution.
+
+- **Freeze the v1 ledger payload**: Store a versioned event payload so the SQLite ledger can read existing lifecycle events as the domain types evolve.
+
+- **Make SQLite command retries idempotent**: Return the original result for a matching command ID and report a conflict when the ID is reused for different work.
+
+- **Check server readiness against the ledger**: Report ready after database initialization and verify ledger reachability on subsequent probes.
+
+- **Keep the API port consistent in Compose**: Use the configured API port inside and outside the container.
+
+- **Report stable CLI failures**: Return distinguishable failure codes and exit statuses for server startup, readiness, and migration.
+
+- **Persist and replay Formation lifecycle events**: Store Run, Member, and Assignment lifecycle events in SQLite and rebuild state in ledger order.
+
+- **Model Assignment handover**: Transfer an open Assignment explicitly and preserve its history as a seat changes hands.
+
+- **Parse versioned Formation files**: Define roles, a coordinator, and assignment defaults in TOML with source diagnostics for invalid input.
+
+- **Add the central server container**: Run the server in the reference Docker Compose deployment with PostgreSQL.
+
+- **Assemble one Azami executable**: Use one command line for server startup, migration, and help.
+
+- **Connect to SQLite and PostgreSQL**: Use one configured database per deployment, including a direct PostgreSQL connection for Supabase.
+
+### 0.0.2 (2026-12-12)
+
+#### Upgrading from v0.0.1
 
 - The server no longer automatically reads `.azami/config.toml` from the
   working directory. Before upgrading a deployment that relied on that
@@ -28,7 +73,7 @@
   tap still uses SSH, follow the [Homebrew upgrade instructions](docs/getting-started.md#use-homebrew)
   to switch it to HTTPS.
 
-### Server operations
+#### Server operations
 
 - The server now allows up to 2 seconds to drain in-flight requests during
   shutdown, down from 9 seconds. The
@@ -43,7 +88,7 @@
   the container publishes on a specific host address, start it only after
   that address is assigned, then confirm readiness after a host reboot.
 
-### Formation
+#### Formation
 
 - Inspect the Herdr panes reported by enrolled Workers
   with `azami run panes` before starting a Run. Use `azami run start`
@@ -104,7 +149,7 @@
   can show the earliest time to abandon input. End the Run separately with
   `azami run end` once it meets the closure conditions.
 
-### Workers and agent hooks
+#### Workers and agent hooks
 
 - Workers automatically reconnect and resume their Delivery subscriptions
   after server replacement. The server now closes Delivery subscriptions
@@ -187,7 +232,7 @@
   reader prevents a Delivery event from being recorded. The Worker logs the
   refusal and continues handling later deliveries and receipts.
 
-### CLI and configuration
+#### CLI and configuration
 
 - Display help and version information without starting the asynchronous
   runtime. Short-lived commands such as `azami config explain` and
@@ -214,14 +259,14 @@
   and update through the original installation channel. See
   [installation and updates](docs/conventions/cli.md#installation-and-updates).
 
-### Distribution
+#### Distribution
 
 - The release workflow publishes GitHub artifact attestations for the
   public Linux and macOS archives. Use `gh attestation verify` to verify an
   archive's build provenance against the release workflow and tag. See
   [release asset verification](docs/release.md#release-assets).
 
-### Fixes
+#### Fixes
 
 - Linux and macOS release archives now include third-party license texts
   and notices that were missing from the v0.0.1 archives.
@@ -269,7 +314,7 @@
   back before returning the error, releasing the write lock for the next
   operation.
 
-### Documentation and development
+#### Documentation and development
 
 - The [README](README.md#one-formation-across-many-machines) shows how
   Workers on several machines join one Formation through a shared Ledger
@@ -294,56 +339,13 @@
   attempts and baseline-only observations, and ship each decision with its
   matching [generated index entry](docs/experiments/improvements/README.md).
 
-### Known limitations
+#### Known limitations
 
 - Codex native delivery passes the Message body and correlation token
   in process arguments. Other OS users on the same host may see both
   with `ps`. Do not use this route on hosts shared with other OS users.
 
-## 2026-12
-
-These December 6–7 development entries describe the
-[v0.0.1 baseline](docs/release/v0-0-1.md).
-
-- **Reduce development build work**: Set `debug = 1` for the development profile. Keep the existing Rust cache policy in CI after comparing it with a shared key.
-
-- **Update serde_json for security fixes**: Use serde_json 1.0.157 in builds from the locked dependencies.
-
-- **Define the public plugin hook contract**: Register server-start callbacks using the `azami-plugin` crate.
-
-- **Expose server metrics on loopback**: Scrape readiness and ledger reachability counters from the local health listener.
-
-- **Reject credentials before writing ledger events**: Reject events containing recognized credentials and omit the submitted text from the error.
-
-- **Reduce SQLite ledger replay overhead**: Decode selected columns by position to reduce the work of reading events before replay.
-
-- **Publish release archives and checksums**: Download the Azami executable for x86-64 Linux or Apple silicon macOS and verify its SHA-256 checksum.
-
-- **Validate ledger migrations before startup**: Inspect ledger metadata before writing, apply eligible migrations, and report when a migration needs explicit execution.
-
-- **Freeze the v1 ledger payload**: Store a versioned event payload so the SQLite ledger can read existing lifecycle events as the domain types evolve.
-
-- **Make SQLite command retries idempotent**: Return the original result for a matching command ID and report a conflict when the ID is reused for different work.
-
-- **Check server readiness against the ledger**: Report ready after database initialization and verify ledger reachability on subsequent probes.
-
-- **Keep the API port consistent in Compose**: Use the configured API port inside and outside the container.
-
-- **Report stable CLI failures**: Return distinguishable failure codes and exit statuses for server startup, readiness, and migration.
-
-- **Persist and replay Formation lifecycle events**: Store Run, Member, and Assignment lifecycle events in SQLite and rebuild state in ledger order.
-
-- **Model Assignment handover**: Transfer an open Assignment explicitly and preserve its history as a seat changes hands.
-
-- **Parse versioned Formation files**: Define roles, a coordinator, and assignment defaults in TOML with source diagnostics for invalid input.
-
-- **Add the central server container**: Run the server in the reference Docker Compose deployment with PostgreSQL.
-
-- **Assemble one Azami executable**: Use one command line for server startup, migration, and help.
-
-- **Connect to SQLite and PostgreSQL**: Use one configured database per deployment, including a direct PostgreSQL connection for Supabase.
-
-### 0.0.2 (2026-12-12)
+#### Commits
 
 - **📝 Index both SQLite startup diagnosis trials (2026-12-12)**: `530a77aa34e74a27545bccddebc6f23166dae0d6`
 - **📝 Record the SQLite startup deadline diagnosis (2026-12-12)**: `448ac850be3feb3208bb3ce37ca19c02c714844c`
