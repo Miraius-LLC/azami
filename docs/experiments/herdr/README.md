@@ -11,8 +11,18 @@ Experiments for the host provider in `plugins/herdr`.
 
 <!-- Generated topic decisions -->
 
-## Adopted
+## On hold
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-12 | Wall | Read the macOS Claude process environment with sysinfo | Adopted | Use a maintained safe API for the target PID, with default features disabled and only the macOS system feature enabled. | [Record](../decisions/macos-claude-process-environment.md) |
+| 2026-12-12 | Wall | Measure the macOS plugin build cost of sysinfo | On hold | The API was selected for correctness. A single build per variant gives no estimate of timing variation. | [Record](../decisions/macos-claude-process-environment.md#dependency-and-build-cost) |
+| 2026-12-11 | Latency | Check the macOS code-signature verification budget | On hold | A single successful 12.603 ms check establishes a local reference against the one-second timeout. | [Record](../decisions/macos-claude-process-identity.md#signature-verification-timing) |
+| 2026-12-08 | Latency | Provider snapshot and fake guarded handoff baseline | On hold | A fake peer provides a local reference only; it does not measure native input or Worker-to-server transfer. | [Record](../herdr/plugin-host-provider-latency.md#trial-snapshot-and-handoff) |
+| 2026-12-08 | Latency | Fixed Worker and provider reference fixtures | On hold | The three boundaries use different fixtures and the earlier provider run had a different load. Neither adding them nor comparing the runs gives a measured improvement. | [Record](../herdr/plugin-host-provider-latency.md#trial-worker-provider-fixtures) |
+
+## Revisit conditions
+
+- **Measure the macOS plugin build cost of sysinfo** — Repeat the two locked archive variants with matching target and registry state and measure wall time against a preregistered threshold. ([Record](../decisions/macos-claude-process-environment.md#dependency-and-build-cost))
+- **Check the macOS code-signature verification budget** — Repeat the same codesign command and child fixture before comparing elapsed times or attributing any effect on Delivery. ([Record](../decisions/macos-claude-process-identity.md#signature-verification-timing))
+- **Provider snapshot and fake guarded handoff baseline** — Run the same one-pane subscription or matching fake guard serially under controlled load. Preregister a smallest worthwhile delta for each boundary, collect A/A, and compare a candidate only if pane/acknowledgment checks still pass. ([Record](../herdr/plugin-host-provider-latency.md#trial-snapshot-and-handoff))
+- **Fixed Worker and provider reference fixtures** — Repeat each original fixture in isolation; establish its A/A spread and preregister a per-boundary threshold before A/B. For real provider and server behavior, measure separately under Worker latency tasks. ([Record](../herdr/plugin-host-provider-latency.md#trial-worker-provider-fixtures))

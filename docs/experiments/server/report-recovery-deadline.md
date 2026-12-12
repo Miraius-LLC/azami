@@ -1,3 +1,35 @@
++++
+[[trials]]
+date = "2026-12-12"
+topic = "server"
+trial_kind = "latency"
+title = "Initial macOS SQLite lost-reply collection"
+status = "Unmeasurable"
+reason = "A successful CLI exit did not establish an observed timing boundary."
+anchor = "trial-initial-lost-reply"
+revisit_when = "Preserve the same command ID and body. Re-run both revisions with the same corrected collector, as in the separate retry below."
+
+[[trials]]
+date = "2026-12-12"
+topic = "server"
+trial_kind = "latency"
+title = "Paired lost-reply recovery with SQLite on macOS"
+status = "On hold"
+reason = "Both invocations recovered the same Report. One pair is insufficient to characterize variance, even though the observed delta is below 100 ms."
+anchor = "trial-sqlite-lost-reply"
+revisit_when = "Repeat the fixed-body, fixed-ID recovery scenario under the primary low-load conditions. Investigate a median increase of at least 100 ms after availability above the A/A spread, and stop timing comparison for any identity, duplication, or CLI outcome mismatch."
+
+[[trials]]
+date = "2026-12-12"
+topic = "server"
+trial_kind = "latency"
+title = "Primary Linux lost-Report reply recovery cohorts"
+status = "On hold"
+reason = "Deferred before timing due to host load."
+anchor = "trial-linux-report-recovery"
+revisit_when = "Use the same lost-reply recovery input and entry point, one fixture at a time, the low-load gate, and the registered 100 ms and behavior criteria above."
++++
+
 # Report recovery across Server replacement
 
 ## Preregistered protocol
@@ -74,11 +106,11 @@ The measured 2026-12-12 recovery interval and the correctness fixture
 below address different questions. The fixture that injects a 504 or
 a local deadline does not provide timing evidence for this comparison.
 
-| Method and outcome | Target | Baseline and candidate | Machine conditions | Result and sampling | Reason | Machine dependence | Original evidence (SHA-256) | Restart condition |
+| Method and outcome | Target | Baseline and candidate | Machine conditions | Result and sampling | Reason | Machine dependence | Original evidence (SHA-256) | Revisit conditions |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Initial macOS SQLite lost-reply collection; **Unmeasurable**. | `apps/azami/tests/cli_smoke.rs:2301` at A. | A `099f1489`; no B sample in this attempt. Planned B `5e929567`. | Same macOS cross-check host. Separate per-attempt machine conditions were not recorded. | No completed A/A or A/B pairs. The baseline CLI returned success, but the collector missed the timing marker. | A successful CLI exit did not establish an observed timing boundary. | Undetermined. The failure concerned the collector, not a measured host effect. | Trial log `b9039d49e76a0c7a1a7984dc8b671b0c623e913f4c9bb8874c9b53e3a81af5fd`. | Preserve the same command ID and body. Re-run both revisions with the same corrected collector, as in the separate retry below. |
-| Paired lost-reply recovery with SQLite on macOS; **On hold**. | `apps/azami/tests/cli_smoke.rs:2301` at A and `apps/azami/tests/cli_smoke.rs:2421` at B. | A `099f1489`; B `5e929567`. Release test binary digests are listed above. | Apple M5 Pro, arm64 macOS 27.2.1, bundled SQLite, one-minute loads 4.46–6.17. The run used the same 18-logical-CPU host as the idle cross-check. VM status, CPU affinity, and co-resident workloads were not recorded. | One A/B pair, A/A: Not measured. Lost reply to completion 216.301→220.362 ms; Worker observation ready to completion 133.257→136.938 ms (+3.681 ms). | Both invocations recovered the same Report. One pair is insufficient to characterize variance, even though the observed delta is below 100 ms. | Undetermined outside this host, database, and fixture. | Journal `8e27eea959636b247bdce672fed4dd7ab9660dc4d36c6cb7ae62d8807661439f`; manifest `8a70ae55c159c118b050c532de81db489b513a69f6c2ae63e3a59db604d5462d`. | Repeat the fixed-body, fixed-ID recovery scenario under the primary low-load conditions. Investigate a median increase of at least 100 ms after availability above the A/A spread, and stop timing comparison for any identity, duplication, or CLI outcome mismatch. |
-| Primary Linux SQLite and PostgreSQL 19 cohorts; **On hold**. | `apps/azami/tests/cli_smoke.rs:2301` at A and `apps/azami/tests/cli_smoke.rs:2421` at B. | Planned A `099f1489`; B `5e929567`. | Shared x86-64 Linux. The registered low-load condition was unavailable; VM status and co-resident workloads were not recorded. | A/A and A/B: Not measured. Three A/A and four A/B pairs per backend were planned, with elapsed intervals in ms. | Deferred before timing due to host load. | Undetermined. | No primary measurement journal was produced. | Use the same lost-reply recovery input and entry point, one fixture at a time, the low-load gate, and the registered 100 ms and behavior criteria above. |
+| <a id="trial-initial-lost-reply"></a> Initial macOS SQLite lost-reply collection; **Unmeasurable**. | `apps/azami/tests/cli_smoke.rs:2301` at A. | A `099f1489`; no B sample in this attempt. Planned B `5e929567`. | Same macOS cross-check host. Separate per-attempt machine conditions were not recorded. | No completed A/A or A/B pairs. The baseline CLI returned success, but the collector missed the timing marker. | A successful CLI exit did not establish an observed timing boundary. | Undetermined. The failure concerned the collector, not a measured host effect. | Trial log `b9039d49e76a0c7a1a7984dc8b671b0c623e913f4c9bb8874c9b53e3a81af5fd`. | Preserve the same command ID and body. Re-run both revisions with the same corrected collector, as in the separate retry below. |
+| <a id="trial-sqlite-lost-reply"></a> Paired lost-reply recovery with SQLite on macOS; **On hold**. | `apps/azami/tests/cli_smoke.rs:2301` at A and `apps/azami/tests/cli_smoke.rs:2421` at B. | A `099f1489`; B `5e929567`. Release test binary digests are listed above. | Apple M5 Pro, arm64 macOS 27.2.1, bundled SQLite, one-minute loads 4.46–6.17. The run used the same 18-logical-CPU host as the idle cross-check. VM status, CPU affinity, and co-resident workloads were not recorded. | One A/B pair, A/A: Not measured. Lost reply to completion 216.301→220.362 ms; Worker observation ready to completion 133.257→136.938 ms (+3.681 ms). | Both invocations recovered the same Report. One pair is insufficient to characterize variance, even though the observed delta is below 100 ms. | Undetermined outside this host, database, and fixture. | Journal `8e27eea959636b247bdce672fed4dd7ab9660dc4d36c6cb7ae62d8807661439f`; manifest `8a70ae55c159c118b050c532de81db489b513a69f6c2ae63e3a59db604d5462d`. | Repeat the fixed-body, fixed-ID recovery scenario under the primary low-load conditions. Investigate a median increase of at least 100 ms after availability above the A/A spread, and stop timing comparison for any identity, duplication, or CLI outcome mismatch. |
+| <a id="trial-linux-report-recovery"></a> Primary Linux SQLite and PostgreSQL 19 cohorts; **On hold**. | `apps/azami/tests/cli_smoke.rs:2301` at A and `apps/azami/tests/cli_smoke.rs:2421` at B. | Planned A `099f1489`; B `5e929567`. | Shared x86-64 Linux. The registered low-load condition was unavailable; VM status and co-resident workloads were not recorded. | A/A and A/B: Not measured. Three A/A and four A/B pairs per backend were planned, with elapsed intervals in ms. | Deferred before timing due to host load. | Undetermined. | No primary measurement journal was produced. | Use the same lost-reply recovery input and entry point, one fixture at a time, the low-load gate, and the registered 100 ms and behavior criteria above. |
 
 ## Lost response after a committed Report
 

@@ -6,6 +6,16 @@ status = "Adopted"
 experiment = "Compare proc_pidinfo 0.1.4, libproc 0.15.0, and the existing standard library and nix APIs for reading process identity on macOS."
 result = "The workspace dependency audit passed. The isolated aarch64-apple-darwin graph added one lock entry for proc_pidinfo and eight for libproc. Performance was not measured."
 reason = "Use the published BSD process start time through a typed API that checks the full kernel response. Limit the dependency to macOS."
+
+[[trials]]
+date = "2026-12-11"
+topic = "herdr"
+trial_kind = "latency"
+title = "Check the macOS code-signature verification budget"
+status = "On hold"
+reason = "A single successful 12.603 ms check establishes a local reference against the one-second timeout."
+anchor = "signature-verification-timing"
+revisit_when = "Repeat the same codesign command and child fixture before comparing elapsed times or attributing any effect on Delivery."
 +++
 
 The Worker checks the socket peer's effective UID and PID using the existing

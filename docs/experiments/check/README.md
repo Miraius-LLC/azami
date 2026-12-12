@@ -41,6 +41,13 @@ Cross-workspace checks, CI, and build and test costs.
 | 2026-12-07 | Wall | Compare the optional compiler cache against the current check path | On hold | Benchmark the optional cache at fixed cache state and passing test identities before changing the default. | [Record](../decisions/compare-the-optional-compiler-cache-against-the-current-check-path.md) |
 | 2026-12-07 | Wall | Profile binding regeneration and the release tag guard | On hold | Profile first and preserve byte equality and pre-push assertions. | [Record](../decisions/profile-binding-regeneration-and-the-release-tag-guard.md) |
 | 2026-12-07 | Latency | Record admission and active check time separately before tuning scheduling | On hold | Start with low-effort timing instrumentation. Revisit scheduling with queue occupancy, active time, and fixed capacity. | [Record](../decisions/record-admission-and-active-check-time-separately-before-tuning-scheduling.md) |
+| Unknown | Wall | Cold and warm workspace checks across macOS and Linux | On hold | The host, load and test selection differed, limiting the comparison to baseline observations. | [Record](../check/apple-silicon-macos-workspace-check.md#timing-results) |
+
+## Stopped
+
+| Date | Category | Title | Decision | Reason | Details |
+| --- | --- | --- | --- | --- | --- |
+| Unknown | Wall | Initial Apple Silicon workspace check | Stopped | Nextest stopped after two failures, leaving 252 tests unrun. | [Record](../check/apple-silicon-macos-workspace-check.md#results) |
 
 ## Revisit conditions
 
@@ -49,3 +56,5 @@ Cross-workspace checks, CI, and build and test costs.
 - **Record admission and active check time separately before tuning scheduling** — Compare the shared check entry point at fixed scheduler capacity after measuring queue occupancy and active time separately. ([Record](../decisions/record-admission-and-active-check-time-separately-before-tuning-scheduling.md))
 - **Reuse workspace build outputs through Actions cache** — Not recorded ([Record](../decisions/reuse-workspace-build-outputs-in-actions.md))
 - **Share the Rust cache across CI jobs** — Revisit if default-branch and pull-request restore data show a material gap in cache hits. ([Record](../decisions/share-the-rust-cache-across-ci-jobs.md))
+- **Initial Apple Silicon workspace check** — Require both failed CLI tests to pass on macOS before collecting a complete workspace check. The subsequent comparison used the corrected revision. ([Record](../check/apple-silicon-macos-workspace-check.md#results))
+- **Cold and warm workspace checks across macOS and Linux** — Repeat matched revisions with the same cache and test selection and collect paired wall timings under controlled load. ([Record](../check/apple-silicon-macos-workspace-check.md#timing-results))

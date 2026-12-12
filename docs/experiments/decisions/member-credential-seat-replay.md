@@ -9,6 +9,7 @@ reason = "The reduction exceeded the registered 20 ms threshold on both backends
 details = "../storage/member-credential-writer-hold.md"
 topic = "storage"
 trial_kind = "latency"
+anchor = "trial-record"
 +++
 
 ## Trial record

@@ -20,6 +20,7 @@ struct Trial {
     reason: String,
     trial_kind: Kind,
     revisit_when: Option<String>,
+    anchor: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -82,25 +83,38 @@ fn invalid(path: &Path, message: impl std::fmt::Display) -> io::Error {
     )
 }
 
-fn read_trial(path: &Path) -> io::Result<Option<Trial>> {
+fn read_trials(path: &Path) -> io::Result<Vec<Trial>> {
     let content = fs::read_to_string(path)?;
     let mut lines = content.lines();
     if lines.next() != Some("+++") {
-        return Ok(None);
+        return Ok(Vec::new());
     }
 
     let mut header = String::new();
     for line in &mut lines {
         if line == "+++" {
-            let table: toml::Table =
+            let mut table: toml::Table =
                 toml::from_str(&header).map_err(|error| invalid(path, error))?;
-            if !table.contains_key("trial_kind") {
-                return Ok(None);
+            let single = table.contains_key("trial_kind");
+            let trials: Vec<Trial> = match (single, table.remove("trials")) {
+                (true, Some(_)) => {
+                    return Err(invalid(path, "use either a single trial or [[trials]]"));
+                }
+                (true, None) => vec![table.try_into().map_err(|error| invalid(path, error))?],
+                (false, Some(trials)) => trials.try_into().map_err(|error| invalid(path, error))?,
+                (false, None) => Vec::new(),
+            };
+            for trial in &trials {
+                if let Some(anchor) = &trial.anchor
+                    && (anchor.is_empty()
+                        || !anchor.bytes().all(|byte| {
+                            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'
+                        }))
+                {
+                    return Err(invalid(path, format!("invalid trial anchor '{anchor}'")));
+                }
             }
-            return table
-                .try_into()
-                .map(Some)
-                .map_err(|error| invalid(path, error));
+            return Ok(trials);
         }
         writeln!(header, "{line}").expect("writing to String cannot fail");
     }
@@ -122,25 +136,26 @@ fn collect_trials(
         } else if file_type.is_file()
             && path.extension().is_some_and(|extension| extension == "md")
             && entry.file_name() != "README.md"
-            && let Some(trial) = read_trial(&path)?
         {
             let relative = path
                 .strip_prefix(experiments)
                 .expect("scanning experiment directories");
-            if !topics.contains(&trial.topic) {
-                return Err(invalid(&path, format!("unknown topic '{}'", trial.topic)));
-            }
             let area = relative
                 .iter()
                 .next()
                 .expect("record has an area directory");
-            if area != "decisions" && area != trial.topic.as_str() {
-                return Err(invalid(
-                    &path,
-                    format!("topic '{}' differs from the record directory", trial.topic),
-                ));
+            for trial in read_trials(&path)? {
+                if !topics.contains(&trial.topic) {
+                    return Err(invalid(&path, format!("unknown topic '{}'", trial.topic)));
+                }
+                if area != "decisions" && area != trial.topic.as_str() {
+                    return Err(invalid(
+                        &path,
+                        format!("topic '{}' differs from the record directory", trial.topic),
+                    ));
+                }
+                records.push((relative.to_path_buf(), trial));
             }
-            records.push((relative.to_path_buf(), trial));
         }
     }
     Ok(())
@@ -154,13 +169,14 @@ fn cell(value: &str) -> String {
         .join("<br>")
 }
 
-fn record_link(path: &Path) -> String {
+fn record_link(path: &Path, anchor: Option<&str>) -> String {
     let relative = path
         .iter()
         .map(|part| part.to_string_lossy())
         .collect::<Vec<_>>()
         .join("/");
-    format!("[Record](../{relative})")
+    let fragment = anchor.map_or_else(String::new, |anchor| format!("#{anchor}"));
+    format!("[Record](../{relative}{fragment})")
 }
 
 fn render(intro: &str, records: &[(PathBuf, Trial)], topic: Option<&str>) -> String {
@@ -200,7 +216,7 @@ fn render(intro: &str, records: &[(PathBuf, Trial)], topic: Option<&str>) -> Str
                 cell(category),
                 cell(&trial.title),
                 cell(&trial.reason),
-                record_link(path),
+                record_link(path, trial.anchor.as_deref()),
             )
             .expect("writing to String cannot fail");
         }
@@ -226,7 +242,7 @@ fn render(intro: &str, records: &[(PathBuf, Trial)], topic: Option<&str>) -> Str
             "- **{}** — {} ({})",
             cell(&trial.title),
             cell(condition),
-            record_link(path)
+            record_link(path, trial.anchor.as_deref())
         )
         .expect("writing to String cannot fail");
     }
@@ -364,11 +380,76 @@ reason = "Observed"
         let root = tempfile::tempdir()?;
         let record = root.path().join("trial.md");
         fs::write(&record, "+++\ntrial_kind = \"correctness\"\n+++\n")?;
-        let error = read_trial(&record)
+        let error = read_trials(&record)
             .err()
             .expect("invalid performance front matter");
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         assert!(error.to_string().contains("trial.md"));
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_mixed_single_and_multiple_trial_forms() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let record = root.path().join("mixed.md");
+        fs::write(
+            &record,
+            "+++\ntrial_kind = \"latency\"\n[[trials]]\ntrial_kind = \"wall\"\n+++\n",
+        )?;
+        let error = read_trials(&record).err().expect("mixed trial metadata");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(
+            error
+                .to_string()
+                .contains("either a single trial or [[trials]]")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn renders_each_trial_in_a_shared_file_in_its_own_section() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let record = root.path().join("shared.md");
+        let rows = [
+            ("Declined", "comparison"),
+            ("Stopped", "warm-up"),
+            ("Unmeasurable", "collector"),
+        ];
+        let mut metadata = String::from("+++\n");
+        for (status, anchor) in rows {
+            writeln!(
+                metadata,
+                r#"[[trials]]
+date = "2026-12-12"
+topic = "cli"
+title = "{anchor}"
+status = "{status}"
+reason = "Observed"
+trial_kind = "latency"
+anchor = "{anchor}"
+revisit_when = "Use the same fixture."
+"#
+            )
+            .expect("writing to String cannot fail");
+        }
+        metadata.push_str("+++\n");
+        fs::write(&record, metadata)?;
+        let records: Vec<_> = read_trials(&record)?
+            .into_iter()
+            .map(|trial| (PathBuf::from("cli/shared.md"), trial))
+            .collect();
+        assert_eq!(records.len(), rows.len());
+        let central = render("# Index\n\n", &records, None);
+        let cli = render("# CLI\n\n", &records, Some("cli"));
+        for (status, anchor) in rows {
+            assert!(central.contains(&format!(
+                "| cli | {anchor} | {status} | Observed | [Record](../cli/shared.md#{anchor}) |"
+            )));
+            assert!(cli.contains(&format!(
+                "| Latency | {anchor} | {status} | Observed | [Record](../cli/shared.md#{anchor}) |"
+            )));
+        }
+        assert!(!render("", &records, Some("worker")).contains("shared.md"));
         Ok(())
     }
 }

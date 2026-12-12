@@ -19,15 +19,38 @@ Experiments for the command-line interface in `apps/cli`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-11 | Instructions | Reduce CLI runtime startup cost | Adopted | Both changes exceeded the preregistered instruction threshold. Keep the default worker count for Server and Worker. Shared-machine elapsed-time variation limits timing claims. | [Record](../decisions/cli-runtime-startup.md) |
+| 2026-12-11 | Instructions | Return help and version before Tokio startup | Adopted | All presentation cases cleared 5% and their A/A p95, other cases stayed within the regression gate, and output and exits matched. | [Record](../cli/cli-runtime-startup.md#trial-help-and-version) |
+| 2026-12-11 | Instructions | One Tokio worker for short-lived commands | Adopted | Both targeted cases cleared their instruction gates with matched outputs and exits. Server and Worker retained their default runtime settings. | [Record](../cli/cli-runtime-startup.md#trial-single-worker) |
 | 2026-12-08 | Instructions | Share the parsed CLI message catalog | Adopted | Help and terminal diagnostics can share the parsed product catalog within an invocation. | [Record](../decisions/shared-cli-presentation-catalog.md) |
+
+## Declined
+
+| Date | Category | Title | Decision | Reason | Details |
+| --- | --- | --- | --- | --- | --- |
+| Unknown | Wall | Standalone Rustls roots and plain HTTP client construction | Declined | Only the macOS client-construction case cleared the isolated screen. The observation did not establish faster CLI first output or justify changing transport verification for the release. | [Record](../decisions/cli-runtime-startup.md#trial-standalone-client) |
 
 ## On hold
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-12 | Wall | Split the Member Report CLI fixture | On hold | Extract the common fixture before splitting assertions by contract. Measure the existing deadline and replacement phases before proposing a speed change. | [Record](../decisions/split-member-report-cli-fixture.md) |
+| 2026-12-12 | Wall | Measure baseline Member Report CLI fixture duration | On hold | The passing runs establish a baseline; one run per backend cannot establish a backend difference. | [Record](../decisions/split-member-report-cli-fixture.md#baseline-timing-observation) |
+| 2026-12-11 | Latency | Renewed-control and second-pass loopback CLI survey | On hold | The load bands differ and the optimized executable chooses its own runtime. This survey retains observations without attributing a wall-time change. | [Record](../cli/cli-runtime-startup.md#trial-renewed-loopback) |
+| Unknown | Diagnosis | Apple Silicon first-output diagnosis | On hold | Whole Member-path gap identifies where to investigate. Stacks cannot isolate waiting or attribute a wall-time saving. | [Record](../cli/cli-runtime-startup.md#trial-apple-silicon-profile) |
+| Unknown | Diagnosis | Shared Linux first-output diagnosis | On hold | The profiled cost and the elapsed-time gap have different boundaries. The fixture does not isolate a removable cost. | [Record](../cli/cli-runtime-startup.md#trial-linux-profile) |
+| Unknown | Latency | Initial CLI and loopback survey | On hold | The elapsed result was inside A/A variation. The Worker did not renew its lease, and the growing Assignment workload varied with run order. | [Record](../decisions/cli-runtime-startup.md#trial-initial-loopback) |
+
+## Stopped
+
+| Date | Category | Title | Decision | Reason | Details |
+| --- | --- | --- | --- | --- | --- |
+| Unknown | Instructions | First stage 1 warm-up | Stopped | Different executable filenames changed the clap usage text. | [Record](../cli/cli-runtime-startup.md#trial-stage-1-warm-up) |
 
 ## Revisit conditions
 
-- **Split the Member Report CLI fixture** — Measure the baseline Member Report CLI fixture on both databases with the same inputs, and separate the deadline and replacement phases before proposing a speed threshold or a fixture split. ([Record](../decisions/split-member-report-cli-fixture.md))
+- **Measure baseline Member Report CLI fixture duration** — Repeat the same Member Report selectors on both backends under matched conditions and establish A/A spread. Measure the deadline and replacement phases separately while preserving the test inventory and fault assertions. ([Record](../decisions/split-member-report-cli-fixture.md#baseline-timing-observation))
+- **Renewed-control and second-pass loopback CLI survey** — Repeat fixed CLI inputs with matched load and verified periodic renewals. For config explain and picker, hold outputs and ordering constant and isolate each path before choosing a candidate. No numeric cutoff for these follow-ups was recorded. ([Record](../cli/cli-runtime-startup.md#trial-renewed-loopback))
+- **First stage 1 warm-up** — Give both binaries the filename `azami` in separate directories, and repeat the same help/version inputs. Require byte-identical output and exit before timing. The recorded retrial used this condition. ([Record](../cli/cli-runtime-startup.md#trial-stage-1-warm-up))
+- **Apple Silicon first-output diagnosis** — Use the same two-pane fixture and fixed output with separate measurements for observation, credential exchange, negotiation, and read. Revisit only for a reproducible first-output wall-time effect with the same verification behavior. No numeric cutoff was recorded. ([Record](../cli/cli-runtime-startup.md#trial-apple-silicon-profile))
+- **Shared Linux first-output diagnosis** — Repeat the fixed CLI and two-pane fixture under matched load with separate wall and CPU measures. Isolate Member exchange or clap/Fluent construction and require a reproducible first-output effect with unchanged output and verification. No numeric cutoff was recorded. ([Record](../cli/cli-runtime-startup.md#trial-linux-profile))
+- **Initial CLI and loopback survey** — Repeat the fixed help and Formation fixture with verified periodic Worker renewals and matched load. Compare paired first-output time against its A/A p95. For Assignment and read replay, hold history length constant and isolate request RTT before setting an optimization threshold. No numeric cutoff for those follow-ups was recorded. ([Record](../decisions/cli-runtime-startup.md#trial-initial-loopback))
+- **Standalone Rustls roots and plain HTTP client construction** — Repeat the locked root-store and client-construction harness with the same allocation and timing boundaries. Revisit only if the first-construction saving meets both preregistered tests (at least 5 µs and above A/A p95) and a paired CLI first-output comparison with fixed inputs shows a repeatable wall-time effect while preserving HTTPS verification, origin validation, and redirect handling. ([Record](../decisions/cli-runtime-startup.md#trial-standalone-client))

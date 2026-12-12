@@ -1,3 +1,35 @@
++++
+[[trials]]
+date = "2026-12-12"
+topic = "formation"
+trial_kind = "latency"
+title = "Timer and backend readiness preflight"
+status = "On hold"
+reason = "The timer and listener were usable for the measurement; these switch observations cannot establish a latency improvement."
+anchor = "trial-timer-readiness"
+revisit_when = "For a switch-latency decision, preregister a readiness budget, use the same VM/listener and disposable Ledgers, and compare repeated stop-to-readiness samples against same-backend A/A while verifying Worker reconnect and saved outcomes."
+
+[[trials]]
+date = "2026-12-12"
+topic = "formation"
+trial_kind = "latency"
+title = "Codex PostgreSQL warm-up with default Worker credentials"
+status = "Stopped"
+reason = "The warm-up used the default Worker credential directory and failed authentication before samples entered the timed cohort."
+anchor = "trial-codex-authentication-warm-up"
+revisit_when = "Use the pinned CLI wrapper and the paired Worker credential directory. Verify authentication and the Delivery fixture before the timed run."
+
+[[trials]]
+date = "2026-12-12"
+topic = "formation"
+trial_kind = "latency"
+title = "Codex PostgreSQL warm-up with an unexpected Report"
+status = "Stopped"
+reason = "The agent attempted its own Report after the hook Receipt. The trial timed out before the expected reply."
+anchor = "trial-codex-report-warm-up"
+revisit_when = "Reuse the fixed Assignment body and route. Have the agent reply in chat and leave Report submission to the harness. Require the expected outcome before accepting timed samples."
++++
+
 # Cross-machine Formation delivery latency
 
 Preregistration, 2026-12-12. The fixture manifest and analysis rules
@@ -8,11 +40,15 @@ recording commands, outcomes, and evidence.
 
 ## Trial records
 
+The [database comparison decision](../decisions/retain-v002-database-and-delivery-behavior.md#trial-record)
+and the [Codex diagnosis decision](../decisions/defer-codex-delivery-stage-measurement.md#trial-record)
+index the corresponding rows below.
+
 Source line numbers refer to the measured revision. The preflight, comparison, and diagnosis share evidence without counting the same trials twice.
 
 | Method and decision | Target (file:line) | Baseline and candidate | Machine conditions | Results and comparison | Reason | Machine dependence | Original evidence (SHA-256) | Revisit condition |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 12 Dec 2026 — Timer and backend readiness preflight — **On hold** | `apps/server/src/lib.rs:325`; the external CLI timer calls the normal entry points documented below. | The backend switches used `6f3a6b49` on both sides; the older debug rehearsal was `9233f6dc`. No performance candidate benchmarked. | arm64 macOS rehearsal (18 logical CPUs, 64 GiB); isolated VM listener; separate PostgreSQL host. CPU assignment and load: No machine conditions recorded. | Two sequential switches, 2.15 s and 1.87 s to readiness, operator-reported; zero Delivery samples. A/A and A/B: Not measured. | The timer and listener were usable for the measurement; these switch observations cannot establish a latency improvement. | Not established; topology and machine were held for preflight only. | Timer script `1a0077e75230aa9a40c90be1c6a85a5230690a8a8aa8591c3ac7d13774ac895e`; server source archive `0ba854ac036d35a7a5b284b5c0240be108f29c286f30db7a90f89b6c482bc3d1`. Readiness log digest for the two preflight switches: Not measured. | For a switch-latency decision, preregister a readiness budget, use the same VM/listener and disposable Ledgers, and compare repeated stop-to-readiness samples against same-backend A/A while verifying Worker reconnect and saved outcomes. |
+| <a id="trial-timer-readiness"></a> 12 Dec 2026 — Timer and backend readiness preflight — **On hold** | `apps/server/src/lib.rs:325`; the external CLI timer calls the normal entry points documented below. | The backend switches used `6f3a6b49` on both sides; the older debug rehearsal was `9233f6dc`. No performance candidate benchmarked. | arm64 macOS rehearsal (18 logical CPUs, 64 GiB); isolated VM listener; separate PostgreSQL host. CPU assignment and load: No machine conditions recorded. | Two sequential switches, 2.15 s and 1.87 s to readiness, operator-reported; zero Delivery samples. A/A and A/B: Not measured. | The timer and listener were usable for the measurement; these switch observations cannot establish a latency improvement. | Not established; topology and machine were held for preflight only. | Timer script `1a0077e75230aa9a40c90be1c6a85a5230690a8a8aa8591c3ac7d13774ac895e`; server source archive `0ba854ac036d35a7a5b284b5c0240be108f29c286f30db7a90f89b6c482bc3d1`. Readiness log digest for the two preflight switches: Not measured. | For a switch-latency decision, preregister a readiness budget, use the same VM/listener and disposable Ledgers, and compare repeated stop-to-readiness samples against same-backend A/A while verifying Worker reconnect and saved outcomes. |
 | 12 Dec 2026 — Paired database and native Delivery comparison — **Declined** | `apps/server/src/run_commands.rs:371`; `apps/server/src/workers.rs:761` (bind) and `apps/server/src/workers.rs:972` (Receipt). | `6f3a6b49ba8d9b43fe8d27ab79057aaabe1c56d1` for both backends; fixture tree `4f76101ae4f411cb62136ba8cce228b51046139d`. No code candidate. Lower-level source and executable digests are in [preflight](#preflight-2026-12-12). | Linux amd64 VM with host networking and isolated TLS; initialized Claude Code on Linux and Codex on arm64 macOS (18 logical CPUs, 64 GiB RAM). PostgreSQL 19 added a separate network hop; SQLite used local ext4. Per-block CPU load: No machine conditions recorded. | 20 A/A pairs per route/backend and 20 matched A/B pairs per route. Reservation-to-Receipt A/A maximum absolute deltas (PostgreSQL/SQLite): Claude Code 103/98 ms; Codex 6,247/7,579 ms. A/B PostgreSQL minus SQLite median: −28 ms and +76 ms, respectively. | Both paired medians lie within the observed A/A width. The experiment confounds backend with network placement and does not establish a release change. | Yes, the measurements include the observed network, host, and agent conditions. The storage-only effect is not isolated. | Final PostgreSQL and SQLite extracts: `88916a0ab8f636c6c8e9b685bd160f0e2e469a080c094ba84fcbf468c44e8b3a`, `d489f2c158b25cc89ef30b23ec53184c88e927d0a4dcbb485d90a7f8e8938132`. See [extracts](#preserved-ledger-extracts). Complete per-trial archive digest: Not measured. | Repeat the fixed Assignment and routes with warm agents, verified outcome parity, 20 A/A pairs per route/backend and 20 matched DB pairs per route. Reopen only for a user-visible gain beyond A/A on both backends at the same boundary; compare storage alone only on a matched topology. |
 | 12 Dec 2026 — Ledger stage attribution and Codex fixed-wait source inspection — **On hold** | `apps/worker/src/delivery.rs:1092`; `apps/cli/src/hook_settings.rs:199`; `apps/worker/src/connection.rs:745`. | `6f3a6b49` inspected and used for both database cohorts; candidate instrumentation: Not measured. | Linux amd64 VM with host networking and isolated TLS; initialized Claude Code on Linux and Codex on arm64 macOS (18 logical CPUs, 64 GiB RAM). PostgreSQL 19 added a separate network hop; SQLite used local ext4. Per-block CPU load: No machine conditions recorded. | Same cohorts, no new pairs. Codex bind-to-Receipt A/A maxima 6,247/7,588 ms (PostgreSQL/SQLite), A/B cohort medians 1,984/2,184 ms. A/B for added instrumentation: Not measured. | The successful path contains no fixed two-second wait. Timestamp boundaries do not attribute elapsed time to observation, queue, agent, hook, forwarding, or durable commit. | Yes for the observed stage spans; the contribution of each machine and route has not been isolated. | Final PostgreSQL and SQLite extracts: `88916a0ab8f636c6c8e9b685bd160f0e2e469a080c094ba84fcbf468c44e8b3a`, `d489f2c158b25cc89ef30b23ec53184c88e927d0a4dcbb485d90a7f8e8938132`. See [extracts](#preserved-ledger-extracts). Complete per-trial archive digest: Not measured. | Use the same verified live route, paired A/A of the markers, and independent monotonic stages for turn start, hook, and durable receipt. Keep output and one input unchanged; compare to the [registered budgets](../../../openspec/changes/measure-formation-workflow/tasks.md#2-measure-native-delivery) only at matching boundaries. |
 
@@ -289,11 +325,16 @@ no trial.
 ## Results
 
 The PostgreSQL cohort ran first. A Codex identity probe
-outside the timed series established its binding. The first Codex
-warm-up failed authentication because the command wrapper used the
+outside the timed series established its binding.
+
+<a id="trial-codex-authentication-warm-up"></a>
+
+The first Codex warm-up failed authentication because the command wrapper used the
 default Worker credential directory. The Operator view confirmed
 zero open or pending Assignments. The wrapper was then made to use
 the active backend's protected credential directory on both hosts.
+
+<a id="trial-codex-report-warm-up"></a>
 
 The second warm-up produced a Codex `agent_hook` Receipt, but the
 agent attempted its own Report instead of returning the expected reply.
@@ -301,7 +342,13 @@ The trial timed out. The operator stopped the agent's extra work,
 recorded the excluded outcome, and closed the Assignment. Both agents
 then received an unmeasured setup instruction to reply in chat and
 leave Report submission to the harness. The timed Assignment body
-stayed fixed. Two subsequent warm-ups per route completed on PostgreSQL.
+stayed fixed. Two subsequent warm-ups per route completed on PostgreSQL. Both failed
+warm-ups used the same revision and CLI Delivery workflow as the paired
+trial above. Per-attempt CPU and load were not recorded. Timing values and
+paired spread were Not measured for these excluded attempts. The first
+had no open Assignment; the second reached a hook Receipt but failed the
+reply criterion. Machine dependence is undetermined. A SHA-256 for each
+warm-up log was not recorded.
 
 ### PostgreSQL A/A
 

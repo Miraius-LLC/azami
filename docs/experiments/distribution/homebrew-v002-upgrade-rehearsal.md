@@ -1,3 +1,15 @@
++++
+[[trials]]
+date = "2026-12-12"
+topic = "distribution"
+trial_kind = "wall"
+title = "Homebrew source install and startup baseline"
+status = "On hold"
+reason = "Cache reuse and queue admission differed across single samples."
+anchor = "trial-records"
+revisit_when = "Match cache state, exclude queue time, and compare repeated source installs and readiness samples on the same fixture."
++++
+
 # Homebrew source upgrade rehearsal for v0.0.2
 
 ## Plan recorded on 2026-12-12

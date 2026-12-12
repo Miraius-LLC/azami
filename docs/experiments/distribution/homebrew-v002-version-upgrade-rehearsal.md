@@ -1,3 +1,25 @@
++++
+[[trials]]
+date = "2026-12-12"
+topic = "distribution"
+trial_kind = "wall"
+title = "Homebrew version upgrade and readiness baseline"
+status = "On hold"
+reason = "The first rehearsal provides individual startup and upgrade observations without matched pairs."
+anchor = "trial-records"
+revisit_when = "Repeat the version upgrade from the same copied keg and fixture with matched cache state, recording queue and readiness separately."
+
+[[trials]]
+date = "2026-12-12"
+topic = "distribution"
+trial_kind = "wall"
+title = "Homebrew live Delivery upgrade timing baseline"
+status = "On hold"
+reason = "The live run verified Delivery and Receipt behavior and provides one upgrade duration."
+anchor = "trial-records"
+revisit_when = "Repeat the same live upgrade fixture under fixed cache and host conditions and preregister paired upgrade and reconnect timing criteria."
++++
+
 # Homebrew version upgrade rehearsal for v0.0.2
 
 ## Scope

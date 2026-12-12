@@ -160,7 +160,7 @@ The 2026-12-11 decision concerns process replacement before
 The two-second drain remains the request grace limit. The test does
 not give the replacement duration of the later implementation.
 
-| Method and outcome | Target | Baseline and candidate | Machine conditions | Result and sampling | Reason | Machine dependence | Original evidence (SHA-256) | Restart condition |
+| Method and outcome | Target | Baseline and candidate | Machine conditions | Result and sampling | Reason | Machine dependence | Original evidence (SHA-256) | Revisit conditions |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Paired 9 s versus 2 s graceful replacement with and without a live Worker subscription; **Adopted**. | `apps/server/src/lib.rs:45,603–607` and `apps/azami/tests/worker_receipts.rs:342` at the measured builds. | Source baseline `449b1a77`. A `2790dc28`; B `46518511`. | Shared Linux host. VM status and CPU affinity were not recorded. Linux x86-64, Ryzen 9 9955HX, 32 logical CPUs, two Tokio workers per server, disposable local databases. One-minute loads at setup were 99.38 for A/A and 65.61 for A/B. No concurrent work was started by the fixture. | Signal to readiness, ms. Two A/A and two A/B pairs per database and subscription condition. Largest A/A pair difference 105 ms. Open-subscription A→B medians: SQLite 9055→2064; PostgreSQL 9197→2102. Idle medians: SQLite 46.5→45; PostgreSQL 105.5→105. See the sample table for each slot. | Open-stream gains exceeded 5000 ms and the A/A spread in both databases. The final recovery checks passed. The first PostgreSQL Report attempt timed out before replacement and was retained separately. | Undetermined outside this host and workload. The former hold-open behavior was directly observed. | The four measurement-log digests are listed above and were rechecked. Recovery evidence below has separate digests. | Adopted. Revisit with the same fixture if acceptance fails, a held stream is unobserved, or paired A/A variation exceeds 500 ms. |
 
@@ -209,3 +209,5 @@ reserved loopback ports before binding and between restarts. A concurrent
 process taking either port causes a fixture startup failure. The runner retained the failed trial's
 disposable PostgreSQL directory for diagnosis. The measurement and
 verification logs were preserved separately from the fixtures.
+
+See [Raw records and cleanup](../README.md#raw-records-and-cleanup) for access to restricted evidence.

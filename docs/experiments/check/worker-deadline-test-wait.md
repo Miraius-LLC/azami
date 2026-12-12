@@ -48,6 +48,8 @@ The combined median fell by 3.371 seconds. Each revision ran as a block
 and the baseline samples spanned 0.017 seconds. Matched A/A or A/B pairs
 and their paired spread were not measured. The comparison describes the
 two selected tests and includes the removal of four duplicate waits.
+The [Member Report fixture observation](../decisions/split-member-report-cli-fixture.md#baseline-timing-observation)
+uses the same baseline and records the separate SQLite and PostgreSQL runs.
 Machine dependence is undetermined.
 
 The sample values were retained in the repository in the corresponding

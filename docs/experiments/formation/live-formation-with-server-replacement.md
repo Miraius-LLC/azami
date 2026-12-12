@@ -1,3 +1,25 @@
++++
+[[trials]]
+date = "2026-12-12"
+topic = "formation"
+trial_kind = "latency"
+title = "Live Formation replacement timing"
+status = "On hold"
+reason = "The Ledger and connection evidence verify continuity. Timing covers deployment and backup and does not establish a comparative speedup."
+anchor = "trial-live-replacement"
+revisit_when = "Repeat the same live Run inputs with a matched backup, stop-to-readiness and reconnect probes. Preregister the timing budget and A/A spread before comparing variants, and require unchanged Ledger evidence and automatic reconnect."
+
+[[trials]]
+date = "2026-12-12"
+topic = "formation"
+trial_kind = "latency"
+title = "Live Report retry timing"
+status = "On hold"
+reason = "The initial submission returned Unavailable during outage. This trial does not observe a lost reply after a committed Report or compare recovery latency."
+anchor = "trial-live-report-retry"
+revisit_when = "Use the same seated identity path, stdin body and command ID with a fixed deadline. Measure from the client on a monotonic clock and separate pre-commit Unavailable from a lost post-commit reply. Preregister the latency threshold and require one durable Report in each arm."
++++
+
 # Live Formation with server replacement
 
 On December 12, 2026, a coordinator agent assigned two implementation
@@ -11,8 +33,8 @@ The trial statuses below concern timing. The functional outcomes are recorded in
 
 | Method and decision | Target (file:line) | Baseline and candidate | Machine conditions | Results and comparison | Reason | Machine dependence | Original evidence (SHA-256) | Revisit condition |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 12 Dec 2026 — Live Formation replacement timing — **On hold** | `apps/server/src/lib.rs:325`; `apps/worker/src/connection.rs:988` at the replacement revision. | Server `1bfe00ec` → `9233f6dc`; Worker and CLI `9233f6dc` throughout. Image digest for this Run: Not measured. | Linux amd64 VM, PostgreSQL 19, direct TLS, Linux and macOS Workers. CPU assignment and competing load: No machine conditions recorded. | One observed swap: 9.00 s stop-to-readiness including backup; Worker disconnections 6.452 s (Linux), 6.053 s (macOS). Single assign-to-Receipt observations: 2.70 s and 1.14 s; treat cross-host intervals as approximate because the clock offset was not measured. A/A and paired A/B: Not measured. | The Ledger and connection evidence verify continuity. Timing covers deployment and backup and does not establish a comparative speedup. | Yes for this reference timing; VM, backup, database and network paths are included. | Public [replacement observations](#server-replacement). Raw timing journal SHA-256: Not measured. | Repeat the same live Run inputs with a matched backup, stop-to-readiness and reconnect probes. Preregister the timing budget and A/A spread before comparing variants, and require unchanged Ledger evidence and automatic reconnect. |
-| 12 Dec 2026 — Live Report retry timing — **On hold** | `packages/client/src/lib.rs:1394` (Member Report retry) and `apps/server/src/run_commands.rs:496` (SubmitReport), source entry points at `9233f6dc`. | Same container before/after. Recorded image digest `d7ff7f722a211231a891a48f2cf7e88f9f5efaae58936abd285ded9509b33efe`; source commit for that digest and CLI build: Not measured. | Linux server, PostgreSQL 19, TLS/HTTP/2; isolated macOS Worker; separate clocks without offset calibration. CPU assignment and competing load: No machine conditions recorded. | One swap, 7.209 s stop-to-readiness including PostgreSQL backup; one automatic retry yielded one saved Report. A/A and paired A/B: Not measured. | The initial submission returned Unavailable during outage. This trial does not observe a lost reply after a committed Report or compare recovery latency. | Yes for placement and observed wall time; the clocks are not calibrated for cross-host subtraction. | Public [retry observations](#report-retry-during-a-live-replacement). Image digest is a deployment identifier; raw timing journal SHA-256: Not measured. | Use the same seated identity path, stdin body and command ID with a fixed deadline. Measure from the client on a monotonic clock and separate pre-commit Unavailable from a lost post-commit reply. Preregister the latency threshold and require one durable Report in each arm. |
+| <a id="trial-live-replacement"></a> 12 Dec 2026 — Live Formation replacement timing — **On hold** | `apps/server/src/lib.rs:325`; `apps/worker/src/connection.rs:988` at the replacement revision. | Server `1bfe00ec` → `9233f6dc`; Worker and CLI `9233f6dc` throughout. Image digest for this Run: Not measured. | Linux amd64 VM, PostgreSQL 19, direct TLS, Linux and macOS Workers. CPU assignment and competing load: No machine conditions recorded. | One observed swap: 9.00 s stop-to-readiness including backup; Worker disconnections 6.452 s (Linux), 6.053 s (macOS). Single assign-to-Receipt observations: 2.70 s and 1.14 s; treat cross-host intervals as approximate because the clock offset was not measured. A/A and paired A/B: Not measured. | The Ledger and connection evidence verify continuity. Timing covers deployment and backup and does not establish a comparative speedup. | Yes for this reference timing; VM, backup, database and network paths are included. | Public [replacement observations](#server-replacement). Raw timing journal SHA-256: Not measured. | Repeat the same live Run inputs with a matched backup, stop-to-readiness and reconnect probes. Preregister the timing budget and A/A spread before comparing variants, and require unchanged Ledger evidence and automatic reconnect. |
+| <a id="trial-live-report-retry"></a> 12 Dec 2026 — Live Report retry timing — **On hold** | `packages/client/src/lib.rs:1394` (Member Report retry) and `apps/server/src/run_commands.rs:496` (SubmitReport), source entry points at `9233f6dc`. | Same container before/after. Recorded image digest `d7ff7f722a211231a891a48f2cf7e88f9f5efaae58936abd285ded9509b33efe`; source commit for that digest and CLI build: Not measured. | Linux server, PostgreSQL 19, TLS/HTTP/2; isolated macOS Worker; separate clocks without offset calibration. CPU assignment and competing load: No machine conditions recorded. | One swap, 7.209 s stop-to-readiness including PostgreSQL backup; one automatic retry yielded one saved Report. A/A and paired A/B: Not measured. | The initial submission returned Unavailable during outage. This trial does not observe a lost reply after a committed Report or compare recovery latency. | Yes for placement and observed wall time; the clocks are not calibrated for cross-host subtraction. | Public [retry observations](#report-retry-during-a-live-replacement). Image digest is a deployment identifier; raw timing journal SHA-256: Not measured. | Use the same seated identity path, stdin body and command ID with a fixed deadline. Measure from the client on a monotonic clock and separate pre-commit Unavailable from a lost post-commit reply. Preregister the latency threshold and require one durable Report in each arm. |
 
 ## Configuration
 

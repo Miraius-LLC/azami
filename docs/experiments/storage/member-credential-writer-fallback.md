@@ -1,3 +1,25 @@
++++
+[[trials]]
+date = "2026-12-12"
+topic = "storage"
+trial_kind = "latency"
+title = "Primary Member credential fallback timing plan"
+status = "On hold"
+reason = "Host load exceeded the gate before the timed Linux SQLite and PostgreSQL cohorts could run."
+anchor = "trial-records"
+revisit_when = "Apply the registered low-load gate and use identical fixture digests, outcomes and the planned A/A and A/B counts."
+
+[[trials]]
+date = "2026-12-12"
+topic = "storage"
+trial_kind = "latency"
+title = "Auxiliary SQLite Member credential fallback baseline"
+status = "On hold"
+reason = "One pair per condition preserved outputs and stayed below the 20 ms threshold, with no estimate of timing variation."
+anchor = "trial-records"
+revisit_when = "Repeat the primary protocol with the registered load gate and compare paired writer occupancy against its A/A variation and 20 ms threshold."
++++
+
 # Member credential writer hold on full replay
 
 ## Preregistered protocol

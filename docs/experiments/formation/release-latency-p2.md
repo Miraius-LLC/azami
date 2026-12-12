@@ -1,3 +1,55 @@
++++
+[[trials]]
+date = "2026-12-12"
+topic = "formation"
+trial_kind = "latency"
+title = "CLI and lifecycle baseline"
+status = "On hold"
+reason = "Reference timings identify startup, snapshot and reconnect boundaries. The busy forwarded DB and the excluded seating failure limit attribution."
+anchor = "trial-cli-lifecycle"
+revisit_when = "Use the same CLI arguments and fixture under local SQLite and local PostgreSQL. For reconnect, member setup and startup, select the corresponding boundaries in Improvement candidates; preregister the minimum worthwhile latency gain before applying a change and require it to exceed A/A with equivalent outcomes."
+
+[[trials]]
+date = "2026-12-12"
+topic = "formation"
+trial_kind = "latency"
+title = "Offer, spool ACK and Receipt recovery baseline"
+status = "On hold"
+reason = "The synthetic provider does not include native prompt handling. Recovery readback includes 25 ms polling and cannot establish online Receipt commit latency."
+anchor = "trial-offer-and-recovery"
+revisit_when = "Use the same offer/ACK/replay fixtures for comparisons. Measure native Delivery separately on the same fixed body and route, against matching p95 budgets. For recovery, preregister the gain threshold before testing; verify one input and one persisted Receipt."
+
+[[trials]]
+date = "2026-12-12"
+topic = "formation"
+trial_kind = "latency"
+title = "SQLite survey warm-up with incomplete hook arguments"
+status = "Stopped"
+reason = "The installed hook argument assertion stopped the fixture before the sequence completed."
+anchor = "cli-and-service-lifecycle"
+revisit_when = "Use the complete installed hook arguments and require the expected result markers before timed sampling."
+
+[[trials]]
+date = "2026-12-12"
+topic = "formation"
+trial_kind = "latency"
+title = "SQLite survey warm-up with mismatched status marker"
+status = "Stopped"
+reason = "The expected Member name was absent from the status representation, so the warm-up did not complete."
+anchor = "cli-and-service-lifecycle"
+revisit_when = "Use the documented status representation and verify the selected Member and Run markers before timed sampling."
+
+[[trials]]
+date = "2026-12-12"
+topic = "formation"
+trial_kind = "latency"
+title = "PostgreSQL release survey seating trial without observations"
+status = "Unmeasurable"
+reason = "The Worker connection event arrived before the fixture could resolve the seating labels, so the full trial did not complete."
+anchor = "trial-postgresql-seating"
+revisit_when = "Repeat the same loopback fixture and distinguish the Worker connection event from the arrival of its initial observations. Require valid seating and the complete command sequence before computing paired results."
++++
+
 # Release latency survey
 
 ## Trial records
@@ -6,8 +58,8 @@ Target line numbers refer to `6f3a6b49`. The A/A width is the largest absolute d
 
 | Method and decision | Target (file:line) | Baseline and candidate | Machine conditions | Results and comparison | Reason | Machine dependence | Original evidence (SHA-256) | Revisit condition |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 12 Dec 2026 — CLI and lifecycle baseline — **On hold** | `apps/azami/tests/cli_smoke.rs:2473`; `apps/server/src/lib.rs:325`; `apps/worker/src/connection.rs:148`. | `6f3a6b49ba8d9b43fe8d27ab79057aaabe1c56d1` for both slots; no candidate benchmarked. | Apple M5 Pro, arm64 macOS 27.2.1, 18 logical CPUs, Rust 1.100.1; client one-minute load 1.6–2.8. SQLite local; PostgreSQL 19.0 via SSH to a shared 32-logical-CPU Linux host (load above 100 near the end). | Five complete SQLite pairs and four complete PostgreSQL pairs (one failed trial; nine eligible PostgreSQL samples). Maximum absolute paired A/A differences for SQLite/PostgreSQL: assign 1.568/184.779 ms, Report 5.490/198.645 ms, startup 8.472/702.998 ms, stop-to-connected 46.583/196.770 ms. Candidate A/B: Not measured. | Reference timings identify startup, snapshot and reconnect boundaries. The busy forwarded DB and the excluded seating failure limit attribution. | Yes; the DB route, host load, and reconnect jitter are included. | [Tracked sample CSV](release-latency-p2-samples.csv) `475c99dfb34740e50790c2616911d3bcdfa1fc03752dc4af858d1cfb4f968386`; main runner `2ee4d18fe5bcb428fa6e6685635c4069a19dd120c29b7177f8622ad5d9d60443`; raw log `fd2c703140c498ed5ab5bf40c32ce701c6dfd30816cc3de6a74955007e573999`. | Use the same CLI arguments and fixture under local SQLite and local PostgreSQL. For reconnect, member setup and startup, select the corresponding boundaries in [Improvement candidates](#improvement-candidates); preregister the minimum worthwhile latency gain before applying a change and require it to exceed A/A with equivalent outcomes. |
-| 12 Dec 2026 — Offer, spool ACK and Receipt recovery baseline — **On hold** | `apps/azami/tests/worker_receipts.rs:75` (spool/replay) and `apps/azami/tests/worker_receipts.rs:326` (offer fixture); `apps/azami/src/main.rs:54`. | `6f3a6b49` release code for both slots; instrumented fixture identified by source digest. No candidate benchmarked. | Apple M5 Pro, arm64 macOS 27.2.1, 18 logical CPUs, Rust 1.100.1; offer and Receipt client load: No machine conditions recorded. SQLite local; PostgreSQL 19.0 via SSH to a shared 32-logical-CPU Linux host (load above 100 near the end of collection). | Five measured pairs per fixture and backend after warm-up. Maximum absolute paired A/A differences (SQLite/PostgreSQL): offer 0.655/111.930 ms, offline ACK 1.345/2.210 ms, readiness-to-Receipt observation 0.261/265.605 ms. Candidate A/B and online native Receipt commit: Not measured. | The synthetic provider does not include native prompt handling. Recovery readback includes 25 ms polling and cannot establish online Receipt commit latency. | Yes for observed wall time; runtime and DB path are part of the measurement. | [Tracked sample CSV](release-latency-p2-samples.csv) `475c99dfb34740e50790c2616911d3bcdfa1fc03752dc4af858d1cfb4f968386`; instrumented fixture `84afd7ce50c73e0f5615d0e727ff78a55d656744cd4ea47728026819651d8add`; raw log `8c87b6b7f01190c21989c85672fe6687b9610607968c11030f2bf8a0b3a7c676`. | Use the same offer/ACK/replay fixtures for comparisons. Measure native Delivery separately on the same fixed body and route, against matching [p95 budgets](../../../openspec/changes/measure-formation-workflow/tasks.md#2-measure-native-delivery). For recovery, preregister the gain threshold before testing; verify one input and one persisted Receipt. |
+| <a id="trial-cli-lifecycle"></a> 12 Dec 2026 — CLI and lifecycle baseline — **On hold** | `apps/azami/tests/cli_smoke.rs:2473`; `apps/server/src/lib.rs:325`; `apps/worker/src/connection.rs:148`. | `6f3a6b49ba8d9b43fe8d27ab79057aaabe1c56d1` for both slots; no candidate benchmarked. | Apple M5 Pro, arm64 macOS 27.2.1, 18 logical CPUs, Rust 1.100.1; client one-minute load 1.6–2.8. SQLite local; PostgreSQL 19.0 via SSH to a shared 32-logical-CPU Linux host (load above 100 near the end). | Five complete SQLite pairs and four complete PostgreSQL pairs (one failed trial; nine eligible PostgreSQL samples). Maximum absolute paired A/A differences for SQLite/PostgreSQL: assign 1.568/184.779 ms, Report 5.490/198.645 ms, startup 8.472/702.998 ms, stop-to-connected 46.583/196.770 ms. Candidate A/B: Not measured. | Reference timings identify startup, snapshot and reconnect boundaries. The busy forwarded DB and the excluded seating failure limit attribution. | Yes; the DB route, host load, and reconnect jitter are included. | [Tracked sample CSV](release-latency-p2-samples.csv) `475c99dfb34740e50790c2616911d3bcdfa1fc03752dc4af858d1cfb4f968386`; main runner `2ee4d18fe5bcb428fa6e6685635c4069a19dd120c29b7177f8622ad5d9d60443`; raw log `fd2c703140c498ed5ab5bf40c32ce701c6dfd30816cc3de6a74955007e573999`. | Use the same CLI arguments and fixture under local SQLite and local PostgreSQL. For reconnect, member setup and startup, select the corresponding boundaries in [Improvement candidates](#improvement-candidates); preregister the minimum worthwhile latency gain before applying a change and require it to exceed A/A with equivalent outcomes. |
+| <a id="trial-offer-and-recovery"></a> 12 Dec 2026 — Offer, spool ACK and Receipt recovery baseline — **On hold** | `apps/azami/tests/worker_receipts.rs:75` (spool/replay) and `apps/azami/tests/worker_receipts.rs:326` (offer fixture); `apps/azami/src/main.rs:54`. | `6f3a6b49` release code for both slots; instrumented fixture identified by source digest. No candidate benchmarked. | Apple M5 Pro, arm64 macOS 27.2.1, 18 logical CPUs, Rust 1.100.1; offer and Receipt client load: No machine conditions recorded. SQLite local; PostgreSQL 19.0 via SSH to a shared 32-logical-CPU Linux host (load above 100 near the end of collection). | Five measured pairs per fixture and backend after warm-up. Maximum absolute paired A/A differences (SQLite/PostgreSQL): offer 0.655/111.930 ms, offline ACK 1.345/2.210 ms, readiness-to-Receipt observation 0.261/265.605 ms. Candidate A/B and online native Receipt commit: Not measured. | The synthetic provider does not include native prompt handling. Recovery readback includes 25 ms polling and cannot establish online Receipt commit latency. | Yes for observed wall time; runtime and DB path are part of the measurement. | [Tracked sample CSV](release-latency-p2-samples.csv) `475c99dfb34740e50790c2616911d3bcdfa1fc03752dc4af858d1cfb4f968386`; instrumented fixture `84afd7ce50c73e0f5615d0e727ff78a55d656744cd4ea47728026819651d8add`; raw log `8c87b6b7f01190c21989c85672fe6687b9610607968c11030f2bf8a0b3a7c676`. | Use the same offer/ACK/replay fixtures for comparisons. Measure native Delivery separately on the same fixed body and route, against matching [p95 budgets](../../../openspec/changes/measure-formation-workflow/tasks.md#2-measure-native-delivery). For recovery, preregister the gain threshold before testing; verify one input and one persisted Receipt. |
 
 ## Preregistration (2026-12-12)
 
@@ -96,12 +148,17 @@ assignment, report, or Run markers and the equivalent byte lengths,
 apart from a one-byte difference in report records containing timestamps.
 For serving readiness and log visibility, polling used a minimum
 5 ms interval. A connection event precedes completion of initial
-observation. One of the ten measured PostgreSQL trials reached the
+observation.
+
+<a id="trial-postgresql-seating"></a>
+
+One of the ten measured PostgreSQL trials reached the
 connection event but its immediate `run start` could not resolve the
 seating labels (`invalid_arguments`, exit 2). This is consistent with
 observations having yet to reach the Server. It was kept in the raw data
 and excluded from all medians so that the rows describe the same complete
-trial population, n=10 and n=9. A trial may spend some reconnect backoff
+trial population, n=10 and n=9. The failed attempt has no complete timing
+row for the planned comparison. The failed sample is in the tracked CSV. A trial may spend some reconnect backoff
 while the replacement is still starting, so ready-to-connected is not
 an end-to-end comparison of recovery across databases.
 
@@ -109,7 +166,11 @@ Two initial SQLite warm-up attempts stopped on fixture assertions
 before completing the sequence. The first used an incomplete installed
 hook argument list. The second required a member name that the status
 representation did not contain. The final warm-up passed for both DBs.
-The successful warm-up revealed a benign socket close during fixture
+The two stopped warm-ups used the SQLite fixture and the release build
+identified above. Per-attempt machine conditions were not recorded.
+Complete timings, A/A and A/B were Not measured for these attempts.
+Machine dependence is undetermined. Separate warm-up log digests were
+not recorded. The successful warm-up revealed a benign socket close during fixture
 shutdown; the final runner tolerates writes to a closed fixture peer.
 The main runner SHA-256 was
 `2ee4d18fe5bcb428fa6e6685635c4069a19dd120c29b7177f8622ad5d9d60443`.

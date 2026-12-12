@@ -42,7 +42,7 @@ review documents, design documents, or ADRs.
 
 ### Experiment record
 
-Keep one Markdown record per trial under
+Keep related trials together in a Markdown record under
 `docs/experiments/<area>/<subject>.md` with a descriptive kebab-case name.
 Use this order for completed records: **Preregistration**, **Conditions**,
 **Results**, **Decision**, and **Revisit conditions**. Retain anchors when
@@ -190,6 +190,14 @@ revisit_when = "Run the workspace check on the pinned fixture and compare paired
 +++
 ```
 
+For a record with multiple trials, use one `[[trials]]` TOML table
+per trial. Repeat the same fields inside each table and use `anchor`
+to link to the supporting heading or table row. Choose lowercase
+letters, digits, and hyphens for anchors. Keep dates, reasons, decisions,
+and revisit conditions specific to each trial, including unsuccessful
+attempts. Use either the single-trial form above or `[[trials]]` in
+a file.
+
 Keep the nine required items in the linked record. The same front matter
 generates both tables. Use `cargo xtask decisions` to preview the central
 index and `cargo xtask decisions --write` to refresh both index levels.
@@ -198,10 +206,10 @@ index and `cargo xtask decisions --write` to refresh both index levels.
 | --- | --- | --- |
 | Before measuring | Trial owner | Preregister the record and index row as On hold or In progress. Include the criteria. |
 | At the decision | Trial owner | Update the record and generated row in the same candidate that ships the decision. Append dated results and the decision to a previously On hold record. |
-| When reporting | Member | Include the record location and index row in BLOCKED and CANDIDATE_READY reports. |
+| When reporting | Member | Include the record location and index row in progress and result reports. |
 | Before declining an improvement | Trial owner and independent reviewer | Have a reviewer independent of the implementation and measurement verify that the measurement method supports declining the change. |
 | Before shipping | Release coordinator | Check that every included performance trial has a row and that its decision agrees with the candidate, including documentation-only candidates that ship an evidence-based conclusion. |
-| When copying values from quarantine | Trial owner | Copy the originals to durable artifact storage and record SHA-256 before the seven-day quarantine expires. Leave the quarantined originals in place. |
+| When copying values from temporary storage | Trial owner | Copy the originals to durable artifact storage and record SHA-256 before temporary retention expires. Leave the temporary originals in place. |
 
 Ship a settled performance decision only with its completed row and
 matching status.

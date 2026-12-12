@@ -20,3 +20,26 @@ Experiments for `apps/server` and its interfaces with Workers.
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-11 | Latency | Shorten the request drain during server replacement | Adopted | The open API subscription consumed the previous nine-second grace. Two seconds cleared the paired acceptance threshold, and Delivery, Receipt, and Report recovery checks passed on both databases. The experiment records the initial PostgreSQL Report timeout. | [Record](../decisions/server-request-drain.md) |
+
+## On hold
+
+| Date | Category | Title | Decision | Reason | Details |
+| --- | --- | --- | --- | --- | --- |
+| 2026-12-12 | CPU | Six-second idle SQLite subscription cross-check | On hold | The SQLite cross-check shows the additional statements with empty ledgers, but cannot resolve a CPU delta. | [Record](../server/idle-delivery-recovery-cost.md#trial-sqlite-cross-check) |
+| 2026-12-12 | CPU | Primary Linux idle Delivery recovery cost cohorts | On hold | Deferred before timing because the required load conditions were unavailable. | [Record](../server/idle-delivery-recovery-cost.md#trial-linux-idle-cost) |
+| 2026-12-12 | Latency | Paired lost-reply recovery with SQLite on macOS | On hold | Both invocations recovered the same Report. One pair is insufficient to characterize variance, even though the observed delta is below 100 ms. | [Record](../server/report-recovery-deadline.md#trial-sqlite-lost-reply) |
+| 2026-12-12 | Latency | Primary Linux lost-Report reply recovery cohorts | On hold | Deferred before timing due to host load. | [Record](../server/report-recovery-deadline.md#trial-linux-report-recovery) |
+
+## Unmeasurable
+
+| Date | Category | Title | Decision | Reason | Details |
+| --- | --- | --- | --- | --- | --- |
+| 2026-12-12 | CPU | Initial six-second idle SQLite collection | Unmeasurable | An observation without a matched output marker could not enter the comparison. | [Record](../server/idle-delivery-recovery-cost.md#trial-initial-collection) |
+| 2026-12-12 | Latency | Initial macOS SQLite lost-reply collection | Unmeasurable | A successful CLI exit did not establish an observed timing boundary. | [Record](../server/report-recovery-deadline.md#trial-initial-lost-reply) |
+
+## Revisit conditions
+
+- **Six-second idle SQLite subscription cross-check** — Repeat the registered empty-ledger suite for any independent conclusion, using the Linux conditions and thresholds in the next row. ([Record](../server/idle-delivery-recovery-cost.md#trial-sqlite-cross-check))
+- **Primary Linux idle Delivery recovery cost cohorts** — Use one or ten live subscriptions, empty disposable ledgers, and a six-second idle window with the registered low-load gate. Investigate at least +1 CPU ms/s at ten subscriptions above the A/A spread, over +3 statements per subscription per second, or growth beyond the subscription count. ([Record](../server/idle-delivery-recovery-cost.md#trial-linux-idle-cost))
+- **Paired lost-reply recovery with SQLite on macOS** — Repeat the fixed-body, fixed-ID recovery scenario under the primary low-load conditions. Investigate a median increase of at least 100 ms after availability above the A/A spread, and stop timing comparison for any identity, duplication, or CLI outcome mismatch. ([Record](../server/report-recovery-deadline.md#trial-sqlite-lost-reply))
+- **Primary Linux lost-Report reply recovery cohorts** — Use the same lost-reply recovery input and entry point, one fixture at a time, the low-load gate, and the registered 100 ms and behavior criteria above. ([Record](../server/report-recovery-deadline.md#trial-linux-report-recovery))

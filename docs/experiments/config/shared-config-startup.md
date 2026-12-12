@@ -1,11 +1,30 @@
 +++
 date = "2026-12-09"
 topic = "config"
-trial_kind = "latency"
 title = "Measure shared configuration startup and resolver cost"
 status = "On hold"
 reason = "Instruction counts rose on the registered fixtures. The wall time comparisons remained within the registered gates."
 revisit_when = "Repeat the same CLI and resolver fixtures with matched output. Compare instruction and batch timing medians to their own A/A p95, and investigate CLI wall p95 only above both 1 ms and its A/A p95."
+
+[[trials]]
+date = "2026-12-09"
+topic = "config"
+trial_kind = "latency"
+title = "CLI language override vs. file discovery"
+status = "On hold"
+reason = "Measured discovery cost relative to the override. Instruction medians exceeded A/A, but no CLI p95 crossed both the 1 ms and A/A criteria."
+anchor = "trial-cli-config-discovery"
+revisit_when = "Repeat release help/version with all three isolated config fixtures and the same override or discovery inputs. Require matching output. Investigate wall p95 only above both 1 ms and the A/A p95 spread, and compare instruction medians against A/A separately."
+
+[[trials]]
+date = "2026-12-09"
+topic = "config"
+trial_kind = "latency"
+title = "Resolver defaults and layered inputs"
+status = "On hold"
+reason = "Wall medians were within A/A. Instruction counts include harness setup and warm-up, so the batch timing does not attribute that excess to individual resolutions."
+anchor = "trial-resolver-batch"
+revisit_when = "Repeat both resolution cases with identical typed inputs and output origins. Compare the timed batch median and the whole-process instruction median against their own A/A p95 spreads. Attribute setup separately before drawing a per-resolution conclusion."
 +++
 
 # Shared configuration startup latency
@@ -215,10 +234,10 @@ regression.
 
 ## Trial record
 
-| Method and outcome | Target | Baseline and candidate | Machine conditions | Results | Reason | Machine dependence | Originals (SHA-256) | Restart condition |
+| Method and outcome | Target | Baseline and candidate | Machine conditions | Results | Reason | Machine dependence | Originals (SHA-256) | Revisit conditions |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 2026-12-09 · CLI language override vs. file discovery · **On hold** | `apps/cli/src/lib.rs:92` and `packages/config/src/resolve.rs:504` at `8171cd5f` | `8171cd5f` in both arms. Only `AZAMI_LANG` differs. | Linux x86-64, Ryzen 9 9955HX, 32 logical CPUs. One sample at a time on logical CPU 4 with warmed caches and a shared queue slot. Host load 21.73 → 23.15 (one minute). Other host activity continued. VM status not recorded. | 30 A/A and 30 A/B pairs per case. [Case-level wall times](#wall-time-ms) and [instructions](#retired-instructions-per-process). A/A absolute p95 1.043–8.437 ms and 1,093–2,426 instructions. A/B paired medians −0.252 to +0.145 ms and +2,521 to +14,194 instructions per launch. | Measured discovery cost relative to the override. Instruction medians exceeded A/A, but no CLI p95 crossed both the 1 ms and A/A criteria. | Undetermined beyond this host. Wall time was sensitive to load. | [Paired CSV](#reproduction-data) `095255186bb28ff65121e1e59cf10f563052bfcd96b4ac8c9366997b2a58d02a` | Repeat release help/version with all three isolated config fixtures and the same override or discovery inputs. Require matching output. Investigate wall p95 only above both 1 ms and the A/A p95 spread, and compare instruction medians against A/A separately. |
-| 2026-12-09 · Resolver defaults and layered inputs · **On hold** | `packages/config/src/resolve.rs:168` at A and `packages/config/src/resolve.rs:169` at B | `d51c2b1d` → `8171cd5f` | Same serial Linux run on logical CPU 4 as CLI discovery, warmed caches, shared host load 21.73 → 23.15 (one minute). VM status not recorded. | 30 A/A and 30 A/B pairs per case, 10,000 timed resolutions per process. Defaults/layered: A/A absolute p95 0.363/1.093 ms and 948/1,242 instructions. A/B paired medians −0.003/−0.044 ms and +50,488/+81,144 instructions per process. | Wall medians were within A/A. Instruction counts include harness setup and warm-up, so the batch timing does not attribute that excess to individual resolutions. | Undetermined beyond this host and harness. | [Paired CSV](#reproduction-data) `095255186bb28ff65121e1e59cf10f563052bfcd96b4ac8c9366997b2a58d02a`. Resolver harness and collector checksums are in [the protocol](#sampling-and-interpretation). | Repeat both resolution cases with identical typed inputs and output origins. Compare the timed batch median and the whole-process instruction median against their own A/A p95 spreads. Attribute setup separately before drawing a per-resolution conclusion. |
+| <a id="trial-cli-config-discovery"></a> 2026-12-09 · CLI language override vs. file discovery · **On hold** | `apps/cli/src/lib.rs:92` and `packages/config/src/resolve.rs:504` at `8171cd5f` | `8171cd5f` in both arms. Only `AZAMI_LANG` differs. | Linux x86-64, Ryzen 9 9955HX, 32 logical CPUs. One sample at a time on logical CPU 4 with warmed caches and a shared queue slot. Host load 21.73 → 23.15 (one minute). Other host activity continued. VM status not recorded. | 30 A/A and 30 A/B pairs per case. [Case-level wall times](#wall-time-ms) and [instructions](#retired-instructions-per-process). A/A absolute p95 1.043–8.437 ms and 1,093–2,426 instructions. A/B paired medians −0.252 to +0.145 ms and +2,521 to +14,194 instructions per launch. | Measured discovery cost relative to the override. Instruction medians exceeded A/A, but no CLI p95 crossed both the 1 ms and A/A criteria. | Undetermined beyond this host. Wall time was sensitive to load. | [Paired CSV](#reproduction-data) `095255186bb28ff65121e1e59cf10f563052bfcd96b4ac8c9366997b2a58d02a` | Repeat release help/version with all three isolated config fixtures and the same override or discovery inputs. Require matching output. Investigate wall p95 only above both 1 ms and the A/A p95 spread, and compare instruction medians against A/A separately. |
+| <a id="trial-resolver-batch"></a> 2026-12-09 · Resolver defaults and layered inputs · **On hold** | `packages/config/src/resolve.rs:168` at A and `packages/config/src/resolve.rs:169` at B | `d51c2b1d` → `8171cd5f` | Same serial Linux run on logical CPU 4 as CLI discovery, warmed caches, shared host load 21.73 → 23.15 (one minute). VM status not recorded. | 30 A/A and 30 A/B pairs per case, 10,000 timed resolutions per process. Defaults/layered: A/A absolute p95 0.363/1.093 ms and 948/1,242 instructions. A/B paired medians −0.003/−0.044 ms and +50,488/+81,144 instructions per process. | Wall medians were within A/A. Instruction counts include harness setup and warm-up, so the batch timing does not attribute that excess to individual resolutions. | Undetermined beyond this host and harness. | [Paired CSV](#reproduction-data) `095255186bb28ff65121e1e59cf10f563052bfcd96b4ac8c9366997b2a58d02a`. Resolver harness and collector checksums are in [the protocol](#sampling-and-interpretation). | Repeat both resolution cases with identical typed inputs and output origins. Compare the timed batch median and the whole-process instruction median against their own A/A p95 spreads. Attribute setup separately before drawing a per-resolution conclusion. |
 
 ## Reproduction data
 

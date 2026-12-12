@@ -9,6 +9,8 @@ reason = "The paired results do not establish a user-visible benefit from changi
 details = "[Cross-machine Delivery measurements](../formation/cross-machine-delivery-latency.md#ledger-stage-breakdown)"
 topic = "formation"
 trial_kind = "latency"
+anchor = "trial-record"
+revisit_when = "Repeat the fixed Assignment, warm routes, CLI and Ledger boundaries, preserving one input and one Receipt. Require the paired gain to exceed same-backend A/A on both backends with the same outcome and clock bounds. Use matching database placement before attributing a gain to the database engine."
 +++
 
 ## Trial record

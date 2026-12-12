@@ -7,7 +7,16 @@ experiment = "Compare the normal and build dependency graphs with and without sy
 result = "The Linux binary graph gained zero packages. The macOS binary graph gained two. Clean macOS plugin builds took 2.563 s without sysinfo and 2.612 s with it."
 reason = "Use a maintained safe API for the target PID, with default features disabled and only the macOS system feature enabled."
 topic = "herdr"
+
+[[trials]]
+date = "2026-12-12"
+topic = "herdr"
 trial_kind = "wall"
+title = "Measure the macOS plugin build cost of sysinfo"
+status = "On hold"
+reason = "The API was selected for correctness. A single build per variant gives no estimate of timing variation."
+anchor = "dependency-and-build-cost"
+revisit_when = "Repeat the two locked archive variants with matching target and registry state and measure wall time against a preregistered threshold."
 +++
 
 The Herdr provider needs the Claude process's own `CLAUDE_CONFIG_DIR`

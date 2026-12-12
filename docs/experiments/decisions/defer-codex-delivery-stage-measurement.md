@@ -9,7 +9,8 @@ reason = "Measure session observation, queueing, and Receipt handling separately
 details = "[Release decision inputs](../formation/cross-machine-delivery-latency.md#release-decision-inputs) · [v0.0.3 measurement plan](../../roadmap/v0-0-3.md#measurements)"
 topic = "formation"
 trial_kind = "diagnosis"
-revisit_when = "Measure session observation, queueing, and Receipt handling independently on a pinned cross-machine Delivery fixture."
+revisit_when = "Use the fixed Codex Assignment and live route. Instrument session observation, admission, queue, turn start, hook and durable Receipt on matching monotonic boundaries. Run marker-on versus marker-off controls and record A/A; preserve one submission and one Receipt. Apply the native p95 budgets to the offer-to-adapter and dispatch-to-evidenced-turn-start boundaries only."
+anchor = "trial-record"
 +++
 
 ## Trial record

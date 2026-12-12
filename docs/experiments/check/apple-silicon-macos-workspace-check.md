@@ -1,3 +1,25 @@
++++
+[[trials]]
+date = "Unknown"
+topic = "check"
+trial_kind = "wall"
+title = "Initial Apple Silicon workspace check"
+status = "Stopped"
+reason = "Nextest stopped after two failures, leaving 252 tests unrun."
+anchor = "results"
+revisit_when = "Require both failed CLI tests to pass on macOS before collecting a complete workspace check. The subsequent comparison used the corrected revision."
+
+[[trials]]
+date = "Unknown"
+topic = "check"
+trial_kind = "wall"
+title = "Cold and warm workspace checks across macOS and Linux"
+status = "On hold"
+reason = "The host, load and test selection differed, limiting the comparison to baseline observations."
+anchor = "timing-results"
+revisit_when = "Repeat matched revisions with the same cache and test selection and collect paired wall timings under controlled load."
++++
+
 # Workspace check on Apple Silicon macOS
 
 Can the workspace check run on a separate Apple Silicon macOS machine at
