@@ -14,6 +14,18 @@ permissions:
   contents: read
 
 jobs:
+  report-private-skip:
+    if: ${{ github.repository == 'Miraius-LLC/azami' && github.event_name == 'push' && github.ref_type == 'tag' && github.event.repository.private }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 2
+    steps:
+      - name: Explain why the formula was not published
+        shell: bash
+        run: |
+          message="Homebrew formula publication was skipped because the Azami repository was private when the tag was pushed. Publish the repository and tap before pushing a release tag."
+          printf '::warning::%s\n' "$message"
+          printf '%s\n' "$message" >> "$GITHUB_STEP_SUMMARY"
+
   bump:
     if: ${{ github.repository == 'Miraius-LLC/azami' && github.event_name == 'push' && github.ref_type == 'tag' && !github.event.repository.private }}
     runs-on: ubuntu-22.04

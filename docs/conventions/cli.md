@@ -356,7 +356,7 @@ and diagnostics. The `completion` command, `doctor`, and the setup flag
 
 | Subcommand | Purpose |
 | --- | --- |
-| `assign` | Give a Member work, read Assignment reports, or close an Assignment. |
+| `assign` | Give a Member work, read Assignment reports, or close or cancel an Assignment. |
 | `report` | Report progress or a result on an Assignment. |
 | `inbox` | Read a page of incoming Assignment notices. |
 | `server` | Run the central server or apply pending migrations. |

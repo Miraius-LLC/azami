@@ -51,7 +51,8 @@ The standalone check needs no shared infrastructure. If your development
 machine provides a shared check queue, you can opt in with
 `mise run check:shared`. This task uses `run-heavy-check` when available and
 falls back to `cargo xtask check` when the helper is absent. If the helper
-returns an error, the task reports a check failure.
+returns an error, the task reports a check failure. The pre-push hook also
+uses this task when it runs the full workspace check.
 
 The workspace check validates dependency boundaries, runs OpenSpec at the
 version pinned in `.config/openspec-ci.json`, and runs formatting, Clippy,

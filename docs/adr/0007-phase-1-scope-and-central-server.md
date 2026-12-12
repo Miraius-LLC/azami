@@ -82,9 +82,15 @@ this milestone.
 
 #### Public release audit
 
-Use the Phase 1 Run checks above to verify the supported setup. When
-changing documentation, release assets, or the release process, repeat the
-applicable checks.
+Azami becomes public with v0.0.2. The full Phase 1 acceptance Run remains a
+separate milestone. Its open checks are listed in the
+[Phase 1 tasks](../../openspec/changes/establish-formation-run-lifecycle/tasks.md#5-phase-1-acceptance)
+and tracked as follow-up work in the [v0.0.3 roadmap](../roadmap/v0-0-3.md).
+See the [v0.0.2 known limitations](../release/v0-0-2.md#known-limitations)
+for the checks still pending at release.
+
+When changing documentation, release assets, or the release process,
+repeat the applicable checks.
 
 - Confirm that distributed assets can be shared and that any required
   third-party notices are included.

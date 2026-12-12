@@ -23,9 +23,10 @@ experiment when each check meets its completion criteria.
   available and match, and the CLI version, server readiness, and Worker
   connection smoke checks pass on Linux and macOS.
 - [ ] Verify [Homebrew fresh installation and upgrade](docs/release.md#verify-homebrew-installation-and-upgrade)
-  after the official tap updates. Close when mise resolves the release
-  version and the installed executable passes the server and Worker smoke
-  checks.
+  after the official tap updates. For both a fresh install and an upgrade,
+  confirm that `brew list --versions azami` and `azami --version` report the
+  release version and that the installed executable passes the server and
+  Worker smoke checks.
 
 For completed checks, see the
 [server replacement and recovery](docs/release/v0-0-2.md#server-replacement-and-recovery),

@@ -214,14 +214,17 @@
   and update through the original installation channel. See
   [installation and updates](docs/conventions/cli.md#installation-and-updates).
 
-### Fixes
+### Distribution
 
-- Linux and macOS release archives now include third-party license texts
-  and notices that were missing from the v0.0.1 archives.
 - The release workflow publishes GitHub artifact attestations for the
   public Linux and macOS archives. Use `gh attestation verify` to verify an
   archive's build provenance against the release workflow and tag. See
   [release asset verification](docs/release.md#release-assets).
+
+### Fixes
+
+- Linux and macOS release archives now include third-party license texts
+  and notices that were missing from the v0.0.1 archives.
 - During server replacement, an eligible `azami report` retry preserves the
   original command ID and report intent. The result can be recovered even
   if the first response was lost. Member preparation, submission, and

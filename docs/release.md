@@ -94,7 +94,9 @@ publication.
    `main`, and creates the annotated tag. Compare the generated notes
    with the release record. Use that record to prepare additions for the
    GitHub Release body if the generated notes omit reviewed details.
-3. Run `.config/develop-tools/resolve release release push`. This pushes
+3. Confirm that the Azami repository and its Homebrew tap are both public
+   before pushing the release tag. Then run
+   `.config/develop-tools/resolve release release push`. This pushes
    `develop` and `main`, waits for CI on the `main` release commit, and
    pushes the tag after CI succeeds. The release workflow publishes GitHub
    artifact attestations before creating the release. If the checks fail,
@@ -102,7 +104,9 @@ publication.
    After the release and its assets are published, cargo-dist calls the
    [Homebrew update workflow](../.github/workflows/homebrew-bump.yml).
    It verifies the stable tag and the published checksums, then writes
-   the archive formula to the tap. If the tap update fails after publication,
+   the archive formula to the tap. If the Azami repository was private
+   when the tag was pushed, the workflow skips the tap update and explains
+   the reason in the job summary. If the tap update fails after publication,
    select **Re-run failed jobs** in that workflow run. This retries the
    formula update against the existing release and preserves any archive
    formula for the same or a newer version.
@@ -171,9 +175,12 @@ its SHA-256 for the selected platform.
 
 ## Verify Homebrew installation and upgrade
 
-Before publishing, use a temporary local tap and an isolated Homebrew
-installation. Copy the formula template from the asset verification step
-of the [Homebrew update workflow](../.github/workflows/homebrew-bump.yml).
+Before publishing, build the candidate archives and their checksum files
+with `dist build --tag <tag> --artifacts=local --target <target>` in a
+prepared checkout for each supported target. Use a temporary local tap
+and an isolated Homebrew installation. Copy the formula template from the
+asset verification step of the
+[Homebrew update workflow](../.github/workflows/homebrew-bump.yml).
 Fill in the candidate version, staged archive URLs, and their SHA-256
 checksums, then save it as `Formula/azami.rb` in the local tap.
 Check a fresh `brew install <tap>/azami`, then start a separate check with
