@@ -8,7 +8,8 @@ and platform hashes from [the release configuration](../.config/develop-tools.js
 A fresh cache requires jq, curl 7.71 or later, tar, and either sha256sum or shasum.
 Publishing also requires GitHub CLI with access to the repository.
 
-Before shipping a candidate, verify that its
+Before shipping a candidate that relies on experiment or verification
+evidence or records an improvement decision, verify that its
 [experiment and verification records](experiments/README.md#experiment-contract)
 and [decision index](experiments/decisions/README.md) entries are complete.
 Run `cargo xtask decisions` to render the current index. Refresh the checked-in

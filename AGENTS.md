@@ -52,8 +52,9 @@ users can follow it without environment overrides or manual workarounds.
   `docs/experiments/<topic>/` and update the
   [decision index](docs/experiments/decisions/README.md) in the same change.
   Preserve adopted, declined, and deferred approaches and failed attempts.
-  A candidate can ship only when its experiment and verification records
-  and decision index entries are complete.
+  A candidate that relies on this evidence or records an improvement
+  decision can ship only when the relevant records and decision index
+  entries are complete.
 
 ## Read before starting
 
