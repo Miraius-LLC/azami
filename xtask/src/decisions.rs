@@ -218,6 +218,65 @@ fn render(intro: &str, records: &[(PathBuf, Decision)], topic: Option<&str>) -> 
     output
 }
 
+pub fn run(root: &Path, write: bool) -> io::Result<()> {
+    let directory = root.join("docs/experiments/decisions");
+    let index_path = directory.join("README.md");
+    let existing = fs::read_to_string(&index_path)?;
+    let (intro, _) = existing.split_once(TABLE_MARKER).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Missing decision table marker in README.md",
+        )
+    })?;
+    let records = load(&directory)?;
+    let experiments = root.join("docs/experiments");
+    let mut topics = Vec::new();
+    for entry in fs::read_dir(&experiments)? {
+        let entry = entry?;
+        let Some(name) = entry.file_name().into_string().ok() else {
+            continue;
+        };
+        if entry.file_type()?.is_dir()
+            && !matches!(name.as_str(), "decisions" | "improvements")
+            && entry.path().join("README.md").is_file()
+        {
+            topics.push(name);
+        }
+    }
+    topics.sort();
+    for (path, decision) in &records {
+        if let Some(topic) = &decision.topic
+            && !topics.contains(topic)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("Unknown topic '{topic}' in {}", path.display()),
+            ));
+        }
+    }
+    let index = render(intro, &records, None);
+    if write {
+        for topic in topics {
+            let path = experiments.join(&topic).join("README.md");
+            let existing = fs::read_to_string(&path)?;
+            let (intro, had_table) = match existing.split_once(TOPIC_TABLE_MARKER) {
+                Some((intro, _)) => (intro.to_owned(), true),
+                None => (format!("{}\n\n", existing.trim_end()), false),
+            };
+            if had_table
+                || records
+                    .iter()
+                    .any(|(_, decision)| decision.topic.as_deref() == Some(&topic))
+            {
+                fs::write(path, render(&intro, &records, Some(&topic)))?;
+            }
+        }
+        fs::write(index_path, index)
+    } else {
+        io::stdout().lock().write_all(index.as_bytes())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -290,64 +349,5 @@ reason = "Keep behavior"
         assert_eq!(fs::read_to_string(&cli_index)?, cli);
         assert_eq!(fs::read_to_string(&global_index)?, global);
         Ok(())
-    }
-}
-
-pub fn run(root: &Path, write: bool) -> io::Result<()> {
-    let directory = root.join("docs/experiments/decisions");
-    let index_path = directory.join("README.md");
-    let existing = fs::read_to_string(&index_path)?;
-    let (intro, _) = existing.split_once(TABLE_MARKER).ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            "Missing decision table marker in README.md",
-        )
-    })?;
-    let records = load(&directory)?;
-    let experiments = root.join("docs/experiments");
-    let mut topics = Vec::new();
-    for entry in fs::read_dir(&experiments)? {
-        let entry = entry?;
-        let Some(name) = entry.file_name().into_string().ok() else {
-            continue;
-        };
-        if entry.file_type()?.is_dir()
-            && !matches!(name.as_str(), "decisions" | "improvements")
-            && entry.path().join("README.md").is_file()
-        {
-            topics.push(name);
-        }
-    }
-    topics.sort();
-    for (path, decision) in &records {
-        if let Some(topic) = &decision.topic
-            && !topics.contains(topic)
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("Unknown topic '{topic}' in {}", path.display()),
-            ));
-        }
-    }
-    let index = render(intro, &records, None);
-    if write {
-        for topic in topics {
-            let path = experiments.join(&topic).join("README.md");
-            let existing = fs::read_to_string(&path)?;
-            let (intro, had_table) = match existing.split_once(TOPIC_TABLE_MARKER) {
-                Some((intro, _)) => (intro.to_owned(), true),
-                None => (format!("{}\n\n", existing.trim_end()), false),
-            };
-            if had_table
-                || records
-                    .iter()
-                    .any(|(_, decision)| decision.topic.as_deref() == Some(&topic))
-            {
-                fs::write(path, render(&intro, &records, Some(&topic)))?;
-            }
-        }
-        fs::write(index_path, index)
-    } else {
-        io::stdout().lock().write_all(index.as_bytes())
     }
 }
