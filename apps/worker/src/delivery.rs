@@ -1442,7 +1442,13 @@ pub mod native_input {
                     assert_eq!(outcome, SubmissionOutcome::Uncertain);
                     assert_eq!(received, b"fixture input");
                 } else {
-                    assert_eq!(outcome, SubmissionOutcome::Unavailable, "{name}");
+                    let expected_outcome = match name {
+                        "session" | "binding" => SubmissionOutcome::DefinitiveNonSubmission(
+                            NonSubmissionReason::SessionMismatch,
+                        ),
+                        _ => SubmissionOutcome::Unavailable,
+                    };
+                    assert_eq!(outcome, expected_outcome, "{name}");
                     assert!(received.is_empty(), "{name}");
                 }
             }
