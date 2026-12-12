@@ -46,6 +46,7 @@ cli-option-close-command-id = Choose a command ID, for example --command-id clos
 cli-assignment-closed = Closed Assignment { $id } (command { $command }).
 cli-option-cancel-command-id = Choose a command ID. { -cli-command-id-recovery }
 cli-option-cancel-reason = Record why the Assignment is canceled.
+cli-assignment-cancellation = Assignment { $id } canceled. Reason: { $reason }
 cli-assignment-canceled = Canceled Assignment { $id } (command { $command }).
 cli-error-ledger-contains-secret = Remove credentials from the input before writing it to the ledger.
 cli-error-assignment-already-closed = This Assignment is already closed.

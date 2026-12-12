@@ -56,6 +56,8 @@
   recorded reports for an Assignment you can access, with pagination
   and JSON output. Report bodies expire 30 days after their recorded Event
   time on both backends. The Ledger retains the Events and command results.
+- Allow the Operator or current coordinator to cancel an open Assignment
+  with a reason after unresolved Delivery input is resolved.
 - Use SQLite or PostgreSQL 19 for the Formation Ledger. Both backends
   support Run, Assignment, Delivery, and report history.
 - The server revalidates the Member's seat when the Run advances during

@@ -46,6 +46,7 @@ cli-option-close-command-id = コマンド ID を指定します。例は --comm
 cli-assignment-closed = Assignment { $id } を閉じました（command { $command }）。
 cli-option-cancel-command-id = コマンド ID を指定します。{ -cli-command-id-recovery }
 cli-option-cancel-reason = Assignment を取り消す理由を記録します。
+cli-assignment-cancellation = Assignment { $id } は取り消されました。理由は「{ $reason }」です。
 cli-assignment-canceled = Assignment { $id } を取り消しました（command { $command }）。
 cli-error-ledger-contains-secret = 台帳へ書き込む前に入力から認証情報を取り除いてください。
 cli-error-assignment-already-closed = この Assignment はすでに閉じられています。

@@ -34,3 +34,10 @@ Delivery evidence SHALL remain readable.
 - **GIVEN** a live ledger reader cannot read the cancellation Event version
 - **WHEN** a client requests cancellation
 - **THEN** the server rejects the new Event until the ledger registry permits its version
+
+#### Scenario: Expose cancellation only to its authorized readers
+
+- **WHEN** the Operator or current coordinator reads Run status
+- **THEN** the latest cancellation and its reason are available regardless of the Assignment recipient
+- **WHEN** another Member reads Run status or their inbox
+- **THEN** cancellation details are available only for Assignments they own

@@ -3895,11 +3895,69 @@ mod worker_connection {
             "{denied:?}"
         );
 
+        let before_cancel = operator_status().await;
+        let cursor = before_cancel
+            .split_once(r#""ledger_sequence":"#)
+            .unwrap()
+            .1
+            .split([',', '}'])
+            .next()
+            .unwrap();
         let canceled = invoke("lead-pane", &cancel_args, None).await.unwrap();
         assert!(canceled.status.success(), "{canceled:?}");
         let replay = invoke("lead-pane", &cancel_args, None).await.unwrap();
         assert!(replay.status.success(), "{replay:?}");
         assert_eq!(replay.stdout, canceled.stdout);
+        let status = operator_status().await;
+        let cancellation = r#"{"assignment_id":"assignment:assign-cancel-fixture","reason":"No further work is needed"}"#;
+        assert!(status.contains(r#""canceled_assignments":2"#), "{status}");
+        assert!(
+            status.contains(&format!(
+                r#""latest_assignment_cancellation":{cancellation}"#
+            )),
+            "{status}"
+        );
+        let terminal_status = invoke_with_format(
+            "lead-pane",
+            &["--lang", "en"],
+            &["status", "--run", run],
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(terminal_status.status.success(), "{terminal_status:?}");
+        let terminal_status = String::from_utf8(terminal_status.stdout).unwrap();
+        assert!(
+            terminal_status.contains("Assignment assignment:assign-cancel-fixture canceled. Reason: No further work is needed"),
+            "{terminal_status}"
+        );
+        let inbox_args = [
+            "inbox",
+            "--run",
+            run,
+            "--as-member",
+            "reviewer",
+            "--after",
+            cursor,
+        ];
+        let inbox = invoke("review-pane", &inbox_args, None).await.unwrap();
+        assert!(inbox.status.success(), "{inbox:?}");
+        let inbox = String::from_utf8(inbox.stdout).unwrap();
+        assert_eq!(inbox.matches(r#""sequence":"#).count(), 1, "{inbox}");
+        assert!(inbox.contains(r#""kind":21"#), "{inbox}");
+        assert!(
+            inbox.contains(&format!(r#""assignment_cancellation":{cancellation}"#)),
+            "{inbox}"
+        );
+        let terminal = invoke_with_format("review-pane", &["--lang", "ja"], &inbox_args, None)
+            .await
+            .unwrap();
+        assert!(terminal.status.success(), "{terminal:?}");
+        let terminal = String::from_utf8(terminal.stdout).unwrap();
+        assert!(
+            terminal.contains("Assignment assignment:assign-cancel-fixture は取り消されました。理由は「No further work is needed」です。"),
+            "{terminal}"
+        );
 
         let late_report = invoke(
             "review-pane",

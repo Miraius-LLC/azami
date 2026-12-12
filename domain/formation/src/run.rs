@@ -322,6 +322,11 @@ impl AssignmentState {
         self.acknowledged
     }
 
+    /// The recorded cancellation reason, if the Assignment was canceled.
+    pub fn cancellation_reason(&self) -> Option<&str> {
+        self.cancellation_reason.as_deref()
+    }
+
     pub fn is_closed(&self) -> bool {
         self.closed
     }

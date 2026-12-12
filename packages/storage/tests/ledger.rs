@@ -382,6 +382,126 @@ async fn ends_once_with_tagged_provenance_and_preserves_the_command_result() {
 }
 
 #[tokio::test]
+async fn canceled_assignment_rejects_input_and_replacement_offers() {
+    use azami_formation::{
+        DeliveryHookEvidence, DeliveryId, DeliveryInputBinding, TransitionError,
+    };
+
+    let f = Fixture::new().await;
+    let origin = "https://fixture.invalid";
+    let pairing = [1; 32];
+    let worker = [2; 32];
+    assert!(
+        f.storage
+            .create_worker_pairing("node", origin, &pairing, std::time::Duration::from_secs(60),)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        f.storage
+            .redeem_worker_pairing(origin, &pairing, &worker)
+            .await
+            .unwrap(),
+        azami_storage::WorkerPairingOutcome::Enrolled("node".into())
+    );
+    let assignment = f.assign();
+    let issued = f
+        .storage
+        .append_assignment_fenced_delivery(&assignment, &f.lead_binding, |_, previous| {
+            assert_eq!(previous, None);
+            Ok(("original".into(), true))
+        })
+        .await
+        .unwrap();
+    let delivery = DeliveryId("delivery:assign".into());
+    let (_, offers) = f
+        .storage
+        .pending_delivery_reoffers("node", "replacement", 0)
+        .await
+        .unwrap();
+    assert_eq!(offers.len(), 1);
+    assert_eq!(offers[0].delivery, delivery);
+    let candidate = &offers[0];
+
+    let mut bind = f.event(
+        "bind",
+        "bind",
+        LedgerActor::default(),
+        RunTransition::BindDeliverySession {
+            delivery: delivery.clone(),
+            evidence: DeliveryHookEvidence {
+                session_id: f.worker_binding.session_id.clone(),
+                token_digest: [7; 32],
+            },
+            native_session_id: Some("fixture-native-session".into()),
+        },
+    );
+    bind.node_id = Some("node".into());
+    f.storage
+        .append_worker_delivery_evidence_for_offer(&bind, Some("original"), || Ok(()))
+        .await
+        .unwrap();
+    let cancel = f.event(
+        "cancel",
+        "cancel",
+        LedgerActor::default(),
+        RunTransition::CancelAssignment {
+            assignment: AssignmentId("assignment".into()),
+            reason: "Work is no longer needed".into(),
+        },
+    );
+    f.storage
+        .append_assignment_cancellation(&cancel, &f.operator, None)
+        .await
+        .unwrap();
+    let canceled = f.storage.read_run_events(&f.run).await.unwrap();
+
+    assert_eq!(
+        f.storage
+            .append_delivery_input_admission(
+                &delivery,
+                "node",
+                DeliveryInputBinding {
+                    generation: "original",
+                    expected_session_id: &f.worker_binding.session_id,
+                    bind_event_id: "bind",
+                },
+                (60_000, 0),
+                || Ok(()),
+            )
+            .await,
+        Err(LedgerError::DeliveryTransition(
+            TransitionError::AssignmentClosed
+        ))
+    );
+
+    let (_, offers) = f
+        .storage
+        .pending_delivery_reoffers("node", "replacement", 0)
+        .await
+        .unwrap();
+    assert!(offers.is_empty());
+    assert!(
+        f.storage
+            .reserve_delivery_reoffer(candidate, "replacement", (origin, &worker), || {
+                panic!("the stale candidate must be rejected before checking its binding")
+            },)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let replay = f
+        .storage
+        .append_assignment_fenced_delivery(&assignment, &f.lead_binding, |_, _| {
+            panic!("a canceled Assignment must not reserve a replacement offer")
+        })
+        .await
+        .unwrap();
+    assert_eq!(replay.sequences, issued.sequences);
+    assert_eq!(f.storage.read_run_events(&f.run).await.unwrap(), canceled);
+}
+
+#[tokio::test]
 async fn cancellation_waits_for_compatible_readers_and_records_the_verified_actor() {
     let f = Fixture::with_reader_support(Some(&[])).await;
     f.storage

@@ -9,15 +9,16 @@ use std::{
 };
 
 use azami_client::{
-    AbandonDeliveryInputRequest, ApplySeatingPlanRequest, CancelAssignmentError,
-    CancelAssignmentRequest, Client, ClientError, CloseAssignmentRequest, CreateAssignmentRequest,
-    Credential, DeliveryAbandonmentNotice, DeliveryAbandonmentReason, DeliveryDeferralNotice,
-    DeliveryDeferralReason, DeliveryNativeRoute, DeliveryNonSubmissionReason,
-    DeliveryPendingNotice, DeliveryReceipt, EndRunRequest, ListAssignmentReportsRequest,
-    ListAssignmentReportsResponse, ObservationFreshness, PickerSeat, ReadInboxRequest,
-    ReadPickerViewRequest, ReadPickerViewResponse, ReadRunStatusRequest, ReceiptSource,
-    ReceiptStage, ReportKind, SeatAdd, SeatReseat, SeatTarget, SeatVacate, SeatingChange,
-    StartRunRequest, SubmitReportRequest, SubmitReportResponse, start_run_id,
+    AbandonDeliveryInputRequest, ApplySeatingPlanRequest, AssignmentCancellation,
+    CancelAssignmentError, CancelAssignmentRequest, Client, ClientError, CloseAssignmentRequest,
+    CreateAssignmentRequest, Credential, DeliveryAbandonmentNotice, DeliveryAbandonmentReason,
+    DeliveryDeferralNotice, DeliveryDeferralReason, DeliveryNativeRoute,
+    DeliveryNonSubmissionReason, DeliveryPendingNotice, DeliveryReceipt, EndRunRequest,
+    InboxEntryKind, ListAssignmentReportsRequest, ListAssignmentReportsResponse,
+    ObservationFreshness, PickerSeat, ReadInboxRequest, ReadPickerViewRequest,
+    ReadPickerViewResponse, ReadRunStatusRequest, ReceiptSource, ReceiptStage, ReportKind, SeatAdd,
+    SeatReseat, SeatTarget, SeatVacate, SeatingChange, StartRunRequest, SubmitReportRequest,
+    SubmitReportResponse, start_run_id,
 };
 use azami_config::{
     CredentialKeyring, CredentialScope, CredentialStore, CredentialTarget, ResolvedSettings,
@@ -471,6 +472,35 @@ impl DeliveryNoticeOutput<'_> {
     }
 }
 
+#[derive(Serialize)]
+struct CancellationOutput<'a> {
+    assignment_id: &'a str,
+    reason: &'a str,
+}
+
+impl<'a> From<&'a AssignmentCancellation> for CancellationOutput<'a> {
+    fn from(notice: &'a AssignmentCancellation) -> Self {
+        Self {
+            assignment_id: &notice.assignment_id,
+            reason: &notice.reason,
+        }
+    }
+}
+
+impl CancellationOutput<'_> {
+    fn write(&self, mut output: impl Write, language: Language) -> Result<(), Failure> {
+        let assignment = escape_terminal_text(self.assignment_id, false);
+        let reason = escape_terminal_text(self.reason, false);
+        let values = [
+            ("id", MessageValue::Text(&assignment)),
+            ("reason", MessageValue::Text(&reason)),
+        ];
+        let message = render_run_message(language, "cli-assignment-cancellation", &values)
+            .unwrap_or_else(|| format!("Assignment {assignment} canceled. Reason: {reason}"));
+        writeln!(output, "{message}").map_err(Failure::OutputFailed)
+    }
+}
+
 async fn write_status(
     client: &Client,
     run: String,
@@ -486,6 +516,8 @@ async fn write_status(
         ended: bool,
         seated_roles: u64,
         open_assignments: u64,
+        canceled_assignments: u64,
+        latest_assignment_cancellation: Option<CancellationOutput<'a>>,
         ledger_sequence: u64,
         pending_deliveries: u64,
         latest_pending_delivery: Option<DeliveryNoticeOutput<'a>>,
@@ -508,6 +540,11 @@ async fn write_status(
         ended: result.ended,
         seated_roles: result.seated_roles,
         open_assignments: result.open_assignments,
+        canceled_assignments: result.canceled_assignments,
+        latest_assignment_cancellation: result
+            .latest_assignment_cancellation
+            .as_option()
+            .map(CancellationOutput::from),
         ledger_sequence: result.ledger_sequence,
         pending_deliveries: result.pending_deliveries,
         latest_pending_delivery: result
@@ -557,6 +594,9 @@ async fn write_status(
     .flatten()
     {
         notice.write(&mut output, language)?;
+    }
+    if let Some(cancellation) = &status.latest_assignment_cancellation {
+        cancellation.write(&mut output, language)?;
     }
     for receipt in &status.delivery_receipts {
         receipt.write(&mut output, language)?;
@@ -1132,6 +1172,7 @@ impl InboxArgs {
                     "delivery_deferral": entry.delivery_deferral.as_option().map(DeliveryNoticeOutput::from),
                     "pending_delivery": entry.pending_delivery.as_option().map(DeliveryNoticeOutput::from),
                     "delivery_abandonment": entry.delivery_abandonment.as_option().map(DeliveryNoticeOutput::from),
+                    "assignment_cancellation": entry.assignment_cancellation.as_option().map(CancellationOutput::from),
                 })
             }).collect::<Vec<_>>();
             return write_json(output, &SuccessReport {
@@ -1139,12 +1180,17 @@ impl InboxArgs {
             }).map_err(Failure::OutputFailed);
         }
         for entry in page.entries {
-            writeln!(
-                output,
-                "{} {}: {}",
-                entry.sequence, entry.assignment_id, entry.summary
-            )
-            .map_err(Failure::OutputFailed)?;
+            if entry.kind.as_known() != Some(InboxEntryKind::AssignmentCanceled) {
+                writeln!(
+                    output,
+                    "{} {}: {}",
+                    entry.sequence, entry.assignment_id, entry.summary
+                )
+                .map_err(Failure::OutputFailed)?;
+            }
+            if let Some(cancellation) = entry.assignment_cancellation.as_option() {
+                CancellationOutput::from(cancellation).write(&mut output, language)?;
+            }
             write_inbox_conditions(&mut output, language, &entry.touching, &entry.acceptance)?;
             for notice in [
                 entry

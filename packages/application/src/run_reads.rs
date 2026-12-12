@@ -21,6 +21,8 @@ pub struct RunStatus {
     pub ended: bool,
     pub seated_roles: usize,
     pub open_assignments: usize,
+    pub canceled_assignments: usize,
+    pub latest_assignment_cancellation: Option<AssignmentCancellation>,
     pub ledger_sequence: i64,
     pub pending_deliveries: usize,
     pub latest_pending_delivery: Option<DeliveryPendingNotice>,
@@ -67,9 +69,17 @@ pub struct DeliveryAbandonmentNotice {
 pub enum InboxKind {
     AssignmentIssued,
     AssignmentHandedOver,
+    AssignmentCanceled,
     DeliveryDeferred,
     DeliveryPending,
     DeliveryAbandoned,
+}
+
+/// A recorded cancellation visible to the current reader.
+#[derive(Debug, PartialEq, Eq)]
+pub struct AssignmentCancellation {
+    pub assignment: AssignmentId,
+    pub reason: String,
 }
 
 /// A fact in a recipient's inbox, identified by its original ledger sequence.
@@ -85,6 +95,7 @@ pub struct InboxEntry {
     pub delivery_deferral: Option<DeliveryDeferralNotice>,
     pub pending_delivery: Option<DeliveryPendingNotice>,
     pub delivery_abandonment: Option<DeliveryAbandonmentNotice>,
+    pub assignment_cancellation: Option<AssignmentCancellation>,
     pub delivery_receipts: Vec<DeliveryReadReceipt>,
 }
 
@@ -174,6 +185,25 @@ impl RunLifecycle {
         } else {
             Vec::new()
         };
+        let mut cancellations = events.iter().filter_map(|event| {
+            let RunTransition::CancelAssignment { assignment, reason } = &event.entry.event.transition else {
+                return None;
+            };
+            let visible = can_see_delivery_state
+                || (!ended_coordinator
+                    && matches!(principal, RunPrincipal::Member { member, .. }
+                        if run.assignment(assignment).is_some_and(|work| &work.assignment().member == member)));
+            visible.then_some((assignment, reason))
+        });
+        let latest_assignment_cancellation =
+            cancellations
+                .next_back()
+                .map(|(assignment, reason)| AssignmentCancellation {
+                    assignment: assignment.clone(),
+                    reason: reason.clone(),
+                });
+        let canceled_assignments =
+            usize::from(latest_assignment_cancellation.is_some()) + cancellations.count();
         Ok(RunStatus {
             run: id.clone(),
             formation_id: definition.id.0.clone(),
@@ -193,6 +223,8 @@ impl RunLifecycle {
                 })
                 .count(),
             ledger_sequence,
+            canceled_assignments,
+            latest_assignment_cancellation,
             pending_deliveries,
             latest_pending_delivery,
             deferred_deliveries,
@@ -458,8 +490,30 @@ fn inbox_receipts<'a>(
 
 fn inbox_entry(run: &Run, event: &LedgerEvent, recipient: &MemberId) -> Option<InboxEntry> {
     let is_coordinator = run.occupant(&run.start_facts().definition.coordinator) == Some(recipient);
+    let transition = &event.entry.event.transition;
+    if let RunTransition::CancelAssignment { assignment, reason } = transition {
+        let work = run.assignment(assignment)?;
+        if is_coordinator || &work.assignment().member == recipient {
+            return Some(InboxEntry {
+                sequence: event.sequence,
+                assignment: assignment.clone(),
+                kind: InboxKind::AssignmentCanceled,
+                command_id: event.entry.command_id.clone(),
+                summary: String::new(),
+                touching: Vec::new(),
+                acceptance: Vec::new(),
+                delivery_deferral: None,
+                pending_delivery: None,
+                delivery_abandonment: None,
+                assignment_cancellation: Some(AssignmentCancellation {
+                    assignment: assignment.clone(),
+                    reason: reason.clone(),
+                }),
+                delivery_receipts: Vec::new(),
+            });
+        }
+    }
     if is_coordinator {
-        let transition = &event.entry.event.transition;
         let deferred = delivery_deferral(run, transition);
         let pending = delivery_pending(run, transition);
         let abandoned = delivery_abandonment(run, transition);
@@ -488,6 +542,7 @@ fn inbox_entry(run: &Run, event: &LedgerEvent, recipient: &MemberId) -> Option<I
                 delivery_deferral: deferred,
                 pending_delivery: pending,
                 delivery_abandonment: abandoned,
+                assignment_cancellation: None,
                 delivery_receipts: Vec::new(),
             });
         }
@@ -508,7 +563,18 @@ fn inbox_entry(run: &Run, event: &LedgerEvent, recipient: &MemberId) -> Option<I
         } if successor == recipient => (assignment, InboxKind::AssignmentHandedOver),
         _ => return None,
     };
-    let work = run.assignment(assignment)?.assignment();
+    let state = run.assignment(assignment)?;
+    let work = state.assignment();
+    let assignment_cancellation = if is_coordinator || &work.member == recipient {
+        state
+            .cancellation_reason()
+            .map(|reason| AssignmentCancellation {
+                assignment: assignment.clone(),
+                reason: reason.to_owned(),
+            })
+    } else {
+        None
+    };
     Some(InboxEntry {
         sequence: event.sequence,
         assignment: assignment.clone(),
@@ -520,6 +586,7 @@ fn inbox_entry(run: &Run, event: &LedgerEvent, recipient: &MemberId) -> Option<I
         delivery_deferral: None,
         pending_delivery: None,
         delivery_abandonment: None,
+        assignment_cancellation,
         delivery_receipts: Vec::new(),
     })
 }

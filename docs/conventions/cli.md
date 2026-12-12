@@ -89,6 +89,7 @@ on temporary unavailability within the
 | `ledger_metadata_invalid`, `ledger_history_invalid`, `ledger_schema_incomplete`, `ledger_migration_failed` | 1 | No | Follow the recovery guidance in the diagnostic and the [server deployment guide](../operations/server.md#startup-migrations). |
 | `ledger_unavailable` | 1 | Depends on `cause` | Check the Ledger settings or retry the supplied server command according to the cause. JSON diagnostics and server logs include the cause without exposing the URL or driver message. |
 | `invalid_arguments` | 2 | No | See the help command supplied with the diagnostic. Run help is available through `azami run panes --help`, `azami run start --help`, `azami run seat --help`, and `azami run end --help`. Status uses `azami status --help`. General and migration help are available through `azami --help` and `azami server migrate --help`. |
+| `ledger_contains_secret` | 2 | No | Remove recognized credential text from the original input. The diagnostic omits the submitted text. |
 | `readiness_check_failed` | 4 | Yes | See `azami server --help` and check the listener and server settings before probing again. |
 | `readiness_starting` | 16 | Yes | Wait for `Server listening`, then repeat `azami server --check-ready` with the same server settings. |
 | `hook_install_failed`, `hook_uninstall_failed` | 1 | No | Check the indicated provider settings and follow `azami install hooks --help` or `azami uninstall hooks --help`. |
@@ -151,7 +152,9 @@ coordinator can add `--as-member <MEMBER>` from its verified pane. Cancellation
 records the reason, preserves existing Reports and Delivery evidence, and
 rejects later Reports. If the command returns `delivery_input_unresolved`, use
 the Delivery ID in the diagnostic to resolve the input through the existing
-abandonment procedure, then cancel the Assignment. Use `azami run end` once all
+abandonment procedure, then cancel the Assignment. Inbox lists the recorded
+cancellation and reason for the recipient. Status shows the latest
+cancellation visible to the caller and JSON includes the visible count. Use `azami run end` once all
 Assignments are terminal and all admitted Delivery inputs are resolved.
 
 With an observed Herdr session, a Worker can use the Codex session queue

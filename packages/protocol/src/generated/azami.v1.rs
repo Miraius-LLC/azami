@@ -886,6 +886,7 @@ pub enum InboxEntryKind {
     INBOX_ENTRY_KIND_DELIVERY_DEFERRED = 3i32,
     INBOX_ENTRY_KIND_DELIVERY_PENDING = 4i32,
     INBOX_ENTRY_KIND_DELIVERY_ABANDONED = 20i32,
+    INBOX_ENTRY_KIND_ASSIGNMENT_CANCELED = 21i32,
 }
 impl InboxEntryKind {
     ///Idiomatic alias for [`Self::INBOX_ENTRY_KIND_UNSPECIFIED`]; `Debug` prints the variant name.
@@ -906,6 +907,9 @@ impl InboxEntryKind {
     ///Idiomatic alias for [`Self::INBOX_ENTRY_KIND_DELIVERY_ABANDONED`]; `Debug` prints the variant name.
     #[allow(non_upper_case_globals)]
     pub const DeliveryAbandoned: Self = Self::INBOX_ENTRY_KIND_DELIVERY_ABANDONED;
+    ///Idiomatic alias for [`Self::INBOX_ENTRY_KIND_ASSIGNMENT_CANCELED`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const AssignmentCanceled: Self = Self::INBOX_ENTRY_KIND_ASSIGNMENT_CANCELED;
 }
 impl ::core::default::Default for InboxEntryKind {
     fn default() -> Self {
@@ -931,6 +935,9 @@ impl ::buffa::Enumeration for InboxEntryKind {
             20i32 => {
                 ::core::option::Option::Some(Self::INBOX_ENTRY_KIND_DELIVERY_ABANDONED)
             }
+            21i32 => {
+                ::core::option::Option::Some(Self::INBOX_ENTRY_KIND_ASSIGNMENT_CANCELED)
+            }
             _ => ::core::option::Option::None,
         }
     }
@@ -954,6 +961,9 @@ impl ::buffa::Enumeration for InboxEntryKind {
             }
             Self::INBOX_ENTRY_KIND_DELIVERY_ABANDONED => {
                 "INBOX_ENTRY_KIND_DELIVERY_ABANDONED"
+            }
+            Self::INBOX_ENTRY_KIND_ASSIGNMENT_CANCELED => {
+                "INBOX_ENTRY_KIND_ASSIGNMENT_CANCELED"
             }
         }
     }
@@ -979,6 +989,9 @@ impl ::buffa::Enumeration for InboxEntryKind {
             "INBOX_ENTRY_KIND_DELIVERY_ABANDONED" => {
                 ::core::option::Option::Some(Self::INBOX_ENTRY_KIND_DELIVERY_ABANDONED)
             }
+            "INBOX_ENTRY_KIND_ASSIGNMENT_CANCELED" => {
+                ::core::option::Option::Some(Self::INBOX_ENTRY_KIND_ASSIGNMENT_CANCELED)
+            }
             _ => ::core::option::Option::None,
         }
     }
@@ -990,6 +1003,7 @@ impl ::buffa::Enumeration for InboxEntryKind {
             Self::INBOX_ENTRY_KIND_DELIVERY_DEFERRED,
             Self::INBOX_ENTRY_KIND_DELIVERY_PENDING,
             Self::INBOX_ENTRY_KIND_DELIVERY_ABANDONED,
+            Self::INBOX_ENTRY_KIND_ASSIGNMENT_CANCELED,
         ]
     }
 }
@@ -11000,6 +11014,123 @@ impl ::buffa::ExtensionSet for DeliveryInputLeaseActive {
         &mut self.__buffa_unknown_fields
     }
 }
+/// A cancellation Event visible to the authenticated reader.
+#[derive(Clone, PartialEq, Default)]
+pub struct AssignmentCancellation {
+    /// Field 1: `assignment_id`
+    pub assignment_id: ::buffa::alloc::string::String,
+    /// Field 2: `reason`
+    pub reason: ::buffa::alloc::string::String,
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for AssignmentCancellation {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("AssignmentCancellation")
+            .field("assignment_id", &self.assignment_id)
+            .field("reason", &self.reason)
+            .finish()
+    }
+}
+impl AssignmentCancellation {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.AssignmentCancellation";
+}
+::buffa::impl_default_instance!(AssignmentCancellation);
+impl ::buffa::MessageName for AssignmentCancellation {
+    const PACKAGE: &'static str = "azami.v1";
+    const NAME: &'static str = "AssignmentCancellation";
+    const FULL_NAME: &'static str = "azami.v1.AssignmentCancellation";
+    const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.AssignmentCancellation";
+}
+impl ::buffa::Message for AssignmentCancellation {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        if !self.assignment_id.is_empty() {
+            size
+                += 1u64 + ::buffa::types::string_encoded_len(&self.assignment_id) as u64;
+        }
+        if !self.reason.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.reason) as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        _cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        if !self.assignment_id.is_empty() {
+            ::buffa::types::put_string_field(1u32, &self.assignment_id, buf);
+        }
+        if !self.reason.is_empty() {
+            ::buffa::types::put_string_field(2u32, &self.reason, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.assignment_id, buf)?;
+            }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.reason, buf)?;
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.assignment_id.clear();
+        self.reason.clear();
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for AssignmentCancellation {
+    const PROTO_FQN: &'static str = "azami.v1.AssignmentCancellation";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
 #[derive(Clone, PartialEq, Default)]
 pub struct ReadRunStatusRequest {
     /// Field 1: `run_id`
@@ -11135,6 +11266,13 @@ pub struct ReadRunStatusResponse {
         DeliveryAbandonmentNotice,
         ::buffa::Inline<DeliveryAbandonmentNotice>,
     >,
+    /// Field 22: `canceled_assignments`
+    pub canceled_assignments: u64,
+    /// Field 23: `latest_assignment_cancellation`
+    pub latest_assignment_cancellation: ::buffa::MessageField<
+        AssignmentCancellation,
+        ::buffa::Inline<AssignmentCancellation>,
+    >,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -11154,6 +11292,11 @@ impl ::core::fmt::Debug for ReadRunStatusResponse {
             .field("delivery_receipts", &self.delivery_receipts)
             .field("abandoned_deliveries", &self.abandoned_deliveries)
             .field("latest_delivery_abandonment", &self.latest_delivery_abandonment)
+            .field("canceled_assignments", &self.canceled_assignments)
+            .field(
+                "latest_assignment_cancellation",
+                &self.latest_assignment_cancellation,
+            )
             .finish()
     }
 }
@@ -11255,6 +11398,20 @@ impl ::buffa::Message for ReadRunStatusResponse {
                 += 2u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                     + inner_size as u64;
         }
+        if self.canceled_assignments != 0u64 {
+            size
+                += 2u64
+                    + ::buffa::types::uint64_encoded_len(self.canceled_assignments)
+                        as u64;
+        }
+        if self.latest_assignment_cancellation.is_set() {
+            let __slot = __cache.reserve();
+            let inner_size = self.latest_assignment_cancellation.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 2u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -11323,6 +11480,17 @@ impl ::buffa::Message for ReadRunStatusResponse {
                 buf,
             );
             self.latest_delivery_abandonment.write_to(__cache, buf);
+        }
+        if self.canceled_assignments != 0u64 {
+            ::buffa::types::put_uint64_field(22u32, self.canceled_assignments, buf);
+        }
+        if self.latest_assignment_cancellation.is_set() {
+            ::buffa::types::put_len_delimited_header(
+                23u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            self.latest_assignment_cancellation.write_to(__cache, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -11445,6 +11613,24 @@ impl ::buffa::Message for ReadRunStatusResponse {
                     ctx,
                 )?;
             }
+            22u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.canceled_assignments = ::buffa::types::decode_uint64(buf)?;
+            }
+            23u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::Message::merge_length_delimited(
+                    self.latest_assignment_cancellation.get_or_insert_default(),
+                    buf,
+                    ctx,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -11466,6 +11652,8 @@ impl ::buffa::Message for ReadRunStatusResponse {
         self.delivery_receipts.clear();
         self.abandoned_deliveries = 0u64;
         self.latest_delivery_abandonment = ::buffa::MessageField::none();
+        self.canceled_assignments = 0u64;
+        self.latest_assignment_cancellation = ::buffa::MessageField::none();
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -11648,6 +11836,13 @@ pub struct InboxEntry {
         DeliveryAbandonmentNotice,
         ::buffa::Inline<DeliveryAbandonmentNotice>,
     >,
+    /// Current cancellation on a work entry, or the cancellation at this cursor.
+    ///
+    /// Field 21: `assignment_cancellation`
+    pub assignment_cancellation: ::buffa::MessageField<
+        AssignmentCancellation,
+        ::buffa::Inline<AssignmentCancellation>,
+    >,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -11665,6 +11860,7 @@ impl ::core::fmt::Debug for InboxEntry {
             .field("delivery_deferral", &self.delivery_deferral)
             .field("pending_delivery", &self.pending_delivery)
             .field("delivery_abandonment", &self.delivery_abandonment)
+            .field("assignment_cancellation", &self.assignment_cancellation)
             .finish()
     }
 }
@@ -11764,6 +11960,14 @@ impl ::buffa::Message for InboxEntry {
                 += 2u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                     + inner_size as u64;
         }
+        if self.assignment_cancellation.is_set() {
+            let __slot = __cache.reserve();
+            let inner_size = self.assignment_cancellation.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 2u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -11829,6 +12033,14 @@ impl ::buffa::Message for InboxEntry {
                 buf,
             );
             self.delivery_abandonment.write_to(__cache, buf);
+        }
+        if self.assignment_cancellation.is_set() {
+            ::buffa::types::put_len_delimited_header(
+                21u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            self.assignment_cancellation.write_to(__cache, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -11950,6 +12162,17 @@ impl ::buffa::Message for InboxEntry {
                     ctx,
                 )?;
             }
+            21u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::Message::merge_length_delimited(
+                    self.assignment_cancellation.get_or_insert_default(),
+                    buf,
+                    ctx,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -11969,6 +12192,7 @@ impl ::buffa::Message for InboxEntry {
         self.delivery_deferral = ::buffa::MessageField::none();
         self.pending_delivery = ::buffa::MessageField::none();
         self.delivery_abandonment = ::buffa::MessageField::none();
+        self.assignment_cancellation = ::buffa::MessageField::none();
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -34178,6 +34402,272 @@ pub mod __buffa {
             type View<'a> = DeliveryInputLeaseActiveView<'a>;
             type ViewHandle = DeliveryInputLeaseActiveOwnedView;
         }
+        /// A cancellation Event visible to the authenticated reader.
+        #[derive(Clone, Debug, Default)]
+        pub struct AssignmentCancellationView<'a> {
+            /// Field 1: `assignment_id`
+            pub assignment_id: &'a str,
+            /// Field 2: `reason`
+            pub reason: &'a str,
+            pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
+        }
+        impl<'a> ::buffa::MessageView<'a> for AssignmentCancellationView<'a> {
+            type Owned = super::super::AssignmentCancellation;
+            fn decode_view(
+                buf: &'a [u8],
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                let __limit = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_UNKNOWN_FIELD_LIMIT,
+                );
+                let __elem = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_ELEMENT_MEMORY_LIMIT,
+                );
+                <Self as ::buffa::MessageView>::decode_view_ctx(
+                    buf,
+                    ::buffa::DecodeContext::new(::buffa::RECURSION_LIMIT, &__limit)
+                        .with_element_memory(&__elem),
+                )
+            }
+            fn decode_view_with_ctx(
+                buf: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                <Self as ::buffa::MessageView>::decode_view_ctx(buf, ctx)
+            }
+            #[inline]
+            fn merge_view_field(
+                &mut self,
+                tag: ::buffa::encoding::Tag,
+                cur: &'a [u8],
+                before_tag: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<&'a [u8], ::buffa::DecodeError> {
+                let _ = ctx;
+                #[allow(unused_variables)]
+                let view = self;
+                let mut cur = cur;
+                match tag.field_number() {
+                    1u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.assignment_id = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    2u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.reason = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    _ => {
+                        ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
+                        let span_len = before_tag.len() - cur.len();
+                        view.__buffa_unknown_fields
+                            .push_record(before_tag, span_len, ctx)?;
+                    }
+                }
+                ::core::result::Result::Ok(cur)
+            }
+            fn to_owned_message(
+                &self,
+            ) -> ::core::result::Result<
+                super::super::AssignmentCancellation,
+                ::buffa::DecodeError,
+            > {
+                self.to_owned_from_source(None)
+            }
+            #[allow(clippy::useless_conversion, clippy::needless_update)]
+            fn to_owned_from_source(
+                &self,
+                __buffa_src: ::core::option::Option<&::buffa::bytes::Bytes>,
+            ) -> ::core::result::Result<
+                super::super::AssignmentCancellation,
+                ::buffa::DecodeError,
+            > {
+                #[allow(unused_imports)]
+                use ::buffa::alloc::string::ToString as _;
+                let _ = __buffa_src;
+                ::core::result::Result::Ok(super::super::AssignmentCancellation {
+                    assignment_id: self.assignment_id.to_string(),
+                    reason: self.reason.to_string(),
+                    __buffa_unknown_fields: self
+                        .__buffa_unknown_fields
+                        .to_owned()?
+                        .into(),
+                    ..::core::default::Default::default()
+                })
+            }
+        }
+        impl<'a> ::buffa::ViewEncode<'a> for AssignmentCancellationView<'a> {
+            #[allow(clippy::needless_borrow, clippy::let_and_return)]
+            fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                let mut size = 0u64;
+                if !self.assignment_id.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(&self.assignment_id)
+                                as u64;
+                }
+                if !self.reason.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(&self.reason) as u64;
+                }
+                size += self.__buffa_unknown_fields.encoded_len() as u64;
+                ::buffa::saturate_size(size)
+            }
+            #[allow(clippy::needless_borrow)]
+            fn write_to(
+                &self,
+                _cache: &mut ::buffa::SizeCache,
+                buf: &mut impl ::buffa::EncodeSink,
+            ) {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                if !self.assignment_id.is_empty() {
+                    ::buffa::types::put_string_field(1u32, &self.assignment_id, buf);
+                }
+                if !self.reason.is_empty() {
+                    ::buffa::types::put_string_field(2u32, &self.reason, buf);
+                }
+                self.__buffa_unknown_fields.write_to(buf);
+            }
+        }
+        impl<'a> ::buffa::MessageName for AssignmentCancellationView<'a> {
+            const PACKAGE: &'static str = "azami.v1";
+            const NAME: &'static str = "AssignmentCancellation";
+            const FULL_NAME: &'static str = "azami.v1.AssignmentCancellation";
+            const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.AssignmentCancellation";
+        }
+        ::buffa::impl_default_view_instance!(AssignmentCancellationView);
+        ::buffa::impl_view_reborrow!(AssignmentCancellationView);
+        /** Self-contained, `'static` owned view of a `AssignmentCancellation` message.
+
+ Wraps [`::buffa::OwnedView`]`<`[`AssignmentCancellationView`]`<'static>>`: the decoded view and the [`::buffa::bytes::Bytes`] buffer it borrows from travel together, so the handle is `'static` and `Send + Sync` — suitable for async handlers, spawned tasks, and anywhere a `'static` bound is required.
+
+ Field accessors return borrows tied to `&self`. Use [`Self::view`] to get the full [`AssignmentCancellationView`] when you need struct patterns, iteration helpers, or to pass the view to lifetime-parameterised code.*/
+        #[derive(Clone, Debug)]
+        pub struct AssignmentCancellationOwnedView(
+            ::buffa::OwnedView<AssignmentCancellationView<'static>>,
+        );
+        impl AssignmentCancellationOwnedView {
+            /// Decode an owned view from a [`::buffa::bytes::Bytes`] buffer.
+            ///
+            /// The view borrows directly from the buffer's data; the buffer is
+            /// retained inside the returned handle.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer contains invalid
+            /// protobuf data.
+            pub fn decode(
+                bytes: ::buffa::bytes::Bytes,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    AssignmentCancellationOwnedView(::buffa::OwnedView::decode(bytes)?),
+                )
+            }
+            /// Decode with custom [`::buffa::DecodeOptions`] (recursion limit,
+            /// max message size).
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer is invalid or
+            /// exceeds the configured limits.
+            pub fn decode_with_options(
+                bytes: ::buffa::bytes::Bytes,
+                opts: &::buffa::DecodeOptions,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    AssignmentCancellationOwnedView(
+                        ::buffa::OwnedView::decode_with_options(bytes, opts)?,
+                    ),
+                )
+            }
+            /// Build from an owned message via an encode → decode round-trip.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError::MessageTooLarge`] if the
+            /// message's encoded size exceeds the 2 GiB protobuf limit, or
+            /// another [`::buffa::DecodeError`] if the re-encoded bytes are
+            /// somehow invalid (should not happen for well-formed messages).
+            pub fn from_owned(
+                msg: &super::super::AssignmentCancellation,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    AssignmentCancellationOwnedView(::buffa::OwnedView::from_owned(msg)?),
+                )
+            }
+            /// Borrow the full [`AssignmentCancellationView`] with its lifetime tied to `&self`.
+            #[must_use]
+            pub fn view(&self) -> &AssignmentCancellationView<'_> {
+                self.0.reborrow()
+            }
+            /// Convert to the owned message type.
+            ///
+            /// Infallible: this type's constructors wire-decode their
+            /// buffer, and a view produced by wire decoding always
+            /// converts. Delegates to [`::buffa::OwnedView::to_owned_message`],
+            /// whose contract also governs handles converted from a raw
+            /// [`::buffa::OwnedView`].
+            #[must_use]
+            pub fn to_owned_message(&self) -> super::super::AssignmentCancellation {
+                self.0.to_owned_message()
+            }
+            /// The underlying bytes buffer.
+            #[must_use]
+            pub fn bytes(&self) -> &::buffa::bytes::Bytes {
+                self.0.bytes()
+            }
+            /// Consume the handle, returning the underlying bytes buffer.
+            #[must_use]
+            pub fn into_bytes(self) -> ::buffa::bytes::Bytes {
+                self.0.into_bytes()
+            }
+            /// Field 1: `assignment_id`
+            #[must_use]
+            pub fn assignment_id(&self) -> &'_ str {
+                self.0.reborrow().assignment_id
+            }
+            /// Field 2: `reason`
+            #[must_use]
+            pub fn reason(&self) -> &'_ str {
+                self.0.reborrow().reason
+            }
+        }
+        impl ::core::convert::From<
+            ::buffa::OwnedView<AssignmentCancellationView<'static>>,
+        > for AssignmentCancellationOwnedView {
+            fn from(
+                inner: ::buffa::OwnedView<AssignmentCancellationView<'static>>,
+            ) -> Self {
+                AssignmentCancellationOwnedView(inner)
+            }
+        }
+        impl ::core::convert::From<AssignmentCancellationOwnedView>
+        for ::buffa::OwnedView<AssignmentCancellationView<'static>> {
+            fn from(wrapper: AssignmentCancellationOwnedView) -> Self {
+                wrapper.0
+            }
+        }
+        impl ::core::convert::AsRef<
+            ::buffa::OwnedView<AssignmentCancellationView<'static>>,
+        > for AssignmentCancellationOwnedView {
+            fn as_ref(
+                &self,
+            ) -> &::buffa::OwnedView<AssignmentCancellationView<'static>> {
+                &self.0
+            }
+        }
+        impl ::buffa::HasMessageView for super::super::AssignmentCancellation {
+            type View<'a> = AssignmentCancellationView<'a>;
+            type ViewHandle = AssignmentCancellationOwnedView;
+        }
         #[derive(Clone, Debug, Default)]
         pub struct ReadRunStatusRequestView<'a> {
             /// Field 1: `run_id`
@@ -34455,6 +34945,12 @@ pub mod __buffa {
             pub latest_delivery_abandonment: ::buffa::MessageFieldView<
                 super::super::__buffa::view::DeliveryAbandonmentNoticeView<'a>,
             >,
+            /// Field 22: `canceled_assignments`
+            pub canceled_assignments: u64,
+            /// Field 23: `latest_assignment_cancellation`
+            pub latest_assignment_cancellation: ::buffa::MessageFieldView<
+                super::super::__buffa::view::AssignmentCancellationView<'a>,
+            >,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for ReadRunStatusResponseView<'a> {
@@ -34637,6 +35133,40 @@ pub mod __buffa {
                             }
                         }
                     }
+                    22u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.canceled_assignments = ::buffa::types::decode_uint64(
+                            &mut cur,
+                        )?;
+                    }
+                    23u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __sub_ctx = ctx.descend()?;
+                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                        match view.latest_assignment_cancellation.as_mut() {
+                            Some(existing) => {
+                                ::buffa::MessageView::merge_into_view(
+                                    existing,
+                                    sub,
+                                    __sub_ctx,
+                                )?
+                            }
+                            None => {
+                                view.latest_assignment_cancellation = ::buffa::MessageFieldView::set(
+                                    <super::super::__buffa::view::AssignmentCancellationView as ::buffa::MessageView>::decode_view_ctx(
+                                        sub,
+                                        __sub_ctx,
+                                    )?,
+                                );
+                            }
+                        }
+                    }
                     11u32 => {
                         ::buffa::encoding::check_wire_type(
                             tag,
@@ -34732,6 +35262,19 @@ pub mod __buffa {
                             ::buffa::MessageField::<
                                 super::super::DeliveryAbandonmentNotice,
                                 ::buffa::Inline<super::super::DeliveryAbandonmentNotice>,
+                            >::some(v.to_owned_from_source(__buffa_src)?)
+                        }
+                        None => ::buffa::MessageField::none(),
+                    },
+                    canceled_assignments: self.canceled_assignments,
+                    latest_assignment_cancellation: match self
+                        .latest_assignment_cancellation
+                        .as_option()
+                    {
+                        Some(v) => {
+                            ::buffa::MessageField::<
+                                super::super::AssignmentCancellation,
+                                ::buffa::Inline<super::super::AssignmentCancellation>,
                             >::some(v.to_owned_from_source(__buffa_src)?)
                         }
                         None => ::buffa::MessageField::none(),
@@ -34836,6 +35379,23 @@ pub mod __buffa {
                         += 2u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                             + inner_size as u64;
                 }
+                if self.canceled_assignments != 0u64 {
+                    size
+                        += 2u64
+                            + ::buffa::types::uint64_encoded_len(
+                                self.canceled_assignments,
+                            ) as u64;
+                }
+                if self.latest_assignment_cancellation.is_set() {
+                    let __slot = __cache.reserve();
+                    let inner_size = self
+                        .latest_assignment_cancellation
+                        .compute_size(__cache);
+                    __cache.set(__slot, inner_size);
+                    size
+                        += 2u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                            + inner_size as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -34913,6 +35473,21 @@ pub mod __buffa {
                         buf,
                     );
                     self.latest_delivery_abandonment.write_to(__cache, buf);
+                }
+                if self.canceled_assignments != 0u64 {
+                    ::buffa::types::put_uint64_field(
+                        22u32,
+                        self.canceled_assignments,
+                        buf,
+                    );
+                }
+                if self.latest_assignment_cancellation.is_set() {
+                    ::buffa::types::put_len_delimited_header(
+                        23u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    self.latest_assignment_cancellation.write_to(__cache, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -35092,6 +35667,20 @@ pub mod __buffa {
                 super::super::__buffa::view::DeliveryAbandonmentNoticeView<'_>,
             > {
                 &self.0.reborrow().latest_delivery_abandonment
+            }
+            /// Field 22: `canceled_assignments`
+            #[must_use]
+            pub fn canceled_assignments(&self) -> u64 {
+                self.0.reborrow().canceled_assignments
+            }
+            /// Field 23: `latest_assignment_cancellation`
+            #[must_use]
+            pub fn latest_assignment_cancellation(
+                &self,
+            ) -> &::buffa::MessageFieldView<
+                super::super::__buffa::view::AssignmentCancellationView<'_>,
+            > {
+                &self.0.reborrow().latest_assignment_cancellation
             }
         }
         impl ::core::convert::From<
@@ -35441,6 +36030,12 @@ pub mod __buffa {
             pub delivery_abandonment: ::buffa::MessageFieldView<
                 super::super::__buffa::view::DeliveryAbandonmentNoticeView<'a>,
             >,
+            /// Current cancellation on a work entry, or the cancellation at this cursor.
+            ///
+            /// Field 21: `assignment_cancellation`
+            pub assignment_cancellation: ::buffa::MessageFieldView<
+                super::super::__buffa::view::AssignmentCancellationView<'a>,
+            >,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for InboxEntryView<'a> {
@@ -35591,6 +36186,31 @@ pub mod __buffa {
                             }
                         }
                     }
+                    21u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __sub_ctx = ctx.descend()?;
+                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                        match view.assignment_cancellation.as_mut() {
+                            Some(existing) => {
+                                ::buffa::MessageView::merge_into_view(
+                                    existing,
+                                    sub,
+                                    __sub_ctx,
+                                )?
+                            }
+                            None => {
+                                view.assignment_cancellation = ::buffa::MessageFieldView::set(
+                                    <super::super::__buffa::view::AssignmentCancellationView as ::buffa::MessageView>::decode_view_ctx(
+                                        sub,
+                                        __sub_ctx,
+                                    )?,
+                                );
+                            }
+                        }
+                    }
                     6u32 => {
                         ::buffa::encoding::check_wire_type(
                             tag,
@@ -35695,6 +36315,18 @@ pub mod __buffa {
                         }
                         None => ::buffa::MessageField::none(),
                     },
+                    assignment_cancellation: match self
+                        .assignment_cancellation
+                        .as_option()
+                    {
+                        Some(v) => {
+                            ::buffa::MessageField::<
+                                super::super::AssignmentCancellation,
+                                ::buffa::Inline<super::super::AssignmentCancellation>,
+                            >::some(v.to_owned_from_source(__buffa_src)?)
+                        }
+                        None => ::buffa::MessageField::none(),
+                    },
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -35772,6 +36404,14 @@ pub mod __buffa {
                         += 2u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                             + inner_size as u64;
                 }
+                if self.assignment_cancellation.is_set() {
+                    let __slot = __cache.reserve();
+                    let inner_size = self.assignment_cancellation.compute_size(__cache);
+                    __cache.set(__slot, inner_size);
+                    size
+                        += 2u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                            + inner_size as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -35838,6 +36478,14 @@ pub mod __buffa {
                         buf,
                     );
                     self.delivery_abandonment.write_to(__cache, buf);
+                }
+                if self.assignment_cancellation.is_set() {
+                    ::buffa::types::put_len_delimited_header(
+                        21u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    self.assignment_cancellation.write_to(__cache, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -36005,6 +36653,17 @@ pub mod __buffa {
                 super::super::__buffa::view::DeliveryAbandonmentNoticeView<'_>,
             > {
                 &self.0.reborrow().delivery_abandonment
+            }
+            /// Current cancellation on a work entry, or the cancellation at this cursor.
+            ///
+            /// Field 21: `assignment_cancellation`
+            #[must_use]
+            pub fn assignment_cancellation(
+                &self,
+            ) -> &::buffa::MessageFieldView<
+                super::super::__buffa::view::AssignmentCancellationView<'_>,
+            > {
+                &self.0.reborrow().assignment_cancellation
             }
         }
         impl ::core::convert::From<::buffa::OwnedView<InboxEntryView<'static>>>
@@ -40044,6 +40703,10 @@ pub use self::__buffa::view::UnresolvedDeliveryInputOwnedView;
 pub use self::__buffa::view::DeliveryInputLeaseActiveView;
 #[doc(inline)]
 pub use self::__buffa::view::DeliveryInputLeaseActiveOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::AssignmentCancellationView;
+#[doc(inline)]
+pub use self::__buffa::view::AssignmentCancellationOwnedView;
 #[doc(inline)]
 pub use self::__buffa::view::ReadRunStatusRequestView;
 #[doc(inline)]

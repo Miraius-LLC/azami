@@ -110,6 +110,11 @@ async fn read_status(
             .latest_delivery_abandonment
             .map(wire_abandonment)
             .into(),
+        canceled_assignments: status.canceled_assignments as u64,
+        latest_assignment_cancellation: status
+            .latest_assignment_cancellation
+            .map(wire_cancellation)
+            .into(),
         delivery_receipts: status
             .delivery_receipts
             .into_iter()
@@ -216,6 +221,16 @@ fn wire_deferral(notice: azami_application::DeliveryDeferralNotice) -> DeliveryD
     }
 }
 
+fn wire_cancellation(
+    notice: azami_application::AssignmentCancellation,
+) -> azami_protocol::azami::v1::AssignmentCancellation {
+    azami_protocol::azami::v1::AssignmentCancellation {
+        assignment_id: notice.assignment.0,
+        reason: notice.reason,
+        ..Default::default()
+    }
+}
+
 async fn read_inbox(
     lifecycle: Arc<RunLifecycle>,
     ctx: RequestContext,
@@ -238,6 +253,9 @@ async fn read_inbox(
                 azami_application::InboxKind::AssignmentHandedOver => {
                     InboxEntryKind::AssignmentHandedOver
                 }
+                azami_application::InboxKind::AssignmentCanceled => {
+                    InboxEntryKind::AssignmentCanceled
+                }
                 azami_application::InboxKind::DeliveryDeferred => InboxEntryKind::DeliveryDeferred,
                 azami_application::InboxKind::DeliveryPending => InboxEntryKind::DeliveryPending,
                 azami_application::InboxKind::DeliveryAbandoned => {
@@ -255,6 +273,10 @@ async fn read_inbox(
                 delivery_deferral: entry.delivery_deferral.map(wire_deferral).into(),
                 pending_delivery: entry.pending_delivery.map(wire_pending).into(),
                 delivery_abandonment: entry.delivery_abandonment.map(wire_abandonment).into(),
+                assignment_cancellation: entry
+                    .assignment_cancellation
+                    .map(wire_cancellation)
+                    .into(),
                 delivery_receipts: entry
                     .delivery_receipts
                     .into_iter()

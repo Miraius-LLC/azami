@@ -178,6 +178,109 @@ async fn fenced_assignment_retry_replaces_an_unadmitted_offer_once() {
 }
 
 #[tokio::test]
+async fn cancellation_reads_respect_assignment_ownership_and_inbox_cursors() {
+    let f = seated_run().await;
+    let operator = RunPrincipal::deployment_operator();
+    let member = MemberId("worker".into());
+
+    for (id, recipient, reason) in [
+        ("worker-task", "worker", "Work withdrawn"),
+        ("lead-task", "leader", "Coordinator-only work withdrawn"),
+    ] {
+        let assignment = AssignmentId(id.into());
+        let assigned = f
+            .lifecycle
+            .assign_with_delivery(
+                &RunCommand {
+                    run: &f.run,
+                    command_id: id,
+                    occurred_at: 2,
+                },
+                &f.leader,
+                Assignment {
+                    id: assignment.clone(),
+                    member: MemberId(recipient.into()),
+                    summary: "Check the fixture".into(),
+                    touching: vec![],
+                    acceptance: vec!["Finish".into()],
+                },
+                |_| Ok("original".into()),
+            )
+            .await
+            .unwrap();
+        f.lifecycle
+            .cancel_assignment(
+                &RunCommand {
+                    run: &f.run,
+                    command_id: &format!("cancel-{id}"),
+                    occurred_at: 3,
+                },
+                &f.leader,
+                assignment,
+                reason.into(),
+            )
+            .await
+            .unwrap();
+        let after = *assigned.sequences.last().unwrap();
+        if recipient == "worker" {
+            let page = f
+                .lifecycle
+                .read_inbox(&f.assignee, &f.run, &member, after)
+                .await
+                .unwrap();
+            assert_eq!(page.entries.len(), 1);
+            assert_eq!(
+                page.entries[0].kind,
+                azami_application::InboxKind::AssignmentCanceled
+            );
+            assert_eq!(
+                page.entries[0]
+                    .assignment_cancellation
+                    .as_ref()
+                    .unwrap()
+                    .reason,
+                reason
+            );
+        }
+    }
+
+    for (principal, count, expected) in [
+        (&operator, 2, "lead-task"),
+        (&f.leader, 2, "lead-task"),
+        (&f.assignee, 1, "worker-task"),
+    ] {
+        let status = f.lifecycle.read_status(principal, &f.run).await.unwrap();
+        assert_eq!(status.canceled_assignments, count);
+        assert_eq!(
+            status.latest_assignment_cancellation.unwrap().assignment.0,
+            expected
+        );
+    }
+    let inbox = f
+        .lifecycle
+        .read_inbox(&f.assignee, &f.run, &member, 0)
+        .await
+        .unwrap();
+    assert_eq!(inbox.entries.len(), 2);
+    assert_eq!(
+        inbox.entries[0].kind,
+        azami_application::InboxKind::AssignmentIssued
+    );
+    assert_eq!(
+        inbox.entries[0]
+            .assignment_cancellation
+            .as_ref()
+            .unwrap()
+            .reason,
+        "Work withdrawn"
+    );
+    assert_eq!(
+        inbox.entries[1].kind,
+        azami_application::InboxKind::AssignmentCanceled
+    );
+}
+
+#[tokio::test]
 async fn legacy_reservation_replays_without_reoffering() {
     let f = seated_run().await;
     let assignment = Assignment {

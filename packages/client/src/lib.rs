@@ -16,7 +16,7 @@ use std::{
 
 pub use azami_protocol::azami::v1::{
     AbandonDeliveryInputRequest, AbandonDeliveryInputResponse, ApplySeatingPlanRequest,
-    ApplySeatingPlanResponse, AssignmentReport, BindDeliverySessionRequest,
+    ApplySeatingPlanResponse, AssignmentCancellation, AssignmentReport, BindDeliverySessionRequest,
     CancelAssignmentRequest, CancelAssignmentResponse, CloseAssignmentRequest,
     CloseAssignmentResponse, CreateAssignmentRequest, CreateAssignmentResponse, Delivery,
     DeliveryAbandonmentNotice, DeliveryAbandonmentReason, DeliveryAction, DeliveryDeferralNotice,

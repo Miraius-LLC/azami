@@ -797,6 +797,12 @@ message DeliveryInputLeaseActive {
   int64 abandon_after_unix_ms = 1;
 }
 
+// A cancellation Event visible to the authenticated reader.
+message AssignmentCancellation {
+  string assignment_id = 1;
+  string reason = 2;
+}
+
 message ReadRunStatusRequest {
   string run_id = 1;
 }
@@ -816,6 +822,8 @@ message ReadRunStatusResponse {
   repeated DeliveryReceipt delivery_receipts = 11;
   uint64 abandoned_deliveries = 20;
   DeliveryAbandonmentNotice latest_delivery_abandonment = 21;
+  uint64 canceled_assignments = 22;
+  AssignmentCancellation latest_assignment_cancellation = 23;
 }
 
 message ReadInboxRequest {
@@ -832,6 +840,7 @@ enum InboxEntryKind {
   INBOX_ENTRY_KIND_DELIVERY_DEFERRED = 3;
   INBOX_ENTRY_KIND_DELIVERY_PENDING = 4;
   INBOX_ENTRY_KIND_DELIVERY_ABANDONED = 20;
+  INBOX_ENTRY_KIND_ASSIGNMENT_CANCELED = 21;
 }
 
 message InboxEntry {
@@ -847,6 +856,8 @@ message InboxEntry {
   DeliveryDeferralNotice delivery_deferral = 9;
   DeliveryPendingNotice pending_delivery = 10;
   DeliveryAbandonmentNotice delivery_abandonment = 20;
+  // Current cancellation on a work entry, or the cancellation at this cursor.
+  AssignmentCancellation assignment_cancellation = 21;
 }
 
 message ReadInboxResponse {
