@@ -66,4 +66,4 @@ from test fixtures, not the default socket location: without
 fixtures moved to unique short temporary directories, a
 [second platform run](https://github.com/Miraius-LLC/azami/actions/runs/48905069036)
 passed on Linux and macOS, and the plugin API comparison passed again.
-That run's tree matches `develop` at `b8852de8`.
+That run's tree matches `develop` at `772a8a4b`.

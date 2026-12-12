@@ -18,7 +18,7 @@ commit `6d8602b70b584d7595bc2805e4601641058541a1` and the pinned source
 `674f8398d9412a79681ad6b215f54618686cfae4`. Re-link the copied keg in
 the isolated prefix and confirm `azami --version` reports `0.0.1`.
 
-In a disposable checkout of `0de25127914de159bdc56c476c3b1e817d0b5a77`,
+In a disposable checkout of `73093d8a407173088f250103692dc286d91252b9`,
 update the workspace and workspace lockfile versions to `0.0.2`.
 Build a checksummed source archive from the local version commit and
 point the isolated copy of the official tap's formula at it. Use a
@@ -92,7 +92,7 @@ after cleanup.
 A second Apple Silicon trial used the same official v0.0.1 keg and
 an isolated Homebrew prefix and local tap. The v0.0.2 candidate came
 from a local version-only commit, `5f9674a57ad953f7451621b1f4aa072478fec062`,
-based on `80ab5e6f350d1754a97f8bcd0cfed49af6ba1740`. The commit and tap
+based on `ca3164dd7a549e1b265bd3c34b8ecc2b0a6c03f5`. The commit and tap
 stayed local. One `brew upgrade` took 139.974 s and exited 0. The
 launcher reported `azami 0.0.2`. The upgraded Server opened the same
 SQLite Ledger and the installed Worker registered and connected.
