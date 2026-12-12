@@ -26,11 +26,21 @@ If you need an unreleased build, [build from source](#build-from-source).
 
 ### Use Homebrew
 
-Run `brew install miraius-llc/tap/azami` for a new installation or
-`brew upgrade miraius-llc/tap/azami` to upgrade an existing installation.
-If Homebrew asks you to trust the formula, confirm that it is the Azami
-formula from the project's tap before proceeding. Run `azami --version`
-to confirm the installed version.
+On Apple silicon macOS or x86-64 Linux, run
+`brew install miraius-llc/tap/azami` for a new installation. For an
+existing installation, run `brew update` and then
+`brew upgrade miraius-llc/tap/azami`. If the upgrade requires trust, review
+the formula and run `brew trust --formula miraius-llc/tap/azami` before retrying.
+Homebrew downloads the platform's [release archive](release.md#release-assets)
+over HTTPS and verifies its SHA-256. Run `azami --version` to confirm
+the installed version.
+
+If you previously configured the tap with an SSH remote, switch it to
+HTTPS before running `brew update`:
+
+```sh
+brew tap --custom-remote miraius-llc/tap https://github.com/Miraius-LLC/homebrew-tap
+```
 
 ### Build from source
 

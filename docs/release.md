@@ -96,13 +96,11 @@ publication.
    pushes the tag after CI succeeds. The release workflow publishes GitHub
    artifact attestations before creating the release. If the checks fail,
    resolve the issue on `develop` before retrying.
-   The [Homebrew update workflow](../.github/workflows/homebrew-bump.yml)
-   also starts on the tag push. It resolves the tagged commit, requires
-   a stable version that matches the manifest and lockfile, and compares
-   it with the tap's current formula tag. The workflow creates a missing
-   formula or updates an older one on the tap's `main` through its deploy
-   key. The source formula pins both the release tag and the commit SHA
-   and builds with Cargo.
+   After the release and its assets are published, cargo-dist calls the
+   [Homebrew update workflow](../.github/workflows/homebrew-bump.yml).
+   It verifies the stable tag and the published checksums, then writes
+   the archive formula to the tap. A rerun preserves an archive formula
+   for the same or a newer version.
 4. After the [release workflow](../.github/workflows/release.yml) creates the
    GitHub Release and uploads its assets, edit the release body for readers.
    Add any missing upgrade instructions and user-facing changes from the
@@ -163,23 +161,24 @@ After the applicable checks succeed, extract the archive, place `azami` in
 a directory already on your `PATH`, and run `azami --version`.
 
 See [Getting started](getting-started.md#install-azami) for installation
-options.
+options. The Homebrew formula uses the published `.tar.xz` archive and
+its SHA-256 for the selected platform.
 
 ## Verify Homebrew installation and upgrade
 
 Before publishing, use a temporary local tap and an isolated Homebrew
-installation on macOS. Pin the candidate formula to the reviewed commit
-in the temporary tap. If the source formula requires a tag, create it
-in a disposable local source checkout. Keep this tag and tap local.
+installation. Render the candidate formula with the staged archive URLs
+and checksums. Keep the rehearsal tap local.
 Check a fresh `brew install <tap>/azami`, then start a separate check with
 the previous version installed and run `brew upgrade <tap>/azami` against
-the candidate formula. For each check, record the source revision, the
+the candidate formula. For each check, record the archive checksum, the
 installed version, and the CLI, server readiness, and Worker smoke results.
 Use a disposable server configuration, Ledger, and Worker credentials.
 
-After publishing, wait for the official formula update and verify its tag
-and pinned revision against the GitHub Release. Repeat the fresh install
-and upgrade using the official tap. In both cases, compare
+After publishing, wait for the official formula update and verify its
+versioned URLs and SHA-256 hashes against both GitHub Release archives.
+Repeat the fresh install and upgrade using the official tap from an
+isolated Homebrew setup without GitHub credentials. In both cases, compare
 `brew list --versions azami` and the installed `azami --version` with the
 release version. Run the
 [local server and Worker smoke checks](getting-started.md#start-a-local-server)

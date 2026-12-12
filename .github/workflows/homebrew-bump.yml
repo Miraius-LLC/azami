@@ -1,17 +1,22 @@
 name: Update Homebrew formula
 
-# Switch to cargo-dist bottles when the repository is public.
 on:
-  push:
-    tags: ['v*']
+  workflow_call:
+    inputs:
+      plan:
+        type: string
+        required: true
+    secrets:
+      HOMEBREW_TAP_TOKEN:
+        required: true
 
 permissions:
   contents: read
 
 jobs:
   bump:
-    if: ${{ !github.event.deleted }}
-    runs-on: ubuntu-latest
+    if: ${{ github.repository == 'Miraius-LLC/azami' && github.event_name == 'push' && github.ref_type == 'tag' && !github.event.repository.private }}
+    runs-on: ubuntu-22.04
     timeout-minutes: 10
     steps:
       - name: Check out release
@@ -19,61 +24,133 @@ jobs:
         with:
           path: source
           persist-credentials: false
-      - name: Resolve release tag
+      - name: Resolve stable release tag
         id: release
         working-directory: source
         shell: bash
+        env:
+          DIST_PLAN: ${{ inputs.plan }}
         run: |
           tag="$GITHUB_REF_NAME"
+          if [[ ! "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "Homebrew formula updates require a stable v-prefixed tag."
+            exit 0
+          fi
+          jq -e --arg tag "$tag" \
+            '.announcement_tag == $tag and .announcement_is_prerelease == false' \
+            <<< "$DIST_PLAN" > /dev/null
           revision="$(git rev-parse --verify --end-of-options "refs/tags/$tag^{commit}")"
           cargo run --quiet --locked --package xtask -- require-release-version "$tag" "$revision"
-          printf 'tag=%s\nversion=%s\nrevision=%s\n' "$tag" "${tag#v}" "$revision" >> "$GITHUB_OUTPUT"
+          printf 'tag=%s\nversion=%s\n' "$tag" "${tag#v}" >> "$GITHUB_OUTPUT"
+      - name: Verify public assets and render formula
+        if: steps.release.outputs.tag != ''
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+          RELEASE_VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          fetch() {
+            curl --disable --fail --silent --show-error --location --retry 3 \
+              --proto '=https' --proto-redir '=https' "$1"
+          }
+          fetch "https://api.github.com/repos/Miraius-LLC/homebrew-tap" |
+            jq -e '.private == false and .default_branch == "main"' > /dev/null
+          release="$(fetch "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG")"
+          jq -e --arg tag "$RELEASE_TAG" \
+            '.tag_name == $tag and .draft == false and .prerelease == false and .published_at != null' \
+            <<< "$release" > /dev/null
+          download="https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG"
+          archive_checksum() {
+            local name="$1" digest sidecar checksum
+            digest="$(jq -er --arg name "$name" --arg url "$download/$name" '
+              .assets[]
+              | select(.name == $name and .browser_download_url == $url and .state == "uploaded")
+              | .digest | select(type == "string" and test("^sha256:[0-9a-f]{64}$"))
+            ' <<< "$release")" || return
+            sidecar="$(fetch "$download/$name.sha256")" || return
+            if [[ "$sidecar" =~ ^([0-9a-f]{64})[[:blank:]]+\*?([^[:space:]]+)$ ]] &&
+               [[ "${BASH_REMATCH[2]}" == "$name" ]]; then
+              checksum="${BASH_REMATCH[1]}"
+            else
+              echo "Invalid checksum file for $name." >&2
+              return 1
+            fi
+            if [[ "sha256:$checksum" != "$digest" ]]; then
+              echo "Published checksum and asset digest disagree for $name." >&2
+              return 1
+            fi
+            printf '%s\n' "$checksum"
+          }
+          mac_archive=azami-aarch64-apple-darwin.tar.xz
+          linux_archive=azami-x86_64-unknown-linux-gnu.tar.xz
+          mac_sha="$(archive_checksum "$mac_archive")"
+          linux_sha="$(archive_checksum "$linux_archive")"
+
+          cat > "$RUNNER_TEMP/azami.rb" <<FORMULA
+          class Azami < Formula
+            desc "Coordinate coding agents in formations"
+            homepage "https://github.com/Miraius-LLC/azami"
+            version "$RELEASE_VERSION"
+            license "MIT"
+
+            on_macos do
+              depends_on arch: :arm64
+              url "$download/$mac_archive"
+              sha256 "$mac_sha"
+            end
+
+            on_linux do
+              depends_on arch: :x86_64
+              url "$download/$linux_archive"
+              sha256 "$linux_sha"
+            end
+
+            def install
+              bin.install "azami"
+            end
+
+            test do
+              assert_equal "azami #{version}", shell_output("#{bin}/azami --version").strip
+            end
+          end
+          FORMULA
+          ruby -c "$RUNNER_TEMP/azami.rb"
       - name: Check out Homebrew tap
+        if: steps.release.outputs.tag != ''
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Miraius-LLC/homebrew-tap
           ref: main
           path: tap
-          ssh-key: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
-      - name: Update azami formula
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+      - name: Publish azami formula
+        if: steps.release.outputs.tag != ''
         working-directory: tap
         shell: bash
         env:
           RELEASE_TAG: ${{ steps.release.outputs.tag }}
           RELEASE_VERSION: ${{ steps.release.outputs.version }}
-          RELEASE_REVISION: ${{ steps.release.outputs.revision }}
         run: |
           if [[ -f Formula/azami.rb ]]; then
-            current_tag="$(sed -nE 's/^[[:space:]]+tag:[[:space:]]+"([^"]+)",[[:space:]]*$/\1/p' Formula/azami.rb)"
+            version="$(sed -nE 's/^[[:space:]]+version "([^"]+)"[[:space:]]*$/\1/p' Formula/azami.rb)"
+            source_tag="$(sed -nE 's/^[[:space:]]+tag:[[:space:]]+"([^"]+)",[[:space:]]*$/\1/p' Formula/azami.rb)"
+            if [[ -n "$version" && -z "$source_tag" ]]; then
+              current_tag="v$version"
+            elif [[ -z "$version" && -n "$source_tag" ]]; then
+              current_tag="$source_tag"
+            else
+              echo "Cannot determine the version of the existing azami formula."
+              exit 1
+            fi
             decision="$(cd ../source && cargo run --quiet --locked --package xtask -- compare-release-tags "$RELEASE_TAG" "$current_tag")"
-            if [[ "$decision" == skip ]]; then
+            if [[ "$decision" == skip && ( -z "$source_tag" || "$RELEASE_TAG" != "$source_tag" ) ]]; then
               echo "The azami formula already points to $current_tag or a newer release."
               exit 0
             fi
           fi
 
           mkdir -p Formula
-          cat > Formula/azami.rb <<FORMULA
-          class Azami < Formula
-            desc "Coordinate coding agents in formations"
-            homepage "https://github.com/Miraius-LLC/azami"
-            url "ssh://git@github.com/Miraius-LLC/azami.git",
-                tag:      "$RELEASE_TAG",
-                revision: "$RELEASE_REVISION"
-            license "MIT"
-
-            depends_on "rust" => :build
-
-            def install
-              system "cargo", "install", *std_cargo_args(path: "apps/azami")
-            end
-
-            test do
-              assert_match "$RELEASE_VERSION", shell_output("#{bin}/azami --version")
-            end
-          end
-          FORMULA
-
+          cp "$RUNNER_TEMP/azami.rb" Formula/azami.rb
           git add -- Formula/azami.rb
           if git diff --cached --quiet -- Formula/azami.rb; then
             echo "The azami formula is already up to date."
