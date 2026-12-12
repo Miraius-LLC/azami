@@ -207,6 +207,7 @@ section is already present in the commit.
 
 Edit the draft for readers upgrading to this version.
 
+- If you publish a preview, link to it from the previous version's notes. When the previewed version ships, remove that link and update the preview page to become the final release notes.
 - Start with one paragraph that explains the release theme and what the
   upgrade changes for readers. Mention migration or other action when needed.
 - Use level-three headings for relevant groups, such as Features, Fixes,
