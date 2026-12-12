@@ -11,6 +11,7 @@ Experiments for `apps/server` and its interfaces with Workers.
 - [Report recovery across Server replacement](report-recovery-deadline.md)
 - [Server replacement drain](server-replacement-drain.md)
 - [SQLite server startup baseline](sqlite-startup-baseline.md)
+- [SQLite startup deadline under contention](sqlite-startup-deadline-under-contention.md)
 - [Server projection of Worker observations](worker-observation-projection.md)
 
 <!-- Generated topic decisions -->
@@ -19,6 +20,7 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-12 | Diagnosis | Return SQLite startup timeouts without waiting for busy handler restoration | Adopted | A gate on the SQLite worker reproduced a second wait after the timeout was known. Discard the affected connection instead of waiting for its original busy handler to be restored. | [Record](../server/sqlite-startup-deadline-under-contention.md#trial-sqlite-timeout-cleanup) |
 | 2026-12-11 | Latency | Shorten the request drain during server replacement | Adopted | The open API subscription consumed the previous nine-second grace. Two seconds cleared the paired acceptance threshold, and Delivery, Receipt, and Report recovery checks passed on both databases. The experiment records the initial PostgreSQL Report timeout. | [Record](../decisions/server-request-drain.md) |
 
 ## On hold
@@ -29,6 +31,7 @@ Experiments for `apps/server` and its interfaces with Workers.
 | 2026-12-12 | CPU | Primary Linux idle Delivery recovery cost cohorts | On hold | Deferred before timing because the required load conditions were unavailable. | [Record](../server/idle-delivery-recovery-cost.md#trial-linux-idle-cost) |
 | 2026-12-12 | Latency | Paired lost-reply recovery with SQLite on macOS | On hold | Both invocations recovered the same Report. One pair is insufficient to characterize variance, even though the observed delta is below 100 ms. | [Record](../server/report-recovery-deadline.md#trial-sqlite-lost-reply) |
 | 2026-12-12 | Latency | Primary Linux lost-Report reply recovery cohorts | On hold | Deferred before timing due to host load. | [Record](../server/report-recovery-deadline.md#trial-linux-report-recovery) |
+| 2026-12-12 | Diagnosis | Diagnose the hosted SQLite additive-startup watchdog | On hold | The hosted watchdog expired and the log has no phase timings to identify the pending operation. | [Record](../server/sqlite-startup-deadline-under-contention.md#trial-hosted-sqlite-watchdog) |
 
 ## Unmeasurable
 
@@ -43,3 +46,4 @@ Experiments for `apps/server` and its interfaces with Workers.
 - **Primary Linux idle Delivery recovery cost cohorts** — Use one or ten live subscriptions, empty disposable ledgers, and a six-second idle window with the registered low-load gate. Investigate at least +1 CPU ms/s at ten subscriptions above the A/A spread, over +3 statements per subscription per second, or growth beyond the subscription count. ([Record](../server/idle-delivery-recovery-cost.md#trial-linux-idle-cost))
 - **Paired lost-reply recovery with SQLite on macOS** — Repeat the fixed-body, fixed-ID recovery scenario under the primary low-load conditions. Investigate a median increase of at least 100 ms after availability above the A/A spread, and stop timing comparison for any identity, duplication, or CLI outcome mismatch. ([Record](../server/report-recovery-deadline.md#trial-sqlite-lost-reply))
 - **Primary Linux lost-Report reply recovery cohorts** — Repeat the lost-reply fixture with the same input and entry point, one fixture at a time, under the registered Linux low-load conditions. Investigate a paired median increase of at least 100 ms after the Server and Worker are available if it exceeds the largest A/A pair difference. Resolve mismatched Report identities, duplicate Reports, or different CLI outcomes before comparing timings. ([Record](../server/report-recovery-deadline.md#trial-linux-report-recovery))
+- **Diagnose the hosted SQLite additive-startup watchdog** — If the hosted failure recurs, retain pool acquisition, lock wait, and cleanup timings from the same additive fixture with its existing 1,500 ms deadline and 3,000 ms watchdog. ([Record](../server/sqlite-startup-deadline-under-contention.md#trial-hosted-sqlite-watchdog))
