@@ -182,10 +182,13 @@ mod unix {
             "cargo() {{ while [[ \"$1\" != -- ]]; do shift; done; shift; \"$XTASK\" \"$@\"; }}\n\
              git() {{ if [[ \"$1\" == push ]]; then touch push-requested; else command git \"$@\"; fi; }}\n\
              curl() {{ case \"${{!#}}\" in
-               https://api.github.com/repos/Miraius-LLC/homebrew-tap) cat tap.json ;;
-               https://api.github.com/repos/Miraius-LLC/azami/releases/tags/v0.0.2) cat release.json ;;
+               https://api.github.com/repos/Miraius-LLC/homebrew-tap)
+                 [[ \"$*\" == *'Authorization: Bearer fixture-release-read'* ]] && cat tap.json ;;
+               https://api.github.com/repos/Miraius-LLC/azami/releases/tags/v0.0.2)
+                 [[ \"$*\" == *'Authorization: Bearer fixture-release-read'* ]] && cat release.json ;;
                https://github.com/Miraius-LLC/azami/releases/download/v0.0.2/azami-*.tar.xz.sha256)
-                 local url=\"${{!#}}\"; cat \"${{url##*/}}\" ;;
+                 local url=\"${{!#}}\"
+                 [[ \"$*\" != *Authorization* ]] && cat \"${{url##*/}}\" ;;
                *) return 22 ;;
              esac; }}\n\
              ruby() {{ [[ \"$1\" == -c && -s \"$2\" ]]; }}\n{}",
@@ -296,10 +299,7 @@ mod unix {
         assert!(tap.join("push-requested").is_file());
     }
 
-    #[test]
-    fn homebrew_replaces_a_source_formula_at_the_same_version() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path();
+    fn publish_over_same_version_source(root: &Path, rendered: &str) {
         let tap = root.join("tap");
         fs::create_dir(root.join("source")).unwrap();
         fs::create_dir(&tap).unwrap();
@@ -309,17 +309,23 @@ mod unix {
         fs::write(&formula, "    tag: \"v0.0.2\",\n").unwrap();
         git(&tap, &["add", "Formula/azami.rb"]);
         git(&tap, &["commit", "-qm", "Source fixture"]);
-        let archive = "  version \"0.0.2\"\n";
-        fs::write(tap.join("azami.rb"), archive).unwrap();
-
-        let output = workflow_command(&tap, "Publish azami formula")
-            .env("RELEASE_TAG", "v0.0.2")
-            .env("RELEASE_VERSION", "0.0.2")
-            .output()
-            .unwrap();
+        let publish = || {
+            workflow_command(&tap, "Publish azami formula")
+                .env("RUNNER_TEMP", root)
+                .env("RELEASE_TAG", "v0.0.2")
+                .env("RELEASE_VERSION", "0.0.2")
+                .output()
+                .unwrap()
+        };
+        let output = publish();
         assert!(output.status.success(), "{output:?}");
-        assert_eq!(fs::read_to_string(formula).unwrap(), archive);
+        assert_eq!(fs::read_to_string(formula).unwrap(), rendered);
         assert!(tap.join("push-requested").is_file());
+        fs::remove_file(tap.join("push-requested")).unwrap();
+
+        let output = publish();
+        assert!(output.status.success(), "{output:?}");
+        assert!(!tap.join("push-requested").exists());
     }
 
     #[test]
@@ -352,6 +358,7 @@ mod unix {
         let assets = vec![asset(mac, &mac_hash), asset(linux, &linux_hash)];
         let render = || {
             workflow_command(root, "Verify public assets and render formula")
+                .env("GITHUB_TOKEN", "fixture-release-read")
                 .env("GITHUB_REPOSITORY", "Miraius-LLC/azami")
                 .env("RELEASE_TAG", "v0.0.2")
                 .env("RELEASE_VERSION", "0.0.2")
@@ -381,6 +388,7 @@ mod unix {
             assert!(rendered.contains(&format!("sha256 \"{hash}\"")));
         }
         assert!(rendered.contains("bin.install \"azami\""));
+        publish_over_same_version_source(root, &rendered);
         fs::remove_file(&formula).unwrap();
 
         fs::write(&linux_checksum, format!("{mac_hash}  {linux}\n")).unwrap();

@@ -99,8 +99,10 @@ publication.
    After the release and its assets are published, cargo-dist calls the
    [Homebrew update workflow](../.github/workflows/homebrew-bump.yml).
    It verifies the stable tag and the published checksums, then writes
-   the archive formula to the tap. A rerun preserves an archive formula
-   for the same or a newer version.
+   the archive formula to the tap. If the tap update fails after publication,
+   select **Re-run failed jobs** in that workflow run. This retries the
+   formula update against the existing release and preserves any archive
+   formula for the same or a newer version.
 4. After the [release workflow](../.github/workflows/release.yml) creates the
    GitHub Release and uploads its assets, edit the release body for readers.
    Add any missing upgrade instructions and user-facing changes from the

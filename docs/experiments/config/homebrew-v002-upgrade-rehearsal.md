@@ -6,7 +6,7 @@ Test a fresh source install and a separate upgrade from `1a419803` to
 `5e929567` on Apple Silicon. Use local taps and isolated Homebrew
 installations. Keep the releases, tags, taps, and installation receipts
 local. Use the source formula pattern in the
-[release guide](../../release.md#verify-homebrew-installation-and-upgrade).
+[release guide at the candidate commit](https://github.com/Miraius-LLC/azami/blob/5e929567fedc28b08249ecc53005b4f51c9c7848/docs/release.md#verify-homebrew-installation-and-upgrade).
 The two commits have the same manifest version. Use a local formula
 revision to distinguish the candidate keg during the upgrade.
 
