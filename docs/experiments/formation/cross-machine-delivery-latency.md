@@ -266,4 +266,222 @@ therefore does not exclude any trial in the collection window.
 
 ## Results
 
-Pending fixture confirmation and live collection.
+PostgreSQL collection began at 12:01:37 JST. A Codex identity probe
+outside the timed series established its binding. The first Codex
+warm-up failed authentication because the command wrapper used the
+default Worker credential directory. The Operator view confirmed
+zero open or pending Assignments. The wrapper was then made to use
+the active backend's protected credential directory on both hosts.
+
+The second warm-up produced a Codex `agent_hook` Receipt, but the
+agent attempted its own Report instead of returning the expected reply.
+The trial timed out. The operator stopped the agent's extra work,
+recorded the excluded outcome, and closed the Assignment. Both agents
+then received an unmeasured setup instruction to reply in chat and
+leave Report submission to the harness. The timed Assignment body
+stayed fixed. Two subsequent warm-ups per route completed on PostgreSQL.
+
+### PostgreSQL A/A
+
+Collection ended for this cohort at 12:13:50 JST. The coordinator's
+status reported zero open Assignments and zero pending Deliveries.
+An off-cycle Operator picker read overlapped the second trial in one
+Codex pair. That pair remains in the raw record but was replaced with
+a new pair collected under the registered conditions.
+
+Each route has 20 eligible pairs, with 40 trials. Durations are in
+milliseconds. The Receipt observation includes the coordinator's
+status polling and response time, and is an upper bound. It does not
+measure the server's Receipt commit or the Worker-only path.
+
+| Route | Metric | p50 | p95 | Range | Maximum absolute A/A pair delta |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Claude Code | Assign CLI | 272.8 | 290.7 | 237.1–385.3 | 119.4 |
+| Claude Code | Assign invocation to first Receipt confirmation | 554.2 | 677.7 | 526.4–1,850.0 | 1,259.9 |
+| Claude Code | Report CLI | 270.3 | 290.7 | 227.4–361.6 | 105.3 |
+| Claude Code | Close CLI | 270.3 | 284.1 | 238.7–386.0 | 105.0 |
+| Codex | Assign CLI | 272.2 | 293.6 | 211.4–366.8 | 94.8 |
+| Codex | Assign invocation to first Receipt confirmation | 6,923.3 | 10,825.0 | 1,815.6–11,083.4 | 6,378.8 |
+| Codex | Report CLI | 195.7 | 254.6 | 179.0–262.2 | 49.8 |
+| Codex | Close CLI | 268.1 | 284.3 | 235.4–380.6 | 113.7 |
+
+The PostgreSQL cohort alone cannot establish a database effect.
+
+### SQLite A/A and first comparison block
+
+The server operator reported SQLite readiness at 12:14:42.908 JST after
+a 0.80 s switch. Both Workers enrolled in the SQLite Ledger and the
+Operator view showed three current pane bindings. Both routes passed
+two warm-ups before the SQLite A/A series began. The same binaries,
+agent sessions, assignment body, and command wrappers were retained.
+The database switch and the fresh Run setup were outside the
+timed trials.
+
+The SQLite A/A cohort ended at 12:25:33 JST with 20 eligible pairs
+per route. The first SQLite comparison block ended at 12:26:32 JST
+with five trials per route. No SQLite trials in these two cohorts
+were excluded.
+
+| Route | Metric | p50 | p95 | Range | Maximum absolute A/A pair delta |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Claude Code | Assign CLI | 278.7 | 311.7 | 243.0–338.7 | 76.4 |
+| Claude Code | Assign invocation to first Receipt confirmation | 566.4 | 658.8 | 521.7–1,868.0 | 1,258.4 |
+| Claude Code | Report CLI | 279.7 | 308.4 | 229.5–387.8 | 124.4 |
+| Claude Code | Close CLI | 279.4 | 305.4 | 235.9–332.0 | 48.1 |
+| Codex | Assign CLI | 281.8 | 305.9 | 235.9–310.2 | 40.6 |
+| Codex | Assign invocation to first Receipt confirmation | 6,939.6 | 10,780.8 | 1,803.6–10,937.0 | 7,657.9 |
+| Codex | Report CLI | 206.3 | 237.9 | 179.5–255.5 | 55.4 |
+| Codex | Close CLI | 280.1 | 301.8 | 257.0–394.1 | 96.4 |
+
+### Preserved Ledger extracts
+
+The server operator made a read-only PostgreSQL extract for the A/A Run
+with 700 rows and SHA-256
+`3050ac66dcb826372c47b50e5893181ca7851db88c9f0467149626273411fe38`.
+The read-only SQLite extract had 756 rows and SHA-256
+`7a5940bddea14e35fd01026bf8e0b454d162a483bd23f1acf130993305da1c2c`.
+A final read-only PostgreSQL metadata extract had 1,053 rows and
+SHA-256 `88916a0ab8f636c6c8e9b685bd160f0e2e469a080c094ba84fcbf468c44e8b3a`.
+The earlier extract counts and digests are operator-reported. The
+final PostgreSQL extract's digest was verified on the received copy.
+The final read-only SQLite extract had 1,029 rows and a locally verified
+SHA-256 of `d489f2c158b25cc89ef30b23ec53184c88e927d0a4dcbb485d90a7f8e8938132`.
+
+### Paired database comparison
+
+The first return to PostgreSQL reached readiness at 12:27:10.736 JST
+after a 0.85 s switch, as reported by the server operator. The original
+PostgreSQL Run and Worker registrations were reused. The PostgreSQL
+side of blocks 01 and 02 ended at 12:29:53 JST with ten eligible
+trials per route. Both sides of block 01 are now complete.
+
+The second SQLite activation reached readiness at 12:30:26.837 JST
+after a 0.87 s switch. The SQLite side of blocks 02 and 03 ended at
+12:33:10 JST with ten eligible trials per route. Blocks 01 and 02
+have both database sides, with ten matched pairs per route.
+
+The second return to PostgreSQL reached readiness at 12:33:45.700 JST
+after a 0.84 s switch. Its side of blocks 03 and 04 ended at 12:36:21
+JST with ten eligible trials per route. Three blocks, with 15 matched
+pairs per route, now have both database sides.
+
+The final SQLite activation reached readiness at 12:37:05.555 JST
+after a 0.79 s switch. Its side of block 04 finished at 12:38:51 JST.
+All four blocks completed, with 20 matched pairs per route. Each
+database and route also retained 20 A/A pairs. The measured cohorts
+contain 240 eligible trials in total. The two excluded A/A attempts
+and all warm-ups remain outside that count.
+
+The table shows milliseconds. The last three columns show nearest-rank
+median signed differences (PostgreSQL minus SQLite) across all pairs
+and in each block order.
+
+| Route | Metric | PostgreSQL p50/p95 | SQLite p50/p95 | Paired p50 | SQLite first p50 | PostgreSQL first p50 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Claude Code | Assign CLI | 296.8 / 303.9 | 305.7 / 320.8 | −12.2 | −8.5 | −16.2 |
+| Claude Code | Assign to first Receipt confirmation (upper bound) | 605.6 / 677.5 | 608.7 / 672.2 | +0.9 | +8.7 | −6.3 |
+| Claude Code | Report CLI | 291.9 / 303.3 | 304.8 / 320.1 | −18.0 | −17.5 | −18.4 |
+| Claude Code | Close CLI | 289.9 / 305.4 | 312.6 / 324.8 | −21.0 | −22.7 | −20.1 |
+| Codex | Assign CLI | 293.0 / 304.9 | 310.4 / 325.2 | −17.5 | −17.5 | −18.8 |
+| Codex | Assign to first Receipt confirmation (upper bound) | 3,153.5 / 3,334.8 | 3,162.5 / 4,609.5 | −14.8 | −14.8 | −19.3 |
+| Codex | Report CLI | 223.4 / 243.5 | 240.5 / 252.4 | −17.1 | −18.9 | −14.5 |
+| Codex | Close CLI | 293.0 / 306.3 | 305.1 / 332.4 | −13.7 | −12.7 | −21.2 |
+
+The median paired CLI differences were below the maximum absolute A/A
+pair differences for both backends. The trial does not establish a
+database-level speedup. Both Codex backends moved from approximately
+6.9 s in A/A to approximately 3.2 s in the paired blocks for first
+Receipt confirmation. That time includes polling, and the change
+across cohorts was much larger than the paired database difference.
+
+Prioritize measurement inside the Codex delivery path. The Worker
+starts a `codex queue` subprocess, then the agent and hook produce
+the evidence the server records. Time offer decode, Worker
+observation, admission RPC, queue invocation, hook handling, and
+Receipt submission separately. A seconds-scale improvement would
+require finding and reducing the seconds-scale wait on this path.
+The current experiment does not establish which of these stages
+accounts for that wait. The standard image also provides no direct
+measure of database commit return. The Ledger breakdown below uses
+the read-only metadata extracts to narrow the wait.
+
+Both test Runs ended with zero open Assignments and zero pending
+Deliveries. Test Worker registrations were revoked in both Ledgers.
+Local evidence was archived before the fixture directories and
+terminal sessions were removed. The ordinary Claude Code installations
+were verified before and after cleanup. The server operator reported
+removing the isolated listener and test resources at 12:43 JST.
+
+The nine timestamped server logs matched their published checksums.
+They record process startup, Worker connections, and server shutdown.
+For all five collection switches, the server's listening message
+preceded the operator's successful readiness check by 122–168 ms.
+These are distinct events. The logs contain no per-operation commit,
+offer-arrival, adapter, or hook timings.
+
+### Ledger stage breakdown
+
+The final metadata extracts matched all 240 eligible trials by
+Assignment and Delivery ID. Each trial had one fenced reservation,
+one session bind, one admission, one `agent_hook` `turn_started`
+Receipt, one Report, and one close in Ledger order. Assignment issue
+and reservation share the same Event timestamp. The observed zero
+between them provides no transaction duration.
+
+The table uses the VM server's `occurred_at` timestamps. A/A has 40
+trials per row (20 pairs), and the matched comparison has 20 trials
+per row. All values are milliseconds.
+
+| Database / route | Ledger interval | A/A p50 / p95 | A/A range | Max absolute A/A pair delta | Comparison p50 / p95 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| PostgreSQL / Claude Code | Reservation to session bind | 62 / 75 | 54 to 169 | 104 | 73 / 77 |
+| PostgreSQL / Claude Code | Session bind to Receipt Event | 136 / 156 | 116 to 160 | 44 | 153 / 160 |
+| PostgreSQL / Claude Code | Reservation to Receipt Event | 199 / 222 | 178 to 313 | 103 | 226 / 235 |
+| PostgreSQL / Codex | Reservation to session bind | 85 / 91 | 74 to 98 | 9 | 96 / 102 |
+| PostgreSQL / Codex | Session bind to Receipt Event | 5,567 / 9,908 | 363 to 10,180 | 6,247 | 1,984 / 2,796 |
+| PostgreSQL / Codex | Reservation to Receipt Event | 5,658 / 9,990 | 441 to 10,269 | 6,247 | 2,083 / 2,888 |
+| SQLite / Claude Code | Reservation to session bind | 77 / 93 | 62 to 183 | 98 | 88 / 100 |
+| SQLite / Claude Code | Session bind to Receipt Event | 148 / 168 | 92 to 172 | 61 | 168 / 180 |
+| SQLite / Claude Code | Reservation to Receipt Event | 221 / 255 | 163 to 347 | 98 | 253 / 275 |
+| SQLite / Codex | Reservation to session bind | 98 / 111 | 72 to 165 | 70 | 111 / 136 |
+| SQLite / Codex | Session bind to Receipt Event | 5,836 / 9,888 | 251 to 10,192 | 7,588 | 2,184 / 3,056 |
+| SQLite / Codex | Reservation to Receipt Event | 5,941 / 9,984 | 355 to 10,272 | 7,579 | 2,288 / 3,177 |
+
+On SQLite, the in-process database uses the VM clock for the admission
+Event. In the comparison, bind to admission had p50/p95 of 86/94 ms
+for Claude Code and 85/91 ms for Codex. Admission to the Receipt Event
+had p50/p95 of 80/87 ms for Claude Code and 2,099/2,972 ms for Codex.
+Their A/A maximum absolute paired differences were 27/52 ms for
+Claude Code and 15/7,603 ms for Codex, respectively. PostgreSQL stamps
+admission using its database host's clock. The offset between that host
+and the VM was unmeasured, so intervals spanning that Event are omitted
+from the PostgreSQL stage breakdown.
+
+Across 20 matched pairs, PostgreSQL minus SQLite for reservation to
+session bind had a median of −16 ms on both routes. For reservation
+to Receipt Event, the median was −28 ms on Claude Code (−55 to +32 ms)
+and +76 ms on Codex (−8,104 to +1,539 ms). The Codex median was
+−175 ms in SQLite-first blocks and +224 ms in PostgreSQL-first blocks.
+These effects fall within the observed A/A spread. The Report and close
+CLI figures above measure their complete invocations. The Ledger time
+from Receipt to Report also includes waiting for the agent's answer
+and the harness, and the Report-to-close interval includes readback.
+
+The session-bind Event precedes the input admission and does not mark
+the actual arrival of an offer. The Receipt Event timestamp is assigned
+before the Receipt write completes. The data separate the slow portion
+of the Codex path from the preceding Ledger Events, but cannot isolate
+time in Herdr observation, the native queue, the agent, Receipt
+forwarding, or database commit.
+
+### Release decision inputs
+
+| Candidate | Affected stage and expected effect | Implementation and verification cost |
+| --- | --- | --- |
+| Add opt-in timings around Worker offer decode, session observation, admission response, Codex queue start/exit, hook receipt and forwarding, and server commit return | Narrow the roughly 2 s median Codex bind-to-Receipt interval in the comparison. The timings are diagnostic and have no expected latency benefit by themselves. | Moderate. Add local monotonic markers at the Worker and server boundaries without changing the Ledger schema. Measure marker overhead in A/A and check that identifiers and payloads are excluded from logs. |
+| Reduce native queue setup or waiting after identifying its contribution | The post-admission interval on SQLite is the relevant target. A reduction of approximately 0.4 s would represent one fifth of the observed median there, if that time can be attributed to a removable serialized wait. No gain is established. | Higher. Verify correct thread routing, one original submission, agent restart recovery, and timeouts before changing a native delivery path. |
+| Change database backend or tune writes for this route | The measured paired differences do not establish a user-visible improvement from changing the backend. | Backend or transaction changes would require repeatable evidence and fresh acceptance and replay checks on both backends. |
+
+For v0.0.2, retain the current delivery and database behavior. Use
+the identified stage to scope the follow-up timing work before
+considering an optimization.
