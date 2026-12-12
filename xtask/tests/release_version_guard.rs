@@ -292,11 +292,29 @@ mod unix {
 
         update("0.11.0");
         assert!(
-            fs::read_to_string(formula_path)
+            fs::read_to_string(&formula_path)
                 .unwrap()
                 .contains("v0.11.0")
         );
         assert!(tap.join("push-requested").is_file());
+        fs::remove_file(tap.join("push-requested")).unwrap();
+
+        let source_formula = concat!(
+            "class Azami < Formula\n",
+            "  url \"ssh://git@github.com/Miraius-LLC/azami.git\",\n",
+            "      tag: \"v0.12.0\",\n",
+            "      revision: \"0123456789abcdef0123456789abcdef01234567\"\n",
+            "end\n"
+        );
+        fs::write(&formula_path, source_formula).unwrap();
+        git(&tap, &["add", "Formula/azami.rb"]);
+        git(&tap, &["commit", "-qm", "Newer source formula"]);
+        let newer_source = git(&tap, &["rev-parse", "HEAD"]);
+
+        update("0.11.0");
+        assert_eq!(git(&tap, &["rev-parse", "HEAD"]), newer_source);
+        assert_eq!(fs::read_to_string(&formula_path).unwrap(), source_formula);
+        assert!(!tap.join("push-requested").exists());
     }
 
     fn publish_over_same_version_source(root: &Path, rendered: &str) {

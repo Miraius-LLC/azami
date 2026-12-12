@@ -22,6 +22,12 @@
   cannot roll back the upgrade. To return to v0.0.1, stop the v0.0.2 server
   and restore the pre-upgrade backup. See [upgrade and rollback instructions](docs/operations/server.md#upgrade-from-v001-to-v002).
 
+- On Apple silicon macOS and x86-64 Linux, Homebrew now installs Azami
+  from a public release archive and verifies its SHA-256. Installing or
+  upgrading with Homebrew no longer requires a Rust toolchain. If your
+  tap still uses SSH, follow the [Homebrew upgrade instructions](docs/getting-started.md#use-homebrew)
+  to switch it to HTTPS.
+
 ### Server operations
 
 - The server now allows up to 2 seconds to drain in-flight requests during
