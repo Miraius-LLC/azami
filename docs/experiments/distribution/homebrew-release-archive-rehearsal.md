@@ -1,3 +1,14 @@
++++
+date = "2026-12-12"
+topic = "distribution"
+trial_kind = "wall"
+title = "Homebrew release archive rehearsal timing baseline"
+status = "On hold"
+reason = "The functional rehearsal observed one install or upgrade per scenario from different prefix states."
+anchor = "decision"
+revisit_when = "Repeat the same archive versions and Homebrew commands with matched prefix and cache state, recording paired elapsed wall time."
++++
+
 # Homebrew release archive rehearsal for v0.0.2
 
 ## Preregistration
@@ -74,6 +85,8 @@ Workers, and Herdr test sessions were stopped afterward.
 | Linux cargo-dist build output | `3f1ec2edc26791baf5f11da8c1cc5bbd89b707d05341a29809ab9bdc0254d4dc` |
 | Baseline Homebrew output | `8ce5fe765cd04941183ef1f94dd01ceb9aaf3deabd95519770e1ab00618ef8ee` |
 | Candidate Homebrew output and formula tests | `89a459b9371f050e72ae16c4bcb32fcd4e44d05b60812f36c2b5811e3002e76b` |
+| First smoke attempt (pairing terminal setup) | `a32836990c9422a3c8100aa3c610e2ee58c0376460b93328f3629e97d26f5b1c` |
+| Second smoke attempt (Herdr socket path length) | `39ecddcc9ed2180b119ef6f61cfd000b8cc55861debd8260b75969b955232870` |
 | Completed server and Worker smoke summary | `298a9347cbe22e1ee030183334e0c8c9924d3057086040fd381b8d5701c3bf40` |
 | Fresh-install server output | `af944fb0a1d87189affa3f5f93558df57f5e0d5ca6df48ce2b92b6bb3c475be8` |
 | Upgrade server output | `0b4c05869dc9a2d07115cb6143ebb5a6a83a7446c5ec85b85543c82156560800` |
