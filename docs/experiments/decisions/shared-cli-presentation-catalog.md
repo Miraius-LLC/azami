@@ -11,3 +11,7 @@ reason = "Help and terminal diagnostics can share the parsed product catalog wit
 details = "[CLI presentation startup](../cli/cli-presentation-startup.md)"
 trial_kind = "instructions"
 +++
+
+The [trial record](../cli/cli-presentation-startup.md#trial-record) gives
+the target lines, measured commits, machine conditions, 20 A/A and 40
+A/B pairs, and the sample checksum for this decision.

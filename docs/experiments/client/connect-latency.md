@@ -1,3 +1,13 @@
++++
+date = "2026-12-08"
+topic = "client"
+trial_kind = "latency"
+title = "Compare the shared Connect client with direct stubs"
+status = "On hold"
+reason = "The paired median and p95 stayed within loopback A/A variation."
+revisit_when = "Repeat the fixed cold, warm, and recovery workloads under controlled load and compare paired median and p95 against the preregistered A/A p95."
++++
+
 # Shared Connect client latency
 
 Compare the shared client with a caller using generated Connect stubs directly.
