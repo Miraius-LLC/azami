@@ -273,9 +273,11 @@ fn verify_claude_registry(
     socket: &Path,
     expected_session: &str,
 ) -> Result<(), NativeRouteRejection> {
-    use std::fs::{self, OpenOptions};
+    use std::fs::{self, File};
     use std::io::Read as _;
-    use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _, OpenOptionsExt as _};
+    use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
+
+    use rustix::fs::{Mode, OFlags, open, openat};
 
     use NativeRouteRejection as Rejection;
 
@@ -293,15 +295,31 @@ fn verify_claude_registry(
     if !socket_metadata.file_type().is_socket() {
         return Err(unavailable);
     }
-    let record = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(config.join("sessions").join(format!("{pid}.json")))
-        .map_err(|_| unavailable)?;
+    let sessions = File::from(
+        open(
+            config.join("sessions"),
+            OFlags::RDONLY | OFlags::CLOEXEC | OFlags::DIRECTORY | OFlags::NOFOLLOW,
+            Mode::empty(),
+        )
+        .map_err(|_| unavailable)?,
+    );
+    let directory = sessions.metadata().map_err(|_| unavailable)?;
+    let record = File::from(
+        openat(
+            &sessions,
+            format!("{pid}.json"),
+            OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+            Mode::empty(),
+        )
+        .map_err(|_| unavailable)?,
+    );
     let metadata = record.metadata().map_err(|_| unavailable)?;
+    // Claude can create a group-writable file under umask 002. A private
+    // directory prevents other users from reaching that file.
+    let private_directory = directory.uid() == metadata.uid() && directory.mode() & 0o077 == 0;
     if !metadata.is_file()
         || metadata.uid() != socket_metadata.uid()
-        || metadata.mode() & 0o022 != 0
+        || (metadata.mode() & 0o022 != 0 && !private_directory)
         || metadata.modified().map_err(|_| unavailable)?
             < socket_metadata.modified().map_err(|_| unavailable)?
     {
@@ -682,6 +700,40 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn accepts_umask_002_registration_only_in_a_private_directory() {
+        use std::{
+            fs,
+            os::unix::{fs::PermissionsExt, net::UnixListener},
+        };
+
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let socket = dir.path().join("42.sock");
+        let _listener = UnixListener::bind(&socket).unwrap();
+        let sessions = dir.path().join("sessions");
+        fs::create_dir(&sessions).unwrap();
+        let record = sessions.join("42.json");
+        fs::write(
+            &record,
+            serde_json::json!({"pid": 42, "sessionId": "bound", "messagingSocketPath": socket})
+                .to_string(),
+        )
+        .unwrap();
+        fs::set_permissions(&record, fs::Permissions::from_mode(0o664)).unwrap();
+
+        fs::set_permissions(&sessions, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(
+            verify_claude_registry(dir.path(), 42, &socket, "bound"),
+            Ok(())
+        );
+        fs::set_permissions(&sessions, fs::Permissions::from_mode(0o770)).unwrap();
+        assert_eq!(
+            verify_claude_registry(dir.path(), 42, &socket, "bound"),
+            Err(NativeRouteRejection::ObservationUnavailable),
+        );
     }
 
     #[cfg(target_os = "macos")]

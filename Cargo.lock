@@ -457,8 +457,8 @@ name = "azami-plugin-herdr"
 version = "0.0.1"
 dependencies = [
  "azami-plugin",
- "libc",
  "proc_pidinfo",
+ "rustix",
  "serde",
  "serde_json",
  "sysinfo",
