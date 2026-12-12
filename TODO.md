@@ -20,6 +20,18 @@ See the [v0.0.3 roadmap](docs/roadmap/v0-0-3.md) for deferred work, including
 [passcode pairing](docs/roadmap/v0-0-3.md#private-network-pairing), and
 [Codex native delivery](docs/roadmap/v0-0-3.md#codex-native-delivery).
 
+- [ ] Make pairing output and input self-explanatory. Close when
+  `azami worker pairing` labels the Node ID and the pairing input,
+  `azami worker join` prompts for hidden input on a terminal, and piped
+  input still works. Coordinate with the planned
+  [private-network pairing](docs/roadmap/v0-0-3.md#private-network-pairing).
+- [ ] Let a first-time user seat a newly started Codex pane without
+  guessing. Close when `azami run panes` shows which panes cannot be
+  seated yet and the next step for each one.
+- [ ] Let a seated agent find its own Run and Member. Close when an agent
+  in a verified pane can get its Run ID and Member ID without an Operator
+  token, and an Operator command rejected in that pane points to the
+  Member form of the command.
 - [ ] Replace the `HOMEBREW_TAP_TOKEN` used by the
   [Homebrew update workflow](.github/workflows/homebrew-bump.yml) with a
   GitHub App or a deploy key. Close before the current token expires on
