@@ -1912,7 +1912,6 @@ mod worker_connection {
         config: PathBuf,
         database_url: String,
         origin: String,
-        listen: String,
         listeners: ServerListeners,
         database_directory: PathBuf,
     }
@@ -1964,7 +1963,6 @@ mod worker_connection {
                 config,
                 database_url,
                 origin: format!("http://{listen}"),
-                listen,
                 listeners,
                 database_directory,
             }
@@ -3949,40 +3947,18 @@ mod worker_connection {
         )
         .save_enrollment(&target, Ok(enrollment.credential))
         .unwrap();
-        // The build directory can exceed the Unix socket path limit.
-        struct SocketFixture(PathBuf);
-
-        impl Drop for SocketFixture {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_file(self.0.join("herdr/herdr.sock"));
-                let _ = std::fs::remove_file(self.0.join("herdr/deployed.sock"));
-                let _ = std::fs::remove_file(self.0.join("azami/worker-origin"));
-                let _ = std::fs::remove_file(self.0.join("azami-hooks/receipt.sock"));
-                let _ = std::fs::remove_file(self.0.join("azami-hooks/receipt.lock"));
-                let _ = std::fs::remove_file(self.0.join("azami-hooks/provider-socket"));
-                let _ = std::fs::remove_dir(self.0.join("azami-hooks"));
-                let _ = std::fs::remove_dir(self.0.join("herdr"));
-                let _ = std::fs::remove_dir(self.0.join("azami"));
-                let _ = std::fs::remove_dir(&self.0);
-            }
-        }
-
-        let directory = std::env::temp_dir().join(format!(
-            "azami-herdr-{}-{}",
-            std::process::id(),
-            fixture.listen.rsplit(':').next().unwrap(),
-        ));
-        std::fs::create_dir(&directory).unwrap();
-        let socket_fixture = SocketFixture(directory);
-        std::fs::create_dir(socket_fixture.0.join("herdr")).unwrap();
+        // A long TMPDIR can exceed the Unix socket path limit.
+        let socket_fixture = tempfile::tempdir_in("/tmp").unwrap();
+        let socket_directory = socket_fixture.path();
+        std::fs::create_dir(socket_directory.join("herdr")).unwrap();
         azami_config::save_worker_origin(
-            &socket_fixture.0.join("azami/worker-origin"),
+            &socket_directory.join("azami/worker-origin"),
             &fixture.origin,
         )
         .unwrap();
-        let socket = socket_fixture.0.join("herdr/herdr.sock");
+        let socket = socket_directory.join("herdr/herdr.sock");
         let default_listener = UnixListener::bind(&socket).unwrap();
-        let deployed = socket_fixture.0.join("herdr/deployed.sock");
+        let deployed = socket_directory.join("herdr/deployed.sock");
         let deployed_listener = UnixListener::bind(&deployed).unwrap();
         fixture
             .directory
@@ -4010,7 +3986,7 @@ mod worker_connection {
             }
         }
 
-        let absent = socket_fixture.0.join("absent.sock");
+        let absent = socket_directory.join("absent.sock");
         let assert_member_socket =
             async |expected: &UnixListener,
                    override_socket: Option<&std::path::Path>,
@@ -4026,9 +4002,9 @@ mod worker_connection {
                         "member",
                     ])
                     .env("HERDR_PANE_ID", "pane")
-                    .env("XDG_CONFIG_HOME", &socket_fixture.0)
+                    .env("XDG_CONFIG_HOME", socket_directory)
                     .env("XDG_DATA_HOME", &data_home)
-                    .env("XDG_RUNTIME_DIR", &socket_fixture.0)
+                    .env("XDG_RUNTIME_DIR", socket_directory)
                     .env_remove("AZAMI_WORKER_PROVIDER_SOCKET")
                     .env_remove("HERDR_SOCKET_PATH");
                 if let Some(path) = override_socket {
@@ -4074,13 +4050,13 @@ mod worker_connection {
             let mut command = fixture.directory.azami();
             command
                 .args(["worker", "--config", "worker.toml"])
-                .env("XDG_CONFIG_HOME", &socket_fixture.0)
+                .env("XDG_CONFIG_HOME", socket_directory)
                 .env("XDG_DATA_HOME", &data_home)
-                .env("XDG_RUNTIME_DIR", &socket_fixture.0);
+                .env("XDG_RUNTIME_DIR", socket_directory);
             if explicit {
                 command
                     .env("AZAMI_WORKER_PROVIDER_SOCKET", &socket)
-                    .env("HERDR_SOCKET_PATH", socket_fixture.0.join("absent.sock"));
+                    .env("HERDR_SOCKET_PATH", socket_directory.join("absent.sock"));
             }
             let mut worker = WorkerProcess(command.spawn().unwrap());
             let recovery = async {

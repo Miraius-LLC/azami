@@ -3607,20 +3607,14 @@ pub mod hook_receipts {
 
         #[tokio::test]
         async fn owner_only_listener_forwards_framed_reports() {
-            let root = std::env::temp_dir().join(format!(
-                "azh-worker-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_millis()
-            ));
-            let path = root.join("hooks/receipt.sock");
+            // A long TMPDIR can exceed the Unix socket path limit.
+            let root = tempfile::tempdir_in("/tmp").unwrap();
+            let path = root.path().join("hooks/receipt.sock");
             let listener = Listener::bind(&path).unwrap();
             assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
             assert!(Listener::bind(&path).is_err());
 
-            let provider_socket = root.join("herdr.sock");
+            let provider_socket = root.path().join("herdr.sock");
             let provider_record = path.with_file_name(PROVIDER_SOCKET);
             listener.publish_provider_socket(&provider_socket).unwrap();
             assert_eq!(
@@ -3681,9 +3675,9 @@ pub mod hook_receipts {
                 .unwrap();
             assert_eq!(active_provider_socket(&path).unwrap(), None);
             fs::remove_file(provider_record).unwrap();
-            fs::remove_file(root.join("hooks/receipt.lock")).unwrap();
-            fs::remove_dir(root.join("hooks")).unwrap();
-            fs::remove_dir(root).unwrap();
+            fs::remove_file(root.path().join("hooks/receipt.lock")).unwrap();
+            fs::remove_dir(root.path().join("hooks")).unwrap();
+            fs::remove_dir(root.path()).unwrap();
         }
 
         #[tokio::test]
