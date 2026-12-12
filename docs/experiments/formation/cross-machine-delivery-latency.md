@@ -485,9 +485,9 @@ observation retry pauses apply when an attempt fails, and forwarding
 backoff applies when the server rejects the Receipt during a Ledger
 upgrade. The measured interval does not separate subprocess time,
 Codex turn start, session observation, or Receipt forwarding. The
-code therefore points to timing those boundaries before choosing a
-v0.0.2 fix. [Worker delivery](../../../apps/worker/src/delivery.rs),
-[hook forwarding](../../../apps/worker/src/hook_receipts.rs), and
+code therefore points to timing those boundaries before choosing an
+optimization. [Worker delivery and hook forwarding](../../../apps/worker/src/delivery.rs),
+[hook configuration](../../../apps/cli/src/hook_settings.rs), and
 [Worker connection](../../../apps/worker/src/connection.rs).
 
 ### Release decision inputs
