@@ -86,6 +86,8 @@ Before the first public release, pass the run checks above and complete this aud
 
 - Verify that every author email in the history to be published is suitable for
   public disclosure and that the logo typeface license permits distribution.
+  The logo uses Museo Sans under a license purchased from MyFonts, and the
+  repository contains only outlined artwork for the logo and no font files.
 - Check that public documentation and its links are current. Rehearse setup and
   release from a fresh checkout.
 - Verify workspace checks on Linux and macOS and run dependency license and

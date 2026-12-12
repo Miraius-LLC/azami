@@ -16,10 +16,9 @@ To check that the release tool is available, run
 
 ## v0.0.1 baseline
 
-The [v0.0.1 release record](release/v0-0-1.md) documents the private
-baseline. Use the [later release procedure](#prepare-and-publish-later-releases)
-for subsequent versions. The first public release requires
-[Phase 1 acceptance](adr/0007-phase-1-scope-and-central-server.md#phase-1-acceptance).
+The [v0.0.1 release record](release/v0-0-1.md) documents the baseline.
+Use the [later release procedure](#prepare-and-publish-later-releases)
+for subsequent versions.
 
 ## Rehearse without publishing
 
@@ -92,12 +91,11 @@ publication.
    `main`, and creates the annotated tag. Compare the generated notes
    with the release record. Use that record to prepare additions for the
    GitHub Release body if the generated notes omit reviewed details.
-3. Run `.config/develop-tools/resolve release release push` when the
-   repository is public. The release workflow
-   publishes GitHub artifact attestations before creating the release.
-   The push command pushes `develop` and `main`, waits for CI on the
-   `main` release commit, and pushes the tag after CI succeeds. If the
-   checks fail, resolve the issue on `develop` before retrying.
+3. Run `.config/develop-tools/resolve release release push`. This pushes
+   `develop` and `main`, waits for CI on the `main` release commit, and
+   pushes the tag after CI succeeds. The release workflow publishes GitHub
+   artifact attestations before creating the release. If the checks fail,
+   resolve the issue on `develop` before retrying.
    The [Homebrew update workflow](../.github/workflows/homebrew-bump.yml)
    also starts on the tag push. It resolves the tagged commit, requires
    a stable version that matches the manifest and lockfile, and compares
@@ -108,27 +106,15 @@ publication.
 4. After the [release workflow](../.github/workflows/release.yml) creates the
    GitHub Release and uploads its assets, edit the release body for readers.
    Add any missing upgrade instructions and user-facing changes from the
-   release record. Keep the download and installation details. In a
-   follow-up commit on `develop`, add any missing shipped entries to the
-   dated version section of `CHANGELOG.md` and remove those shipped
+   release record. Keep the download and installation details. Confirm
+   that the tag, release notes, archives, and checksums are publicly
+   accessible, and verify both archive attestations using the commands
+   below. In a follow-up commit on `develop`, add any missing shipped
+   entries to the dated version section of `CHANGELOG.md` and remove those
    entries from `Unreleased`. Leave entries for future versions in
    `Unreleased` and keep the published tag at its original commit.
 5. Run the [published Homebrew verification](#verify-homebrew-installation-and-upgrade)
    after the formula update, and record the result for this version.
-
-## First public release
-
-Complete the [Phase 1 acceptance Run and public release audit](adr/0007-phase-1-scope-and-central-server.md#public-release-audit)
-and obtain release approval before making the repository public.
-
-- Enable private vulnerability reporting and verify that **Report a vulnerability**
-  appears on the repository's Advisories page, as described in [SECURITY.md](../SECURITY.md).
-- Verify the issue forms and pull request template on the default branch.
-  Check that the README logo is legible in light and dark mode on GitHub for iOS.
-- After publication, verify public access to the repository, tag, release notes,
-  downloads, and checksums. Verify both archive attestations using the commands
-  below. When stdio MCP and the server-hosted Web UI ship, include both in the
-  installed-artifact smoke tests.
 
 ## Release assets
 
@@ -142,7 +128,7 @@ The workflow publishes these archives and their corresponding
 | Apple silicon macOS | `azami-aarch64-apple-darwin.tar.xz` | `macos-15` |
 
 The release also includes the combined `sha256.sum` and the workflow's
-`dist-manifest.json`. Private release assets require repository access.
+`dist-manifest.json`.
 
 Download the `.tar.xz` archive for your platform and its matching
 `.sha256` file into the same directory. Verify the archive with
@@ -167,11 +153,8 @@ On Linux, set `archive=azami-x86_64-unknown-linux-gnu.tar.xz` instead.
 After the applicable checks succeed, extract the archive, place `azami` in
 a directory already on your `PATH`, and run `azami --version`.
 
-While the repository is private, Homebrew builds Azami from the source
-formula. The Git client on the installation machine needs SSH read access
-to the Azami repository. Once the archives are publicly downloadable,
-update the tap's formula to install each platform's archive using its
-SHA-256 checksum, and retire the workflow that updates the source formula.
+See [Getting started](getting-started.md#install-azami) for installation
+options.
 
 ## Verify Homebrew installation and upgrade
 

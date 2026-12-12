@@ -15,8 +15,14 @@
 </div>
 
 [Azami](https://github.com/Miraius-LLC/azami) is an open-source project for
-coordinating coding agents. It puts team roles and work defaults in a reusable
-file so collaborators can see who does what and what counts as done.
+coordinating Claude Code and Codex agents across machines. A coordinator
+assigns bounded work to agents in Herdr panes through one self-hosted
+server, with a Worker on each machine. A reusable Formation file defines
+team roles and work defaults.
+
+Azami is pre-1.0. Commands and configuration may change between releases.
+[Quick start](#quick-start) uses a local SQLite server and one agent in a
+Herdr pane on the same machine.
 
 ## One Formation across many machines
 
@@ -87,8 +93,9 @@ id = "lead"
 
 ## Quick start
 
-1. [Install Azami](docs/getting-started.md#install-azami) from a release archive
-   or build it from source.
+1. [Check the prerequisites](docs/getting-started.md#before-you-start),
+   then [install Azami](docs/getting-started.md#install-azami) from a release
+   archive or build it from source.
 2. [Start a local server and connect a Worker](docs/getting-started.md#start-a-local-server).
    Then [start a Formation Run](docs/getting-started.md#start-a-formation-run)
    with an agent in a Herdr pane.

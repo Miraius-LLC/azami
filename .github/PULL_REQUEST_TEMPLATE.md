@@ -4,9 +4,9 @@
 
 ## Verification
 
-- [ ] I ran `mise exec -- cargo xtask check` and it passed.
+- [ ] I ran `mise run check` and it passed.
 
-<!-- If the check didn't pass or couldn't run, describe what happened. Include other verification if relevant. -->
+<!-- See docs/development.md for setup and verification. Note any skips, failures, or alternate check commands. Include other verification if relevant. -->
 
 ## Design impact
 

@@ -3,23 +3,34 @@
 Install Azami, start a local SQLite server, enroll a Worker, and seat a
 Member in a Formation Run.
 
+## Before you start
+
+- Use x86-64 Linux or Apple silicon macOS for these instructions.
+- Install [Herdr](https://herdr.dev/tui/docs/) and authenticate with either
+  Claude Code or Codex on the Worker machine. The
+  [v0.0.2 single-host results](release/v0-0-2.md#single-host-acceptance-results)
+  link to the tested configurations and their results.
+- Have OpenSSL and jq on your `PATH`. OpenSSL generates the local Operator
+  token and jq reads Herdr's JSON output.
+- To verify a published archive, have the GitHub CLI (`gh`) installed
+  and authenticated.
+
 ## Install Azami
 
-The steps below require Azami v0.0.2 or later. Choose the corresponding
-[release archive for your platform](release.md#release-assets) when available.
-Verify its checksum, extract it, and place the executable on your
-`PATH`. Run `azami --version` to confirm which build you are using.
+The steps below require Azami v0.0.2 or later. Start with the published
+[release archive and checksum for your platform](release.md#release-assets).
+Follow that guide to verify the checksum and build provenance before
+extracting the archive. Place the executable on your `PATH` and run
+`azami --version` to confirm the installed version.
+If you need an unreleased build, [build from source](#build-from-source).
 
 ### Use Homebrew
 
-If you have access to the Azami tap, use
-`brew install miraius-llc/tap/azami` for a new installation or
-`brew upgrade miraius-llc/tap/azami` to update that formula. Check the
-selected formula if Homebrew prompts you to trust it. Confirm the installed
-version with `azami --version`. See the
-[release guide](release.md#release-assets) for source access requirements
-and the [release record](release/v0-0-2.md#release-verification) for
-verification status.
+Run `brew install miraius-llc/tap/azami` for a new installation or
+`brew upgrade miraius-llc/tap/azami` to upgrade an existing installation.
+If Homebrew asks you to trust the formula, confirm that it is the Azami
+formula from the project's tap before proceeding. Run `azami --version`
+to confirm the installed version.
 
 ### Build from source
 
@@ -185,6 +196,9 @@ revision appears.
 
 The result contains `result.run_id`. Keep it for status and subsequent
 commands. From your Operator terminal, run `azami status --run RUN_ID`.
+In English output, confirm the new Run shows `active` and
+`seated Roles 1`.
+
 To try the [Assignment and reporting exercise](experiments/formation/single-host-acceptance.md#assign-observe-delivery-and-report),
 start a new Run from a Formation file with a coordinator and an
 assignee Role. Seat both Roles in verified agent panes. The exercise

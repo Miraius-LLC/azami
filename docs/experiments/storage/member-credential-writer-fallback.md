@@ -25,8 +25,9 @@ Warm each condition six times. For each exceptional suffix and history
 size, collect twelve A/A pairs and twenty-four A/B pairs per backend,
 alternating A/B and B/A order. Report sample counts, median paired
 difference, min and max, and descriptive p95/p99. Run one SQLite pair on
-mini separately. Record normalized outcome, ordered fixture digest, build
-hashes, OS, CPU assignment, DB version, and host load. Apply the same low
+the arm64 macOS cross-check host separately. Record normalized outcome,
+ordered fixture digest, build hashes, OS, CPU assignment, DB version,
+and host load. Apply the same low
 load condition as the [Delivery recovery experiment](../server/idle-delivery-recovery-cost.md).
 Retain unsuccessful trials and stop comparing if their outcomes differ.
 
@@ -36,7 +37,7 @@ absolute hold for rejected calls as well as successful ones. This
 workload measures how long a queued writer could be delayed in the race.
 The rate of that race in production is outside the experiment.
 
-## SQLite cross-check on Apple Silicon
+## SQLite cross-check on Apple silicon
 
 On 2026-12-12, one A/B pair completed for each suffix and size on the Apple
 M5 Pro host with macOS 27.2.1 and bundled SQLite. One-minute load ranged
@@ -60,10 +61,11 @@ Delivery ID, receipt event ID, and Node in both cohorts.
 
 The observed fallback still held the writer for 45–48 ms at 10,000 Events
 on B. None of the single-pair increases reached the 20 ms investigation
-threshold. The release can proceed with this cross-check. Dev SQLite
-and PostgreSQL 19 A/A and repeated A/B samples were deferred before
-timing because the host was busy. Append the naturally quiet dev
-cohorts here without pooling them with the Apple Silicon pair.
+threshold. The release can proceed with this cross-check. The primary
+x86-64 Linux SQLite and PostgreSQL 19 A/A and repeated A/B samples were
+deferred before timing because the host was busy. Append those samples
+here when the Linux host is naturally quiet and keep them separate from
+the Apple silicon pair.
 
 The release storage test binaries were
 `a3ff39b5b9b181a00622d2d256825751347a23e085019f7f0d82152a00bff653` (A)

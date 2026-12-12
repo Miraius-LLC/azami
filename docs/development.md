@@ -31,13 +31,17 @@ against the workspace version in `Cargo.toml` and the workspace entries in
 the file to correct. A tag-only push runs the version check without queuing
 the full workspace check.
 
-`mise run check` runs `cargo xtask check` for standalone and isolated builds.
+Use `mise run check` to verify a standalone checkout and record the
+result in your pull request. It runs `cargo xtask check` when a full
+workspace check is needed.
 It skips the full check when the checkout is clean and the range from the
 locally fetched integration branch changes only regular, non-executable
 Markdown records in `docs/reviews/`, `TODO.md`, or `CHANGELOG.md`. The
 pre-push hook applies the same rule to a single fast-forward update to the
-integration branch. Other paths, including `docs/experiments/`, and an
-unavailable or inconclusive classification trigger the full check.
+integration branch. The full check runs when classification fails or is
+unavailable. If you changed files outside the skip list and see
+`Workspace check skipped for record-only changes`, run
+`mise exec -- cargo xtask check` and report both results in the pull request.
 
 For changes that affect the Ledger, test with SQLite and
 [PostgreSQL 19](#continuous-integration) and report the results separately

@@ -80,8 +80,8 @@ Releases, and mise's `github:` backend. Direct installation supports
 archives with SHA-256 checksum verification. Name release
 assets with standard target triples. The first targets are x86-64 Linux
 and Arm64 macOS. The [release guide](../release.md#release-assets)
-describes the transition from the source-built Homebrew formula to
-checksummed archives. Check the [release record](../release/v0-0-2.md#release-verification)
+describes archive downloads and verification. Check the
+[release record](../release/v0-0-2.md#release-verification)
 for installation and upgrade verification.
 
 Ship generic binaries and detect CPU features once at startup. Build

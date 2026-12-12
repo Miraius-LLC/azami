@@ -19,11 +19,12 @@ same monotonic clock. Report total recovery time and the interval after
 both Server and Worker are available. Compare the CLI result and count
 of committed matching Reports. Require one persisted Report per invocation.
 
-Run locked release builds on dev with separate disposable SQLite and
-PostgreSQL 19 ledgers. Run three A/A pairs and four A/B pairs per backend
-with alternating order and one CLI fixture at a time. Run one SQLite
-pair on mini and report it separately. Use the same low load condition as
-the [Delivery recovery experiment](idle-delivery-recovery-cost.md).
+Run locked release builds on the primary x86-64 Linux host with separate
+disposable SQLite and PostgreSQL 19 ledgers. Run three A/A pairs and four
+A/B pairs per backend with alternating order and one CLI fixture at a time.
+Run one SQLite pair on the arm64 macOS cross-check host and report it
+separately. Use the same low load condition as the
+[Delivery recovery experiment](idle-delivery-recovery-cost.md).
 Record exact commands, workload digest, build hashes, time budgets, OS,
 CPU, database version, and host load in the run manifest. Retain all
 failures and distinguish unavailable Server or Worker time from the time
@@ -33,7 +34,7 @@ availability if it exceeds the largest A/A difference. Treat inconsistent
 Report identity, a duplicate, or a different CLI outcome as a behavior
 failure requiring investigation before comparing elapsed times.
 
-## SQLite cross-check on Apple Silicon
+## SQLite cross-check on Apple silicon
 
 On 2026-12-12, one A/B pair completed on the same Apple M5 Pro host with
 macOS 27.2.1 and bundled SQLite. One-minute load ranged from 4.46 to 6.17.
@@ -52,9 +53,9 @@ were run with the same corrected collector.
 
 The single pair produced a small difference relative to the 100 ms
 investigation threshold. The release can proceed with this cross-check.
-Dev SQLite and PostgreSQL 19 A/A and repeated A/B samples were deferred
-before timing because the host was busy. Append them here when dev is
-naturally quiet, using the registered recovery boundaries.
+The primary Linux SQLite and PostgreSQL 19 A/A and repeated A/B samples
+were deferred before timing because the host was busy. Append them here
+when the host is naturally quiet, using the registered recovery boundaries.
 
 The release CLI smoke-test binaries were
 `15535623b8d5b33fe47f5c77667287d271d4b537ebfb3bc5ff3a1c0f74f1c32e` (A)
