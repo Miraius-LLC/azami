@@ -77,7 +77,8 @@ pub enum InvalidConfig {
     Schema,
 }
 
-fn diagnostic_path(path: &Path) -> PathBuf {
+/// Abbreviate the current home directory for diagnostic display.
+pub fn diagnostic_path(path: &Path) -> PathBuf {
     let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
         return path.to_owned();
     };

@@ -12,7 +12,7 @@ use azami_config::{
     CLIENT_TOKEN_ENV, ConfigError, ConfigExplanation, ConfigFile, CredentialScope, CredentialStore,
     CredentialTarget, Environment, Execution, ExplainedSetting, ExplainedSource, Invocation,
     PublicValue, ResolveInputs, SYSTEM_CONFIG_PATH, SourceKind, SystemConfig, UserConfig,
-    load_repository_config, load_system_config, load_user_config, resolve,
+    diagnostic_path, load_repository_config, load_system_config, load_user_config, resolve,
 };
 use azami_i18n::{
     ConfiguredLanguage, LanguageSource, ResolvedLanguage, resolve_native_language_with_source,
@@ -161,7 +161,11 @@ fn repository_root(directory: &Path) -> Result<Option<&Path>, Failure> {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => {
                 return Err(Failure::InvalidConfiguration {
-                    diagnostic: format!("Cannot inspect {} ({}).", marker.display(), error.kind()),
+                    diagnostic: format!(
+                        "Cannot inspect {} ({}).",
+                        diagnostic_path(&marker).display(),
+                        error.kind()
+                    ),
                 });
             }
         }

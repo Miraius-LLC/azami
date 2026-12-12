@@ -1365,6 +1365,60 @@ fn config_explain_reports_safe_failures_before_writing_stdout() {
     assert!(diagnostic.contains(r#""exit_code":2"#), "{diagnostic}");
 }
 
+#[cfg(unix)]
+#[test]
+fn config_explain_shortens_home_in_repository_inspection_failures() {
+    let target_tmp = env!("CARGO_TARGET_TMPDIR");
+    std::fs::create_dir_all(target_tmp).unwrap();
+    let directory = tempfile::tempdir_in(target_tmp).unwrap();
+    let fixture = ServerConfigFixture(directory.path().canonicalize().unwrap());
+    let repository = fixture.0.join("repository");
+    std::fs::create_dir(&repository).unwrap();
+    let marker = repository.join(".git");
+    // A self-referencing symlink fails metadata lookup even for privileged users.
+    std::os::unix::fs::symlink(".git", &marker).unwrap();
+    let kind = std::fs::metadata(marker).unwrap_err().kind();
+    let expected_message = format!("Cannot inspect ~/repository/.git ({kind}).");
+
+    for json in [false, true] {
+        let mut command = fixture.azami();
+        command
+            .current_dir(&repository)
+            .env("HOME", &fixture.0)
+            .args(["config", "explain"]);
+        if json {
+            command.arg("--json");
+        }
+        let output = command.output().unwrap();
+        assert_eq!(output.status.code(), Some(78), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let diagnostic = String::from_utf8_lossy(&output.stderr);
+        assert!(diagnostic.contains(&expected_message), "{diagnostic}");
+        assert!(
+            !diagnostic.contains(fixture.0.to_str().unwrap()),
+            "{diagnostic}"
+        );
+
+        if json {
+            for expected in [
+                r#""code":"invalid_configuration""#,
+                r#""retry_safe":false"#,
+                r#""next_commands":["azami config explain"]"#,
+                r#""exit_code":78"#,
+            ] {
+                assert!(diagnostic.contains(expected), "{diagnostic}");
+            }
+        } else {
+            assert_failure(
+                &output.stderr,
+                "invalid_configuration",
+                false,
+                "azami config explain",
+            );
+        }
+    }
+}
+
 #[test]
 fn client_entries_preserve_local_config_failure_diagnostics() {
     let fixture = ServerConfigFixture::new("client-config-diagnostics");
