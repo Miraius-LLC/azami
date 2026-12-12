@@ -9,4 +9,5 @@ reason = "Neither pair cleared the decision threshold. Revisit if default-branch
 details = "[Hosted Rust cache comparison](../check/shared-rust-cache-policy.md)"
 topic = "check"
 trial_kind = "ci-time"
+revisit_when = "Revisit if default-branch and pull-request restore data show a material gap in cache hits."
 +++

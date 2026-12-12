@@ -220,11 +220,11 @@ fn render(intro: &str, records: &[(PathBuf, Trial)], topic: Option<&str>) -> Str
         output.push_str("\nNo indexed performance trials.\n");
     }
     for (path, trial) in revisitable {
-        let condition = trial.revisit_when.as_deref().unwrap_or("Unverified");
+        let condition = trial.revisit_when.as_deref().unwrap_or("Not recorded");
         writeln!(
             output,
             "- **{}** — {} ({})",
-            trial.title,
+            cell(&trial.title),
             cell(condition),
             record_link(path)
         )
@@ -309,7 +309,12 @@ mod tests {
             "+++\nkind = \"operations\"\n+++\n",
         )?;
         fs::create_dir(cli.join("startup"))?;
-        for (index, (_, status)) in SECTIONS.iter().enumerate() {
+        for (index, (state, status)) in SECTIONS.iter().enumerate() {
+            let revisit = if *state == Status::Stopped {
+                ""
+            } else {
+                "revisit_when = \"A representative fixture is available\"\n"
+            };
             let record = if index == 0 {
                 cli.join("startup/trial.md")
             } else {
@@ -325,8 +330,7 @@ trial_kind = "latency"
 title = "Startup | {index}"
 status = "{status}"
 reason = "Observed"
-revisit_when = "A representative fixture is available"
-+++
+{revisit}+++
 "#
                 ),
             )?;
@@ -344,7 +348,8 @@ revisit_when = "A representative fixture is available"
         for (_, status) in SECTIONS {
             assert!(global.contains(&format!("| {status} | Observed |")));
         }
-        assert!(global.contains("A representative fixture is available"));
+        assert!(global.contains("**Startup &#124; 1** — A representative fixture is available"));
+        assert!(global.contains("**Startup &#124; 4** — Not recorded"));
         assert!(!global.contains("legacy.md"));
         assert!(!fs::read_to_string(&worker_index)?.contains("Startup"));
 

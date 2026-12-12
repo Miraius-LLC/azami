@@ -34,4 +34,4 @@ Experiments for `domain/formation` and verification across Formation components.
 ## Revisit conditions
 
 - **Defer Codex Delivery stage measurement to v0.0.3** — Measure session observation, queueing, and Receipt handling independently on a pinned cross-machine Delivery fixture. ([Record](../decisions/defer-codex-delivery-stage-measurement.md))
-- **Change the database or Delivery path for v0.0.2** — Unverified ([Record](../decisions/retain-v002-database-and-delivery-behavior.md))
+- **Change the database or Delivery path for v0.0.2** — Not recorded ([Record](../decisions/retain-v002-database-and-delivery-behavior.md))

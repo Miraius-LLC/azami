@@ -21,7 +21,7 @@
 | Publish a release as a maintainer | [Releasing](release.md) |
 | Find prior research and its sources | [Research](research/) |
 | Plan a measurement or reproduce a result | [Experiments](experiments/README.md) |
-| Find out whether an improvement was tried or adopted | [Improvement decisions](experiments/decisions/README.md) |
+| Find performance trials and their outcomes | [Improvements index](experiments/improvements/README.md) |
 
 ## Folders
 

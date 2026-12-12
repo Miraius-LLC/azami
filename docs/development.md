@@ -155,10 +155,10 @@ the base before the changes that modify it. See the
 
 ## Record an improvement
 
-1. Search the [decision files](experiments/decisions/) for related work.
-2. Follow the [experiment guide](experiments/README.md) to record the question,
-   conditions, acceptance criteria, and evidence. Use the same inputs and entry
-   point for before-and-after performance measurements.
-3. Record the outcome in the [proposal's decision file](experiments/README.md#record-decisions),
-   including declined and on-hold proposals. Use its `details` field to link
-   the experiment record.
+1. Search the [improvements index](experiments/improvements/README.md)
+   and [historical decision records](experiments/decisions/README.md) for related work.
+2. Preregister each performance trial in an [area record](experiments/README.md#experiment-record).
+   Use the same inputs and entry point for before-and-after comparisons.
+3. Record the [outcome and evidence](experiments/README.md#record-improvement-decisions)
+   in the trial record, and regenerate the indexes with
+   `cargo xtask decisions --write` in the same change.

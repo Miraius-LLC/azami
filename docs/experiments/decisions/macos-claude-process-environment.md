@@ -6,6 +6,8 @@ status = "Adopted"
 experiment = "Compare the normal and build dependency graphs with and without sysinfo, and time one clean plugin build per variant on Apple Silicon."
 result = "The Linux binary graph gained zero packages. The macOS binary graph gained two. Clean macOS plugin builds took 2.563 s without sysinfo and 2.612 s with it."
 reason = "Use a maintained safe API for the target PID, with default features disabled and only the macOS system feature enabled."
+topic = "herdr"
+trial_kind = "wall"
 +++
 
 The Herdr provider needs the Claude process's own `CLAUDE_CONFIG_DIR`
