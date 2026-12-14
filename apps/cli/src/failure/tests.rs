@@ -302,6 +302,9 @@ fn catalogs_require_the_messages_used_by_cli_failures() {
         Failure::ReadinessStarting {
             retry_command: "azami server --check-ready".into(),
         },
+        Failure::WorkerInputCancelled,
+        Failure::WorkerEnrollmentInterrupted,
+        Failure::WorkerInputFailed,
         Failure::WorkerCredentialStore,
         Failure::HookInstallFailed,
         Failure::CodexHookInstallFailedAfterClaude,
@@ -406,5 +409,34 @@ fn catalogs_require_the_messages_used_by_cli_failures() {
             ),
             "both catalogs are missing {key}"
         );
+    }
+}
+
+#[test]
+fn hidden_input_failures_share_typed_recovery_and_localized_messages() {
+    for (failure, code, exit) in [
+        (Failure::WorkerInputCancelled, "worker_input_cancelled", 130),
+        (Failure::WorkerInputFailed, "worker_input_failed", 74),
+    ] {
+        for language in [Language::English, Language::Japanese] {
+            let report = failure.terminal_report(language);
+            assert_eq!(report.code, code);
+            assert_eq!(report.exit_code, exit);
+            assert!(report.retry_safe);
+            assert_eq!(report.next_commands, ["azami worker join --help"]);
+            assert!(!report.message.is_empty());
+        }
+    }
+}
+
+#[test]
+fn interrupted_enrollment_is_not_safe_to_repeat() {
+    for language in [Language::English, Language::Japanese] {
+        let report = Failure::WorkerEnrollmentInterrupted.terminal_report(language);
+        assert_eq!(report.code, "worker_enrollment_interrupted");
+        assert_eq!(report.exit_code, 130);
+        assert!(!report.retry_safe);
+        assert_eq!(report.next_commands, ["azami worker recover --help"]);
+        assert!(!report.message.is_empty());
     }
 }

@@ -134,21 +134,43 @@ settings recovery, see
 
 In the Operator terminal, keep standard output attached to the terminal.
 The pairing command reads the Client token from standard input and
-displays the Node ID followed by a one-time pairing input.
+displays labeled Node ID and one-time pairing input on standard output.
+It prints the next join command, without credentials, on standard error.
 
 ```sh
 origin=http://127.0.0.1:7420
 azami worker pairing "$origin" < azami-preview/operator-token
 ```
 
+The terminal result has this shape (these are placeholders):
+
+```text
+Node ID: <node-id>
+Pairing input:
+<pairing-input>
+```
+
 In the Worker terminal, use the same origin and give `join` only the
-second line of the pairing output on standard input. Keep the pairing
+value immediately below `Pairing input:`. Keep the pairing
 input private. HTTP requires a loopback IP literal such as `127.0.0.1`.
 
 ```sh
 origin=http://127.0.0.1:7420
 azami worker join "$origin"
 ```
+
+On terminal stdin, join prompts on standard error and hides the input.
+Paste the pairing input and press Enter. Pipes and redirected files still
+supply only the first line without a prompt. With `--json`, terminal input
+remains hidden and the prose prompt is suppressed. Pairing and revoke keep
+their existing Operator-token input behavior.
+
+Ctrl+C, SIGTERM and SIGHUP also stop join while it waits for the server after
+Enter. At that point registration may have completed remotely even though no
+new credential was saved; follow the
+[interrupted enrollment guidance](conventions/cli.md#setup-and-remote-access)
+before retrying. Terminal restoration is best effort when the terminal has
+disappeared and is impossible after SIGKILL.
 
 If join reports `worker_origin_save_failed`, follow
 [Worker enrollment recovery](conventions/cli.md#setup-and-remote-access).
@@ -188,9 +210,9 @@ label selection or a later seating write will succeed.
 For `identity_pending`, start the intended agent in that pane if needed and
 complete one turn there, such as a short greeting, before refreshing the list.
 A newly opened Codex pane may not report its identity until that first turn
-finishes. Refreshing alone cannot complete it. For `stale`, inspect the pane
-and Worker connection before refreshing; old evidence does not prove that a
-first turn is needed. For `unknown`, the observation cannot establish readiness
+finishes. Refreshing alone cannot complete it. For `stale`, check the Worker
+connection and inspect the pane before refreshing; old evidence does not prove
+that a first turn is needed. For `unknown`, the observation cannot establish readiness
 or its reason: inspect the intended pane and refresh without guessing a cause.
 A missing pane also calls for checking the Worker connection and Herdr socket.
 The list only explains evidence; it never sends the greeting or seats an agent.

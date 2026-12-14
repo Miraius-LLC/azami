@@ -19,11 +19,12 @@ organization as one verified candidate, before dependent work. Before
 releasing v0.0.3, the maintainer must use builds from `develop` in daily
 work and confirm that the shipping workflow works in practice.
 
-- [ ] Complete [identify-prerelease-builds](openspec/changes/identify-prerelease-builds/proposal.md).
-  Close when `develop` reports `0.0.3-dev` with its commit and source
-  state, server and Worker startup logs identify the running build, and
-  the release workflow rejects a development version before publishing.
-  Release candidate support follows in its own change.
+- [ ] Complete [publish-release-candidates](openspec/changes/publish-release-candidates/proposal.md).
+  Close when numbered RCs are explicit opt-in prereleases, stable Homebrew and
+  default/latest channels remain unchanged, partial publication is recoverable,
+  and candidate records require daily-use acceptance plus tested upgrade and
+  honest rollback limits. Preserve identify-prerelease-builds' dev guard.
+
 - [ ] Complete [rename-assignment-to-task](openspec/changes/rename-assignment-to-task/proposal.md).
   Close when Task terminology, `--task`, public JSON/error names, and new
   Task IDs switch together while existing Ledger data, wire contracts,
@@ -35,11 +36,6 @@ work and confirm that the shipping workflow works in practice.
   removed forms fail normally, and launchers, container CMD, readiness
   probes, workflows, and current instructions use the new forms in the
   same integration candidate as the rename C+D.
-- [ ] Complete [clarify-worker-pairing](openspec/changes/clarify-worker-pairing/proposal.md)
-  (the original pairing item). Close when pairing labels the Node ID and
-  copyable pairing input, shows a secret-free join command, and join
-  prompts for hidden terminal input while piped input still works.
-  Keep private-network trust and short-code approval in their own proposal.
 - [ ] Complete the [pane-readiness follow-up in expose-formation-cli](openspec/changes/expose-formation-cli/tasks.md#4-explain-pane-readiness-in-v003)
   from `explain-unseatable-panes` (the original first-time seating item).
   Close when `azami pane list` distinguishes ready, pending, stale, and
@@ -57,6 +53,19 @@ work and confirm that the shipping workflow works in practice.
   stop safely on zero or multiple seats, mismatches, or failed verification.
   Dual-authority commands must preserve explicit Member-mode intent;
   missing Operator credentials must never switch actors.
+- [ ] Complete Stage A of [seated-run-commands](openspec/changes/seated-run-commands/proposal.md).
+  Close when active Members can intentionally read minimal pane inventory,
+  the coordinator can use existing Member-authorized Run commands, and one
+  `azami member add` seats four ready panes in existing vacant Roles while
+  current Tasks and Deliveries remain unchanged. Reuse verified selector
+  omission and pane-readiness guidance; never fall back to Operator tokens.
+- [ ] After Stage A, complete Stage B of
+  [seated-run-commands](openspec/changes/seated-run-commands/design.md#stage-b-additive-roles-after-stage-a).
+  Allow explicit non-coordinator Roles to be added atomically
+  with their seats in the same active Run. Close the general four-window
+  expansion goal only when it also works without vacant predefined Roles,
+  preserving current Tasks and versioned Ledger replay. Follow the maintainer direction
+  in [proposed ADR 0011](docs/adr/0011-seated-run-authority.md).
 - [ ] Complete [wait-for-task-reports](openspec/changes/wait-for-task-reports/proposal.md).
   Close when `azami task wait` uses explicit Run/Member selection, returns
   the first observed Result and reporting Member within a finite deadline,
@@ -71,7 +80,13 @@ work and confirm that the shipping workflow works in practice.
   display-only guide can ship independently without advertising unavailable
   commands; representative fresh Codex/Claude Code checks cover actual
   results rather than example text, blockers, and unavailable reporting.
-- [ ] Show that a foreground Worker is running. Close when `azami worker`
+- [ ] Complete [install-agent-skills](openspec/changes/install-agent-skills/proposal.md).
+  Close when skills install/status/uninstall/show distribute both role skills
+  to detected Claude Code/Codex without duplicate entries or lost local edits,
+  expose outdated revisions, share canonical bodies with the display guide,
+  and pass seated role-selection/workflow and outside-Run non-activation checks.
+- [ ] Show that a foreground Worker is running: [show-worker-running](openspec/changes/show-worker-running/proposal.md).
+  Close when `azami worker`
   reports on a terminal that it is connected and must stay open, reports
   a lost and restored connection, and keeps its diagnostic log events
   unchanged.

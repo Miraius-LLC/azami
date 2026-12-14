@@ -11,8 +11,8 @@ cli-command-explain = Show effective public settings and their sources.
     Set client.unary_deadline_ms in the user or system configuration to override the unary deadline. Defaults are 30 seconds for replayable calls and 10 seconds for other calls.
 cli-command-server = Run the central server.
 cli-command-worker = Run the enrolled Node Worker.
-cli-command-join = Enroll this Worker using a one-time pairing input from standard input.
-cli-command-pairing = Issue a one-time Worker pairing input as an Operator.
+cli-command-join = Enroll this Worker using a one-time pairing input from stdin. Terminal input is hidden; paste the input and press Enter. Pipes and files keep first-line input. JSON mode suppresses the prompt.
+cli-command-pairing = Issue a one-time Worker pairing input as an Operator. Read the Client token from stdin; display labeled Node ID and pairing input on terminal stdout, with the next join command on stderr.
 cli-command-revoke = Revoke a Worker registration as an Operator.
 cli-command-migrate = Apply pending ledger migrations using the server's database settings.
 cli-command-install = Install local agent integrations.
@@ -254,5 +254,15 @@ cli-error-member-has-open-assignments = Resolve the Member's open Assignments be
 cli-error-handover-set-changed = The Assignments to hand over changed. Refresh and confirm the seating plan.
 cli-error-coordinator-role-required = Keep the Coordinator Role occupied in the seating plan.
 
-cli-pane-seating-stale = Current seating cannot be confirmed from this stale observation. Inspect the intended pane, then refresh the pane list.
+cli-pane-seating-stale = Current seating cannot be confirmed from this stale observation. Check the Worker connection and inspect the intended pane, then refresh the pane list.
 cli-pane-seating-unknown = Seating readiness and its reason cannot be determined from this observation. Inspect the intended pane, then refresh the pane list.
+cli-pairing-node = Node ID
+cli-pairing-input = Pairing input
+cli-pairing-next = Run on the Worker machine: { $command }
+    When prompted, paste only the pairing input.
+cli-join-prompt = Paste the pairing input and press Enter (input is hidden):
+
+cli-error-worker-input-cancelled = Worker pairing input was cancelled. No enrollment was attempted.
+cli-error-worker-input-failed = Could not read hidden Worker pairing input or restore terminal settings. Check the terminal before retrying; no enrollment was attempted.
+
+cli-error-worker-enrollment-interrupted = Worker enrollment was interrupted and may have completed on the server. No new credential was saved. Verify any previously saved credential with azami worker recover SERVER; that does not confirm this attempt. If still unresolved, ask the Operator to use azami worker revoke SERVER NODE for the Node from the pairing output before issuing fresh pairing input.

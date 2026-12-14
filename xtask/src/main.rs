@@ -2,7 +2,12 @@
 
 mod decisions;
 mod figures;
+mod git_environment;
+#[cfg(test)]
+#[path = "../tests/support/git.rs"]
+mod git_test_support;
 mod release_version;
+mod release_workflow;
 mod trial;
 
 use serde::Deserialize;
@@ -111,6 +116,15 @@ fn main() -> ExitCode {
                 }
             }
         }
+        (Some("release-workflow"), write @ (None | Some("--write")), None, None) => {
+            match release_workflow::run(workspace_root(), write.is_some()) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("{error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         (Some("figures"), write @ (None | Some("--write")), None, None) => {
             if check_figures(write.is_some()) {
                 ExitCode::SUCCESS
@@ -150,6 +164,7 @@ fn main() -> ExitCode {
         }
         _ => {
             eprintln!("usage: cargo xtask check [--postgres]");
+            eprintln!("       cargo xtask release-workflow [--write]");
             eprintln!("       cargo xtask trial");
             eprintln!("       cargo xtask figures [--write]");
             eprintln!("       cargo xtask decisions [--write]");
@@ -238,6 +253,14 @@ const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
     (
         "azami-worker::observations",
         "measure_worker_snapshot_to_current",
+    ),
+    (
+        "xtask::bin/xtask",
+        "trial::local::late_stop_tests::late_stop_fixture",
+    ),
+    (
+        "xtask::bin/xtask",
+        "trial::local::late_stop_tests::late_stop_services",
     ),
 ];
 

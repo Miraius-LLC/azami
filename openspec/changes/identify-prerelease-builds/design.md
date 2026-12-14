@@ -36,8 +36,19 @@ version, and any workspace package lock mismatch or missing entry. Fail
 closed on parse/read failure. All publishing jobs must depend on successful
 validation; PR-only nonpublishing `dist plan` may inspect a dev checkout.
 The local pre-push hook is supplemental, never the sole enforcement point.
-Implement through the workflow's owning generation/customization path and
-verify regeneration preserves the guard and dependency ordering.
+The pinned cargo-dist has no pre-plan hook. Use the repository generation
+overlay in `cargo xtask release-workflow --write` after upstream CI generation; its
+tracked guard step must precede dist installation and host creation.
+Set cargo-dist `allow-dirty = ["ci"]` so internal plan/build generation
+checks accept the intentional overlay. The xtask generates from a temporary
+source snapshot with that setting removed only in the snapshot. The default
+check compares the full generated YAML plus both overlay steps without
+writing the checkout; successful --write atomically replaces only the
+workflow. The second overlay step runs this full check after dist installation
+and before host creation, on both PR and publishing paths. Normal CI also
+runs the full comparison with pinned dist. Workspace tests require both
+steps, their ordering, the CI invocation and the scoped setting. Verify
+changed-action rejection and interruption safety without publishing.
 
 ### Version lifecycle
 
@@ -65,11 +76,12 @@ information produces unknown, never inferred clean.
 
 | Build input or transition | Embedded commit | Embedded source state | Refresh behavior |
 | --- | --- | --- | --- |
-| Ordinary clean checkout | Full HEAD SHA | clean after successful status inspection | Update generated identity only if tuple changes |
-| Linked worktree | That worktree's HEAD, not another checkout's | Its own staged/unstaged/nonignored untracked state | Resolve Git paths through Git; support detached HEAD |
+| Checkout with clean build inputs | Full HEAD SHA | clean after successful status inspection | Update generated identity only if tuple changes |
+| Linked worktree | That worktree's HEAD, not another checkout's | Its own build-input staged/unstaged/nonignored untracked state | Resolve Git paths through Git; support detached HEAD |
 | Commit-only change, unchanged source state | New HEAD SHA | Observed state | Regenerate once for changed tuple |
-| Clean to dirty or dirty to clean | Current HEAD SHA | New observed state | Regenerate once; ignored output does not count |
-| Dirty content changes while tuple stays dirty/same HEAD | Same HEAD SHA | dirty | No metadata rewrite; normal source compilation still applies |
+| Build inputs clean to dirty or dirty to clean | Current HEAD SHA | New observed state | Regenerate once; ignored output does not count |
+| Dirty content changes while tuple stays dirty/same HEAD | Same HEAD SHA | dirty | No metadata rewrite; input-triggered compilation is allowed |
+| Documentation-only edits | Same HEAD SHA | Unchanged | Build remains fresh |
 | Git-free build, neither override | unknown | unknown | Build succeeds; unchanged unknown tuple does not rewrite |
 | Complete valid override pair | Supplied SHA | Supplied clean/dirty/unknown | Change only when pair changes; supplied values are provenance assertions, not local verification |
 | Commit override only | Valid supplied SHA | unknown | Build succeeds without consulting Git for the missing state |
@@ -77,19 +89,34 @@ information produces unknown, never inferred clean.
 | HEAD known but status inspection fails | Known HEAD SHA | unknown | Never label clean on inspection failure |
 | Git unavailable or HEAD cannot be resolved | unknown | unknown | Build succeeds |
 
-Perform a lightweight local Git HEAD/status probe for each build invocation,
-without a network request, timestamp generation, or full-workspace rebuild.
-Use a small build helper that is reevaluated each build, comparing the resolved
-identity tuple with its generated file and writing only on value changes.
-A deliberately missing build-script rerun sentinel can trigger that inexpensive
-probe; the unchanged generated file and compiler inputs must remain unchanged.
-Verify Cargo behavior with an incremental fixture: merely rerunning a build
-script must not cause metadata-driven recompilation on an unchanged tuple.
-Do not solve invalidation by running cargo clean or rebuilding every crate.
-The probe includes staged, unstaged and nonignored untracked state. In a linked
-worktree it must not assume `.git` is a directory. Avoid exposing paths,
-remotes, changed contents or user identities. Build metadata describes the
-observed source snapshot, not concurrent edits after that observation.
+Watch concrete existing paths with Cargo rerun-if-changed: Git index,
+HEAD, logs/HEAD, current branch ref and packed-refs resolved by git rev-parse
+--git-path, the linked worktree `.git` file, plus build input directories/files.
+Do not emit an always-missing sentinel. Use git --no-optional-locks for
+discovery so it does not rewrite the index while inspecting source state.
+The input set is apps, packages, domain, plugins, locales, xtask,
+Cargo.toml, Cargo.lock, rust-toolchain.toml, .cargo and .config/clippy.toml.
+Dirty means changes (including nonignored untracked files) in this input
+set, not documentation or other repository files. Index changes may trigger
+rediscovery even when that tuple remains unchanged; unchanged builds stay
+fresh. Index-only removal/restoration and linked `.git` removal must each
+refresh without touching any source file.
+
+Resolve the source root at build-script execution, and also use compile-time
+`env!("CARGO_MANIFEST_DIR")` in the helper's build-script watch. Cargo tracks
+that environment dependency when deciding whether the library build script
+can be reused across source checkouts. A library-and-binary fixture verifies
+A/B/A builds sharing one target and compares each checkout's full commit.
+A binary-only build-script fixture missed the original failure and is not
+sufficient regression coverage.
+
+Cargo's normal mtime-based detection applies: restoring timestamps or
+concurrent edits during a build is outside this identity guarantee. The
+index watch passed repeated unchanged-build freshness assertions with
+`--no-optional-locks`; it did not cause the hypothesized rebuild on every
+invocation, so no latency comparison was needed or performed. These are
+incremental correctness checks, not build-speed measurements. The earlier
+missing-sentinel attempt rebuilt on every invocation and was rejected.
 
 Docker-specific input propagation and official RC metadata are Stage 2.
 Stage 1 already compiles without Git using the fallback above. Homebrew
@@ -97,7 +124,7 @@ extracts a prebuilt binary and does not need Git at runtime.
 
 ### Running server and Worker: startup logs
 
-Emit an info-level startup record from the actual long-running server/Worker path, after logging setup, containing role, PID, an explicit UTC startup timestamp, package version, commit, and source state. The timestamp is captured at process startup, never compiled into build identity. Associate Worker Node ID after enrollment is loaded and keep connection records correlated. Do not emit server-start records from readiness/migration commands or Worker-start records from pairing/join. Existing default logging must show the record; explicit log filtering can suppress it.
+Emit a structured startup record on standard error from the actual long-running server/Worker path, after logging setup, containing role, PID, an explicit UTC startup timestamp as Unix epoch milliseconds, package version, commit, and source state. The timestamp is captured at process startup, never compiled into build identity. Identify the process by role, PID and startup time; no new connection metadata is required. Do not emit server-start records from readiness/migration commands or Worker-start records from pairing/join. The identity record is independent of tracing filters and contains no operational configuration.
 
 Document retained stderr/service logs and container logs as the smallest method. For a process whose stderr was saved as `server.log` or `worker.log`, inspect that existing log and match role/PID/start time; for a container use its existing logs. Neither `azami --version` in another process nor `docker exec ... azami --version` proves the running process version after a binary replacement. If the matching startup record is missing, report the running build as unknown; promise no recovery beyond retained logs and never restart to obtain it. Document `rg "build_identity" server.log worker.log` for saved stderr and the service manager’s journal or `docker logs <container>` for existing managed logs, matching role, PID and startup timestamp. Use `build_identity` as the record marker. A new status RPC would solve remote discovery but is unnecessary for this scope.
 

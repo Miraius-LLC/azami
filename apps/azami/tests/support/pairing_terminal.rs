@@ -1,0 +1,109 @@
+//! Disposable PTYs for Worker enrollment checks; no controlling terminal access.
+
+use std::{
+    fs::File,
+    io::{Read as _, Write as _},
+    process::{Child, Output},
+    thread,
+    time::{Duration, Instant},
+};
+
+use rustix::{
+    fs::{Mode, OFlags, fcntl_getfl, fcntl_setfl, open},
+    io::{FdFlags, fcntl_setfd},
+    pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt},
+    termios::{LocalModes, Termios, tcgetattr},
+};
+
+pub struct Terminal {
+    pub master: File,
+    pub slave: File,
+    original: Termios,
+    flags: OFlags,
+}
+
+impl Terminal {
+    pub fn new() -> Self {
+        let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
+        // The child must not inherit the master: otherwise closing it in the
+        // harness cannot simulate a terminal disappearing.
+        fcntl_setfd(&master, FdFlags::CLOEXEC).unwrap();
+        grantpt(&master).unwrap();
+        unlockpt(&master).unwrap();
+        let path = ptsname(&master, Vec::new()).unwrap();
+        let slave = open(
+            &path,
+            OFlags::RDWR | OFlags::NOCTTY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .unwrap();
+        let original = tcgetattr(&slave).unwrap();
+        let flags = fcntl_getfl(&slave).unwrap();
+        fcntl_setfl(&master, OFlags::RDWR | OFlags::NONBLOCK).unwrap();
+        Self {
+            master: master.into(),
+            slave: slave.into(),
+            original,
+            flags,
+        }
+    }
+
+    pub fn wait_hidden(&self, child: &mut Child) {
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            let mode = tcgetattr(&self.slave).unwrap();
+            if !mode
+                .local_modes
+                .intersects(LocalModes::ECHO | LocalModes::ECHONL)
+                && fcntl_getfl(&self.slave).unwrap().contains(OFlags::NONBLOCK)
+            {
+                return;
+            }
+            if child.try_wait().unwrap().is_some() || Instant::now() >= until {
+                let _ = child.kill();
+                panic!("join did not establish hidden input");
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    pub fn send(&mut self, bytes: &[u8]) {
+        self.master.write_all(bytes).unwrap();
+    }
+
+    pub fn output(&mut self) -> String {
+        let mut bytes = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            match self.master.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(size) => bytes.extend_from_slice(&chunk[..size]),
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(error) => panic!("PTY read failed: {error}"),
+            }
+        }
+        String::from_utf8(bytes).unwrap().replace("\r\n", "\n")
+    }
+
+    pub fn assert_restored(&self) {
+        let restored = tcgetattr(&self.slave).unwrap();
+        assert_eq!(restored.local_modes, self.original.local_modes);
+        assert_eq!(restored.input_modes, self.original.input_modes);
+        assert_eq!(restored.output_modes, self.original.output_modes);
+        assert_eq!(restored.control_modes, self.original.control_modes);
+        assert_eq!(fcntl_getfl(&self.slave).unwrap(), self.flags);
+    }
+}
+
+pub fn finish(mut child: Child) -> Output {
+    let until = Instant::now() + Duration::from_secs(10);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() >= until {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("CLI did not finish after first-line input or cancellation");
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    child.wait_with_output().unwrap()
+}

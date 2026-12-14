@@ -71,6 +71,9 @@ pub enum Failure {
         error: ClientError,
         retry_command: Option<&'static str>,
     },
+    WorkerInputCancelled,
+    WorkerInputFailed,
+    WorkerEnrollmentInterrupted,
     WorkerCredentialStore,
     WorkerOriginSaveFailed(#[source] std::io::Error),
     WorkerReceiptSocketPathTooLong {
@@ -305,6 +308,21 @@ impl Failure {
                 "azami worker --help",
                 78,
             ),
+            Self::WorkerEnrollmentInterrupted => (
+                "worker_enrollment_interrupted",
+                false,
+                "azami worker recover --help",
+                130,
+            ),
+            Self::WorkerInputCancelled => (
+                "worker_input_cancelled",
+                true,
+                "azami worker join --help",
+                130,
+            ),
+            Self::WorkerInputFailed => {
+                ("worker_input_failed", true, "azami worker join --help", 74)
+            }
             Self::OutputFailed(_) => ("output_failed", false, "azami --help", 74),
             Self::Client {
                 error,

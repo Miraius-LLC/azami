@@ -1,0 +1,2 @@
+      - name: Verify complete release workflow
+        run: cargo run --quiet --locked --package xtask -- release-workflow

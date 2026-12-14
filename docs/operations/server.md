@@ -537,3 +537,28 @@ client. Use that verified reference when staging the replacement.
 The [deployment specification and acceptance checklist](../../openspec/changes/define-central-server-deployment/)
 track validation in a fresh deployment, including the native Worker
 connection and ledger durability.
+
+## Identify a running server or Worker
+
+Starting with v0.0.3, each server or Worker launch writes a `build_identity`
+JSON record to standard error. It contains only role, PID,
+`started_at_unix_ms` (milliseconds since the Unix epoch, UTC), package
+version, commit, and source state. It does not include a token, server URL,
+or deployment configuration. A clock before the Unix epoch yields a null
+time. Readiness, migration and enrollment commands do not emit this record.
+
+For launches whose stderr was saved, inspect the retained startup record:
+
+```sh
+rg '"event":"build_identity"' server.log worker.log
+```
+
+For a managed process, inspect its existing service journal or
+`docker logs CONTAINER` and match the role, PID and startup time. Log
+retention is the operator's responsibility. The startup record describes
+the running binary even if the executable on disk is later replaced.
+Another invocation of `azami --version`, including inside the container,
+describes that newly invoked executable, not an already running process.
+If the matching startup record is absent, the running build is **unknown**;
+no restart or remote lookup is implied. This does not change Run status,
+wire versions, or Ledger compatibility.

@@ -71,10 +71,14 @@ A verified live binding with zero current seats yields the empty result.
 This is point-in-time discovery, not authorization for a later command.
 Subsequent Member commands still use the existing preparation, local
 reverification, credential exchange, and server authority checks. Discovery
-does not mint or persist credentials. An environment pane ID alone never
-satisfies the local observation and server checks; the trust boundary is
-the existing enrolled Worker/provider boundary, not a new process identity
-scheme.
+does not mint or persist credentials. An environment pane ID must match a unique live provider observation and
+an authenticated Node's current server binding. These checks reject absent,
+ambiguous, mismatched or stale observations; they do not authenticate which
+pane launched the calling process. The OS user with access to the Worker
+credential and provider is trusted. Setting HERDR_PANE_ID to another real
+pane on that Node can return that pane's Run, Member and Role. Isolation
+between agents sharing that OS user is outside this boundary; no new process
+identity or same-user impersonation protection is introduced.
 
 The new RPC is needed because existing Member calls require the unknown
 IDs, while the picker view requires Operator authority. Avoid broad Run

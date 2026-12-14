@@ -1,23 +1,17 @@
 #[cfg(unix)]
+#[path = "support/git.rs"]
+mod git_test_support;
+
+#[cfg(unix)]
 mod unix {
+    use super::git_test_support;
     use std::fs;
     use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
     use std::process::{Command, Output, Stdio};
 
-    fn isolated_command(program: &str) -> Command {
-        let mut command = Command::new(program);
-        for (key, _) in std::env::vars_os() {
-            if key.to_string_lossy().starts_with("GIT_") {
-                command.env_remove(key);
-            }
-        }
-        command
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1");
-        command
-    }
+    use git_test_support::isolated_command;
 
     fn git(root: &Path, args: &[&str]) -> String {
         let output = isolated_command("git")
@@ -73,7 +67,16 @@ mod unix {
         fs::write(&trace, "").unwrap();
         let mut path = vec![root.join("bin")];
         path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
-        let mut child = isolated_command("sh")
+        let mut shell = isolated_command("sh");
+        // Only the regression child supplies these, always pointing at its decoy.
+        if std::env::var_os("AZAMI_GIT_ISOLATION_CHILD").is_some() {
+            for (key, value) in std::env::vars_os() {
+                if key.to_string_lossy().starts_with("GIT_") {
+                    shell.env(key, value);
+                }
+            }
+        }
+        let mut child = shell
             .arg(concat!(
                 env!("CARGO_MANIFEST_DIR"),
                 "/../.config/lefthook/pre-push/check-release-version.sh"
@@ -120,7 +123,7 @@ mod unix {
         let mise = root.join("bin/mise");
         fs::write(
             &mise,
-            "#!/bin/sh\ncase \"$*\" in\n'run check:shared') printf 'shared\\n' >> \"$TRACE\" ;;\n'exec -- cargo run --quiet --locked --package xtask -- check-release-version '*) printf 'version\\n' >> \"$TRACE\"; shift 9; exec \"$XTASK\" \"$@\" ;;\n*) exit 99 ;;\nesac\n",
+            "#!/bin/sh\nfor name in $(git rev-parse --local-env-vars); do eval \"present=\\${$name+x}\"; [ -z \"$present\" ] || exit 98; done\ncase \"$*\" in\n'run check:shared') printf 'shared\\n' >> \"$TRACE\" ;;\n'exec -- cargo run --quiet --locked --package xtask -- check-release-version '*) printf 'version\\n' >> \"$TRACE\"; shift 9; exec \"$XTASK\" \"$@\" ;;\n*) exit 99 ;;\nesac\n",
         )
         .unwrap();
         fs::set_permissions(&mise, fs::Permissions::from_mode(0o755)).unwrap();
@@ -160,6 +163,101 @@ mod unix {
         let (branch_only, trace) = pre_push(root, &branch);
         assert!(branch_only.status.success(), "{branch_only:?}");
         assert_eq!(trace, "shared\n");
+    }
+
+    #[test]
+    fn inherited_git_environment_cannot_modify_another_repository() {
+        if git_test_support::in_decoy(
+            "unix::inherited_git_environment_cannot_modify_another_repository",
+        ) {
+            return;
+        }
+        pre_push_checks_release_tags_without_changing_branch_checks();
+        let root = tempfile::tempdir().unwrap();
+        init_checkout(root.path());
+        write_member(root.path());
+        let release = snapshot(root.path(), "0.0.1", "0.0.1");
+        // Exercise production Git discovery directly, without a sanitizing hook.
+        let output = Command::new(env!("CARGO_BIN_EXE_xtask"))
+            .args(["require-release-version", "v0.0.1", &release])
+            .current_dir(root.path())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+
+    #[test]
+    fn publication_guard_rejects_development_and_inconsistent_commits() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        init_checkout(root);
+        write_member(root);
+        let run = |tag: &str, commit: &str| {
+            isolated_command(env!("CARGO_BIN_EXE_xtask"))
+                .args(["require-release-version", tag, commit])
+                .current_dir(root)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        };
+        let dev = snapshot(root, "0.0.3-dev", "0.0.3-dev");
+        assert!(!run("v0.0.3-dev", &dev));
+        assert!(!run("v0.0.3", &dev));
+        let rc = snapshot(root, "0.0.3-rc.1", "0.0.3-rc.1");
+        assert!(!run("v0.0.3-rc.1", &rc));
+        let stable = snapshot(root, "0.0.3", "0.0.3");
+        assert!(run("v0.0.3", &stable));
+        assert!(!run("v0.0.4", &stable));
+        let stale = snapshot(root, "0.0.3", "0.0.2");
+        assert!(!run("v0.0.3", &stale));
+        for content in ["version = 4\npackage = []\n", "not valid TOML"] {
+            fs::write(root.join("Cargo.lock"), content).unwrap();
+            git(root, &["add", "Cargo.lock"]);
+            git(root, &["commit", "-qm", "Invalid lock fixture"]);
+            assert!(!run("v0.0.3", "HEAD"));
+        }
+        git(root, &["rm", "Cargo.toml"]);
+        git(root, &["commit", "-qm", "Missing manifest fixture"]);
+        assert!(!run("v0.0.3", "HEAD"));
+    }
+
+    #[test]
+    fn release_creation_is_gated_before_dist_host() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let workflow = fs::read_to_string(root.join(".github/workflows/release.yml")).unwrap();
+        let guard = fs::read_to_string(root.join("xtask/release/guard-step.yml")).unwrap();
+        let check = fs::read_to_string(root.join("xtask/release/check-step.yml")).unwrap();
+        let check_position = workflow.find(&check).unwrap();
+        assert!(workflow.find("      - name: Install dist\n").unwrap() < check_position);
+        assert!(check_position < workflow.find("host --steps=create").unwrap());
+        assert_eq!(workflow.matches(&check).count(), 1);
+        assert!(!check.contains("if:"));
+        assert!(!check.contains("continue-on-error"));
+        assert!(
+            check.contains("run: cargo run --quiet --locked --package xtask -- release-workflow\n")
+        );
+        let ci = fs::read_to_string(root.join(".github/workflows/ci.yml")).unwrap();
+        assert!(ci.contains(&check));
+        assert!(ci.contains("https://github.com/axodotdev/cargo-dist/releases/download/v0.33.0/cargo-dist-installer.sh"));
+        let position = workflow.find(&guard).unwrap();
+        assert!(position < workflow.find("host --steps=create").unwrap());
+        assert!(position < workflow.find("gh release create").unwrap());
+        assert!(guard.contains("if: github.event_name == 'push'"));
+        assert!(guard.contains("require-release-version"));
+        let manifest: toml::Value =
+            toml::from_str(&fs::read_to_string(root.join("Cargo.toml")).unwrap()).unwrap();
+        assert_eq!(
+            manifest["workspace"]["metadata"]["dist"]["allow-dirty"]
+                .as_array()
+                .unwrap(),
+            &vec![toml::Value::String("ci".into())]
+        );
+        assert_eq!(
+            manifest["workspace"]["metadata"]["dist"]["cargo-dist-version"].as_str(),
+            Some("0.33.0")
+        );
+        assert!(workflow.contains("needs.plan.result == 'success'"));
     }
 
     fn workflow_step(name: &str) -> String {
