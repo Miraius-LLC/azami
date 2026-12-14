@@ -2,7 +2,7 @@
 use std::io::Write;
 
 use azami_client::DiscoveredMemberSeat;
-use clap::Subcommand;
+use clap::{Args, Subcommand};
 use serde::Serialize;
 
 use crate::{
@@ -11,8 +11,40 @@ use crate::{
 
 #[derive(Subcommand)]
 pub enum MemberCommand {
+    /// Add Members to vacant Roles atomically.
+    Add(crate::member_commands::Add),
+    /// Remove explicitly selected Members without deleting history.
+    Delete(crate::member_commands::Delete),
+    /// Move Members to destination Roles; unfinished Tasks prevent moving.
+    Move(crate::member_commands::Move),
     /// Discover all active seats for the current local pane.
-    Current,
+    #[command(name = "show")]
+    Current(ShowArgs),
+}
+
+/// A displayed Member target never selects the verified caller.
+#[derive(Args)]
+pub struct ShowArgs {
+    #[arg(long = "team")]
+    pub team: Option<String>,
+    #[arg(value_name = "MEMBER")]
+    pub positional: Option<String>,
+    #[arg(long)]
+    pub member: Option<String>,
+    #[arg(long)]
+    pub operator: bool,
+}
+
+impl ShowArgs {
+    pub(crate) fn normalize(&mut self) -> Result<(), crate::Failure> {
+        if let (Some(a), Some(b)) = (&self.positional, &self.member) {
+            if a != b {
+                return Err(crate::Failure::InvalidArguments);
+            }
+        }
+        self.member = self.member.take().or(self.positional.take());
+        Ok(())
+    }
 }
 
 #[derive(Serialize)]

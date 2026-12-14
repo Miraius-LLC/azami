@@ -142,8 +142,6 @@ async fn run_invocation(invocation: azami_cli::ParsedInvocation) -> ExitCode {
                 | Command::Run { .. }
                 | Command::Pane { .. }
                 | Command::Task(_)
-                | Command::Report(_)
-                | Command::Inbox(_)
                 | Command::Hooks { .. }
                 | Command::Skills { .. }
                 | Command::HookReceipt
@@ -232,8 +230,8 @@ async fn run(
         Command::Task(TaskCommand::Close(args)) => Some(&mut args.actor),
         Command::Task(TaskCommand::Reports(args)) => Some(&mut args.actor),
         Command::Task(TaskCommand::Wait(args)) => Some(&mut args.actor),
-        Command::Report(args) => Some(&mut args.actor),
-        Command::Inbox(args) => Some(&mut args.actor),
+        Command::Task(TaskCommand::Write(args)) => Some(&mut args.actor),
+        Command::Task(TaskCommand::List(args)) => Some(&mut args.actor),
         _ => None,
     };
     let mut selected = if let Some(actor) = actor {
@@ -255,6 +253,7 @@ async fn run(
                 azami_cli::PaneCommand::List {
                     run,
                     as_member: Some(member),
+                    ..
                 },
         } => {
             let mut actor = MemberArgs {
@@ -384,13 +383,25 @@ async fn run_command(
     mut binding: Option<MemberConnectionBinding>,
 ) -> Result<(), Failure> {
     match command {
-        Command::Member(azami_cli::member_current::MemberCommand::Current) => {
-            let seats = configured_member_seats().await?;
+        Command::Member(azami_cli::member_current::MemberCommand::Current(args)) => {
+            if args.operator
+                || args
+                    .member
+                    .as_deref()
+                    .is_some_and(|target| target != "self")
+            {
+                return Err(Failure::InvalidArguments);
+            }
+            let mut seats = configured_member_seats().await?;
+            if let Some(team) = args.team {
+                seats.retain(|seat| seat.run_id == team);
+            }
             azami_cli::member_current::write_current(seats, &mut *output, json, language)
         }
         Command::Task(TaskCommand::Wait(args)) => {
             run_task_wait(args, json, language, output, binding).await
         }
+        Command::Member(_) => Err(Failure::InvalidArguments),
         Command::Skills { action } => azami_cli::skills::execute(action, json, language),
         Command::Server { config, action } => {
             let (listen, bind_address) = match &action {
@@ -457,6 +468,7 @@ async fn run_command(
                 azami_cli::RunSubcommand::Status {
                     run,
                     as_member: Some(as_member),
+                    ..
                 },
         } => {
             let actor = MemberArgs {
@@ -471,6 +483,7 @@ async fn run_command(
                 azami_cli::RunSubcommand::Status {
                     run,
                     as_member: None,
+                    ..
                 },
         } => {
             let client = configured_operator_client()?;
@@ -511,7 +524,7 @@ async fn run_command(
             args.execute(&client, &mut *output, json, language).await
         }
         #[cfg(unix)]
-        Command::Report(args) => {
+        Command::Task(TaskCommand::Write(args)) => {
             let actor = args.actor.clone();
             let configuration = MemberConfiguration::capture()?;
             let settings = configuration.resolve()?;
@@ -549,7 +562,7 @@ async fn run_command(
             .await
         }
         #[cfg(not(unix))]
-        Command::Report(_) => Err(Failure::MemberConnection(
+        Command::Task(TaskCommand::Write(_)) => Err(Failure::MemberConnection(
             ClientError::MemberCredentialRejected,
         )),
         Command::Task(TaskCommand::Close(args)) => {
@@ -568,7 +581,7 @@ async fn run_command(
             let client = configured_member_client(&args.actor, &mut binding).await?;
             args.execute(&client, &mut *output, json, language).await
         }
-        Command::Inbox(args) => {
+        Command::Task(TaskCommand::List(args)) => {
             let client = configured_member_client(&args.actor, &mut binding).await?;
             args.execute(&client, &mut *output, json, language).await
         }
@@ -2047,6 +2060,7 @@ mod task_wait_deadline_tests {
         use azami_client::{AssignmentReport, ListAssignmentReportsResponse, ReportKind};
 
         let mut state = TaskWaitState::new(TaskWaitArgs {
+            task_option: Vec::new(),
             actor: azami_cli::MemberArgs {
                 run: "run:test".into(),
                 as_member: "lead".into(),

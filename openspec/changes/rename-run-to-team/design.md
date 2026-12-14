@@ -145,7 +145,7 @@ Batch membership syntax:
 
 - `member add ROLE@LABEL ROLE@LABEL` or repeated `--add ROLE@LABEL` creates Member
   IDs and fills vacant Roles in one transaction, preserving former seat --add
-  intent and its recorded command-ID behavior. Equal positional/flag entry lists
+  operation semantics while using the new intent version. Equal positional/flag entry lists
   are accepted, conflicting lists rejected; repeated entries are not silently deduped.
 - `member delete MEMBER MEMBER` or repeated --member removes those current seats
   atomically. Targets are mandatory; never default deletion to self. Open Task

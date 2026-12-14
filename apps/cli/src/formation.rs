@@ -607,10 +607,10 @@ async fn write_status(
 #[derive(Args, Clone, Debug, Serialize)]
 pub struct MemberArgs {
     /// Select the Run by its ID.
-    #[arg(long, default_value = "", hide_default_value = true)]
+    #[arg(long = "team", default_value = "", hide_default_value = true)]
     pub run: String,
     /// Select a Member context verified by the local Worker.
-    #[arg(long, default_value = "", hide_default_value = true)]
+    #[arg(skip)]
     pub as_member: String,
 }
 
@@ -627,13 +627,16 @@ impl MemberArgs {
 #[derive(Args)]
 // clap leaves a generated group empty when it contains flattened arguments.
 // Keep the flattened actor fields represented in the argument group.
-#[group(args = ["run", "as_member", "member", "summary", "touching", "acceptance", "command_id"])]
+#[group(args = ["run", "member", "member_option", "summary", "touching", "acceptance", "command_id"])]
 pub struct CreateTaskArgs {
     #[command(flatten)]
     pub actor: MemberArgs,
     /// Select the Member who will receive the Task.
-    #[arg(long)]
+    #[arg(value_name = "MEMBER", default_value = "", hide_default_value = true)]
     member: String,
+    /// Select the same target using a named option.
+    #[arg(long = "member", value_name = "MEMBER")]
+    member_option: Option<String>,
     /// Describe the work the receiving Member should do.
     #[arg(long)]
     summary: String,
@@ -649,6 +652,10 @@ pub struct CreateTaskArgs {
 }
 
 impl CreateTaskArgs {
+    pub(crate) fn normalize_target(&mut self) -> Result<(), Failure> {
+        normalize_target(&mut self.member, self.member_option.take(), true)
+    }
+
     pub(crate) fn validate_command_id(&self) -> Result<(), Failure> {
         if self
             .command_id
@@ -708,8 +715,11 @@ pub struct ReportArgs {
     #[command(flatten)]
     pub actor: MemberArgs,
     /// Select the Task by its ID.
-    #[arg(long)]
+    #[arg(value_name = "TASK", default_value = "", hide_default_value = true)]
     task: String,
+    /// Select the same target using a named option.
+    #[arg(long = "task", value_name = "TASK")]
+    task_option: Option<String>,
     /// Select progress or result. The report text is read from standard input.
     #[arg(long)]
     kind: ReportType,
@@ -719,6 +729,10 @@ pub struct ReportArgs {
 }
 
 impl ReportArgs {
+    pub(crate) fn normalize_target(&mut self) -> Result<(), Failure> {
+        normalize_target(&mut self.task, self.task_option.take(), false)
+    }
+
     pub async fn execute(
         self,
         client: &Client,
@@ -811,8 +825,11 @@ pub struct CloseArgs {
     #[command(flatten)]
     pub actor: MemberArgs,
     /// Select the Task by its ID.
-    #[arg(value_name = "TASK")]
+    #[arg(value_name = "TASK", default_value = "", hide_default_value = true)]
     task: String,
+    /// Select the same target using a named option.
+    #[arg(long = "task", value_name = "TASK")]
+    task_option: Option<String>,
     /// Use a caller-chosen command ID. Use the original ID to repeat the same closure.
     #[arg(
         long = "command-id",
@@ -823,6 +840,10 @@ pub struct CloseArgs {
 }
 
 impl CloseArgs {
+    pub(crate) fn normalize_target(&mut self) -> Result<(), Failure> {
+        normalize_target(&mut self.task, self.task_option.take(), true)
+    }
+
     /// Record one closure and render the Task and command IDs.
     ///
     /// # Errors
@@ -865,14 +886,19 @@ impl CloseArgs {
 #[derive(Args)]
 pub struct CancelArgs {
     /// Select the Task by its ID.
-    #[arg(value_name = "TASK")]
+    #[arg(value_name = "TASK", default_value = "", hide_default_value = true)]
     task: String,
+    /// Select the same target using a named option.
+    #[arg(long = "task", value_name = "TASK")]
+    task_option: Option<String>,
     /// Select the Run by its ID.
-    #[arg(long, default_value = "", hide_default_value = true)]
+    #[arg(long = "team", default_value = "", hide_default_value = true)]
     run: String,
     /// Act through the verified coordinator seat.
-    #[arg(long, num_args = 0..=1, default_missing_value = "")]
+    #[arg(skip)]
     as_member: Option<String>,
+    #[arg(long)]
+    operator: bool,
     /// Record why the Task is canceled.
     #[arg(long = "reason", id = "cancel_reason", value_parser = nonblank_reason)]
     reason: String,
@@ -882,6 +908,11 @@ pub struct CancelArgs {
 }
 
 impl CancelArgs {
+    pub(crate) fn normalize_target(&mut self) -> Result<(), Failure> {
+        self.as_member = (!self.operator).then(String::new);
+        normalize_target(&mut self.task, self.task_option.take(), true)
+    }
+
     pub fn set_member_actor(&mut self, actor: &MemberArgs) {
         self.run = actor.run.clone();
         self.as_member = Some(actor.as_member.clone());
@@ -953,8 +984,11 @@ pub struct TaskReportsArgs {
     #[command(flatten)]
     pub actor: MemberArgs,
     /// Select the Task by its ID.
-    #[arg(value_name = "TASK")]
+    #[arg(value_name = "TASK", default_value = "", hide_default_value = true)]
     task: String,
+    /// Select the same target using a named option.
+    #[arg(long = "task", value_name = "TASK")]
+    task_option: Option<String>,
     /// Continue with a token returned by the previous page.
     #[arg(long, default_value = "")]
     page_token: String,
@@ -964,6 +998,10 @@ pub struct TaskReportsArgs {
 }
 
 impl TaskReportsArgs {
+    pub(crate) fn normalize_target(&mut self) -> Result<(), Failure> {
+        normalize_target(&mut self.task, self.task_option.take(), false)
+    }
+
     /// Render a page of the authorized Task's recorded reports.
     ///
     /// # Errors
@@ -1272,7 +1310,7 @@ fn write_inbox_conditions(
 }
 
 /// An add-only selection of an existing Role and an exact pane label.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct MemberAddition {
     role: String,
     label: String,
@@ -1292,7 +1330,7 @@ impl FromStr for MemberAddition {
     }
 }
 
-/// Internal adapter retaining the original add-only intent and ID contract.
+/// Add-only operation using the Stage 1 intent and ID contract.
 struct MemberAddArgs {
     actor: MemberArgs,
     operator: bool,
@@ -1310,7 +1348,7 @@ struct AddedMember {
 
 fn added_member_id(command: &str, index: usize, role: &str) -> String {
     use sha2::{Digest, Sha256};
-    let input = serde_json::json!(["member-add-v1", command, index, role]).to_string();
+    let input = serde_json::json!(["member-add-v2", command, index, role]).to_string();
     format!(
         "member-{}",
         Sha256::digest(input.as_bytes())
@@ -1337,10 +1375,10 @@ impl MemberAddArgs {
         {
             return Err(invalid());
         }
-        // Version 1 is the existing opaque seating-intent envelope. Keep the
-        // adapter tag, actor scope and ordered selections stable across retries.
+        // Stage 1 deliberately uses a new intent version. Actor identity is
+        // verified before this envelope is constructed, never selected by argv.
         let intent = serde_json::json!([
-            1,
+            2,
             "member-add",
             self.actor.run,
             if self.operator { "operator" } else { "member" },
@@ -1511,6 +1549,9 @@ impl FromStr for SeatSelection {
         {
             return Err(invalid);
         }
+        if matches!(member, "self" | "coordinator") {
+            return Err("Member ID self or coordinator is reserved; choose another Member ID");
+        }
         Ok(Self {
             role: role.into(),
             member: member.into(),
@@ -1552,7 +1593,7 @@ impl SeatSelection {
 }
 
 /// A move that preserves the current Member and session of the source Role.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReseatSelection {
     source: String,
     destination: String,
@@ -1562,8 +1603,8 @@ impl FromStr for ReseatSelection {
     type Err = &'static str;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        let invalid = "Expected SOURCE=DESTINATION";
-        let (source, destination) = value.split_once('=').ok_or(invalid)?;
+        let invalid = "Expected ROLE=MEMBER";
+        let (destination, source) = value.split_once('=').ok_or(invalid)?;
         if source.trim().is_empty() || destination.trim().is_empty() {
             return Err(invalid);
         }
@@ -1598,7 +1639,7 @@ impl ReseatSelection {
             })
             .ok_or(Failure::InvalidSeatingSelection { subcommand })?;
         Ok(SeatReseat {
-            source_role_id: self.source,
+            source_role_id: seat.role_id.clone(),
             destination_role_id: self.destination,
             member_id: seat.member_id.clone(),
             target: SeatTarget {
@@ -1616,23 +1657,34 @@ impl ReseatSelection {
 
 #[derive(Debug, Subcommand)]
 pub enum RunSubcommand {
-    /// Inspect the current state of a Run.
+    /// Inspect the current state of a Team.
+    #[command(name = "show")]
     Status {
         /// Select the Run by its ID.
-        #[arg(long, required_unless_present = "as_member")]
+        #[arg(long = "team")]
         run: Option<String>,
+        /// Select the Team using its positional spelling.
+        #[arg(value_name = "TEAM")]
+        team_positional: Option<String>,
         /// Select a Member context verified by the local Worker.
-        #[arg(long, num_args = 0..=1, default_missing_value = "")]
+        #[arg(skip)]
         as_member: Option<String>,
+        /// Use Operator authority explicitly instead of the verified local seat.
+        #[arg(long)]
+        operator: bool,
     },
-    /// Start a Run with its initial seating.
+    /// Create a Team with its initial seating.
+    #[command(name = "create")]
     Start {
         /// Select the source Run for an explicit Member follow-on.
-        #[arg(long, requires = "as_member")]
+        #[arg(long = "team", conflicts_with = "operator")]
         run: Option<String>,
         /// Act as a verified Member; omit the value to discover the seat.
-        #[arg(long, num_args = 0..=1, default_missing_value = "")]
+        #[arg(skip)]
         as_member: Option<String>,
+        /// Use Operator authority explicitly instead of the verified local seat.
+        #[arg(long)]
+        operator: bool,
         /// Read the Formation definition from this TOML file.
         #[arg(long, value_name = "FILE")]
         formation: PathBuf,
@@ -1643,14 +1695,18 @@ pub enum RunSubcommand {
         #[arg(long)]
         command_id: Option<String>,
     },
-    /// Apply one confirmed seating plan to a Run.
+    /// Internal atomic membership operation; exposed through Member verbs.
+    #[command(skip)]
     Seat {
         /// Select the Run by its ID.
-        #[arg(long, required_unless_present = "as_member")]
+        #[arg(long = "team")]
         run: Option<String>,
         /// Act as a verified Member; omit the value to discover the seat.
-        #[arg(long, num_args = 0..=1, default_missing_value = "")]
+        #[arg(skip)]
         as_member: Option<String>,
+        /// Use Operator authority explicitly instead of the verified local seat.
+        #[arg(long)]
+        operator: bool,
         /// Seat a Member in a Role at a unique current pane label. Repeat for each addition.
         #[arg(
             long = "seat",
@@ -1672,10 +1728,17 @@ pub enum RunSubcommand {
         command_id: Option<String>,
     },
     /// Record an unknown Delivery input outcome after its lease and grace period expire.
+    #[command(hide = true)]
     AbandonInput {
         /// Select the Run by its ID.
-        #[arg(long)]
+        #[arg(long = "team", default_value = "", hide_default_value = true)]
         run: String,
+        /// Select the Team using its positional spelling.
+        #[arg(value_name = "TEAM")]
+        team_positional: Option<String>,
+        /// Use Operator authority for this recovery action.
+        #[arg(long, required = true)]
+        operator: bool,
         /// Select the Delivery by its ID.
         #[arg(long)]
         delivery: String,
@@ -1686,14 +1749,21 @@ pub enum RunSubcommand {
         #[arg(long = "command-id", id = "abandon_input_command_id")]
         command_id: Option<String>,
     },
-    /// End a Run that satisfies the lifecycle's closure conditions.
+    /// Close a Team that satisfies the lifecycle's closure conditions.
+    #[command(name = "close")]
     End {
         /// Select the Run by its ID.
-        #[arg(long, required_unless_present = "as_member")]
+        #[arg(long = "team")]
         run: Option<String>,
+        /// Select the Team using its positional spelling.
+        #[arg(value_name = "TEAM")]
+        team_positional: Option<String>,
         /// Act as a verified Member; omit the value to discover the seat.
-        #[arg(long, num_args = 0..=1, default_missing_value = "")]
+        #[arg(skip)]
         as_member: Option<String>,
+        /// Use Operator authority explicitly instead of the verified local seat.
+        #[arg(long)]
+        operator: bool,
         /// Reuse the original command ID when retrying the same operation.
         #[arg(long)]
         command_id: Option<String>,
@@ -1801,10 +1871,71 @@ pub async fn list_member_panes(
 }
 
 impl RunSubcommand {
+    /// Convert explicit authority mode into internal execution context.
+    pub(crate) fn normalize_authority(&mut self) -> Result<(), Failure> {
+        match self {
+            Self::Status {
+                run,
+                team_positional,
+                ..
+            }
+            | Self::End {
+                run,
+                team_positional,
+                ..
+            } => {
+                let mut value = run.take().unwrap_or_default();
+                normalize_target(&mut value, team_positional.take(), false)?;
+                *run = (!value.is_empty()).then_some(value);
+            }
+            Self::AbandonInput {
+                run,
+                team_positional,
+                ..
+            } => normalize_target(run, team_positional.take(), true)?,
+            _ => {}
+        }
+        match self {
+            Self::End { run: None, .. }
+            | Self::Status {
+                run: None,
+                operator: true,
+                ..
+            } => return Err(Failure::InvalidArguments),
+            _ => {}
+        }
+        match self {
+            Self::Status {
+                operator,
+                as_member,
+                ..
+            }
+            | Self::Start {
+                operator,
+                as_member,
+                ..
+            }
+            | Self::Seat {
+                operator,
+                as_member,
+                ..
+            }
+            | Self::End {
+                operator,
+                as_member,
+                ..
+            } => {
+                *as_member = (!*operator).then(String::new);
+            }
+            Self::AbandonInput { .. } => {}
+        }
+        Ok(())
+    }
+
     /// Resolve actor intent before looking up any credentials.
     pub fn member_actor(&self) -> Option<MemberArgs> {
         match self {
-            Self::Status { run, as_member }
+            Self::Status { run, as_member, .. }
             | Self::Start { run, as_member, .. }
             | Self::Seat { run, as_member, .. }
             | Self::End { run, as_member, .. } => as_member.as_ref().map(|member| MemberArgs {
@@ -1817,7 +1948,7 @@ impl RunSubcommand {
     /// Store verified omitted selectors, keeping the selected mode unchanged.
     pub fn set_member_actor(&mut self, actor: &MemberArgs) {
         match self {
-            Self::Status { run, as_member }
+            Self::Status { run, as_member, .. }
             | Self::Start { run, as_member, .. }
             | Self::Seat { run, as_member, .. }
             | Self::End { run, as_member, .. } => {
@@ -1839,6 +1970,7 @@ impl RunSubcommand {
             Self::Status {
                 run,
                 as_member: None,
+                ..
             } => {
                 return write_run_status(
                     client,
@@ -1858,6 +1990,7 @@ impl RunSubcommand {
                 formation,
                 seats,
                 command_id,
+                ..
             } => {
                 let id = command_id.unwrap_or_else(|| new_command_id("start"));
                 let toml = std::fs::read_to_string(formation).map_err(Failure::FormationFile)?;
@@ -1875,6 +2008,7 @@ impl RunSubcommand {
                 vacate,
                 reseat,
                 command_id,
+                ..
             } => {
                 if !add.is_empty() {
                     let operator = as_member.is_none();
@@ -1912,6 +2046,7 @@ impl RunSubcommand {
                 delivery,
                 reason,
                 command_id,
+                ..
             } => {
                 let id = command_id.unwrap_or_else(|| new_command_id("abandon-input"));
                 let inspect = status_command(&run);
@@ -1943,6 +2078,7 @@ impl RunSubcommand {
                 run,
                 command_id,
                 as_member: _,
+                ..
             } => {
                 let id = command_id.unwrap_or_else(|| new_command_id("end"));
                 (
@@ -2124,7 +2260,7 @@ async fn seat_run(
         seating
             .seats
             .iter()
-            .find(|seat| seat.role_id == role)
+            .find(|seat| seat.member_id == role)
             .ok_or(Failure::InvalidSeatingSelection { subcommand })
     };
     let mut changes = Vec::with_capacity(seats.len() + vacate.len() + reseat.len());
@@ -2132,7 +2268,7 @@ async fn seat_run(
         let member = occupant(&role)?;
         changes.push(SeatingChange {
             action: SeatVacate {
-                role_id: role,
+                role_id: member.role_id.clone(),
                 member_id: member.member_id.clone(),
                 ..Default::default()
             }
@@ -2185,7 +2321,7 @@ fn seating_intent(
     adds.sort_unstable();
     moves.sort_unstable();
     removals.sort_unstable();
-    serde_json::json!([1, adds, removals, moves])
+    serde_json::json!([2, adds, removals, moves])
         .to_string()
         .into_bytes()
 }
@@ -2771,4 +2907,22 @@ mod tests {
         assert_eq!(report.next_commands, ["azami worker join --help"]);
         assert!(!report.retry_safe);
     }
+}
+
+/// Resolve the two spellings before credentials or any operation are requested.
+fn normalize_target(
+    positional: &mut String,
+    named: Option<String>,
+    required: bool,
+) -> Result<(), Failure> {
+    if let Some(named) = named {
+        if !positional.is_empty() && *positional != named {
+            return Err(Failure::InvalidArguments);
+        }
+        *positional = named;
+    }
+    if required && positional.trim().is_empty() {
+        return Err(Failure::InvalidArguments);
+    }
+    Ok(())
 }

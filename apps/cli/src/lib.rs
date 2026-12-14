@@ -8,6 +8,7 @@ mod formation;
 pub mod formation_picker;
 mod help;
 mod hook_settings;
+mod member_commands;
 pub mod member_current;
 pub mod member_selection;
 mod output;
@@ -76,10 +77,10 @@ struct Cli {
 #[derive(Subcommand)]
 pub enum Command {
     /// Discover the current local Member seats.
-    #[command(subcommand)]
+    #[command(subcommand, alias = "members")]
     Member(member_current::MemberCommand),
     /// Create Tasks, read reports, cancel work, or accept results.
-    #[command(subcommand)]
+    #[command(subcommand, alias = "tasks")]
     Task(TaskCommand),
     /// Install, inspect, remove, or read bundled agent skills.
     #[command(display_order = 105)]
@@ -87,10 +88,6 @@ pub enum Command {
         #[command(subcommand)]
         action: skills::SkillsCommand,
     },
-    /// Record progress or a result for a Task.
-    Report(ReportArgs),
-    /// Read a page of incoming Task notices.
-    Inbox(InboxArgs),
     /// Run the central server.
     #[command(display_order = 100)]
     Server {
@@ -101,11 +98,13 @@ pub enum Command {
         action: ServerCommand,
     },
     /// Manage a Run.
+    #[command(name = "team", alias = "teams")]
     Run {
         #[command(subcommand)]
         action: formation::RunSubcommand,
     },
     /// Inspect observed panes.
+    #[command(alias = "panes")]
     Pane {
         #[command(subcommand)]
         action: PaneCommand,
@@ -137,6 +136,11 @@ pub enum Command {
 
 #[derive(Subcommand)]
 pub enum TaskCommand {
+    /// Record progress or a result for a Task.
+    Write(ReportArgs),
+    /// Read assigned work and cancellation notices.
+    #[command(alias = "ls")]
+    List(InboxArgs),
     /// Wait for reports from one or more Tasks.
     Wait(task_wait::TaskWaitArgs),
     /// Give a Member a bounded Task.
@@ -146,6 +150,7 @@ pub enum TaskCommand {
     /// Cancel an open Task and record the reason.
     Cancel(CancelArgs),
     /// Read one page of reports for a Task.
+    #[command(name = "read")]
     Reports(TaskReportsArgs),
 }
 
@@ -160,6 +165,7 @@ pub enum HooksCommand {
 #[derive(Subcommand)]
 pub enum PaneCommand {
     /// List observed panes before choosing seats.
+    #[command(alias = "ls")]
     List {
         /// Select the Run used for Member authority.
         #[arg(long, requires = "as_member")]
@@ -342,7 +348,42 @@ fn leading_language(args: &[OsString]) -> (Result<Option<&OsStr>, Failure>, &[Os
     }
 }
 
-fn validate_command(command: Command) -> Result<Command, Failure> {
+fn validate_command(mut command: Command) -> Result<Command, Failure> {
+    command = match command {
+        Command::Member(member_current::MemberCommand::Add(args)) => Command::Run {
+            action: args.command()?,
+        },
+        Command::Member(member_current::MemberCommand::Delete(args)) => Command::Run {
+            action: args.command()?,
+        },
+        Command::Member(member_current::MemberCommand::Move(args)) => Command::Run {
+            action: args.command()?,
+        },
+        command => command,
+    };
+    if let Command::Run { action } = &mut command {
+        action.normalize_authority()?;
+    }
+    match &mut command {
+        Command::Member(member_current::MemberCommand::Current(args)) => args.normalize()?,
+        Command::Task(TaskCommand::Create(args)) => args.normalize_target()?,
+        Command::Task(TaskCommand::Write(args)) => args.normalize_target()?,
+        Command::Task(TaskCommand::Close(args)) => args.normalize_target()?,
+        Command::Task(TaskCommand::Cancel(args)) => args.normalize_target()?,
+        Command::Task(TaskCommand::Reports(args)) => args.normalize_target()?,
+        Command::Task(TaskCommand::Wait(args)) => {
+            if !args.tasks.is_empty()
+                && !args.task_option.is_empty()
+                && args.tasks != args.task_option
+            {
+                return Err(Failure::InvalidArguments);
+            }
+            if args.tasks.is_empty() {
+                args.tasks = std::mem::take(&mut args.task_option);
+            }
+        }
+        _ => {}
+    }
     if let Command::Task(TaskCommand::Create(create)) = &command {
         create.validate_command_id()?;
     }
@@ -353,6 +394,144 @@ fn validate_command(command: Command) -> Result<Command, Failure> {
 mod tests {
     use super::*;
     use clap::{Args, CommandFactory};
+
+    #[test]
+    fn stage_one_object_paths_and_hidden_aliases() {
+        for args in [
+            vec!["azami", "member", "show"],
+            vec!["azami", "members", "show"],
+            vec!["azami", "task", "list"],
+            vec!["azami", "tasks", "ls"],
+            vec!["azami", "pane", "list"],
+            vec!["azami", "panes", "ls"],
+        ] {
+            assert!(Cli::try_parse_from(args.clone()).is_ok(), "{args:?}");
+        }
+        for args in [
+            vec!["azami", "run", "status"],
+            vec!["azami", "member", "current"],
+            vec!["azami", "member", "self"],
+            vec!["azami", "report"],
+            vec!["azami", "inbox"],
+            vec!["azami", "task", "reports"],
+            vec!["azami", "members"],
+            vec!["azami", "tasks", "rm"],
+        ] {
+            assert!(Cli::try_parse_from(args.clone()).is_err(), "{args:?}");
+        }
+        let mut cli = Cli::command();
+        let help = cli.render_long_help().to_string();
+        assert!(!help.contains("[aliases:"));
+        assert!(help.contains("team"));
+        assert!(!help.contains("teams"));
+    }
+
+    #[test]
+    fn stage_one_member_batches_normalize_once_and_reject_mixing() {
+        for args in [
+            vec!["azami", "member", "add", "builder@a", "reviewer@b"],
+            vec!["azami", "members", "delete", "member-2", "member-3"],
+            vec![
+                "azami",
+                "member",
+                "move",
+                "reviewer=member-2",
+                "builder=member-3",
+            ],
+        ] {
+            let cli = Cli::try_parse_from(args).unwrap();
+            assert!(matches!(
+                validate_command(cli.command),
+                Ok(Command::Run {
+                    action: RunSubcommand::Seat { .. }
+                })
+            ));
+        }
+        for args in [
+            vec!["azami", "team", "seat", "--add", "builder@a"],
+            vec!["azami", "member", "delete"],
+            vec!["azami", "member", "move"],
+            vec!["azami", "member", "add", "builder@a", "--plan", "plan.toml"],
+            vec![
+                "azami",
+                "member",
+                "add",
+                "builder@a",
+                "--vacate",
+                "reviewer",
+            ],
+            vec!["azami", "member", "add", "builder@a", "--as-member", "lead"],
+        ] {
+            assert!(Cli::try_parse_from(args.clone()).is_err(), "{args:?}");
+        }
+        let cli =
+            Cli::try_parse_from(["azami", "member", "add", "builder@a", "--add", "builder@b"])
+                .unwrap();
+        assert!(validate_command(cli.command).is_err());
+    }
+
+    #[test]
+    fn stage_one_targets_are_explicit_and_equal_spellings_agree() {
+        for args in [
+            vec!["azami", "team", "close"],
+            vec!["azami", "task", "close"],
+            vec!["azami", "task", "create", "--summary", "work"],
+            vec!["azami", "task", "close", "task:a", "--task", "task:b"],
+            vec!["azami", "team", "close", "run:a", "--team", "run:b"],
+        ] {
+            let parsed = Cli::try_parse_from(args.clone())
+                .ok()
+                .and_then(|cli| validate_command(cli.command).ok());
+            assert!(parsed.is_none(), "{args:?}");
+        }
+        for args in [
+            vec!["azami", "team", "close", "run:a", "--team", "run:a"],
+            vec!["azami", "task", "close", "task:a", "--task", "task:a"],
+            vec![
+                "azami", "task", "wait", "--task", "task:a", "--task", "task:b",
+            ],
+        ] {
+            assert!(validate_command(Cli::try_parse_from(args).unwrap().command).is_ok());
+        }
+        assert!(Cli::try_parse_from(["azami", "task", "write", "--task", "task:a"]).is_err());
+        assert!(Cli::try_parse_from(["azami", "team", "create", "unexpected-name"]).is_err());
+    }
+
+    #[test]
+    fn stage_one_authority_does_not_accept_actor_flags() {
+        for args in [
+            vec!["azami", "team", "show", "--as-member", "member-3"],
+            vec!["azami", "task", "list", "--as-member", "member-3"],
+        ] {
+            assert!(Cli::try_parse_from(args).is_err());
+        }
+        for (args, member_mode) in [
+            (vec!["azami", "team", "show", "--team", "run:a"], true),
+            (
+                vec!["azami", "team", "show", "--team", "run:a", "--operator"],
+                false,
+            ),
+        ] {
+            let Command::Run { action } =
+                validate_command(Cli::try_parse_from(args).unwrap().command).unwrap()
+            else {
+                panic!("team command expected")
+            };
+            assert_eq!(action.member_actor().is_some(), member_mode);
+        }
+    }
+
+    #[test]
+    fn stage_one_seating_reserves_member_symbols_not_roles() {
+        assert!(
+            "coordinator=lead@pane"
+                .parse::<formation::SeatSelection>()
+                .is_ok()
+        );
+        for value in ["lead=self@pane", "lead=coordinator@pane"] {
+            assert!(value.parse::<formation::SeatSelection>().is_err());
+        }
+    }
 
     #[test]
     fn run_seat_add_requires_explicit_authority_and_rejects_mixed_plans() {
