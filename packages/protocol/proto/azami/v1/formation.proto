@@ -1003,7 +1003,9 @@ message ListAssignmentReportsRequest {
   // The Assignment whose reports to read.
   string assignment_id = 1;
 
-  // Opaque token from a preceding page in this Assignment's history.
+  // Use the returned continuation token to read a pending page. After the
+  // final page, a decimal ledger sequence from an observed report resumes
+  // strictly after that sequence. Empty starts at the beginning.
   string page_token = 2;
 
   // Requested maximum entries. Zero uses the server default.
