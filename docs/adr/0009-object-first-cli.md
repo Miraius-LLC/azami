@@ -5,8 +5,7 @@
 People and agents need to find an operation by the object they work on.
 A mixture of bare verbs, implicit actions, and nested categories makes
 that harder as the CLI grows. Herdr's top-level object groups and
-object-local actions provide the model; its separate Advanced help
-section keeps preparation visible without crowding routine work.
+object-local actions provide the model; its separate preparation guidance keeps preparation visible without crowding routine work.
 
 ## Decision
 
@@ -14,17 +13,19 @@ section keeps preparation visible without crowding routine work.
   Object names must be nouns, not verbs such as `assign`.
   Use the project's domain vocabulary. Do not add a classification prefix
   such as `formation` between the executable and the object.
-- Separate preparation and administration objects in help under Advanced.
-  This is presentation, not another command level or authority boundary.
+- Present human preparation and maintenance through `azami help setup`.
+  Keep operational help object-first; setup guidance is not an authority boundary.
 - Use five identity/authority options consistently: --team for the Team,
   --member for the target person (including self/coordinator), --task for the
   Task, --machine for a registered machine by name or ID, and --operator for explicit Operator authority. The actor comes from
   the verified seat, never from a target option; do not expose --as-member or
   --as-team. Omission means own context, and Task omission requires exactly one
-  eligible owned Task. Zero or multiple candidates stop with selection guidance.
+  eligible owned Task. Writes require one verified seat; reads can list multiple own seats with scope.
+  Destructive actions require explicit targets even when only one candidate exists.
 - Each verb has one primary target kind that may also be positional. Named and
   positional forms resolve identically; conflicting values stop before action.
-  Inspect a person with member show, and the caller with member self. Content
+  Inspect a person with member show; omitted target means the caller, and multiple
+  own seats are returned as a list. Content
   and display options are separate from identity. Local Worker enrollment/rename uses its documented Worker credential rather
   than a Member seat. Offline guidance and explicit
   global listings retain their documented scope without inventing an actor.
@@ -34,7 +35,7 @@ section keeps preparation visible without crowding routine work.
   details, not a second public object. `team list` names the server-wide active
   Team directory, not the caller's memberships; the owning specification
   defines its explicit metadata permission separately from Team detail access.
-- Agent operations belong to their objects: `task report` sends a Task report,
+- Agent operations belong to their objects: `task write` writes Task progress or a Result; `task read` reads reports,
   and `member inbox` reads a Member's incoming work. Do not retain bare root
   report/inbox operations or exceptions for frequently used operations.
 
@@ -64,16 +65,20 @@ policy must be decided before implementation, independently of directory access.
   configuration under a foundation or administration command separates
   concerns but adds navigation depth. A help section supplies the same
   separation while keeping objects at the top level.
-- **Keep `member current`.** `self` pairs directly with a named Member read
-  and distinguishes the caller from a selected target.
+- **Keep separate current/self verbs.** Rejected: member show handles both
+  self and named targets with the same default rules.
 - **Rename only the CLI to team.** This leaves Run and Team competing in
   domain explanations; use one vocabulary behind explicit compatibility adapters.
 - **Use `whoami`.** It suggests an account or login identity and does not
-  identify which object's context is being read. Object-local `member self`
+  identify which object's context is being read. Object-local `member show`
   makes the Member scope explicit.
 - **Keep bare report and inbox for brevity.** Rejected: naming the object
   consistently makes navigation predictable. Inbox belongs to Member because
   its incoming work spans Tasks; reports belong to Task. Member inspection uses show, preserving the same object-and-verb shape.
+
+Message is a separate object for questions, replies and peer communication.
+Its send/list verbs ship in a later stage; coordinator lookup never sends.
+The owning design table defines stage boundaries and mandatory-input exceptions.
 
 ## Consequences
 
