@@ -414,6 +414,23 @@ mod tests {
     }
 
     #[test]
+    fn retirement_ignores_closed_task_reservations_only_without_unresolved_input() {
+        let (mut unused, delivery) = fixture();
+        let task = TaskId("task".into());
+        let mut unresolved = unused.clone();
+        admit(&mut unresolved, &delivery);
+
+        unused.tasks.get_mut(&task).unwrap().closed = true;
+        assert!(unused.delivery_is_pending(&delivery));
+        assert!(unused.delivery_reoffer_target(&delivery).is_none());
+        assert!(unused.delivery_retirement_ready("node", "generation"));
+
+        // CloseTask rejects this state. Exercise the audit's defensive check directly.
+        unresolved.tasks.get_mut(&task).unwrap().closed = true;
+        assert!(!unresolved.delivery_retirement_ready("node", "generation"));
+    }
+
+    #[test]
     fn all_deferral_causes_keep_proof_separate_from_recoverability() {
         for (reason, eligible) in [
             (DeliveryDeferralReason::WorkerUnavailable, true),
