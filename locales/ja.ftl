@@ -358,7 +358,7 @@ cli-command-install-hooks = Claude Code と Codex に Delivery の Receipt を�
 
 cli-command-create = Member に範囲を決めた Task を割り当てます。
 
-cli-command-member = 自分の現在のMember席を確認します。
+cli-command-member = 現在の席を確認し、空いている Role に Member を追加します。
 cli-command-current = 現在のローカルペインの有効な席を調べます。
 cli-member-current-empty = 有効な席がありません。Operatorまたは司令塔にこのagentの配席を依頼し、azami member current で再確認してください。Operatorのtokenを取得しないでください。
 cli-member-current-one = 有効な席が1つあります。表示されたstatusコマンドで確認してください。後続の操作では席を再検証します。
@@ -403,3 +403,8 @@ cli-skills-cross-device = スキルの配置先は HOME の退避先とは別の
 
 cli-error-member-selection-no-match = 一致する有効な席がありません。azami member current で確認し、目的の席の --run と --as-member を指定してください。
 cli-error-member-selection-ambiguous = 一致する席が複数あります。azami member current で確認し、1 つの Run と Member を --run と --as-member で指定してください。
+
+cli-command-add = 準備済みの窓を既存の空いている Role に一括で追加します。
+cli-option-operator = Operator の資格を明示して使います。失敗後に資格を切り替えません。
+cli-member-added = Member を { $count } 人追加しました。
+cli-error-member-add-role-unavailable = 既存の空いている Role だけに追加できます。選択した Run を確認し、空いている Role を選んでください。席の置き換えや別の Run の開始はしません。

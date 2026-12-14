@@ -521,3 +521,26 @@ fn preserved_service_file_reports_its_recovery_location_in_both_languages() {
         );
     }
 }
+
+#[test]
+fn seated_recovery_preserves_member_mode_and_original_command() {
+    let actor = crate::MemberArgs {
+        run: "run:a".into(),
+        as_member: "lead".into(),
+    };
+    let failure = Failure::RunEnd {
+        error: ClientError::Unavailable,
+        inspect_command: "azami run status --run='run:a'".into(),
+        retry_command: "azami run end --run='run:a' --command-id='original'".into(),
+    }
+    .for_member(&actor);
+    let report = failure.report();
+    assert!(
+        report
+            .next_commands
+            .iter()
+            .all(|command| command.contains("--as-member='lead'"))
+    );
+    assert!(report.next_commands[0].contains("original"));
+    assert_eq!(report.actor.unwrap()["mode"], "member");
+}

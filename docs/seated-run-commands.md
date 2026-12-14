@@ -38,5 +38,43 @@ Successful JSON includes an `actor` object (`mode`, and Member `run_id` and
 `member_id`); terminal output names the selected mode and seat. Error output
 identifies the mode without echoing unverified IDs or implying authorization.
 Input abandonment and Worker administration retain their existing Operator
-requirements. `member add` and additive Role creation are separate steps;
-these Run paths do not implement either implicitly.
+requirements. Additive Role creation remains Stage B; these Run paths do not implement it implicitly.
+
+## Add four colleagues to existing vacant Roles
+
+Start with a Run whose Formation defines four vacant helper Roles. Open four
+Herdr panes, start supported agents, and inspect `azami pane list --as-member`.
+Complete an initial agent turn only when the readiness guidance requests it;
+refresh stale observations and give duplicate pane labels distinct names.
+
+```sh
+azami member add helper-1@work-a helper-2@work-b helper-3@work-c helper-4@work-d --command-id '[UNIQUE COMMAND ID]'
+```
+
+Replace the command ID before running. `member add` intrinsically selects
+Member mode. It can omit selectors for one matching seat; in multiple Runs,
+add `--run '[RUN ID]'` or both `--run` and `--as-member`. Operator recovery is
+explicit: `azami member add helper-1@work-a --operator --run '[RUN ID]'`.
+Do not use this override to bypass a rejected Member operation.
+
+The command fills existing vacant Roles in one atomic batch. It cannot create
+Roles, replace seats or start another Run. Duplicate Roles/targets, absent or
+occupied Roles, pending identity, ambiguous labels and stale/unknown evidence
+reject the whole batch. Existing Tasks, assignees, Delivery evidence and reports
+stay in the same Run. Missing Roles require a different vacant-Role selection;
+Stage B Role creation is not available in this command.
+
+JSON `result` contains `run_id`, `command_id` and `added`, with each added
+`role_id`, `member_id`, `node_id` and `pane_id`. Use returned Member IDs rather
+than deriving them yourself. IDs are deterministic within the original command
+and ordered Role selections. On an uncertain outcome, inspect the selected Run
+and preserve the original command ID, mode, selectors and ordered additions.
+Never generate a fresh ID for a blind retry. Committed retries look up the
+recorded intent and historical seats before resolving current pane labels;
+a renamed label does not change the result. Changing the ordered selections
+under the same command ID conflicts. A replaced coordinator or binding still
+fails normal authorization.
+
+From each new pane, use `azami member current` and `azami inbox` to verify its
+seat. Assign new Tasks using the returned Member IDs, and keep existing work
+in the original Run. The command does not install hooks or start agents.

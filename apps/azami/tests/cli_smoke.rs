@@ -2801,7 +2801,7 @@ mod worker_connection {
         );
         fixture.directory.write(
             "formation.toml",
-            "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'review'\n",
+            "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'review'\n[[roles]]\nid = 'helper-1'\n[[roles]]\nid = 'helper-2'\n[[roles]]\nid = 'helper-3'\n[[roles]]\nid = 'helper-4'\n",
         );
         let server = fixture.start().await;
         let operator = Client::new(
@@ -2838,7 +2838,7 @@ mod worker_connection {
         .unwrap();
 
         let panes = || {
-            ["lead", "review"]
+            ["lead", "review", "work-a", "work-b", "work-c", "work-d"]
                 .into_iter()
                 .map(|name| ObservedPane {
                     pane_id: format!("{name}-pane"),
@@ -2894,7 +2894,7 @@ mod worker_connection {
                             stream.get_mut().write_all(b"{\"id\":\"snapshot\",\"result\":{\"type\":\"session_snapshot\",\"snapshot\":{\"panes\":[{\"pane_id\":\"lead-pane\",\"agent_session\":{\"source\":\"fixture\",\"agent\":\"claude\",\"kind\":\"id\",\"value\":\"replacement-session\"}}]}}}\n").await.unwrap();
                             return;
                         }
-                        r#"{"id":"snapshot","result":{"type":"session_snapshot","snapshot":{"panes":[{"pane_id":"lead-pane","agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"lead-session"}},{"pane_id":"review-pane","agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"review-session"}}]}}}"#
+                        r#"{"id":"snapshot","result":{"type":"session_snapshot","snapshot":{"panes":[{"pane_id":"lead-pane","agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"lead-session"}},{"pane_id":"review-pane","agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"review-session"}},{"pane_id":"work-a-pane","agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"work-a-session"}},{"pane_id":"work-b-pane","agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"work-b-session"}},{"pane_id":"work-c-pane","agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"work-c-session"}},{"pane_id":"work-d-pane","agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"work-d-session"}}]}}}"#
                     };
                     let response = format!("{response}\n");
                     if stream
@@ -3000,7 +3000,7 @@ mod worker_connection {
                 "{text}"
             );
             let value: serde_json::Value = serde_json::from_str(&text).unwrap();
-            assert_eq!(value["result"]["panes"].as_array().unwrap().len(), 2);
+            assert_eq!(value["result"]["panes"].as_array().unwrap().len(), 6);
             assert_eq!(value["actor"]["member_id"], member);
         }
         let member_status = ["run", "status", "--run", run, "--as-member", "leader"];
@@ -3193,6 +3193,101 @@ mod worker_connection {
         let expected_delivery = format!(
             "{expected_header}\n\nReview the change\n\n[azami-delivery:v1 delivery:assign-fixture {token}]"
         );
+
+        let add_args = [
+            "member",
+            "add",
+            "helper-1@work-a",
+            "helper-2@work-b",
+            "helper-3@work-c",
+            "helper-4@work-d",
+            "--command-id",
+            "add-four",
+        ];
+        let denied_add = invoke_seated("review-pane", &add_args).await.unwrap();
+        assert!(
+            !denied_add.status.success() && denied_add.stdout.is_empty(),
+            "{denied_add:?}"
+        );
+        let before_add: serde_json::Value = serde_json::from_str(&operator_status().await).unwrap();
+        let added = invoke_seated("lead-pane", &add_args).await.unwrap();
+        assert!(added.status.success(), "{added:?}");
+        let added_json: serde_json::Value = serde_json::from_slice(&added.stdout).unwrap();
+        assert_eq!(added_json["result"]["run_id"], run);
+        assert_eq!(added_json["result"]["added"].as_array().unwrap().len(), 4);
+        let after_add: serde_json::Value = serde_json::from_str(&operator_status().await).unwrap();
+        assert_eq!(after_add["result"]["seated_roles"], 6);
+        for field in [
+            "open_tasks",
+            "pending_deliveries",
+            "latest_pending_delivery",
+            "delivery_receipts",
+        ] {
+            assert_eq!(
+                before_add["result"][field], after_add["result"][field],
+                "{field}"
+            );
+        }
+        // Committed intent returns historical identities before consulting renamed labels.
+        let mut renamed: Vec<ObservedPane> = panes();
+        for pane in &mut renamed {
+            if pane.pane_id.starts_with("work-") {
+                pane.label = Some(format!("renamed-{}", pane.pane_id));
+            }
+        }
+        worker
+            .report_observations(
+                2,
+                WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
+                    panes: renamed,
+                    ..Default::default()
+                })),
+            )
+            .await
+            .unwrap();
+        let replay_add = invoke_seated("lead-pane", &add_args).await.unwrap();
+        assert!(replay_add.status.success(), "{replay_add:?}");
+        assert_eq!(replay_add.stdout, added.stdout);
+        let mut changed_add = add_args;
+        changed_add[2] = "helper-1@other-label";
+        let changed = invoke_seated("lead-pane", &changed_add).await.unwrap();
+        assert!(!changed.status.success() && changed.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&changed.stderr).contains("ledger_command_conflict"));
+        let occupied = invoke_seated(
+            "lead-pane",
+            &[
+                "member",
+                "add",
+                "helper-1@work-a",
+                "--command-id",
+                "occupied-role",
+            ],
+        )
+        .await
+        .unwrap();
+        assert!(!occupied.status.success() && occupied.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&occupied.stderr).contains("member_add_role_unavailable"));
+        worker
+            .report_observations(
+                3,
+                WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
+                    panes: panes(),
+                    ..Default::default()
+                })),
+            )
+            .await
+            .unwrap();
+        for (index, name) in ["work-a", "work-b", "work-c", "work-d"].iter().enumerate() {
+            let own = invoke_seated(&format!("{name}-pane"), &["inbox"])
+                .await
+                .unwrap();
+            assert!(own.status.success(), "{own:?}");
+            let own: serde_json::Value = serde_json::from_slice(&own.stdout).unwrap();
+            assert_eq!(
+                own["actor"]["member_id"],
+                added_json["result"]["added"][index]["member_id"]
+            );
+        }
 
         let pending = operator_status().await;
         let coordinator_inbox = ["inbox", "--run", run, "--as-member", "leader"];

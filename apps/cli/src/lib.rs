@@ -355,6 +355,46 @@ mod tests {
     use clap::{Args, CommandFactory};
 
     #[test]
+    fn member_add_selects_member_intent_and_rejects_replacement_or_role_creation() {
+        assert!(Cli::try_parse_from(["azami", "member", "add", "review@pane"]).is_ok());
+        assert!(
+            Cli::try_parse_from([
+                "azami",
+                "member",
+                "add",
+                "review@pane",
+                "--operator",
+                "--run",
+                "run:a"
+            ])
+            .is_ok()
+        );
+        for args in [
+            vec!["azami", "member", "add"],
+            vec!["azami", "member", "add", "review@pane", "--vacate", "lead"],
+            vec![
+                "azami",
+                "member",
+                "add",
+                "review@pane",
+                "--new-role",
+                "review",
+            ],
+            vec![
+                "azami",
+                "member",
+                "add",
+                "review@pane",
+                "--operator",
+                "--as-member",
+                "lead",
+            ],
+        ] {
+            assert!(Cli::try_parse_from(args).is_err());
+        }
+    }
+
+    #[test]
     fn seated_run_modes_require_explicit_member_intent() {
         for args in [
             vec!["azami", "pane", "list", "--as-member"],

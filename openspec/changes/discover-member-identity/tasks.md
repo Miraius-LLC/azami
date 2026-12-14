@@ -55,16 +55,16 @@
 
 This required v0.0.3 stage follows the explicit workflow; it is not rejection recovery. Selector omission is optional for callers, not optional release scope.
 
-- [ ] 4.1 Agree the explicit Member-mode syntax for dual-authority commands
+- [x] 4.1 Agree the explicit Member-mode syntax for dual-authority commands
   with organize-cli-by-noun before implementation. Record the command
   matrix and second-stage spec scenarios, and verify they never reinterpret
   missing Operator credentials as a request to change actors.
-- [ ] 4.2 Allow omitted --run and/or --as-member in Member-mode commands;
-  fill only from one verified active seat and preserve supplied matching
-  IDs. Test zero/multiple seats, partial-selector mismatch and discovery
+- [x] 4.2 Allow omitted --run and/or --as-member in Member-mode commands;
+  fill only from one verified active seat matching the supplied selectors
+  and preserve supplied IDs. Test zero/multiple seats, partial-selector mismatch and discovery
   failures stop before dispatch with typed actionable diagnostics; fully
   explicit selectors must retain their current verification behavior.
-- [ ] 4.3 Keep normal Member credential exchange and current-authority
+- [x] 4.3 Keep normal Member credential exchange and current-authority
   checks after inference. Test session replacement and Run end before
   dispatch, document omitted-selector examples and ambiguity recovery,
   and run the relevant CLI and workspace checks before shipping this stage.

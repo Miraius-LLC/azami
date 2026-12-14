@@ -32,6 +32,7 @@ pub enum Failure {
         next_cursor: String,
     },
     Skills(#[from] crate::skills::SkillsError),
+    MemberAddRoleUnavailable,
     InvalidArguments,
     ParseArguments(Box<crate::ParseDiagnostic>),
     MissingOperatorCredential,
@@ -193,6 +194,37 @@ impl FailureReport<'_> {
 }
 
 impl Failure {
+    /// Preserve the selected Member in inspection and exact-retry guidance.
+    pub fn for_member(mut self, actor: &crate::MemberArgs) -> Self {
+        let inspect = format!(
+            "azami run status --run={} --as-member={}",
+            crate::quote_shell_word(&actor.run),
+            crate::quote_shell_word(&actor.as_member)
+        );
+        match &mut self {
+            Self::RunWrite {
+                inspect_command: Some(command),
+                ..
+            } => *command = inspect,
+            Self::RunEnd {
+                inspect_command,
+                retry_command,
+                ..
+            } => {
+                *inspect_command = inspect;
+                retry_command.push_str(&format!(
+                    " --as-member={}",
+                    crate::quote_shell_word(&actor.as_member)
+                ));
+            }
+            _ => {}
+        }
+        Self::SelectedActor {
+            mode: "member",
+            error: Box::new(self),
+        }
+    }
+
     /// Classify the failure with the canonical English diagnostic.
     pub fn report(&self) -> FailureReport<'_> {
         self.terminal_report(Language::English)
@@ -224,6 +256,12 @@ impl Failure {
                 ("task_wait_interrupted", true, "azami task wait --help", 130)
             }
             Self::Service(error) => (error.code(), false, "azami worker status", 5),
+            Self::MemberAddRoleUnavailable => (
+                "member_add_role_unavailable",
+                false,
+                "azami member add --help",
+                2,
+            ),
             Self::InvalidArguments | Self::ParseArguments(_) => {
                 ("invalid_arguments", false, "azami --help", 2)
             }
@@ -717,6 +755,7 @@ fn task_code(code: &'static str) -> &'static str {
 
 fn formation_write_help(subcommand: &str) -> &'static str {
     match subcommand {
+        "member-add" => "azami member add --help",
         "start" => "azami run start --help",
         "abandon-input" => "azami run abandon-input --help",
         "assign" => "azami task create --help",
@@ -765,11 +804,11 @@ impl fmt::Display for FailureReport<'_> {
             "{}: {}\nretry_safe: {}",
             self.code, self.message, self.retry_safe
         )?;
-        if self.actor.is_some() {
+        if let Some(actor) = &self.actor {
             write!(
                 formatter,
                 "\nActor: {}",
-                if self.actor.as_ref().unwrap()["mode"] == "operator" {
+                if actor["mode"] == "operator" {
                     "Operator"
                 } else {
                     "Member"

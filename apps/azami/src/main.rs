@@ -201,8 +201,18 @@ async fn run_invocation(invocation: azami_cli::ParsedInvocation) -> ExitCode {
 
 async fn resolve_member_selection(actor: &mut MemberArgs) -> Result<(), Failure> {
     if actor.run.is_empty() || actor.as_member.is_empty() {
-        let seats = configured_member_seats().await?;
-        *actor = azami_cli::member_selection::resolve(actor, &seats)?;
+        let seats = configured_member_seats()
+            .await
+            .map_err(|error| Failure::SelectedActor {
+                mode: "member",
+                error: Box::new(error),
+            })?;
+        *actor = azami_cli::member_selection::resolve(actor, &seats).map_err(|error| {
+            Failure::SelectedActor {
+                mode: "member",
+                error: Box::new(Failure::MemberSelection(error)),
+            }
+        })?;
     }
     Ok(())
 }
@@ -214,6 +224,9 @@ async fn run(
     language_option: Option<OsString>,
 ) -> Result<(), Failure> {
     let actor = match &mut command {
+        Command::Member(azami_cli::member_current::MemberCommand::Add(args)) if !args.operator => {
+            Some(&mut args.actor)
+        }
         Command::Task(TaskCommand::Create(args)) => Some(&mut args.actor),
         Command::Task(TaskCommand::Close(args)) => Some(&mut args.actor),
         Command::Task(TaskCommand::Reports(args)) => Some(&mut args.actor),
@@ -237,18 +250,25 @@ async fn run(
             }
         }
         Command::Pane {
-            action: azami_cli::PaneCommand::List { run, as_member },
+            action:
+                azami_cli::PaneCommand::List {
+                    run,
+                    as_member: Some(member),
+                },
         } => {
-            if let Some(member) = as_member {
-                let mut actor = MemberArgs {
-                    run: run.clone().unwrap_or_default(),
-                    as_member: member.clone(),
-                };
-                resolve_member_selection(&mut actor).await?;
-                *run = Some(actor.run.clone());
-                *member = actor.as_member.clone();
-                selected = Some(actor);
-            }
+            let mut actor = MemberArgs {
+                run: run.clone().unwrap_or_default(),
+                as_member: member.clone(),
+            };
+            resolve_member_selection(&mut actor).await?;
+            *run = Some(actor.run.clone());
+            *member = actor.as_member.clone();
+            selected = Some(actor);
+        }
+        Command::Member(azami_cli::member_current::MemberCommand::Add(args))
+            if args.operator && args.actor.run.is_empty() =>
+        {
+            return Err(Failure::InvalidArguments);
         }
         Command::Task(TaskCommand::Cancel(args)) => {
             if let Some(mut actor) = args.member_actor() {
@@ -264,7 +284,10 @@ async fn run(
     let operator_mode = selected.is_none()
         && matches!(
             &command,
-            Command::Run { .. } | Command::Pane { .. } | Command::Task(TaskCommand::Cancel(_))
+            Command::Run { .. }
+                | Command::Pane { .. }
+                | Command::Task(TaskCommand::Cancel(_))
+                | Command::Member(azami_cli::member_current::MemberCommand::Add(_))
         );
     let source_run = match &command {
         Command::Run {
@@ -282,9 +305,15 @@ async fn run(
     let mut output = Vec::new();
     let result = run_command(command, &mut output, json, language, language_option).await;
     if let Some(mode) = mode {
-        result.map_err(|error| Failure::SelectedActor {
-            mode,
-            error: Box::new(error),
+        result.map_err(|error| {
+            if let Some(actor) = &selected {
+                error.for_member(actor)
+            } else {
+                Failure::SelectedActor {
+                    mode,
+                    error: Box::new(error),
+                }
+            }
         })?;
         if json {
             let _: serde_json::Value = serde_json::from_slice(&output)
@@ -353,6 +382,14 @@ async fn run_command(
     language_option: Option<OsString>,
 ) -> Result<(), Failure> {
     match command {
+        Command::Member(azami_cli::member_current::MemberCommand::Add(args)) => {
+            let client = if args.operator {
+                configured_operator_client()?
+            } else {
+                configured_member_client(&args.actor).await?
+            };
+            args.execute(&client, &mut *output, json, language).await
+        }
         Command::Member(azami_cli::member_current::MemberCommand::Current) => {
             let seats = configured_member_seats().await?;
             azami_cli::member_current::write_current(seats, &mut *output, json, language)

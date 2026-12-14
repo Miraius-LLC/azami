@@ -1271,6 +1271,233 @@ fn write_inbox_conditions(
     Ok(())
 }
 
+/// An add-only selection of an existing Role and an exact pane label.
+#[derive(Debug, Clone, Serialize)]
+pub struct MemberAddition {
+    role: String,
+    label: String,
+}
+
+impl FromStr for MemberAddition {
+    type Err = &'static str;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let (role, label) = value.split_once('@').ok_or("Expected ROLE@LABEL")?;
+        if role.trim().is_empty() || label.trim().is_empty() {
+            return Err("Expected nonempty ROLE@LABEL");
+        }
+        Ok(Self {
+            role: role.into(),
+            label: label.into(),
+        })
+    }
+}
+
+/// Add existing vacant Roles in one recorded seating batch.
+#[derive(Args)]
+pub struct MemberAddArgs {
+    #[command(flatten)]
+    pub actor: MemberArgs,
+    /// Explicitly use Operator credentials instead of a Member seat.
+    #[arg(long, conflicts_with = "as_member")]
+    pub operator: bool,
+    /// Select existing vacant Roles and unique ready panes.
+    #[arg(required = true, value_name = "ROLE@LABEL")]
+    additions: Vec<MemberAddition>,
+    /// Preserve this ID and all selections when recovering an uncertain write.
+    #[arg(long)]
+    command_id: Option<String>,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+struct AddedMember {
+    role_id: String,
+    member_id: String,
+    node_id: String,
+    pane_id: String,
+}
+
+fn added_member_id(command: &str, index: usize, role: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let input = serde_json::json!(["member-add-v1", command, index, role]).to_string();
+    format!(
+        "member-{}",
+        Sha256::digest(input.as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    )
+}
+
+impl MemberAddArgs {
+    fn intent(&self) -> Result<Vec<u8>, Failure> {
+        let invalid = || Failure::InvalidSeatingSelection {
+            subcommand: "member-add",
+        };
+        if self.additions.is_empty() || self.actor.run.is_empty() {
+            return Err(invalid());
+        }
+        let mut roles = std::collections::BTreeSet::new();
+        let mut labels = std::collections::BTreeSet::new();
+        if self
+            .additions
+            .iter()
+            .any(|item| !roles.insert(&item.role) || !labels.insert(&item.label))
+        {
+            return Err(invalid());
+        }
+        // Version 1 is the existing opaque seating-intent envelope. Keep the
+        // adapter tag, actor scope and ordered selections stable across retries.
+        let intent = serde_json::json!([
+            1,
+            "member-add",
+            self.actor.run,
+            if self.operator { "operator" } else { "member" },
+            if self.operator {
+                ""
+            } else {
+                &self.actor.as_member
+            },
+            self.additions
+        ])
+        .to_string()
+        .into_bytes();
+        if intent.len() > 64 * 1024 {
+            return Err(invalid());
+        }
+        Ok(intent)
+    }
+
+    /// Execute one add-only batch, looking up historical intent before labels.
+    pub async fn execute(
+        self,
+        client: &Client,
+        mut output: impl Write,
+        json: bool,
+        language: Language,
+    ) -> Result<(), Failure> {
+        let intent = self.intent()?;
+        let id = self
+            .command_id
+            .clone()
+            .unwrap_or_else(|| new_command_id("seat"));
+        if id.trim().is_empty() || id.chars().any(char::is_control) {
+            return Err(Failure::InvalidArguments);
+        }
+        let failure = |error| run_write_failure(error, "member-add", &id, &self.actor.run);
+        let view = client
+            .read_picker_view(ReadPickerViewRequest {
+                run_id: Some(self.actor.run.clone()),
+                seating_command_id: Some(id.clone()),
+                seating_intent: Some(intent.clone()),
+                ..Default::default()
+            })
+            .await
+            .map_err(failure)?;
+        let seating = view
+            .seating
+            .as_option()
+            .ok_or(Failure::MemberConnection(ClientError::ProtocolIncompatible))?;
+        let mut added = Vec::with_capacity(self.additions.len());
+        if let Some(committed) = &view.committed_seating_run_id {
+            if committed != &self.actor.run {
+                return Err(Failure::MemberConnection(ClientError::ProtocolIncompatible));
+            }
+            for (index, item) in self.additions.iter().enumerate() {
+                let member_id = added_member_id(&id, index, &item.role);
+                let seat = seating
+                    .seats
+                    .iter()
+                    .find(|seat| seat.member_id == member_id && seat.role_id == item.role)
+                    .ok_or(Failure::MemberConnection(ClientError::ProtocolIncompatible))?;
+                added.push(AddedMember {
+                    role_id: item.role.clone(),
+                    member_id,
+                    node_id: seat.node_id.clone(),
+                    pane_id: seat.pane_id.clone(),
+                });
+            }
+        } else {
+            let mut changes = Vec::with_capacity(self.additions.len());
+            let mut targets = std::collections::BTreeSet::new();
+            for (index, item) in self.additions.iter().enumerate() {
+                if !seating.role_ids.contains(&item.role)
+                    || seating.seats.iter().any(|seat| seat.role_id == item.role)
+                {
+                    return Err(Failure::MemberAddRoleUnavailable);
+                }
+                let member_id = added_member_id(&id, index, &item.role);
+                let addition = SeatSelection {
+                    role: item.role.clone(),
+                    member: member_id.clone(),
+                    label: item.label.clone(),
+                }
+                .resolve(&view, "member-add")?;
+                let target = addition
+                    .target
+                    .as_option()
+                    .ok_or(Failure::MemberConnection(ClientError::ProtocolIncompatible))?;
+                if !targets.insert((target.node_id.clone(), target.pane_id.clone())) {
+                    return Err(Failure::InvalidSeatingSelection {
+                        subcommand: "member-add",
+                    });
+                }
+                added.push(AddedMember {
+                    role_id: item.role.clone(),
+                    member_id,
+                    node_id: target.node_id.clone(),
+                    pane_id: target.pane_id.clone(),
+                });
+                changes.push(SeatingChange {
+                    action: addition.into(),
+                    ..Default::default()
+                });
+            }
+            let result = client
+                .apply_seating_plan(ApplySeatingPlanRequest {
+                    command_id: id.clone(),
+                    run_id: self.actor.run.clone(),
+                    changes,
+                    seating_plan_revision: seating.seating_plan_revision.clone(),
+                    seating_intent: Some(intent),
+                    ..Default::default()
+                })
+                .await
+                .map_err(failure)?;
+            if result.run_id != self.actor.run {
+                return Err(Failure::MemberConnection(ClientError::ProtocolIncompatible));
+            }
+        }
+        if json {
+            return write_json(output, &SuccessReport { result: serde_json::json!({"run_id":self.actor.run,"command_id":id,"added":added}) }).map_err(Failure::OutputFailed);
+        }
+        let message = render_run_message(
+            language,
+            "cli-member-added",
+            &[("count", MessageValue::Text(&added.len().to_string()))],
+        )
+        .unwrap_or_else(|| format!("Added {} Members", added.len()));
+        writeln!(
+            output,
+            "{message}\nRun: {}\nCommand: {}\nrole_id\tmember_id\tnode_id\tpane_id",
+            self.actor.run.escape_debug(),
+            id.escape_debug()
+        )
+        .map_err(Failure::OutputFailed)?;
+        for seat in added {
+            writeln!(
+                output,
+                "{}\t{}\t{}\t{}",
+                seat.role_id.escape_debug(),
+                seat.member_id,
+                seat.node_id.escape_debug(),
+                seat.pane_id.escape_debug()
+            )
+            .map_err(Failure::OutputFailed)?;
+        }
+        Ok(())
+    }
+}
+
 /// A desired seat identified by a Role, Member, and exact observed pane label.
 #[derive(Debug, Clone)]
 pub struct SeatSelection {
@@ -1988,6 +2215,51 @@ fn run_write_failure(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn member_add_intent_is_ordered_scoped_and_add_only() {
+        let make = |items: &[&str]| super::MemberAddArgs {
+            actor: super::MemberArgs {
+                run: "run:a".into(),
+                as_member: "lead".into(),
+            },
+            operator: false,
+            additions: items.iter().map(|item| item.parse().unwrap()).collect(),
+            command_id: Some("batch".into()),
+        };
+        let original = make(&["one@pane-a", "two@pane-b"]);
+        assert_eq!(
+            original.intent().unwrap(),
+            make(&["one@pane-a", "two@pane-b"]).intent().unwrap()
+        );
+        assert_ne!(
+            original.intent().unwrap(),
+            make(&["two@pane-b", "one@pane-a"]).intent().unwrap()
+        );
+        let mut other = make(&["one@pane-a", "two@pane-b"]);
+        other.actor.run = "run:b".into();
+        assert_ne!(original.intent().unwrap(), other.intent().unwrap());
+        other = make(&["one@pane-a", "two@pane-b"]);
+        other.operator = true;
+        assert_ne!(original.intent().unwrap(), other.intent().unwrap());
+        for items in [
+            vec![],
+            vec!["one@pane", "one@another"],
+            vec!["one@pane", "two@pane"],
+        ] {
+            assert!(make(&items).intent().is_err());
+        }
+        let label: super::MemberAddition = "review@work@home".parse().unwrap();
+        assert_eq!(label.label, "work@home");
+        assert_eq!(
+            super::added_member_id("batch", 0, "one"),
+            super::added_member_id("batch", 0, "one")
+        );
+        assert_ne!(
+            super::added_member_id("batch", 0, "one"),
+            super::added_member_id("batch", 1, "one")
+        );
+    }
+
     use azami_config::{Environment, Invocation, ResolveInputs, SecretString, resolve};
 
     use super::*;

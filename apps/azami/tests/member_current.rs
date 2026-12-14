@@ -7,6 +7,7 @@ fn missing_local_pane_is_failure_without_operator_fallback() {
     for args in [
         vec!["member", "current"],
         vec!["inbox"],
+        vec!["member", "add", "helper@pane", "--run", "run:x"],
         vec!["report", "--task", "task:x", "--kind", "result"],
         vec!["run", "status", "--as-member"],
     ] {

@@ -13,6 +13,8 @@ use crate::{
 pub enum MemberCommand {
     /// Discover all active seats for the current local pane.
     Current,
+    /// Add ready panes to existing vacant Roles in one batch.
+    Add(crate::formation::MemberAddArgs),
 }
 
 #[derive(Serialize)]

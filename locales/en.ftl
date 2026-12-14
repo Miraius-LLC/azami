@@ -358,7 +358,7 @@ cli-command-install-hooks = Install delivery receipt hooks for Claude Code and C
 
 cli-command-create = Give a Member a bounded Task.
 
-cli-command-member = Inspect your current Member seats.
+cli-command-member = Inspect current seats and add Members to vacant Roles.
 cli-command-current = Discover active seats for the current local pane.
 cli-member-current-empty = No active seat was found. Ask the Operator or coordinator to seat this agent, then run azami member current again. Do not obtain an Operator token.
 cli-member-current-one = One active seat was found. Use its status command; later operations verify the seat again.
@@ -403,3 +403,8 @@ cli-skills-cross-device = Skills at { $path } are on a different filesystem from
 
 cli-error-member-selection-no-match = No active seat matches. Run azami member current, then supply --run and --as-member from the intended seat.
 cli-error-member-selection-ambiguous = Several seats match. Run azami member current and choose one Run and Member explicitly with --run and --as-member.
+
+cli-command-add = Add ready panes to existing vacant Roles in one batch.
+cli-option-operator = Explicitly use Operator credentials; never switch actors after failure.
+cli-member-added = Added { $count } Members.
+cli-error-member-add-role-unavailable = Only existing vacant Roles can be filled. Inspect the selected Run and choose vacant Roles; this command never replaces seats or starts another Run.
