@@ -77,8 +77,13 @@ team list SHALL include all active same-owner Teams across Nodes visible to an O
 Stage 1 SHALL preserve immutable IDs, historical payloads, snapshots, wire tags and recorded intent. Team public output SHALL translate only defined schema vocabulary, preserving user text, exit status and retry safety. Unsupported new read capabilities SHALL report unsupported rather than fabricated empty results. Stage 2 persistence changes SHALL require separate compatibility gates.
 
 #### Scenario: Creation replay after end
-- **WHEN** the original actor retries recorded creation with its original command ID and content through the original CLI/intent version after Team end
+- **WHEN** the original actor retries recorded creation with its original command ID and content through the new CLI spelling after Team end
 - **THEN** the original result is returned without creating another Team
+
+#### Scenario: General write replay across renamed syntax
+- **WHEN** Task create/write/close/cancel or Team create/close is retried through the new CLI with the original command ID and unchanged recorded content
+- **THEN** it returns the recorded result using the existing replay contract, without adding an intent version or changing the storage/wire contract
+- **AND** changing the recorded content with the same command ID produces a conflict without another write
 
 #### Scenario: Legacy server and deferred names
 - **WHEN** a server lacks new directory support
@@ -96,7 +101,7 @@ member add/delete/move SHALL apply one complete seating plan atomically. Repeate
 - **WHEN** one entry conflicts with an occupied Role in an add batch
 - **THEN** the entire plan fails without adding any other Member
 
-#### Scenario: Legacy command retry
+#### Scenario: Legacy seating command retry
 - **WHEN** new membership syntax attempts a recorded legacy command ID
 - **THEN** it rejects the old intent version without mutation and does not translate replay intent
 
@@ -155,7 +160,7 @@ New Member IDs SHALL NOT be self or coordinator, including IDs in team create --
 - **THEN** it rejects the target without returning that Member's work
 
 ### Requirement: Complete Stage 1 surface cutover
-Implementation SHALL align help, docs, README, both skills, delivered Task text, error next commands and CONTEXT.md with the sole table. An automated Azami check SHALL reject removed syntax in current docs/skills with narrow explicit historical exceptions. Upgrade guidance SHALL require finishing in-flight retries with the old CLI. Recovery abandon-input SHALL be hidden from routine help/completion but documented in help setup.
+Implementation SHALL align help, docs, README, both skills, delivered Task text, error next commands and CONTEXT.md with the sole table. An automated Azami check SHALL reject removed syntax in current docs/skills with narrow explicit historical exceptions. Recovery abandon-input SHALL be hidden from routine help/completion but documented in help setup.
 
 #### Scenario: Obsolete skill example
 - **WHEN** a removed command remains in a current skill example
@@ -164,3 +169,8 @@ Implementation SHALL align help, docs, README, both skills, delivered Task text,
 #### Scenario: Hidden recovery help
 - **WHEN** routine Team help is generated
 - **THEN** abandon-input is absent, while its explicit --help and help setup recovery guidance remain accessible
+
+#### Scenario: Upgrade retry guidance
+- **WHEN** upgrade guidance explains in-flight command recovery
+- **THEN** it requires legacy seating retries to finish with the old CLI
+- **AND** it permits general writes through the new CLI with the original command ID and unchanged content, under the existing replay contract

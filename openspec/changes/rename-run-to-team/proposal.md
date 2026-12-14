@@ -21,8 +21,9 @@ is needed so parser, help and contact designs do not promise conflicting syntax.
 - Accept hidden ls/plural aliases only at input; keep help, completion and
   generated references canonical. Make help OBJECT equivalent to OBJECT --help,
   and keep bare objects non-executing usage errors.
-- Preserve frozen stored contracts and IDs; new syntax uses new intent versions,
-  and in-flight old retries must finish with the old CLI before upgrade.
+- Preserve frozen stored contracts and IDs. General writes keep content-based
+  replay across CLI spelling changes; only seating_intent uses a new version.
+  Finish in-flight legacy seating retries with the old CLI before upgrade.
 - Defer names, rename, titles, message write/read and cross-Team contact to Stage 2.
   member show coordinator is lookup only. Retain future design constraints separately.
 

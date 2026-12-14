@@ -114,8 +114,12 @@ definition and package boundary. Existing run: IDs, historical recorded intent,
 ledger payloads, snapshots, token claims, wire names/tags and user text remain
 unchanged. New IDs retain run: in Stage 1. Explicit adapters separate public
 team_id/source_team_id and Team error vocabulary from frozen wire/storage names.
-Keep exit status, retry_safe, numeric values and old records. Old CLI replay remains readable; new syntax uses
-a new intent version and does not replay old CLI command IDs.
+Keep exit status, retry_safe, numeric values and old records. General writes
+(Task create/write/close/cancel and Team create/close) retain their existing
+content-based replay contract: the same command ID and recorded content return
+the original result; changed content conflicts. CLI spelling does not change
+that contract or require a storage/wire change. Only seating_intent, whose bytes
+encode CLI selections, uses a new version and rejects legacy seating intent.
 
 This design supersedes earlier iterations in this change. In particular there is
 no member self, task report, task reports, root report/inbox, --as-member or
@@ -173,16 +177,22 @@ identity, not Task handover. Example:
 Transfer with Task handover is not exposed by the current CLI and is not added in
 Stage 1. Domain support, if present, does not make a public Transfer command exist.
 
-New commands use a new versioned intent. Old CLI command IDs are replayable only
-through the old CLI's original intent, not by translating spelling to the new CLI.
-Reject an old-version intent replay through new syntax without changing records.
+Only membership commands carrying seating_intent use a new versioned intent.
+Their bytes encode the CLI selection, so legacy seating command IDs are replayable
+only through the old CLI's original seating intent. Reject old seating intent
+through new membership syntax without changing records. This restriction does not
+apply to general writes: Task create/write/close/cancel and Team create/close
+continue comparing recorded content (recipient, body, acceptance criteria and
+other existing operation facts), regardless of old or new CLI spelling. Do not
+add a general-write intent version, change storage/wire contracts, or namespace
+command IDs as part of this syntax cutover.
 New member-add intent must not retain a caller-supplied as_member selector field:
 record the verified acting Member ID and authority kind as authenticated context
 (with immutable Team ID), separately from ordered add entries. Operator mode has
 no fabricated Member. Keep the historical as_member field frozen in old receipts.
 Within the new version, alias/positional equivalence has one normalization, and
 retries retain recorded actor/targets/allocated IDs. Same ID with changed intent
-conflicts. Finish in-flight old-command recovery with the old CLI before upgrading.
+conflicts. Finish in-flight legacy seating recovery with the old CLI before upgrading.
 
 ## Selector and authority rules
 
@@ -374,10 +384,12 @@ checker with seeded obsolete forms and valid current forms so it cannot pass by
 skipping the owning sources. Generated delivery/recovery commands must also pass
 actual parser tests. OpenSpec/ADR migration explanations are not accepted syntax.
 
-Upgrade documentation must state: finish in-progress retries with the old CLI,
-using original command IDs and content, before switching versions. New CLI syntax
-uses new intent versions; there is no old-intent compatibility bridge. Preserve old
-stored data and receipts, do not rewrite user bodies or regenerate an uncertain
-operation with a new ID. Handle reserved legacy Member IDs during that readiness
+Upgrade documentation must state: finish in-progress legacy seating retries with
+the old CLI, using the original command IDs and selections, before switching
+versions. New membership syntax uses a new seating_intent version; there is no
+legacy seating-intent translation. General writes may be retried through the new
+CLI with the original command ID and unchanged recorded content, retaining the
+existing same-result/conflict behavior. Preserve old stored data and receipts;
+do not rewrite user bodies or regenerate an uncertain operation with a new ID. Handle reserved legacy Member IDs during that readiness
 review. The organize-cli-by-noun mapping is a historical predecessor, not a second
 current source of truth; this design's Stage 1 table alone governs implementation.

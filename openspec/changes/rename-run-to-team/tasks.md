@@ -3,7 +3,7 @@
 ## 1. Stage 1 contract and adapters
 
 - [ ] 1.1 Reconcile help/contact/shared-status proposals against the sole design table; verify no competing Stage 1 command or default remains, and message write/read and naming are explicitly deferred.
-- [ ] 1.2 Inventory public JSON/error mappings and rename live Run/domain vocabulary behind frozen DTOs; verify historical SQLite replay, IDs, Formation snapshots and original command receipts through the old CLI, including creation after end.
+- [ ] 1.2 Inventory public JSON/error mappings and rename live Run/domain vocabulary behind frozen DTOs; verify historical SQLite replay, IDs, Formation snapshots and original command receipts, including general-write replay through the new CLI after end and changed-content conflicts.
 - [ ] 1.3 Specify reserved self/coordinator Member-ID rejection at creation and legacy-ID upgrade audit; verify no stored identity silently redirects.
 
 ## 2. Stage 1 CLI and reads
@@ -14,19 +14,19 @@
 - [ ] 2.4 Implement directory/pane reads without --team, with immutable --machine filters and verified context-set authorization; test owner filtering, coordinator Node matching, paging context changes and no new names or credentials.
 - [ ] 2.5 Preserve Operator-only abandon-input evidence checks; verify explicit Team/Delivery requirements and existing --reason/replay semantics.
 
-- [ ] 2.6 Implement separate atomic member add/delete/move batches, no --plan; verify final-state swaps, destination-first ROLE=MEMBER, unfinished-Task rejection, no partial effects, explicit deletion and no Transfer. Test old intent rejected by new syntax and new version replay, with verified actor context replacing caller as_member.
+- [ ] 2.6 Implement separate atomic member add/delete/move batches, no --plan; verify final-state swaps, destination-first ROLE=MEMBER, unfinished-Task rejection, no partial effects, explicit deletion and no Transfer. Test old seating_intent rejected by new membership syntax and new seating version replay, with verified actor context replacing caller as_member.
 - [ ] 2.7 Verify task list is self-only with assigned work/cancellation notices, task close selects only Task ID, task write requires --kind, and only add/delete/move/wait take multiple primary positional values.
 
 ## 3. Stage 1 guidance and integration
 
 - [ ] 3.1 Update root/leaf help, completion, Worker delivery, skill sources and recovery commands from the same table; parse all English/Japanese examples, verify --version/help setup and the initial self-default line, and assert Stage 2 features are absent.
 - [ ] 3.2 Update docs and upgrade/rollback instructions for task write/read, member show and task list and removed actor flags; exercise one delivered Task report through the exact rendered command without rewriting historical bodies.
-- [ ] 3.3 Run mise run check and OpenSpec strict; verify regenerated protocol output where new read bindings change, historical readability and separate old/new intent versions and disposable PostgreSQL when available. Report every failure and unexecuted check.
+- [ ] 3.3 Run mise run check and OpenSpec strict; verify regenerated protocol output where new read bindings change, historical readability, unchanged general-write content-based replay and separate old/new seating_intent versions and disposable PostgreSQL when available. Report every failure and unexecuted check.
 
 - [ ] 3.4 Verify alias acceptance/composition and canonical replay intent, rm rejection, plural help equivalence, bare-object non-execution and no legacy routing. Inspect generated help/docs and every supported shell completion for canonical-only candidates, including completion after manually typed aliases.
 
 - [ ] 3.5 Update help, all current docs, README, both installed skill sources, delivered Task text, error next commands and CONTEXT.md in the implementation candidate. Add the Azami obsolete-syntax check for docs/skills with seeded failure tests, narrow historical/upgrade exceptions and parser checks for generated commands.
-- [ ] 3.6 Document finishing in-progress retries with the old CLI before upgrade; test legacy reserved-ID audit, new intent/version boundaries and history readability. Verify organize-cli-by-noun points to the sole current table and sibling unmerged dependencies are integrated before advertising their functionality.
+- [ ] 3.6 Document finishing in-progress legacy seating retries with the old CLI before upgrade; test legacy reserved-ID audit, seating_intent version boundaries, unchanged general-write replay and history readability. Verify organize-cli-by-noun points to the sole current table and sibling unmerged dependencies are integrated before advertising their functionality.
 
 ## Stage 2 follow-up (not Stage 1 implementation tasks)
 
