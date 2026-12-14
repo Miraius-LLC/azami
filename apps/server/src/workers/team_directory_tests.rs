@@ -1,0 +1,337 @@
+use super::*;
+use azami_application::{InitialSeating, SeatingCommand};
+use azami_formation::{
+    FormationDefinition, RoleId, RunStart, SeatBinding, SeatingActor, SeatingChange,
+};
+use azami_protocol::azami::v1::{
+    ListActiveTeamsRequest, ListActiveTeamsResponse, MemberCredentialRevision, ObservationSnapshot,
+    ObservedPane, ObservedSession, ReportObservationsRequest, WorkerResources,
+    report_observations_request,
+};
+use connectrpc::codec::{decode_proto, encode_proto};
+
+struct Fixture {
+    transport: Arc<WorkerTransport>,
+    origin: String,
+    http: reqwest::Client,
+    server: tokio::task::JoinHandle<()>,
+    _reader: azami_storage::LedgerReaderLease,
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        self.server.abort();
+    }
+}
+
+impl Fixture {
+    async fn new() -> Self {
+        let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
+        storage
+            .migrate(azami_storage::MigrationMode::Explicit)
+            .await
+            .unwrap();
+        let reader = storage.register_ledger_reader().await.unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        storage
+            .create_worker_pairing("node", &origin, &[17; 32], Duration::from_secs(60))
+            .await
+            .unwrap();
+        storage
+            .redeem_worker_pairing(&origin, &[17; 32], &digest("directory-worker"))
+            .await
+            .unwrap();
+        let hashes = crate::config::TokenHashes {
+            client: Some(digest("directory-operator")),
+            worker: None,
+        };
+        let transport = Arc::new(WorkerTransport::new(
+            storage,
+            Duration::from_secs(30),
+            ServerCredentialLifetimes::resolve(None, None).unwrap(),
+            hashes,
+        ));
+        transport.connections.connect(
+            "node",
+            "generation",
+            WorkerResources::default(),
+            vec![WORKER_OBSERVATIONS_CAPABILITY.into()],
+        );
+        let router = Arc::clone(&transport)
+            .router(false)
+            .merge(crate::authenticated_api(
+                crate::formation_reads::router(Arc::clone(&transport.lifecycle)),
+                hashes,
+            ))
+            .layer(axum::Extension(Arc::clone(&transport)));
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        Self {
+            transport,
+            origin,
+            http: reqwest::Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(5))
+                .build()
+                .unwrap(),
+            server,
+            _reader: reader,
+        }
+    }
+
+    fn rpc(&self, method: &str, bearer: &str) -> reqwest::RequestBuilder {
+        self.http
+            .post(format!("{}/azami.v1.{method}", self.origin))
+            .bearer_auth(bearer)
+            .header("content-type", "application/proto")
+            .header("connect-protocol-version", "1")
+    }
+
+    async fn seed(&self, id: &str, owner: &str) {
+        let run = RunId(id.into());
+        let actor = SeatingActor::Operator {
+            operator_id: owner.into(),
+        };
+        self.transport.lifecycle.start_with_seating(
+            &SeatingCommand { run: &run, command_id: &format!("start-{id}"), occurred_at: 1, actor: &actor },
+            InitialSeating {
+                start: RunStart { definition: FormationDefinition::from_toml("version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n").unwrap(), definition_digest: "fixture".into(), azami_version: "test".into(), policy_version: "1".into() },
+                operator_id: owner.into(), communication_tag: None, source_run: None,
+                seats: vec![SeatingChange::Add { role: RoleId("lead".into()), member: MemberId("leader".into()), binding: SeatBinding { node_id: "node".into(), pane_id: id.into(), session_id: id.into() } }],
+            }, |_| true,
+        ).await.unwrap();
+    }
+
+    async fn credential(&self, member: &str, session: &str) -> String {
+        let binding = MemberCredentialBinding {
+            run_id: "a".into(),
+            member_id: member.into(),
+            pane_id: "a".into(),
+            session_id: session.into(),
+            ..Default::default()
+        };
+        let prepared = self
+            .rpc("WorkerService/PrepareMemberCredential", "directory-worker")
+            .body(encode_proto(&binding).unwrap())
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let proof = prepared.headers()[MEMBER_PREPARATION_HEADER].clone();
+        let revision: MemberCredentialRevision =
+            decode_proto(&prepared.bytes().await.unwrap()).unwrap();
+        let response = self
+            .rpc("WorkerService/ExchangeMemberCredential", "directory-worker")
+            .header(MEMBER_PREPARATION_HEADER, proof)
+            .body(
+                encode_proto(&ExchangeMemberCredentialRequest {
+                    binding: binding.into(),
+                    revision: revision.into(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        response.headers()[MEMBER_CREDENTIAL_HEADER]
+            .to_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    async fn observe(&self, sequence: u64, session: &str) {
+        self.rpc("WorkerService/ReportObservations", "directory-worker")
+            .body(
+                encode_proto(&ReportObservationsRequest {
+                    connection_generation: "generation".into(),
+                    sequence,
+                    report: Some(report_observations_request::Report::Snapshot(Box::new(
+                        ObservationSnapshot {
+                            panes: vec![ObservedPane {
+                                pane_id: "a".into(),
+                                session: ObservedSession {
+                                    session_id: session.into(),
+                                    ..Default::default()
+                                }
+                                .into(),
+                                ..Default::default()
+                            }],
+                            ..Default::default()
+                        },
+                    ))),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+    }
+
+    async fn page(&self, bearer: &str, token: &str) -> reqwest::Response {
+        self.rpc("FormationService/ListActiveTeams", bearer)
+            .body(
+                encode_proto(&ListActiveTeamsRequest {
+                    page_size: 1,
+                    page_token: token.into(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+    }
+
+    async fn pages(&self, bearer: &str) -> Vec<ListActiveTeamsResponse> {
+        let mut pages = Vec::new();
+        let mut token = String::new();
+        for _ in 0..10 {
+            let response = self.page(bearer, &token).await.error_for_status().unwrap();
+            let page: ListActiveTeamsResponse =
+                decode_proto(&response.bytes().await.unwrap()).unwrap();
+            token.clone_from(&page.next_page_token);
+            pages.push(page);
+            if token.is_empty() {
+                return pages;
+            }
+        }
+        panic!("directory pagination did not terminate");
+    }
+}
+
+#[tokio::test]
+async fn team_directory_rejects_replaced_coordinator_credential_and_cursor() {
+    let fixture = Fixture::new().await;
+    fixture.seed("a", "operator").await;
+    fixture.seed("c", "operator").await;
+    fixture.observe(1, "a").await;
+    let old = fixture.credential("leader", "a").await;
+    let first: ListActiveTeamsResponse = decode_proto(
+        &fixture
+            .page(&old, "")
+            .await
+            .error_for_status()
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(!first.next_page_token.is_empty());
+    let run = RunId("a".into());
+    let actor = SeatingActor::Operator {
+        operator_id: "operator".into(),
+    };
+    let changes = [
+        SeatingChange::Vacate {
+            role: RoleId("lead".into()),
+            member: MemberId("leader".into()),
+        },
+        SeatingChange::Add {
+            role: RoleId("lead".into()),
+            member: MemberId("replacement".into()),
+            binding: SeatBinding {
+                node_id: "node".into(),
+                pane_id: "a".into(),
+                session_id: "new-session".into(),
+            },
+        },
+    ];
+    let revision = fixture
+        .transport
+        .lifecycle
+        .load_run(&run)
+        .await
+        .unwrap()
+        .unwrap()
+        .seating_revision(&changes);
+    fixture
+        .transport
+        .lifecycle
+        .apply_seating_plan(
+            &SeatingCommand {
+                run: &run,
+                command_id: "replace",
+                occurred_at: 2,
+                actor: &actor,
+            },
+            &revision,
+            &changes,
+            |_| true,
+        )
+        .await
+        .unwrap();
+    for token in ["", first.next_page_token.as_str()] {
+        assert_eq!(
+            fixture.page(&old, token).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    fixture.observe(2, "new-session").await;
+    let current = fixture.credential("replacement", "new-session").await;
+    assert_eq!(
+        fixture
+            .page(&current, &first.next_page_token)
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    let pages = fixture.pages(&current).await;
+    assert_eq!(pages.len(), 2);
+    assert_eq!(pages[0].teams[0].team_id, "a");
+    assert_eq!(pages[1].teams[0].team_id, "c");
+    assert_ne!(pages[0].next_page_token, first.next_page_token);
+}
+
+#[tokio::test]
+async fn team_directory_foreign_teams_do_not_change_page_counts_or_tokens() {
+    let fixture = Fixture::new().await;
+    for id in ["a", "c", "e"] {
+        fixture.seed(id, "operator").await;
+    }
+    fixture.observe(1, "a").await;
+    let member = fixture.credential("leader", "a").await;
+    for bearer in ["directory-operator", member.as_str()] {
+        let before = fixture.pages(bearer).await;
+        assert_eq!(before.len(), 3);
+        assert!(before.iter().all(|page| page.teams.len() == 1));
+        assert_eq!(
+            before
+                .iter()
+                .map(|page| page.teams[0].team_id.as_str())
+                .collect::<Vec<_>>(),
+            ["a", "c", "e"]
+        );
+        // Insert foreign rows between, before and after authorized rows.
+        let suffix = if bearer == "directory-operator" {
+            "1"
+        } else {
+            "2"
+        };
+        for prefix in ["0", "b", "d", "z"] {
+            fixture
+                .seed(&format!("{prefix}{suffix}"), "foreign-operator")
+                .await;
+        }
+        assert_eq!(fixture.pages(bearer).await, before);
+        let continuation: ListActiveTeamsResponse = decode_proto(
+            &fixture
+                .page(bearer, &before[0].next_page_token)
+                .await
+                .error_for_status()
+                .unwrap()
+                .bytes()
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(continuation, before[1]);
+    }
+}

@@ -1271,3 +1271,6 @@ fn registry_unavailable() -> ConnectError {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod team_directory_tests;

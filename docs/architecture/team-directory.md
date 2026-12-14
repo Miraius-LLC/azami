@@ -53,3 +53,27 @@ member and a Bytes/Vec conversion); both were fixed before the successful run.
 PostgreSQL tests were not run: the local Docker daemon was unavailable, and no
 existing service or user configuration was changed. SQLite directory coverage
 ran successfully. The full CLI integration remains a separate contribution.
+
+### Directory regression coverage
+
+The follow-up test change passed one complete `mise run check` invocation
+(exit 0; 765 passed, 37 skipped). Focused HTTP and SQLite runs also passed.
+The first focused replacement attempt reused the occupied session and was
+rejected by the existing seating rule; the fixture now replaces the coordinator
+with a new session. No production behavior changed.
+
+- `team_directory_rejects_replaced_coordinator_credential_and_cursor` uses real
+  Worker preparation/exchange and HTTP authentication. After replacement, the old
+  credential fails with and without its cursor; the new credential rejects the
+  old cursor and can restart and finish the listing.
+- `team_directory_foreign_teams_do_not_change_page_counts_or_tokens` compares all
+  pages before/after inserting foreign-owner Teams before, between and after the
+  visible IDs, for both Operator and coordinator credentials. It also resumes an
+  existing cursor after insertion.
+- `sqlite_team_directory_preserves_owner_node_and_lifecycle_scope` and
+  `postgres_team_directory_preserves_owner_node_and_lifecycle_scope` share a storage
+  contract checking complete owner/Node/lifecycle facts and unchanged ledger data.
+  Authorization remains in the application; storage retains even foreign/ended
+  facts needed to authorize the read. The PostgreSQL test is ignored by default
+  and selected by CI's `postgres_` filter, with its own disposable schema. It was
+  not executed locally, as requested; no Docker or existing service was started.
