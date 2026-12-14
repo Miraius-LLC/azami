@@ -59,6 +59,7 @@
   - [Claude delivery deferred at session selection in the development deployment](research/native-session-mismatch.md)
   - [Homebrew tap credential research](research/tap-credential.md)
   - [Same-Task questions and answers: research only](research/task-questions-and-replies.md)
+  - [Rust CI and test speedups in other repositories](research/rust-ci-and-test-speed-in-other-repositories.md)
 - [reviews/](reviews/) records implementation and fixture verification.
   - [Seats after restarting the host — research only](reviews/seat-restoration-fixture.md)
   - [Clearing an agent conversation while keeping its Azami seat](reviews/seat-continuity-after-clear.md)
