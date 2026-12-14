@@ -21,7 +21,7 @@
 
 - [ ] 3.5 Add the capability-gated active-Team directory RPC and CLI with bounded pagination; test all authority classes, cross-owner visibility, lifecycle, multiple Teams per Formation, failed pages and unsupported servers. Verify generated bindings and document the new shared-metadata boundary and authority-source selectors.
 
-- [ ] 3.6 After 1.1 resolves authorization, implement member coordinator TEAM and member list TEAM; verify cross-repository discovery, each authority class, target/actor separation, reserved-word parsing and information-disclosure cases against that policy.
+- [ ] 3.6 After 1.1 resolves authorization, implement member coordinator [TEAM] and member list TEAM; verify cross-repository discovery, each authority class, target/actor separation, reserved-word parsing, coordinator target omission for unique/zero/multiple Teams, pinned bindings and information-disclosure cases against that policy.
 - [ ] 3.7 Align help with group-help-by-purpose using team/self and object-local report/inbox; verify English/Japanese root order, Member terminology, executable examples and rejection of obsolete root commands.
 
 ## 4. Integration

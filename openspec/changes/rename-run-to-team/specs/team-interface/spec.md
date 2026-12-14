@@ -108,9 +108,24 @@ The CLI SHALL expose task report and member inbox and reject the obsolete root r
 - **AND** the root inbox spelling is rejected
 
 ### Requirement: Reserved Team-scoped Member command shapes
-The planned Member discovery interface SHALL use member coordinator TEAM and member list TEAM. Their implementation SHALL wait for an explicit access policy defining authorized callers and visible fields. Directory permission alone SHALL NOT authorize either operation.
+The planned Member discovery interface SHALL use member coordinator [TEAM] and member list TEAM. Their implementation SHALL wait for an explicit access policy defining authorized callers and visible fields. Directory permission alone SHALL NOT authorize either operation.
 
 #### Scenario: Policy remains undecided
 - **WHEN** Team-scoped Member discovery authorization has not been approved
 - **THEN** these shapes remain planned and are not exposed as available executable operations
 - **AND** no cross-Team Member disclosure is inferred from team list access
+
+### Requirement: Coordinator lookup defaults to the caller's Team
+When coordinator omits its Team argument, the CLI SHALL use verified seat selection to resolve exactly one eligible Team. Zero seats or seats in multiple Teams SHALL stop with explicit-Team guidance without choosing a target. Resolution SHALL preserve binding checks and SHALL NOT grant authorization or trigger authority fallback.
+
+#### Scenario: Unique own Team
+- **WHEN** coordinator omits TEAM and verified seat selection resolves one Team
+- **THEN** that Team becomes the displayed lookup target, subject to the approved access policy
+
+#### Scenario: Multiple Teams
+- **WHEN** coordinator omits TEAM and the caller has seats in multiple Teams
+- **THEN** it stops and asks the caller to specify TEAM rather than selecting one
+
+#### Scenario: No seat
+- **WHEN** coordinator omits TEAM and no verified seat exists
+- **THEN** it stops with selection guidance and does not look up an arbitrary Team

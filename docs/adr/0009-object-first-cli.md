@@ -43,7 +43,7 @@ owns the domain terminology change and its data and protocol implications.
 
 The [Team rename](../../openspec/changes/rename-run-to-team/proposal.md)
 owns its cutover, frozen data boundaries and targeted Member read. It also
-reserves `member coordinator <team>` and `member list <team>`; their access
+reserves `member coordinator [team]` and `member list <team>`; their access
 policy must be decided before implementation, independently of directory access.
 
 ## Alternatives

@@ -60,7 +60,7 @@ recorded creation must return the same identity, even after the Team ends.
 | member current | member self |
 | report | task report |
 | inbox | member inbox |
-| no coordinator lookup | member coordinator TEAM (access policy pending) |
+| no coordinator lookup | member coordinator [TEAM] (access policy pending) |
 | no Team-scoped Member list | member list TEAM (access policy pending) |
 | no global active directory | team list |
 | no targeted Member read | member MEMBER_ID |
@@ -179,11 +179,22 @@ ADR 0009 no longer permits short root agent operations.
 
 ### Team-scoped Member discovery: shape decided, access pending
 
-Reserve `azami member coordinator TEAM` for that Team's coordinator and
+Reserve `azami member coordinator [TEAM]` for that Team's coordinator and
 `azami member list TEAM` for that Team's Members. The positional TEAM is the
 target Team ID, not a Formation name. This supports finding another Team's
 coordinator from a different repository; repository location is not authority.
 The target Team is distinct from any caller-seat authority source selector.
+
+When coordinator omits TEAM, use verified local seat discovery and the existing
+selector rules to resolve the caller's own Team. Exactly one eligible Team
+resolves the target; zero seats or seats in multiple Teams stop without a lookup
+and explain how to supply TEAM explicitly. Never choose the first, most recent,
+or current-directory Team, and never fall back to Operator authority. Preserve
+the discovered binding through execution and show the resolved Team. This is
+target resolution, not authorization: the pending access policy still decides
+whether the resolved lookup is permitted. An explicit target does not resolve
+an ambiguous acting seat implicitly. `member list TEAM` still requires its target;
+this default applies only to coordinator.
 
 Only these command shapes are decided. The access-policy investigation owns
 which Operators, coordinators and ordinary Members can discover other Teams'

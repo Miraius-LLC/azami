@@ -18,8 +18,9 @@ specific Member without learning a second status model.
   Operator/coordinator access and no ordinary-Member access.
 - **BREAKING**: replace root `report` with `task report` and root `inbox`
   with `member inbox`, without compatibility aliases.
-- Reserve `member coordinator TEAM` and `member list TEAM` for Team-scoped
-  discovery; authorization awaits the separate access-policy investigation.
+- Reserve `member coordinator [TEAM]` and `member list TEAM` for Team-scoped
+  discovery; coordinator defaults to the uniquely resolved own Team and stops
+  on missing or ambiguous seats. Authorization awaits the separate investigation.
 - Amend ADR 0009 for Team, self, and the targeted Member read.
 
 ## Capabilities
