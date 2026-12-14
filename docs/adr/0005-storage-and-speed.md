@@ -86,7 +86,10 @@ for installation and upgrade verification.
 
 Ship generic binaries and detect CPU features once at startup. Build
 releases with link-time optimization (LTO) and one code generation unit.
-Keep Azami's unsafe code in a dedicated crate.
+Forbid unsafe Rust code throughout the workspace; every crate must inherit
+the workspace lints. Keep no unsafe blocks, functions, or implementations
+in Azami. If a need arises, decide any policy change in an ADR first,
+supported by measured evidence.
 
 Measure a representative workload before choosing an optimization.
 Adopt SIMD, `target-cpu=native`, or allocator changes only when

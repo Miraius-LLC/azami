@@ -24,6 +24,8 @@ users can follow it without environment overrides or manual workarounds.
 - Write code, comments, documentation, and commit messages in English.
   Keep contributions safe to publish. Never commit secrets, personal
   data, or internal hostnames.
+- Forbid unsafe Rust code throughout the workspace, including unsafe blocks,
+  functions, and implementations. Every crate must inherit the workspace lints.
 - Use typed errors for new failure paths. Define error enums with
   `thiserror` and derive the public error code, retry safety, next
   commands, and exit code from the same classification. Keep `anyhow`
