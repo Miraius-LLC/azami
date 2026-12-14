@@ -1,0 +1,39 @@
+# Spec Delta
+
+## ADDED Requirements
+
+### Requirement: Gate automatic updates on steady-state mixed-version acceptance
+
+Automatic updates SHALL require steady-state acceptance for all supported server, Worker, and CLI combinations of the previous stable and candidate. Acceptance SHALL execute delivered command text unchanged, installed hooks, and reports and verify task and delivery outcomes. Stage 1 can ship independently of automatic-update eligibility.
+
+#### Scenario: Previous stable and candidate coexist
+- **WHEN** a candidate is evaluated for automatic updates
+- **THEN** acceptance tests all eight server, Worker, and CLI combinations on supported Worker platforms and providers
+- **AND** it tests actual previous and candidate hook executables against each running Worker version
+- **AND** candidate guidance uses first-stage vocabulary including `team` and `task write`
+- **AND** emitted commands succeed unchanged and reports reach the intended task and member
+
+#### Scenario: Steady-state incompatibility
+- **WHEN** a delivered command, installed hook, or report fails in a required combination
+- **THEN** the pair is ineligible for automatic updates even if protocol negotiation succeeds
+- **AND** the failure is recorded without rewriting the command or replacing the old hook in the fixture
+
+### Requirement: Gate automatic updates on stage 2 activation acceptance
+
+Automatic updates SHALL also require separate activation tests covering admission pause, interrupted activation recovery, intentional stops, and receipt continuity during replacement. Required platform, provider, and executable combinations SHALL run against exact artifacts. Missing coverage or unsupported continuity SHALL block the affected transition.
+
+#### Scenario: Interrupted activation and deliberate stop
+- **WHEN** the acceptance suite exercises a verified committed switch interrupted before startup and separately a user-stopped Worker
+- **THEN** install resumes only the interrupted switch, verifies the replacement identity, and leaves the user-stopped Worker stopped
+
+#### Scenario: Eligible hook fires during replacement
+- **WHEN** a hook with verified continuity fires after the old listener is gone and before the new listener is ready
+- **THEN** acceptance verifies that the receipt is retained and delivered
+
+#### Scenario: Retained hook cannot survive a socket gap
+- **WHEN** an effective previous-release hook cannot preserve receipts across the planned socket gap
+- **THEN** acceptance verifies that activation is blocked before the Worker stops
+
+#### Scenario: Incomplete activation coverage
+- **WHEN** a required artifact or test is unavailable or the previous Worker cannot safely activate the candidate
+- **THEN** release evidence records the gap and withholds automatic-update eligibility
