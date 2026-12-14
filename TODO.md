@@ -24,10 +24,6 @@ work and confirm that the shipping workflow works in practice.
   state, server and Worker startup logs identify the running build, and
   the release workflow rejects a development version before publishing.
   Release candidate support follows in its own change.
-- [ ] Add a `cargo xtask` command that tries an unreleased build. Close
-  when one invocation builds and checks the current checkout in an
-  environment separate from the user's own, and every way of stopping it
-  cleans up only the processes it started.
 - [ ] Complete [rename-assignment-to-task](openspec/changes/rename-assignment-to-task/proposal.md).
   Close when Task terminology, `--task`, public JSON/error names, and new
   Task IDs switch together while existing Ledger data, wire contracts,
@@ -79,12 +75,19 @@ work and confirm that the shipping workflow works in practice.
   reports on a terminal that it is connected and must stay open, reports
   a lost and restored connection, and keeps its diagnostic log events
   unchanged.
-- [ ] Start the Worker automatically on Linux and macOS. Close when a user
-  can install, check, and remove a per-user systemd unit or launchd agent
-  with Azami, the Worker reconnects after a login or restart without
-  manual environment variables, and the
-  [getting-started guide](docs/getting-started.md#enroll-and-start-a-worker)
-  leads first-time users through this setup.
+- [ ] Complete the server stage of [autostart-services](openspec/changes/autostart-services/proposal.md).
+  Close when server install/status/restart/uninstall manage an owned systemd
+  user unit with linger or non-root macOS LaunchDaemon that starts after
+  reboot without login, preserve config/Ledger/credentials, handle
+  failed startup without loops, and verify graceful stop and build identity
+  after a daily binary replacement. Ship independently of Worker support;
+  include Linux self-linger authorization, macOS limited administrator steps,
+  --at-login fallback, and explicit boot/login status in this stage.
+- [ ] Complete the Worker stage of [autostart-services](openspec/changes/autostart-services/proposal.md).
+  Close when Worker install/status/restart/uninstall reuse the service lifecycle,
+  reconnect after user-session startup without manual environment exports,
+  preserve credentials and receipt state, and the getting-started guide
+  covers setup, logs and removal on Linux and macOS.
 - [ ] Replace the `HOMEBREW_TAP_TOKEN` used by the
   [Homebrew update workflow](.github/workflows/homebrew-bump.yml) with a
   GitHub App or a deploy key. Close before the current token expires on
