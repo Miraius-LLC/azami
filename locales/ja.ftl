@@ -52,7 +52,6 @@ cli-error-ledger-contains-secret = 台帳へ書き込む前に入力から認証
 cli-error-task-already-closed = この Task はすでに閉じられています。
 cli-error-task-not-found = 選択した Team にこの Task が見つかりません。
 cli-error-task-result-required = coordinator がこの Task を閉じるには、担当 Member が結果を記録する必要があります。
-cli-command-inbox = 届いた Task の通知を1ページ読み取ります。
 cli-option-as-member = ローカルの Worker が検証する Member を指定します。
 cli-option-member = 対象の Member を選びます。実行する席の指定ではありません。
 cli-option-summary = 依頼を受け取る Member が行う作業を説明します。

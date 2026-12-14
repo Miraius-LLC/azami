@@ -154,9 +154,6 @@ pub enum TaskCompletionError {
     Client(#[from] ClientError),
 }
 
-/// Failure to cancel a Task.
-pub type CancelTaskError = TaskCompletionError;
-
 fn unresolved_delivery(error: &ConnectError) -> Option<String> {
     use azami_protocol::azami::v1::UnresolvedDeliveryInput;
     if error.code != ErrorCode::FailedPrecondition
@@ -1550,7 +1547,7 @@ impl Client {
     pub async fn cancel_task(
         &self,
         request: CancelAssignmentRequest,
-    ) -> Result<CancelAssignmentResponse, CancelTaskError> {
+    ) -> Result<CancelAssignmentResponse, TaskCompletionError> {
         self.formation_unary(
             ReplayPolicy::Mutation,
             None,
