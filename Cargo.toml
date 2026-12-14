@@ -92,6 +92,11 @@ disallowed_methods = "deny"
 [profile.dev]
 debug = 1
 
+# Worker activation hashes whole executables, including large test builds.
+# Keep the portable SHA-256 backend practical on CPUs without SHA extensions.
+[profile.dev.package."sha2:0.11"]
+opt-level = 2
+
 [profile.dist]
 inherits = "release"
 lto = "thin"
