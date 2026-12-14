@@ -1,5 +1,6 @@
 //! Repository tasks: `cargo xtask check` runs the same checks as CI.
 
+mod command_surface;
 mod decisions;
 mod figures;
 mod git_environment;
@@ -78,9 +79,17 @@ fn main() -> ExitCode {
         args.next(),
     ) {
         (Some("trial"), None, None, None) => trial::run(),
+        (Some("check-command-surface"), None, None, None) => {
+            if command_surface::check(workspace_root()) {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
+        }
         (Some("check"), postgres @ (None | Some("--postgres")), None, None) => {
             let ok = (postgres.is_none() || check_postgres_test_targets())
                 && check_workspace()
+                && command_surface::check(workspace_root())
                 && check_figures(false)
                 && validate_openspec()
                 && run(&["fmt", "--all", "--check"])
@@ -166,6 +175,7 @@ fn main() -> ExitCode {
             eprintln!("usage: cargo xtask check [--postgres]");
             eprintln!("       cargo xtask release-workflow [--write]");
             eprintln!("       cargo xtask trial");
+            eprintln!("       cargo xtask check-command-surface");
             eprintln!("       cargo xtask figures [--write]");
             eprintln!("       cargo xtask decisions [--write]");
             eprintln!("       cargo xtask check-release-version <tag> <object>");
