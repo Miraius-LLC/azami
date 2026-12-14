@@ -6,6 +6,8 @@
 - [ ] 1.2 Inventory all public commands, selectors, JSON fields/enum values and error codes and record the explicit old/new mapping; verify each existing output fixture has a mapped or deliberately unchanged contract.
 - [ ] 1.3 Coordinate with show-run-member-status and confirm one owner for its projection, renderer and visibility tests; verify this change only adds entry-point selection and terminology.
 
+- [ ] 1.4 Implement the design's complete selector table as a shared argument contract; verify all team/member/task/pane/skills leaves, self defaults, zero/multiple/partial seats, cross-Team actor/target separation, explicit Operator mode, preserved bindings, and rejected positional forms. Update setup/recovery examples and JSON selected-context fixtures with the same candidate.
+
 ## 2. Rename behind frozen boundaries
 
 - [ ] 2.1 Rename live domain/application Run identifiers to Team and update CONTEXT.md and current architecture prose; verify frozen storage/transport DTOs remain explicit and historical records are untouched.
@@ -21,7 +23,7 @@
 
 - [ ] 3.5 Add the capability-gated active-Team directory RPC and CLI with bounded pagination; test all authority classes, cross-owner visibility, lifecycle, multiple Teams per Formation, failed pages and unsupported servers. Verify generated bindings and document the new shared-metadata boundary and authority-source selectors.
 
-- [ ] 3.6 After 1.1 resolves authorization, implement member coordinator [TEAM] and member list TEAM; verify cross-repository discovery, each authority class, target/actor separation, reserved-word parsing, coordinator target omission for unique/zero/multiple Teams, pinned bindings and information-disclosure cases against that policy.
+- [ ] 3.6 After 1.1 resolves authorization, implement member coordinator [--team TEAM] and member list [--team TEAM]; verify cross-repository discovery, each authority class, target/actor separation, named target parsing, coordinator/list target omission for unique/zero/multiple Teams, pinned bindings and information-disclosure cases against that policy.
 - [ ] 3.7 Align help with group-help-by-purpose using team/self and object-local report/inbox; verify English/Japanese root order, Member terminology, executable examples and rejection of obsolete root commands.
 
 ## 4. Integration

@@ -19,9 +19,17 @@ section keeps preparation visible without crowding routine work.
 - Name a read of the caller's own Member context `member self`, with no
   identity or target arguments. Resolve that context from the caller;
   ordinary global display options remain available.
-- A targeted Member read uses `member <member-id>`. This bounded read
-  exception selects the displayed Member, never the acting identity. It
-  shares the Team status projection and permissions; mutations retain verbs.
+- Use named selectors consistently: --team for the target Team, --as-member
+  for the verified actor, and --member for the target Member. --as-team selects
+  the actor's source Team when necessary; never confuse a target with authority.
+  Omitted context means the caller's own verified seat. Zero or multiple matching
+  seats stop with selection guidance; partial selectors must resolve uniquely.
+  Operator authority requires --operator and never substitutes for missing seats.
+  Discovery and offline guidance do not require selecting a seat. Compound seating
+  plans remain explicit operation data rather than actor selectors.
+- Inspect a Member with `member show --member ID`; omit the target for self.
+  Do not mix positional identity selectors with named selectors for the same
+  concept. The owning OpenSpec defines all command inputs and permitted modes.
 - Use Team for the coordinated execution of a Formation in public and domain
   vocabulary. The CLI object is `team`: `run` does not readily suggest the
   group of agents. Historical storage and wire names remain compatibility
@@ -43,7 +51,7 @@ owns the domain terminology change and its data and protocol implications.
 
 The [Team rename](../../openspec/changes/rename-run-to-team/proposal.md)
 owns its cutover, frozen data boundaries and targeted Member read. It also
-reserves `member coordinator [team]` and `member list <team>`; their access
+reserves `member coordinator [--team TEAM]` and `member list [--team TEAM]`; their access
 policy must be decided before implementation, independently of directory access.
 
 ## Alternatives
@@ -67,8 +75,7 @@ policy must be decided before implementation, independently of directory access.
   makes the Member scope explicit.
 - **Keep bare report and inbox for brevity.** Rejected: naming the object
   consistently makes navigation predictable. Inbox belongs to Member because
-  its incoming work spans Tasks; reports belong to Task. The explicit targeted
-  Member read above remains a read syntax, not a bare root operation.
+  its incoming work spans Tasks; reports belong to Task. Member inspection uses show, preserving the same object-and-verb shape.
 
 ## Consequences
 

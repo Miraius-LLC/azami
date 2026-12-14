@@ -38,7 +38,7 @@ Public schema-defined Run names SHALL become Team names, including run_id to tea
 - **AND** user-authored report text, numeric values and null semantics remain unchanged
 
 ### Requirement: Targeted Member visibility
-The CLI SHALL support member MEMBER_ID using the selected Team's authorized status projection. The target SHALL NOT select the acting identity. Coordinators and owning Operators can inspect currently seated Members; ordinary Members can inspect only themselves. Authority selection SHALL NOT fall back between Member and Operator modes.
+The CLI SHALL support member show --member MEMBER_ID using the selected Team's authorized status projection. The target SHALL NOT select the acting identity. Coordinators and owning Operators can inspect currently seated Members; ordinary Members can inspect only themselves. Authority selection SHALL NOT fall back between Member and Operator modes.
 
 #### Scenario: Ordinary Member requests another identity
 - **WHEN** an ordinary Member requests a different Member ID
@@ -51,7 +51,7 @@ The CLI SHALL support member MEMBER_ID using the selected Team's authorized stat
 - **AND** report-body redaction, cancellation, observation and ended-Team rules match the shared status policy
 
 #### Scenario: Literal reserved identifier
-- **WHEN** a target is named self and supplied after the argument terminator
+- **WHEN** a target is named self and supplied through --member
 - **THEN** the target read is used rather than self discovery
 
 ### Requirement: Honest compatibility limits
@@ -82,7 +82,7 @@ The system SHALL provide team list for all started, non-ended Teams on the confi
 Directory reads SHALL disclose their selected authority, enforce it server-side on every page and preserve bounded pagination without silent truncation. Unsupported servers SHALL return unsupported, not an empty or own-Team listing. Existing wire contracts SHALL remain unchanged by the additive directory capability.
 
 #### Scenario: Explicit coordinator source
-- **WHEN** team list uses --as-member and --team to select a coordinator seat
+- **WHEN** team list uses --as-member and --as-team to select a coordinator seat
 - **THEN** that Team supplies authority but does not filter directory rows
 - **AND** no Operator fallback occurs
 
@@ -108,7 +108,7 @@ The CLI SHALL expose task report and member inbox and reject the obsolete root r
 - **AND** the root inbox spelling is rejected
 
 ### Requirement: Reserved Team-scoped Member command shapes
-The planned Member discovery interface SHALL use member coordinator [TEAM] and member list TEAM. Their implementation SHALL wait for an explicit access policy defining authorized callers and visible fields. Directory permission alone SHALL NOT authorize either operation.
+The planned Member discovery interface SHALL use member coordinator [--team TEAM] and member list [--team TEAM]. Their implementation SHALL wait for an explicit access policy defining authorized callers and visible fields. Directory permission alone SHALL NOT authorize either operation.
 
 #### Scenario: Policy remains undecided
 - **WHEN** Team-scoped Member discovery authorization has not been approved
@@ -116,16 +116,45 @@ The planned Member discovery interface SHALL use member coordinator [TEAM] and m
 - **AND** no cross-Team Member disclosure is inferred from team list access
 
 ### Requirement: Coordinator lookup defaults to the caller's Team
-When coordinator omits its Team argument, the CLI SHALL use verified seat selection to resolve exactly one eligible Team. Zero seats or seats in multiple Teams SHALL stop with explicit-Team guidance without choosing a target. Resolution SHALL preserve binding checks and SHALL NOT grant authorization or trigger authority fallback.
+When coordinator or member list omits --team, the CLI SHALL use verified seat selection to resolve exactly one eligible Team. Zero seats or seats in multiple Teams SHALL stop with explicit-Team guidance without choosing a target. Resolution SHALL preserve binding checks and SHALL NOT grant authorization or trigger authority fallback.
 
 #### Scenario: Unique own Team
-- **WHEN** coordinator omits TEAM and verified seat selection resolves one Team
+- **WHEN** coordinator or member list omits --team and verified seat selection resolves one Team
 - **THEN** that Team becomes the displayed lookup target, subject to the approved access policy
 
 #### Scenario: Multiple Teams
-- **WHEN** coordinator omits TEAM and the caller has seats in multiple Teams
+- **WHEN** coordinator or member list omits --team and the caller has seats in multiple Teams
 - **THEN** it stops and asks the caller to specify TEAM rather than selecting one
 
 #### Scenario: No seat
-- **WHEN** coordinator omits TEAM and no verified seat exists
+- **WHEN** coordinator or member list omits --team and no verified seat exists
 - **THEN** it stops with selection guidance and does not look up an arbitrary Team
+
+### Requirement: Consistent actor and target selectors
+Seated agent commands SHALL default to the caller's verified seat. --team SHALL select the target Team, --as-member the actor, --as-team the source Team, and --member the target Member. Zero or multiple matching seats SHALL stop with guidance. Targets SHALL NOT select authority. Supported Operator actions SHALL require explicit --operator without fallback.
+
+#### Scenario: Partial actor selection
+- **WHEN** explicit actor selectors leave exactly one verified seat
+- **THEN** missing actor context is filled from that seat and its binding is preserved through execution
+- **AND** zero or multiple matches stop without executing the operation
+
+#### Scenario: Target cannot select actor
+- **WHEN** a caller supplies --member while their own seat remains ambiguous
+- **THEN** the command stops with actor-selection guidance instead of acting as that target
+
+#### Scenario: Defaults and explicit authority
+- **WHEN** a seated command omits target selectors after resolving a unique actor
+- **THEN** supported Team and Member targets default to that actor's own context
+- **AND** missing seats never cause an Operator fallback
+
+### Requirement: Uniform command argument forms
+The CLI SHALL use member show --member for a targeted read, --team for Team-scoped Member lookup, and --task for Task selection including repeated --task for wait. It SHALL reject superseded positional identity forms. Discovery, offline skills, explicit seating plans and all-Team directory scope SHALL retain the exceptions documented in the command table.
+
+#### Scenario: Member lookup scope
+- **WHEN** member coordinator or member list omits --team
+- **THEN** it uses the unique own-seat default without widening its authorization
+
+#### Scenario: Global directory and offline guidance
+- **WHEN** team list is invoked with --team as a filter
+- **THEN** it rejects that selector and explains --as-team for actor selection
+- **AND** skills show and member self remain usable without selecting a unique seat
