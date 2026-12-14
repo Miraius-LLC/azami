@@ -310,5 +310,12 @@ old running build and connection diagnostics before resuming. When returning
 to v0.0.2, leave the service uninstalled and start only its foreground Worker
 with the saved socket/config (`azami worker`, without `start`); v0.0.2 cannot
 install a login service. See [return to a foreground Worker](../worker-service.md#return-to-a-foreground-worker).
-New `task:` IDs remain stored identities;
-old create retries cannot be assumed to recover new-prefix results.
+
+Tasks created by the newer version remain readable by the older version,
+with their stored `task:` IDs unchanged. Readability does not imply that
+creation retries work across rollback: repeating the creation with the same
+command ID and input on the older version returns `ledger_command_conflict`.
+If this happens, do not create a new command ID or submit replacement work.
+Inspect the recorded Run state and Task history with that version's read
+commands to confirm whether the Task already exists before taking further
+action.

@@ -3707,6 +3707,60 @@ mod worker_connection {
         assert!(wrong_pane.stdout.is_empty(), "{wrong_pane:?}");
         assert_eq!(before_read, operator_status().await);
 
+        // Execute the exact command delivered by the Worker, including its quoting.
+        // A shell function routes the public executable name to this test binary.
+        let delivery_report = delivered
+            .lines()
+            .find_map(|line| line.strip_prefix("Report (stdin): "))
+            .unwrap();
+        let script = format!("azami() {{ \"$AZAMI_TEST_BINARY\" \"$@\"; }}\n{delivery_report}");
+        let mut shell = std::process::Command::new("/bin/sh");
+        shell
+            .env_clear()
+            .current_dir(&fixture.directory.0)
+            .env("AZAMI_TEST_BINARY", env!("CARGO_BIN_EXE_azami"))
+            .env("XDG_CONFIG_HOME", fixture.directory.0.join("xdg"))
+            .env("XDG_DATA_HOME", fixture.directory.0.join("data"))
+            .env("HERDR_PANE_ID", "review-pane")
+            .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
+            .args(["-c", &script])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let sent = tokio::task::spawn_blocking(move || {
+            let mut child = shell.spawn().unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(b"Verified the delivered report command")
+                .unwrap();
+            child.wait_with_output().unwrap()
+        })
+        .await
+        .unwrap();
+        assert!(sent.status.success(), "{sent:?}");
+        let recorded = invoke(
+            "lead-pane",
+            &[
+                "task",
+                "reports",
+                "task:assign-fixture",
+                "--run",
+                run,
+                "--as-member",
+                "leader",
+            ],
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(recorded.status.success(), "{recorded:?}");
+        assert!(
+            String::from_utf8_lossy(&recorded.stdout)
+                .contains("Verified the delivered report command")
+        );
+
         let unauthorized = close("review-pane", "reviewer").await.unwrap();
         assert!(!unauthorized.status.success(), "{unauthorized:?}");
         assert!(unauthorized.stdout.is_empty(), "{unauthorized:?}");

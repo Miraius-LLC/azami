@@ -155,6 +155,7 @@ cli-example =
       azami pane list --help
       azami run start --help
       azami task create --help
+    For Herdr and hooks preparation, see docs/getting-started.md.
 cli-example-task-create =
     Examples:
       azami task create --run run-1 --as-member lead --member reviewer \

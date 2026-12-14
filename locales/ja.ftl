@@ -155,6 +155,7 @@ cli-example =
       azami pane list --help
       azami run start --help
       azami task create --help
+    Herdr と hooks の準備は docs/getting-started.md を参照してください。
 cli-example-task-create =
     使用例:
       azami task create --run run-1 --as-member lead --member reviewer \
