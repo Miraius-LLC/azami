@@ -102,9 +102,10 @@ impl<W: NoticeSink> WorkerNotices<W> {
         } else {
             work.await
         };
-        let deadline = std::time::Instant::now() + crate::worker_output::EXIT_BUDGET;
+        let completed = std::time::Instant::now();
+        let deadline = completed + crate::worker_output::EXIT_BUDGET;
         #[cfg(all(test, unix))]
-        crate::worker_output::process_tests::mark("transport-cleaned");
+        crate::worker_output::process_tests::mark_at("transport-cleaned", completed);
         // Only the stopping notice may survive transport completion.
         let pending = self.pending.take();
         if self.stopping.get()

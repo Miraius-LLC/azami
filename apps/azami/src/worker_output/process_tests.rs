@@ -6,7 +6,7 @@ use rustix::{
     fs::{OFlags, fcntl_getfl, fcntl_setfl},
     process::{Pid, Signal, kill_process},
 };
-use std::{fs::File, os::unix::net::UnixDatagram, path::Path, process::Stdio, time::SystemTime};
+use std::{fs::File, os::unix::net::UnixDatagram, path::Path, process::Stdio, sync::OnceLock};
 use tokio::{
     io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
     net::{TcpListener, TcpStream},
@@ -20,17 +20,29 @@ const CONTROL: &str = "AZAMI_TEST_DIAGNOSTIC_CONTROL";
 const CHILD: &str = "worker_output::process_tests::invocation_child";
 const LIMIT: Duration = Duration::from_secs(8);
 const EXIT_TOLERANCE: Duration = Duration::from_millis(150);
+#[cfg(target_os = "macos")]
+const MANAGED_WRITER_DELAY: Duration = Duration::from_millis(250);
 
 pub(crate) fn mark(label: &str) {
+    mark_at(label, Instant::now());
+}
+
+pub(crate) fn mark_at(label: &str, now: Instant) {
+    static EPOCH: OnceLock<Instant> = OnceLock::new();
     if let Some(path) = std::env::var_os(CONTROL) {
+        let elapsed = now.duration_since(*EPOCH.get_or_init(|| now));
         let socket = UnixDatagram::unbound().unwrap();
         socket.set_nonblocking(true).unwrap();
-        let now = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .unwrap();
         socket
-            .send_to(format!("{label} {}", now.as_nanos()).as_bytes(), path)
+            .send_to(format!("{label} {}", elapsed.as_nanos()).as_bytes(), path)
             .unwrap();
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn delay_managed_writer_if_requested() {
+    if std::env::var_os("AZAMI_TEST_DIAGNOSTIC_DELAY_WRITER").is_some() {
+        thread::sleep(MANAGED_WRITER_DELAY);
     }
 }
 
@@ -125,40 +137,53 @@ fn command(home: &Path, origin: &str, control: &Path) -> Command {
     child
 }
 
-async fn marker(socket: &tokio::net::UnixDatagram, expected: &str) -> u128 {
-    let mut buffer = [0; 128];
-    loop {
-        let len = timeout(LIMIT, socket.recv(&mut buffer))
-            .await
-            .unwrap_or_else(|_| panic!("missing control marker: {expected}"))
-            .unwrap();
-        let message = std::str::from_utf8(&buffer[..len]).unwrap();
-        let (label, timestamp) = message.split_once(' ').unwrap();
-        assert_ne!(
-            label, "after-write",
-            "writer progressed on an undrained pipe"
-        );
-        if label == expected {
-            return timestamp.parse().unwrap();
-        }
-    }
+async fn marker(socket: &tokio::net::UnixDatagram, expected: &str) -> Duration {
+    wait_for_marker(socket, expected, true).await
 }
 
-async fn check_exit(child: &mut Child, cleaned: u128, started: Instant, code: i32) {
+async fn wait_for_marker(
+    socket: &tokio::net::UnixDatagram,
+    expected: &str,
+    writer_blocked: bool,
+) -> Duration {
+    timeout(LIMIT, async {
+        let mut buffer = [0; 128];
+        loop {
+            let len = socket.recv(&mut buffer).await.unwrap();
+            let message = std::str::from_utf8(&buffer[..len]).unwrap();
+            let (label, timestamp) = message.split_once(' ').unwrap();
+            assert!(
+                !writer_blocked || label != "after-write",
+                "writer progressed on an undrained pipe"
+            );
+            if label == expected {
+                return Duration::from_nanos(timestamp.parse().unwrap());
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("missing control marker: {expected}"))
+}
+
+async fn check_exit(
+    child: &mut Child,
+    control: &tokio::net::UnixDatagram,
+    cleaned: Duration,
+    started: Instant,
+    code: i32,
+) {
+    let returned = marker(control, "invocation-returned").await;
     assert_eq!(
         timeout(LIMIT, child.wait()).await.unwrap().unwrap().code(),
         Some(code)
     );
-    let now = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap();
-    let after_cleanup = Duration::from_nanos(u64::try_from(now.as_nanos() - cleaned).unwrap());
+    let after_cleanup = returned.checked_sub(cleaned).unwrap();
     assert!(
         after_cleanup <= EXIT_BUDGET + EXIT_TOLERANCE,
-        "cleanup-to-exit: {after_cleanup:?}"
+        "cleanup-to-return: {after_cleanup:?}"
     );
     eprintln!(
-        "cleanup-to-exit: {after_cleanup:?}, trigger-to-exit: {:?}",
+        "cleanup-to-return: {after_cleanup:?}, trigger-to-exit: {:?}",
         started.elapsed()
     );
 }
@@ -388,7 +413,7 @@ async fn full_shared_pipe_preserves_worker_progress_and_success_exit() {
     )
     .unwrap();
     let cleaned = marker(&control, "transport-cleaned").await;
-    check_exit(&mut child, cleaned, signaled, 0).await;
+    check_exit(&mut child, &control, cleaned, signaled, 0).await;
 }
 
 #[tokio::test]
@@ -429,7 +454,7 @@ async fn full_shared_pipe_or_stderr_lock_preserves_operational_failure_exit() {
         }
         .report()
         .exit_code;
-        check_exit(&mut child, cleaned, started, i32::from(expected)).await;
+        check_exit(&mut child, &control, cleaned, started, i32::from(expected)).await;
     }
 }
 
@@ -480,5 +505,59 @@ async fn draining_pipe_preserves_operational_failure_json() {
     assert_eq!(
         output.status.code(),
         Some(i32::from(failure.report().exit_code))
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn managed_log_drop_spends_only_the_remaining_worker_output_budget() {
+    let root = tempfile::tempdir_in("/tmp").unwrap();
+    let control_path = root.path().join("control");
+    let control = tokio::net::UnixDatagram::bind(&control_path).unwrap();
+    let (origin, mut events, _peer) = peer(true).await;
+    let mut child = command(root.path(), &origin, &control_path)
+        .env("AZAMI_TEST_DIAGNOSTIC_MANAGED", "1")
+        .env("AZAMI_TEST_DIAGNOSTIC_DELAY_WRITER", "1")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+
+    marker(&control, "child-ready").await;
+    control
+        .send_to(b"go", control_path.with_extension("go"))
+        .await
+        .unwrap();
+    failed_handshake(&mut events).await.send(()).unwrap();
+    let cleaned = wait_for_marker(&control, "transport-cleaned", false).await;
+    let written = wait_for_marker(&control, "after-write", false).await;
+    let drain_started = wait_for_marker(&control, "managed-drain", false).await;
+    let returned = wait_for_marker(&control, "invocation-returned", false).await;
+
+    let writer_time = written.checked_sub(cleaned).unwrap();
+    let drain_start = drain_started.checked_sub(cleaned).unwrap();
+    let total = returned.checked_sub(cleaned).unwrap();
+    assert!(writer_time >= MANAGED_WRITER_DELAY, "{writer_time:?}");
+    assert!(
+        drain_start >= writer_time && drain_start < EXIT_BUDGET,
+        "{drain_start:?}"
+    );
+    // The downstream completion sender remains alive without sending. Returning
+    // early would skip the remaining wait. Starting a new budget could take
+    // at least 750 ms, beyond the 650 ms upper bound including tolerance.
+    assert!(
+        (EXIT_BUDGET..=EXIT_BUDGET + EXIT_TOLERANCE).contains(&total),
+        "cleanup-to-return: {total:?}, managed drain started at {drain_start:?}"
+    );
+
+    let expected = Failure::Worker {
+        error: azami_client::ClientError::RemoteAuthenticationRejected,
+        retry_command: None,
+    }
+    .report()
+    .exit_code;
+    assert_eq!(
+        timeout(LIMIT, child.wait()).await.unwrap().unwrap().code(),
+        Some(i32::from(expected))
     );
 }

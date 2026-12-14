@@ -133,6 +133,8 @@ impl WorkerOutput {
         self.start_with(|stream, bytes| {
             #[cfg(all(test, unix))]
             process_tests::mark("before-write");
+            #[cfg(all(test, target_os = "macos"))]
+            process_tests::delay_managed_writer_if_requested();
             let result = match stream {
                 Stream::Stderr => io::stderr().lock().write_all(bytes),
                 Stream::Stdout => io::stdout().lock().write_all(bytes),

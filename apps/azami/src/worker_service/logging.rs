@@ -212,6 +212,8 @@ impl Drop for LogGuard {
         // disk threads: a child holding a pipe or stuck disk has a fixed budget.
         let _ = rustix::stdio::dup2_stdout(&self.null);
         let _ = rustix::stdio::dup2_stderr(&self.startup);
+        #[cfg(test)]
+        crate::worker_output::process_tests::mark("managed-drain");
         finish(&self.completed, deadline);
     }
 }
@@ -223,7 +225,9 @@ pub(crate) fn start_from_environment() -> Result<Option<LogGuard>, Error> {
         // Owned only by the disposable process, like a stalled disk thread.
         thread::spawn(move || {
             let _done = done;
-            thread::park();
+            loop {
+                thread::park();
+            }
         });
         return Ok(Some(LogGuard {
             startup: tempfile::tempfile().unwrap(),
