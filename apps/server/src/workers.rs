@@ -372,6 +372,7 @@ impl WorkerTransport {
             })?
     }
 
+    #[tracing::instrument(name = "member_entry_auth", level = "trace", skip_all)]
     pub(crate) async fn authenticate_member(
         &self,
         headers: &HeaderMap,

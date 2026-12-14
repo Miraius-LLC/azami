@@ -1,0 +1,16 @@
+task create: successful, marker=task:count-task
+task write: successful, marker=report:count-report
+task read: successful, marker=Marker
+task list: successful, marker=task:count-task
+member show: successful, marker=reviewer
+team show: successful, marker=run:member-cli
+team show --operator: successful, marker=run:member-cli
+task wait: successful, marker=report:count-report
+task create: successful, marker=task:count-task
+task write: successful, marker=report:count-report
+task read: successful, marker=Marker
+task list: successful, marker=task:count-task
+member show: successful, marker=reviewer
+team show: successful, marker=run:member-cli
+team show --operator: successful, marker=run:member-cli
+task wait: successful, marker=report:count-report

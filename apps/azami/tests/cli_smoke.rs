@@ -3232,6 +3232,212 @@ mod worker_connection {
 
     #[cfg(unix)]
     #[tokio::test]
+    #[ignore = "requires a dedicated disposable PostgreSQL database supplied by CI"]
+    async fn postgres_member_cli_round_trip_budget() {
+        postgres_member_cli_round_trip_fixture("AZAMI_TEST_POSTGRES_ROUND_TRIPS_URL", 0).await;
+        postgres_member_cli_round_trip_fixture("AZAMI_TEST_POSTGRES_ROUND_TRIPS_MANY_TEAMS_URL", 9)
+            .await;
+    }
+
+    #[cfg(unix)]
+    async fn postgres_member_cli_round_trip_fixture(
+        database_variable: &'static str,
+        ended_teams: u8,
+    ) {
+        use tracing_subscriber::prelude::*;
+
+        let database_url = azami_storage::test_postgres_url(database_variable)
+            .expect("CI must supply a separate round-trip database");
+        let sql = SqlExchanges::default();
+        let subscriber = tracing_subscriber::registry().with(sql.clone());
+        // The server and its request tasks share this test's current-thread runtime.
+        let _subscriber = tracing::subscriber::set_default(subscriber);
+        member_report_contract(
+            ServerFixture::with_database_url("postgres-round-trips", Some(&database_url)),
+            Addition::Count { ended_teams },
+        )
+        .await;
+        sql.check();
+    }
+
+    #[cfg(unix)]
+    #[derive(Clone, Default)]
+    struct SqlExchanges(std::sync::Arc<std::sync::Mutex<Vec<CommandSql>>>);
+
+    #[cfg(unix)]
+    struct CommandSql {
+        command: String,
+        entry: SqlPhaseCounts,
+        body: SqlPhaseCounts,
+    }
+
+    #[cfg(unix)]
+    #[derive(Default)]
+    struct SqlPhaseCounts {
+        statements: usize,
+        commits: usize,
+        rollbacks: usize,
+    }
+
+    #[cfg(unix)]
+    impl SqlPhaseCounts {
+        fn successful_exchanges(&self) -> usize {
+            assert_eq!(self.rollbacks, 0);
+            // The PostgreSQL driver queues BEGIN outside the SQLx query logger.
+            // On this successful path, each logged COMMIT had one BEGIN.
+            self.statements + 2 * self.commits
+        }
+    }
+
+    #[cfg(unix)]
+    impl SqlExchanges {
+        fn start(&self, command: &str) {
+            self.0.lock().unwrap().push(CommandSql {
+                command: command.into(),
+                entry: SqlPhaseCounts::default(),
+                body: SqlPhaseCounts::default(),
+            });
+        }
+
+        fn check(&self) {
+            let counts = self.0.lock().unwrap();
+            let budgets = [
+                ("task create", 32, 9),
+                ("task write", 27, 9),
+                ("task read", 20, 9),
+                ("task list", 19, 8),
+                ("member show", 19, 8),
+                ("team show", 19, 8),
+                ("team show --operator", 1, 1),
+                ("task wait", 20, 9),
+            ];
+            assert_eq!(counts.len(), budgets.len());
+            for (count, (command, statements, commits)) in counts.iter().zip(budgets) {
+                assert_eq!(count.command, command);
+                let entry = count.entry.successful_exchanges();
+                let body = count.body.successful_exchanges();
+                let actual_statements = count.entry.statements + count.body.statements;
+                let actual_commits = count.entry.commits + count.body.commits;
+                eprintln!(
+                    "{command}: {entry} entry + {body} body; BEGIN/statement/COMMIT = [{actual_commits}, {actual_statements}, {actual_commits}]"
+                );
+                assert_eq!(entry + body, actual_statements + 2 * actual_commits);
+                assert_eq!(actual_statements, statements, "{command} statements");
+                assert_eq!(actual_commits, commits, "{command} commits");
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    impl<S> tracing_subscriber::Layer<S> for SqlExchanges
+    where
+        S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
+    {
+        fn on_new_span(
+            &self,
+            attrs: &tracing::span::Attributes<'_>,
+            id: &tracing::Id,
+            ctx: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            if attrs.metadata().name() != "ledger_api" {
+                return;
+            }
+            let mut fields = SqlFields::default();
+            attrs.record(&mut fields);
+            if !fields.worker_heartbeat {
+                ctx.span(id)
+                    .unwrap()
+                    .extensions_mut()
+                    .insert(CommandRequest {
+                        entry: fields.command_entry,
+                    });
+            }
+        }
+
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            ctx: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            if event.metadata().target() != "sqlx::query" {
+                return;
+            }
+            let Some(mut scope) = ctx.event_scope(event) else {
+                return;
+            };
+            let mut member_auth = false;
+            let Some(request_entry) = scope.find_map(|span| {
+                member_auth |= span.name() == "member_entry_auth";
+                span.extensions()
+                    .get::<CommandRequest>()
+                    .map(|request| request.entry)
+            }) else {
+                return;
+            };
+            let mut fields = SqlFields::default();
+            event.record(&mut fields);
+            if let Some(kind) = fields.statement
+                && let Some(command) = self.0.lock().unwrap().last_mut()
+            {
+                let counts = if request_entry || member_auth {
+                    &mut command.entry
+                } else {
+                    &mut command.body
+                };
+                match kind {
+                    Statement::Commit => counts.commits += 1,
+                    Statement::Rollback => counts.rollbacks += 1,
+                    Statement::Other => counts.statements += 1,
+                }
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    struct CommandRequest {
+        entry: bool,
+    }
+
+    #[cfg(unix)]
+    enum Statement {
+        Commit,
+        Rollback,
+        Other,
+    }
+
+    #[cfg(unix)]
+    #[derive(Default)]
+    struct SqlFields {
+        worker_heartbeat: bool,
+        command_entry: bool,
+        statement: Option<Statement>,
+    }
+
+    #[cfg(unix)]
+    impl tracing::field::Visit for SqlFields {
+        fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
+
+        fn record_bool(&mut self, field: &tracing::field::Field, value: bool) {
+            match field.name() {
+                "worker_heartbeat" => self.worker_heartbeat = value,
+                "command_entry" => self.command_entry = value,
+                _ => {}
+            }
+        }
+
+        fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+            if field.name() == "summary" {
+                self.statement = Some(match value.split_whitespace().next() {
+                    Some("COMMIT") => Statement::Commit,
+                    Some("ROLLBACK") => Statement::Rollback,
+                    _ => Statement::Other,
+                });
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn member_add_rejects_legacy_intent_without_duplicate_members() {
         member_report_contract(ServerFixture::new("legacy-member-add"), Addition::Legacy).await;
     }
@@ -3248,6 +3454,7 @@ mod worker_connection {
         Vacant,
         Legacy,
         New,
+        Count { ended_teams: u8 },
     }
 
     #[cfg(unix)]
@@ -3539,6 +3746,176 @@ mod worker_connection {
         .unwrap();
         assert!(start.status.success(), "{start:?}");
         let run = "run:member-cli";
+        if let Addition::Count { ended_teams } = addition {
+            for index in 0..ended_teams {
+                let start_id = format!("ended-fixture-{index}");
+                let ended_team = format!("run:{start_id}");
+                let close_id = format!("close-fixture-{index}");
+                let started = invoke(
+                    "lead-pane",
+                    &[
+                        "team",
+                        "create",
+                        "--operator",
+                        "--formation",
+                        "formation.toml",
+                        "--command-id",
+                        &start_id,
+                        "--seat",
+                        "lead=leader@lead",
+                        "--seat",
+                        "review=reviewer@review",
+                    ],
+                    None,
+                )
+                .await
+                .unwrap();
+                assert!(started.status.success(), "{started:?}");
+                let closed = invoke(
+                    "lead-pane",
+                    &[
+                        "team",
+                        "close",
+                        "--operator",
+                        "--team",
+                        &ended_team,
+                        "--command-id",
+                        &close_id,
+                    ],
+                    None,
+                )
+                .await
+                .unwrap();
+                assert!(closed.status.success(), "{closed:?}");
+            }
+            let mut offers = worker.subscribe_deliveries().await.unwrap();
+            // Obtain the same collector installed on this test's dispatcher.
+            let sql = tracing::dispatcher::get_default(|dispatcher| {
+                dispatcher.downcast_ref::<SqlExchanges>().unwrap().clone()
+            });
+            let commands: [(&str, &str, &[&str], Option<&str>); 8] = [
+                (
+                    "task create",
+                    "lead-pane",
+                    &[
+                        "task",
+                        "create",
+                        "--team",
+                        run,
+                        "--member",
+                        "reviewer",
+                        "--summary",
+                        "Inspect the fixture",
+                        "--acceptance",
+                        "Report the marker",
+                        "--command-id",
+                        "count-task",
+                    ],
+                    None,
+                ),
+                (
+                    "task write",
+                    "review-pane",
+                    &[
+                        "task",
+                        "write",
+                        "--team",
+                        run,
+                        "--task",
+                        "task:count-task",
+                        "--kind",
+                        "result",
+                        "--command-id",
+                        "count-report",
+                    ],
+                    Some("Marker"),
+                ),
+                (
+                    "task read",
+                    "lead-pane",
+                    &["task", "read", "--team", run, "--task", "task:count-task"],
+                    None,
+                ),
+                (
+                    "task list",
+                    "review-pane",
+                    &["task", "list", "--team", run],
+                    None,
+                ),
+                ("member show", "review-pane", &["member", "show"], None),
+                (
+                    "team show",
+                    "lead-pane",
+                    &["team", "show", "--team", run],
+                    None,
+                ),
+                (
+                    "team show --operator",
+                    "lead-pane",
+                    &["team", "show", "--team", run, "--operator"],
+                    None,
+                ),
+                (
+                    "task wait",
+                    "lead-pane",
+                    &[
+                        "task",
+                        "wait",
+                        "task:count-task",
+                        "--team",
+                        run,
+                        "--timeout",
+                        "3",
+                    ],
+                    None,
+                ),
+            ];
+            for (name, pane, args, body) in commands {
+                sql.start(name);
+                let output = invoke(pane, args, body).await.unwrap();
+                assert!(output.status.success(), "{name}: {output:?}");
+                let expected = match name {
+                    "task create" | "task list" => "task:count-task",
+                    "task write" | "task wait" => "report:count-report",
+                    "task read" => "Marker",
+                    "member show" => "reviewer",
+                    "team show" | "team show --operator" => run,
+                    _ => unreachable!("fixture must specify its expected output"),
+                };
+                let decoded: serde_json::Value =
+                    serde_json::from_slice(&output.stdout).expect("valid CLI success JSON");
+                let result = decoded.get("result").expect("CLI success result");
+                assert!(
+                    result.to_string().contains(expected),
+                    "{name}: expected marker {expected} in {result}"
+                );
+                eprintln!("fixture outcome {name}: successful, marker={expected}");
+                if name == "task create" {
+                    let offer = timeout(Duration::from_secs(2), offers.receive())
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(offer.delivery_id, "delivery:count-task");
+                    let ledger = azami_storage::Storage::connect(&fixture.database_url)
+                        .await
+                        .unwrap();
+                    let history = ledger
+                        .read_run_events(&azami_formation::RunId(run.into()))
+                        .await
+                        .unwrap();
+                    assert!(history.iter().any(|event| matches!(
+                        &event.entry.event.transition,
+                        azami_formation::RunTransition::ReserveFencedDeliveryOffer { delivery, .. }
+                            if delivery.0 == offer.delivery_id
+                    )));
+                }
+            }
+            heartbeat.finish().await;
+            server.abort();
+            assert!(server.await.unwrap_err().is_cancelled());
+            return;
+        }
         let source_ledger = azami_storage::Storage::connect(&fixture.database_url)
             .await
             .unwrap();

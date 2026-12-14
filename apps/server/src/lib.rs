@@ -39,6 +39,7 @@ use subtle::ConstantTimeEq as _;
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tokio::time::{Instant, timeout};
+use tracing::Instrument as _;
 
 use config::{DEFAULT_DATABASE_URL, TokenHash, TokenHashes};
 
@@ -185,7 +186,21 @@ async fn require_current_reader(
     if !reader.is_current() {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
-    Ok(next.run(request).await)
+    use azami_protocol::azami::v1 as wire;
+    let procedure = request.uri().path();
+    let command_entry = [
+        wire::HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure,
+        wire::WORKER_SERVICE_DISCOVER_MEMBER_SEATS_SPEC.procedure,
+        wire::WORKER_SERVICE_PREPARE_MEMBER_CREDENTIAL_SPEC.procedure,
+        wire::WORKER_SERVICE_EXCHANGE_MEMBER_CREDENTIAL_SPEC.procedure,
+    ]
+    .contains(&procedure);
+    let span = tracing::trace_span!(
+        "ledger_api",
+        command_entry,
+        worker_heartbeat = procedure == wire::WORKER_SERVICE_WORKER_HEARTBEAT_SPEC.procedure
+    );
+    Ok(next.run(request).instrument(span).await)
 }
 
 async fn renew_ledger_reader(reader: &LedgerReaderLease) -> io::Result<()> {

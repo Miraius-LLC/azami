@@ -2,7 +2,7 @@
 
 ## 1. Baseline and shared policy
 
-- [ ] 1.1 Pin the baseline and fixtures from the PostgreSQL count record,
+- [x] 1.1 Pin the baseline and fixtures from the PostgreSQL count record,
   including one and ten Teams. Move counting to one storage execution
   boundary shared by both entry RPCs and the command body. Verify that an
   extra non-history awaited query changes the real CLI invocation count
