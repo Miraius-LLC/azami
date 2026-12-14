@@ -86,6 +86,13 @@ uncertain execution is distinct from capability absence. Issuer-local
 proof from a replaced process is unusable. Retry with fresh proof and
 the original intent where it is known.
 
+Add Prepare and Execute to the existing `WorkerService`. Its method
+dispatcher gives preceding Servers an explicit unsupported-method
+response. Confirm capability absence with the existing authenticated
+Handshake after Unimplemented. Authentication failures retain their
+meaning. Current peers use the preparation response for negotiation
+and dispatch in the second RPC.
+
 Land shared entry before the optional batched wait capability. The
 issuing Server advertises support and maximum visits in the shared
 prepare response. Existing peers retain singleton reads. Renegotiate

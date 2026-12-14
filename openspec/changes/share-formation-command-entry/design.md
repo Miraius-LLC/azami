@@ -256,6 +256,15 @@ cannot recover a possibly dispatched implicit target, keep the result
 unknown until original inputs are available. Batch wait support and limits
 can differ between Servers and must be refreshed on renewal.
 
+Expose Prepare and Execute as additive methods on the existing
+`WorkerService`. The preceding Server already routes unknown methods
+under this service to the RPC dispatcher, so Prepare can return
+Unimplemented without selecting the API's authentication fallback.
+After Unimplemented, confirm the missing capability with the existing
+authenticated Handshake. An authentication refusal remains an
+authentication failure. Current peers negotiate in the Prepare response
+and use two RPCs for one command.
+
 Before rollout or rollback, retain the preceding compatible binary
 and a restorable deployment configuration and Ledger backup using the
 [existing Server procedure](../../../docs/operations/server.md).

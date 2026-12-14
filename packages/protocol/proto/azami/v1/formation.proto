@@ -73,6 +73,13 @@ service WorkerService {
   // Read active seats for the authenticated Worker and verified local binding.
   // Requires worker.member_identity; does not mint credentials.
   rpc DiscoverMemberSeats(DiscoverMemberSeatsRequest) returns (DiscoverMemberSeatsResponse);
+
+  // Prepare a scoped Formation command. Success carries single-use proof in
+  // the sensitive Azami-Formation-Preparation header.
+  rpc PrepareFormationEntry(PrepareFormationEntryRequest) returns (PrepareFormationEntryResponse);
+
+  // Admit one prepared Formation read or write against current authority.
+  rpc ExecuteFormationEntry(ExecuteFormationEntryRequest) returns (ExecuteFormationEntryResponse);
 }
 
 message BeginDeliveryInputRequest {
@@ -1228,16 +1235,6 @@ message ListActiveTeamsResponse {
   repeated ActiveTeam teams = 1;
   // Empty means the current live listing has no further rows.
   string next_page_token = 2;
-}
-// Versioned preparation and dispatch, independent of legacy WorkerService.
-service FormationEntryService {
-
-  // Prepare a scoped Formation command. Success carries single-use proof in
-  // the sensitive Azami-Formation-Preparation header.
-  rpc PrepareFormationEntry(PrepareFormationEntryRequest) returns (PrepareFormationEntryResponse);
-
-  // Admit one prepared Formation read or write against current authority.
-  rpc ExecuteFormationEntry(ExecuteFormationEntryRequest) returns (ExecuteFormationEntryResponse);
 }
 
 // Routes in the v1 shared Formation entry contract. Other Formation RPCs
