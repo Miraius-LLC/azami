@@ -51,7 +51,8 @@ into it. Adding colleagues must not disguise a cross-Team work migration.
    uses the same member add verb with explicit Role-and-pane pairs. Commit the
    Roles and initial seats together as versioned facts and preserve the original
    Formation snapshot, coordinator authority and current Tasks. The command
-   syntax and acceptance cases are owned by the Stage B design.
+   syntax and acceptance cases are owned by the Stage B design. Replaying a
+   Stage B command requires current write authority and the original actor.
 5. Stage B reuses ADR 0005's existing reader-lease registry and monotonic
    Event kind/version activation. An incompatible live reader prevents new
    Role facts from being activated or written. Check the gate inside the same
@@ -59,7 +60,9 @@ into it. Adding colleagues must not disguise a cross-Team work migration.
    command results and existing work unchanged. After incompatible readers
    retire or expire and compatible readers permit activation, old readers
    cannot be admitted again, even before the first new Event or after all
-   readers retire. Protocol capability negotiation does not replace this
+   readers retire. Registration can activate the version at startup before
+   any Role addition. After activation, recovery on that Ledger requires a
+   compatible reader. Protocol capability negotiation does not replace this
    storage gate. Introduce a new mechanism only for a demonstrated
    gap in the existing registry; none is required by this decision.
 6. Operator-only Worker enrollment/revocation and input-abandonment remain

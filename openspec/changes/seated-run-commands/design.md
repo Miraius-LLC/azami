@@ -37,24 +37,66 @@ A caller with multiple seats must resolve a unique eligible actor before writing
 Each new Role has the existing Role shape (an ID). Reject invalid or duplicate
 Role IDs, any existing effective Role (even if vacant), reuse of a pane, and
 stale or ambiguous targets. Keep coordinator authority pinned to the original
-coordinator Role. Deleting or moving a Member does not delete its effective Role. Preserve original Formation TOML/digest and start
+coordinator Role. Deleting or moving a Member does not delete its effective Role.
+Preserve original Formation TOML/digest and start
 facts; derive effective Roles from the original definition plus additive
 Events. The Formation file on disk is not rewritten, so a later independent
 Team still uses its submitted definition. Team show/picker output must
 identify original versus added Roles without confusing an effective view
 with the original digest.
 
-Use one capability-gated additive command for Roles plus seats. Proposed Event name `run_roles_added`
-is new, not a rename of stored events. Its payload records ordered Role IDs,
-actor, command identity and the validated seating batch association. Validate
-all changes, bindings, command replay and current coordinator authority in the
-same storage transaction. Old Teams with no additions replay identically.
+### Recorded command and retry authority
 
-Audit every use of start.definition.roles: picker construction, authorization,
-seating ordering/revision, Member discovery, and replay must use effective
-Roles where appropriate, while original start facts remain immutable. Define
-an explicit storage compatibility policy before writing the new Event; do not
-invent a generation bump or a second gate when the existing registry suffices.
+Write exactly two contiguous events under one command range and transaction:
+
+1. `run_roles_added` v1 is the Stage B acceptance header at `first_sequence`.
+   Its versioned payload carries the ordered Role IDs and the canonical Stage B
+   intent digest over the operation/version, Team and ordered Role/label pairs.
+   Its actor metadata records the original authenticated member, Role and
+   pane/session binding, or the explicit owning Operator identity. Persist the
+   command ID on both events. Keep the existing Stage A header and intent bytes.
+2. `SeatingPlanApplied` at `last_sequence` carries the resolved Role/Member
+   allocations and seat bindings, including Node and pane. Replay the Role event
+   first so the seat plan sees the new Roles. Return only this batch's recorded
+   allocations, derived from the committed range, never from a newer projection.
+
+After authorizing the caller on the current Team, look up the command ID before
+resolving labels or checking Role availability. Compare Team, header kind and
+version, original actor and intent digest, in that order. The Stage B matcher
+recognizes its own header and exact two-event shape with consistent command,
+Team and actor. Retain the Stage A matcher for `SeatingPlanApplied` headers.
+A well-formed range from the other mode conflicts in either direction, even
+if the requested Role/label pairs are identical. Missing or malformed persisted
+range data is a ledger error. On a match, replay through `last_sequence` and read
+the recorded allocation. A changed label binding or later seating change does
+not alter that result. An absent range proceeds to the normal new-write checks.
+Repeat the lookup and matching at the write boundary to cover concurrent retries.
+
+Stage B checks current write authority for both new writes and retries. Use
+current live Team state and a currently verified coordinator seat, or explicit
+current owning Operator authority. Compare the authenticated actor and binding
+against the original header before returning any historical result. Read current
+state and the recorded range under one consistent transaction boundary, with
+binding verification at result release. Keep the existing Stage A retry rules
+separate. Stage B never truncates history to recover past authority or substitutes
+a status-read permission. Ordinary Members, successor coordinators, a former
+coordinator, another owner, a different Team and closed Teams cannot retrieve
+that result. A fresh write checks current authority, revision and binding again
+inside its write transaction. Authority or binding changes after preparation
+reject the complete batch with no command or allocation recorded.
+
+### Shared effective Roles and upgrade boundary
+
+Expose one ordered effective-Role projection on the domain Team: original
+Roles in definition order followed by additions in committed event/pair order.
+Use it for picker construction, `member show` seat discovery (including the
+storage scan in `ledger.rs:876`), Team list projections where they consume
+Roles, and seating order/validation. Keep Team list's existing metadata and
+visibility. Older CLI reads against a capable server use the same projection
+through their existing response contracts and visibility checks. Original
+Formation and coordinator facts remain separate. A same-Formation follow-on
+uses only its submitted definition. Test that an added Role is absent unless
+explicitly present in that new definition.
 
 Reuse ADR 0005's reader leases and `packages/storage/src/ledger/event_registry.rs`:
 register the new kind/version in reader advertisements; `activate` enables only
@@ -67,7 +109,15 @@ establish storage readiness. After old readers retire or expire, the registry
 may activate the version when all remaining live readers support it. Reader
 admission checks activated versions and returns `ReaderIncompatible` for an old
 reader attempting to return, even before the first new Event or after all prior
-readers retire. Never clear activation to enable downgrade.
+readers retire. Registration itself calls `activate` before returning, and
+renewal can also activate. An upgrade can cross the rollback boundary at startup
+without any Stage B request, including a registration transaction that commits
+before startup later fails. Verify rollback against the durable activation state,
+not against the presence of Role events or the startup result. A binary lacking
+the version can reopen the same Ledger only before activation. Once active,
+recovery on that Ledger requires a compatible reader. Restoring an older backup
+is separate disaster recovery and loses subsequent writes. Never clear activation
+to enable downgrade.
 
 Verify this lifecycle separately on SQLite and disposable PostgreSQL: overlap
 old/new readers, reject a valid addition without partial writes, retire/expire
@@ -90,13 +140,6 @@ its seat with `member show`, receives assigned work via `task list`, and writes
 a report with `task write`. The coordinator reads it with `task read`. Existing
 Tasks, bindings and Deliveries continue under their original identities.
 
-The Stage B intent distinguishes explicit creation from Stage A seating. It binds
-the authenticated actor, Team and ordered Role/label pairs. A committed retry
-with the original `--command-id` returns the recorded allocation before fresh
-label resolution or checking whether the new Roles already exist. A changed
-plan or mode under that ID conflicts. Fresh concurrent additions to the same
-Role or pane race under the existing transaction fences and cannot partially
-commit. Preserve the Stage 1 intent boundary for historical command versions.
 On unsupported servers or blocked activation, explain the missing support with
 existing typed diagnostics. Keep the caller's authority and existing Team.
 

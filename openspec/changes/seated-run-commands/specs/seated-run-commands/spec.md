@@ -141,6 +141,40 @@ Deliveries. Unsupported or invalid requests SHALL leave the Team unchanged.
 - **THEN** a supported reader reconstructs the same effective Roles, seats and unchanged Tasks
 - **AND** an incompatible reader refuses under the declared storage compatibility policy rather than ignoring the additions
 
+### Requirement: Match Stage B retries under current authority
+
+A Stage B range SHALL start with the versioned Role-addition acceptance event
+and end with the seating event containing the recorded allocation. A retry
+SHALL require current write authority for the active Team and a matching
+original actor, Team, command kind/version and intent before returning results.
+
+#### Scenario: Retry after labels change
+- **WHEN** the same authorized actor repeats a committed Stage B intent after labels change
+- **THEN** it returns the allocation recorded in the original range without new changes
+
+#### Scenario: Reuse a command ID across modes
+- **WHEN** Stage A retries a Stage B command ID or Stage B retries a Stage A command ID
+- **THEN** the request conflicts without returning an allocation or committing new changes
+
+#### Scenario: Current authority or original actor does not match
+- **WHEN** an ordinary Member, former or successor coordinator, another owner, a caller in another Team, or a caller for a closed Team attempts a Stage B retry
+- **THEN** the request is denied or conflicts without returning an allocation or writing events
+
+#### Scenario: Fresh write loses authority or its binding
+- **WHEN** current authority or seat binding changes after preparing a fresh write
+- **THEN** transaction-time validation rejects the complete batch
+
+### Requirement: Share effective Roles across Team reads
+
+Team projections SHALL share one ordered effective-Role lookup. It SHALL
+include added Roles for authorized picker, Member discovery, Team list role
+consumers, seat ordering and compatible older CLI reads. The original
+Formation snapshot and visibility contracts SHALL remain unchanged.
+
+#### Scenario: Start a same-Formation follow-on
+- **WHEN** a follow-on is created with a definition that omits the original Team's added Roles
+- **THEN** none of those Roles is inherited into the follow-on
+
 ### Requirement: Gate Role additions with existing Ledger reader leases
 
 Stage B SHALL reuse ADR 0005's reader leases and monotonic Event version activation. An incompatible live reader SHALL block activation and Role-plus-seat writes. The write transaction SHALL reject atomically without changing Roles, seats, command results or existing work. Admission SHALL reject readers missing an activated version. A new mechanism SHALL require a demonstrated gap in the existing registry.
@@ -154,6 +188,11 @@ Stage B SHALL reuse ADR 0005's reader leases and monotonic Event version activat
 - **WHEN** incompatible readers retire or their leases expire and the registry performs activation with only compatible live readers
 - **THEN** the new version becomes active and a valid Role-plus-seat command can commit atomically
 - **AND** compatible readers reconstruct the same Roles, seats and continuing Tasks after restart
+
+#### Scenario: Registration activates before the first Stage B write
+- **WHEN** a compatible reader registers and durably activates the Role event version
+- **THEN** an incompatible binary cannot reopen the same Ledger even if no Role event has been written
+- **AND** before activation, reader admission remains available under the existing compatibility policy
 
 #### Scenario: Old reader returns after activation
 - **WHEN** an incompatible reader attempts admission after the new version is activated, including after all previous readers retire or before the first Role Event is written
