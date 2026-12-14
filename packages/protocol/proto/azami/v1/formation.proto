@@ -958,8 +958,9 @@ message MemberStatusObservation {
 message ReadInboxRequest {
   string run_id = 1;
   string member_id = 2;
-  // Exclusive ledger cursor. Zero starts at the first entry.
+  // Legacy cursor field. New servers reject nonzero unscoped values.
   uint64 after_sequence = 3;
+  optional string cursor = 4;
 }
 
 enum InboxEntryKind {
@@ -991,11 +992,15 @@ message InboxEntry {
   AssignmentCancellation assignment_cancellation = 21;
   repeated DeliveryRecoverySummary delivery_recovery = 22;
   repeated CancellationNotice cancellation_notices = 23;
+  optional string cursor = 24;
 }
 
 message ReadInboxResponse {
   repeated InboxEntry entries = 1;
   optional uint64 next_after = 2;
+  optional string next_cursor = 3;
+  // Lets a client detect a server that ignored the new request field.
+  bool scoped_cursors = 4;
 }
 
 // Requests a page of reports visible to this caller for one Assignment.

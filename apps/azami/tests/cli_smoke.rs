@@ -5008,14 +5008,38 @@ mod worker_connection {
             "{denied:?}"
         );
 
-        let before_cancel = operator_status().await;
-        let cursor = before_cancel
-            .split_once(r#""ledger_sequence":"#)
-            .unwrap()
-            .1
-            .split([',', '}'])
-            .next()
+        let before_cancel = invoke("review-pane", &["task", "list", "--team", run], None)
+            .await
             .unwrap();
+        assert!(before_cancel.status.success());
+        let before: serde_json::Value = serde_json::from_slice(&before_cancel.stdout).unwrap();
+        let previous = before["result"]["contexts"][0]["result"]["entries"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap();
+        let cursor = previous["cursor"].as_str().unwrap();
+        let sequence_before_cancel = previous["sequence"].as_i64().unwrap();
+        for (pane, args, restart) in [
+            (
+                "lead-pane",
+                vec!["task", "list", "--team", run, "--after", cursor],
+                format!("azami task list --team='{run}'"),
+            ),
+            (
+                "review-pane",
+                vec!["task", "list", "--after", cursor],
+                "azami task list".into(),
+            ),
+        ] {
+            let rejected = invoke(pane, &args, None).await.unwrap();
+            assert_eq!(rejected.status.code(), Some(2));
+            assert!(rejected.stdout.is_empty());
+            let failure: serde_json::Value = serde_json::from_slice(&rejected.stderr).unwrap();
+            assert_eq!(failure["code"], "invalid_task_list_cursor");
+            assert_eq!(failure["retry_safe"], false);
+            assert_eq!(failure["next_commands"][0], restart);
+        }
         // Force the race: an older notice advances after the cursor, before this
         // cancellation. It must not be mistaken for the cancellation entry.
         let older_notice = source_history()
@@ -5086,7 +5110,7 @@ mod worker_connection {
         let entries = result["entries"].as_array().unwrap();
         assert!(result["next_after"].is_null(), "fixture must fit one page");
         let history = source_history().await;
-        let mut previous = cursor.parse::<i64>().unwrap();
+        let mut previous = sequence_before_cancel;
         let mut cancellation_sequence = None;
         let mut registration_seen = false;
         let mut older_receipt_seen = false;

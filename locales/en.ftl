@@ -71,7 +71,7 @@ cli-warning-unverified-legacy-receipt-hook = An unverified legacy receipt hook w
 cli-error-report-input = Provide non-empty UTF-8 report text on standard input.
 cli-assigned = Recorded Task { $id } (command { $command }).
 cli-reported = Recorded Report { $id } (command { $command }).
-cli-inbox-more = Continue with --after={ $after }.
+cli-inbox-more = Continue with { $command }.
 cli-inbox-allowed-paths = Allowed paths:
 cli-inbox-acceptance = Acceptance criteria:
 cli-command-status = Inspect the current state of a Team.
@@ -181,6 +181,7 @@ picker-controls = ↑ ↓ Select pane   ← → Choose Role   Enter Apply   Esc 
 
 cli-option-json = Write command results and diagnostics as JSON.
 cli-error-invalid-arguments = Invalid command-line arguments.
+cli-error-invalid-task-list-cursor = Use a Task list cursor from this seat with an explicit --team, or read again from the beginning.
 cli-error-invalid-task-command-id = The Task command ID must contain a non-whitespace character and must not contain control characters.
 cli-error-server-failed = The server command failed. Check the server log and reuse the same server settings when following the next command.
 -cli-server-repeat-environment = Execute it from the same working directory with the original server environment, including AZAMI_DATABASE_URL if it was set.

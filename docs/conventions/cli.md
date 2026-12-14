@@ -229,7 +229,11 @@ to mean unsupported Workers.
 
 The recipient and current coordinator can read the cancellation and its reason
 with `azami task list`. A standalone cancellation notice starts with its ledger
-sequence. Use that sequence with `--after` to read later notices.
+sequence. To continue, pass the returned cursor to `--after` with an explicit
+`--team`. JSON provides `next_after` for the next page and `cursor` on each
+entry. A cursor is valid only for its original Member and seat generation.
+Read from the beginning after changing seats or when you only have a ledger
+sequence.
 `azami team show` shows the latest cancellation visible to the caller, and JSON
 includes the visible count. Use `azami team close` once all Tasks are
 terminal and all admitted Delivery inputs are resolved. After the Team ends,

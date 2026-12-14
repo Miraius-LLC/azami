@@ -266,7 +266,7 @@ id = 'worker'
         assert_eq!(latest.delivery.0, delivery_id);
         assert_eq!(latest.reason, reason);
         let inbox = lifecycle
-            .read_inbox(&coordinator, &run, &MemberId("leader".into()), 0)
+            .read_inbox(&coordinator, &run, &MemberId("leader".into()), None)
             .await
             .unwrap();
         let notice = inbox
@@ -3633,7 +3633,7 @@ id = 'lead'
         "historical count remains unchanged"
     );
     assert_eq!(status.delivery_recovery, summaries);
-    let mut after = 0;
+    let mut after = None;
     let mut visible_roots = std::collections::HashSet::new();
     loop {
         let page = before
@@ -3647,19 +3647,20 @@ id = 'lead'
                 },
                 &run,
                 &member,
-                after,
+                after.as_deref(),
             )
             .await
             .unwrap();
+        let next = page.next_cursor();
         for entry in page.entries {
             for summary in entry.delivery_recovery {
                 visible_roots.insert(summary.root_delivery_id);
             }
         }
-        let Some(next) = page.next_after else {
+        let Some(next) = next else {
             break;
         };
-        after = next;
+        after = Some(next);
     }
     assert_eq!(
         visible_roots.len(),
@@ -4026,7 +4027,7 @@ id = 'lead'
         );
         let inbox = after
             .lifecycle
-            .read_inbox(&principal, &run, &member, 0)
+            .read_inbox(&principal, &run, &member, None)
             .await
             .unwrap();
         let entry = inbox.entries.last().unwrap();
@@ -4037,7 +4038,12 @@ id = 'lead'
         );
         let next = after
             .lifecycle
-            .read_inbox(&principal, &run, &member, entry.sequence)
+            .read_inbox(
+                &principal,
+                &run,
+                &member,
+                Some(&inbox.cursor_after(entry.sequence)),
+            )
             .await
             .unwrap();
         assert!(next.entries.is_empty());
