@@ -253,3 +253,34 @@ cli-error-seating-plan-conflict = 配席の変更が互いに競合していま�
 cli-error-member-has-open-assignments = 席を空ける前に、Member の未完了の Assignment に対処してください。
 cli-error-handover-set-changed = 引き継ぐ Assignment が変わりました。配席案を更新して確認してください。
 cli-error-coordinator-role-required = 配席案では Coordinator Role に担当者を置いてください。
+
+cli-command-skills = agent 用 skills を管理します（Advanced）。
+cli-command-skills-install = 両方の役割の skill を導入・更新します。
+cli-command-skills-status = skill の所有状態と版を確認します。
+cli-command-skills-uninstall = 変更されていない所有 skill を削除します。
+cli-command-skills-show = 同梱の役割別ガイドをオフラインで読みます。
+cli-option-agent = codex または claude を選びます。両方の役割を含みます。
+
+cli-skills-agent-required = 対応 agent が見つかりません。--agent codex または --agent claude を指定してください。
+cli-skills-home = HOME に既存の絶対ディレクトリを指定してください。
+cli-skills-layout = 対応していない skills の配置です: { $path }。独立した標準フォルダーか azami skills show を使ってください。配置は変更していません。
+cli-skills-linked = skills の親がシンボリックリンクです: { $path }。リンク先は変更していません。独立した標準フォルダーか azami skills show を使ってください。
+cli-skills-recovery = 中断した操作または変更されたファイルを保持しました: { $path }。azami skills install を再実行してください。再び拒否された場合は、示されたファイルを保存して退避してから再実行してください。
+cli-skills-duplicate = 同じ名前の skill が重複しています: { $path }。変更していません。標準フォルダーを分けるか azami skills show を使ってください。
+cli-skills-conflict = 手元の変更・外部ファイル・リンクを保持しました: { $path }。更新する場合は先に保存して退避してください。
+cli-skills-busy = 別の skills 操作が実行中です: { $path }。
+cli-skills-io = 操作を完了できませんでした: { $path }。先の対象は完了している可能性があります。skills status で確認し、skills install を再実行してください。
+cli-skills-choose-role = 司令塔は coordinator、受け手は member を選んでください。
+cli-skills-scope = 標準の個人フォルダーと現在の workspace を確認しました。将来の workspace は対象外です。
+cli-skills-next = 更新: azami skills install。会話の本文を切り替えるには新しい session で役割を明示して呼び出してください。
+cli-skills-target = インストール先
+cli-skills-state-current = 最新
+cli-skills-state-outdated = 更新あり
+cli-skills-state-modified = 手元の変更あり
+cli-skills-state-foreign = 管理対象外
+cli-skills-state-absent = 未導入
+cli-skills-state-incomplete = 前回の操作が未完了
+
+cli-skills-retained = 保持したファイル（スキルとして読み込まれません。手動で削除する前に確認してください）:
+
+cli-skills-cross-device = スキルの配置先は HOME の退避先とは別のファイルシステムです: { $path }。この配置への導入は非対応です。ファイルは保持しています。azami skills show で読んでください。

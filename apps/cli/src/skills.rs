@@ -1,0 +1,281 @@
+//! Offline bundled role guidance and conservative personal skill installation.
+mod storage;
+#[cfg(test)]
+mod tests;
+
+use crate::{Failure, Language, SuccessReport, write_json};
+use clap::{Subcommand, ValueEnum};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::{
+    env,
+    io::{self, Write},
+    path::PathBuf,
+};
+use thiserror::Error;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum, Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Agent {
+    Codex,
+    Claude,
+}
+impl Agent {
+    fn root(self) -> &'static str {
+        match self {
+            Self::Codex => ".agents",
+            Self::Claude => ".claude",
+        }
+    }
+    fn name(self) -> &'static str {
+        match self {
+            Self::Codex => "codex",
+            Self::Claude => "claude",
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum Role {
+    Coordinator,
+    Member,
+}
+#[derive(Subcommand)]
+pub enum SkillsCommand {
+    /// Install or update both role skills in standard personal folders.
+    Install {
+        #[arg(long, value_enum)]
+        agent: Option<Agent>,
+    },
+    /// Inspect bundled and installed skill revisions without changes.
+    Status,
+    /// Remove unchanged owned skills, preserving local edits.
+    Uninstall {
+        #[arg(long, value_enum)]
+        agent: Option<Agent>,
+    },
+    /// Read the bundled English role guidance offline.
+    Show {
+        #[arg(value_enum)]
+        role: Option<Role>,
+    },
+}
+
+pub(super) struct Bundle {
+    name: &'static str,
+    markdown: &'static str,
+    policy: &'static str,
+}
+const BUNDLES: [Bundle; 2] = [
+    Bundle {
+        name: "azami-coordinator",
+        markdown: include_str!("../assets/skills/azami-coordinator/SKILL.md"),
+        policy: include_str!("../assets/skills/azami-coordinator/agents/openai.yaml"),
+    },
+    Bundle {
+        name: "azami-member",
+        markdown: include_str!("../assets/skills/azami-member/SKILL.md"),
+        policy: include_str!("../assets/skills/azami-member/agents/openai.yaml"),
+    },
+];
+fn hash(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+impl Bundle {
+    fn files(&self) -> [(&'static str, &'static str); 2] {
+        [
+            ("SKILL.md", self.markdown),
+            ("agents/openai.yaml", self.policy),
+        ]
+    }
+    fn revision(&self) -> String {
+        hash(format!("{}\n{}", self.markdown, self.policy).as_bytes())
+    }
+}
+
+#[derive(Debug, Error)]
+pub enum SkillsError {
+    #[error("No supported agent detected; select --agent codex or --agent claude.")]
+    NoAgent,
+    #[error("HOME must be an absolute existing directory.")]
+    Home,
+    #[error("Unsupported skill discovery layout at {0:?}.")]
+    Layout(PathBuf),
+    #[error(
+        "Linked skill parent at {0:?}; the link target was not changed. Read azami skills show instead."
+    )]
+    Linked(PathBuf),
+    #[error(
+        "Preserved interrupted or changed files at {0:?}. Retry azami skills install; if still refused, save and move the indicated files aside before retrying."
+    )]
+    Recovery(PathBuf),
+    #[error(
+        "Duplicate skill discovery at {0:?}; nothing was changed. Use separate standard folders or skills show."
+    )]
+    Duplicate(PathBuf),
+    #[error("Preserved foreign, edited, linked, or incomplete skill files at {0:?}.")]
+    Conflict(PathBuf),
+    #[error("Another skill operation owns the lock at {0:?}.")]
+    Busy(PathBuf),
+    #[error(
+        "Skills at {0:?} are on a different filesystem from HOME backups. Cross-filesystem installation is unsupported; files were preserved. Use azami skills show."
+    )]
+    CrossDevice(PathBuf),
+    #[error(
+        "Could not complete the operation at {path:?}; earlier destinations may have completed. Inspect skills status."
+    )]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+}
+impl SkillsError {
+    pub(crate) fn classification(&self) -> (&'static str, bool, &'static str, u8) {
+        match self {
+            Self::NoAgent => (
+                "skills_agent_required",
+                false,
+                "azami skills install --help",
+                2,
+            ),
+            Self::Home | Self::Layout(_) | Self::Linked(_) | Self::CrossDevice(_) => {
+                ("skills_layout_unsupported", false, "azami skills show", 2)
+            }
+            Self::Duplicate(_) => ("skills_duplicate", false, "azami skills show", 2),
+            Self::Recovery(_) => ("skills_recovery_required", false, "azami skills install", 1),
+            Self::Conflict(_) => ("skills_conflict", false, "azami skills status", 1),
+            Self::Busy(_) => ("skills_busy", true, "azami skills status", 1),
+            Self::Io { .. } => ("skills_io_failed", false, "azami skills status", 1),
+        }
+    }
+    pub(crate) fn message(&self, language: Language) -> String {
+        let (key, path) = match self {
+            Self::NoAgent => ("cli-skills-agent-required", None),
+            Self::Home => ("cli-skills-home", None),
+            Self::Layout(p) => ("cli-skills-layout", Some(p)),
+            Self::Linked(p) => ("cli-skills-linked", Some(p)),
+            Self::CrossDevice(p) => ("cli-skills-cross-device", Some(p)),
+            Self::Recovery(p) => ("cli-skills-recovery", Some(p)),
+            Self::Duplicate(p) => ("cli-skills-duplicate", Some(p)),
+            Self::Conflict(p) => ("cli-skills-conflict", Some(p)),
+            Self::Busy(p) => ("cli-skills-busy", Some(p)),
+            Self::Io { path, .. } => ("cli-skills-io", Some(path)),
+        };
+        let path = path.map(|p| format!("{p:?}")).unwrap_or_default();
+        localized(
+            language,
+            key,
+            &[("path", azami_i18n::MessageValue::Text(&path))],
+        )
+    }
+}
+fn io_error(path: &std::path::Path, source: io::Error) -> SkillsError {
+    if source.kind() == io::ErrorKind::CrossesDevices {
+        return SkillsError::CrossDevice(path.into());
+    }
+    SkillsError::Io {
+        path: path.into(),
+        source,
+    }
+}
+
+/// Execute without server, Worker, or provider configuration mutation.
+pub fn execute(command: SkillsCommand, json: bool, language: Language) -> Result<(), Failure> {
+    if let SkillsCommand::Show { role } = command {
+        let selected: &[Bundle] = match role {
+            Some(Role::Coordinator) => &BUNDLES[..1],
+            Some(Role::Member) => &BUNDLES[1..],
+            None => &BUNDLES,
+        };
+        let bodies: Vec<_> = selected.iter().map(|b| b.markdown).collect();
+        let mut out = io::stdout().lock();
+        if json {
+            write_json(&mut out, &SuccessReport { result: bodies })
+                .map_err(Failure::OutputFailed)?;
+        } else {
+            if role.is_none() {
+                writeln!(
+                    out,
+                    "{}",
+                    localized(language, "cli-skills-choose-role", &[])
+                )
+                .map_err(Failure::OutputFailed)?;
+            }
+            for body in bodies {
+                write!(out, "{body}").map_err(Failure::OutputFailed)?;
+            }
+        }
+        return Ok(());
+    }
+    let context = storage::Context::environment()?;
+    let result = context.run(command, |agent, path, retained| {
+        eprintln!(
+            "{}: {} {path:?}",
+            localized(
+                language,
+                if retained {
+                    "cli-skills-retained"
+                } else {
+                    "cli-skills-target"
+                },
+                &[]
+            ),
+            agent.name()
+        );
+    })?;
+    if json {
+        write_json(io::stdout().lock(), &SuccessReport { result })
+            .map_err(Failure::OutputFailed)?;
+    } else {
+        let mut out = io::stdout().lock();
+        writeln!(out, "{}", localized(language, "cli-skills-scope", &[]))
+            .map_err(Failure::OutputFailed)?;
+        for item in result {
+            for path in &item.retained_paths {
+                writeln!(
+                    out,
+                    "{}: {path:?}",
+                    localized(language, "cli-skills-retained", &[])
+                )
+                .map_err(Failure::OutputFailed)?;
+            }
+            writeln!(
+                out,
+                "{} / {}: {} ({:?})\n  installed: {} / {}; bundled: {} / {}",
+                item.agent.name(),
+                item.skill,
+                state_label(&item.state, language),
+                item.path,
+                item.installed_version.as_deref().unwrap_or("-"),
+                item.installed_revision.as_deref().unwrap_or("-"),
+                env!("CARGO_PKG_VERSION"),
+                item.bundled_revision
+            )
+            .map_err(Failure::OutputFailed)?;
+        }
+        writeln!(out, "{}", localized(language, "cli-skills-next", &[]))
+            .map_err(Failure::OutputFailed)?;
+    }
+    Ok(())
+}
+
+fn localized(
+    language: Language,
+    key: &str,
+    values: &[(&str, azami_i18n::MessageValue<'_>)],
+) -> String {
+    let render = |language| {
+        crate::catalog::cached_product_catalog(language)?
+            .render(key, values)
+            .ok()
+    };
+    render(language)
+        .or_else(|| render(Language::English))
+        .unwrap_or_else(|| key.into())
+}
+fn state_label(state: &str, language: Language) -> String {
+    localized(language, &format!("cli-skills-state-{state}"), &[])
+}

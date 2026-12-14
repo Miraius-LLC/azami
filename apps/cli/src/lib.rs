@@ -10,6 +10,7 @@ mod hook_settings;
 mod output;
 mod presentation;
 mod seating_target;
+pub mod skills;
 
 use std::{
     ffi::{OsStr, OsString},
@@ -57,6 +58,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 pub enum Command {
+    /// Install, inspect, remove, or read bundled agent skills.
+    Skills {
+        #[command(subcommand)]
+        action: skills::SkillsCommand,
+    },
     /// Give a Member work, read its reports, or close an Assignment.
     #[command(subcommand_negates_reqs = true)]
     Assign(AssignmentCommand),

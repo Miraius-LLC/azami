@@ -25,6 +25,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+serde_json = "1"
 azami-application.workspace = true
 azami-formation.workspace = true
 azami-message = { path = "../../packages/message" }

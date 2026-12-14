@@ -173,3 +173,58 @@ observing panes and applying Seating plans. See the
 ## Open questions
 
 - Which uninstall invocation removes the shell startup block?
+
+## Bundled role skills
+
+`azami skills show member` or `azami skills show coordinator` prints the bundled
+English instructions offline. Omit the role to read both. The same source assets
+are installed by `azami skills install`; `azami skills status` compares installed
+and bundled content revisions, even when their version strings match.
+
+Install detects Codex or Claude Code from an executable on PATH or its personal
+configuration directory. Select explicitly with `--agent codex` or `--agent claude`
+when neither is detected. Each selected provider receives both roles in independent
+regular directories under `~/.agents/skills` (Codex) or `~/.claude/skills` (Claude).
+The preview shows the destinations before installation. No provider settings,
+credentials, hooks, server, or Worker are configured.
+
+Use `/azami-member` or `/azami-coordinator` in Claude Code, or `$azami-member` or
+`$azami-coordinator` in Codex, explicitly after checking your assigned role. The
+skills request responses in your language; command names remain unchanged.
+An unseated agent must stop rather than search for Operator credentials. Reinvoke
+the role or reread `skills show` after losing context or conversation compaction.
+
+Run `azami skills install` again to update unchanged owned files. Keep local edits
+by leaving them installed without updating; to update, move the edited directory
+to a backup location first. `azami skills uninstall` moves only verified owned
+entries to retained backups and preserves foreign or edited files. A fresh session is needed to clear
+already loaded conversation guidance. Default removal includes owned installations
+even if the provider executable is no longer present.
+
+Custom CODEX_HOME/CLAUDE_CONFIG_DIR, linked roots/files, legacy same-name entries
+and current-workspace shadowing are rejected before installation. Checks cover
+standard personal roots and the current directory's ancestors through the repository
+root, not every future workspace or cloud distribution. Use separate standard
+folders or `skills show`; check the menu once in the intended fresh provider session.
+Mutations lock each selected root and recheck hashes. Finish manual editing before
+updating; unrelated editors do not participate in the lock. Updates and uninstall
+never delete old skills. They rename the whole installed directory into
+`~/.azami-skill-backups/<agent>-<skill>-unix-ms-<timestamp>-<random>/previous`,
+outside provider discovery, and report that location. The timestamp is UTC Unix
+milliseconds. Late edits travel with the retained directory. Changed parents stop
+the operation. Skill locations on a different disk/filesystem from HOME backups
+are unsupported: rename fails without deleting files or falling back to copying.
+Keep both locations on the same filesystem, or read `azami skills show` instead.
+
+Replacement files and their ownership manifest are staged together under `new`
+in that same unique directory, then published with one rename. Interrupted staging
+is left untouched: the next install reports retained paths and starts fresh.
+Status and JSON output include `retained_paths`. Users decide when to remove these
+backups manually. There is no cleanup or operation journal. Legacy staging remnants
+are preserved with instructions to inspect and move them aside. Default uninstall
+selects providers with installed ownership records, even without their executable.
+
+The bundled workflow uses the planned noun/Task commands. This candidate must ship
+only after that CLI cutover and Member identity support. Automated filesystem/CLI
+checks do not establish real-provider discovery, explicit activation, or seated
+workflow acceptance; those require separate disposable-provider trials before release.

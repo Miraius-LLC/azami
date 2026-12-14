@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- **Preserve old agent skills**: Updates and uninstall retain whole directories in timestamped backups, report their locations, and leave interrupted staging untouched. Edited or foreign skills and unsupported linked roots remain protected.
+
 ## 2026-12
 
 These December 6–7 development entries describe the

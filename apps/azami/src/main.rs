@@ -117,6 +117,7 @@ async fn run_invocation(invocation: azami_cli::ParsedInvocation) -> ExitCode {
                 | Command::Assign(_)
                 | Command::Report(_)
                 | Command::Inbox(_)
+                | Command::Skills { .. }
                 | Command::Install { .. }
                 | Command::Uninstall { .. }
                 | Command::HookReceipt
@@ -166,6 +167,7 @@ async fn run(
     language_option: Option<OsString>,
 ) -> Result<(), Failure> {
     match command {
+        Command::Skills { action } => azami_cli::skills::execute(action, json, language),
         Command::Server {
             config,
             listen,

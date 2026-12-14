@@ -12,6 +12,7 @@ use crate::output::product_message;
 #[derive(Debug, Error)]
 #[error("{}", self.report().message)]
 pub enum Failure {
+    Skills(#[from] crate::skills::SkillsError),
     InvalidArguments,
     InvalidMigrationOptions,
     InvalidAssignmentCommandId,
@@ -251,6 +252,7 @@ impl Failure {
                 retry_command.as_deref().unwrap_or("azami server --help"),
                 124,
             ),
+            Self::Skills(error) => error.classification(),
             Self::HookInstallFailed | Self::CodexHookInstallFailedAfterClaude => (
                 "hook_install_failed",
                 false,
@@ -520,6 +522,9 @@ impl Failure {
     }
 
     fn message(&self, code: &str, language: Language) -> String {
+        if let Self::Skills(error) = self {
+            return error.message(language);
+        }
         if let Some((key, values)) = self.contextual_message() {
             let render = |language| cached_product_catalog(language)?.render(key, &values).ok();
             if let Some(message) = render(language).or_else(|| render(Language::English)) {
