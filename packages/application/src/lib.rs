@@ -9,9 +9,9 @@ pub use run_commands::{
     DeliveryCommand, DeliveryReceiptError, DeliveryReceiptEvidence, RunCommand, RunCommandError,
 };
 pub use run_reads::{
-    AssignmentCancellation, AssignmentReportEntry, AssignmentReportPage, DeliveryAbandonmentNotice,
-    DeliveryDeferralNotice, DeliveryPendingNotice, DeliveryReadReceipt, InboxEntry, InboxKind,
-    InboxPage, ReadRunError, RunStatus,
+    DeliveryAbandonmentNotice, DeliveryDeferralNotice, DeliveryPendingNotice, DeliveryReadReceipt,
+    InboxEntry, InboxKind, InboxPage, ReadRunError, RunStatus, TaskCancellation, TaskReportEntry,
+    TaskReportPage,
 };
 
 use std::sync::Arc;
@@ -161,20 +161,18 @@ impl RunLifecycle {
         for mut change in changes.iter().cloned() {
             let handovers = match &mut change {
                 SeatingChange::Transfer {
-                    successor,
-                    assignments,
-                    ..
+                    successor, tasks, ..
                 } => {
-                    let mut assignments = std::mem::take(assignments);
-                    assignments.sort_by(|left, right| left.0.cmp(&right.0));
+                    let mut tasks = std::mem::take(tasks);
+                    tasks.sort_by(|left, right| left.0.cmp(&right.0));
                     let by = match command.actor {
                         SeatingActor::Operator { .. } => None,
                         SeatingActor::Member { member, .. } => Some(member.clone()),
                     };
-                    assignments
+                    tasks
                         .into_iter()
-                        .map(|assignment| RunTransition::SeatingHandover {
-                            assignment,
+                        .map(|task| RunTransition::SeatingHandover {
+                            task,
                             successor: successor.clone(),
                             by: by.clone(),
                         })

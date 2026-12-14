@@ -8,8 +8,8 @@ use azami_application::{
     RunLifecycle, RunPrincipal, SeatingCommand,
 };
 use azami_formation::{
-    Assignment, AssignmentId, DeliveryId, FormationDefinition, MemberId, ReportId, ReportKind,
-    RoleId, Run, RunId, RunStart, SeatBinding, SeatingChange, TransitionError,
+    DeliveryId, FormationDefinition, MemberId, ReportId, ReportKind, RoleId, Run, RunId, RunStart,
+    SeatBinding, SeatingChange, Task, TaskId, TransitionError,
 };
 use azami_protocol::azami::v1::{
     AbandonDeliveryInputRequest, AbandonDeliveryInputResponse, ApplySeatingPlanRequest,
@@ -47,7 +47,7 @@ pub(crate) fn router(
     let end = FORMATION_SERVICE_END_RUN_SPEC;
     let abandon = FORMATION_SERVICE_ABANDON_DELIVERY_INPUT_SPEC;
     let seat = FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC;
-    let assign = FORMATION_SERVICE_CREATE_ASSIGNMENT_SPEC;
+    let create = FORMATION_SERVICE_CREATE_ASSIGNMENT_SPEC;
     let close = FORMATION_SERVICE_CLOSE_ASSIGNMENT_SPEC;
     let cancel = FORMATION_SERVICE_CANCEL_ASSIGNMENT_SPEC;
     let report = FORMATION_SERVICE_SUBMIT_REPORT_SPEC;
@@ -117,15 +117,15 @@ pub(crate) fn router(
                 }),
             )
             .route(
-                assign.service(),
-                assign.method(),
+                create.service(),
+                create.method(),
                 FnHandler::new({
                     let lifecycle = Arc::clone(&lifecycle);
                     let workers = Arc::clone(&workers);
                     move |context, request| {
                         let lifecycle = Arc::clone(&lifecycle);
                         let workers = Arc::clone(&workers);
-                        async move { create_assignment(&lifecycle, &workers, hashes, context, request).await }
+                        async move { create_task(&lifecycle, &workers, hashes, context, request).await }
                     }
                 }),
             )
@@ -136,7 +136,7 @@ pub(crate) fn router(
                     let lifecycle = Arc::clone(&lifecycle);
                     move |context, request| {
                         let lifecycle = Arc::clone(&lifecycle);
-                        async move { close_assignment(&lifecycle, hashes, context, request).await }
+                        async move { close_task(&lifecycle, hashes, context, request).await }
                     }
                 }),
             )
@@ -147,7 +147,7 @@ pub(crate) fn router(
                     let lifecycle = Arc::clone(&lifecycle);
                     move |context, request| {
                         let lifecycle = Arc::clone(&lifecycle);
-                        async move { cancel_assignment(&lifecycle, hashes, context, request).await }
+                        async move { cancel_task(&lifecycle, hashes, context, request).await }
                     }
                 }),
             )
@@ -180,7 +180,7 @@ pub(crate) fn router(
         .route_service(panes.procedure, service.clone())
         .route_service(end.procedure, service.clone())
         .route_service(abandon.procedure, service.clone())
-        .route_service(assign.procedure, service.clone())
+        .route_service(create.procedure, service.clone())
         .route_service(close.procedure, service.clone())
         .route_service(cancel.procedure, service.clone())
         .route_service(report.procedure, service.clone())
@@ -437,7 +437,7 @@ fn expected_seating_revision(
     ))
 }
 
-async fn create_assignment(
+async fn create_task(
     lifecycle: &RunLifecycle,
     workers: &WorkerConnections,
     hashes: TokenHashes,
@@ -449,33 +449,31 @@ async fn create_assignment(
         return Err(ConnectError::invalid_argument("invalid_arguments"));
     }
     let run = RunId(request.run_id);
-    let assignment = Assignment {
-        id: AssignmentId(format!("assignment:{}", request.command_id)),
+    let task = Task {
+        id: TaskId(format!("task:{}", request.command_id)),
         member: MemberId(request.member_id),
         summary: request.summary,
         touching: request.editable_paths,
         acceptance: request.acceptance_criteria,
     };
-    if !assignment.is_well_formed() {
+    if !task.is_well_formed() {
         return Err(ConnectError::invalid_argument("invalid_arguments"));
     }
-    let id = assignment.id.0.clone();
     let occurred_at = now()?;
-    let summary = assignment.summary.clone();
-    let member = assignment.member.0.clone();
+    let summary = task.summary.clone();
+    let member = task.member.0.clone();
     let mut reservation = None;
     let result = lifecycle
-        .assign_with_fenced_delivery(
+        .create_task_with_fenced_delivery(
             &RunCommand {
                 run: &run,
                 command_id: &request.command_id,
                 occurred_at,
             },
             &principal,
-            assignment,
+            task,
             |destination, previous_generation| {
-                let reserved =
-                    workers.reserve_assignment_offer(destination, previous_generation)?;
+                let reserved = workers.reserve_task_offer(destination, previous_generation)?;
                 let capability = (reserved.generation.clone(), reserved.fenced);
                 reservation = Some((reserved, destination.clone()));
                 Ok(capability)
@@ -484,10 +482,17 @@ async fn create_assignment(
         .await
         .map_err(command_error)?;
     let delivery = DeliveryId(format!("delivery:{}", request.command_id));
+    let id = result
+        .projection
+        .delivery_binding(&delivery)
+        .ok_or_else(|| ledger_error(LedgerError::InvalidEvent))?
+        .0
+        .0
+        .clone();
     if let Some((reserved, destination)) = reservation
         && result.projection.delivery_is_pending(&delivery)
     {
-        let offer = assignment_offer(
+        let offer = task_offer(
             &run,
             &request.command_id,
             &id,
@@ -496,7 +501,7 @@ async fn create_assignment(
             summary,
         );
         workers
-            .dispatch_assignment_offer(lifecycle, reserved, offer)
+            .dispatch_task_offer(lifecycle, reserved, offer)
             .await?;
     }
     Ok(Response::new(CreateAssignmentResponse {
@@ -505,7 +510,7 @@ async fn create_assignment(
     }))
 }
 
-pub(super) fn assignment_offer(
+pub(super) fn task_offer(
     run: &RunId,
     command_id: &str,
     assignment_id: &str,
@@ -531,7 +536,7 @@ pub(super) fn assignment_offer(
     }
 }
 
-async fn close_assignment(
+async fn close_task(
     lifecycle: &RunLifecycle,
     hashes: TokenHashes,
     context: RequestContext,
@@ -545,27 +550,27 @@ async fn close_assignment(
         return Err(ConnectError::invalid_argument("invalid_arguments"));
     }
     let run = RunId(request.run_id);
-    let assignment = AssignmentId(request.assignment_id);
+    let task = TaskId(request.assignment_id);
     lifecycle
-        .close_assignment(
+        .close_task(
             &RunCommand {
                 run: &run,
                 command_id: &request.command_id,
                 occurred_at: now()?,
             },
             &principal,
-            &assignment,
+            &task,
         )
         .await
         .map_err(command_error)?;
     Ok(Response::new(CloseAssignmentResponse {
         run_id: run.0,
-        assignment_id: assignment.0,
+        assignment_id: task.0,
         ..Default::default()
     }))
 }
 
-async fn cancel_assignment(
+async fn cancel_task(
     lifecycle: &RunLifecycle,
     hashes: TokenHashes,
     context: RequestContext,
@@ -580,16 +585,16 @@ async fn cancel_assignment(
         return Err(ConnectError::invalid_argument("invalid_arguments"));
     }
     let run = RunId(request.run_id);
-    let assignment = AssignmentId(request.assignment_id);
+    let task = TaskId(request.assignment_id);
     lifecycle
-        .cancel_assignment(
+        .cancel_task(
             &RunCommand {
                 run: &run,
                 command_id: &request.command_id,
                 occurred_at: now()?,
             },
             &principal,
-            assignment.clone(),
+            task.clone(),
             request.reason,
         )
         .await
@@ -601,7 +606,7 @@ async fn cancel_assignment(
         })?;
     Ok(Response::new(CancelAssignmentResponse {
         run_id: run.0,
-        assignment_id: assignment.0,
+        assignment_id: task.0,
         ..Default::default()
     }))
 }
@@ -630,7 +635,7 @@ async fn submit_report(
                 occurred_at: now()?,
             },
             &principal,
-            &AssignmentId(request.assignment_id),
+            &TaskId(request.assignment_id),
             id.clone(),
             kind,
             &request.body,
@@ -740,7 +745,7 @@ fn seating_changes(
                     outgoing: MemberId(entry.outgoing_member_id),
                     successor: MemberId(entry.successor_member_id),
                     binding: bind(entry.target.into_option())?,
-                    assignments: entry.assignment_ids.into_iter().map(AssignmentId).collect(),
+                    tasks: entry.assignment_ids.into_iter().map(TaskId).collect(),
                 },
                 Some(Action::Reseat(entry)) => SeatingChange::Reseat {
                     source: RoleId(entry.source_role_id),
@@ -931,10 +936,10 @@ fn ledger_error(error: LedgerError) -> ConnectError {
             ))
         }
         LedgerError::CommandConflict
-        | LedgerError::AssignmentClosure(_)
+        | LedgerError::TaskClosure(_)
         | LedgerError::DeliveryTransition(_)
         | LedgerError::RunEnded
-        | LedgerError::RunHasOpenAssignments
+        | LedgerError::RunHasOpenTasks
         | LedgerError::EventKindUnavailable
         | LedgerError::SeatBindingChanged
         | LedgerError::TargetSessionIneligible => ConnectError::failed_precondition(error.code()),
@@ -1032,6 +1037,7 @@ pub(crate) mod tests {
         assert_eq!(already_assigned.status(), StatusCode::OK);
         let already_assigned: CreateAssignmentResponse =
             connectrpc::codec::decode_proto(&already_assigned.bytes().await.unwrap()).unwrap();
+        assert_eq!(assigned.assignment_id, "task:assign-fixture");
         assert_eq!(assigned.assignment_id, already_assigned.assignment_id);
 
         let close_procedure = "FormationService/CloseAssignment";
@@ -1092,14 +1098,9 @@ pub(crate) mod tests {
 
         let run_id = RunId("run".into());
         let events = storage.read_run_events(&run_id).await.unwrap();
-        let assignments = events
+        let tasks = events
             .iter()
-            .filter(|row| {
-                matches!(
-                    row.entry.event.transition,
-                    RunTransition::IssueAssignment { .. }
-                )
-            })
+            .filter(|row| matches!(row.entry.event.transition, RunTransition::IssueTask { .. }))
             .collect::<Vec<_>>();
         let reports = events
             .iter()
@@ -1110,7 +1111,7 @@ pub(crate) mod tests {
                 )
             })
             .collect::<Vec<_>>();
-        assert_eq!(assignments.len(), 1);
+        assert_eq!(tasks.len(), 1);
         let registrations = events
             .iter()
             .filter(|row| {
@@ -1125,16 +1126,10 @@ pub(crate) mod tests {
             1,
             "a retry must share its original Delivery"
         );
-        assert_eq!(
-            registrations[0].entry.command_id,
-            assignments[0].entry.command_id
-        );
+        assert_eq!(registrations[0].entry.command_id, tasks[0].entry.command_id);
 
         assert_eq!(reports.len(), 1);
-        assert_eq!(
-            assignments[0].entry.actor.member,
-            Some(MemberId("member".into()))
-        );
+        assert_eq!(tasks[0].entry.actor.member, Some(MemberId("member".into())));
         assert_eq!(
             reports[0].entry.actor.member,
             Some(MemberId("other-member".into()))
@@ -1173,9 +1168,9 @@ pub(crate) mod tests {
         assert_eq!(closure.actor.member, Some(MemberId("member".into())));
         assert_eq!(
             closure.event.transition,
-            RunTransition::CloseAssignment {
+            RunTransition::CloseTask {
                 by: MemberId("member".into()),
-                assignment: AssignmentId(assigned.assignment_id),
+                task: TaskId(assigned.assignment_id),
             },
         );
 

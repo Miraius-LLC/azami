@@ -88,7 +88,7 @@ The server SHALL hand off committed authorizations to the current eligible
 Member in the declared Shipper Role, or the coordinator Role when
 `shipper` is omitted. That Member SHALL perform the Git operation. The
 server SHALL expose the authorization and available Delivery evidence
-through authorized `status` or `inbox` reads.
+through authorized `run status` or `inbox` reads.
 
 #### Scenario: Await an occupied Shipper Role
 

@@ -1,6 +1,6 @@
 use azami_formation::{
-    Assignment, AssignmentId, FormationDefinition, MemberId, Report, ReportId, ReportKind, RoleId,
-    RunEvent, RunId, RunStart, RunTransition, SeatBinding, SeatingActor, SeatingChange,
+    FormationDefinition, MemberId, Report, ReportId, ReportKind, RoleId, RunEvent, RunId, RunStart,
+    RunTransition, SeatBinding, SeatingActor, SeatingChange, Task, TaskId,
 };
 use azami_storage::{LedgerActor, LedgerError, MigrationMode, NewLedgerEvent, Storage};
 use sqlx::{Connection, PgConnection, SqliteConnection};
@@ -141,15 +141,15 @@ impl Fixture {
         }
     }
 
-    fn assign(&self) -> NewLedgerEvent {
+    fn create_task(&self) -> NewLedgerEvent {
         self.event(
             "assign",
             "assign",
             member_actor(&self.lead, "coordinator", &self.lead_binding),
-            RunTransition::IssueAssignment {
+            RunTransition::IssueTask {
                 by: self.lead.clone(),
-                assignment: Assignment {
-                    id: AssignmentId("assignment".into()),
+                task: Task {
+                    id: TaskId("assignment".into()),
                     member: self.worker.clone(),
                     summary: "Check the example".into(),
                     touching: vec![],
@@ -179,7 +179,7 @@ fn member_actor(member: &MemberId, role: &str, binding: &SeatBinding) -> LedgerA
 #[tokio::test]
 async fn rejects_stale_member_bindings_for_new_assign_and_report_writes() {
     let f = Fixture::new().await;
-    let assign = f.assign();
+    let create_task = f.create_task();
     let before = f.storage.read_run_events(&f.run).await.unwrap();
     let wrong_node = SeatBinding {
         node_id: "other-node".into(),
@@ -187,14 +187,14 @@ async fn rejects_stale_member_bindings_for_new_assign_and_report_writes() {
     };
     assert_eq!(
         f.storage
-            .append_bound_member_command(&assign, &wrong_node)
+            .append_bound_member_command(&create_task, &wrong_node)
             .await,
         Err(LedgerError::SeatBindingChanged),
     );
     assert_eq!(f.storage.read_run_events(&f.run).await.unwrap(), before);
     let assigned = f
         .storage
-        .append_bound_member_command(&assign, &f.lead_binding)
+        .append_bound_member_command(&create_task, &f.lead_binding)
         .await
         .unwrap();
 
@@ -203,7 +203,7 @@ async fn rejects_stale_member_bindings_for_new_assign_and_report_writes() {
         "report",
         member_actor(&f.worker, "worker", &f.worker_binding),
         RunTransition::RecordReport {
-            assignment: AssignmentId("assignment".into()),
+            task: TaskId("assignment".into()),
             report: Report {
                 id: ReportId("result".into()),
                 kind: ReportKind::Result,
@@ -218,13 +218,13 @@ async fn rejects_stale_member_bindings_for_new_assign_and_report_writes() {
         outgoing: f.worker.clone(),
         successor: replacement.clone(),
         binding: replacement_binding.clone(),
-        assignments: vec![AssignmentId("assignment".into())],
+        tasks: vec![TaskId("assignment".into())],
     }];
     let mut transfer = changes[0].clone();
-    let SeatingChange::Transfer { assignments, .. } = &mut transfer else {
+    let SeatingChange::Transfer { tasks, .. } = &mut transfer else {
         unreachable!()
     };
-    assignments.clear();
+    tasks.clear();
     let entries = [
         f.event(
             "transfer",
@@ -243,7 +243,7 @@ async fn rejects_stale_member_bindings_for_new_assign_and_report_writes() {
             "transfer",
             LedgerActor::default(),
             RunTransition::SeatingHandover {
-                assignment: AssignmentId("assignment".into()),
+                task: TaskId("assignment".into()),
                 successor: replacement.clone(),
                 by: None,
             },
@@ -275,7 +275,7 @@ async fn rejects_stale_member_bindings_for_new_assign_and_report_writes() {
         "successor-report",
         member_actor(&replacement, "worker", &replacement_binding),
         RunTransition::RecordReport {
-            assignment: AssignmentId("assignment".into()),
+            task: TaskId("assignment".into()),
             report: Report {
                 id: ReportId("result".into()),
                 kind: ReportKind::Result,
@@ -374,7 +374,7 @@ async fn ends_once_with_tagged_provenance_and_preserves_the_command_result() {
     );
     assert_eq!(
         f.storage
-            .append_bound_member_command(&f.assign(), &f.lead_binding)
+            .append_bound_member_command(&f.create_task(), &f.lead_binding)
             .await,
         Err(LedgerError::RunEnded),
     );
@@ -404,10 +404,10 @@ async fn canceled_assignment_rejects_input_and_replacement_offers() {
             .unwrap(),
         azami_storage::WorkerPairingOutcome::Enrolled("node".into())
     );
-    let assignment = f.assign();
+    let task = f.create_task();
     let issued = f
         .storage
-        .append_assignment_fenced_delivery(&assignment, &f.lead_binding, |_, previous| {
+        .append_task_fenced_delivery(&task, &f.lead_binding, |_, previous| {
             assert_eq!(previous, None);
             Ok(("original".into(), true))
         })
@@ -445,13 +445,13 @@ async fn canceled_assignment_rejects_input_and_replacement_offers() {
         "cancel",
         "cancel",
         LedgerActor::default(),
-        RunTransition::CancelAssignment {
-            assignment: AssignmentId("assignment".into()),
+        RunTransition::CancelTask {
+            task: TaskId("assignment".into()),
             reason: "Work is no longer needed".into(),
         },
     );
     f.storage
-        .append_assignment_cancellation(&cancel, &f.operator, None)
+        .append_task_cancellation(&cancel, &f.operator, None)
         .await
         .unwrap();
     let canceled = f.storage.read_run_events(&f.run).await.unwrap();
@@ -470,9 +470,7 @@ async fn canceled_assignment_rejects_input_and_replacement_offers() {
                 || Ok(()),
             )
             .await,
-        Err(LedgerError::DeliveryTransition(
-            TransitionError::AssignmentClosed
-        ))
+        Err(LedgerError::DeliveryTransition(TransitionError::TaskClosed))
     );
 
     let (_, offers) = f
@@ -492,7 +490,7 @@ async fn canceled_assignment_rejects_input_and_replacement_offers() {
     );
     let replay = f
         .storage
-        .append_assignment_fenced_delivery(&assignment, &f.lead_binding, |_, _| {
+        .append_task_fenced_delivery(&task, &f.lead_binding, |_, _| {
             panic!("a canceled Assignment must not reserve a replacement offer")
         })
         .await
@@ -505,22 +503,22 @@ async fn canceled_assignment_rejects_input_and_replacement_offers() {
 async fn cancellation_waits_for_compatible_readers_and_records_the_verified_actor() {
     let f = Fixture::with_reader_support(Some(&[])).await;
     f.storage
-        .append_bound_member_command(&f.assign(), &f.lead_binding)
+        .append_bound_member_command(&f.create_task(), &f.lead_binding)
         .await
         .unwrap();
     let cancel = f.event(
         "cancel",
         "cancel",
         LedgerActor::default(),
-        RunTransition::CancelAssignment {
-            assignment: AssignmentId("assignment".into()),
+        RunTransition::CancelTask {
+            task: TaskId("assignment".into()),
             reason: "Work is no longer needed".into(),
         },
     );
     let before = f.storage.read_run_events(&f.run).await.unwrap();
     assert_eq!(
         f.storage
-            .append_assignment_cancellation(&cancel, &f.operator, None)
+            .append_task_cancellation(&cancel, &f.operator, None)
             .await,
         Err(LedgerError::EventKindUnavailable),
     );
@@ -537,7 +535,7 @@ async fn cancellation_waits_for_compatible_readers_and_records_the_verified_acto
     let _reader = f.storage.register_ledger_reader().await.unwrap();
     let result = f
         .storage
-        .append_assignment_cancellation(&cancel, &f.operator, None)
+        .append_task_cancellation(&cancel, &f.operator, None)
         .await
         .unwrap();
     let events = f.storage.read_run_events(&f.run).await.unwrap();
@@ -548,7 +546,7 @@ async fn cancellation_waits_for_compatible_readers_and_records_the_verified_acto
     assert_eq!(recorded.entry.event, cancel.event);
     assert_eq!(
         f.storage
-            .append_assignment_cancellation(&cancel, &f.operator, None)
+            .append_task_cancellation(&cancel, &f.operator, None)
             .await
             .unwrap(),
         result,
@@ -560,14 +558,14 @@ async fn cancellation_waits_for_compatible_readers_and_records_the_verified_acto
 async fn operator_cannot_end_while_an_assignment_is_open() {
     let f = Fixture::new().await;
     f.storage
-        .append_bound_member_command(&f.assign(), &f.lead_binding)
+        .append_bound_member_command(&f.create_task(), &f.lead_binding)
         .await
         .unwrap();
     let before = f.storage.read_run_events(&f.run).await.unwrap();
     let end = f.event("end", "end", LedgerActor::default(), RunTransition::End);
     assert_eq!(
         f.storage.append_run_end(&end, &f.operator, None).await,
-        Err(LedgerError::RunHasOpenAssignments),
+        Err(LedgerError::RunHasOpenTasks),
     );
     assert_eq!(f.storage.read_run_events(&f.run).await.unwrap(), before);
 }
@@ -577,20 +575,20 @@ async fn assignment_creation_and_operator_termination_cannot_both_commit() {
     let f = Fixture::new().await;
     let initial = f.storage.read_run_events(&f.run).await.unwrap();
     let end = f.event("end", "end", LedgerActor::default(), RunTransition::End);
-    let assign = f.assign();
+    let create_task = f.create_task();
     let (assigned, ended) = tokio::join!(
         f.storage
-            .append_bound_member_command(&assign, &f.lead_binding),
+            .append_bound_member_command(&create_task, &f.lead_binding),
         f.storage.append_run_end(&end, &f.operator, None),
     );
     let recorded = f.storage.read_run_events(&f.run).await.unwrap();
     assert_eq!(recorded.len(), initial.len() + 1);
     let last = recorded.last().unwrap();
     match (assigned, ended) {
-        (Ok(_), Err(LedgerError::RunHasOpenAssignments)) => {
+        (Ok(_), Err(LedgerError::RunHasOpenTasks)) => {
             assert!(matches!(
                 last.entry.event.transition,
-                RunTransition::IssueAssignment { .. }
+                RunTransition::IssueTask { .. }
             ));
         }
         (Err(LedgerError::RunEnded), Ok(result)) => {
@@ -669,7 +667,7 @@ async fn report_content_contract(f: Fixture, mut connection: ReportContractConne
     use std::time::{SystemTime, UNIX_EPOCH};
 
     f.storage
-        .append_bound_member_command(&f.assign(), &f.lead_binding)
+        .append_bound_member_command(&f.create_task(), &f.lead_binding)
         .await
         .unwrap();
 
@@ -679,7 +677,7 @@ async fn report_content_contract(f: Fixture, mut connection: ReportContractConne
             id,
             member_actor(&f.worker, "worker", &f.worker_binding),
             RunTransition::RecordReport {
-                assignment: AssignmentId("assignment".into()),
+                task: TaskId("assignment".into()),
                 report: Report {
                     id: ReportId(id.into()),
                     kind: ReportKind::Progress,
@@ -919,10 +917,10 @@ async fn reservation_stays_visible_without_streaming_to_a_worker_during_reader_u
     use azami_formation::{DeliveryDeferralReason, DeliveryId};
 
     let f = Fixture::with_reader_support(Some(&[])).await;
-    let assignment = f.assign();
+    let task = f.create_task();
     let result = f
         .storage
-        .append_assignment_delivery(&assignment, &f.lead_binding, |_| Ok("active-worker".into()))
+        .append_task_delivery(&task, &f.lead_binding, |_| Ok("active-worker".into()))
         .await
         .unwrap();
 
@@ -930,7 +928,7 @@ async fn reservation_stays_visible_without_streaming_to_a_worker_during_reader_u
     assert!(
         result
             .projection
-            .assignment(&AssignmentId("assignment".into()))
+            .task(&TaskId("assignment".into()))
             .is_some()
     );
     assert!(!result.projection.delivery_is_pending(&delivery));
@@ -950,11 +948,11 @@ async fn capacity_outcome_from_reservation_rolls_back_while_an_old_reader_is_liv
     use azami_formation::{DeliveryDeferralReason, DeliveryId};
 
     let f = Fixture::with_reader_support(Some(&[])).await;
-    let assignment = f.assign();
+    let task = f.create_task();
     let before = f.storage.read_run_events(&f.run).await.unwrap();
     assert_eq!(
         f.storage
-            .append_assignment_delivery(&assignment, &f.lead_binding, |_| Err(
+            .append_task_delivery(&task, &f.lead_binding, |_| Err(
                 DeliveryDeferralReason::WorkerAtCapacity
             ),)
             .await,
@@ -973,7 +971,7 @@ async fn capacity_outcome_from_reservation_rolls_back_while_an_old_reader_is_liv
     let _reader = f.storage.register_ledger_reader().await.unwrap();
     let outcome = f
         .storage
-        .append_assignment_delivery(&assignment, &f.lead_binding, |_| {
+        .append_task_delivery(&task, &f.lead_binding, |_| {
             Err(DeliveryDeferralReason::WorkerAtCapacity)
         })
         .await
@@ -1002,7 +1000,9 @@ async fn legacy_bind_replays_but_cannot_admit_input_or_authorize_a_new_hook_rece
 
     let f = Fixture::new().await;
     f.storage
-        .append_assignment_delivery(&f.assign(), &f.lead_binding, |_| Ok("generation".into()))
+        .append_task_delivery(&f.create_task(), &f.lead_binding, |_| {
+            Ok("generation".into())
+        })
         .await
         .unwrap();
     let delivery = DeliveryId("delivery:assign".into());
@@ -1103,7 +1103,9 @@ async fn native_bind_v2_waits_for_all_readers_to_support_the_new_version() {
 
     let f = Fixture::with_reader_support(Some(&[("delivery_capacity_deferred", 1)])).await;
     f.storage
-        .append_assignment_delivery(&f.assign(), &f.lead_binding, |_| Ok("generation".into()))
+        .append_task_delivery(&f.create_task(), &f.lead_binding, |_| {
+            Ok("generation".into())
+        })
         .await
         .unwrap();
     let mut bind = f.event(
@@ -1157,7 +1159,9 @@ async fn generation_expiring_while_waiting_for_the_writer_cannot_save_delivery_e
 
     let f = Fixture::new().await;
     f.storage
-        .append_assignment_delivery(&f.assign(), &f.lead_binding, |_| Ok("generation".into()))
+        .append_task_delivery(&f.create_task(), &f.lead_binding, |_| {
+            Ok("generation".into())
+        })
         .await
         .unwrap();
     let delivery = DeliveryId("delivery:assign".into());
@@ -1261,7 +1265,9 @@ async fn reassigned_delivery_cannot_admit_input_at_the_original_destination() {
     let f = Fixture::new().await;
     let assigned = f
         .storage
-        .append_assignment_delivery(&f.assign(), &f.lead_binding, |_| Ok("generation".into()))
+        .append_task_delivery(&f.create_task(), &f.lead_binding, |_| {
+            Ok("generation".into())
+        })
         .await
         .unwrap();
     let delivery = DeliveryId("delivery:assign".into());
@@ -1281,7 +1287,7 @@ async fn reassigned_delivery_cannot_admit_input_at_the_original_destination() {
     bind.node_id = Some("node".into());
     f.storage.append_run_command(&[bind]).await.unwrap();
 
-    let assignment = AssignmentId("assignment".into());
+    let task = TaskId("assignment".into());
     let mut outgoing = f.worker.clone();
     let mut projection = assigned.projection;
     for (successor, destination) in [
@@ -1290,14 +1296,14 @@ async fn reassigned_delivery_cannot_admit_input_at_the_original_destination() {
     ] {
         let command = format!("transfer-{successor}");
         let successor = MemberId(successor.into());
-        let transfer = |assignments| SeatingChange::Transfer {
+        let transfer = |tasks| SeatingChange::Transfer {
             role: RoleId("worker".into()),
             outgoing: outgoing.clone(),
             successor: successor.clone(),
             binding: destination.clone(),
-            assignments,
+            tasks,
         };
-        let revision = projection.seating_revision(&[transfer(vec![assignment.clone()])]);
+        let revision = projection.seating_revision(&[transfer(vec![task.clone()])]);
         let entries = [
             f.event(
                 &command,
@@ -1316,7 +1322,7 @@ async fn reassigned_delivery_cannot_admit_input_at_the_original_destination() {
                 &command,
                 LedgerActor::default(),
                 RunTransition::SeatingHandover {
-                    assignment: assignment.clone(),
+                    task: task.clone(),
                     successor: successor.clone(),
                     by: None,
                 },
@@ -1364,9 +1370,9 @@ async fn input_admission_requires_the_specialized_writer_and_expires_durably() {
     };
 
     let f = Fixture::new().await;
-    let assignment = f.assign();
+    let task = f.create_task();
     f.storage
-        .append_assignment_delivery(&assignment, &f.lead_binding, |_| Ok("generation".into()))
+        .append_task_delivery(&task, &f.lead_binding, |_| Ok("generation".into()))
         .await
         .unwrap();
     let delivery = DeliveryId("delivery:assign".into());
@@ -1511,14 +1517,14 @@ async fn input_admission_requires_the_specialized_writer_and_expires_durably() {
         assert_eq!(projection.seat_binding(&f.worker), Some(&f.worker_binding));
     }
 
-    let assignment = AssignmentId("assignment".into());
+    let task = TaskId("assignment".into());
     let successor = MemberId("replacement".into());
-    let handover = |assignments| SeatingChange::Transfer {
+    let handover = |tasks| SeatingChange::Transfer {
         role: RoleId("worker".into()),
         outgoing: f.worker.clone(),
         successor: successor.clone(),
         binding: binding("replacement"),
-        assignments,
+        tasks,
     };
     let before = f.storage.read_run_events(&f.run).await.unwrap();
     let projection = azami_formation::Run::replay(
@@ -1528,7 +1534,7 @@ async fn input_admission_requires_the_specialized_writer_and_expires_durably() {
             .collect::<Vec<_>>(),
     )
     .unwrap();
-    let revision = projection.seating_revision(&[handover(vec![assignment.clone()])]);
+    let revision = projection.seating_revision(&[handover(vec![task.clone()])]);
     let transfer = [
         f.event(
             "transfer",
@@ -1547,7 +1553,7 @@ async fn input_admission_requires_the_specialized_writer_and_expires_durably() {
             "transfer",
             LedgerActor::default(),
             RunTransition::SeatingHandover {
-                assignment: assignment.clone(),
+                task: task.clone(),
                 successor,
                 by: None,
             },
@@ -1560,7 +1566,7 @@ async fn input_admission_requires_the_specialized_writer_and_expires_durably() {
     assert!(
         matches!(rejected, Err(LedgerError::InvalidSeatingPlan(error))
         if error.reason == azami_formation::SeatingError::DeliveryInputUnresolved
-            && error.assignment == Some(assignment.clone()))
+            && error.task == Some(task.clone()))
     );
     assert_eq!(f.storage.read_run_events(&f.run).await.unwrap(), before);
 
@@ -1569,7 +1575,7 @@ async fn input_admission_requires_the_specialized_writer_and_expires_durably() {
         "result",
         member_actor(&f.worker, "worker", &f.worker_binding),
         RunTransition::RecordReport {
-            assignment: assignment.clone(),
+            task: task.clone(),
             report: Report {
                 id: ReportId("result".into()),
                 kind: ReportKind::Result,
@@ -1585,9 +1591,9 @@ async fn input_admission_requires_the_specialized_writer_and_expires_durably() {
         "legacy-close",
         "unused",
         member_actor(&f.lead, "coordinator", &f.lead_binding),
-        RunTransition::CloseAssignment {
+        RunTransition::CloseTask {
             by: f.lead.clone(),
-            assignment,
+            task,
         },
     );
     legacy_close.command_id = None;
@@ -1934,7 +1940,7 @@ async fn stale_coordinator_commands(f: Fixture) {
         outgoing: f.lead.clone(),
         successor: MemberId("replacement".into()),
         binding: binding("replacement"),
-        assignments: vec![],
+        tasks: vec![],
     };
     let transfer_revision = run.seating_revision(std::slice::from_ref(&transfer));
     let replacement = [
@@ -1984,4 +1990,151 @@ async fn stale_coordinator_commands(f: Fixture) {
             .unwrap()
             .is_empty()
     );
+}
+
+#[tokio::test]
+async fn task_prefix_retry_recovers_legacy_identity_only_for_matching_authorized_intent() {
+    let f = Fixture::new().await;
+    let mut legacy = f.create_task();
+    if let RunTransition::IssueTask { task, .. } = &mut legacy.event.transition {
+        task.id = TaskId("assignment:assign".into());
+    }
+    let original = f
+        .storage
+        .append_task_fenced_delivery(&legacy, &f.lead_binding, |_, _| {
+            Err(azami_formation::DeliveryDeferralReason::WorkerUnavailable)
+        })
+        .await
+        .unwrap();
+    let before = f.storage.read_run_events(&f.run).await.unwrap();
+    let mut current = legacy.clone();
+    if let RunTransition::IssueTask { task, .. } = &mut current.event.transition {
+        task.id = TaskId("task:assign".into());
+    }
+    for _ in 0..2 {
+        let recovered = f
+            .storage
+            .append_task_fenced_delivery(&current, &f.lead_binding, |_, _| {
+                panic!("a deferred creation retry must not submit new input")
+            })
+            .await
+            .unwrap();
+        assert_eq!(recovered, original);
+    }
+    let mut conflict = current.clone();
+    if let RunTransition::IssueTask { task, .. } = &mut conflict.event.transition {
+        task.summary.push_str(" changed");
+    }
+    assert_eq!(
+        f.storage
+            .append_task_fenced_delivery(&conflict, &f.lead_binding, |_, _| unreachable!())
+            .await,
+        Err(LedgerError::CommandConflict)
+    );
+    assert_eq!(
+        f.storage
+            .append_task_fenced_delivery(&current, &f.worker_binding, |_, _| unreachable!())
+            .await,
+        Err(LedgerError::CommandConflict)
+    );
+    assert_eq!(f.storage.read_run_events(&f.run).await.unwrap(), before);
+    let mut other_actor = current.clone();
+    other_actor.actor = member_actor(&f.worker, "worker", &f.worker_binding);
+    assert_eq!(
+        f.storage
+            .append_task_fenced_delivery(&other_actor, &f.worker_binding, |_, _| unreachable!())
+            .await,
+        Err(LedgerError::CommandConflict)
+    );
+    let mut other_session = current.clone();
+    other_session.actor.session_id = Some("another-session".into());
+    assert_eq!(
+        f.storage
+            .append_task_fenced_delivery(&other_session, &f.lead_binding, |_, _| unreachable!())
+            .await,
+        Err(LedgerError::CommandConflict)
+    );
+    let mut fresh = current.clone();
+    fresh.command_id = Some("fresh".into());
+    fresh.event_id = "fresh".into();
+    if let RunTransition::IssueTask { task, .. } = &mut fresh.event.transition {
+        task.id = TaskId("task:fresh".into());
+    }
+    let (one, two) = tokio::join!(
+        f.storage
+            .append_task_fenced_delivery(&fresh, &f.lead_binding, |_, _| Err(
+                azami_formation::DeliveryDeferralReason::WorkerUnavailable
+            )),
+        f.storage
+            .append_task_fenced_delivery(&fresh, &f.lead_binding, |_, _| Err(
+                azami_formation::DeliveryDeferralReason::WorkerUnavailable
+            ))
+    );
+    assert_eq!(one.unwrap(), two.unwrap());
+    let mut rollback = fresh.clone();
+    if let RunTransition::IssueTask { task, .. } = &mut rollback.event.transition {
+        task.id = TaskId("assignment:fresh".into());
+    }
+    assert_eq!(
+        f.storage
+            .append_task_fenced_delivery(&rollback, &f.lead_binding, |_, _| unreachable!())
+            .await,
+        Err(LedgerError::CommandConflict)
+    );
+    for (command, id) in [
+        ("cancel-legacy", "assignment:assign"),
+        ("cancel-fresh", "task:fresh"),
+    ] {
+        let cancel = f.event(
+            command,
+            command,
+            LedgerActor::default(),
+            RunTransition::CancelTask {
+                task: TaskId(id.into()),
+                reason: "Complete the replay fixture".into(),
+            },
+        );
+        f.storage
+            .append_task_cancellation(&cancel, &f.operator, None)
+            .await
+            .unwrap();
+    }
+    let end = f.event("end", "end", LedgerActor::default(), RunTransition::End);
+    f.storage
+        .append_run_end(&end, &f.operator, None)
+        .await
+        .unwrap();
+    let ended = f.storage.read_run_events(&f.run).await.unwrap();
+    assert_eq!(
+        f.storage
+            .append_task_fenced_delivery(&current, &f.lead_binding, |_, _| unreachable!())
+            .await
+            .unwrap(),
+        original
+    );
+    for (request, binding) in [
+        (&conflict, &f.lead_binding),
+        (&other_actor, &f.worker_binding),
+        (&other_session, &f.lead_binding),
+    ] {
+        assert_eq!(
+            f.storage
+                .append_task_fenced_delivery(request, binding, |_, _| unreachable!())
+                .await,
+            Err(LedgerError::CommandConflict)
+        );
+    }
+    let mut new_after_end = current.clone();
+    new_after_end.command_id = Some("after-end".into());
+    new_after_end.event_id = "after-end".into();
+    if let RunTransition::IssueTask { task, .. } = &mut new_after_end.event.transition {
+        task.id = TaskId("task:after-end".into());
+    }
+    assert_eq!(
+        f.storage
+            .append_task_fenced_delivery(&new_after_end, &f.lead_binding, |_, _| unreachable!())
+            .await,
+        Err(LedgerError::RunEnded)
+    );
+    assert_eq!(f.storage.read_run_events(&f.run).await.unwrap(), ended);
 }

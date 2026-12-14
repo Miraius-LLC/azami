@@ -59,3 +59,24 @@ validation: 42 passed. `git diff --check` passed. Apply state is 11/14
 complete: the remaining tasks are real Linux Worker acceptance and the two
 server stages. This paragraph records the completed check without changing
 executable or test inputs.
+
+## Command and Task cutover integration
+
+Merged develop `9f2de4b`, preserving Linux service command availability while
+adopting the required WorkerCommand::Start action and Task vocabulary.
+The shared argv builder now emits `worker start` for both plist and unit;
+Linux foreground-return instructions use that same command. Existing service
+files are not rewritten or adopted during this cutover.
+
+Added a Linux mock regression with a genuine old-shaped unit and matching
+old ownership digest. Status refuses it without mutating either file or
+issuing manager actions. English and Japanese diagnostics match macOS:
+use the previous binary for `azami worker uninstall`, then the current
+binary for `azami worker install`. The unit test also checks that `--config`
+follows the explicit `worker start` invocation.
+
+Integrated `mise run check`: exit 0, 733 passed, 36 skipped; strict OpenSpec
+validation: 42 passed. Conflict-marker and diff whitespace checks passed.
+Actual Linux compilation/systemd, daily-user login/reboot, live Formation,
+ignored LaunchAgent and PostgreSQL checks remain unexecuted. No live service,
+user setting, push or push dry-run was changed or invoked.

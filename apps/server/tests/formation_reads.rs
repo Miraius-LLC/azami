@@ -7,9 +7,9 @@ use azami_application::{
     RunPrincipal, SeatingCommand,
 };
 use azami_formation::{
-    Assignment, AssignmentId, DeliveryHookEvidence, DeliveryId, FormationDefinition, MemberId,
-    ReportId, ReportKind, RoleId, RunEvent, RunId, RunStart, RunTransition, SeatBinding,
-    SeatingActor, SeatingChange,
+    DeliveryHookEvidence, DeliveryId, FormationDefinition, MemberId, ReportId, ReportKind, RoleId,
+    RunEvent, RunId, RunStart, RunTransition, SeatBinding, SeatingActor, SeatingChange, Task,
+    TaskId,
 };
 use azami_protocol::azami::v1::{
     ListAssignmentReportsRequest, ListAssignmentReportsResponse, ReadInboxRequest,
@@ -74,17 +74,17 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
         role,
         binding: binding.clone(),
     };
-    let assignment_id = AssignmentId("task".into());
-    let assign = RunCommand {
+    let assignment_id = TaskId("task".into());
+    let create_task = RunCommand {
         run: &run,
         command_id: "assign-once",
         occurred_at: 1,
     };
     lifecycle
-        .assign(
-            &assign,
+        .create_task(
+            &create_task,
             &principal,
-            Assignment {
+            Task {
                 id: assignment_id.clone(),
                 member: member.clone(),
                 summary: "Check the boundary".into(),
@@ -99,7 +99,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
             &RunCommand {
                 command_id: "legacy",
                 occurred_at: 2,
-                ..assign
+                ..create_task
             },
             &principal,
             &assignment_id,
@@ -119,7 +119,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
                         .as_millis(),
                 )
                 .unwrap(),
-                ..assign
+                ..create_task
             },
             &principal,
             &assignment_id,
@@ -204,7 +204,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
             delivery.0.as_str(),
             RunTransition::RegisterDelivery {
                 delivery: delivery.clone(),
-                assignment: assignment_id.clone(),
+                task: assignment_id.clone(),
                 destination: binding.clone(),
             },
         ),
@@ -409,20 +409,23 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
     }
     const INBOX_PAGE_LIMIT: usize = 50;
     for index in 1..=INBOX_PAGE_LIMIT {
-        let id = AssignmentId(format!("task-{index}"));
+        let id = TaskId(format!("task-{index}"));
         let command = RunCommand {
             command_id: &id.0,
             occurred_at: 1_450,
-            ..assign
+            ..create_task
         };
-        let task = Assignment {
+        let task = Task {
             id: id.clone(),
             member: member.clone(),
             summary: "Page a committed Assignment".into(),
             touching: vec![],
             acceptance: vec!["Read the inbox".into()],
         };
-        lifecycle.assign(&command, &principal, task).await.unwrap();
+        lifecycle
+            .create_task(&command, &principal, task)
+            .await
+            .unwrap();
         let result_id = format!("result-{}", id.0);
         lifecycle
             .report(
@@ -451,9 +454,9 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
                 causation_id: None,
                 event: RunEvent {
                     run: run.clone(),
-                    transition: RunTransition::CloseAssignment {
+                    transition: RunTransition::CloseTask {
                         by: member.clone(),
-                        assignment: id,
+                        task: id,
                     },
                 },
             })
@@ -507,9 +510,9 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
             causation_id: None,
             event: RunEvent {
                 run: run.clone(),
-                transition: RunTransition::CloseAssignment {
+                transition: RunTransition::CloseTask {
                     by: member,
-                    assignment: assignment_id,
+                    task: assignment_id,
                 },
             },
         })
@@ -520,7 +523,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
             &RunCommand {
                 command_id: "end",
                 occurred_at: 1_600,
-                ..assign
+                ..create_task
             },
             &RunPrincipal::deployment_operator(),
         )

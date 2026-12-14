@@ -1004,24 +1004,24 @@ pub mod native_input {
         }
         let run = display_id(&offer.run_id);
         let member = display_id(&offer.member_id);
-        let assignment = display_id(&offer.assignment_id);
+        let task = display_id(&offer.assignment_id);
         let actor = format!(
             "--run={} --as-member={}",
             shell_argument(&offer.run_id),
             shell_argument(&offer.member_id),
         );
         let report = format!(
-            "azami report {actor} --assignment={} --kind result",
+            "azami report {actor} --task={} --kind result",
             shell_argument(&offer.assignment_id),
         );
         let inbox = format!("azami inbox {actor}");
         let header = catalog
             .render(
-                "worker-assignment-delivery",
+                "worker-task-delivery",
                 &[
                     ("run", MessageValue::Text(&run)),
                     ("member", MessageValue::Text(&member)),
-                    ("assignment", MessageValue::Text(&assignment)),
+                    ("task", MessageValue::Text(&task)),
                     ("command", MessageValue::Text(&report)),
                     ("inbox", MessageValue::Text(&inbox)),
                 ],
@@ -1817,7 +1817,7 @@ exit 1
             let frame = DeliveryFrame::parse(text.strip_suffix('\n').unwrap()).unwrap();
             assert_eq!(frame.delivery_id(), "delivery");
             assert!(text.starts_with(
-                "Run: run:fixture | Member: reviewer | Assignment: assignment:fixture\nReport (stdin): azami report --run='run:fixture' --as-member='reviewer' --assignment='assignment:fixture' --kind result\nScope and acceptance: azami inbox --run='run:fixture' --as-member='reviewer'\n\nassignment body\n\n"
+                "Run: run:fixture | Member: reviewer | Azami Task: assignment:fixture\nReport (stdin): azami report --run='run:fixture' --as-member='reviewer' --task='assignment:fixture' --kind result\nScope and acceptance: azami inbox --run='run:fixture' --as-member='reviewer'\n\nassignment body\n\n"
             ), "unexpected Codex delivery header");
             assert_eq!(written.matches("--thread").count(), 1);
             assert_eq!(written.matches("assignment body").count(), 1);
@@ -1955,7 +1955,7 @@ exit 1
                 "delivery"
             );
             assert!(body.starts_with(
-                "Run: run:fixture | メンバー: reviewer | 割り当て: assignment:fixture\n報告（標準入力）: azami report --run='run:fixture' --as-member='reviewer' --assignment='assignment:fixture' --kind result\n作業範囲と受け入れ条件: azami inbox --run='run:fixture' --as-member='reviewer'\n\nassignment body\n\n"
+                "Run: run:fixture | メンバー: reviewer | Azami の Task: assignment:fixture\n報告（標準入力）: azami report --run='run:fixture' --as-member='reviewer' --task='assignment:fixture' --kind result\n作業範囲と受け入れ条件: azami inbox --run='run:fixture' --as-member='reviewer'\n\nassignment body\n\n"
             ), "unexpected Claude delivery header");
             let listener = listener.into_std().unwrap();
             assert_eq!(

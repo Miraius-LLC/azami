@@ -1,7 +1,7 @@
 use azami_formation::{
-    Assignment, AssignmentId, DeliveryDeferralReason, DeliveryId, DeliveryInputAdmission,
-    DeliveryInputBinding, DeliveryNonSubmissionReport, MemberId, ReplayError, RoleId, Run,
-    RunEvent, RunId, RunTransition, SeatBinding, SeatingActor, SeatingChange, SeatingPlanError,
+    DeliveryDeferralReason, DeliveryId, DeliveryInputAdmission, DeliveryInputBinding,
+    DeliveryNonSubmissionReport, MemberId, ReplayError, RoleId, Run, RunEvent, RunId,
+    RunTransition, SeatBinding, SeatingActor, SeatingChange, SeatingPlanError, Task, TaskId,
     TransitionError,
 };
 use sqlx::{
@@ -255,8 +255,8 @@ pub enum LedgerError {
     WorkerDeliveryConnectionExpired,
     RunEnded,
     DeliveryTransition(TransitionError),
-    AssignmentClosure(TransitionError),
-    RunHasOpenAssignments,
+    TaskClosure(TransitionError),
+    RunHasOpenTasks,
     TargetSessionIneligible,
     ContainsSecret,
     ReportBodyTooLarge,
@@ -294,9 +294,7 @@ impl LedgerError {
                 "delivery_input_lease_active"
             }
             Self::DeliveryTransition(TransitionError::RunEnded) => "run_ended",
-            Self::DeliveryTransition(TransitionError::AssignmentClosed) => {
-                "assignment_already_closed"
-            }
+            Self::DeliveryTransition(TransitionError::TaskClosed) => "assignment_already_closed",
             Self::DeliveryTransition(TransitionError::DeliveryOutcomeRecorded) => {
                 "delivery_outcome_recorded"
             }
@@ -304,13 +302,13 @@ impl LedgerError {
                 "delivery_outcome_recorded"
             }
             Self::DeliveryTransition(_) => "delivery_invalid_transition",
-            Self::AssignmentClosure(error) => match error {
-                TransitionError::UnknownAssignment => "assignment_not_found",
-                TransitionError::AssignmentClosed => "assignment_already_closed",
+            Self::TaskClosure(error) => match error {
+                TransitionError::UnknownTask => "assignment_not_found",
+                TransitionError::TaskClosed => "assignment_already_closed",
                 TransitionError::ResultRequired => "assignment_result_required",
                 _ => "ledger_invalid_event",
             },
-            Self::RunHasOpenAssignments => "run_has_open_assignments",
+            Self::RunHasOpenTasks => "run_has_open_assignments",
             Self::TargetSessionIneligible => "target_session_ineligible",
             Self::ContainsSecret => "ledger_contains_secret",
             Self::ReportBodyTooLarge => "report_body_too_large",
@@ -356,8 +354,8 @@ impl std::fmt::Display for LedgerError {
                 f.write_str("The Worker delivery subscription is no longer current.")
             }
             Self::RunEnded => f.write_str("The Run has ended."),
-            Self::DeliveryTransition(error) | Self::AssignmentClosure(error) => error.fmt(f),
-            Self::RunHasOpenAssignments => f.write_str("The Run has open Assignments."),
+            Self::DeliveryTransition(error) | Self::TaskClosure(error) => error.fmt(f),
+            Self::RunHasOpenTasks => f.write_str("The Run has open Assignments."),
             Self::TargetSessionIneligible => {
                 f.write_str("Refresh the Worker observation and select an eligible session.")
             }
@@ -401,8 +399,8 @@ impl Storage {
             if matches!(
                 transition,
                 RunTransition::SeatMember { .. }
-                    | RunTransition::CloseAssignment { .. }
-                    | RunTransition::HandoverAssignment { .. }
+                    | RunTransition::CloseTask { .. }
+                    | RunTransition::HandoverTask { .. }
             ) {
                 validate_unkeyed_legacy_transition(&mut transaction, entry).await?;
             } else if is_gated(transition_fields(transition).0, SCHEMA_VERSION) {
@@ -506,9 +504,9 @@ impl Storage {
     ) -> Result<LedgerCommandResult, LedgerError> {
         if !matches!(
             entry.event.transition,
-            RunTransition::IssueAssignment { .. }
+            RunTransition::IssueTask { .. }
                 | RunTransition::RecordReport { .. }
-                | RunTransition::CloseAssignment { .. }
+                | RunTransition::CloseTask { .. }
         ) {
             return Err(LedgerError::InvalidCommand);
         }
@@ -527,13 +525,13 @@ impl Storage {
     ///
     /// # Errors
     /// Returns a typed error if either binding is invalid or the write fails.
-    pub async fn append_assignment_delivery(
+    pub async fn append_task_delivery(
         &self,
         entry: &NewLedgerEvent,
         expected: &SeatBinding,
         mut reserve: impl FnMut(&SeatBinding) -> Result<String, DeliveryDeferralReason> + Send,
     ) -> Result<LedgerCommandResult, LedgerError> {
-        self.append_assignment_fenced_delivery(entry, expected, |destination, previous| {
+        self.append_task_fenced_delivery(entry, expected, |destination, previous| {
             if previous.is_some() {
                 return Err(DeliveryDeferralReason::WorkerUnavailable);
             }
@@ -546,7 +544,7 @@ impl Storage {
     ///
     /// # Errors
     /// Returns a typed error if the original command conflicts or a ledger write fails.
-    pub async fn append_assignment_fenced_delivery(
+    pub async fn append_task_fenced_delivery(
         &self,
         entry: &NewLedgerEvent,
         expected: &SeatBinding,
@@ -556,10 +554,7 @@ impl Storage {
         ) -> Result<(String, bool), DeliveryDeferralReason>
         + Send,
     ) -> Result<LedgerCommandResult, LedgerError> {
-        if !matches!(
-            entry.event.transition,
-            RunTransition::IssueAssignment { .. }
-        ) {
+        if !matches!(entry.event.transition, RunTransition::IssueTask { .. }) {
             return Err(LedgerError::InvalidCommand);
         }
         self.write_command(
@@ -644,19 +639,18 @@ impl Storage {
     /// # Errors
     /// Rejects unauthorized actors, unresolved admissions, closed Assignments,
     /// and writes unsupported by live ledger readers.
-    pub async fn append_assignment_cancellation(
+    pub async fn append_task_cancellation(
         &self,
         entry: &NewLedgerEvent,
         actor: &SeatingActor,
         expected: Option<&SeatBinding>,
     ) -> Result<LedgerCommandResult, LedgerError> {
-        if !matches!(
-            &entry.event.transition,
-            RunTransition::CancelAssignment { .. }
-        ) || !matches!(
-            (actor, expected),
-            (SeatingActor::Member { .. }, Some(_)) | (SeatingActor::Operator { .. }, None)
-        ) {
+        if !matches!(&entry.event.transition, RunTransition::CancelTask { .. })
+            || !matches!(
+                (actor, expected),
+                (SeatingActor::Member { .. }, Some(_)) | (SeatingActor::Operator { .. }, None)
+            )
+        {
             return Err(LedgerError::InvalidCommand);
         }
         self.write_command(
@@ -1388,7 +1382,7 @@ impl Storage {
         generation: &str,
         credential: (&str, &[u8; 32]),
         confirm_binding: impl FnOnce() -> Result<(), LedgerError> + Send,
-    ) -> Result<Option<Assignment>, LedgerError> {
+    ) -> Result<Option<Task>, LedgerError> {
         let mut transaction = self.begin_ledger_write().await?;
         let result = async {
             let node = &candidate.destination.node_id;
@@ -1410,11 +1404,11 @@ impl Storage {
                 return Ok(None);
             }
             let previous = previous.to_owned();
-            let assignment = projection
+            let task = projection
                 .delivery_binding(&candidate.delivery)
-                .and_then(|(id, _)| projection.assignment(id))
+                .and_then(|(id, _)| projection.task(id))
                 .ok_or(LedgerError::InvalidEvent)?
-                .assignment()
+                .task()
                 .clone();
             append_replacement_offer(
                 &mut transaction,
@@ -1426,7 +1420,7 @@ impl Storage {
             )
             .await?;
             confirm_binding()?;
-            Ok(Some(assignment))
+            Ok(Some(task))
         }
         .await;
         transaction.finish(result).await
@@ -1463,7 +1457,7 @@ async fn delivery_run_for_node(
     .map_err(|_| LedgerError::Read)
 }
 
-fn transition_fields(transition: &RunTransition) -> (&'static str, Option<&AssignmentId>) {
+fn transition_fields(transition: &RunTransition) -> (&'static str, Option<&TaskId>) {
     match transition {
         RunTransition::Start(_) => ("run_started", None),
         RunTransition::End => (GatedEventKind::RunEnded.name(), None),
@@ -1473,13 +1467,13 @@ fn transition_fields(transition: &RunTransition) -> (&'static str, Option<&Assig
         RunTransition::SeatingPlanApplied { .. } => {
             (GatedEventKind::SeatingPlanApplied.name(), None)
         }
-        RunTransition::SeatingHandover { assignment, by, .. } => (
+        RunTransition::SeatingHandover { task, by, .. } => (
             if by.is_some() {
                 "assignment_handed_over"
             } else {
                 GatedEventKind::AssignmentHandedOverByOperator.name()
             },
-            Some(assignment),
+            Some(task),
         ),
         RunTransition::ChangeSeat(change) => (
             match change {
@@ -1491,18 +1485,12 @@ fn transition_fields(transition: &RunTransition) -> (&'static str, Option<&Assig
             None,
         ),
         RunTransition::SeatMember { .. } => ("member_seated", None),
-        RunTransition::IssueAssignment { assignment, .. } => {
-            ("assignment_issued", Some(&assignment.id))
-        }
-        RunTransition::HandoverAssignment { assignment, .. } => {
-            ("assignment_handed_over", Some(assignment))
-        }
-        RunTransition::AcknowledgeAssignment { assignment, .. } => {
-            ("assignment_acknowledged", Some(assignment))
-        }
-        RunTransition::RecordReport { assignment, .. } => (report_content::KIND, Some(assignment)),
-        RunTransition::RegisterDelivery { assignment, .. } => {
-            (GatedEventKind::DeliveryRegistered.name(), Some(assignment))
+        RunTransition::IssueTask { task, .. } => ("assignment_issued", Some(&task.id)),
+        RunTransition::HandoverTask { task, .. } => ("assignment_handed_over", Some(task)),
+        RunTransition::AcknowledgeTask { task, .. } => ("assignment_acknowledged", Some(task)),
+        RunTransition::RecordReport { task, .. } => (report_content::KIND, Some(task)),
+        RunTransition::RegisterDelivery { task, .. } => {
+            (GatedEventKind::DeliveryRegistered.name(), Some(task))
         }
         RunTransition::ReserveFencedDeliveryOffer { .. } => {
             (GatedEventKind::DeliveryFencedOfferReserved.name(), None)
@@ -1535,11 +1523,9 @@ fn transition_fields(transition: &RunTransition) -> (&'static str, Option<&Assig
             };
             (kind.name(), None)
         }
-        RunTransition::CloseAssignment { assignment, .. } => {
-            ("assignment_closed", Some(assignment))
-        }
-        RunTransition::CancelAssignment { assignment, .. } => {
-            (GatedEventKind::AssignmentCanceled.name(), Some(assignment))
+        RunTransition::CloseTask { task, .. } => ("assignment_closed", Some(task)),
+        RunTransition::CancelTask { task, .. } => {
+            (GatedEventKind::AssignmentCanceled.name(), Some(task))
         }
     }
 }
@@ -1550,7 +1536,7 @@ fn requires_lifecycle_actor(transition: &RunTransition) -> bool {
             transition,
             RunTransition::End
                 | RunTransition::AbandonDeliveryInput { .. }
-                | RunTransition::CancelAssignment { .. }
+                | RunTransition::CancelTask { .. }
         )
 }
 
@@ -1736,7 +1722,7 @@ async fn append(
     ) {
         return Err(LedgerError::InvalidEvent);
     }
-    let (kind, assignment) = transition_fields(transition);
+    let (kind, task) = transition_fields(transition);
     let (actor_kind, operator_id, member, role, session_id) = match actor {
         Some(SeatingActor::Operator { operator_id }) => (
             Some("operator"),
@@ -1798,7 +1784,7 @@ async fn append(
             sqlx::query_scalar(INSERT)
                 .bind(&entry.event_id)
                 .bind(&entry.event.run.0)
-                .bind(assignment.map(|id| id.0.as_str()))
+                .bind(task.map(|id| id.0.as_str()))
                 .bind(kind)
                 .bind(version)
                 .bind(entry.occurred_at)
@@ -1986,7 +1972,7 @@ fn require_member_binding(
 fn apply_single(mut run: Run, entry: &NewLedgerEvent) -> Result<Run, LedgerError> {
     run.apply(&entry.event).map_err(|error| match error {
         TransitionError::RunEnded => LedgerError::RunEnded,
-        TransitionError::RunHasOpenAssignments => LedgerError::RunHasOpenAssignments,
+        TransitionError::RunHasOpenTasks => LedgerError::RunHasOpenTasks,
         TransitionError::DeliveryInputNotUnresolved
         | TransitionError::DeliveryInputLeaseActive { .. }
         | TransitionError::DeliveryInputReasonRequired
@@ -2000,28 +1986,25 @@ fn apply_single(mut run: Run, entry: &NewLedgerEvent) -> Result<Run, LedgerError
         }
         TransitionError::DeliveryInputUnresolved { .. } => LedgerError::DeliveryTransition(error),
         TransitionError::CoordinatorRequired
-            if matches!(
-                entry.event.transition,
-                RunTransition::CloseAssignment { .. }
-            ) =>
+            if matches!(entry.event.transition, RunTransition::CloseTask { .. }) =>
         {
             LedgerError::RunActorRequired
         }
         TransitionError::CancellationReasonRequired => LedgerError::InvalidCommand,
-        TransitionError::AssignmentClosed
+        TransitionError::TaskClosed
             if matches!(entry.event.transition, RunTransition::RecordReport { .. }) =>
         {
-            LedgerError::AssignmentClosure(error)
+            LedgerError::TaskClosure(error)
         }
-        TransitionError::UnknownAssignment
-        | TransitionError::AssignmentClosed
+        TransitionError::UnknownTask
+        | TransitionError::TaskClosed
         | TransitionError::ResultRequired
             if matches!(
                 entry.event.transition,
-                RunTransition::CloseAssignment { .. } | RunTransition::CancelAssignment { .. }
+                RunTransition::CloseTask { .. } | RunTransition::CancelTask { .. }
             ) =>
         {
-            LedgerError::AssignmentClosure(error)
+            LedgerError::TaskClosure(error)
         }
         _ => LedgerError::InvalidEvent,
     })?;
@@ -2186,10 +2169,7 @@ async fn append_in_transaction(
     };
     if let Some(range) = recorded_range(transaction.connection(), command).await? {
         if let CommandWrite::BoundMember { expected, .. } = &write
-            && matches!(
-                first.event.transition,
-                RunTransition::CloseAssignment { .. }
-            )
+            && matches!(first.event.transition, RunTransition::CloseTask { .. })
         {
             let history = read_run_events_through(transaction.connection(), run, i64::MAX).await?;
             let projection = Run::replay(
@@ -2334,7 +2314,7 @@ async fn append_in_transaction(
                 require_active(transaction, event.name(), SCHEMA_VERSION).await?;
             }
         }
-        let registration = assignment_delivery(first, command, &projection)?;
+        let registration = task_delivery(first, command, &projection)?;
         let RunTransition::RegisterDelivery {
             delivery,
             destination,
@@ -2481,16 +2461,16 @@ async fn record_command_range(
     .map_err(|_| LedgerError::Write)
 }
 
-fn assignment_delivery(
+fn task_delivery(
     first: &NewLedgerEvent,
     command: &str,
     projection: &Run,
 ) -> Result<NewLedgerEvent, LedgerError> {
-    let RunTransition::IssueAssignment { assignment, .. } = &first.event.transition else {
+    let RunTransition::IssueTask { task, .. } = &first.event.transition else {
         return Err(LedgerError::InvalidCommand);
     };
     let destination = projection
-        .seat_binding(&assignment.member)
+        .seat_binding(&task.member)
         .cloned()
         .ok_or(LedgerError::InvalidCommand)?;
     let delivery = DeliveryId(format!("delivery:{command}"));
@@ -2506,7 +2486,7 @@ fn assignment_delivery(
             run: first.event.run.clone(),
             transition: RunTransition::RegisterDelivery {
                 delivery,
-                assignment: assignment.id.clone(),
+                task: task.id.clone(),
                 destination,
             },
         },
@@ -2536,7 +2516,7 @@ async fn project_command(
     entries: &[NewLedgerEvent],
     first: &NewLedgerEvent,
     write: CommandWrite<'_>,
-    assignment_delivery: bool,
+    task_delivery: bool,
 ) -> Result<Run, LedgerError> {
     let run = &first.event.run;
     let rows = read_run_events_through(transaction.connection(), run, i64::MAX).await?;
@@ -2585,9 +2565,9 @@ async fn project_command(
                 first.actor.session_id.as_deref(),
                 expected,
             )?;
-            if assignment_delivery
-                && let RunTransition::IssueAssignment { assignment, .. } = &first.event.transition
-                && projection.seat_binding(&assignment.member).is_none()
+            if task_delivery
+                && let RunTransition::IssueTask { task, .. } = &first.event.transition
+                && projection.seat_binding(&task.member).is_none()
             {
                 return Err(LedgerError::DeliveryTransition(
                     TransitionError::MemberNotSeated,
@@ -2823,10 +2803,36 @@ async fn replay_result(
                     && row.entry.actor.role == entry.actor.role))
     };
     if write.reserves_delivery() && recorded.len() > 1 {
-        if !matching_entry(&recorded[0], &entries[0]) {
+        // Only the current creation policy may recover an older generated ID.
+        // Compare the recorded actor, intent and historical binding before returning
+        // any result; current Run state must not invalidate a committed command.
+        let mut candidate = entries[0].clone();
+        if let (
+            RunTransition::IssueTask {
+                task: requested, ..
+            },
+            RunTransition::IssueTask { task: original, .. },
+        ) = (
+            &mut candidate.event.transition,
+            &recorded[0].entry.event.transition,
+        ) && requested.id.0 == format!("task:{command}")
+        {
+            requested.id = original.id.clone();
+        }
+        if !matching_entry(&recorded[0], &candidate) {
             return Err(LedgerError::CommandConflict);
         }
-        let registration = assignment_delivery(&entries[0], command, &projection)?;
+        if let CommandWrite::BoundMember { expected, .. } = write {
+            require_member_binding(
+                &projection,
+                candidate.actor.member.as_ref(),
+                candidate.actor.role.as_ref(),
+                candidate.actor.session_id.as_deref(),
+                expected,
+            )
+            .map_err(|_| LedgerError::CommandConflict)?;
+        }
+        let registration = task_delivery(&candidate, command, &projection)?;
         let delivery = DeliveryId(registration.event_id.clone());
         let valid_outcome = match recorded.get(2).map(|row| &row.entry.event.transition) {
             Some(
@@ -2995,19 +3001,19 @@ impl EventRow {
         let transition = match (self.actor_kind.as_deref(), transition) {
             (
                 Some("member"),
-                RunTransition::HandoverAssignment {
+                RunTransition::HandoverTask {
                     by,
-                    assignment,
+                    task,
                     successor,
                 },
             ) => RunTransition::SeatingHandover {
                 by: Some(by),
-                assignment,
+                task,
                 successor,
             },
             (_, transition) => transition,
         };
-        let (kind, assignment) = transition_fields(&transition);
+        let (kind, task) = transition_fields(&transition);
         if !delivery_envelope_matches(
             &transition,
             &self.event_id,
@@ -3015,7 +3021,7 @@ impl EventRow {
             self.occurred_at,
             self.source_at,
         ) || kind != self.event_type
-            || assignment.map(|id| id.0.as_str()) != self.assignment_id.as_deref()
+            || task.map(|id| id.0.as_str()) != self.assignment_id.as_deref()
             || member_attribution_conflicts(&transition, self.actor_member_id.as_deref())
         {
             return Err(LedgerError::InvalidEvent);
@@ -3091,11 +3097,11 @@ async fn advance_credential_snapshot(
     if tail.iter().all(|stored| {
         matches!(
             stored.entry.event.transition,
-            RunTransition::IssueAssignment { .. }
-                | RunTransition::HandoverAssignment { .. }
-                | RunTransition::AcknowledgeAssignment { .. }
+            RunTransition::IssueTask { .. }
+                | RunTransition::HandoverTask { .. }
+                | RunTransition::AcknowledgeTask { .. }
                 | RunTransition::RecordReport { .. }
-                | RunTransition::CloseAssignment { .. }
+                | RunTransition::CloseTask { .. }
         )
     }) {
         for stored in tail {
@@ -3522,7 +3528,7 @@ fn credential_fixture_snapshot(history: &[LedgerEvent]) -> (Run, i64) {
 
 #[cfg(test)]
 async fn worker_delivery_fence_contract(storage: Storage) {
-    use azami_formation::{Assignment, DeliveryHookEvidence, Report, ReportId, ReportKind};
+    use azami_formation::{DeliveryHookEvidence, Report, ReportId, ReportKind, Task};
 
     storage
         .migrate(crate::MigrationMode::Explicit)
@@ -3648,14 +3654,14 @@ async fn worker_delivery_fence_contract(storage: Storage) {
         role: Some(role.clone()),
         session_id: Some(binding.session_id.clone()),
     };
-    let assignment = |id: &str, assignment_id: &str| {
+    let task = |id: &str, assignment_id: &str| {
         event(
             id,
             actor.clone(),
-            RunTransition::IssueAssignment {
+            RunTransition::IssueTask {
                 by: member.clone(),
-                assignment: Assignment {
-                    id: AssignmentId(assignment_id.into()),
+                task: Task {
+                    id: TaskId(assignment_id.into()),
                     member: member.clone(),
                     summary: "Check the Worker fence".into(),
                     touching: vec![],
@@ -3666,12 +3672,12 @@ async fn worker_delivery_fence_contract(storage: Storage) {
     };
     let mut checkpoints = vec![initial];
     let progress = [
-        assignment("worker-fence-progress", "progress"),
+        task("worker-fence-progress", "progress"),
         event(
             "worker-fence-report",
             actor.clone(),
             RunTransition::RecordReport {
-                assignment: AssignmentId("progress".into()),
+                task: TaskId("progress".into()),
                 report: Report {
                     id: ReportId("progress-report".into()),
                     kind: ReportKind::Progress,
@@ -3679,7 +3685,7 @@ async fn worker_delivery_fence_contract(storage: Storage) {
                 },
             },
         ),
-        assignment("worker-fence-next", "next"),
+        task("worker-fence-next", "next"),
     ];
     for entry in progress {
         storage
@@ -3701,9 +3707,9 @@ async fn worker_delivery_fence_contract(storage: Storage) {
         checkpoints.push(expected);
     }
 
-    let assign = assignment("worker-fence-assign", "worker-fence-assignment");
+    let create_task = task("worker-fence-assign", "worker-fence-assignment");
     storage
-        .append_assignment_fenced_delivery(&assign, &binding, |_, _| {
+        .append_task_fenced_delivery(&create_task, &binding, |_, _| {
             Ok(("generation".into(), true))
         })
         .await
@@ -3848,17 +3854,15 @@ async fn worker_delivery_fence_contract(storage: Storage) {
         ))
     );
     storage
-        .append_assignment_fenced_delivery(&assign, &binding, |_, _| {
+        .append_task_fenced_delivery(&create_task, &binding, |_, _| {
             panic!("admitted input cannot be reoffered")
         })
         .await
         .unwrap();
 
-    let oversized = assignment("worker-fence-oversized", "oversized");
+    let oversized = task("worker-fence-oversized", "oversized");
     storage
-        .append_assignment_fenced_delivery(&oversized, &binding, |_, _| {
-            Ok(("generation".into(), true))
-        })
+        .append_task_fenced_delivery(&oversized, &binding, |_, _| Ok(("generation".into(), true)))
         .await
         .unwrap();
     let oversized_delivery = DeliveryId("delivery:worker-fence-oversized".into());
@@ -3931,7 +3935,7 @@ async fn both_ledger_backends_support_member_credentials_and_delivery_receipts()
 #[cfg(test)]
 #[tokio::test]
 async fn rejected_ledger_writes_wait_for_writer_rollback() {
-    use azami_formation::{Assignment, Report, ReportId, ReportKind};
+    use azami_formation::{Report, ReportId, ReportKind, Task};
     use sqlx::SqlitePool;
     use std::future::{Future, poll_fn};
     use std::sync::{Arc, mpsc};
@@ -4064,15 +4068,15 @@ async fn rejected_ledger_writes_wait_for_writer_rollback() {
             .await
             .unwrap();
         storage
-            .append_assignment_delivery(
+            .append_task_delivery(
                 &event(
                     "assign",
                     "assign",
                     actor.clone(),
-                    RunTransition::IssueAssignment {
+                    RunTransition::IssueTask {
                         by: member.clone(),
-                        assignment: Assignment {
-                            id: AssignmentId("task".into()),
+                        task: Task {
+                            id: TaskId("task".into()),
                             member: member.clone(),
                             summary: "Check the fixture".into(),
                             touching: vec![],
@@ -4124,13 +4128,13 @@ async fn rejected_ledger_writes_wait_for_writer_rollback() {
             Some("worker-delivery-deferral:delivery:assign".into())
         );
 
-        let assignment = AssignmentId("task".into());
+        let task = TaskId("task".into());
         let report = event(
             "report",
             "report",
             actor.clone(),
             RunTransition::RecordReport {
-                assignment: assignment.clone(),
+                task: task.clone(),
                 report: Report {
                     id: ReportId("result".into()),
                     kind: ReportKind::Result,
@@ -4142,24 +4146,24 @@ async fn rejected_ledger_writes_wait_for_writer_rollback() {
             .append_bound_member_command(&report, &binding)
             .await
             .unwrap();
-        let close = |command, assignment| {
+        let close = |command, task| {
             event(
                 command,
                 command,
                 actor.clone(),
-                RunTransition::CloseAssignment {
+                RunTransition::CloseTask {
                     by: member.clone(),
-                    assignment,
+                    task,
                 },
             )
         };
         let before_close =
             credential_fixture_snapshot(&storage.read_run_events(&run).await.unwrap());
         storage
-            .append_bound_member_command(&close("close", assignment.clone()), &binding)
+            .append_bound_member_command(&close("close", task.clone()), &binding)
             .await
             .unwrap();
-        let conflicting_retry = close("close", AssignmentId("different".into()));
+        let conflicting_retry = close("close", TaskId("different".into()));
         let (returned_early, rejection) = observe_rollback(
             &pool,
             storage.append_bound_member_command(&conflicting_retry, &binding),
@@ -4169,14 +4173,12 @@ async fn rejected_ledger_writes_wait_for_writer_rollback() {
             early_rejections.push(("closure replay conflict", url.clone()));
         }
         assert_eq!(rejection, Err(LedgerError::CommandConflict));
-        let new_close = close("new-close", assignment);
+        let new_close = close("new-close", task);
         assert_eq!(
             storage
                 .append_bound_member_command(&new_close, &binding)
                 .await,
-            Err(LedgerError::AssignmentClosure(
-                TransitionError::AssignmentClosed
-            ))
+            Err(LedgerError::TaskClosure(TransitionError::TaskClosed))
         );
 
         let origin = "https://worker.example.test";

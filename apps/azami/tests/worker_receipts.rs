@@ -11,8 +11,8 @@ use azami_application::{InitialSeating, RunCommand, RunLifecycle, RunPrincipal, 
 use azami_client::{Client, ClientError, ConnectedWorker, Credential, WorkerHandshake};
 use azami_config::{CredentialScope, CredentialStore, CredentialTarget, OsKeyring};
 use azami_formation::{
-    Assignment, AssignmentId, DeliveryId, FormationDefinition, MemberId, RoleId, RunEvent, RunId,
-    RunStart, RunTransition, SeatBinding, SeatingActor, SeatingChange,
+    DeliveryId, FormationDefinition, MemberId, RoleId, RunEvent, RunId, RunStart, RunTransition,
+    SeatBinding, SeatingActor, SeatingChange, Task, TaskId,
 };
 use azami_message::{
     HandoffAdapter, HandoffEvidence, HandoffKey, HandoffOutcome, HandoffRequest, MessageFuture,
@@ -82,7 +82,7 @@ async fn verify_accepted_hook_receipt_recovery(database_url: Option<&str>) {
     let home = root.path().join("home");
     let codex_home = root.path().join("codex");
     let installation = tokio::process::Command::new(receipt_server_binary())
-        .args(["install", "hooks"])
+        .args(["hooks", "install"])
         .env_clear()
         .env("HOME", &home)
         .env("CLAUDE_CONFIG_DIR", root.path().join("claude"))
@@ -443,7 +443,7 @@ async fn verify_oversized_codex_payload(database_url: Option<&str>) {
         };
         let member = replacement_fixture_member(&client, &origin, &binding).await;
         let assigned = member
-            .create_assignment(CreateAssignmentRequest {
+            .create_task(CreateAssignmentRequest {
                 command_id: format!("{}:assign", run.0),
                 run_id: run.0.clone(),
                 member_id: "member".into(),
@@ -506,7 +506,7 @@ async fn verify_oversized_codex_payload(database_url: Option<&str>) {
         ] {
             let output = tokio::process::Command::new(receipt_server_binary())
                 .args(options)
-                .args(["status", "--run", &run.0])
+                .args(["run", "status", "--run", &run.0])
                 .env("AZAMI_SERVER_URL", &origin)
                 .env(azami_config::CLIENT_TOKEN_ENV, "test-operator")
                 .output()
@@ -516,7 +516,7 @@ async fn verify_oversized_codex_payload(database_url: Option<&str>) {
             let text = String::from_utf8(output.stdout).unwrap();
             assert!(text.contains(expected), "{text}");
             assert!(text.contains("azami inbox --help"), "{text}");
-            assert!(!text.contains("azami run panes"), "{text}");
+            assert!(!text.contains("azami pane list"), "{text}");
         }
         stop.send(()).unwrap();
     };
@@ -679,7 +679,7 @@ async fn verify_running_worker_replacement(database_url: Option<&str>, interrupt
         };
         let member = replacement_fixture_member(&client, &origin, &binding).await;
         let assignment = member
-            .create_assignment(CreateAssignmentRequest {
+            .create_task(CreateAssignmentRequest {
                 command_id: command_id("assignment"),
                 run_id: run.0.clone(),
                 member_id: "member".into(),
@@ -730,7 +730,7 @@ async fn verify_running_worker_replacement(database_url: Option<&str>, interrupt
             .unwrap();
         assert!(!report.report_id.is_empty());
         let closed = member
-            .close_assignment(CloseAssignmentRequest {
+            .close_task(CloseAssignmentRequest {
                 command_id: command_id("close"),
                 run_id: run.0.clone(),
                 assignment_id: assignment.assignment_id.clone(),
@@ -911,7 +911,7 @@ impl ReceiptServerProcess {
         let log = config.with_extension("log");
         let output = std::fs::File::create(&log).unwrap();
         let child = tokio::process::Command::new(binary)
-            .args(["server", "--config"])
+            .args(["server", "start", "--config"])
             .arg(config)
             .env("TOKIO_WORKER_THREADS", "2")
             .stdin(std::process::Stdio::null())
@@ -1408,9 +1408,9 @@ async fn seed_delivery_with_id(database_url: &str, run: &RunId, node: &str, id: 
     let binding = seed_receipt_run(&lifecycle, run, node, id).await;
     let member = MemberId("member".into());
     let role = RoleId("coordinator".into());
-    let assignment = AssignmentId(format!("assignment:{id}"));
+    let assignment = TaskId(format!("assignment:{id}"));
     lifecycle
-        .assign(
+        .create_task(
             &RunCommand {
                 run,
                 command_id: &format!("assign:{id}"),
@@ -1422,7 +1422,7 @@ async fn seed_delivery_with_id(database_url: &str, run: &RunId, node: &str, id: 
                 role,
                 binding: binding.clone(),
             },
-            Assignment {
+            Task {
                 id: assignment.clone(),
                 member,
                 summary: "Check the example".into(),
@@ -1445,7 +1445,7 @@ async fn seed_delivery_with_id(database_url: &str, run: &RunId, node: &str, id: 
                 run: run.clone(),
                 transition: RunTransition::RegisterDelivery {
                     delivery: DeliveryId(id.into()),
-                    assignment,
+                    task: assignment,
                     destination: binding,
                 },
             },

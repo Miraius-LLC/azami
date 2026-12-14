@@ -1,8 +1,8 @@
 use azami_application::{RunAuthorizationError, RunIntent, RunPrincipal};
 use azami_formation::{
-    Assignment, AssignmentId, FormationDefinition, FormationId, MemberId, Report, ReportId,
-    ReportKind, RoleId, Run, RunEvent, RunId, RunStart, RunTransition, SeatBinding, SeatingActor,
-    SeatingChange, TransitionError,
+    FormationDefinition, FormationId, MemberId, Report, ReportId, ReportKind, RoleId, Run,
+    RunEvent, RunId, RunStart, RunTransition, SeatBinding, SeatingActor, SeatingChange, Task,
+    TaskId, TransitionError,
 };
 
 const DEFINITION: &str = "version = 1\nid = 'team'\ncoordinator = 'coordinator'\n[[roles]]\nid = 'coordinator'\n[[roles]]\nid = 'worker'\n";
@@ -15,7 +15,7 @@ fn binding(pane: &str) -> SeatBinding {
     }
 }
 
-fn run_with_assignment(id: &str) -> (Run, RunPrincipal, RunPrincipal, AssignmentId) {
+fn run_with_assignment(id: &str) -> (Run, RunPrincipal, RunPrincipal, TaskId) {
     let run = RunId(id.into());
     let coordinator = MemberId("coordinator".into());
     let assignee = MemberId("assignee".into());
@@ -23,7 +23,7 @@ fn run_with_assignment(id: &str) -> (Run, RunPrincipal, RunPrincipal, Assignment
     let worker_role = RoleId("worker".into());
     let coordinator_binding = binding("one");
     let assignee_binding = binding("two");
-    let assignment = AssignmentId("work".into());
+    let task = TaskId("work".into());
     let event = |transition| RunEvent {
         run: run.clone(),
         transition,
@@ -57,10 +57,10 @@ fn run_with_assignment(id: &str) -> (Run, RunPrincipal, RunPrincipal, Assignment
     ])
     .unwrap();
     current
-        .apply(&event(RunTransition::IssueAssignment {
+        .apply(&event(RunTransition::IssueTask {
             by: coordinator.clone(),
-            assignment: Assignment {
-                id: assignment.clone(),
+            task: Task {
+                id: task.clone(),
                 member: assignee.clone(),
                 summary: "Review the change".into(),
                 touching: Vec::new(),
@@ -81,21 +81,19 @@ fn run_with_assignment(id: &str) -> (Run, RunPrincipal, RunPrincipal, Assignment
         role: worker_role,
         binding: assignee_binding,
     };
-    (current, lead, worker, assignment)
+    (current, lead, worker, task)
 }
 
 #[test]
 fn current_authority_and_assignment_determine_access() {
-    let (run, coordinator, assignee, assignment) = run_with_assignment("team-run");
+    let (run, coordinator, assignee, task) = run_with_assignment("team-run");
     let operator = RunPrincipal::deployment_operator();
     let worker = RunPrincipal::Worker;
     let recipient = MemberId("assignee".into());
-    let assign = RunIntent::Assign {
+    let create_task = RunIntent::CreateTask {
         assignee: &recipient,
     };
-    let report = RunIntent::Report {
-        assignment: &assignment,
-    };
+    let report = RunIntent::Report { task: &task };
     let inbox = RunIntent::Inbox {
         recipient: &recipient,
     };
@@ -104,7 +102,7 @@ fn current_authority_and_assignment_determine_access() {
         RunIntent::Status,
         RunIntent::Seat,
         RunIntent::End,
-        RunIntent::CancelAssignment,
+        RunIntent::CancelTask,
     ] {
         assert!(matches!(
             operator.authorize(&run, intent),
@@ -121,10 +119,10 @@ fn current_authority_and_assignment_determine_access() {
     }
 
     assert_eq!(
-        assignee.authorize(&run, RunIntent::CancelAssignment),
+        assignee.authorize(&run, RunIntent::CancelTask),
         Err(RunAuthorizationError::Denied)
     );
-    assert!(coordinator.authorize(&run, assign).is_ok());
+    assert!(coordinator.authorize(&run, create_task).is_ok());
     assert!(assignee.authorize(&run, RunIntent::Status).is_ok());
     assert!(assignee.authorize(&run, inbox).is_ok());
     assert!(assignee.authorize(&run, report).is_ok());
@@ -137,11 +135,11 @@ fn current_authority_and_assignment_determine_access() {
         Err(RunAuthorizationError::Denied)
     );
     assert_eq!(
-        operator.authorize(&run, assign),
+        operator.authorize(&run, create_task),
         Err(RunAuthorizationError::Denied)
     );
     assert_eq!(
-        assignee.authorize(&run, assign),
+        assignee.authorize(&run, create_task),
         Err(RunAuthorizationError::Denied)
     );
     assert_eq!(
@@ -156,14 +154,14 @@ fn current_authority_and_assignment_determine_access() {
 
 #[test]
 fn the_domain_rejects_a_report_on_a_closed_assignment() {
-    let (mut run, coordinator, assignee, assignment) = run_with_assignment("closed-work");
+    let (mut run, coordinator, assignee, task) = run_with_assignment("closed-work");
     let run_id = run.id().clone();
     let event = |transition| RunEvent {
         run: run_id.clone(),
         transition,
     };
     let report = |id: &str| RunTransition::RecordReport {
-        assignment: assignment.clone(),
+        task: task.clone(),
         report: Report {
             id: ReportId(id.into()),
             kind: ReportKind::Result,
@@ -171,15 +169,13 @@ fn the_domain_rejects_a_report_on_a_closed_assignment() {
         },
     };
     run.apply(&event(report("first"))).unwrap();
-    run.apply(&event(RunTransition::CloseAssignment {
+    run.apply(&event(RunTransition::CloseTask {
         by: MemberId("coordinator".into()),
-        assignment: assignment.clone(),
+        task: task.clone(),
     }))
     .unwrap();
 
-    let intent = RunIntent::Report {
-        assignment: &assignment,
-    };
+    let intent = RunIntent::Report { task: &task };
     assert!(assignee.authorize(&run, intent).is_ok());
     assert_eq!(
         coordinator.authorize(&run, intent),
@@ -187,13 +183,13 @@ fn the_domain_rejects_a_report_on_a_closed_assignment() {
     );
     assert_eq!(
         run.apply(&event(report("second"))),
-        Err(TransitionError::AssignmentClosed),
+        Err(TransitionError::TaskClosed),
     );
 }
 
 #[test]
 fn member_authority_does_not_cross_runs_or_survive_seat_replacement() {
-    let (mut run, coordinator, assignee, assignment) = run_with_assignment("first");
+    let (mut run, coordinator, assignee, task) = run_with_assignment("first");
     let (other, _, _, _) = run_with_assignment("second");
     assert_eq!(
         coordinator.authorize(&other, RunIntent::Seat),
@@ -204,12 +200,7 @@ fn member_authority_does_not_cross_runs_or_survive_seat_replacement() {
         Err(RunAuthorizationError::Denied)
     );
     assert_eq!(
-        assignee.authorize(
-            &other,
-            RunIntent::Report {
-                assignment: &assignment
-            }
-        ),
+        assignee.authorize(&other, RunIntent::Report { task: &task }),
         Err(RunAuthorizationError::Denied),
     );
 

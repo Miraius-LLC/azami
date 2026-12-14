@@ -1,0 +1,546 @@
+//! Read-only Task report observation and invocation-local resume cursors.
+use std::{collections::BTreeMap, io::Write};
+
+use azami_client::{ListAssignmentReportsRequest, ListAssignmentReportsResponse, ReportKind};
+use clap::Args;
+use serde::{Deserialize, Serialize};
+
+use crate::{Failure, Language, MemberArgs, SuccessReport, quote_shell_word, write_json};
+
+#[derive(Args)]
+pub struct TaskWaitArgs {
+    #[command(flatten)]
+    pub actor: MemberArgs,
+    #[arg(required = true, value_name = "TASK")]
+    pub tasks: Vec<String>,
+    /// Overall deadline in seconds. Cancelled Tasks without reports can time out.
+    #[arg(long, default_value_t = 300, value_parser = clap::value_parser!(u64).range(1..))]
+    pub timeout: u64,
+    /// Also return on unseen progress; this does not mean the Task is complete.
+    #[arg(long)]
+    pub progress: bool,
+    /// Use with --progress to resume from next_cursor. Results are never hidden.
+    #[arg(long)]
+    pub after: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Cursor {
+    version: u8,
+    run: String,
+    member: String,
+    consumed: BTreeMap<String, u64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TaskProgress {
+    pub task_id: String,
+    pub member_id: String,
+    pub report_id: String,
+    pub sequence: u64,
+    pub kind: &'static str,
+}
+
+/// State advances only through consumed records, never through unread pages.
+pub struct TaskWaitState {
+    pub args: TaskWaitArgs,
+    cursor: Cursor,
+    pages: Vec<Option<String>>,
+    next: usize,
+    observed: BTreeMap<String, TaskProgress>,
+}
+
+impl TaskWaitState {
+    /// Validate all caller input before preparing credentials or reading reports.
+    ///
+    /// # Errors
+    /// Returns invalid arguments for malformed or cross-actor cursors.
+    pub fn new(mut args: TaskWaitArgs) -> Result<Self, Failure> {
+        let mut unique = Vec::new();
+        for task in &args.tasks {
+            if !unique.contains(task) {
+                unique.push(task.clone());
+            }
+        }
+        args.tasks = unique;
+        if args.tasks.is_empty() || args.timeout == 0 {
+            return Err(Failure::InvalidArguments);
+        }
+        let cursor = match &args.after {
+            Some(raw) if raw.len() <= 65536 => {
+                let cursor: Cursor =
+                    serde_json::from_str(raw).map_err(|_| Failure::InvalidArguments)?;
+                if cursor.version != 1
+                    || cursor.run != args.actor.run
+                    || cursor.member != args.actor.as_member
+                {
+                    return Err(Failure::InvalidArguments);
+                }
+                cursor
+            }
+            Some(_) => return Err(Failure::InvalidArguments),
+            None => Cursor {
+                version: 1,
+                run: args.actor.run.clone(),
+                member: args.actor.as_member.clone(),
+                consumed: BTreeMap::new(),
+            },
+        };
+        let mut state = Self {
+            pages: vec![None; args.tasks.len()],
+            args,
+            cursor,
+            next: 0,
+            observed: BTreeMap::new(),
+        };
+        state
+            .cursor
+            .consumed
+            .retain(|task, _| state.args.tasks.contains(task));
+        Ok(state)
+    }
+
+    pub fn request(&self) -> ListAssignmentReportsRequest {
+        ListAssignmentReportsRequest {
+            run_id: self.args.actor.run.clone(),
+            assignment_id: self.args.tasks[self.next].clone(),
+            page_token: self.pages[self.next].clone().unwrap_or_default(),
+            page_size: 100,
+            ..Default::default()
+        }
+    }
+
+    /// Unvisited targets and unfinished pages must be drained before backing off.
+    pub fn has_unread_pages(&self) -> bool {
+        self.pages
+            .iter()
+            .any(|page| page.as_ref().is_none_or(|token| !token.is_empty()))
+    }
+
+    pub fn cursor(&self) -> String {
+        serde_json::to_string(&self.cursor).expect("cursor serialization is infallible")
+    }
+
+    pub fn observed(&self) -> Vec<TaskProgress> {
+        self.observed.values().cloned().collect()
+    }
+
+    pub fn repeat_command(&self) -> String {
+        format!(
+            "azami task wait {} --run={} --as-member={} --timeout={}{}",
+            self.args
+                .tasks
+                .iter()
+                .map(|id| quote_shell_word(id))
+                .collect::<Vec<_>>()
+                .join(" "),
+            quote_shell_word(&self.args.actor.run),
+            quote_shell_word(&self.args.actor.as_member),
+            self.args.timeout,
+            if self.args.progress {
+                format!(" --progress --after={}", quote_shell_word(&self.cursor()))
+            } else {
+                String::new()
+            }
+        )
+    }
+
+    /// Consume one fair page, stopping exactly at the selected report.
+    ///
+    /// # Errors
+    /// Returns output errors without continuing reads.
+    pub fn consume(
+        &mut self,
+        page: ListAssignmentReportsResponse,
+        mut notices: impl Write,
+        json: bool,
+        language: Language,
+    ) -> Result<Option<TaskProgress>, Failure> {
+        let task = &self.args.tasks[self.next];
+        for report in page.reports {
+            let previous = self.cursor.consumed.get(task).copied().unwrap_or(0);
+            let fresh = report.sequence > previous;
+            let kind = match report.kind.as_known() {
+                Some(ReportKind::Result) => "result",
+                Some(ReportKind::Progress) => "progress",
+                _ => continue,
+            };
+            let metadata = TaskProgress {
+                task_id: task.clone(),
+                member_id: report.member_id,
+                report_id: report.report_id,
+                sequence: report.sequence,
+                kind,
+            };
+            self.cursor
+                .consumed
+                .insert(task.clone(), previous.max(report.sequence));
+            if kind == "progress" {
+                if self
+                    .observed
+                    .get(task)
+                    .is_none_or(|old| old.sequence < metadata.sequence)
+                {
+                    self.observed.insert(task.clone(), metadata.clone());
+                }
+                if fresh && !json {
+                    write_metadata(&mut notices, &metadata, language)?;
+                    writeln!(
+                        notices,
+                        "azami task reports {} --run={} --as-member={}",
+                        quote_shell_word(task),
+                        quote_shell_word(&self.args.actor.run),
+                        quote_shell_word(&self.args.actor.as_member)
+                    )
+                    .map_err(Failure::OutputFailed)?;
+                }
+            }
+            if kind == "result" || (fresh && self.args.progress) {
+                return Ok(Some(metadata));
+            }
+        }
+        self.pages[self.next] = Some(page.next_page_token);
+        self.next = (self.next + 1) % self.args.tasks.len();
+        Ok(None)
+    }
+
+    /// Render a report observation, not a Task completion claim.
+    ///
+    /// # Errors
+    /// Returns an output failure if writing fails.
+    pub fn write_match(
+        &self,
+        matched: &TaskProgress,
+        mut output: impl Write,
+        json: bool,
+        language: Language,
+    ) -> Result<(), Failure> {
+        let unconfirmed = self
+            .args
+            .tasks
+            .iter()
+            .filter(|id| **id != matched.task_id)
+            .collect::<Vec<_>>();
+        if json {
+            return write_json(output, &SuccessReport { result: serde_json::json!({"task_id": matched.task_id, "member_id": matched.member_id, "report_id": matched.report_id, "kind": matched.kind, "sequence": matched.sequence, "unconfirmed_task_ids": unconfirmed, "observed_progress": self.observed(), "next_cursor": self.cursor()}) }).map_err(Failure::OutputFailed);
+        }
+        write_metadata(&mut output, matched, language)?;
+        for progress in self
+            .observed
+            .values()
+            .filter(|p| p.report_id != matched.report_id)
+        {
+            write_metadata(&mut output, progress, language)?;
+        }
+        writeln!(
+            output,
+            "{}: {:?}\n--after={}",
+            if language == Language::Japanese {
+                "未確認"
+            } else {
+                "Unconfirmed"
+            },
+            unconfirmed,
+            quote_shell_word(&self.cursor())
+        )
+        .map_err(Failure::OutputFailed)
+    }
+
+    pub fn failure(&self, error: Failure) -> Failure {
+        Failure::TaskWaitContext {
+            error: Box::new(error),
+            observed_progress: self.observed(),
+            next_cursor: self.cursor(),
+        }
+    }
+}
+
+fn write_metadata(
+    mut output: impl Write,
+    report: &TaskProgress,
+    language: Language,
+) -> Result<(), Failure> {
+    let key = if report.kind == "progress" {
+        "cli-task-wait-progress"
+    } else {
+        "cli-task-wait-result"
+    };
+    let label =
+        crate::output::product_message(language, key).unwrap_or_else(|| report.kind.to_owned());
+    writeln!(
+        output,
+        "{label}: {:?} / {:?} / {:?}",
+        report.task_id, report.member_id, report.report_id
+    )
+    .map_err(Failure::OutputFailed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use azami_client::AssignmentReport;
+
+    fn state(progress: bool, after: Option<String>) -> TaskWaitState {
+        TaskWaitState::new(TaskWaitArgs {
+            actor: MemberArgs {
+                run: "run:test".into(),
+                as_member: "lead".into(),
+            },
+            tasks: vec!["task:a".into(), "task:b".into(), "task:a".into()],
+            timeout: 5,
+            progress,
+            after,
+        })
+        .unwrap()
+    }
+    fn report(task: &str, sequence: u64, kind: ReportKind) -> AssignmentReport {
+        AssignmentReport {
+            assignment_id: task.into(),
+            report_id: format!("report:{sequence}"),
+            member_id: "member:one".into(),
+            sequence,
+            kind: kind.into(),
+            body: None,
+            ..Default::default()
+        }
+    }
+    fn page(reports: Vec<AssignmentReport>, next: &str) -> ListAssignmentReportsResponse {
+        ListAssignmentReportsResponse {
+            reports,
+            next_page_token: next.into(),
+            ..Default::default()
+        }
+    }
+    #[test]
+    fn unread_pages_include_unvisited_targets_and_other_targets_backlog() {
+        let mut state = state(false, None);
+        assert!(state.has_unread_pages());
+        state
+            .consume(page(vec![], ""), std::io::sink(), true, Language::Japanese)
+            .unwrap();
+        assert!(state.has_unread_pages());
+        state
+            .consume(
+                page(vec![], "next"),
+                std::io::sink(),
+                true,
+                Language::Japanese,
+            )
+            .unwrap();
+        assert!(state.has_unread_pages());
+        state
+            .consume(page(vec![], ""), std::io::sink(), true, Language::Japanese)
+            .unwrap();
+        assert!(state.has_unread_pages());
+        state
+            .consume(page(vec![], ""), std::io::sink(), true, Language::Japanese)
+            .unwrap();
+        assert!(!state.has_unread_pages());
+    }
+
+    #[test]
+    fn resumes_between_calls_without_skipping_unread_page_or_other_task() {
+        let mut first = state(true, None);
+        let matched = first
+            .consume(
+                page(
+                    vec![
+                        report("task:a", 10, ReportKind::Progress),
+                        report("task:a", 11, ReportKind::Progress),
+                    ],
+                    "opaque",
+                ),
+                Vec::new(),
+                true,
+                Language::English,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(matched.sequence, 10);
+        let mut second = state(true, Some(first.cursor()));
+        let matched = second
+            .consume(
+                page(
+                    vec![
+                        report("task:a", 10, ReportKind::Progress),
+                        report("task:a", 11, ReportKind::Progress),
+                        report("task:a", 12, ReportKind::Progress),
+                    ],
+                    "",
+                ),
+                Vec::new(),
+                true,
+                Language::English,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(matched.sequence, 11);
+        let mut third = state(true, Some(second.cursor()));
+        assert!(
+            third
+                .consume(
+                    page(
+                        vec![
+                            report("task:a", 10, ReportKind::Progress),
+                            report("task:a", 11, ReportKind::Progress)
+                        ],
+                        ""
+                    ),
+                    Vec::new(),
+                    true,
+                    Language::English
+                )
+                .unwrap()
+                .is_none()
+        );
+        let matched = third
+            .consume(
+                page(vec![report("task:b", 3, ReportKind::Progress)], ""),
+                Vec::new(),
+                true,
+                Language::English,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(matched.sequence, 3);
+    }
+    #[test]
+    fn default_ignores_progress_and_gives_other_target_a_turn() {
+        let mut waiting = state(false, None);
+        assert!(
+            waiting
+                .consume(
+                    page(
+                        vec![report("task:a", 1, ReportKind::Progress)],
+                        "opaque-next"
+                    ),
+                    Vec::new(),
+                    true,
+                    Language::English
+                )
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(waiting.request().assignment_id, "task:b");
+        let matched = waiting
+            .consume(
+                page(vec![report("task:b", 2, ReportKind::Result)], "unread"),
+                Vec::new(),
+                true,
+                Language::English,
+            )
+            .unwrap()
+            .unwrap();
+        let mut output = Vec::new();
+        waiting
+            .write_match(&matched, &mut output, true, Language::English)
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(json["result"]["kind"], "result");
+        assert_eq!(
+            json["result"]["unconfirmed_task_ids"],
+            serde_json::json!(["task:a"])
+        );
+        assert_eq!(
+            json["result"]["observed_progress"][0]["report_id"],
+            "report:1"
+        );
+        assert!(!String::from_utf8(output).unwrap().contains("body"));
+    }
+    #[test]
+    fn opaque_pages_are_reused_and_old_progress_not_renotified() {
+        let mut waiting = state(false, None);
+        let mut notices = Vec::new();
+        waiting
+            .consume(
+                page(
+                    vec![report("task:a", 5, ReportKind::Progress)],
+                    "opaque-next",
+                ),
+                &mut notices,
+                false,
+                Language::English,
+            )
+            .unwrap();
+        waiting
+            .consume(page(vec![], ""), &mut notices, false, Language::English)
+            .unwrap();
+        assert_eq!(waiting.request().page_token, "opaque-next");
+        let size = notices.len();
+        waiting
+            .consume(
+                page(vec![report("task:a", 5, ReportKind::Progress)], ""),
+                &mut notices,
+                false,
+                Language::English,
+            )
+            .unwrap();
+        assert_eq!(size, notices.len());
+    }
+    #[test]
+    fn later_page_result_and_malformed_cursors() {
+        let mut waiting = state(false, None);
+        waiting
+            .consume(page(vec![], "opaque"), Vec::new(), true, Language::English)
+            .unwrap();
+        waiting
+            .consume(page(vec![], ""), Vec::new(), true, Language::English)
+            .unwrap();
+        assert_eq!(waiting.request().page_token, "opaque");
+        let matched = waiting
+            .consume(
+                page(vec![report("task:a", 9, ReportKind::Result)], ""),
+                Vec::new(),
+                true,
+                Language::Japanese,
+            )
+            .unwrap()
+            .unwrap();
+        let mut text = Vec::new();
+        waiting
+            .write_match(&matched, &mut text, false, Language::Japanese)
+            .unwrap();
+        assert!(String::from_utf8(text).unwrap().contains("結果"));
+        for raw in [
+            "not-json".to_owned(),
+            "x".repeat(65537),
+            r#"{"version":2,"run":"run:test","member":"lead","consumed":{}}"#.to_owned(),
+        ] {
+            let mut args = state(false, None).args;
+            args.after = Some(raw);
+            assert!(matches!(
+                TaskWaitState::new(args),
+                Err(Failure::InvalidArguments)
+            ));
+        }
+    }
+
+    #[test]
+    fn rejects_wrong_actor_cursor_and_preserves_failure_classification() {
+        let waiting = state(false, None);
+        let mut args = state(true, Some(waiting.cursor())).args;
+        args.actor.run = "run:other".into();
+        assert!(matches!(
+            TaskWaitState::new(args),
+            Err(Failure::InvalidArguments)
+        ));
+        let failure = waiting.failure(Failure::TaskWaitTimeout {
+            command: waiting.repeat_command(),
+        });
+        let report = failure.report();
+        assert_eq!(report.code, "task_wait_timeout");
+        assert_eq!(report.exit_code, 7);
+        assert!(report.retry_safe);
+        assert!(report.next_cursor.is_some());
+        let failure = waiting.failure(Failure::MemberConnection(
+            azami_client::ClientError::MemberCredentialRejected,
+        ));
+        assert_eq!(
+            failure.report().code,
+            Failure::MemberConnection(azami_client::ClientError::MemberCredentialRejected)
+                .report()
+                .code
+        );
+    }
+}

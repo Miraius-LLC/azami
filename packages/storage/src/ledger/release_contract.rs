@@ -164,26 +164,23 @@ async fn release_002_sqlite_ledger_replays_and_retries() {
         pane_id: "pane-lead".into(),
         session_id: "session-lead".into(),
     };
-    let assignment = &history[3];
-    assert_eq!(assignment.entry.event_id, "assign");
-    assert_eq!(assignment.entry.command_id.as_deref(), Some("assign"));
-    let RunTransition::IssueAssignment {
-        assignment: work, ..
-    } = &assignment.entry.event.transition
-    else {
+    let task = &history[3];
+    assert_eq!(task.entry.event_id, "assign");
+    assert_eq!(task.entry.command_id.as_deref(), Some("assign"));
+    let RunTransition::IssueTask { task: work, .. } = &task.entry.event.transition else {
         panic!("fixture must issue work");
     };
     assert_eq!(work.id.0, "assignment");
     let result = storage
-        .append_bound_member_command(&assignment.entry, &binding)
+        .append_bound_member_command(&task.entry, &binding)
         .await
         .unwrap();
-    assert_eq!(result.sequences, vec![assignment.sequence]);
+    assert_eq!(result.sequences, vec![task.sequence]);
     // A retry returns the original command snapshot, not the later reports.
     assert_eq!(result.projection, Run::replay(&events[..4]).unwrap());
-    let mut conflict = assignment.entry.clone();
-    if let RunTransition::IssueAssignment { assignment, .. } = &mut conflict.event.transition {
-        assignment.summary.push_str(" changed");
+    let mut conflict = task.entry.clone();
+    if let RunTransition::IssueTask { task, .. } = &mut conflict.event.transition {
+        task.summary.push_str(" changed");
     } else {
         panic!("fixture must issue work");
     }
@@ -193,7 +190,7 @@ async fn release_002_sqlite_ledger_replays_and_retries() {
             .await,
         Err(LedgerError::CommandConflict)
     );
-    let mut foreign = assignment.entry.clone();
+    let mut foreign = task.entry.clone();
     foreign.actor.member = Some(MemberId("foreign-member".into()));
     assert_eq!(
         storage

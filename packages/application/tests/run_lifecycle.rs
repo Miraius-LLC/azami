@@ -456,25 +456,25 @@ async fn commits_initial_seats_and_rejects_a_stale_plan() {
         Some(applied.projection.clone())
     );
 
-    use azami_formation::{Assignment, AssignmentId};
-    let assignment = AssignmentId("open-work".into());
+    use azami_formation::{Task, TaskId};
+    let task = TaskId("open-work".into());
     let successor = MemberId("successor".into());
     let transfer = [SeatingChange::Transfer {
         role: worker.clone(),
         outgoing: worker_member.clone(),
         successor: successor.clone(),
         binding: binding("replacement", "replacement-session"),
-        assignments: vec![assignment.clone()],
+        tasks: vec![task.clone()],
     }];
     let before_work = applied.projection.seating_revision(&transfer);
     storage
         .append_run_event(&event(
             &run,
             "issue-work",
-            RunTransition::IssueAssignment {
+            RunTransition::IssueTask {
                 by: leader.clone(),
-                assignment: Assignment {
-                    id: assignment.clone(),
+                task: Task {
+                    id: task.clone(),
                     member: worker_member,
                     summary: "Review the change".into(),
                     touching: vec![],
@@ -550,12 +550,7 @@ async fn commits_initial_seats_and_rejects_a_stale_plan() {
         RunTransition::SeatingHandover { by: Some(member), .. } if member == &leader
     ));
     assert_eq!(
-        transferred
-            .projection
-            .assignment(&assignment)
-            .unwrap()
-            .assignment()
-            .member,
+        transferred.projection.task(&task).unwrap().task().member,
         successor
     );
     assert_eq!(
@@ -582,7 +577,7 @@ async fn reopens_the_run_and_retries_commands_after_losing_the_assignment_reply(
         InitialSeating, RunCommand, RunCommandError, RunPrincipal, SeatingCommand,
     };
     use azami_formation::{
-        Assignment, AssignmentId, ReportId, ReportKind, SeatBinding, SeatingActor, SeatingChange,
+        ReportId, ReportKind, SeatBinding, SeatingActor, SeatingChange, Task, TaskId,
     };
     use azami_storage::LedgerError;
 
@@ -609,14 +604,14 @@ async fn reopens_the_run_and_retries_commands_after_losing_the_assignment_reply(
     };
     let leader_principal = principal(&coordinator, &leader, "lead");
     let reviewer_principal = principal(&reviewer, &member, "review");
-    let assignment = Assignment {
-        id: AssignmentId("acceptance-assignment".into()),
+    let task = Task {
+        id: TaskId("acceptance-assignment".into()),
         member: member.clone(),
         summary: "Check the interrupted command".into(),
         touching: vec![],
         acceptance: vec!["The committed command can be retried".into()],
     };
-    let assign = RunCommand {
+    let create_task = RunCommand {
         run: &run,
         command_id: "assign",
         occurred_at: 2,
@@ -655,7 +650,7 @@ async fn reopens_the_run_and_retries_commands_after_losing_the_assignment_reply(
         // Native handoff and Delivery Receipts belong to the live host exercise.
         drop(
             lifecycle
-                .assign(&assign, &leader_principal, assignment.clone())
+                .create_task(&create_task, &leader_principal, task.clone())
                 .await
                 .unwrap(),
         );
@@ -669,18 +664,15 @@ async fn reopens_the_run_and_retries_commands_after_losing_the_assignment_reply(
     let recovered = lifecycle.load_run(&run).await.unwrap().unwrap();
     assert_eq!(recovered.id(), &run);
     assert_eq!(recovered.seat_binding(&member), Some(&binding("review")));
-    assert_eq!(
-        recovered.assignment(&assignment.id).unwrap().assignment(),
-        &assignment
-    );
+    assert_eq!(recovered.task(&task.id).unwrap().task(), &task);
     let retry = lifecycle
-        .assign(&assign, &leader_principal, assignment.clone())
+        .create_task(&create_task, &leader_principal, task.clone())
         .await
         .unwrap();
     let recorded = saved.last().unwrap();
     assert_eq!(
         recorded.entry.command_id.as_deref(),
-        Some(assign.command_id)
+        Some(create_task.command_id)
     );
     assert_eq!(retry.sequences, [recorded.sequence]);
     assert_eq!(retry.projection, recovered);
@@ -696,7 +688,7 @@ async fn reopens_the_run_and_retries_commands_after_losing_the_assignment_reply(
         .report(
             &report,
             &reviewer_principal,
-            &assignment.id,
+            &task.id,
             result_id.clone(),
             ReportKind::Result,
         )
@@ -709,14 +701,14 @@ async fn reopens_the_run_and_retries_commands_after_losing_the_assignment_reply(
     };
     assert!(matches!(
         lifecycle.end(&end, &leader_principal).await,
-        Err(RunCommandError::Ledger(LedgerError::RunHasOpenAssignments))
+        Err(RunCommandError::Ledger(LedgerError::RunHasOpenTasks))
     ));
     let mut close = event(
         &run,
         "close",
-        RunTransition::CloseAssignment {
+        RunTransition::CloseTask {
             by: leader.clone(),
-            assignment: assignment.id.clone(),
+            task: task.id.clone(),
         },
     );
     close.occurred_at = 4;
@@ -726,13 +718,7 @@ async fn reopens_the_run_and_retries_commands_after_losing_the_assignment_reply(
     let reader = storage.register_ledger_reader().await.unwrap();
     let ended = lifecycle.end(&end, &leader_principal).await.unwrap();
     assert!(ended.projection.is_ended());
-    assert!(
-        ended
-            .projection
-            .assignment(&assignment.id)
-            .unwrap()
-            .is_closed()
-    );
+    assert!(ended.projection.task(&task.id).unwrap().is_closed());
     let terminal_history = storage.read_run_events(&run).await.unwrap();
     assert_eq!(terminal_history.len(), saved.len() + 3);
     reader.retire().await.unwrap();
@@ -751,7 +737,7 @@ async fn reopens_the_run_and_retries_commands_after_losing_the_assignment_reply(
             .report(
                 &report,
                 &reviewer_principal,
-                &assignment.id,
+                &task.id,
                 result_id,
                 ReportKind::Result
             )

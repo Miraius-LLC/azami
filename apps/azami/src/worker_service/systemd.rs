@@ -472,6 +472,36 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn legacy_unit_requires_previous_binary_without_changing_registration() {
+        let (_temp, paths, mut plan) = fixture();
+        plan.config = Some(paths.home.join("worker.toml"));
+        let _lock = lock(&paths).unwrap();
+        prepare_files(&paths, &plan).unwrap();
+        let current = fs::read_to_string(&paths.plist).unwrap();
+        assert!(current.contains("\"worker\" \"start\" \"--config\""));
+        let legacy = current.replace("\"worker\" \"start\"", "\"worker\"");
+        fs::write(&paths.plist, &legacy).unwrap();
+        let mut manifest: Manifest =
+            serde_json::from_slice(&fs::read(paths.manifest()).unwrap()).unwrap();
+        manifest.plist_sha256 = digest(legacy.as_bytes());
+        let record = serde_json::to_vec(&manifest).unwrap();
+        fs::write(paths.manifest(), &record).unwrap();
+        let manager = Fake::default();
+        assert!(matches!(
+            status(&paths, &manager).await,
+            Err(Error::DefinitionConflict)
+        ));
+        for language in [Language::English, Language::Japanese] {
+            let report = Failure::Service(Error::DefinitionConflict).terminal_report(language);
+            assert!(report.message.contains("azami worker uninstall"));
+            assert!(report.message.contains("azami worker install"));
+        }
+        assert_eq!(fs::read_to_string(&paths.plist).unwrap(), legacy);
+        assert_eq!(fs::read(paths.manifest()).unwrap(), record);
+        assert!(manager.actions.borrow().is_empty());
+    }
+
     #[test]
     fn startup_identity_is_private_independent_of_journal_and_requires_owned_files() {
         let (_temp, paths, plan) = fixture();

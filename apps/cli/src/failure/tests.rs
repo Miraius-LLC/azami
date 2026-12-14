@@ -36,10 +36,10 @@ fn classifies_connection_failures_with_stable_cli_exit_codes() {
         (InvalidConfiguration, 78, "azami config explain"),
         (EndpointRejected, 10, "azami config explain"),
         (TlsFailed, 11, "azami config explain"),
-        (AuthenticationFailed, 12, "azami setup"),
+        (AuthenticationFailed, 12, "azami config explain"),
         (ProtocolIncompatible, 13, "azami --version"),
         (ServerErrorUnknown, 14, "azami --version"),
-        (MemberCredentialRejected, 15, "azami status"),
+        (MemberCredentialRejected, 15, "azami run status --help"),
     ] {
         let failure = Failure::Client {
             error,
@@ -50,6 +50,17 @@ fn classifies_connection_failures_with_stable_cli_exit_codes() {
         assert_eq!(report.code, error.code());
         assert_eq!(report.exit_code, exit_code);
         assert_eq!(report.next_commands, [next]);
+        use clap::Parser as _;
+        match crate::Cli::try_parse_from(next.split_whitespace()) {
+            Ok(_) => {}
+            Err(error) => assert!(
+                matches!(
+                    error.kind(),
+                    clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
+                ),
+                "{next}: {error}"
+            ),
+        }
         assert!(!report.retry_safe);
         assert!(!report.message.is_empty());
         if error == InvalidConfiguration {
@@ -70,7 +81,7 @@ fn only_offers_a_retry_when_the_caller_can_preserve_the_original_operation() {
         (ClientError::OutcomeUnknown, 9),
     ] {
         let retry = "azami run start";
-        let inspect = "azami status";
+        let inspect = "azami run status --help";
         let failure = Failure::Client {
             error,
             retry_command: Some(retry.to_owned()),
@@ -89,11 +100,11 @@ fn only_offers_a_retry_when_the_caller_can_preserve_the_original_operation() {
     let failure = Failure::Client {
         error: ClientError::Unavailable,
         retry_command: None,
-        inspect_command: Some("azami status".to_owned()),
+        inspect_command: Some("azami run status --help".to_owned()),
     };
     let report = failure.report();
     assert!(!report.retry_safe);
-    assert_eq!(report.next_commands, ["azami status"]);
+    assert_eq!(report.next_commands, ["azami run status --help"]);
 }
 
 #[test]
@@ -101,11 +112,11 @@ fn readiness_report_and_worker_store_diagnostics_preserve_their_outputs() {
     for (failure, code, retry_safe, next, exit_code, english, japanese) in [
         (
             Failure::ReadinessStarting {
-                retry_command: "azami server --check-ready".into(),
+                retry_command: "azami server check-ready".into(),
             },
             "readiness_starting",
             true,
-            "azami server --check-ready",
+            "azami server check-ready",
             16,
             "The server is starting. Wait for Server listening in the server log, then retry with the same settings.",
             "サーバーは起動中です。ログに Server listening が表示されてから、同じ設定で再試行してください。",
@@ -114,11 +125,11 @@ fn readiness_report_and_worker_store_diagnostics_preserve_their_outputs() {
             Failure::LedgerReaderRegistrationTimedOut {
                 budget_seconds: "10".into(),
                 stage: "commit",
-                retry_command: Some("azami server --config 'fixture.toml'".into()),
+                retry_command: Some("azami server start --config 'fixture.toml'".into()),
             },
             "ledger_reader_registration_timeout",
             true,
-            "azami server --config 'fixture.toml'",
+            "azami server start --config 'fixture.toml'",
             124,
             "Ledger reader registration timed out after 10 seconds during commit. If SQLite is busy, wait for the active transaction to finish, then retry with the same settings.",
             "台帳の reader 登録が commit の段階で 10 秒の上限に達しました。SQLite が使用中の場合は、実行中のトランザクションが終了してから同じ設定で再試行してください。",
@@ -135,11 +146,11 @@ fn readiness_report_and_worker_store_diagnostics_preserve_their_outputs() {
         (
             Failure::ReportRetry {
                 error: ClientError::DeadlineExceeded,
-                retry_command: "azami report --run='fixture-run' --as-member='fixture-member' --assignment='fixture-assignment' --kind=result --command-id='fixture-report'".into(),
+                retry_command: "azami report --run='fixture-run' --as-member='fixture-member' --task='fixture-assignment' --kind=result --command-id='fixture-report'".into(),
             },
             "client_deadline_exceeded",
             true,
-            "azami report --run='fixture-run' --as-member='fixture-member' --assignment='fixture-assignment' --kind=result --command-id='fixture-report'",
+            "azami report --run='fixture-run' --as-member='fixture-member' --task='fixture-assignment' --kind=result --command-id='fixture-report'",
             7,
             "The server call exceeded its deadline. When retrying, pass the original Report body on standard input.",
             "サーバー呼び出しが期限を超えました。 再試行するときは、元と同じ Report 本文を標準入力で渡してください。",
@@ -203,20 +214,20 @@ fn ledger_reader_timeout_does_not_offer_a_lossy_retry_command() {
 #[test]
 fn hook_conflicts_offer_the_original_command_after_the_other_writer_finishes() {
     for (failure, next, partial) in [
-        (Failure::HookInstallConflict, "azami install hooks", false),
+        (Failure::HookInstallConflict, "azami hooks install", false),
         (
             Failure::HookUninstallConflict,
-            "azami uninstall hooks",
+            "azami hooks uninstall",
             false,
         ),
         (
             Failure::CodexHookInstallConflictAfterClaude,
-            "azami install hooks",
+            "azami hooks install",
             true,
         ),
         (
             Failure::CodexHookUninstallConflictAfterClaude,
-            "azami uninstall hooks",
+            "azami hooks uninstall",
             true,
         ),
     ] {
@@ -249,17 +260,17 @@ fn ledger_connection_reports_preserve_classification_in_both_languages() {
         (
             "network_unreachable",
             true,
-            "azami server --config 'fixture.toml'",
+            "azami server start --config 'fixture.toml'",
         ),
         ("tls_failed", false, "azami server --help"),
         ("authentication_rejected", false, "azami server --help"),
         ("file_inaccessible", false, "azami server --help"),
-        ("busy", true, "azami server --config 'fixture.toml'"),
+        ("busy", true, "azami server start --config 'fixture.toml'"),
     ] {
         let failure = Failure::LedgerUnavailable {
             cause,
             retry_safe,
-            retry_command: Some("azami server --config 'fixture.toml'".into()),
+            retry_command: Some("azami server start --config 'fixture.toml'".into()),
         };
         let english = failure.report();
         let japanese = failure.terminal_report(Language::Japanese);
@@ -282,7 +293,6 @@ fn catalogs_require_the_messages_used_by_cli_failures() {
 
     let failures = [
         Failure::InvalidArguments,
-        Failure::InvalidMigrationOptions,
         Failure::FormationFile(std::io::ErrorKind::NotFound.into()),
         Failure::ReportInput,
         Failure::MemberPreparationTimedOut,
@@ -300,7 +310,7 @@ fn catalogs_require_the_messages_used_by_cli_failures() {
         },
         Failure::ReadinessCheckFailed,
         Failure::ReadinessStarting {
-            retry_command: "azami server --check-ready".into(),
+            retry_command: "azami server check-ready".into(),
         },
         Failure::WorkerInputCancelled,
         Failure::WorkerEnrollmentInterrupted,
@@ -322,18 +332,18 @@ fn catalogs_require_the_messages_used_by_cli_failures() {
             inspect_command: None,
         },
         Failure::RunEnd {
-            inspect_command: "azami status --run=fixture".into(),
+            inspect_command: "azami run status --run=fixture".into(),
             error: ClientError::OutcomeUnknown,
             retry_command: "azami run end".into(),
         },
         Failure::CheckFailed {
-            next_command: "azami status".into(),
+            next_command: "azami run status --help".into(),
         },
         Failure::Timeout {
-            retry_command: "azami status".into(),
+            retry_command: "azami run status --help".into(),
         },
         Failure::ResourceExhausted {
-            retry_command: "azami status".into(),
+            retry_command: "azami run status --help".into(),
         },
     ];
     let client_failures = [
@@ -368,7 +378,9 @@ fn catalogs_require_the_messages_used_by_cli_failures() {
             ));
         }
     }
-    messages.extend(RunRejection::codes().map(|code| (message_key_for_code(code), Vec::new())));
+    messages.extend(
+        RunRejection::codes().map(|code| (message_key_for_code(task_code(code)), Vec::new())),
+    );
     let required: Vec<_> = messages
         .iter()
         .map(|(key, variables)| (key.as_str(), variables.as_slice()))
@@ -439,6 +451,32 @@ fn interrupted_enrollment_is_not_safe_to_repeat() {
         assert_eq!(report.next_commands, ["azami worker recover --help"]);
         assert!(!report.message.is_empty());
     }
+}
+
+#[test]
+fn task_error_mapping_covers_only_registered_assignment_codes() {
+    let mapping = [
+        ("assignment_not_found", "task_not_found"),
+        ("assignment_already_closed", "task_already_closed"),
+        ("assignment_result_required", "task_result_required"),
+        ("run_has_open_assignments", "run_has_open_tasks"),
+        ("member_has_open_assignments", "member_has_open_tasks"),
+    ];
+    for (wire, public) in mapping {
+        assert_eq!(task_code(wire), public);
+    }
+    let registered: Vec<_> = azami_client::RunRejection::codes()
+        .filter(|code| code.contains("assignment"))
+        .collect();
+    assert_eq!(registered.len(), mapping.len());
+    for code in registered {
+        assert!(mapping.iter().any(|(wire, _)| *wire == code));
+    }
+    assert_eq!(
+        task_code("opaque_assignment_note"),
+        "opaque_assignment_note"
+    );
+    assert_eq!(task_code("invalid_arguments"), "invalid_arguments");
 }
 
 #[test]

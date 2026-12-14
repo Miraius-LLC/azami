@@ -24,7 +24,7 @@ services:
         host_ip: "${AZAMI_API_HOST:-127.0.0.1}"
         protocol: tcp
     healthcheck:
-      test: ["CMD", "azami", "server", "--check-ready"]
+      test: ["CMD", "azami", "server", "check-ready"]
       interval: 5s
       timeout: 3s
       retries: 3

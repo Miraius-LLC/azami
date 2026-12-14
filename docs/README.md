@@ -7,6 +7,7 @@
 | Build Azami and start a local server | [Getting started](getting-started.md) |
 | Start a Worker automatically at login | [macOS](worker-service.md) · [Linux](worker-service-linux.md) |
 | Enroll a Worker and start a Formation Run | [Worker enrollment](getting-started.md#enroll-and-start-a-worker) · [First Run](getting-started.md#start-a-formation-run) |
+| Upgrade the command set from v0.0.2 | [Coordinated v0.0.3 upgrade](operations/upgrade-v0-0-3.md) |
 | Deploy and operate a server | [Server deployment](operations/server.md) |
 | Set up, inspect, or migrate configuration files | [Configuration files](configuration.md) |
 | Make a contribution | [Contributing](../CONTRIBUTING.md) |
@@ -18,6 +19,7 @@
 | Look up an Azami term | [Context glossary](../CONTEXT.md) |
 | Understand a design decision and its trade-offs | [Architecture decision records](adr/README.md) |
 | Look up the contracts for Runs, Delivery, and Integration | [Run lifecycle](../openspec/changes/establish-formation-run-lifecycle/specs/formation-run-lifecycle/spec.md) · [Message Delivery](../openspec/changes/add-message-delivery/specs/message-delivery/spec.md) · [Formation and Integration](adr/0008-separate-formation-from-integration.md) |
+| Wait for Task reports (Task CLI cutover) | [Task wait](task-wait.md) |
 | Set up development tools and run checks | [Development](development.md) |
 | Publish a release as a maintainer | [Releasing](release.md) |
 | Find prior research and its sources | [Research](research/) |

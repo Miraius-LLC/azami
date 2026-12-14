@@ -4,11 +4,11 @@
 //! conversions here so Rust type and field names can evolve independently.
 
 use azami_formation::{
-    Assignment, AssignmentDefaults, AssignmentId, DeliveryDeferralReason, DeliveryHookEvidence,
-    DeliveryId, DeliveryInputAdmission, DeliveryNativeRoute, DeliveryNonSubmission,
-    DeliveryNonSubmissionReason, DeliveryReceiptRecord, DeliveryReceiptSource,
-    DeliveryReceiptStage, FormationDefinition, FormationId, MemberId, Report, ReportId, ReportKind,
-    Role, RoleId, RunId, RunStart, RunTransition, SeatBinding, SeatingChange,
+    DeliveryDeferralReason, DeliveryHookEvidence, DeliveryId, DeliveryInputAdmission,
+    DeliveryNativeRoute, DeliveryNonSubmission, DeliveryNonSubmissionReason, DeliveryReceiptRecord,
+    DeliveryReceiptSource, DeliveryReceiptStage, FormationDefinition, FormationId, MemberId,
+    Report, ReportId, ReportKind, Role, RoleId, RunId, RunStart, RunTransition, SeatBinding,
+    SeatingChange, Task, TaskDefaults, TaskId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -415,8 +415,8 @@ impl From<&RunStart> for Start {
                     })
                     .collect(),
                 assignment_defaults: Defaults {
-                    touching: start.definition.assignment_defaults.touching.clone(),
-                    acceptance: start.definition.assignment_defaults.acceptance.clone(),
+                    touching: start.definition.task_defaults.touching.clone(),
+                    acceptance: start.definition.task_defaults.acceptance.clone(),
                 },
             },
             definition_digest: start.definition_digest.clone(),
@@ -440,7 +440,7 @@ impl From<Start> for RunStart {
                         id: RoleId(seat.id),
                     })
                     .collect(),
-                assignment_defaults: AssignmentDefaults {
+                task_defaults: TaskDefaults {
                     touching: start.definition.assignment_defaults.touching,
                     acceptance: start.definition.assignment_defaults.acceptance,
                 },
@@ -513,7 +513,7 @@ impl TryFrom<&RunTransition> for Payload {
                 },
             },
             RunTransition::SeatingHandover {
-                assignment,
+                task: assignment,
                 successor,
                 by,
             } => match by {
@@ -532,7 +532,10 @@ impl TryFrom<&RunTransition> for Payload {
                 member: member.0.clone(),
                 role: role.0.clone(),
             },
-            RunTransition::IssueAssignment { by, assignment } => Self::AssignmentIssued {
+            RunTransition::IssueTask {
+                by,
+                task: assignment,
+            } => Self::AssignmentIssued {
                 by: by.0.clone(),
                 assignment: Work {
                     id: assignment.id.0.clone(),
@@ -542,22 +545,26 @@ impl TryFrom<&RunTransition> for Payload {
                     acceptance: assignment.acceptance.clone(),
                 },
             },
-            RunTransition::HandoverAssignment {
+            RunTransition::HandoverTask {
                 by,
-                assignment,
+                task: assignment,
                 successor,
             } => Self::AssignmentHandedOver {
                 by: by.0.clone(),
                 assignment: assignment.0.clone(),
                 successor: successor.0.clone(),
             },
-            RunTransition::AcknowledgeAssignment { by, assignment } => {
-                Self::AssignmentAcknowledged {
-                    by: by.0.clone(),
-                    assignment: assignment.0.clone(),
-                }
-            }
-            RunTransition::RecordReport { assignment, report } => Self::AssignmentReported {
+            RunTransition::AcknowledgeTask {
+                by,
+                task: assignment,
+            } => Self::AssignmentAcknowledged {
+                by: by.0.clone(),
+                assignment: assignment.0.clone(),
+            },
+            RunTransition::RecordReport {
+                task: assignment,
+                report,
+            } => Self::AssignmentReported {
                 assignment: assignment.0.clone(),
                 report: RecordedReport {
                     id: report.id.0.clone(),
@@ -570,7 +577,7 @@ impl TryFrom<&RunTransition> for Payload {
             },
             RunTransition::RegisterDelivery {
                 delivery,
-                assignment,
+                task: assignment,
                 destination,
             } => Self::DeliveryRegistered {
                 delivery_id: delivery.0.clone(),
@@ -655,11 +662,17 @@ impl TryFrom<&RunTransition> for Payload {
                 hook_evidence: hook_evidence.as_ref().map(HookEvidence::from),
                 after_run_end: receipt.after_run_end,
             },
-            RunTransition::CancelAssignment { assignment, reason } => Self::AssignmentCanceled {
+            RunTransition::CancelTask {
+                task: assignment,
+                reason,
+            } => Self::AssignmentCanceled {
                 assignment: assignment.0.clone(),
                 reason: reason.clone(),
             },
-            RunTransition::CloseAssignment { by, assignment } => Self::AssignmentClosed {
+            RunTransition::CloseTask {
+                by,
+                task: assignment,
+            } => Self::AssignmentClosed {
                 by: by.0.clone(),
                 assignment: assignment.0.clone(),
             },
@@ -715,7 +728,7 @@ impl Payload {
                 outgoing: MemberId(outgoing),
                 successor: MemberId(successor),
                 binding: binding.into(),
-                assignments: Vec::new(),
+                tasks: Vec::new(),
             }),
             Payload::MemberReseated {
                 source,
@@ -732,7 +745,7 @@ impl Payload {
                 assignment,
                 successor,
             } => SeatingHandover {
-                assignment: AssignmentId(assignment),
+                task: TaskId(assignment),
                 successor: MemberId(successor),
                 by: None,
             },
@@ -741,10 +754,10 @@ impl Payload {
                 member: MemberId(member),
                 role: RoleId(role),
             },
-            Payload::AssignmentIssued { by, assignment } => IssueAssignment {
+            Payload::AssignmentIssued { by, assignment } => IssueTask {
                 by: MemberId(by),
-                assignment: Assignment {
-                    id: AssignmentId(assignment.id),
+                task: Task {
+                    id: TaskId(assignment.id),
                     member: MemberId(assignment.member),
                     summary: assignment.summary,
                     touching: assignment.touching,
@@ -755,17 +768,17 @@ impl Payload {
                 by,
                 assignment,
                 successor,
-            } => HandoverAssignment {
+            } => HandoverTask {
                 by: MemberId(by),
-                assignment: AssignmentId(assignment),
+                task: TaskId(assignment),
                 successor: MemberId(successor),
             },
-            Payload::AssignmentAcknowledged { by, assignment } => AcknowledgeAssignment {
+            Payload::AssignmentAcknowledged { by, assignment } => AcknowledgeTask {
                 by: MemberId(by),
-                assignment: AssignmentId(assignment),
+                task: TaskId(assignment),
             },
             Payload::AssignmentReported { assignment, report } => RecordReport {
-                assignment: AssignmentId(assignment),
+                task: TaskId(assignment),
                 report: Report {
                     id: ReportId(report.id),
                     kind: match report.kind {
@@ -781,7 +794,7 @@ impl Payload {
                 destination,
             } => RegisterDelivery {
                 delivery: DeliveryId(delivery_id),
-                assignment: AssignmentId(assignment_id),
+                task: TaskId(assignment_id),
                 destination: destination.into(),
             },
             Payload::DeliverySessionBound {
@@ -876,13 +889,13 @@ impl Payload {
                 },
                 hook_evidence: hook_evidence.map(DeliveryHookEvidence::from),
             },
-            Payload::AssignmentCanceled { assignment, reason } => CancelAssignment {
-                assignment: AssignmentId(assignment),
+            Payload::AssignmentCanceled { assignment, reason } => CancelTask {
+                task: TaskId(assignment),
                 reason,
             },
-            Payload::AssignmentClosed { by, assignment } => CloseAssignment {
+            Payload::AssignmentClosed { by, assignment } => CloseTask {
                 by: MemberId(by),
-                assignment: AssignmentId(assignment),
+                task: TaskId(assignment),
             },
         }
     }

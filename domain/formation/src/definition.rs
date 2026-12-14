@@ -16,13 +16,13 @@ pub struct Role {
     pub id: RoleId,
 }
 
-/// Default values for Assignments created in a Run.
+/// Default values for Tasks created in a Run.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct AssignmentDefaults {
+pub struct TaskDefaults {
     /// Files a Member may change. An empty list means read-only work.
     pub touching: Vec<String>,
-    /// Default acceptance criteria. An Assignment still needs criteria to close.
+    /// Default acceptance criteria. A Task still needs criteria to close.
     pub acceptance: Vec<String>,
 }
 
@@ -32,7 +32,7 @@ pub struct FormationDefinition {
     pub id: FormationId,
     pub coordinator: RoleId,
     pub roles: Vec<Role>,
-    pub assignment_defaults: AssignmentDefaults,
+    pub task_defaults: TaskDefaults,
 }
 
 /// An invalid Formation definition and its one-based source location.
@@ -79,7 +79,7 @@ struct RawFormation {
     coordinator: Spanned<String>,
     roles: Vec<RawRole>,
     #[serde(default)]
-    assignment_defaults: AssignmentDefaults,
+    task_defaults: TaskDefaults,
 }
 
 #[derive(Deserialize)]
@@ -91,7 +91,16 @@ struct RawRole {
 fn decode<T: DeserializeOwned>(source: &str) -> Result<T, FormationParseError> {
     toml::from_str(source).map_err(|error: toml::de::Error| {
         let offset = error.span().map_or(source.len(), |span| span.start);
-        FormationParseError::at(source, offset, error.message())
+        let message = if error
+            .message()
+            .contains("unknown field `assignment_defaults`")
+            && error.message().contains("`task_defaults`")
+        {
+            "Rename assignment_defaults to task_defaults; keep version = 1"
+        } else {
+            error.message()
+        };
+        FormationParseError::at(source, offset, message)
     })
 }
 
@@ -182,7 +191,7 @@ impl FormationDefinition {
                     id: RoleId(role.id.into_inner()),
                 })
                 .collect(),
-            assignment_defaults: raw.assignment_defaults,
+            task_defaults: raw.task_defaults,
         })
     }
 

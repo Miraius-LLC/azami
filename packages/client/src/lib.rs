@@ -139,7 +139,7 @@ pub enum ClientError {
 
 /// Failure to cancel an Assignment, with the unresolved Delivery when supplied.
 #[derive(Debug, thiserror::Error)]
-pub enum CancelAssignmentError {
+pub enum CancelTaskError {
     #[error("Delivery {delivery_id} has unresolved input.")]
     UnresolvedInput { delivery_id: String },
     #[error(transparent)]
@@ -395,6 +395,35 @@ pub struct Client {
     replayable_unary_budget: Duration,
     credential: Credential,
     delivery_offers: bool,
+}
+
+/// A negotiated, read-only report channel for one verified Member binding.
+/// Discard it after a transport failure and negotiate a replacement.
+pub struct ReportReader {
+    owner: Client,
+    client: FormationServiceClient<OriginTransport>,
+    bearer: HeaderValue,
+}
+
+impl ReportReader {
+    /// Read one page with the existing unary budget and error classification.
+    pub async fn read(
+        &self,
+        request: ListAssignmentReportsRequest,
+    ) -> Result<ListAssignmentReportsResponse, ClientError> {
+        let deadline = deadline_after(self.owner.unary_budget_for(ReplayPolicy::ReadOnly))?;
+        timeout_at(
+            deadline,
+            self.client.list_assignment_reports_with_options(
+                request,
+                call_options(&self.bearer, deadline)?,
+            ),
+        )
+        .await
+        .map_err(|_| ClientError::DeadlineExceeded)?
+        .map(|response| response.into_owned())
+        .map_err(|error| self.owner.classify_run_rpc_error(error))
+    }
 }
 
 /// A pending Worker registration and its one-time pairing input.
@@ -1404,7 +1433,7 @@ impl Client {
     }
 
     /// Record work for an assignee through the authenticated coordinator's session.
-    pub async fn create_assignment(
+    pub async fn create_task(
         &self,
         request: CreateAssignmentRequest,
     ) -> Result<CreateAssignmentResponse, ClientError> {
@@ -1423,10 +1452,10 @@ impl Client {
     }
 
     /// Cancel open work as its Run Operator or current coordinator.
-    pub async fn cancel_assignment(
+    pub async fn cancel_task(
         &self,
         request: CancelAssignmentRequest,
-    ) -> Result<CancelAssignmentResponse, CancelAssignmentError> {
+    ) -> Result<CancelAssignmentResponse, CancelTaskError> {
         self.formation_unary(
             ReplayPolicy::Mutation,
             None,
@@ -1437,9 +1466,7 @@ impl Client {
             {
                 Ok(response) => Ok(Ok(response.into_owned())),
                 Err(error) => match unresolved_delivery(&error) {
-                    Some(delivery_id) => {
-                        Ok(Err(CancelAssignmentError::UnresolvedInput { delivery_id }))
-                    }
+                    Some(delivery_id) => Ok(Err(CancelTaskError::UnresolvedInput { delivery_id })),
                     None => Err(error),
                 },
             },
@@ -1450,7 +1477,7 @@ impl Client {
     /// Accept a recorded result as the current coordinator.
     ///
     /// Recover an uncertain outcome with the original command ID and actor.
-    pub async fn close_assignment(
+    pub async fn close_task(
         &self,
         request: CloseAssignmentRequest,
     ) -> Result<CloseAssignmentResponse, ClientError> {
@@ -1658,8 +1685,23 @@ impl Client {
         .await
     }
 
+    /// Negotiate once for repeated read-only report observation.
+    /// The caller bounds the lifetime, renews expired credentials through the
+    /// same verified binding, and discards this channel on transport failures.
+    pub async fn into_report_reader(self) -> Result<ReportReader, ClientError> {
+        let deadline = deadline_after(self.unary_budget_for(ReplayPolicy::ReadOnly))?;
+        let (transport, config, bearer) = self.prepare()?;
+        let handshake = HandshakeServiceClient::new(transport.clone(), config.clone());
+        self.handshake(&handshake, &bearer, deadline, None).await?;
+        Ok(ReportReader {
+            owner: self,
+            client: FormationServiceClient::new(transport, config),
+            bearer,
+        })
+    }
+
     /// Read a page of Assignment reports through an authenticated connection.
-    pub async fn list_assignment_reports(
+    pub async fn list_task_reports(
         &self,
         request: ListAssignmentReportsRequest,
     ) -> Result<ListAssignmentReportsResponse, ClientError> {

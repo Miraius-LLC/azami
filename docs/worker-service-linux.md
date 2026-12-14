@@ -105,6 +105,17 @@ agent windows and encrypted user storage may still require login. Existing
 linger can already make this service start before login; a running Worker
 cannot create those missing session resources.
 
+## Upgrade an old registration
+
+A unit installed before the explicit `azami worker start` command contains
+an incompatible invocation. Use the previous binary to run
+`azami worker uninstall` before replacing it, then use the new binary for
+`azami worker install` with the recorded socket. If the executable was already
+replaced, status reports a definition conflict with the same guidance as
+macOS. Keep the previous binary available to remove that registration.
+Do not edit the unit or manifest to bypass ownership checks. Retired files,
+enrollment, receipts and journal remain available.
+
 ## Return to a foreground Worker
 
 Record the saved socket and runtime/configuration context from status first:
@@ -122,7 +133,7 @@ inspects and then deletes the moved files, so late edits remain available.
 Enrollment, receipts, configuration, build evidence and journal are retained.
 
 ```sh
-AZAMI_WORKER_PROVIDER_SOCKET=/absolute/saved/herdr.sock azami worker
+AZAMI_WORKER_PROVIDER_SOCKET=/absolute/saved/herdr.sock azami worker start
 ```
 
 Keep that terminal open. Use the same HOME, XDG runtime and any deployment
