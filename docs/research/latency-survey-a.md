@@ -1,0 +1,54 @@
+# Latency survey across the Task workflow
+
+**Date:** 2026-12-15
+
+**Source baseline:** `16710fc` (`origin/develop` in the research checkout)
+
+This survey uses source inspection and existing records. It adds no timings,
+preregistration, benchmarks, or live service queries. The
+[Codex stage preregistration](../experiments/decisions/defer-codex-delivery-stage-measurement.md#codex-stage-preregistration)
+covers the native handoff and Receipt path. This survey uses that work to mark
+the limits of current evidence and follows the other waits around it.
+
+## Where users wait
+
+| User-visible interval | Source facts at the baseline | What existing evidence establishes |
+| --- | --- | --- |
+| CLI invocation → request | Argument parsing precedes Tokio startup. Local help and version return early. A networked Member command may resolve a seat and observe its local binding, negotiate with the Server, and exchange a credential before its operation. See `apps/azami/src/main.rs:39–88,231–263,1167–1219,1273–1318`. | The [historical first-output profiles](../experiments/cli/cli-runtime-startup.md#follow-up-candidates-1) found that Member status and inbox took about 1.48 ms longer at the median than Operator status on the macOS fixture. The [shared Linux comparison](../experiments/cli/cli-runtime-startup.md#shared-linux-comparison) found gaps of 6.46 ms and 4.43 ms. These are whole-path differences on older loopback fixtures. They do not isolate CLI startup or predict the cost of remote round trips. |
+| Create request → commit → offer or deferral | The Server authenticates, commits the Task and Delivery state, and then dispatches a reserved offer before returning. A vanished generation can leave a committed offer pending. Connection, observation, and binding checks can defer handoff. See `apps/server/src/run_commands.rs:472–542` and `apps/server/src/workers/registry.rs:489–535`. | Task creation success confirms a recorded Task. The offer and agent turn have separate evidence. The [historical offer and recovery baseline](../experiments/formation/release-latency-p2.md#trial-offer-and-recovery) used a synthetic provider and polling for recovery readback. |
+| Offer → window starts a turn → evidence becomes visible | The Worker processes a delivery with a generation-specific input gate and handles capacity while that delivery is in flight. The native route and hook evidence are separate steps. A prompt hook, first visible output, and Receipt readback represent different endpoints. See `apps/worker/src/connection.rs:572–650` and the [native timing source trace](delivery-timing.md#stages-and-available-evidence). | An operational account reported 4–10 s from creation to conversation start, and several minutes for a busy window, with no sample count or exact markers. Earlier Codex bind-to-Receipt medians were 1,984 ms on PostgreSQL and 2,184 ms on SQLite, with maximum A/A deltas of 6,247 ms and 7,588 ms respectively. Those intervals cannot locate the current delay or rank backends. [Operational account](delivery-timing.md) · [Historical comparison](../experiments/decisions/defer-codex-delivery-stage-measurement.md) |
+| Pane change or reconnect → observations current → eligible recovery | Herdr subscribes to pane events and refreshes a stable snapshot on changes. The initial snapshot budget is 2 s. The Worker retries after continuity loss with configured delays (defaults 100 ms to 2 s). Its separate 5 s heartbeat renews the connection lease. Recovery waits for current observations, scans on a nominal 1 s interval, and applies separate eligibility and due-time checks. Deferred checks can back off up to 60 s. See `plugins/herdr/src/observation.rs:23–79,92–175`, `apps/worker/src/host.rs:110–150`, `apps/worker/src/connection.rs:536–549`, `packages/config/src/worker_deployment.rs:25–44`, and `apps/server/src/workers/registry.rs:980–983,1010–1048` and `apps/server/src/workers/registry/recovery.rs:231–283`. | These are code budgets and schedules. They do not measure pane-change propagation or bound recovery when a snapshot fails, a binding is ineligible, or input is uncertain. `team show` renders available Delivery evidence and recovery fields (`apps/cli/src/formation.rs:525–562,668–737,790–805`). |
+| Report invocation → durable report → coordinator reads it | `task write` records a report through the Server. `task read` makes a paginated authorized read, which loads and replays Team history, then loads bodies for the page. `task wait` reuses its reader credential and sweeps targets. Its idle backoff budgets up to 5 s of sleep per sweep, plus RPC time. Active pages reset the delay. A Result can wake the default wait. Progress requires opting in. See `apps/server/src/run_commands.rs:654–688`, `apps/server/src/formation_reads.rs:368–429`, `packages/application/src/run_reads.rs:349–422`, `apps/azami/src/main.rs:2341–2462`, and `apps/cli/src/task_wait.rs:155–208`. | The [paused-clock regression](../experiments/cli/task-wait-backoff.md#results) observed 3.549 s from virtual Result arrival to observation for the eight-target fixture with a long history. The healthy idle fixture checks 485 calls in five virtual minutes. These results exclude real transport and storage. A direct read started after the report commits avoids the wait's polling delay, while still paying read and output costs. |
+
+## Ranked findings
+
+| Rank | Impact and evidence | Interpretation and confidence | Estimated effort and overlap |
+| --- | --- | --- | --- |
+| 1. Shared writer tail and Server availability | **High.** The [incident record](../experiments/server/ledger-reader-expiry-incident.md#1-what-the-logs-establish) records a 19.984 s COMMIT warning immediately before drain and 10.498 s from drain to listening again. PostgreSQL writes share a transaction-scoped advisory lock, and SQLite writes take `BEGIN IMMEDIATE`. Success waits for commit. Reader renewal also takes the writer fence. It sleeps 10 s after a success and extends its 30 s lease from the renewal request start only after the renewal succeeds. An expired reader stops serving. See `packages/storage/src/ledger.rs:66–102,120–144`, `packages/storage/src/postgres.rs:288–295`, `packages/storage/src/ledger/event_registry.rs:15–16,299–301,331–413`, and `apps/server/src/lib.rs:191–213,645–670`. | **High** for the observed incident and contention path. **Unresolved** for COMMIT ownership and cause. Pool wait, writer wait, and time inside a transaction all consume the renewal budget. The warning-only evidence gives no write count, workload denominator, or storage diagnosis. | Small to use existing stage logs at recurrence. Medium to compare matched workloads. A durability or concurrency change would be large. Can inflate create, report, and recovery tails (2–4). |
+| 2. A recorded Task can still be waiting for a turn | **High when it occurs.** A successful create can leave the destination silent, and a missing Receipt leaves the coordinator without confirmation of a handoff. Existing delivery evidence has no independent timestamp for every successful stage. | **High** for the boundary and evidence gap. **Low** for attributing the reported seconds or minutes to queueing, session observation, native scheduling, or hook forwarding. | Small to use current evidence during triage. Medium to high to get comparable native timings. The existing Codex preregistration owns that work. Separate first handoff from observation/recovery (3) and shared commit delays (1). |
+| 3. Observation freshness and recovery have several clocks | **Medium to high.** The Worker can be connected while pane observations are unavailable. A Task waiting for safe recovery can remain silent across several scans, and a changed session may keep the original destination ineligible. | **High** for the independent heartbeat, event, and recovery paths. **Low** for how much each contributes under real pane churn, or whether its schedule accounts for any specific silence. | Small to distinguish these states in a trace. Medium to measure propagation and reconnect under repeatable churn. Recovery depends on binding and Server load (1–2). |
+| 4. A durable report can wait to be noticed | **Medium.** Healthy idle polling adds a deliberate discovery interval. Per-target reads replay history and may need multiple pages, so large histories, slow RPCs, or repeated retries can extend it. | **High** for the polling policy and virtual fixture. **Low** for a typical or tail wall-clock delay. The history path is a plausible scaling cost with no current load measurement. | Small to distinguish report commit, read response, and wait observation in diagnostics. Medium to measure realistic history/target load. Credential setup overlaps (5), and storage pressure overlaps (1). |
+| 5. CLI first output includes preparation and remote RPCs | **Low in the historical loopback fixtures.** Remote use and repeated short commands can make setup more visible. The measured Member/Operator gap includes different preparation and the requested operation. | **High** for the source path and historical fixture observations. **Low** for the current cold-start share or remote impact. | Small to scope a current first-output comparison. Medium or high for changes to credential/session lifecycle. Measure startup separately from history replay and Server writes (1, 4). |
+
+## Disposition for review
+
+- **Do.** Prioritize separating a Server write or renewal stall from a Delivery
+  wait. On recurrence, use the existing renewal stage, elapsed time, budget,
+  drain, and reconnect diagnostics before assigning a cause. The renewal's
+  transaction-acquisition stage includes both pool and writer waits. If further
+  verification is warranted, register a matched database workload with write
+  counts and comparable pool, writer-lock, and commit evidence. Keep the
+  native stage split in its existing preregistration.
+- **Defer.** Revisit observation and recovery pacing if repeated delays remain
+  after the destination is current and eligible. Revisit report pacing or
+  history cost if real long histories or many watched Tasks show a sustained
+  commit-to-read gap. Revisit CLI startup if current first-output measurements
+  show local preparation contributes materially to a routine command. Register
+  any new timing work under the [experiment guide](../experiments/README.md).
+- **Decline.** Do not infer a backend regression from the incident warning
+  counts or subtract unsynchronized timestamps to obtain cross-machine stage
+  durations. Shortening heartbeat intervals does not schedule extra pane snapshots.
+  Faster universal polling adds load without proving a smaller end-to-end
+  wait. Relaxing reader or binding fences, or resubmitting uncertain input,
+  would trade away compatibility safeguards, authority checks, or protection
+  against duplicate turns.
