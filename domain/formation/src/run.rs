@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::{Assignment, AssignmentId, FormationDefinition, MemberId, RoleId};
+use crate::{FormationDefinition, MemberId, RoleId, Task, TaskId};
 
 mod seating;
 
@@ -145,8 +145,8 @@ struct BoundDeliveryHook {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct DeliveryState {
-    assignment: AssignmentId,
-    assignment_generation: usize,
+    task: TaskId,
+    task_generation: usize,
     deferred: Option<DeliveryDeferralReason>,
     offered_generation: Option<String>,
     fenced_generations: HashSet<String>,
@@ -189,7 +189,7 @@ pub enum RunTransition {
     End,
     ChangeSeat(SeatingChange),
     SeatingHandover {
-        assignment: AssignmentId,
+        task: TaskId,
         successor: MemberId,
         by: Option<MemberId>,
     },
@@ -198,27 +198,27 @@ pub enum RunTransition {
         member: MemberId,
         role: RoleId,
     },
-    IssueAssignment {
+    IssueTask {
         by: MemberId,
-        assignment: Assignment,
+        task: Task,
     },
     /// Transfers open work to the new occupant of the assignee's Role.
-    HandoverAssignment {
+    HandoverTask {
         by: MemberId,
-        assignment: AssignmentId,
+        task: TaskId,
         successor: MemberId,
     },
-    AcknowledgeAssignment {
+    AcknowledgeTask {
         by: MemberId,
-        assignment: AssignmentId,
+        task: TaskId,
     },
     RecordReport {
-        assignment: AssignmentId,
+        task: TaskId,
         report: Report,
     },
     RegisterDelivery {
         delivery: DeliveryId,
-        assignment: AssignmentId,
+        task: TaskId,
         destination: SeatBinding,
     },
     ReserveDeliveryOffer {
@@ -260,15 +260,15 @@ pub enum RunTransition {
         reason: String,
         checked_at_ms: i64,
     },
-    /// Terminates an Assignment without accepting a Result Report.
-    CancelAssignment {
-        assignment: AssignmentId,
+    /// Terminates an Task without accepting a Result Report.
+    CancelTask {
+        task: TaskId,
         reason: String,
     },
     /// Records the coordinator's acceptance of the result.
-    CloseAssignment {
+    CloseTask {
         by: MemberId,
-        assignment: AssignmentId,
+        task: TaskId,
     },
 }
 
@@ -276,10 +276,10 @@ impl RunTransition {
     /// The acting Member recorded by the transition, if it names one.
     pub fn acting_member(&self) -> Option<&MemberId> {
         match self {
-            Self::IssueAssignment { by, .. }
-            | Self::HandoverAssignment { by, .. }
-            | Self::AcknowledgeAssignment { by, .. }
-            | Self::CloseAssignment { by, .. } => Some(by),
+            Self::IssueTask { by, .. }
+            | Self::HandoverTask { by, .. }
+            | Self::AcknowledgeTask { by, .. }
+            | Self::CloseTask { by, .. } => Some(by),
             Self::RecordReport { report, .. } => Some(&report.by),
             Self::SeatingHandover { by, .. } => by.as_ref(),
             Self::Start(_)
@@ -297,15 +297,15 @@ impl RunTransition {
             | Self::AdmitDeliveryInput { .. }
             | Self::ConfirmDeliveryNoInput { .. }
             | Self::AbandonDeliveryInput { .. }
-            | Self::CancelAssignment { .. } => None,
+            | Self::CancelTask { .. } => None,
         }
     }
 }
 
-/// Current state and retained report metadata for one Assignment.
+/// Current state and retained report metadata for one Task.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AssignmentState {
-    assignment: Assignment,
+pub struct TaskState {
+    task: Task,
     generation: usize,
     acknowledged: bool,
     closed: bool,
@@ -313,16 +313,16 @@ pub struct AssignmentState {
     reports: Vec<Report>,
 }
 
-impl AssignmentState {
-    pub fn assignment(&self) -> &Assignment {
-        &self.assignment
+impl TaskState {
+    pub fn task(&self) -> &Task {
+        &self.task
     }
 
     pub fn is_acknowledged(&self) -> bool {
         self.acknowledged
     }
 
-    /// The recorded cancellation reason, if the Assignment was canceled.
+    /// The recorded cancellation reason, if the Task was canceled.
     pub fn cancellation_reason(&self) -> Option<&str> {
         self.cancellation_reason.as_deref()
     }
@@ -347,7 +347,7 @@ pub enum TransitionError {
     #[error("The Run has ended.")]
     RunEnded,
     #[error("The Run has open Assignments.")]
-    RunHasOpenAssignments,
+    RunHasOpenTasks,
     #[error(
         "The Formation definition needs a nonblank ID, distinct nonblank Role IDs, and a defined coordinator Role."
     )]
@@ -361,11 +361,11 @@ pub enum TransitionError {
     #[error("Only the current coordinator can perform this transition.")]
     CoordinatorRequired,
     #[error("The Assignment needs a summary and nonblank acceptance criteria.")]
-    InvalidAssignment,
+    InvalidTask,
     #[error("The Assignment identifier already exists in this Run.")]
-    DuplicateAssignment,
+    DuplicateTask,
     #[error("The Assignment does not exist in this Run.")]
-    UnknownAssignment,
+    UnknownTask,
     #[error("Only the currently seated assignee can perform this transition.")]
     AssigneeRequired,
     #[error("The successor must be the new occupant of the assigned Member's Role.")]
@@ -373,7 +373,7 @@ pub enum TransitionError {
     #[error("The Assignment has already been acknowledged.")]
     AlreadyAcknowledged,
     #[error("The Assignment is closed.")]
-    AssignmentClosed,
+    TaskClosed,
     #[error("A cancellation needs a nonblank reason.")]
     CancellationReasonRequired,
     #[error("The report identifier already exists in this Run.")]
@@ -437,7 +437,7 @@ pub struct Run {
     member_roles: HashMap<MemberId, RoleId>,
     occupants: HashMap<RoleId, MemberId>,
     seat_bindings: HashMap<MemberId, SeatBinding>,
-    assignments: HashMap<AssignmentId, AssignmentState>,
+    tasks: HashMap<TaskId, TaskState>,
     report_ids: HashSet<ReportId>,
     deliveries: HashMap<DeliveryId, DeliveryState>,
     event_count: usize,
@@ -460,7 +460,7 @@ impl Run {
             member_roles: HashMap::new(),
             occupants: HashMap::new(),
             seat_bindings: HashMap::new(),
-            assignments: HashMap::new(),
+            tasks: HashMap::new(),
             report_ids: HashSet::new(),
             deliveries: HashMap::new(),
             event_count: 1,
@@ -501,8 +501,8 @@ impl Run {
         self.occupants.get(role)
     }
 
-    pub fn assignment(&self, assignment: &AssignmentId) -> Option<&AssignmentState> {
-        self.assignments.get(assignment)
+    pub fn task(&self, task: &TaskId) -> Option<&TaskState> {
+        self.tasks.get(task)
     }
 
     /// Receipts for a Delivery in ledger order, without hook correlation data.
@@ -563,10 +563,10 @@ impl Run {
         Ok(run)
     }
 
-    fn open_member(&self, id: &AssignmentId) -> Option<&MemberId> {
-        self.assignment(id)
+    fn open_member(&self, id: &TaskId) -> Option<&MemberId> {
+        self.task(id)
             .filter(|state| !state.is_closed())
-            .map(|state| &state.assignment.member)
+            .map(|state| &state.task.member)
     }
 
     /// Validates and applies an Event. Rejected Events leave the Run unchanged.
@@ -583,16 +583,16 @@ impl Run {
         {
             return Err(TransitionError::RunEnded);
         }
-        let assignment = match &event.transition {
-            RunTransition::IssueAssignment { assignment, .. } => Some(&assignment.id),
-            RunTransition::CloseAssignment { assignment, .. }
-            | RunTransition::CancelAssignment { assignment, .. }
-            | RunTransition::HandoverAssignment { assignment, .. } => Some(assignment),
+        let task = match &event.transition {
+            RunTransition::IssueTask { task, .. } => Some(&task.id),
+            RunTransition::CloseTask { task, .. }
+            | RunTransition::CancelTask { task, .. }
+            | RunTransition::HandoverTask { task, .. } => Some(task),
             _ => None,
         };
-        let previous = assignment.and_then(|id| self.open_member(id)).cloned();
+        let previous = task.and_then(|id| self.open_member(id)).cloned();
         self.apply_transition(&event.transition, replaying)?;
-        let current = assignment.and_then(|id| self.open_member(id)).cloned();
+        let current = task.and_then(|id| self.open_member(id)).cloned();
         if previous != current {
             for member in previous.into_iter().chain(current) {
                 self.last_open_work_change.insert(member, self.event_count);
@@ -616,8 +616,8 @@ impl Run {
             }
             RunTransition::End => {
                 self.require_no_unresolved_input(None)?;
-                if self.assignments.values().any(|state| !state.is_closed()) {
-                    return Err(TransitionError::RunHasOpenAssignments);
+                if self.tasks.values().any(|state| !state.is_closed()) {
+                    return Err(TransitionError::RunHasOpenTasks);
                 }
                 self.ended = true;
                 Ok(())
@@ -626,31 +626,27 @@ impl Run {
             | RunTransition::ChangeSeat(_)
             | RunTransition::SeatingHandover { .. } => Err(TransitionError::InvalidSeatingBatch),
             RunTransition::SeatMember { member, role } => self.seat_member(member, role),
-            RunTransition::IssueAssignment { by, assignment } => {
-                self.issue_assignment(by, assignment)
-            }
-            RunTransition::HandoverAssignment {
+            RunTransition::IssueTask { by, task } => self.issue_task(by, task),
+            RunTransition::HandoverTask {
                 by,
-                assignment,
+                task,
                 successor,
-            } => self.handover_assignment(by, assignment, successor),
-            RunTransition::AcknowledgeAssignment { by, assignment } => {
-                self.require_assignee(assignment, by)?;
-                let state = self.open_assignment_mut(assignment)?;
+            } => self.handover_task(by, task, successor),
+            RunTransition::AcknowledgeTask { by, task } => {
+                self.require_assignee(task, by)?;
+                let state = self.open_task_mut(task)?;
                 if state.acknowledged {
                     return Err(TransitionError::AlreadyAcknowledged);
                 }
                 state.acknowledged = true;
                 Ok(())
             }
-            RunTransition::RecordReport { assignment, report } => {
-                self.record_report(assignment, report)
-            }
+            RunTransition::RecordReport { task, report } => self.record_report(task, report),
             RunTransition::RegisterDelivery {
                 delivery,
-                assignment,
+                task,
                 destination,
-            } => self.register_delivery(delivery, assignment, destination),
+            } => self.register_delivery(delivery, task, destination),
             RunTransition::ReserveDeliveryOffer {
                 delivery,
                 generation,
@@ -699,21 +695,21 @@ impl Run {
                 reason,
                 checked_at_ms,
             } => self.abandon_delivery_input(delivery, reason, *checked_at_ms),
-            RunTransition::CancelAssignment { assignment, reason } => {
+            RunTransition::CancelTask { task, reason } => {
                 if reason.trim().is_empty() {
                     return Err(TransitionError::CancellationReasonRequired);
                 }
-                self.open_assignment(assignment)?;
-                self.require_no_unresolved_input(Some(assignment))?;
-                let state = self.open_assignment_mut(assignment)?;
+                self.open_task(task)?;
+                self.require_no_unresolved_input(Some(task))?;
+                let state = self.open_task_mut(task)?;
                 state.closed = true;
                 state.cancellation_reason = Some(reason.clone());
                 Ok(())
             }
-            RunTransition::CloseAssignment { by, assignment } => {
+            RunTransition::CloseTask { by, task } => {
                 self.require_coordinator(by)?;
-                self.require_no_unresolved_input(Some(assignment))?;
-                let state = self.open_assignment_mut(assignment)?;
+                self.require_no_unresolved_input(Some(task))?;
+                let state = self.open_task_mut(task)?;
                 if !state
                     .reports
                     .iter()
@@ -730,16 +726,16 @@ impl Run {
     fn register_delivery(
         &mut self,
         delivery: &DeliveryId,
-        assignment: &AssignmentId,
+        task: &TaskId,
         destination: &SeatBinding,
     ) -> Result<(), TransitionError> {
         let state = self
-            .assignments
-            .get(assignment)
-            .filter(|assignment| !assignment.is_closed())
-            .ok_or(TransitionError::UnknownAssignment)?;
+            .tasks
+            .get(task)
+            .filter(|task| !task.is_closed())
+            .ok_or(TransitionError::UnknownTask)?;
         if delivery.0.trim().is_empty()
-            || self.seat_bindings.get(&state.assignment.member) != Some(destination)
+            || self.seat_bindings.get(&state.task.member) != Some(destination)
         {
             return Err(TransitionError::InvalidDeliveryDestination);
         }
@@ -749,8 +745,8 @@ impl Run {
         self.deliveries.insert(
             delivery.clone(),
             DeliveryState {
-                assignment: assignment.clone(),
-                assignment_generation: state.generation,
+                task: task.clone(),
+                task_generation: state.generation,
                 deferred: None,
                 offered_generation: None,
                 fenced_generations: HashSet::new(),
@@ -764,12 +760,12 @@ impl Run {
         Ok(())
     }
 
-    /// Returns the original Assignment and destination of a registered Delivery.
+    /// Returns the original Task and destination of a registered Delivery.
     #[must_use]
-    pub fn delivery_binding(&self, delivery: &DeliveryId) -> Option<(&AssignmentId, &SeatBinding)> {
+    pub fn delivery_binding(&self, delivery: &DeliveryId) -> Option<(&TaskId, &SeatBinding)> {
         self.deliveries
             .get(delivery)
-            .map(|state| (&state.assignment, &state.destination))
+            .map(|state| (&state.task, &state.destination))
     }
 
     /// Whether a reserved Delivery still has no outcome.
@@ -778,9 +774,9 @@ impl Run {
         self.deliveries.get(delivery).is_some_and(|state| {
             state.offered_generation.is_some()
                 && self
-                    .assignments
-                    .get(&state.assignment)
-                    .is_some_and(|assignment| assignment.cancellation_reason.is_none())
+                    .tasks
+                    .get(&state.task)
+                    .is_some_and(|task| task.cancellation_reason.is_none())
                 && state.deferred.is_none()
                 && !state.input_abandoned
                 && state.receipts.is_empty()
@@ -800,14 +796,14 @@ impl Run {
     pub fn delivery_reoffer_target(&self, delivery: &DeliveryId) -> Option<(&SeatBinding, &str)> {
         let generation = self.fenced_delivery_generation(delivery)?;
         let state = self.deliveries.get(delivery)?;
-        let assignment = self.open_assignment(&state.assignment).ok()?;
+        let task = self.open_task(&state.task).ok()?;
         if self.ended
             || state.input.is_some()
             || state.deferred.is_some()
             || state.input_abandoned
             || !state.receipts.is_empty()
-            || assignment.generation != state.assignment_generation
-            || self.seat_bindings.get(&assignment.assignment.member) != Some(&state.destination)
+            || task.generation != state.task_generation
+            || self.seat_bindings.get(&task.task.member) != Some(&state.destination)
         {
             return None;
         }
@@ -871,10 +867,10 @@ impl Run {
             .get_mut(delivery)
             .ok_or(TransitionError::UnknownDelivery)?;
         let open_member = self
-            .assignments
-            .get(&state.assignment)
-            .filter(|assignment| !assignment.is_closed())
-            .map(|assignment| &assignment.assignment.member);
+            .tasks
+            .get(&state.task)
+            .filter(|task| !task.is_closed())
+            .map(|task| &task.task.member);
         if generation.trim().is_empty()
             || open_member.and_then(|member| self.seat_bindings.get(member))
                 != Some(&state.destination)
@@ -908,21 +904,18 @@ impl Run {
         Ok(())
     }
 
-    fn require_no_unresolved_input(
-        &self,
-        assignment: Option<&AssignmentId>,
-    ) -> Result<(), TransitionError> {
-        self.require_no_unresolved_input_for(|id| assignment.is_none_or(|target| target == id))
+    fn require_no_unresolved_input(&self, task: Option<&TaskId>) -> Result<(), TransitionError> {
+        self.require_no_unresolved_input_for(|id| task.is_none_or(|target| target == id))
     }
 
     fn require_no_unresolved_input_for(
         &self,
-        affected: impl Fn(&AssignmentId) -> bool,
+        affected: impl Fn(&TaskId) -> bool,
     ) -> Result<(), TransitionError> {
         if let Some(delivery) = self
             .deliveries
             .iter()
-            .filter(|(_, state)| state.input_unresolved() && affected(&state.assignment))
+            .filter(|(_, state)| state.input_unresolved() && affected(&state.task))
             .map(|(id, _)| id)
             .min_by(|left, right| left.0.cmp(&right.0))
         {
@@ -943,7 +936,7 @@ impl Run {
             .deliveries
             .get(delivery)
             .ok_or(TransitionError::UnknownDelivery)?;
-        let assignment = self.open_assignment(&state.assignment)?;
+        let task = self.open_task(&state.task)?;
         if state.input.is_some() {
             return Err(TransitionError::DeliveryInputAlreadyAdmitted);
         }
@@ -953,8 +946,8 @@ impl Run {
         if state.offered_generation.as_deref() != Some(&admission.generation) {
             return Err(TransitionError::DeliveryOfferGenerationMismatch);
         }
-        if assignment.generation != state.assignment_generation
-            || self.seat_bindings.get(&assignment.assignment.member) != Some(&state.destination)
+        if task.generation != state.task_generation
+            || self.seat_bindings.get(&task.task.member) != Some(&state.destination)
             || state.destination.session_id != admission.expected_session_id
             || !state.hook.as_ref().is_some_and(|hook| {
                 hook.binding.session_id == admission.expected_session_id
@@ -1123,9 +1116,7 @@ impl Run {
             return Err(TransitionError::DuplicateMember);
         }
         if let Some(previous) = self.occupants.get(role) {
-            self.require_no_unresolved_input_for(|assignment| {
-                self.open_member(assignment) == Some(previous)
-            })?;
+            self.require_no_unresolved_input_for(|task| self.open_member(task) == Some(previous))?;
         }
         self.member_roles.insert(member.clone(), role.clone());
         if let Some(previous) = self.occupants.insert(role.clone(), member.clone()) {
@@ -1134,26 +1125,22 @@ impl Run {
         Ok(())
     }
 
-    fn issue_assignment(
-        &mut self,
-        by: &MemberId,
-        assignment: &Assignment,
-    ) -> Result<(), TransitionError> {
+    fn issue_task(&mut self, by: &MemberId, task: &Task) -> Result<(), TransitionError> {
         self.require_coordinator(by)?;
-        if !self.is_seated(&assignment.member) {
+        if !self.is_seated(&task.member) {
             return Err(TransitionError::MemberNotSeated);
         }
-        if !assignment.is_well_formed() {
-            return Err(TransitionError::InvalidAssignment);
+        if !task.is_well_formed() {
+            return Err(TransitionError::InvalidTask);
         }
-        if self.assignments.contains_key(&assignment.id) {
-            return Err(TransitionError::DuplicateAssignment);
+        if self.tasks.contains_key(&task.id) {
+            return Err(TransitionError::DuplicateTask);
         }
 
-        self.assignments.insert(
-            assignment.id.clone(),
-            AssignmentState {
-                assignment: assignment.clone(),
+        self.tasks.insert(
+            task.id.clone(),
+            TaskState {
+                task: task.clone(),
                 generation: 0,
                 acknowledged: false,
                 closed: false,
@@ -1164,15 +1151,15 @@ impl Run {
         Ok(())
     }
 
-    fn handover_assignment(
+    fn handover_task(
         &mut self,
         by: &MemberId,
-        assignment: &AssignmentId,
+        task: &TaskId,
         successor: &MemberId,
     ) -> Result<(), TransitionError> {
         self.require_coordinator(by)?;
-        self.require_no_unresolved_input(Some(assignment))?;
-        let previous = &self.open_assignment(assignment)?.assignment.member;
+        self.require_no_unresolved_input(Some(task))?;
+        let previous = &self.open_task(task)?.task.member;
         if previous == successor
             || self
                 .member_role(previous)
@@ -1182,23 +1169,17 @@ impl Run {
             return Err(TransitionError::SuccessorRequired);
         }
 
-        let state = self.open_assignment_mut(assignment)?;
+        let state = self.open_task_mut(task)?;
         state.reassign(successor);
         Ok(())
     }
 
-    fn record_report(
-        &mut self,
-        assignment: &AssignmentId,
-        report: &Report,
-    ) -> Result<(), TransitionError> {
-        self.require_assignee(assignment, &report.by)?;
+    fn record_report(&mut self, task: &TaskId, report: &Report) -> Result<(), TransitionError> {
+        self.require_assignee(task, &report.by)?;
         if self.report_ids.contains(&report.id) {
             return Err(TransitionError::DuplicateReport);
         }
-        self.open_assignment_mut(assignment)?
-            .reports
-            .push(report.clone());
+        self.open_task_mut(task)?.reports.push(report.clone());
         self.report_ids.insert(report.id.clone());
         Ok(())
     }
@@ -1209,12 +1190,8 @@ impl Run {
             == Some(member)
     }
 
-    fn require_assignee(
-        &self,
-        assignment: &AssignmentId,
-        by: &MemberId,
-    ) -> Result<(), TransitionError> {
-        if self.open_assignment(assignment)?.assignment.member != *by || !self.is_seated(by) {
+    fn require_assignee(&self, task: &TaskId, by: &MemberId) -> Result<(), TransitionError> {
+        if self.open_task(task)?.task.member != *by || !self.is_seated(by) {
             return Err(TransitionError::AssigneeRequired);
         }
         Ok(())
@@ -1227,28 +1204,22 @@ impl Run {
         Ok(())
     }
 
-    fn open_assignment(&self, id: &AssignmentId) -> Result<&AssignmentState, TransitionError> {
-        self.assignment(id)
-            .ok_or(TransitionError::UnknownAssignment)?
+    fn open_task(&self, id: &TaskId) -> Result<&TaskState, TransitionError> {
+        self.task(id)
+            .ok_or(TransitionError::UnknownTask)?
             .require_open()
     }
 
-    fn open_assignment_mut(
-        &mut self,
-        id: &AssignmentId,
-    ) -> Result<&mut AssignmentState, TransitionError> {
-        let state = self
-            .assignments
-            .get_mut(id)
-            .ok_or(TransitionError::UnknownAssignment)?;
+    fn open_task_mut(&mut self, id: &TaskId) -> Result<&mut TaskState, TransitionError> {
+        let state = self.tasks.get_mut(id).ok_or(TransitionError::UnknownTask)?;
         state.require_open()?;
         Ok(state)
     }
 }
 
-impl AssignmentState {
+impl TaskState {
     fn reassign(&mut self, successor: &MemberId) {
-        self.assignment.member = successor.clone();
+        self.task.member = successor.clone();
         self.generation += 1;
         // The recorded acknowledgment belongs to the previous assignee.
         self.acknowledged = false;
@@ -1256,7 +1227,7 @@ impl AssignmentState {
 
     fn require_open(&self) -> Result<&Self, TransitionError> {
         if self.is_closed() {
-            return Err(TransitionError::AssignmentClosed);
+            return Err(TransitionError::TaskClosed);
         }
         Ok(self)
     }

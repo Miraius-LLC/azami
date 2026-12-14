@@ -6,9 +6,9 @@ use azami_application::{
     RunLifecycle, RunPrincipal, SeatingCommand,
 };
 use azami_formation::{
-    Assignment, AssignmentId, DeliveryDeferralReason, DeliveryId, FormationDefinition, MemberId,
-    ReportId, ReportKind, RoleId, RunEvent, RunId, RunStart, RunTransition, SeatBinding,
-    SeatingActor, SeatingChange,
+    DeliveryDeferralReason, DeliveryId, FormationDefinition, MemberId, ReportId, ReportKind,
+    RoleId, RunEvent, RunId, RunStart, RunTransition, SeatBinding, SeatingActor, SeatingChange,
+    Task, TaskId,
 };
 use azami_storage::{LedgerActor, MigrationMode, NewLedgerEvent, Storage};
 
@@ -78,10 +78,10 @@ async fn reads_committed_work_without_delivery_and_pages_only_the_recipient() {
                 causation_id: None,
                 event: RunEvent {
                     run: run.clone(),
-                    transition: RunTransition::IssueAssignment {
+                    transition: RunTransition::IssueTask {
                         by: lead.clone(),
-                        assignment: Assignment {
-                            id: AssignmentId(id),
+                        task: Task {
+                            id: TaskId(id),
                             member: recipient.clone(),
                             summary: "Review the change".into(),
                             touching: Vec::new(),
@@ -104,7 +104,7 @@ async fn reads_committed_work_without_delivery_and_pages_only_the_recipient() {
     let status = lifecycle.read_status(&operator, &run).await.unwrap();
     assert_eq!(status.formation_id, "team");
     assert_eq!(status.seated_roles, 2);
-    assert_eq!(status.open_assignments, 53);
+    assert_eq!(status.open_tasks, 53);
     assert!(!status.ended);
     assert_eq!(
         lifecycle.read_status(&principal, &run).await.unwrap(),
@@ -116,8 +116,8 @@ async fn reads_committed_work_without_delivery_and_pages_only_the_recipient() {
         .await
         .unwrap();
     assert_eq!(first.entries.len(), 50);
-    assert_eq!(first.entries[0].assignment.0, "task-1");
-    assert_eq!(first.entries[49].assignment.0, "task-50");
+    assert_eq!(first.entries[0].task.0, "task-1");
+    assert_eq!(first.entries[49].task.0, "task-50");
     let second = lifecycle
         .read_inbox(&principal, &run, &member, first.next_after.unwrap())
         .await
@@ -148,7 +148,7 @@ async fn reads_committed_work_without_delivery_and_pages_only_the_recipient() {
         Err(ReadRunError::Load(_))
     ));
 
-    let assignment = AssignmentId("task-1".into());
+    let task = TaskId("task-1".into());
     let legacy = RunCommand {
         run: &run,
         command_id: "legacy",
@@ -169,7 +169,7 @@ async fn reads_committed_work_without_delivery_and_pages_only_the_recipient() {
         .report(
             &legacy,
             &principal,
-            &assignment,
+            &task,
             ReportId("legacy".into()),
             ReportKind::Progress,
         )
@@ -179,7 +179,7 @@ async fn reads_committed_work_without_delivery_and_pages_only_the_recipient() {
         .report_with_body(
             &modern,
             &principal,
-            &assignment,
+            &task,
             ReportId("modern".into()),
             ReportKind::Result,
             "Replayed the fixture. 運用結果",
@@ -194,7 +194,7 @@ async fn reads_committed_work_without_delivery_and_pages_only_the_recipient() {
     };
     for caller in [&operator, &coordinator, &principal] {
         let page = lifecycle
-            .read_assignment_reports(caller, &run, &assignment, 0)
+            .read_task_reports(caller, &run, &task, 0)
             .await
             .unwrap();
         assert_eq!(page.entries.len(), 2);
@@ -210,20 +210,20 @@ async fn reads_committed_work_without_delivery_and_pages_only_the_recipient() {
         );
         assert_eq!(page.next_after, None);
         let exclusive = lifecycle
-            .read_assignment_reports(caller, &run, &assignment, report.sequence)
+            .read_task_reports(caller, &run, &task, report.sequence)
             .await
             .unwrap();
         assert!(exclusive.entries.is_empty());
     }
     assert!(matches!(
         lifecycle
-            .read_assignment_reports(&RunPrincipal::Worker, &run, &assignment, 0)
+            .read_task_reports(&RunPrincipal::Worker, &run, &task, 0)
             .await,
         Err(ReadRunError::Load(_))
     ));
     assert!(matches!(
         lifecycle
-            .read_assignment_reports(&principal, &run, &AssignmentId("task-0".into()), 0)
+            .read_task_reports(&principal, &run, &TaskId("task-0".into()), 0)
             .await,
         Err(ReadRunError::Load(_))
     ));
@@ -242,7 +242,7 @@ async fn reads_committed_work_without_delivery_and_pages_only_the_recipient() {
                     run: run.clone(),
                     transition: RunTransition::RegisterDelivery {
                         delivery: delivery.clone(),
-                        assignment: assignment.clone(),
+                        task: task.clone(),
                         destination,
                     },
                 },
@@ -318,9 +318,9 @@ async fn reads_committed_work_without_delivery_and_pages_only_the_recipient() {
         outgoing: member,
         successor: successor.clone(),
         binding: binding("successor"),
-        assignments: (1..53)
+        tasks: (1..53)
             .filter(|index| *index != 51)
-            .map(|index| AssignmentId(format!("task-{index}")))
+            .map(|index| TaskId(format!("task-{index}")))
             .collect(),
     }];
     let projection = lifecycle.load_run(&run).await.unwrap().unwrap();
@@ -353,7 +353,7 @@ async fn reads_committed_work_without_delivery_and_pages_only_the_recipient() {
     let entry = inbox
         .entries
         .iter()
-        .find(|entry| entry.assignment == assignment)
+        .find(|entry| entry.task == task)
         .unwrap();
     assert_eq!(entry.delivery_receipts.len(), 1);
     assert_eq!(entry.delivery_receipts[0].delivery, new_delivery);

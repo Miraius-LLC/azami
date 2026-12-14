@@ -1004,7 +1004,7 @@ pub mod native_input {
         }
         let run = display_id(&offer.run_id);
         let member = display_id(&offer.member_id);
-        let assignment = display_id(&offer.assignment_id);
+        let task = display_id(&offer.assignment_id);
         let actor = format!(
             "--run={} --as-member={}",
             shell_argument(&offer.run_id),
@@ -1021,7 +1021,7 @@ pub mod native_input {
                 &[
                     ("run", MessageValue::Text(&run)),
                     ("member", MessageValue::Text(&member)),
-                    ("assignment", MessageValue::Text(&assignment)),
+                    ("assignment", MessageValue::Text(&task)),
                     ("command", MessageValue::Text(&report)),
                     ("inbox", MessageValue::Text(&inbox)),
                 ],

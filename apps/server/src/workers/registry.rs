@@ -71,7 +71,7 @@ fn identity_pending_issue() -> SeatingIssue {
     }
 }
 
-pub(crate) struct AssignmentOfferReservation {
+pub(crate) struct TaskOfferReservation {
     pub(crate) generation: String,
     pub(crate) fenced: bool,
     destination: SeatBinding,
@@ -271,11 +271,11 @@ impl WorkerConnections {
             .is_some_and(|stream| stream.try_send(delivery).is_ok())
     }
 
-    pub(crate) fn reserve_assignment_offer(
+    pub(crate) fn reserve_task_offer(
         &self,
         destination: &SeatBinding,
         previous_generation: Option<&str>,
-    ) -> Result<AssignmentOfferReservation, DeliveryDeferralReason> {
+    ) -> Result<TaskOfferReservation, DeliveryDeferralReason> {
         let nodes = self.nodes();
         let now = Instant::now();
         let node = nodes
@@ -327,7 +327,7 @@ impl WorkerConnections {
             .clone()
             .try_reserve_owned()
             .map_err(|_| DeliveryDeferralReason::WorkerUnavailable)?;
-        Ok(AssignmentOfferReservation {
+        Ok(TaskOfferReservation {
             generation: connection.generation.clone(),
             fenced,
             destination: destination.clone(),
@@ -336,13 +336,13 @@ impl WorkerConnections {
         })
     }
 
-    pub(crate) async fn dispatch_assignment_offer(
+    pub(crate) async fn dispatch_task_offer(
         &self,
         lifecycle: &RunLifecycle,
-        reservation: AssignmentOfferReservation,
+        reservation: TaskOfferReservation,
         offer: Delivery,
     ) -> Result<(), ConnectError> {
-        let AssignmentOfferReservation {
+        let TaskOfferReservation {
             destination,
             generation,
             revision,
@@ -912,7 +912,7 @@ impl DeliveryRecovery {
                     )
                     .await;
                 match result {
-                    Ok(Some(assignment)) => {
+                    Ok(Some(task)) => {
                         // The write has committed. If the binding changed in
                         // the meantime, close this stream so the replacement
                         // generation can recover again from the ledger.
@@ -922,13 +922,13 @@ impl DeliveryRecovery {
                             .0
                             .strip_prefix("delivery:")
                             .expect("candidate has a recorded Assignment command");
-                        let offer = crate::run_commands::assignment_offer(
+                        let offer = crate::run_commands::task_offer(
                             &candidate.run,
                             command_id,
-                            &assignment.id.0,
-                            &assignment.member.0,
+                            &task.id.0,
+                            &task.member.0,
                             destination,
-                            assignment.summary,
+                            task.summary,
                         );
                         self.in_flight = Some(InFlightReoffer {
                             candidate,
@@ -1068,7 +1068,7 @@ mod tests {
         );
         let _subscription = connections.subscribe("node", "legacy").unwrap();
         assert!(matches!(
-            connections.reserve_assignment_offer(
+            connections.reserve_task_offer(
                 &SeatBinding {
                     node_id: "node".into(),
                     pane_id: "pane".into(),

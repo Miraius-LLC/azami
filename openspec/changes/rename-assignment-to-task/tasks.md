@@ -17,17 +17,36 @@ was configured. No public workflow or stored/wire vocabulary changed.
 
 ## B. Rename internals while retaining the current public workflow
 
-- [ ] B.1 Rename domain/application Rust identifiers and dependent uses to
+- [x] B.1 Rename domain/application Rust identifiers and dependent uses to
   Task while retaining frozen DTOs and old CLI/file/JSON/error/ID/header
   behavior. Verify lifecycle and serialization fixtures, intent digests,
   and SQLite/PostgreSQL replay; report backend checks separately. Explicitly
   verify that renamed Rust fields/variants retain the exact persisted and
   wire names (including serde-derived output) using frozen fixtures; retain
   the old public TOML/CLI names until D.
-- [ ] B.2 Verify the complete existing CLI/Worker/server workflow and current
+- [x] B.2 Verify the complete existing CLI/Worker/server workflow and current
   instructions before merging A or B. Run the workspace check and keep each
   develop revision usable for daily builds. Hold final-cutover glossary and
   public docs until D; do not ship final naming claims with old behavior.
+
+Stage B evidence (base `e6d8092`): the four compilation units completed without
+changing public syntax, protocol/generated bindings, frozen fixtures, locale
+text, stored vocabulary or ID policy. Domain/application types, transitions,
+fields, authorization/read models and ordinary adapter/client helpers now use
+Task; explicit conversion fields preserve the old DTO names. The Formation
+serde/parser regression retains `assignment_defaults` and rejects the future
+`task_defaults` key. CLI edits only adapt calls and the client error type.
+
+The workspace check passed 657 tests with 33 skips, including release fixtures,
+generated bindings, CLI/native delivery tests and replay/retry coverage. Separate
+before/after executable comparisons matched 44 English/Japanese help/error
+cases and seven committed-state JSON reads. An isolated SQLite workflow with
+real CLI/server/Worker processes and simulated Herdr/Codex completed five
+Deliveries, Receipts and Reports across pre/post-rename combinations, recovered a Receipt
+submitted during server downtime after Worker replacement, replayed close/cancel
+commands with the original IDs and ended the Run. All fixture children stopped.
+No real agent or deployed service was used. PostgreSQL was not executed because
+no disposable test database was configured; its existing ignored CI tests remain.
 
 ## C. Prepare ID generation and retry recovery for the cutover candidate
 
@@ -76,7 +95,7 @@ was configured. No public workflow or stored/wire vocabulary changed.
 
 ## Workflow follow-up
 
-- Implementation remains pending review. A/B can land independently only
+- Stage B implementation is ready for review. A/B can land independently only
   with unchanged visible behavior; C/D and organize-cli-by-noun land together, never half-switched
   on develop. Preserve the daily-build workflow at every intermediate ref.
 - Reconcile archive order without renaming historical change paths.

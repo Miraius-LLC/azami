@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use azami_formation::{
-    Assignment, AssignmentId, FormationDefinition, MemberId, Report, ReportId, ReportKind, RoleId,
-    Run, RunEvent, RunId, RunStart, RunTransition,
+    FormationDefinition, MemberId, Report, ReportId, ReportKind, RoleId, Run, RunEvent, RunId,
+    RunStart, RunTransition, Task, TaskId,
 };
 use azami_storage::{
     Backend, ConnectionFailure, LedgerActor, LedgerError, MigrationMode, NewLedgerEvent, Storage,
@@ -112,7 +112,7 @@ async fn rebuilds_run_and_assignment_from_reopened_sqlite_ledger() {
     let original = MemberId("original".into());
     let successor = MemberId("successor".into());
     let worker = RoleId("worker".into());
-    let assignment = AssignmentId("assignment-1".into());
+    let task = TaskId("assignment-1".into());
     let start = RunStart {
         definition: FormationDefinition::from_toml(
             "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'worker'\n",
@@ -132,44 +132,44 @@ async fn rebuilds_run_and_assignment_from_reopened_sqlite_ledger() {
             member: original.clone(),
             role: worker.clone(),
         },
-        RunTransition::IssueAssignment {
+        RunTransition::IssueTask {
             by: lead.clone(),
-            assignment: Assignment {
-                id: assignment.clone(),
+            task: Task {
+                id: task.clone(),
                 member: original.clone(),
                 summary: "Check the example".into(),
                 touching: vec![],
                 acceptance: vec!["The example runs".into()],
             },
         },
-        RunTransition::AcknowledgeAssignment {
+        RunTransition::AcknowledgeTask {
             by: original,
-            assignment: assignment.clone(),
+            task: task.clone(),
         },
         RunTransition::SeatMember {
             member: successor.clone(),
             role: worker.clone(),
         },
-        RunTransition::HandoverAssignment {
+        RunTransition::HandoverTask {
             by: lead.clone(),
-            assignment: assignment.clone(),
+            task: task.clone(),
             successor: successor.clone(),
         },
-        RunTransition::AcknowledgeAssignment {
+        RunTransition::AcknowledgeTask {
             by: successor.clone(),
-            assignment: assignment.clone(),
+            task: task.clone(),
         },
         RunTransition::RecordReport {
-            assignment: assignment.clone(),
+            task: task.clone(),
             report: Report {
                 id: ReportId("report-1".into()),
                 kind: ReportKind::Result,
                 by: successor.clone(),
             },
         },
-        RunTransition::CloseAssignment {
+        RunTransition::CloseTask {
             by: lead,
-            assignment: assignment.clone(),
+            task: task.clone(),
         },
     ];
     let mut expected = Vec::new();
@@ -195,10 +195,7 @@ async fn rebuilds_run_and_assignment_from_reopened_sqlite_ledger() {
             causation_id: (index > 0).then(|| format!("event-{}", index - 1)),
             event,
         };
-        if matches!(
-            entry.event.transition,
-            RunTransition::IssueAssignment { .. }
-        ) {
+        if matches!(entry.event.transition, RunTransition::IssueTask { .. }) {
             let mut contradictory = entry.clone();
             contradictory.actor.member = Some(MemberId("another-member".into()));
             assert_eq!(
@@ -238,8 +235,8 @@ async fn rebuilds_run_and_assignment_from_reopened_sqlite_ledger() {
         .collect();
     let replayed = Run::replay(&history).unwrap();
     assert_eq!(replayed, live);
-    let state = replayed.assignment(&assignment).unwrap();
-    assert_eq!(state.assignment().member, successor);
+    let state = replayed.task(&task).unwrap();
+    assert_eq!(state.task().member, successor);
     assert!(state.is_acknowledged() && state.is_closed());
     assert_eq!(state.reports().len(), 1);
 }
@@ -267,9 +264,9 @@ async fn rejects_replayed_member_attribution_that_contradicts_the_transition() {
             causation_id: None,
             event: RunEvent {
                 run: run.clone(),
-                transition: RunTransition::AcknowledgeAssignment {
+                transition: RunTransition::AcknowledgeTask {
                     by: MemberId("member-b".into()),
-                    assignment: AssignmentId("assignment-1".into()),
+                    task: TaskId("assignment-1".into()),
                 },
             },
         })
@@ -335,14 +332,13 @@ async fn reads_and_writes_frozen_v1_payloads() {
         panic!("expected a Run start");
     };
     assert_eq!(start.definition.coordinator.0, "lead");
-    assert_eq!(start.definition.assignment_defaults.touching, ["docs/"]);
+    assert_eq!(start.definition.task_defaults.touching, ["docs/"]);
     assert_eq!(start.definition_digest, "fixture-digest");
-    let RunTransition::IssueAssignment { assignment, .. } = &events[2].entry.event.transition
-    else {
+    let RunTransition::IssueTask { task, .. } = &events[2].entry.event.transition else {
         panic!("expected an Assignment");
     };
-    assert_eq!(assignment.member, MemberId("worker-member".into()));
-    assert_eq!(assignment.touching, ["docs/guide.md"]);
+    assert_eq!(task.member, MemberId("worker-member".into()));
+    assert_eq!(task.touching, ["docs/guide.md"]);
     for (index, expected) in [(5, ReportKind::Progress), (6, ReportKind::Result)] {
         let RunTransition::RecordReport { report, .. } = &events[index].entry.event.transition
         else {
@@ -731,10 +727,10 @@ fn credential_test_seat(member: &str, role: &str) -> RunTransition {
 fn issue(summary: &str, acceptance: &str) -> NewLedgerEvent {
     credential_test_event(
         "issue",
-        RunTransition::IssueAssignment {
+        RunTransition::IssueTask {
             by: MemberId("lead-member".into()),
-            assignment: Assignment {
-                id: AssignmentId("assignment".into()),
+            task: Task {
+                id: TaskId("assignment".into()),
                 member: MemberId("lead-member".into()),
                 summary: summary.into(),
                 touching: vec![],
@@ -799,7 +795,7 @@ async fn rejects_credentials_in_formation_defaults_and_event_metadata() {
     let RunTransition::Start(mut run_start) = credential_test_start() else {
         unreachable!();
     };
-    run_start.definition.assignment_defaults.acceptance = vec![text.clone()];
+    run_start.definition.task_defaults.acceptance = vec![text.clone()];
 
     let mut entry = credential_test_event("start-with-defaults", RunTransition::Start(run_start));
     entry.event.run = run.clone();
@@ -873,9 +869,9 @@ async fn earlier_assignment_text_replays_without_the_write_check() {
     let projection = Run::replay(&events).unwrap();
     assert_eq!(
         projection
-            .assignment(&AssignmentId("assignment".into()))
+            .task(&TaskId("assignment".into()))
             .unwrap()
-            .assignment()
+            .task()
             .summary,
         summary
     );

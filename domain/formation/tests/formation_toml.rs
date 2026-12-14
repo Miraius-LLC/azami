@@ -23,18 +23,15 @@ fn reads_roles_and_assignment_defaults() {
     assert_eq!(definition.roles.len(), 2);
     assert_eq!(definition.roles[0].id.0, "lead");
     assert_eq!(definition.roles[1].id.0, "reviewer");
-    assert_eq!(definition.assignment_defaults.touching, ["README.md"]);
-    assert_eq!(
-        definition.assignment_defaults.acceptance,
-        ["Review the draft"]
-    );
+    assert_eq!(definition.task_defaults.touching, ["README.md"]);
+    assert_eq!(definition.task_defaults.acceptance, ["Review the draft"]);
 }
 
 #[test]
 fn omitted_defaults_are_empty() {
     let definition = FormationDefinition::from_toml(VALID).unwrap();
-    assert!(definition.assignment_defaults.touching.is_empty());
-    assert!(definition.assignment_defaults.acceptance.is_empty());
+    assert!(definition.task_defaults.touching.is_empty());
+    assert!(definition.task_defaults.acceptance.is_empty());
 }
 
 #[test]
@@ -146,4 +143,24 @@ fn reports_blank_ids_before_an_unknown_coordinator() {
             format!("line {line}, column 6: {message} ID must not be blank"),
         );
     }
+}
+
+#[test]
+fn internal_task_defaults_keep_the_public_assignment_spelling() {
+    let input = format!(
+        "{VALID}\n[assignment_defaults]\ntouching = ['src/']\nacceptance = ['Checks pass']\n"
+    );
+    let definition = FormationDefinition::from_toml(&input).unwrap();
+    let encoded = toml::to_string(&definition).unwrap();
+    assert!(encoded.contains("[assignment_defaults]"));
+    assert!(!encoded.contains("task_defaults"));
+    let decoded: FormationDefinition = toml::from_str(&encoded).unwrap();
+    assert_eq!(decoded, definition);
+    let premature_cutover = input.replace("assignment_defaults", "task_defaults");
+    assert!(
+        FormationDefinition::from_toml(&premature_cutover)
+            .unwrap_err()
+            .to_string()
+            .contains("unknown field `task_defaults`")
+    );
 }

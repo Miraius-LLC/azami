@@ -3122,7 +3122,7 @@ mod worker_connection {
         let coordinator = Client::new(&fixture.origin, 4_000, credential).unwrap();
         for command_id in ["invalid\ncommand-id", "invalid\tcommand-id", "  "] {
             let error = coordinator
-                .create_assignment(azami_client::CreateAssignmentRequest {
+                .create_task(azami_client::CreateAssignmentRequest {
                     command_id: command_id.into(),
                     run_id: run.into(),
                     member_id: "reviewer".into(),

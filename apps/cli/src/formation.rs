@@ -10,7 +10,7 @@ use std::{
 
 use azami_client::{
     AbandonDeliveryInputRequest, ApplySeatingPlanRequest, AssignmentCancellation,
-    CancelAssignmentError, CancelAssignmentRequest, Client, ClientError, CloseAssignmentRequest,
+    CancelAssignmentRequest, CancelTaskError, Client, ClientError, CloseAssignmentRequest,
     CreateAssignmentRequest, Credential, DeliveryAbandonmentNotice, DeliveryAbandonmentReason,
     DeliveryDeferralNotice, DeliveryDeferralReason, DeliveryNativeRoute,
     DeliveryNonSubmissionReason, DeliveryPendingNotice, DeliveryReceipt, EndRunRequest,
@@ -670,7 +670,7 @@ impl AssignArgs {
         let id = self.command_id.unwrap_or_else(|| new_command_id("assign"));
         let next = self.actor.status_command();
         let result = client
-            .create_assignment(CreateAssignmentRequest {
+            .create_task(CreateAssignmentRequest {
                 command_id: id.clone(),
                 run_id: self.actor.run,
                 member_id: self.member,
@@ -837,7 +837,7 @@ impl CloseArgs {
         let id = self.command_id.unwrap_or_else(|| new_command_id("close"));
         let inspect = self.actor.status_command();
         let result = client
-            .close_assignment(CloseAssignmentRequest {
+            .close_task(CloseAssignmentRequest {
                 command_id: id.clone(),
                 run_id: self.actor.run,
                 assignment_id: self.assignment,
@@ -906,7 +906,7 @@ impl CancelArgs {
             .map_or_else(|| status_command(&self.run), |actor| actor.status_command());
         let id = self.command_id.unwrap_or_else(|| new_command_id("cancel"));
         let result = client
-            .cancel_assignment(CancelAssignmentRequest {
+            .cancel_task(CancelAssignmentRequest {
                 command_id: id.clone(),
                 run_id: self.run,
                 assignment_id: self.assignment,
@@ -915,13 +915,13 @@ impl CancelArgs {
             })
             .await
             .map_err(|error| match error {
-                CancelAssignmentError::UnresolvedInput { delivery_id } => {
+                CancelTaskError::UnresolvedInput { delivery_id } => {
                     Failure::CancellationInputUnresolved {
                         delivery_id,
                         inspect_command: inspect,
                     }
                 }
-                CancelAssignmentError::Client(error) => Failure::RunWrite {
+                CancelTaskError::Client(error) => Failure::RunWrite {
                     error,
                     subcommand: "cancel",
                     command_id: Some(id.clone()),
@@ -977,7 +977,7 @@ impl AssignmentReportsArgs {
             quote_shell_word(&self.page_token),
         );
         let page = client
-            .list_assignment_reports(ListAssignmentReportsRequest {
+            .list_task_reports(ListAssignmentReportsRequest {
                 assignment_id: self.assignment,
                 run_id: self.actor.run,
                 page_token: self.page_token,

@@ -22,8 +22,8 @@ fn worker_clock_error_is_unavailable() {
 async fn offer_deferrals_distinguish_observation_loss_from_a_binding_change() {
     use azami_application::{InitialSeating, RunCommand, SeatingCommand};
     use azami_formation::{
-        Assignment, AssignmentId, FormationDefinition, RoleId, RunStart, RunTransition,
-        SeatingActor, SeatingChange,
+        FormationDefinition, RoleId, RunStart, RunTransition, SeatingActor, SeatingChange, Task,
+        TaskId,
     };
 
     let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
@@ -139,18 +139,18 @@ id = 'worker'
             )
             .unwrap();
     };
-    let assign = async |command_id: &str| {
-        let assignment_id = AssignmentId(format!("assignment:{command_id}"));
+    let create_task = async |command_id: &str| {
+        let assignment_id = TaskId(format!("assignment:{command_id}"));
         let mut reservation = None;
         lifecycle
-            .assign_with_delivery(
+            .create_task_with_delivery(
                 &RunCommand {
                     run: &run,
                     command_id,
                     occurred_at: 2,
                 },
                 &coordinator,
-                Assignment {
+                Task {
                     id: assignment_id.clone(),
                     member: assignee.clone(),
                     summary: "Check the fixture".into(),
@@ -158,7 +158,7 @@ id = 'worker'
                     acceptance: vec!["Finish the fixture".into()],
                 },
                 |destination| {
-                    let reserved = connections.reserve_assignment_offer(destination, None)?;
+                    let reserved = connections.reserve_task_offer(destination, None)?;
                     let generation = reserved.generation.clone();
                     reservation = Some(reserved);
                     Ok(generation)
@@ -207,7 +207,7 @@ id = 'worker'
         ),
     ] {
         observe(initial_sequence, "session-a");
-        let (assignment_id, reservation) = assign(command_id).await;
+        let (assignment_id, reservation) = create_task(command_id).await;
         for &(sequence, session) in updates {
             observe(sequence, session);
         }
@@ -225,7 +225,7 @@ id = 'worker'
         }
         let delivery_id = format!("delivery:{command_id}");
         connections
-            .dispatch_assignment_offer(
+            .dispatch_task_offer(
                 &lifecycle,
                 reservation.unwrap(),
                 Delivery {
@@ -291,7 +291,7 @@ id = 'worker'
         if command_id == "current-mismatch" {
             observe(8, "session-b");
         }
-        let (_, reservation) = assign(command_id).await;
+        let (_, reservation) = create_task(command_id).await;
         assert!(reservation.is_none());
         tokio::select! {
             biased;
@@ -1145,8 +1145,8 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         role: RoleId("reviewer".into()),
         member: MemberId("other-member".into()),
     };
-    let before_assignment = transport.lifecycle.load_run(&run).await.unwrap().unwrap();
-    let stale_revision = before_assignment.seating_revision(&[reviewer_vacate]);
+    let before_task = transport.lifecycle.load_run(&run).await.unwrap().unwrap();
+    let stale_revision = before_task.seating_revision(&[reviewer_vacate]);
     crate::run_commands::tests::assert_assignment_and_report_rpcs(
         &transport.storage,
         &http,
@@ -1961,8 +1961,8 @@ async fn postgres_replacement_server_reoffers_committed_delivery_without_assignm
 async fn replacement_server_reoffers_delivery(database_url: &str) {
     use azami_application::{InitialSeating, RunCommand, SeatingCommand};
     use azami_formation::{
-        Assignment, AssignmentId, FormationDefinition, RoleId, RunStart, SeatBinding, SeatingActor,
-        SeatingChange,
+        FormationDefinition, RoleId, RunStart, SeatBinding, SeatingActor, SeatingChange, Task,
+        TaskId,
     };
     use futures_util::StreamExt as _;
 
@@ -2057,9 +2057,9 @@ id = 'lead'
     let following = DeliveryId("delivery:upgrade-redelivery-following".into());
     let last = DeliveryId("delivery:upgrade-redelivery-last".into());
     let rereserved = DeliveryId("delivery:upgrade-redelivery-rereserved".into());
-    let assign = async |lifecycle: &RunLifecycle, command: &str, delivery: &DeliveryId| {
+    let create_task = async |lifecycle: &RunLifecycle, command: &str, delivery: &DeliveryId| {
         let prior = lifecycle
-            .assign_with_fenced_delivery(
+            .create_task_with_fenced_delivery(
                 &RunCommand {
                     run: &run,
                     command_id: command,
@@ -2071,8 +2071,8 @@ id = 'lead'
                     role: role.clone(),
                     binding: binding.clone(),
                 },
-                Assignment {
-                    id: AssignmentId(format!("assignment:{command}")),
+                Task {
+                    id: TaskId(format!("assignment:{command}")),
                     member: member.clone(),
                     summary: "Recover the committed Assignment".into(),
                     touching: vec![],
@@ -2097,7 +2097,7 @@ id = 'lead'
         ("upgrade-redelivery-last", &last),
         ("upgrade-redelivery-rereserved", &rereserved),
     ] {
-        assign(&before.lifecycle, command, delivery).await;
+        create_task(&before.lifecycle, command, delivery).await;
 
         let bind = before
             .lifecycle
@@ -2328,7 +2328,7 @@ id = 'lead'
     // commits afterward on an old server.
     let late_command = "upgrade-redelivery-late";
     let late = DeliveryId(format!("delivery:{late_command}"));
-    assign(&after.lifecycle, late_command, &late).await;
+    create_task(&after.lifecycle, late_command, &late).await;
     *after.connections.recovery_clock.lock().unwrap() = Some(clock + admission_wait * 3);
     let recovered = tokio::time::timeout(Duration::from_secs(3), recovery.next())
         .await
@@ -2430,8 +2430,8 @@ enum DeliveryWorkerRpcCase {
 async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
     use azami_application::{InitialSeating, RunCommand, SeatingCommand};
     use azami_formation::{
-        Assignment, AssignmentId, FormationDefinition, ReportId, ReportKind, RoleId, RunEvent,
-        RunStart, RunTransition, SeatBinding, SeatingActor, SeatingChange,
+        FormationDefinition, ReportId, ReportKind, RoleId, RunEvent, RunStart, RunTransition,
+        SeatBinding, SeatingActor, SeatingChange, Task, TaskId,
     };
     use azami_protocol::azami::v1::{
         DeliveryReceipt, ObservationSnapshot, RecordDeliveryReceiptResponseOwnedView,
@@ -2497,7 +2497,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
             },
             |_| true,
         ).await.unwrap();
-    let assignment = AssignmentId("assignment".into());
+    let task = TaskId("assignment".into());
     let coordinator = RunPrincipal::Member {
         run: run.clone(),
         member: member.clone(),
@@ -2506,15 +2506,15 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
     };
     transport
         .lifecycle
-        .assign(
+        .create_task(
             &RunCommand {
                 run: &run,
                 command_id: "assign",
                 occurred_at: 2,
             },
             &coordinator,
-            Assignment {
-                id: assignment.clone(),
+            Task {
+                id: task.clone(),
                 member: member.clone(),
                 summary: "Check the example".into(),
                 touching: vec![],
@@ -2537,7 +2537,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
                 run: run.clone(),
                 transition: RunTransition::RegisterDelivery {
                     delivery: delivery.clone(),
-                    assignment: assignment.clone(),
+                    task: task.clone(),
                     destination: binding,
                 },
             },
@@ -2667,7 +2667,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
             .report(
                 &command("result"),
                 &coordinator,
-                &assignment,
+                &task,
                 ReportId("result".into()),
                 ReportKind::Result,
             )
@@ -2675,7 +2675,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase) {
             .unwrap();
         transport
             .lifecycle
-            .close_assignment(&command("close"), &coordinator, &assignment)
+            .close_task(&command("close"), &coordinator, &task)
             .await
             .unwrap();
         let closed = begin("session").await.unwrap();
