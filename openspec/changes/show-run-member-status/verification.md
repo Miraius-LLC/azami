@@ -90,3 +90,16 @@ using its actual `as_option_mut` API fixed the test. All 111 CLI unit tests then
 passed. A complete `mise run check` exited 0: 769 nextest tests passed, 36 were
 skipped, and subsequent doc tests completed. The skipped environment-dependent
 checks were not run. No running user service or user configuration was changed.
+
+## Integration with delivery recovery
+
+Merged origin/develop at `2054cab` without changing its recovery field numbers
+24–28. Member overview uses field 29. Both projections share the server's Worker
+connections, and both capability constants, localized messages and CLI sections
+remain present. The frozen JSON test explicitly checks the additive recovery
+fields before comparing its original baseline fields.
+
+Protocol regeneration and its checked-in-bindings equality test passed. A full
+`mise run check` exited 0: 782 nextest tests passed, 37 were skipped, and doc tests
+completed. No skipped PostgreSQL/environment-dependent checks were run. A second
+fetch after verification still resolved origin/develop to the same merge parent.

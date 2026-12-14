@@ -95,6 +95,16 @@ cli-receipt-source = { $source ->
 cli-delivery-receipt = Delivery { $delivery } の Receipt { $event } は { cli-receipt-stage }（{ cli-receipt-source }）です。
 cli-status-late-receipt = Delivery { $delivery } の Receipt { $event } は Run 終了後に記録されました。{ cli-receipt-stage }（{ cli-receipt-source }）。
 cli-delivery-reason = { $reason ->
+    [input_outcome_unknown] 入力結果が不明です
+    [invalid_identity] 元の Delivery の識別枠が無効です
+    [unsupported_runtime] このランタイムには対応するネイティブ経路がありません
+    [native_route_unavailable] ネイティブの届け先を一時的に利用できません
+    [checking_native_route] 入力せずネイティブ経路を確認しています
+    [task_or_destination_changed] Task または届け先の状態が変わり、自動復旧できません
+    [non_submission_unproven] 未入力を証明できていません
+    [awaiting_handoff] 引き渡しの証拠を待っています
+    [receipt_recorded] 一致する引き渡しの証拠を記録しました
+    [recovery_unavailable] 必要な Worker または Ledger reader の対応がありません
     [handoff_outcome_unknown] 引き渡し結果が不明です
     [worker_unavailable] Worker を利用できません
     [binding_changed] 配席の紐付けが変わりました
@@ -448,3 +458,12 @@ cli-run-members-received = 受信からの経過時間
 cli-run-members-guidance = 観測からTaskの進み具合や停止は判断できません。受信時刻は採取時刻ではありません。報告がなくても質問はあり得ます。報告で分からなければ示した窓を確認してください。
 cli-run-members-template = 報告確認の共通形（TASK_IDを上の完全なIDに置換）:
 cli-run-members-state-open = 未終了
+cli-delivery-recovery = Task { $task }: Delivery { $delivery }、試行 { $attempt }: { $state ->
+    [waiting] 自動復旧を待っています
+    [retrying] 届け直し中です。入力結果はまだ確認できていません
+    [recovered] 引き渡しの証拠を記録しました
+    [blocked] 自動復旧できません。理由を確認し、inbox で元の Task を読んでください
+    [uncertain] 入力結果が不明です。再送せず、元の証拠を確認してください
+   *[stopped] 自動復旧を停止しました
+    }。理由: { cli-delivery-reason }（{ $reason }）。次回確認（Unix ms、— は予定なし）: { $next }。
+cli-recovery-more-in-inbox = 続きの復旧状況は、ページ分割された inbox で確認できます。

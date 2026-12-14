@@ -95,6 +95,16 @@ cli-receipt-source = { $source ->
 cli-delivery-receipt = Receipt { $event } for Delivery { $delivery }: { cli-receipt-stage } ({ cli-receipt-source }).
 cli-status-late-receipt = Receipt { $event } for Delivery { $delivery } was recorded after Run end: { cli-receipt-stage } ({ cli-receipt-source }).
 cli-delivery-reason = { $reason ->
+    [input_outcome_unknown] the input outcome is unknown
+    [invalid_identity] the original Delivery frame is invalid
+    [unsupported_runtime] this runtime has no supported native route
+    [native_route_unavailable] the native endpoint is temporarily unavailable
+    [checking_native_route] checking the native route without sending input
+    [task_or_destination_changed] the Task or destination no longer permits automatic recovery
+    [non_submission_unproven] non-submission has not been proven
+    [awaiting_handoff] waiting for handoff evidence
+    [receipt_recorded] matching handoff evidence is recorded
+    [recovery_unavailable] required Worker or Ledger reader support is unavailable
     [handoff_outcome_unknown] the handoff outcome is unknown
     [worker_unavailable] the Worker is unavailable
     [binding_changed] the seat binding changed
@@ -448,3 +458,12 @@ cli-run-members-received = receipt age
 cli-run-members-guidance = Observations do not establish Task progress or stopping. Receipt age is not sample age. No report does not mean no question. Inspect the named window if reports do not explain it.
 cli-run-members-template = Report template: replace TASK_ID with a complete ID above.
 cli-run-members-state-open = open
+cli-delivery-recovery = Task { $task }: Delivery { $delivery }, attempt { $attempt }: { $state ->
+    [waiting] waiting for automatic recovery
+    [retrying] retrying; handoff remains unconfirmed
+    [recovered] handoff evidence recorded
+    [blocked] recovery blocked; inspect the reason and read the original Task in inbox
+    [uncertain] input outcome unknown; inspect existing evidence without resending
+   *[stopped] automatic recovery stopped
+    }. Reason: { cli-delivery-reason } ({ $reason }). Next check (Unix ms; — means unscheduled): { $next }.
+cli-recovery-more-in-inbox = More recovery details are available in the paginated inbox.

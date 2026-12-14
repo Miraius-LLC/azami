@@ -509,6 +509,57 @@ impl CancellationOutput<'_> {
     }
 }
 
+#[derive(Serialize)]
+struct RecoveryOutput<'a> {
+    task_id: &'a str,
+    root_delivery_id: &'a str,
+    current_delivery_id: &'a str,
+    attempt_count: u64,
+    state: &'a str,
+    reason_code: &'a str,
+    proof_kind: &'a str,
+    next_retry_at_unix_ms: Option<i64>,
+}
+
+impl<'a> From<&'a azami_client::DeliveryRecoverySummary> for RecoveryOutput<'a> {
+    fn from(value: &'a azami_client::DeliveryRecoverySummary) -> Self {
+        Self {
+            task_id: &value.task_id,
+            root_delivery_id: &value.root_delivery_id,
+            current_delivery_id: &value.current_delivery_id,
+            attempt_count: value.attempt_count,
+            state: &value.state,
+            reason_code: &value.reason_code,
+            proof_kind: &value.proof_kind,
+            next_retry_at_unix_ms: value.next_retry_at_unix_ms,
+        }
+    }
+}
+
+impl RecoveryOutput<'_> {
+    fn write(&self, mut output: impl Write, language: Language) -> Result<(), Failure> {
+        let task = escape_terminal_text(self.task_id, false);
+        let delivery = escape_terminal_text(self.current_delivery_id, false);
+        let state = escape_terminal_text(self.state, false);
+        let reason = escape_terminal_text(self.reason_code, false);
+        let attempt = self.attempt_count.to_string();
+        let next = self
+            .next_retry_at_unix_ms
+            .map_or_else(|| "—".into(), |time| time.to_string());
+        let values = [
+            ("task", MessageValue::Text(&task)),
+            ("delivery", MessageValue::Text(&delivery)),
+            ("attempt", MessageValue::Text(&attempt)),
+            ("state", MessageValue::Text(&state)),
+            ("reason", MessageValue::Text(&reason)),
+            ("next", MessageValue::Text(&next)),
+        ];
+        let message = render_run_message(language, "cli-delivery-recovery", &values)
+            .unwrap_or_else(|| format!("{task}: {}", self.state));
+        writeln!(output, "{message}").map_err(Failure::OutputFailed)
+    }
+}
+
 async fn write_status(
     client: &Client,
     run: String,
@@ -544,6 +595,11 @@ fn render_status(
     #[derive(Serialize)]
     struct Status<'a> {
         member_overview: serde_json::Value,
+        delivery_recovery: Vec<RecoveryOutput<'a>>,
+        waiting_recoveries: u64,
+        blocked_recoveries: u64,
+        uncertain_recoveries: u64,
+        recovery_details_in_inbox: bool,
         run_id: String,
         formation_id: String,
         ended: bool,
@@ -565,6 +621,15 @@ fn render_status(
             result.member_overview.as_option(),
             context,
         ),
+        delivery_recovery: result
+            .delivery_recovery
+            .iter()
+            .map(RecoveryOutput::from)
+            .collect(),
+        waiting_recoveries: result.waiting_recoveries,
+        blocked_recoveries: result.blocked_recoveries,
+        uncertain_recoveries: result.uncertain_recoveries,
+        recovery_details_in_inbox: result.recovery_details_in_inbox,
         run_id: result.run_id,
         formation_id: result.formation_id,
         ended: result.ended,
@@ -627,6 +692,14 @@ fn render_status(
     }
     if let Some(cancellation) = &status.latest_task_cancellation {
         cancellation.write(&mut output, language)?;
+    }
+    for recovery in &status.delivery_recovery {
+        recovery.write(&mut output, language)?;
+    }
+    if status.recovery_details_in_inbox {
+        let message = render_run_message(language, "cli-recovery-more-in-inbox", &[])
+            .unwrap_or_else(|| "See inbox for all recovery details.".into());
+        writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
     }
     for receipt in &status.delivery_receipts {
         receipt.write(&mut output, language)?;
@@ -1212,6 +1285,7 @@ impl InboxArgs {
                     "touching": entry.touching,
                     "acceptance": entry.acceptance,
                     "delivery_receipts": receipts,
+                    "delivery_recovery": entry.delivery_recovery.iter().map(RecoveryOutput::from).collect::<Vec<_>>(),
                     "delivery_deferral": entry.delivery_deferral.as_option().map(DeliveryNoticeOutput::from),
                     "pending_delivery": entry.pending_delivery.as_option().map(DeliveryNoticeOutput::from),
                     "delivery_abandonment": entry.delivery_abandonment.as_option().map(DeliveryNoticeOutput::from),
@@ -1223,6 +1297,9 @@ impl InboxArgs {
             }).map_err(Failure::OutputFailed);
         }
         for entry in page.entries {
+            for recovery in &entry.delivery_recovery {
+                RecoveryOutput::from(recovery).write(&mut output, language)?;
+            }
             let cancellation = entry.assignment_cancellation.as_option();
             if entry.kind.as_known() == Some(InboxEntryKind::AssignmentCanceled)
                 && cancellation.is_some()
@@ -2261,6 +2338,39 @@ fn run_write_failure(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn recovery_output_retains_identity_and_localizes_state_without_claiming_a_turn() {
+        let notice = azami_client::DeliveryRecoverySummary {
+            task_id: "task:example".into(),
+            root_delivery_id: "delivery:original".into(),
+            current_delivery_id: "delivery:successor".into(),
+            attempt_count: 2,
+            state: "retrying".into(),
+            reason_code: "awaiting_handoff".into(),
+            proof_kind: "before_admission".into(),
+            next_retry_at_unix_ms: None,
+            ..Default::default()
+        };
+        for language in [Language::English, Language::Japanese] {
+            let mut text = Vec::new();
+            RecoveryOutput::from(&notice)
+                .write(&mut text, language)
+                .unwrap();
+            let text = String::from_utf8(text).unwrap();
+            assert!(text.contains("task:example"));
+            assert!(text.contains("delivery:successor"));
+            assert!(text.contains(if language == Language::English {
+                "unconfirmed"
+            } else {
+                "確認できていません"
+            }));
+        }
+        let json = serde_json::to_value(RecoveryOutput::from(&notice)).unwrap();
+        assert_eq!(json["root_delivery_id"], "delivery:original");
+        assert_eq!(json["state"], "retrying");
+        assert_eq!(json["attempt_count"], 2);
+    }
     #[test]
     fn member_add_intent_is_ordered_scoped_and_add_only() {
         let make = |items: &[&str]| super::MemberAddArgs {
@@ -2925,6 +3035,21 @@ mod legacy_status_compatibility {
                     .remove("member_overview")
                     .is_some()
             );
+            // Recovery fields were added on develop after this frozen baseline.
+            // Check them explicitly before comparing all pre-overview fields.
+            for (field, expected) in [
+                ("delivery_recovery", serde_json::json!([])),
+                ("waiting_recoveries", serde_json::json!(0)),
+                ("blocked_recoveries", serde_json::json!(0)),
+                ("uncertain_recoveries", serde_json::json!(0)),
+                ("recovery_details_in_inbox", serde_json::json!(false)),
+            ] {
+                assert_eq!(
+                    actual["result"].as_object_mut().unwrap().remove(field),
+                    Some(expected),
+                    "{name}: {field}"
+                );
+            }
             assert_eq!(
                 actual,
                 fixtures

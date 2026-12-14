@@ -799,7 +799,10 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         binding: binding.clone(),
     };
     let reads = crate::authenticated_api(
-        crate::formation_reads::router(Arc::clone(&transport.lifecycle)),
+        crate::formation_reads::router_with_connections(
+            Arc::clone(&transport.lifecycle),
+            Arc::clone(&transport.connections),
+        ),
         hashes,
     );
     let probe = crate::authenticated_api(
@@ -3108,4 +3111,670 @@ async fn member_discovery_rejects_observation_changes_during_storage_read() {
             "{change}"
         );
     }
+}
+
+#[tokio::test]
+async fn deferred_capacity_burst_recovers_once_on_the_same_connection() {
+    deferred_capacity_burst("sqlite://:memory:", false, 7, false).await;
+}
+
+#[tokio::test]
+async fn deferred_successor_without_outcome_does_not_block_the_same_connection() {
+    deferred_capacity_burst("sqlite://:memory:", true, 7, false).await;
+}
+
+#[tokio::test]
+async fn deferred_candidates_after_a_completed_page_are_not_stranded() {
+    deferred_capacity_burst("sqlite://:memory:", false, 39, false).await;
+}
+
+#[tokio::test]
+async fn deferred_ready_commit_survives_check_expiry_on_the_same_connection() {
+    deferred_capacity_burst("sqlite://:memory:", false, 7, true).await;
+}
+
+async fn deferred_capacity_burst(
+    database_url: &str,
+    leave_first_unresolved: bool,
+    task_count: usize,
+    expire_during_commit: bool,
+) {
+    use azami_application::{InitialSeating, RunCommand, SeatingCommand};
+    use azami_formation::{
+        DeliveryRecoveryOutcome, FormationDefinition, RoleId, RunStart, RunTransition, SeatBinding,
+        SeatingActor, SeatingChange, Task, TaskId,
+    };
+    let storage = Arc::new(Storage::connect(database_url).await.unwrap());
+    storage
+        .migrate(azami_storage::MigrationMode::Explicit)
+        .await
+        .unwrap();
+    let reader = storage.register_ledger_reader().await.unwrap();
+    let make_transport = || {
+        WorkerTransport::new(
+            Arc::clone(&storage),
+            Duration::from_secs(30),
+            ServerCredentialLifetimes::resolve(None, None).unwrap(),
+            crate::config::TokenHashes {
+                client: None,
+                worker: None,
+            },
+        )
+    };
+    let node = "deferred-capacity-node";
+    let origin = "https://deferred-capacity.example";
+    let credential = digest("deferred-capacity-fixture");
+    assert!(
+        storage
+            .create_worker_pairing(node, origin, &[31; 32], Duration::from_secs(60))
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        storage
+            .redeem_worker_pairing(origin, &[31; 32], &credential)
+            .await
+            .unwrap(),
+        WorkerPairingOutcome::Enrolled(node.into())
+    );
+
+    let before = make_transport();
+    let run = RunId("deferred-capacity-run".into());
+    let member = MemberId("coordinator-member".into());
+    let role = RoleId("lead".into());
+    let binding = SeatBinding {
+        node_id: node.into(),
+        pane_id: "pane".into(),
+        session_id: "session".into(),
+    };
+    let operator = SeatingActor::Operator {
+        operator_id: "operator".into(),
+    };
+    before
+        .lifecycle
+        .start_with_seating(
+            &SeatingCommand {
+                run: &run,
+                command_id: "deferred-capacity-start",
+                occurred_at: 1,
+                actor: &operator,
+            },
+            InitialSeating {
+                start: RunStart {
+                    definition: FormationDefinition::from_toml(
+                        "version = 1
+id = 'team'
+coordinator = 'lead'
+[[roles]]
+id = 'lead'
+",
+                    )
+                    .unwrap(),
+                    definition_digest: "fixture".into(),
+                    azami_version: "0.0.2".into(),
+                    policy_version: "1".into(),
+                },
+                operator_id: "operator".into(),
+                communication_tag: None,
+                source_run: None,
+                seats: vec![SeatingChange::Add {
+                    role: role.clone(),
+                    member: member.clone(),
+                    binding: binding.clone(),
+                }],
+            },
+            |_| true,
+        )
+        .await
+        .unwrap();
+
+    let generation = "same-generation";
+    let connect = |generation: &str, capable: bool| {
+        before.connections.connect(
+            node,
+            generation,
+            WorkerResources::default(),
+            [
+                WORKER_OBSERVATIONS_CAPABILITY,
+                WORKER_DELIVERY_REOFFER_CAPABILITY,
+                WORKER_DELIVERY_OFFERS_CAPABILITY,
+                WORKER_DELIVERY_INPUT_CAPABILITY,
+                azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY,
+            ]
+            .into_iter()
+            .filter(|cap| capable || *cap != azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY)
+            .map(str::to_owned)
+            .collect(),
+        );
+        let subscription = before.connections.subscribe(node, generation).unwrap();
+        before
+            .connections
+            .report_observations(
+                node,
+                ReportObservationsRequest {
+                    connection_generation: generation.into(),
+                    sequence: 1,
+                    report: Some(report_observations_request::Report::Snapshot(Box::new(
+                        azami_protocol::azami::v1::ObservationSnapshot {
+                            panes: vec![ObservedPane {
+                                pane_id: "pane".into(),
+                                session: ObservedSession {
+                                    session_id: "session".into(),
+                                    ..Default::default()
+                                }
+                                .into(),
+                                ..Default::default()
+                            }],
+                            ..Default::default()
+                        },
+                    ))),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        subscription
+    };
+    let _subscription = connect(generation, true);
+    for i in 0..task_count {
+        let command = format!("burst-{i}");
+        let delivery = DeliveryId(format!("delivery:{command}"));
+        before
+            .lifecycle
+            .create_task_with_fenced_delivery(
+                &RunCommand {
+                    run: &run,
+                    command_id: &command,
+                    occurred_at: 2,
+                },
+                &RunPrincipal::Member {
+                    run: run.clone(),
+                    member: member.clone(),
+                    role: role.clone(),
+                    binding: binding.clone(),
+                },
+                Task {
+                    id: TaskId(format!("task:{i}")),
+                    member: member.clone(),
+                    summary: format!("Task {i}"),
+                    touching: vec![],
+                    acceptance: vec!["Delivered once".into()],
+                },
+                |_, _| Ok((generation.into(), true)),
+            )
+            .await
+            .unwrap();
+        if i >= task_count - 2 {
+            before
+                .lifecycle
+                .defer_delivery(
+                    node,
+                    &DeliveryCommand {
+                        delivery: &delivery,
+                        command_id: &format!("defer-{i}"),
+                        occurred_at: 3,
+                    },
+                    generation,
+                    DeliveryDeferralReason::WorkerAtCapacity,
+                    None,
+                )
+                .await
+                .unwrap();
+        } else {
+            before
+                .lifecycle
+                .record_delivery_receipt(
+                    node,
+                    &DeliveryCommand {
+                        delivery: &delivery,
+                        command_id: &format!("received-{i}"),
+                        occurred_at: 3,
+                    },
+                    None,
+                    DeliveryReceiptEvidence::PaneHandoff,
+                )
+                .await
+                .unwrap();
+        }
+    }
+    let initial_status = before
+        .lifecycle
+        .read_status(&RunPrincipal::deployment_operator(), &run)
+        .await
+        .unwrap();
+    assert_eq!(initial_status.deferred_deliveries, 2);
+    assert_eq!(
+        initial_status
+            .delivery_recovery
+            .iter()
+            .filter(|item| item.state == "waiting")
+            .count(),
+        2
+    );
+    let mut cursor = 0;
+    let mut candidates = Vec::new();
+    loop {
+        let (next, page) = storage
+            .deferred_delivery_candidates(node, cursor)
+            .await
+            .unwrap();
+        candidates.extend(page);
+        if next == 0 {
+            break;
+        }
+        cursor = next;
+    }
+    assert_eq!(candidates.len(), 2);
+    let candidate = &candidates[0];
+    storage
+        .recover_deferred_delivery(
+            candidate,
+            DeliveryRecoveryOutcome::Unavailable,
+            generation,
+            (origin, &credential),
+            || Ok(()),
+        )
+        .await
+        .unwrap();
+    let count = storage.read_run_events(&run).await.unwrap().len();
+    storage
+        .recover_deferred_delivery(
+            candidate,
+            DeliveryRecoveryOutcome::Unavailable,
+            generation,
+            (origin, &credential),
+            || Ok(()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        storage.read_run_events(&run).await.unwrap().len(),
+        count,
+        "identical checks must not append events"
+    );
+    let clock = Instant::now();
+    *before.connections.recovery_clock.lock().unwrap() = Some(clock);
+    let mut stream = before.connections.recover_deliveries(
+        Arc::clone(&storage),
+        Arc::clone(&before.lifecycle),
+        node.into(),
+        generation.into(),
+        (origin.into(), credential),
+        Duration::from_millis(100),
+    );
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            assert!(
+                tokio::time::timeout(Duration::from_millis(20), stream.next())
+                    .await
+                    .is_err()
+            );
+            if candidates.iter().all(|candidate| {
+                before
+                    .connections
+                    .recovery_next_retry(&candidate.delivery.0)
+                    .is_some()
+            }) {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    *before.connections.recovery_clock.lock().unwrap() = Some(clock + Duration::from_secs(61));
+    let mut handed_off = std::collections::HashSet::new();
+    for i in 0..2 {
+        let check = tokio::time::timeout(Duration::from_secs(15), stream.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            check.action.as_known(),
+            Some(azami_protocol::azami::v1::DeliveryAction::CheckRecovery)
+        );
+        let complete = async || {
+            // Match the RPC boundary: concurrent replies share the admission fence.
+            let _admission = before.admission.lock().await;
+            before
+                .connections
+                .complete_recovery_check(
+                    &storage,
+                    node,
+                    (generation, &check.recovery_check_id, &check.delivery_id),
+                    DeliveryRecoveryOutcome::Ready,
+                    (origin, &credential),
+                )
+                .await
+        };
+        if expire_during_commit && i == 0 {
+            let committed = Arc::new(tokio::sync::Notify::new());
+            let resume = Arc::new(tokio::sync::Notify::new());
+            *before.connections.recovery_commit_pause.lock().unwrap() =
+                Some((Arc::clone(&committed), Arc::clone(&resume)));
+            let expire = async {
+                committed.notified().await;
+                // Durable reservation, before the RPC publishes its result.
+                assert!(
+                    before
+                        .lifecycle
+                        .load_run(&run)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .delivery_successor(&DeliveryId(check.delivery_id.clone()))
+                        .is_some()
+                );
+                *before.connections.recovery_clock.lock().unwrap() =
+                    Some(clock + Duration::from_secs(62));
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(50), stream.next())
+                        .await
+                        .is_err()
+                );
+                resume.notify_one();
+            };
+            let (first, ()) = tokio::join!(complete(), expire);
+            first.unwrap();
+            complete().await.unwrap();
+        } else {
+            let (first, competing) = tokio::join!(complete(), complete());
+            first.unwrap();
+            competing.unwrap();
+        }
+        let offer = tokio::time::timeout(Duration::from_secs(15), stream.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            offer.action.as_known(),
+            Some(azami_protocol::azami::v1::DeliveryAction::HandOff)
+        );
+        assert_eq!(offer.assignment_id, check.assignment_id);
+        assert_eq!(offer.message, check.message);
+        assert_ne!(offer.delivery_id, check.delivery_id);
+        assert!(handed_off.insert(offer.delivery_id.clone()));
+        if leave_first_unresolved && i == 0 {
+            *before.connections.recovery_clock.lock().unwrap() =
+                Some(clock + Duration::from_secs(63));
+            continue;
+        }
+        let delivery = DeliveryId(offer.delivery_id.clone());
+        let bind = before
+            .lifecycle
+            .bind_delivery_session_with_credential(
+                (node, Some((origin, &credential))),
+                &DeliveryCommand {
+                    delivery: &delivery,
+                    command_id: &format!("bind-{i}"),
+                    occurred_at: 4,
+                },
+                DeliveryHookEvidence {
+                    session_id: "session".into(),
+                    token_digest: [8; 32],
+                },
+                Some("native".into()),
+                Some(generation),
+                || Ok(()),
+            )
+            .await
+            .unwrap();
+        let binding = DeliveryInputBinding {
+            generation,
+            expected_session_id: "session",
+            bind_event_id: &bind,
+        };
+        assert!(
+            storage
+                .append_delivery_input_with_credential(
+                    &delivery,
+                    node,
+                    binding,
+                    (5000, 20000),
+                    Some((origin, &credential)),
+                    || Ok(())
+                )
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(matches!(
+            storage
+                .append_delivery_input_with_credential(
+                    &delivery,
+                    node,
+                    DeliveryInputBinding {
+                        generation,
+                        expected_session_id: "session",
+                        bind_event_id: &bind
+                    },
+                    (5000, 20000),
+                    Some((origin, &credential)),
+                    || Ok(())
+                )
+                .await,
+            Err(LedgerError::DeliveryTransition(
+                azami_formation::TransitionError::DeliveryInputAlreadyAdmitted
+            ))
+        ));
+        before
+            .lifecycle
+            .record_delivery_receipt(
+                node,
+                &DeliveryCommand {
+                    delivery: &delivery,
+                    command_id: &format!("recovered-receipt-{i}"),
+                    occurred_at: 5,
+                },
+                None,
+                DeliveryReceiptEvidence::PaneHandoff,
+            )
+            .await
+            .unwrap();
+    }
+    let events = storage.read_run_events(&run).await.unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(
+                e.entry.event.transition,
+                RunTransition::RegisterDeliverySuccessor { .. }
+            ))
+            .count(),
+        2
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e.entry.event.transition, RunTransition::IssueTask { .. }))
+            .count(),
+        task_count
+    );
+    let summaries = before
+        .lifecycle
+        .load_run(&run)
+        .await
+        .unwrap()
+        .unwrap()
+        .delivery_recovery_summaries();
+    assert_eq!(summaries.len(), 2);
+    let status = before
+        .lifecycle
+        .read_status(&RunPrincipal::deployment_operator(), &run)
+        .await
+        .unwrap();
+    assert_eq!(
+        status.deferred_deliveries, 2,
+        "historical count remains unchanged"
+    );
+    assert_eq!(status.delivery_recovery, summaries);
+    let mut after = 0;
+    let mut visible_roots = std::collections::HashSet::new();
+    loop {
+        let page = before
+            .lifecycle
+            .read_inbox(
+                &RunPrincipal::Member {
+                    run: run.clone(),
+                    member: member.clone(),
+                    role: role.clone(),
+                    binding: binding.clone(),
+                },
+                &run,
+                &member,
+                after,
+            )
+            .await
+            .unwrap();
+        for entry in page.entries {
+            for summary in entry.delivery_recovery {
+                visible_roots.insert(summary.root_delivery_id);
+            }
+        }
+        let Some(next) = page.next_after else {
+            break;
+        };
+        after = next;
+    }
+    assert_eq!(
+        visible_roots.len(),
+        2,
+        "paginated inbox retains both original intents"
+    );
+    assert_eq!(
+        summaries.iter().filter(|s| s.state == "recovered").count(),
+        if leave_first_unresolved { 1 } else { 2 }
+    );
+    *before.connections.recovery_clock.lock().unwrap() = Some(clock + Duration::from_secs(180));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), stream.next())
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        storage.read_run_events(&run).await.unwrap().len(),
+        events.len(),
+        "elapsed time creates neither proof nor another attempt"
+    );
+    if leave_first_unresolved {
+        let (_, candidates) = storage
+            .pending_delivery_reoffers(node, "replacement-generation", 0)
+            .await
+            .unwrap();
+        assert_eq!(candidates.len(), 1);
+        let candidate = &candidates[0];
+        assert!(handed_off.contains(&candidate.delivery.0));
+        assert!(candidate.requires_recovery_capability);
+        before
+            .lifecycle
+            .create_task_with_fenced_delivery(
+                &RunCommand {
+                    run: &run,
+                    command_id: "legacy-compatible",
+                    occurred_at: 6,
+                },
+                &RunPrincipal::Member {
+                    run: run.clone(),
+                    member: member.clone(),
+                    role: role.clone(),
+                    binding: binding.clone(),
+                },
+                Task {
+                    id: TaskId("task:legacy-compatible".into()),
+                    member: member.clone(),
+                    summary: "Original offer".into(),
+                    touching: vec![],
+                    acceptance: vec!["delivered".into()],
+                },
+                |_, _| Ok((generation.into(), true)),
+            )
+            .await
+            .unwrap();
+        let _old_subscription = connect("old-worker", false);
+        let mut old_stream = before.connections.recover_deliveries(
+            Arc::clone(&storage),
+            Arc::clone(&before.lifecycle),
+            node.into(),
+            "old-worker".into(),
+            (origin.into(), credential),
+            Duration::from_millis(100),
+        );
+        let original = tokio::time::timeout(Duration::from_secs(15), old_stream.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            original.delivery_id, "delivery:legacy-compatible",
+            "old Workers skip successors but retain original reoffers"
+        );
+        assert_eq!(
+            before
+                .lifecycle
+                .load_run(&run)
+                .await
+                .unwrap()
+                .unwrap()
+                .fenced_delivery_generation(&candidate.delivery),
+            Some(generation)
+        );
+        before
+            .lifecycle
+            .record_delivery_receipt(
+                node,
+                &DeliveryCommand {
+                    delivery: &DeliveryId(original.delivery_id),
+                    command_id: "legacy-receipt",
+                    occurred_at: 7,
+                },
+                None,
+                DeliveryReceiptEvidence::PaneHandoff,
+            )
+            .await
+            .unwrap();
+        let _new_subscription = connect("replacement-generation", true);
+        let mut new_stream = before.connections.recover_deliveries(
+            Arc::clone(&storage),
+            Arc::clone(&before.lifecycle),
+            node.into(),
+            "replacement-generation".into(),
+            (origin.into(), credential),
+            Duration::from_millis(100),
+        );
+        let successor = tokio::time::timeout(Duration::from_secs(15), new_stream.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(successor.delivery_id, candidate.delivery.0);
+        assert_eq!(successor.assignment_id, format!("task:{}", task_count - 2));
+        let projection = before.lifecycle.load_run(&run).await.unwrap().unwrap();
+        assert_eq!(
+            projection.fenced_delivery_generation(&candidate.delivery),
+            Some("replacement-generation")
+        );
+        assert_ne!(
+            projection.delivery_root(&candidate.delivery),
+            Some(&candidate.delivery)
+        );
+        let events = storage.read_run_events(&run).await.unwrap();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(
+                    event.entry.event.transition,
+                    RunTransition::RegisterDeliverySuccessor { .. }
+                ))
+                .count(),
+            2
+        );
+    }
+    reader.retire().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL service"]
+async fn postgres_deferred_capacity_burst_recovers_once() {
+    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    deferred_capacity_burst(&url, false, 7, false).await;
 }

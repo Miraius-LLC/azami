@@ -19,3 +19,7 @@ not by capturing the new renderer. They freeze nonzero deferral/abandonment
 counts, reason codes, repair commands, non-submission details, abandonment text,
 and distinct source/occurrence seconds and nanoseconds. The ended case also
 requires `after_run_end: true`. The original seven captured cases remain intact.
+
+After merging delivery recovery from develop, the compatibility test separately
+asserts its five additive fields before removing them for the frozen baseline
+comparison. No baseline fields are removed or rewritten.

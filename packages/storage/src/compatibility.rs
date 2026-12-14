@@ -6,6 +6,9 @@ use tokio::time::{Instant, timeout_at};
 
 use crate::{Backend, MigrationFailure};
 
+// Deferred recovery adds reader-gated Event kinds without a schema migration.
+// Historical deferrals remain readable; unsupported readers block activation
+// and cannot rejoin after activation.
 // Change the generation only when older binaries cannot use the ledger.
 // Assignment cancellation extends the versioned Event registry. Reader
 // agreement gates the new Event; it requires no database migration.

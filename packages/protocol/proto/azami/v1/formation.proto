@@ -60,6 +60,8 @@ service WorkerService {
   rpc BeginDeliveryInput(BeginDeliveryInputRequest) returns (BeginDeliveryInputResponse);
 
   // Record a verified pre-input deferral from the offered Worker generation.
+  rpc ReportDeliveryRecovery(ReportDeliveryRecoveryRequest) returns (ReportDeliveryRecoveryResponse);
+
   rpc ReportDeliveryDeferral(ReportDeliveryDeferralRequest) returns (ReportDeliveryDeferralResponse);
 
   // Record Worker handoff evidence or an agent-side Receipt.
@@ -373,6 +375,9 @@ enum DeliveryAction {
 
   // Look for evidence about the prior handoff without injecting the Message.
   DELIVERY_ACTION_RECONCILE = 2;
+
+  // Read native readiness without binding or submitting any input.
+  DELIVERY_ACTION_CHECK_RECOVERY = 3;
 }
 
 // A server-managed handoff of an Assignment Message to an existing pane.
@@ -400,6 +405,8 @@ message Delivery {
 
   // The target session verified when the Delivery was registered.
   string expected_session_id = 8;
+
+  string recovery_check_id = 9;
 }
 
 // A unit of communication sent to a recipient in a Run.
@@ -832,7 +839,12 @@ message ReadRunStatusResponse {
   DeliveryAbandonmentNotice latest_delivery_abandonment = 21;
   uint64 canceled_assignments = 22;
   AssignmentCancellation latest_assignment_cancellation = 23;
-  RunMemberOverview member_overview = 24;
+  repeated DeliveryRecoverySummary delivery_recovery = 24;
+  uint64 waiting_recoveries = 25;
+  uint64 blocked_recoveries = 26;
+  uint64 uncertain_recoveries = 27;
+  bool recovery_details_in_inbox = 28;
+  RunMemberOverview member_overview = 29;
 }
 
 // Optional, capability-gated summary. Existing status fields retain their scope.
@@ -904,6 +916,7 @@ enum InboxEntryKind {
   INBOX_ENTRY_KIND_DELIVERY_PENDING = 4;
   INBOX_ENTRY_KIND_DELIVERY_ABANDONED = 20;
   INBOX_ENTRY_KIND_ASSIGNMENT_CANCELED = 21;
+  INBOX_ENTRY_KIND_DELIVERY_RECOVERY = 22;
 }
 
 message InboxEntry {
@@ -921,6 +934,7 @@ message InboxEntry {
   DeliveryAbandonmentNotice delivery_abandonment = 20;
   // Current cancellation on a work entry, or the cancellation at this cursor.
   AssignmentCancellation assignment_cancellation = 21;
+  repeated DeliveryRecoverySummary delivery_recovery = 22;
 }
 
 message ReadInboxResponse {
@@ -1097,4 +1111,39 @@ message MemberPane {
   // Observation readiness only; this does not grant seating authority.
   bool eligible = 5;
   SeatingIssue seating_issue = 6;
+}
+
+// Readiness is not evidence about an earlier input attempt.
+enum DeliveryRecoveryOutcome {
+  DELIVERY_RECOVERY_OUTCOME_UNSPECIFIED = 0;
+  DELIVERY_RECOVERY_OUTCOME_READY = 1;
+  DELIVERY_RECOVERY_OUTCOME_UNAVAILABLE = 2;
+  DELIVERY_RECOVERY_OUTCOME_AT_CAPACITY = 3;
+  DELIVERY_RECOVERY_OUTCOME_OBSERVATION_UNAVAILABLE = 4;
+  DELIVERY_RECOVERY_OUTCOME_BINDING_CHANGED = 5;
+  DELIVERY_RECOVERY_OUTCOME_INVALID_IDENTITY = 6;
+  DELIVERY_RECOVERY_OUTCOME_UNSUPPORTED_RUNTIME = 7;
+  DELIVERY_RECOVERY_OUTCOME_PAYLOAD_TOO_LARGE = 8;
+}
+
+message ReportDeliveryRecoveryRequest {
+  string delivery_id = 1;
+  string connection_generation = 2;
+  string check_id = 3;
+  DeliveryRecoveryOutcome outcome = 4;
+}
+
+message ReportDeliveryRecoveryResponse {
+  string check_id = 1;
+}
+
+message DeliveryRecoverySummary {
+  string task_id = 1;
+  string root_delivery_id = 2;
+  string current_delivery_id = 3;
+  uint64 attempt_count = 4;
+  string state = 5;
+  string reason_code = 6;
+  string proof_kind = 7;
+  optional int64 next_retry_at_unix_ms = 8;
 }

@@ -5,7 +5,9 @@ use thiserror::Error;
 
 use crate::{FormationDefinition, MemberId, RoleId, Task, TaskId};
 
+mod recovery;
 mod seating;
+pub use recovery::{DeliveryRecoveryOutcome, DeliveryRecoveryProof, DeliveryRecoverySummary};
 
 pub use seating::{SeatBinding, SeatingActor, SeatingChange, SeatingError, SeatingPlanError};
 
@@ -148,6 +150,10 @@ struct DeliveryState {
     task: TaskId,
     task_generation: usize,
     deferred: Option<DeliveryDeferralReason>,
+    predecessor: Option<DeliveryId>,
+    successor: Option<DeliveryId>,
+    non_submission: Option<(String, DeliveryNonSubmission)>,
+    recovery_outcome: Option<DeliveryRecoveryOutcome>,
     offered_generation: Option<String>,
     fenced_generations: HashSet<String>,
     destination: SeatBinding,
@@ -221,6 +227,14 @@ pub enum RunTransition {
         task: TaskId,
         destination: SeatBinding,
     },
+    RegisterDeliverySuccessor {
+        delivery: DeliveryId,
+        predecessor: DeliveryId,
+    },
+    RecordDeliveryRecovery {
+        delivery: DeliveryId,
+        outcome: DeliveryRecoveryOutcome,
+    },
     ReserveDeliveryOffer {
         delivery: DeliveryId,
         generation: String,
@@ -288,6 +302,8 @@ impl RunTransition {
             | Self::End
             | Self::ChangeSeat(_)
             | Self::SeatMember { .. }
+            | Self::RegisterDeliverySuccessor { .. }
+            | Self::RecordDeliveryRecovery { .. }
             | Self::RegisterDelivery { .. }
             | Self::ReserveDeliveryOffer { .. }
             | Self::ReserveFencedDeliveryOffer { .. }
@@ -647,6 +663,13 @@ impl Run {
                 task,
                 destination,
             } => self.register_delivery(delivery, task, destination),
+            RunTransition::RegisterDeliverySuccessor {
+                delivery,
+                predecessor,
+            } => self.register_delivery_successor(delivery, predecessor),
+            RunTransition::RecordDeliveryRecovery { delivery, outcome } => {
+                self.record_delivery_recovery(delivery, *outcome)
+            }
             RunTransition::ReserveDeliveryOffer {
                 delivery,
                 generation,
@@ -748,6 +771,10 @@ impl Run {
                 task: task.clone(),
                 task_generation: state.generation,
                 deferred: None,
+                predecessor: None,
+                successor: None,
+                non_submission: None,
+                recovery_outcome: None,
                 offered_generation: None,
                 fenced_generations: HashSet::new(),
                 destination: destination.clone(),
@@ -797,6 +824,9 @@ impl Run {
         let generation = self.fenced_delivery_generation(delivery)?;
         let state = self.deliveries.get(delivery)?;
         let task = self.open_task(&state.task).ok()?;
+        if state.predecessor.is_some() && self.require_recovery_admission(delivery).is_err() {
+            return None;
+        }
         if self.ended
             || state.input.is_some()
             || state.deferred.is_some()
@@ -932,6 +962,7 @@ impl Run {
         admission: &DeliveryInputAdmission,
         replaying: bool,
     ) -> Result<(), TransitionError> {
+        self.require_recovery_admission(delivery)?;
         let state = self
             .deliveries
             .get(delivery)
@@ -995,6 +1026,7 @@ impl Run {
                 TransitionError::DeliveryInputNotUnresolved
             });
         }
+        state.non_submission = admission_event_id.map(|id| (id.to_owned(), details));
         state.deferred = Some(DeliveryDeferralReason::NoEligibleNativeRoute);
         Ok(())
     }
