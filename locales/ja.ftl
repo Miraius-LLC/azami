@@ -3,7 +3,7 @@ worker-member-guidance = { $role } ロールの指示に従ってください。
 worker-task-delivery =
     Team: { $run } | メンバー: { $member } | Azami の Task: { $task }
     報告（標準入力）: { $command }
-    作業範囲と受け入れ条件: { $inbox }
+    作業範囲と受け入れ条件: { $task_list }
 
 cli-command-config = 共有設定を確認します。
 cli-command-explain = 有効な公開設定とその出どころを表示します。
@@ -477,7 +477,7 @@ cli-delivery-recovery = Task { $task }: Delivery { $delivery }、試行 { $attem
 cli-recovery-more-in-task-list = 続きの復旧状況は { $command } を開き、ページの続きを確認してください。
 
 worker-task-cancellation = Team: { $run } | メンバー: { $member } | 取り消した Azami の Task: { $task }
-    この Task は取り消されました。この Task の作業や Report は不要です。許可済みの後続の仕事はそのままです。現在の仕事を確認: { $inbox }
+    この Task は取り消されました。この Task の作業や Report は不要です。許可済みの後続の仕事はそのままです。現在の仕事を確認: { $task_list }
     この通知は実行中のツールを停止したり変更を巻き戻したりしません。理由:
 
 cli-cancellation-notice = Task { $task } の取消通知 { $delivery }: { $state }。前の作業が停止したことを示すものではありません。

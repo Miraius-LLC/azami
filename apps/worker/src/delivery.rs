@@ -1083,7 +1083,7 @@ pub mod native_input {
             "azami task write {actor} --task={} --kind result",
             shell_argument(&offer.assignment_id),
         );
-        let inbox = format!("azami task list {actor}");
+        let task_list = format!("azami task list {actor}");
         let header_key = match offer.purpose.as_known() {
             Some(azami_client::DeliveryPurpose::Work) => "worker-task-delivery",
             Some(azami_client::DeliveryPurpose::TaskCancellation) => "worker-task-cancellation",
@@ -1097,7 +1097,7 @@ pub mod native_input {
                     ("member", MessageValue::Text(&member)),
                     ("task", MessageValue::Text(&task)),
                     ("command", MessageValue::Text(&report)),
-                    ("inbox", MessageValue::Text(&inbox)),
+                    ("task_list", MessageValue::Text(&task_list)),
                 ],
             )
             .map_err(|_| ClientError::InvalidConfiguration)?;

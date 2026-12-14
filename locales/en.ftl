@@ -3,7 +3,7 @@ worker-member-guidance = Follow the instructions for your { $role } role.
 worker-task-delivery =
     Team: { $run } | Member: { $member } | Azami Task: { $task }
     Report (stdin): { $command }
-    Scope and acceptance: { $inbox }
+    Scope and acceptance: { $task_list }
 
 cli-command-config = Inspect shared configuration.
 cli-command-explain = Show effective public settings and their sources.
@@ -477,7 +477,7 @@ cli-delivery-recovery = Task { $task }: Delivery { $delivery }, attempt { $attem
 cli-recovery-more-in-task-list = See { $command } and follow its pagination cursor for more recovery details.
 
 worker-task-cancellation = Team: { $run } | Member: { $member } | Canceled Azami Task: { $task }
-    This Task is canceled. No further work or Report is requested for it. Authorized replacement work is unaffected. Read current work: { $inbox }
+    This Task is canceled. No further work or Report is requested for it. Authorized replacement work is unaffected. Read current work: { $task_list }
     This notice does not stop running tools or roll back their effects. Reason:
 
 cli-cancellation-notice = Cancellation notice { $delivery } for { $task }: { $state }. This does not confirm that prior work stopped.
