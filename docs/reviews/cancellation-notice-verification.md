@@ -99,3 +99,33 @@ unsupported-reason assertions, which passed. The full check is not claimed to
 pass; stages after this failure were not executed. Isolated rerun via `cargo nextest run --locked -p azami --test cli_smoke`
 filtered to that test: exit 0, one passed. The concurrent snapshot assertion was
 not weakened or removed, and the requested full check was not repeated.
+
+## Source-Run snapshot race correction
+
+Following `b9f0592`, the CLI smoke contract uses option (a): compare the source
+Run's complete ledger history instead of equating status snapshots. Follow-on
+creation must not change the source Run's definition, seats, Task lifecycle,
+Reports, cancellation facts or existing history. The comparison requires an
+identical existing prefix and permits only a narrow list of Delivery progress
+Events for cancellation notices already registered in that prefix. New notices,
+ordinary-work Delivery changes, abandonment and every other lifecycle mutation
+are rejected. This also detects changes that status counts alone could hide.
+
+The fixture explicitly records a cancellation Receipt between the before/after
+reads and asserts that the Receipt is in the appended interval. Thus the test
+always exercises advancing notice evidence, independent of scheduling. No wait,
+timeout increase, retry loop or successful rerun is used to hide the race. The
+follow-on response's exact replay equality and source/actor checks remain.
+
+The two source-status comparisons surrounding Report wait/history reads now use
+the same ledger contract. Other full-output comparisons in `cli_smoke` were
+inspected: the seating-plan status comparisons have no Tasks or notice
+registrations; exact command-result replay comparisons check committed command
+results rather than live status; help/error/configuration comparisons have no
+Formation background state. None needs a delivery exception. Partial member-add
+status assertions concern seating/Task facts before cancellation.
+
+Focused current and legacy-member CLI contract tests: two passed. The same
+fixture remains used by the ignored disposable PostgreSQL variant, which was
+not executed locally. `mise run check` ran once and exited 0: 781 passed,
+37 skipped; subsequent doc tests also passed. No full-check retry was used.
