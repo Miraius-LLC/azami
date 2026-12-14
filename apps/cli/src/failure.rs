@@ -138,6 +138,10 @@ pub enum Failure {
     WorkerInputCancelled,
     WorkerInputFailed,
     WorkerEnrollmentInterrupted,
+    WorkerReplacementRequired {
+        previous: Vec<crate::worker_pairing::EnrollmentImpact>,
+    },
+    WorkerEnrollmentBusy,
     WorkerCredentialStore,
     WorkerOriginSaveFailed(#[source] std::io::Error),
     WorkerReceiptSocketPathTooLong {
@@ -530,6 +534,18 @@ impl Failure {
                 "azami worker recover --help",
                 130,
             ),
+            Self::WorkerReplacementRequired { .. } => (
+                "worker_replacement_required",
+                false,
+                "azami worker join --help",
+                78,
+            ),
+            Self::WorkerEnrollmentBusy => (
+                "worker_enrollment_busy",
+                true,
+                "azami worker join --help",
+                75,
+            ),
             Self::WorkerInputCancelled => (
                 "worker_input_cancelled",
                 true,
@@ -841,6 +857,9 @@ impl Failure {
     }
 
     fn message(&self, code: &str, language: Language) -> String {
+        if let Self::WorkerReplacementRequired { previous } = self {
+            return crate::worker_pairing::replacement_guidance(language, previous);
+        }
         if let Self::InvalidFormation(error) = self {
             return error.to_string();
         }

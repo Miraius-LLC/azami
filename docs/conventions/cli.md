@@ -386,6 +386,20 @@ supply only the first line without a prompt. With `--json`, terminal input
 remains hidden and the prose prompt is suppressed. Pairing and revoke keep
 their existing Operator-token input behavior.
 
+On an enrolled machine, join shows the previous server and, when it can
+verify them, the previous Node and its active Team seats. Settle any Tasks
+and arrange for an authorized user to vacate the affected seats first.
+Use `azami worker recover SERVER` to keep the existing identity. To
+intentionally replace it, confirm at the terminal or pass `--replace`.
+JSON and redirected input or diagnostics require the flag. Join stops
+before consuming the pairing input without approval, including when an
+older or unreachable server leaves the impact unknown.
+
+After a replacement, stop using the previous Worker and have the Operator
+revoke its registration with `azami worker revoke SERVER NODE` against the
+old server. The Operator supplies their token on standard input. Join does
+not revoke the old Node or move its seats.
+
 During hidden input, Ctrl+C, SIGTERM, SIGHUP and SIGQUIT cancel without an
 enrollment request. Terminal settings and file flags are restored while the
 terminal still exists. After Enter, these signals also interrupt the network

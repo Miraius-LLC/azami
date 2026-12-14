@@ -11,7 +11,7 @@ cli-command-explain = Show effective public settings and their sources.
     Set client.unary_deadline_ms in the user or system configuration to override the unary deadline. Defaults are 30 seconds for replayable calls and 10 seconds for other calls.
 cli-command-server = Start the central server.
 cli-command-worker = Start the enrolled Node Worker.
-cli-command-join = Enroll this Worker using a one-time pairing input from stdin. Terminal input is hidden; paste the input and press Enter. Pipes and files keep first-line input. JSON mode suppresses the prompt.
+cli-command-join = Enroll this Worker using a one-time pairing input from stdin. Terminal input is hidden; paste the input and press Enter. Pipes and files keep first-line input. JSON mode suppresses prompts. Replacing an existing enrollment requires confirmation or --replace.
 cli-command-pairing = Issue a one-time Worker pairing input as an Operator. Read the Client token from stdin; display labeled Node ID and pairing input on terminal stdout, with the next join command on stderr.
 cli-command-revoke = Revoke a Worker registration as an Operator.
 cli-command-migrate = Apply pending ledger migrations using the server's database settings.
@@ -626,3 +626,15 @@ cli-error-member-add-role-exists = That Role already exists. Choose a new Role I
 cli-team-added-roles = Added Roles: { $roles }
 cli-team-vacant-roles = Vacant Roles: { $roles }
 picker-role-added = (added Role)
+
+cli-join-existing-node = Previous Worker enrollment on { $origin }, Node { $node }.
+cli-join-no-active-seats = This Node has no active Team seats.
+cli-join-active-team = Team { $team }, seats on this Node: { $count }.
+cli-join-impact-unknown = Existing enrollment on { $origin }. Its Node and active seats could not be verified. Ask an Operator to check before replacing it.
+cli-error-worker-replacement-required = Settle Tasks and remove or move seats as needed before replacing this enrollment. Keep the same identity with azami worker recover SERVER. To intentionally replace it without a prompt, rerun join with --replace.
+cli-join-confirm-replacement = Replace the existing enrollment? Type yes and press Enter to continue, or press Enter to keep it (input is hidden).
+cli-join-replacement-completed = Worker enrollment saved. After settling existing work and seats, ask the Operator to revoke the previous Node.
+cli-join-revoke-old-node = On the previous server, run { $command } with the Operator token on standard input.
+cli-join-revoke-unknown-node = Identify the previous Node on { $origin }, then run azami worker revoke SERVER NODE with the Operator token on standard input.
+cli-error-worker-enrollment-busy = Another local enrollment or recovery is in progress. Wait for it to finish before trying again.
+cli-option-replace = Explicitly replace an existing local Worker enrollment.

@@ -11,7 +11,7 @@ cli-command-explain = 有効な公開設定とその出どころを表示しま�
     ユーザーまたはシステムの設定で client.unary_deadline_ms を指定すると、unary 呼び出しの期限を変更できます。既定は再送可能な呼び出しが 30 秒、それ以外が 10 秒です。
 cli-command-server = 中央サーバーを起動します。
 cli-command-worker = 登録済みの Worker を起動します。
-cli-command-join = 標準入力のペアリング入力で Worker を登録します。端末では入力を表示しません。貼り付けて Enter を押してください。pipe やファイルでは従来どおり最初の行を読みます。JSON モードでは入力案内を表示しません。
+cli-command-join = 標準入力のペアリング入力で Worker を登録します。端末では入力を表示しません。貼り付けて Enter を押してください。pipe やファイルでは従来どおり最初の行を読みます。JSON モードでは入力案内を表示しません。既存の登録の置き換えには確認または --replace が必要です。
 cli-command-pairing = Operator として Worker のペアリング入力を発行します。標準入力から Client トークンを読み、端末の標準出力に Node ID とペアリング入力を見出し付きで表示し、標準エラー出力に次の join コマンドを示します。
 cli-command-revoke = Operator として Worker の登録を失効させます。
 cli-command-migrate = サーバーのデータベース設定を使い、未適用の台帳マイグレーションを実行します。
@@ -626,3 +626,15 @@ cli-error-member-add-role-exists = その Role はすでにあります。新し
 cli-team-added-roles = 追加した Role: { $roles }
 cli-team-vacant-roles = 空いている Role: { $roles }
 picker-role-added = （追加した Role）
+
+cli-join-existing-node = { $origin } に登録済みの Worker があります。Node ID は { $node } です。
+cli-join-no-active-seats = この Node に稼働中のチームの席はありません。
+cli-join-active-team = チーム { $team } に、この Node の席が { $count } つあります。
+cli-join-impact-unknown = { $origin } に既存の登録があります。Node と席を確認できませんでした。置き換える前に Operator に確認してください。
+cli-error-worker-replacement-required = 置き換える前に Task を片づけ、必要に応じて席を外すか移してください。同じ登録を使うには azami worker recover SERVER を実行してください。確認なしで置き換える場合は join に --replace を付けてください。
+cli-join-confirm-replacement = 既存の登録を置き換えますか。続けるには yes と入力して Enter を押してください。登録を保つには Enter だけを押してください（入力は表示されません）。
+cli-join-replacement-completed = Worker の登録を保存しました。既存の Task と席を片づけた後、以前の Node の取り消しを Operator に依頼してください。
+cli-join-revoke-old-node = 以前のサーバーに対して { $command } を実行し、Operator の token を標準入力で渡してください。
+cli-join-revoke-unknown-node = { $origin } の以前の Node を確認し、azami worker revoke SERVER NODE を実行して Operator の token を標準入力で渡してください。
+cli-error-worker-enrollment-busy = 別の登録または復旧が進行中です。完了してからやり直してください。
+cli-option-replace = 既存の Worker 登録を明示的に置き換えます。

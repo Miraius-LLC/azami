@@ -169,6 +169,10 @@ async fn run_invocation(
                 | Command::Run { .. }
                 | Command::Pane { .. }
                 | Command::Task(_)
+                | Command::Worker {
+                    action: WorkerCommand::Join { .. },
+                    ..
+                }
                 | Command::Hooks { .. }
                 | Command::Skills { .. }
                 | Command::HookReceipt
@@ -1398,7 +1402,7 @@ async fn run_worker(
     let socket_environment = std::env::var_os(WORKER_PROVIDER_SOCKET_ENV);
     let invocation = Invocation {
         server_url: match &action {
-            WorkerCommand::Join { server }
+            WorkerCommand::Join { server, .. }
             | WorkerCommand::Recover { server }
             | WorkerCommand::Pairing { server }
             | WorkerCommand::Revoke { server, .. } => {
@@ -1450,18 +1454,33 @@ async fn run_worker(
         | WorkerCommand::Status
         | WorkerCommand::Restart
         | WorkerCommand::Uninstall => Err(Failure::InvalidArguments),
-        WorkerCommand::Join { .. } => {
+        WorkerCommand::Join { replace, .. } => {
             timing()?;
-            let origin = explicit_origin()?.origin().ascii_serialization();
-            let target = CredentialTarget::new(&origin, CredentialScope::Worker)
+            // Inspection also considers the previous configured origin. An
+            // invalid environment override cannot veto a valid explicit join.
+            let configured = resolve(local.inputs(), &environment, &Invocation::default())
+                .or_else(|_| {
+                    resolve(
+                        local.inputs(),
+                        &Environment::default(),
+                        &Invocation::default(),
+                    )
+                })
                 .map_err(worker_config_failure)?;
-            let issued = worker_pairing::enroll(&origin, unary_deadline_ms, json, language).await?;
-            CredentialStore::from_environment()
-                .save_enrollment(&target, Ok(issued.credential))
-                .map_err(|_| Failure::WorkerCredentialStore)?;
-            save_worker_origin(&origin_path, &origin).map_err(Failure::WorkerOriginSaveFailed)
+            worker_pairing::join(
+                &origin_path,
+                explicit_origin()?.origin().ascii_serialization(),
+                configured
+                    .server_url
+                    .as_ref()
+                    .map(|server| server.value.origin().ascii_serialization()),
+                unary_deadline_ms,
+                (replace, json, language),
+            )
+            .await
         }
         WorkerCommand::Recover { .. } => {
+            let _lock = worker_pairing::lock_enrollment(&origin_path)?;
             let origin = explicit_origin()?.origin().ascii_serialization();
             let client = enrolled_worker_client(&origin, unary_deadline_ms)?;
             // This authenticated handshake checks the saved credential
