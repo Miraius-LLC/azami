@@ -100,8 +100,11 @@ work and acceptance checks are listed below.
   using the team name chosen at `team start`. Seat identity is the Node, pane
   ID and agent session, not the label, so renaming after seating keeps seats.
   Never rename panes that azami did not seat, and keep showing the old label
-  if a rename fails. Close when a seated pane shows its team and member in
-  Herdr without manual renaming.
+  if a rename fails. If possible, also show the Member's current Task summary,
+  for example `TEAM|member-1|Update TODO`: keep it short (truncate), update it
+  when the Member's open Task changes, drop it when no Task is open, and never
+  put report bodies or secrets in the label. Close when a seated pane shows its
+  team and member in Herdr without manual renaming.
 - [ ] Explain the Formation rule when a seated follow-on `run start` is refused.
   Using a Formation other than the source Run's fails with only
   `run_actor_required`; the error should say that the follow-on Run must use
