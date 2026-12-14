@@ -173,3 +173,29 @@ The existing Ubuntu GitHub CI job in `.github/workflows/ci.yml` runs
 validation must be confirmed there before merging. No GitHub run was started
 or claimed here, and no workflow change is needed. No live server, Worker,
 Herdr, user configuration, commit or push was involved.
+
+## Integrated candidate: accepted-socket fixture correction
+
+The first integrated workspace check failed in
+`terminal_join_cancels_while_enrollment_response_is_pending` at its first
+accepted-stream read with `WouldBlock` (macOS OS code 35): 73 tests passed,
+one failed and 32 were skipped; fail-fast left the rest unexecuted. The
+listener was nonblocking and the accepted socket could retain that mode.
+
+The fixture now explicitly sets only the accepted stream to blocking mode
+before reading, retaining its existing five-second read timeout. Neither
+production behavior nor deadlines changed; no retry-to-pass policy was added.
+
+On macOS, the exact test was run 30 consecutive times using
+`cargo test --locked -p azami --test worker_pairing terminal_join_cancels_while_enrollment_response_is_pending -- --exact`.
+All 30 invocations exited 0 and each ran the requested test once. Every
+invocation covered SIGINT, SIGTERM, SIGHUP and SIGQUIT. The loop would stop
+on its first failure; none occurred.
+
+The subsequent integrated `mise run check` exited 0: 615 Nextest tests passed
+and 32 were skipped, with Clippy, generated bindings and documentation tests
+also passing. Strict OpenSpec validation exited 0 (42 items), and
+`git diff --check` exited 0. PostgreSQL and Linux execution were not performed;
+no push, push dry-run, deployed service or user configuration was involved.
+The three integration commits remain unchanged; this fixture correction is
+a separate follow-up commit.

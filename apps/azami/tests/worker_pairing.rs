@@ -205,6 +205,9 @@ fn terminal_join_cancels_while_enrollment_response_is_pending() {
                 Err(error) => panic!("fixture accept failed: {error}"),
             }
         };
+        // Accepted sockets can inherit the listener's nonblocking mode.
+        // Wait for request bytes under the existing read timeout before signalling.
+        stream.set_nonblocking(false).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
