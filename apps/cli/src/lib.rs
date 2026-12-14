@@ -42,7 +42,7 @@ pub use formation::{
 };
 pub use hook_settings::HookSettingsResult;
 pub use output::{SuccessReport, service_message, write_json};
-pub use worker_pairing::{worker_join_prompt, write_worker_pairing};
+pub use worker_pairing::{WorkerRegistrationStatus, worker_join_prompt, write_worker_pairing};
 pub use worker_running::{
     WorkerDisplay, WorkerDisplayEvent, WorkerNotice, worker_notices_enabled, write_worker_notice,
 };

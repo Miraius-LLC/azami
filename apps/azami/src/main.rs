@@ -169,6 +169,10 @@ async fn run_invocation(
                 | Command::Run { .. }
                 | Command::Pane { .. }
                 | Command::Task(_)
+                | Command::Worker {
+                    action: WorkerCommand::Join { .. } | WorkerCommand::Revoke { .. },
+                    ..
+                }
                 | Command::Hooks { .. }
                 | Command::Skills { .. }
                 | Command::HookReceipt
@@ -763,11 +767,15 @@ async fn run_command(
             let socket = Some(validated_receipt_socket_path(Failure::HookInstallFailed)?);
             #[cfg(not(unix))]
             let socket: Option<PathBuf> = None;
-            write_hook_settings_result(
-                azami_cli::install_agent_hooks(socket.as_deref())?,
-                json,
-                language,
-            )
+            let result = azami_cli::install_agent_hooks(socket.as_deref())?;
+            if json {
+                result.write(&mut *output, true, language)
+            } else {
+                result
+                    .write_install_status(&mut *output, language)
+                    .and_then(|()| result.write(io::stderr().lock(), false, language))
+            }
+            .map_err(Failure::OutputFailed)
         }
         Command::Hooks {
             action: azami_cli::HooksCommand::Uninstall,
@@ -1459,7 +1467,16 @@ async fn run_worker(
             CredentialStore::from_environment()
                 .save_enrollment(&target, Ok(issued.credential))
                 .map_err(|_| Failure::WorkerCredentialStore)?;
-            save_worker_origin(&origin_path, &origin).map_err(Failure::WorkerOriginSaveFailed)
+            save_worker_origin(&origin_path, &origin).map_err(Failure::WorkerOriginSaveFailed)?;
+            azami_cli::WorkerRegistrationStatus::Enrolled
+                .write(
+                    io::stdout().lock(),
+                    json,
+                    language,
+                    &issued.node_id,
+                    &origin,
+                )
+                .map_err(Failure::OutputFailed)
         }
         WorkerCommand::Recover { .. } => {
             let origin = explicit_origin()?.origin().ascii_serialization();
@@ -1479,10 +1496,11 @@ async fn run_worker(
             if json || !io::stdout().is_terminal() {
                 return Err(Failure::InvalidArguments);
             }
+            let token = input_credential("azami worker pairing --help")?;
             let client = Client::new(
                 explicit_origin()?.as_str(),
                 unary_deadline_ms,
-                Credential::Client(input_credential()?),
+                Credential::Client(token),
             )
             .map_err(worker_failure)?;
             let pairing = client
@@ -1503,10 +1521,14 @@ async fn run_worker(
             let client = Client::new(
                 explicit_origin()?.as_str(),
                 unary_deadline_ms,
-                Credential::Client(input_credential()?),
+                Credential::Client(input_credential("azami worker revoke --help")?),
             )
             .map_err(worker_failure)?;
-            client.revoke_worker(&node).await.map_err(worker_failure)
+            client.revoke_worker(&node).await.map_err(worker_failure)?;
+            let origin = explicit_origin()?.origin().ascii_serialization();
+            azami_cli::WorkerRegistrationStatus::Revoked
+                .write(io::stdout().lock(), json, language, &node, &origin)
+                .map_err(Failure::OutputFailed)
         }
         WorkerCommand::Start => {
             let timing = timing()?;
@@ -1837,22 +1859,31 @@ fn apply_saved_worker_origin<'a>(
     Ok(())
 }
 
-fn input_credential() -> Result<SecretString, Failure> {
-    read_credential(io::stdin().lock())
+fn input_credential(next_command: &'static str) -> Result<SecretString, Failure> {
+    read_credential(io::stdin().lock(), next_command)
 }
 
-fn read_credential(input: impl io::BufRead) -> Result<SecretString, Failure> {
-    let mut secret = String::new();
+fn read_credential(
+    input: impl io::BufRead,
+    next_command: &'static str,
+) -> Result<SecretString, Failure> {
+    let mut secret = zeroize::Zeroizing::new(String::new());
     input
         .take(4_097)
         .read_line(&mut secret)
         .map_err(worker_config_failure)?;
-    let size = secret.trim_end_matches(['\r', '\n']).len();
-    secret.truncate(size);
-    if secret.is_empty() || secret.len() > 4_096 {
+    validate_credential(&secret, next_command)
+}
+
+fn validate_credential(input: &str, next_command: &'static str) -> Result<SecretString, Failure> {
+    let input = input.trim_end_matches(['\r', '\n']);
+    if input.trim().is_empty() {
+        return Err(Failure::EmptyWorkerInput { next_command });
+    }
+    if input.len() > 4_096 {
         return Err(worker_failure(ClientError::AuthenticationFailed));
     }
-    Ok(SecretString::from(secret))
+    Ok(SecretString::from(input))
 }
 
 fn worker_shutdown() -> Result<impl Future<Output = ()>, Failure> {
