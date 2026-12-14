@@ -34,7 +34,8 @@ cli-command-close = 結果を受理して Task を閉じます。
 cli-command-cancel = Task を取り消し、通知を登録します。ツールの停止や即時の確認を保証しません。
 cli-command-reports = Task の報告を 1 ページ読み取ります。
 cli-option-page-token = 前のページが返したトークンで続きを読み取ります。
-cli-option-page-size = 1 ページの報告の上限を指定します。0 はサーバーの既定値です。
+cli-option-page-size = 1ページの報告の最大件数。0 はサーバーの既定値です。
+cli-option-team-page-size = 1ページの件数（1〜100、既定値50）。
 cli-task-reports-empty = 報告は記録されていません。
 cli-task-report-kind-progress = 進捗
 cli-task-report-kind-result = 結果
@@ -49,7 +50,7 @@ cli-task-cancellation = Task { $id } は取り消されました。理由は「{
 cli-task-canceled = Task { $id } を取り消しました（command { $command }）。
 cli-error-ledger-contains-secret = 台帳へ書き込む前に入力から認証情報を取り除いてください。
 cli-error-task-already-closed = この Task はすでに閉じられています。
-cli-error-task-not-found = 選択した Run にこの Task が見つかりません。
+cli-error-task-not-found = 選択した Team にこの Task が見つかりません。
 cli-error-task-result-required = coordinator がこの Task を閉じるには、担当 Member が結果を記録する必要があります。
 cli-command-inbox = 届いた Task の通知を1ページ読み取ります。
 cli-option-as-member = ローカルの Worker が検証する Member を指定します。
@@ -73,7 +74,7 @@ cli-reported = Report { $id } を記録しました（command { $command }）。
 cli-inbox-more = 続きは --after={ $after } を指定してください。
 cli-inbox-allowed-paths = 作業可能なパス:
 cli-inbox-acceptance = 受け入れ条件:
-cli-command-status = Run の現在の状態を表示します。
+cli-command-status = Team の現在の状態を表示します。
 cli-command-abandon-input = 結果が不明な Delivery の入力を記録します。入力許可の有効期間と猶予期間の満了後に実行できます。
 cli-option-delivery = Delivery を ID で指定します。
 cli-option-reason = 入力の結果が不明なままである理由を記録します。
@@ -93,7 +94,7 @@ cli-receipt-source = { $source ->
    *[other] 不明な記録元
     }
 cli-delivery-receipt = Delivery { $delivery } の Receipt { $event } は { cli-receipt-stage }（{ cli-receipt-source }）です。
-cli-status-late-receipt = Delivery { $delivery } の Receipt { $event } は Run 終了後に記録されました。{ cli-receipt-stage }（{ cli-receipt-source }）。
+cli-status-late-receipt = Delivery { $delivery } の Receipt { $event } は Team 終了後に記録されました。{ cli-receipt-stage }（{ cli-receipt-source }）。
 cli-delivery-reason = { $reason ->
     [input_outcome_unknown] 入力結果が不明です
     [invalid_identity] 元の Delivery の識別枠が無効です
@@ -140,11 +141,11 @@ cli-delivery-payload-size-guidance = 担当 Member は inbox で元の Task を�
 cli-delivery-payload-size-inbox = inbox の使い方は { $command } で確認できます。
 cli-delivery-abandoned = Task { $assignment } の Delivery { $delivery } の入力は放棄されました。{ cli-delivery-reason }。記録理由は「{ $detail }」です。
 cli-delivery-non-submission = { cli-delivery-route } 経由の入力は送信されませんでした。{ cli-delivery-non-submission-reason }。
-cli-command-run = Run を操作します。
+cli-command-run = Team を操作します。
 cli-command-panes = 配席を決める前に、観測済みのペインを一覧表示します。
-cli-command-start = Run を初期配席とともに開始します。
-cli-command-seat = Run に配席計画をまとめて適用します。
-cli-command-end = 終了条件を満たした Run を終了します。
+cli-command-start = Team を初期配席とともに開始します。
+cli-command-seat = Team に配席計画をまとめて適用します。
+cli-command-end = 終了条件を満たした Team を終了します。
 cli-option-formation = この TOML ファイルから Formation 定義を読み込みます。
 cli-option-seats = 現在のペインの一意なラベルを完全一致で指定し、Role に Member を配席します。追加する席ごとに指定します。
 cli-option-vacate = Role に配席されている Member の席を外します。外す席ごとに指定します。
@@ -168,14 +169,13 @@ cli-example =
     Herdr と hooks の準備は docs/getting-started.md を参照してください。
 cli-example-task-create =
     使用例:
-      azami task create --team run-1 --member reviewer \
+      azami task create --team team-id --member member-2 \
         --summary "パッチをレビューする" --acceptance "変更した全ファイルを確認する" \
         --acceptance "指摘事項を報告する" --command-id assign-review-1
-      azami task read --help
-cli-example-status = 例: azami team show --team run-1
+cli-example-status = 例: azami team show --team team-id
 
     使用例:
-      azami team show --team run-1
+      azami team show --team team-id
 
 picker-new-run = { $formation }を開始
 picker-active-run = { $formation } · { $time }
@@ -367,11 +367,11 @@ cli-command-install-hooks = Claude Code と Codex に Delivery の Receipt を�
 
 cli-command-create = Member に範囲を決めた Task を割り当てます。
 
-cli-command-member = 現在の Member の席を確認します。
+cli-command-member = Team の Member を確認し、配席を管理します。
 cli-command-current = 現在のローカルペインの有効な席を調べます。
 cli-member-current-empty = 有効な席がありません。Operatorまたは司令塔にこのagentの配席を依頼し、azami member show で再確認してください。Operatorのtokenを取得しないでください。
-cli-member-current-one = 有効な席が1つあります。表示されたstatusコマンドで確認してください。後続の操作では席を再検証します。
-cli-member-current-many = 有効な席が複数あります。次の操作ではRunとMemberを明示して選んでください。席は自動選択していません。
+cli-member-current-one = 有効な席が1つあります。後続の操作では席を再検証します。
+cli-member-current-many = 複数の席があります。対象の Team は --team で選び、目的の窓から実行してください。
 cli-error-service-recovery-required = ファイルを { $path } に残しました。安全な削除または復元を完了できませんでした。残したファイルと元の場所を確認してからやり直してください。
 
 cli-service-retained = 退避して残したファイル
@@ -420,18 +420,7 @@ cli-error-member-selection-ambiguous = 一致する席が複数あります。az
 cli-member-added = Member を { $count } 人追加しました。
 cli-error-member-add-role-unavailable = 既存の空いている Role だけに追加できます。選択した Team を確認し、空いている Role を選んでください。席の置き換えや別の Team の開始はしません。
 
-cli-example-run-seat =
-    追加: --add ROLE@LABEL ... は空いた Role だけに、自動生成した Member ID で追加します。Role の名前は Run を始めたときの Formation で確認してください。pane list は窓の label の一覧で、Role の一覧ではありません:
-      azami pane list
-    identity_pending なら、その窓で 1 回やり取りしてから一覧を見直します。例の名前を置き換えて実行してください:
-      azami member add helper-1@work-a helper-2@work-b helper-3@work-c helper-4@work-d
-    入れ替え: 未完了の Task がある席は外せず、前の Member ID は使い直せません。Task の引継ぎや会話の復旧ではありません:
-      azami member add review --seat review=new-reviewer@review-pane
-    外すだけ:
-      azami member add review
-    --add は --seat、--vacate、--reseat と併用できません。--reseat は現在の Member と session を別の Role に移します。
-    Operator 用です。複数の Run に席がある場合は、各コマンドに --team '[RUN ID]' を付けてください。
-cli-option-add = 空いた Role だけに、自動生成した Member ID で追加します。ROLE@LABEL を複数指定できます。--seat、--vacate、--reseat とは併用できません。
+cli-option-add = 空いた Role だけに、自動生成した Member ID で追加します。ROLE@LABEL を複数指定できます。
 
 cli-service-codex = Codex の場所（保存済みの service 環境）
 cli-service-saved-path = 保存済みの PATH を使います。変更するには azami worker uninstall の後、使いたい端末で azami worker install を実行してください。
@@ -447,7 +436,7 @@ cli-error-team-ended = この Team はすでに終了しています。
 cli-error-team-has-open-tasks = Team を終了する前に、未完了の Task に対処してください。
 
 cli-run-members-self = 以下は自分の分だけ（集計の公開範囲は従来どおり）
-cli-run-members-all = 以下はこのRunのMember全員
+cli-run-members-all = 以下はこのTeamのMember全員
 cli-run-members-unavailable = Memberの概要は利用できません
 cli-run-members-role = Role
 cli-run-members-window = 窓
@@ -475,7 +464,7 @@ cli-delivery-recovery = Task { $task }: Delivery { $delivery }、試行 { $attem
     }。理由: { cli-delivery-reason }（{ $reason }）。次回確認（Unix ms、— は予定なし）: { $next }。
 cli-recovery-more-in-inbox = 続きの復旧状況は、ページ分割された inbox で確認できます。
 
-worker-task-cancellation = Run: { $run } | メンバー: { $member } | 取り消した Azami の Task: { $task }
+worker-task-cancellation = Team: { $run } | メンバー: { $member } | 取り消した Azami の Task: { $task }
     この Task は取り消されました。この Task の作業や Report は不要です。許可済みの後続の仕事はそのままです。現在の仕事を確認: { $inbox }
     この通知は実行中のツールを停止したり変更を巻き戻したりしません。理由:
 
@@ -492,7 +481,7 @@ cli-command-team = Team を管理します。
 
 cli-command-team-create = Team を初期配席とともに作ります。
 
-cli-command-team-show = Team の現在の状態を表示します。
+cli-command-team-show = Team の状態と、閲覧できる Member ごとの未完了 Task ID を確認します。
 
 cli-command-team-close = 対象を明示し、終了条件を満たした Team を終えます。
 
@@ -506,17 +495,17 @@ cli-command-member-list = 選んだ Team の、見る権限がある Member を�
 
 cli-command-member-add = 空いた Role に Member をまとめて足します。Role 名は Team 作成時の Formation で確認します。pane list は窓の一覧で、Role の一覧ではありません。
 
-cli-command-member-delete = 明示した Member をまとめて外します。未完了の Task がある席は外せず、前の Member ID は再利用できません。Task の引継ぎや会話の復旧ではありません。
+cli-command-member-delete = 明示した席をまとめて外し、すべての記録を残します。未完了の Task がある席は外せず、以前の Member ID は再利用できません。
 
 cli-command-member-move = ROLE=MEMBER で同じ Member とセッションをまとめて移します。未完了の Task があれば移せません。Task の引継ぎや会話の復旧ではありません。
 
 cli-command-task-create = Member に範囲を決めた Task を割り当てます。宛先は必ず指定します。
 
-cli-command-task-write = 標準入力から途中経過や結果を記録します。--kind は必須。--task の省略は自分が持つ未完了の仕事が1つだけの場合です。
+cli-command-task-write = 標準入力から --kind progress|result を記録します。--task の省略は自分が持つ未完了の仕事が1つだけの場合です。
 
 cli-command-task-read = 報告の本文を読みます。--task の省略は自分が持つ未完了の仕事が1つだけの場合です。
 
-cli-command-task-list = 自分に割り当てられた仕事と取り消しの知らせを読みます。他の人の一覧ではありません。
+cli-command-task-list = 自分への依頼、作業可能なパス、受け入れ条件、取り消しの知らせを読みます。
 
 cli-command-task-close = 結果を受理し、明示した Task を閉じます。
 
@@ -524,13 +513,12 @@ cli-command-task-cancel = 明示した Task を取り消し、理由を記録し
 
 cli-command-task-wait = 明示した Task を待ちます。--after には --progress が必要で、Result は隠れません。
 
-cli-example-member-add = 窓の label は azami pane list で確認します（席からは --operator を付けません）。identity_pending ならその窓で1回やり取りしてから見直します。
+cli-example-member-add = 窓の label は azami pane list で確認します（席からは --operator を付けません）。identity_pending ならその窓の人に1ターン終えてもらってから見直します。
     例:
-      azami member add helper-1@work-a helper-2@work-b helper-3@work-c helper-4@work-d --team run-1
+      azami member add helper-1@work-a helper-2@work-b helper-3@work-c helper-4@work-d --team team-id
 
 cli-root-short =
     人が入れる・整えるとき: azami help setup
-    詳しいオプションと案内: azami --help
     版: -v, --version
 
     エージェントの方へ
@@ -546,7 +534,7 @@ cli-root-long =
     仕事の報告
       task write は --kind progress または --kind result が必須。本文は標準入力。
       質問・行き詰まりはprogress。task waitの既定はResultのみ。途中報告には --progress。
-      task readで報告の本文、task listで自分に届いた仕事と取り消しを読む。
+      task readで報告の本文、task list で自分への依頼、作業可能なパス、受け入れ条件と取り消しを読む。
     仕事が見当たらないとき
       task list → member show → team showで未読、席、取り消しを確認。
       確認できなければ司令塔に相談し、Operatorの資格情報は探さない。
@@ -586,4 +574,16 @@ cli-agent-footer =
       席が分からないとき: azami member show
       対応するskillを読み込み済みなら、読み直す必要はありません。
 
-cli-error-explicit-team-seat-unavailable = 指定した Team に現在の席がありません。元の Team が終了している場合、席からは打ち直せません。記録は席から azami team show --team TEAM、その Team の管理者は azami team show --operator --team TEAM で確認してください。
+cli-error-explicit-team-seat-unavailable = 一致する現在の席がありません。元の Team が終了している場合は管理者に azami team show --operator --team TEAM_ID で記録の確認を頼んでください。TEAM_ID には元の Team ID を指定します。
+
+cli-error-missing-target = { $flag } に空でない対象を指定してください。
+
+cli-error-conflicting-target = 位置引数と { $flag } の対象が一致していません。
+
+cli-error-task-create-stdin-not-supported = Task の詳細は --summary に書き、標準入力は空にしてください。
+
+cli-option-team = Team を ID で選びます。
+
+cli-option-move-entry = ROLE=MEMBER の形で Member を移動先の Role に移します。
+
+cli-error-reserved-member-id = Member ID の self と coordinator は大文字と小文字にかかわらず予約されています。別の ID を指定してください。

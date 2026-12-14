@@ -774,8 +774,13 @@ fn render_status(
 /// Select the logical Member context that the Worker must verify.
 #[derive(Args, Clone, Debug, Serialize)]
 pub struct MemberArgs {
-    /// Select the Run by its ID.
-    #[arg(long = "team", default_value = "", hide_default_value = true)]
+    /// Select the Team by its ID.
+    #[arg(
+        long = "team",
+        value_name = "TEAM",
+        default_value = "",
+        hide_default_value = true
+    )]
     pub run: String,
     /// Select a Member context verified by the local Worker.
     #[arg(skip)]
@@ -791,7 +796,7 @@ impl MemberArgs {
 #[derive(Args)]
 // clap leaves a generated group empty when it contains flattened arguments.
 // Keep the flattened actor fields represented in the argument group.
-#[group(args = ["run", "member", "member_option", "summary", "touching", "acceptance", "command_id"])]
+#[group(args = ["run", "member", "member_option", "summary", "touching", "acceptance", "command_id"], id = "create_args")]
 pub struct CreateTaskArgs {
     #[command(flatten)]
     pub actor: MemberArgs,
@@ -1101,8 +1106,13 @@ pub struct CancelArgs {
     /// Select the same target using a named option.
     #[arg(long = "task", value_name = "TASK")]
     task_option: Option<String>,
-    /// Select the Run by its ID.
-    #[arg(long = "team", default_value = "", hide_default_value = true)]
+    /// Select the Team by its ID.
+    #[arg(
+        long = "team",
+        value_name = "TEAM",
+        default_value = "",
+        hide_default_value = true
+    )]
     run: String,
     /// Act through the verified coordinator seat.
     #[arg(skip)]
@@ -1110,10 +1120,14 @@ pub struct CancelArgs {
     #[arg(long)]
     operator: bool,
     /// Record why the Task is canceled.
-    #[arg(long = "reason", id = "cancel_reason", value_parser = nonblank_reason)]
+    #[arg(long = "reason", id = "cancel_reason", value_name = "REASON", value_parser = nonblank_reason)]
     reason: String,
     /// Use a caller-chosen command ID. Reuse it for the same cancellation.
-    #[arg(long = "command-id", id = "cancel_command_id")]
+    #[arg(
+        long = "command-id",
+        id = "cancel_command_id",
+        value_name = "COMMAND_ID"
+    )]
     command_id: Option<String>,
 }
 
@@ -1393,10 +1407,6 @@ fn write_recorded_command_result(
 
 #[derive(Clone, Args)]
 pub struct InboxArgs {
-    #[arg(value_name = "MEMBER")]
-    member_positional: Option<String>,
-    #[arg(long)]
-    member: Option<String>,
     #[command(flatten)]
     pub actor: MemberArgs,
     /// Continue after the sequence returned by the previous page.
@@ -1405,16 +1415,6 @@ pub struct InboxArgs {
 }
 
 impl InboxArgs {
-    pub(crate) fn normalize_target(&mut self) -> Result<(), Failure> {
-        if let (Some(a), Some(b)) = (&self.member, &self.member_positional)
-            && a != b
-        {
-            return Err(Failure::InvalidArguments);
-        }
-        self.member = self.member.take().or(self.member_positional.take());
-        Ok(())
-    }
-
     pub async fn execute(
         self,
         client: &Client,
@@ -1422,15 +1422,6 @@ impl InboxArgs {
         json: bool,
         language: Language,
     ) -> Result<(), Failure> {
-        if self
-            .member
-            .as_deref()
-            .is_some_and(|target| target != "self" && target != self.actor.as_member)
-        {
-            return Err(Failure::MemberConnection(
-                ClientError::MemberCredentialRejected,
-            ));
-        }
         let command = format!(
             "azami task list --team={} --after={}",
             quote_shell_word(&self.actor.run),
@@ -1791,6 +1782,9 @@ pub struct SeatSelection {
     label: String,
 }
 
+pub(crate) const RESERVED_MEMBER_ID: &str =
+    "Member ID self or coordinator is reserved; choose another Member ID";
+
 impl FromStr for SeatSelection {
     type Err = &'static str;
 
@@ -1804,8 +1798,8 @@ impl FromStr for SeatSelection {
         {
             return Err(invalid);
         }
-        if matches!(member, "self" | "coordinator") {
-            return Err("Member ID self or coordinator is reserved; choose another Member ID");
+        if member.eq_ignore_ascii_case("self") || member.eq_ignore_ascii_case("coordinator") {
+            return Err(RESERVED_MEMBER_ID);
         }
         Ok(Self {
             role: role.into(),
@@ -1918,8 +1912,8 @@ pub enum RunSubcommand {
     /// Inspect the current state of a Team.
     #[command(name = "show")]
     Status {
-        /// Select the Run by its ID.
-        #[arg(long = "team")]
+        /// Select the Team by its ID.
+        #[arg(long = "team", value_name = "TEAM")]
         run: Option<String>,
         /// Select the Team using its positional spelling.
         #[arg(value_name = "TEAM")]
@@ -1934,8 +1928,8 @@ pub enum RunSubcommand {
     /// Create a Team with its initial seating.
     #[command(name = "create")]
     Start {
-        /// Select the source Run for an explicit Member follow-on.
-        #[arg(long = "team", conflicts_with = "operator")]
+        /// Select the source Team for an explicit Member follow-on.
+        #[arg(long = "team", value_name = "TEAM", conflicts_with = "operator")]
         run: Option<String>,
         /// Act as a verified Member; omit the value to discover the seat.
         #[arg(skip)]
@@ -1956,8 +1950,8 @@ pub enum RunSubcommand {
     /// Internal atomic membership operation; exposed through Member verbs.
     #[command(skip)]
     Seat {
-        /// Select the Run by its ID.
-        #[arg(long = "team")]
+        /// Select the Team by its ID.
+        #[arg(long = "team", value_name = "TEAM")]
         run: Option<String>,
         /// Act as a verified Member; omit the value to discover the seat.
         #[arg(skip)]
@@ -1988,8 +1982,13 @@ pub enum RunSubcommand {
     /// Record an unknown Delivery input outcome after its lease and grace period expire.
     #[command(hide = true)]
     AbandonInput {
-        /// Select the Run by its ID.
-        #[arg(long = "team", default_value = "", hide_default_value = true)]
+        /// Select the Team by its ID.
+        #[arg(
+            long = "team",
+            value_name = "TEAM",
+            default_value = "",
+            hide_default_value = true
+        )]
         run: String,
         /// Select the Team using its positional spelling.
         #[arg(value_name = "TEAM")]
@@ -2004,14 +2003,19 @@ pub enum RunSubcommand {
         #[arg(long, value_parser = nonblank_reason)]
         reason: String,
         /// Use a caller-chosen command ID.
-        #[arg(long = "command-id", id = "abandon_input_command_id", required = true)]
+        #[arg(
+            long = "command-id",
+            id = "abandon_input_command_id",
+            value_name = "COMMAND_ID",
+            required = true
+        )]
         command_id: Option<String>,
     },
     /// Close a Team that satisfies the lifecycle's closure conditions.
     #[command(name = "close")]
     End {
-        /// Select the Run by its ID.
-        #[arg(long = "team")]
+        /// Select the Team by its ID.
+        #[arg(long = "team", value_name = "TEAM")]
         run: Option<String>,
         /// Select the Team using its positional spelling.
         #[arg(value_name = "TEAM")]

@@ -1,6 +1,7 @@
 //! Minimal active Team directory; names are deliberately absent in Stage 1.
 use crate::Failure;
 use clap::Args;
+use serde::Serialize;
 use std::io::Write;
 
 #[derive(Debug, Args)]
@@ -9,6 +10,7 @@ pub struct ListArgs {
     pub machine: Option<String>,
     #[arg(long)]
     pub operator: bool,
+    /// Teams per page (1–100, default 50).
     #[arg(long, default_value_t = 50, value_parser = clap::value_parser!(u32).range(1..=100))]
     pub page_size: u32,
     #[arg(long, default_value = "", hide_default_value = true)]
@@ -31,9 +33,34 @@ pub async fn write(
         })
         .await
         .map_err(Failure::OperatorConnection)?;
-    let rows: Vec<_> = result.teams.iter().map(|team| serde_json::json!({"team_id":team.team_id,"coordinator_node_id":team.coordinator_node_id})).collect();
     if json {
-        return crate::write_json(output, &serde_json::json!({"result":{"teams":rows,"next_page_token":result.next_page_token},"actor":actor})).map_err(Failure::OutputFailed);
+        #[derive(Serialize)]
+        struct Row<'a> {
+            team_id: &'a str,
+            team_name: Option<&'a str>,
+            formation_display_name: Option<&'a str>,
+            coordinator_node_name: Option<&'a str>,
+            coordinator_node_id: Option<&'a str>,
+        }
+        let rows: Vec<_> = result
+            .teams
+            .iter()
+            .map(|team| Row {
+                team_id: &team.team_id,
+                team_name: None,
+                formation_display_name: None,
+                coordinator_node_name: None,
+                coordinator_node_id: team.coordinator_node_id.as_deref(),
+            })
+            .collect();
+        return crate::write_json(
+            output,
+            &serde_json::json!({
+                "result": {"teams": rows, "next_page_token": result.next_page_token},
+                "actor": actor
+            }),
+        )
+        .map_err(Failure::OutputFailed);
     }
     writeln!(
         output,

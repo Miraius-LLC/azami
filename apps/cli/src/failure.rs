@@ -12,6 +12,21 @@ use crate::output::product_message;
 #[derive(Debug, Error)]
 #[error("{}", self.report().message)]
 pub enum Failure {
+    #[error("Member IDs self and coordinator are reserved.")]
+    ReservedMemberId,
+    #[error("Provide a nonempty target using {flag}.")]
+    MissingTarget {
+        flag: &'static str,
+        help: String,
+    },
+    #[error("The positional target conflicts with {flag}.")]
+    ConflictingTarget {
+        flag: &'static str,
+        help: String,
+    },
+    #[error("Task creation accepts its details in --summary.")]
+    TaskCreateInput,
+
     #[error("No active Member seat matches the specified Team.")]
     ExplicitTeamSeatUnavailable,
     MemberSelection(#[from] crate::member_selection::SelectionError),
@@ -298,12 +313,21 @@ impl Failure {
             return report;
         }
         let (code, retry_safe, next_command, exit_code) = match self {
+            Self::MissingTarget { help, .. } => ("missing_target", false, help.as_str(), 2),
+            Self::ConflictingTarget { help, .. } => ("conflicting_target", false, help.as_str(), 2),
+            Self::ReservedMemberId => ("reserved_member_id", false, "azami team create --help", 2),
+            Self::TaskCreateInput => (
+                "task_create_stdin_not_supported",
+                false,
+                "azami task create --help",
+                2,
+            ),
             Self::TaskSelection(error) => (error.code(), false, "azami task list", 2),
             Self::MemberSelection(error) => (error.code(), false, "azami member show", 2),
             Self::ExplicitTeamSeatUnavailable => (
                 "member_selection_no_match",
                 false,
-                "azami team show --help",
+                "azami team show --operator --help",
                 2,
             ),
             Self::TaskWaitContext { .. }
@@ -716,6 +740,14 @@ impl Failure {
 
     fn contextual_message(&self) -> Option<(&'static str, Vec<(&'static str, MessageValue<'_>)>)> {
         match self {
+            Self::MissingTarget { flag, .. } => Some((
+                "cli-error-missing-target",
+                vec![("flag", MessageValue::Text(flag))],
+            )),
+            Self::ConflictingTarget { flag, .. } => Some((
+                "cli-error-conflicting-target",
+                vec![("flag", MessageValue::Text(flag))],
+            )),
             Self::Service(ServiceFailure::RecoveryRequired { path }) => Some((
                 "cli-error-service-recovery-required",
                 vec![("path", MessageValue::Text(path))],

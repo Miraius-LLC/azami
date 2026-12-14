@@ -86,7 +86,7 @@ struct Cli {
 pub enum Command {
     /// Show detailed object help or human setup guidance.
     Help {
-        #[arg(value_parser = ["team", "teams", "member", "members", "task", "tasks", "pane", "panes", "skills", "server", "worker", "hooks", "config", "setup"])]
+        #[arg(value_parser = help::topic_parser())]
         topic: Option<String>,
     },
     /// Discover the current local Member seats.
@@ -315,22 +315,35 @@ fn parse_invocation(args: Vec<OsString>) -> ParsedInvocation {
     let parsed = (flag.is_ok() && !misplaced).then(|| {
         help::command(language)
             .try_get_matches_from(&args)
-            .and_then(|matches| Cli::from_arg_matches(&matches))
+            .and_then(|matches| Cli::from_arg_matches(&matches).map(|cli| (cli, matches)))
     });
     let (json, command) = match parsed {
-        Some(Ok(Cli {
-            command: Command::Help { topic },
-            ..
-        })) => {
+        Some(Ok((
+            Cli {
+                command: Command::Help { topic },
+                ..
+            },
+            _,
+        ))) => {
             print!("{}", help::topic(language, topic.as_deref()));
             (false, Ok(None))
         }
-        Some(Ok(cli)) => (cli.json, validate_command(cli.command).map(Some)),
+        Some(Ok((cli, matches))) => (
+            cli.json,
+            validate_targets(&matches)
+                .and_then(|()| validate_command(cli.command))
+                .map(Some),
+        ),
         Some(Err(output)) if !output.use_stderr() => {
             let _ = output.print();
             (false, Ok(None))
         }
         error => {
+            let reserved_member = error
+                .as_ref()
+                .and_then(|result| result.as_ref().err())
+                .and_then(std::error::Error::source)
+                .is_some_and(|source| source.to_string() == formation::RESERVED_MEMBER_ID);
             let detail = match error {
                 Some(Err(error)) => {
                     diagnostics::parse(&error, &args, &help::command(Language::English))
@@ -343,9 +356,20 @@ fn parse_invocation(args: Vec<OsString>) -> ParsedInvocation {
             });
             (
                 json,
-                Err(detail.map_or(Failure::InvalidArguments, |detail| {
-                    Failure::ParseArguments(Box::new(detail))
-                })),
+                Err(if reserved_member {
+                    Failure::ReservedMemberId
+                } else {
+                    detail.map_or(Failure::InvalidArguments, |detail| {
+                        if let Some(flag) = detail.missing_target {
+                            Failure::MissingTarget {
+                                flag,
+                                help: detail.help,
+                            }
+                        } else {
+                            Failure::ParseArguments(Box::new(detail))
+                        }
+                    })
+                }),
             )
         }
     };
@@ -376,6 +400,97 @@ fn leading_language(args: &[OsString]) -> (Result<Option<&OsStr>, Failure>, &[Os
     }
 }
 
+// Inspect explicit inputs before defaults are normalized to the internal empty
+// sentinel. Argument names come from the canonical command tree, never argv.
+fn validate_targets(matches: &clap::ArgMatches) -> Result<(), Failure> {
+    use clap::parser::ValueSource;
+    let Some((object, object_args)) = matches.subcommand() else {
+        return Ok(());
+    };
+    let Some((verb, args)) = object_args.subcommand() else {
+        return Ok(());
+    };
+    let help = || format!("azami {object} {verb} --help");
+    let raw = |id| {
+        args.ids()
+            .any(|present| present.as_str() == id)
+            .then(|| args.value_source(id))
+            .flatten()
+            .filter(|source| *source == ValueSource::CommandLine)
+            .and_then(|_| args.get_raw(id))
+    };
+    let positional = if (object, verb) == ("member", "list") {
+        "positional"
+    } else {
+        "team_positional"
+    };
+    let team = ["run", "team", positional];
+    let task = ["task", "tasks", "task_option"];
+    let member: &[&str] = match (object, verb) {
+        ("member", "show") => &["positional", "member"],
+        ("member", "delete") => &["entries", "member"],
+        _ => &["member", "member_option"],
+    };
+    let operator = args.try_get_one::<bool>("operator").ok().flatten() == Some(&true);
+    let operator_needs_team = operator
+        && matches!(
+            (object, verb),
+            ("team", "show")
+                | ("member", "show" | "list" | "add" | "delete" | "move")
+                | ("task", "cancel")
+        );
+    let selectors: &[(&str, &[&str], bool)] = &[
+        ("--team", team.as_slice(), operator_needs_team),
+        ("--task", task.as_slice(), false),
+        (
+            "--member",
+            member,
+            operator && (object, verb) == ("member", "show"),
+        ),
+        (
+            "--add",
+            if (object, verb) == ("member", "add") {
+                &["entries", "add"]
+            } else {
+                &[]
+            },
+            false,
+        ),
+        (
+            "--move",
+            if (object, verb) == ("member", "move") {
+                &["entries", "moves"]
+            } else {
+                &[]
+            },
+            false,
+        ),
+    ];
+    for &(flag, ids, required) in selectors {
+        let supplied: Vec<Vec<_>> = ids
+            .iter()
+            .filter_map(|id| raw(id).map(Iterator::collect))
+            .collect();
+        if (supplied.is_empty() && required)
+            || supplied
+                .iter()
+                .flatten()
+                .any(|value| value.to_str().is_some_and(|value| value.trim().is_empty()))
+        {
+            return Err(Failure::MissingTarget { flag, help: help() });
+        }
+        let symbolic_show = (object, verb, flag) == ("member", "show", "--member")
+            && supplied
+                .iter()
+                .flatten()
+                .any(|value| *value == "self" || *value == "coordinator");
+        if supplied.windows(2).any(|pair| pair[0] != pair[1]) && !symbolic_show {
+            return Err(Failure::ConflictingTarget { flag, help: help() });
+        }
+    }
+    Ok(())
+}
+
 fn validate_command(mut command: Command) -> Result<Command, Failure> {
     command = match command {
         Command::Member(member_current::MemberCommand::Add(args)) => Command::Run {
@@ -397,7 +512,6 @@ fn validate_command(mut command: Command) -> Result<Command, Failure> {
         Command::Member(member_current::MemberCommand::List(args)) => args.normalize()?,
         Command::Task(TaskCommand::Create(args)) => args.normalize_target()?,
         Command::Task(TaskCommand::Write(args)) => args.normalize_target()?,
-        Command::Task(TaskCommand::List(args)) => args.normalize_target()?,
         Command::Task(TaskCommand::Close(args)) => args.normalize_target()?,
         Command::Task(TaskCommand::Cancel(args)) => args.normalize_target()?,
         Command::Task(TaskCommand::Reports(args)) => args.normalize_target()?,
@@ -855,9 +969,9 @@ mod tests {
                 assert!(text.contains(required), "{text}");
             }
             assert!(text.contains(if language == Language::Japanese {
-                "1回やり取り"
+                "1ターン終えて"
             } else {
-                "exchange one message"
+                "complete one turn"
             }));
             let commands: Vec<_> = text
                 .lines()

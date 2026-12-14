@@ -212,9 +212,7 @@ async fn resolve_member_selection(
             Failure::SelectedActor {
                 mode: "member",
                 error: Box::new(
-                    if !actor.run.is_empty()
-                        && error == azami_cli::member_selection::SelectionError::NoMatch
-                    {
+                    if error == azami_cli::member_selection::SelectionError::NoMatch {
                         Failure::ExplicitTeamSeatUnavailable
                     } else {
                         Failure::MemberSelection(error)
@@ -226,12 +224,32 @@ async fn resolve_member_selection(
     Ok(())
 }
 
+fn reject_task_create_input() -> Result<(), Failure> {
+    use std::io::{IsTerminal as _, Read as _};
+    let stdin = io::stdin();
+    if !stdin.is_terminal() {
+        let mut byte = [0];
+        if stdin
+            .lock()
+            .read(&mut byte)
+            .map_err(|_| Failure::TaskCreateInput)?
+            != 0
+        {
+            return Err(Failure::TaskCreateInput);
+        }
+    }
+    Ok(())
+}
+
 async fn run(
     mut command: Command,
     json: bool,
     language: Language,
     language_option: Option<OsString>,
 ) -> Result<(), Failure> {
+    if matches!(command, Command::Task(TaskCommand::Create(_))) {
+        reject_task_create_input()?;
+    }
     command = match command {
         Command::Task(TaskCommand::List(args)) => {
             return run_scoped_read(Some(args), None, json, language).await;
@@ -827,7 +845,10 @@ async fn write_member_contexts(
                 .map(|row| &row.member_id)
                 .ne(other.members.iter().map(|row| &row.member_id))
             {
-                return Err(classify(Failure::InvalidArguments));
+                return Err(classify(Failure::ConflictingTarget {
+                    flag: "--member",
+                    help: "azami member show --help".into(),
+                }));
             }
         }
         let mut bytes = Vec::new();

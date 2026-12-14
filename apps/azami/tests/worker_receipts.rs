@@ -522,10 +522,10 @@ async fn verify_oversized_codex_payload(database_url: Option<&str>) {
                 let output: serde_json::Value = serde_json::from_str(&text).unwrap();
                 output["result"]["latest_delivery_deferral"].to_string()
             } else {
-                text.split("Below: all seated Members in this Run")
+                text.split("Below: all seated Members in this Team")
                     .next()
                     .unwrap()
-                    .split("以下はこのRunのMember全員")
+                    .split("以下はこのTeamのMember全員")
                     .next()
                     .unwrap()
                     .to_owned()

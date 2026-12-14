@@ -55,7 +55,7 @@ fn zero_one_many_and_language_independent_json() {
         let (english, japanese) = match seats.len() {
             0 => ("No active seat", "有効な席がありません"),
             1 => ("One active seat", "有効な席が1つ"),
-            _ => ("Multiple active seats", "有効な席が複数"),
+            _ => ("Several seats", "複数の席"),
         };
         assert!(en.contains(english), "{en}");
         assert!(ja.contains(japanese), "{ja}");

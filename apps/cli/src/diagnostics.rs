@@ -48,6 +48,7 @@ pub struct ParseDiagnostic {
     pub(crate) help: String,
     candidates: Vec<String>,
     value_option: Option<String>,
+    pub(crate) missing_target: Option<&'static str>,
     numeric_range: Option<(String, String)>,
     allowed_values: Vec<String>,
 }
@@ -207,7 +208,27 @@ pub(crate) fn parse(
                 && (numeric_range.is_some() || (pending.is_some() && is_prose(arg)))
         })
         .map(canonical);
+    let missing_target = (kind == ErrorKind::MissingRequiredArgument)
+        .then(|| {
+            strings(error, ContextKind::InvalidArg)
+                .into_iter()
+                .find_map(|value| {
+                    if !value.starts_with('<') || !value.contains('|') {
+                        return None;
+                    }
+                    ["--team", "--member", "--task", "--add", "--move"]
+                        .into_iter()
+                        .find(|flag| {
+                            value.split('|').any(|part| {
+                                part.trim_start_matches('<')
+                                    .starts_with(&format!("{flag} "))
+                            })
+                        })
+                })
+        })
+        .flatten();
     Some(ParseDiagnostic {
+        missing_target,
         detail: Diagnostic {
             reason,
             arguments,

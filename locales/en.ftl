@@ -9,8 +9,8 @@ cli-command-config = Inspect shared configuration.
 cli-command-explain = Show effective public settings and their sources.
     This command explains local CLI settings and repository policy. To trace a Worker or Member provider socket, check AZAMI_WORKER_PROVIDER_SOCKET and the Worker's deployment file. See the configuration guide for the socket lookup order.
     Set client.unary_deadline_ms in the user or system configuration to override the unary deadline. Defaults are 30 seconds for replayable calls and 10 seconds for other calls.
-cli-command-server = Run the central server.
-cli-command-worker = Run the enrolled Node Worker.
+cli-command-server = Start the central server.
+cli-command-worker = Start the enrolled Node Worker.
 cli-command-join = Enroll this Worker using a one-time pairing input from stdin. Terminal input is hidden; paste the input and press Enter. Pipes and files keep first-line input. JSON mode suppresses the prompt.
 cli-command-pairing = Issue a one-time Worker pairing input as an Operator. Read the Client token from stdin; display labeled Node ID and pairing input on terminal stdout, with the next join command on stderr.
 cli-command-revoke = Revoke a Worker registration as an Operator.
@@ -35,6 +35,7 @@ cli-command-cancel = Cancel an open Task and schedule a notice. This does not st
 cli-command-reports = Read one page of reports for a Task.
 cli-option-page-token = Continue with a token returned by the previous page.
 cli-option-page-size = Set the maximum reports per page. Zero uses the server default.
+cli-option-team-page-size = Entries per page (1–100, default 50).
 cli-task-reports-empty = No reports recorded.
 cli-task-report-kind-progress = progress
 cli-task-report-kind-result = result
@@ -49,7 +50,7 @@ cli-task-cancellation = Task { $id } canceled. Reason: { $reason }
 cli-task-canceled = Canceled Task { $id } (command { $command }).
 cli-error-ledger-contains-secret = Remove credentials from the input before writing it to the ledger.
 cli-error-task-already-closed = This Task is already closed.
-cli-error-task-not-found = This Task was not found in the selected Run.
+cli-error-task-not-found = This Task was not found in the selected Team.
 cli-error-task-result-required = The assigned Member must record a result before the coordinator can close this Task.
 cli-command-inbox = Read a page of incoming Task notices.
 cli-option-as-member = Select the Member context verified by the local Worker.
@@ -73,7 +74,7 @@ cli-reported = Recorded Report { $id } (command { $command }).
 cli-inbox-more = Continue with --after={ $after }.
 cli-inbox-allowed-paths = Allowed paths:
 cli-inbox-acceptance = Acceptance criteria:
-cli-command-status = Inspect the current state of a Run.
+cli-command-status = Inspect the current state of a Team.
 cli-command-abandon-input = Record an unknown Delivery input outcome after its lease and grace period expire.
 cli-option-delivery = Select the Delivery by its ID.
 cli-option-reason = Record why the input outcome remains unknown.
@@ -93,7 +94,7 @@ cli-receipt-source = { $source ->
    *[other] unknown source
     }
 cli-delivery-receipt = Receipt { $event } for Delivery { $delivery }: { cli-receipt-stage } ({ cli-receipt-source }).
-cli-status-late-receipt = Receipt { $event } for Delivery { $delivery } was recorded after Run end: { cli-receipt-stage } ({ cli-receipt-source }).
+cli-status-late-receipt = Receipt { $event } for Delivery { $delivery } was recorded after Team end: { cli-receipt-stage } ({ cli-receipt-source }).
 cli-delivery-reason = { $reason ->
     [input_outcome_unknown] the input outcome is unknown
     [invalid_identity] the original Delivery frame is invalid
@@ -134,17 +135,17 @@ cli-delivery-pending-guidance =
     If the outcome is still unresolved, the Operator can record the reason with azami team abandon-input after the input lease and grace period expire.
     If work is still needed, the Assignee can read the same Task with azami task list, do the work manually, and submit azami task write.
 cli-delivery-deferred = Delivery { $delivery } for Task { $assignment } was deferred: { cli-delivery-reason }.
-cli-delivery-check-native-route = Run { $command } to check the target pane and its binding. Check the Worker log for the route rejection.
+cli-delivery-check-native-route = Use { $command } to check the target pane and its binding. Check the Worker log for the route rejection.
 cli-delivery-check-observation = Check the Worker observation and the target pane with { $command }. If the observation is missing or stale, check the Worker and Herdr connection.
 cli-delivery-payload-size-guidance = The assignee can read the original Task in inbox. Shorten the body for future handoffs.
 cli-delivery-payload-size-inbox = See { $command } for inbox usage.
 cli-delivery-abandoned = Input for Delivery { $delivery } (Task { $assignment }) was abandoned: { cli-delivery-reason }. Recorded explanation: { $detail }
 cli-delivery-non-submission = Route: { cli-delivery-route }. Input was not submitted because { cli-delivery-non-submission-reason }.
-cli-command-run = Manage a Run.
+cli-command-run = Manage a Team.
 cli-command-panes = List observed panes before choosing seats.
-cli-command-start = Start a Run with its initial seating.
-cli-command-seat = Apply one seating plan to a Run.
-cli-command-end = End a Run that satisfies the closure conditions.
+cli-command-start = Start a Team with its initial seating.
+cli-command-seat = Apply one seating plan to a Team.
+cli-command-end = End a Team that satisfies the closure conditions.
 cli-option-formation = Read the Formation definition from this TOML file.
 cli-option-seats = Seat a Member in a Role using an exact, unique current pane label. Repeat for each addition.
 cli-option-vacate = Vacate the current Member of a Role. Repeat for each removal.
@@ -168,14 +169,13 @@ cli-example =
     For Herdr and hooks preparation, see docs/getting-started.md.
 cli-example-task-create =
     Examples:
-      azami task create --team run-1 --member reviewer \
+      azami task create --team team-id --member member-2 \
         --summary "Review the patch" --acceptance "Review every changed file" \
         --acceptance "Report findings" --command-id assign-review-1
-      azami task read --help
-cli-example-status = Example: azami team show --team run-1
+cli-example-status = Example: azami team show --team team-id
 
     Example:
-      azami team show --team run-1
+      azami team show --team team-id
 
 picker-new-run = Start { $formation }
 picker-active-run = { $formation } · { $time }
@@ -186,7 +186,7 @@ cli-option-json = Write command results and diagnostics as JSON.
 cli-error-invalid-arguments = Invalid command-line arguments.
 cli-error-invalid-task-command-id = The Task command ID must contain a non-whitespace character and must not contain control characters.
 cli-error-server-failed = The server command failed. Check the server log and reuse the same server settings when following the next command.
--cli-server-repeat-environment = Run it from the same working directory with the original server environment, including AZAMI_DATABASE_URL if it was set.
+-cli-server-repeat-environment = Execute it from the same working directory with the original server environment, including AZAMI_DATABASE_URL if it was set.
 -cli-ledger-deployment-source = Check the effective database_url in the server deployment file selected by --config or AZAMI_CONFIG, and any AZAMI_DATABASE_URL override in the server environment.
 cli-error-ledger-connect-invalid-configuration = The Ledger URL is invalid. { -cli-ledger-deployment-source }
 cli-error-ledger-connect-network-unreachable = The Ledger endpoint is unreachable. Check the network and the host and port in database_url, then retry with the same server settings. { -cli-ledger-deployment-source } { -cli-server-repeat-environment }
@@ -266,7 +266,7 @@ cli-error-member-has-open-tasks = Resolve the Member's open Tasks before vacatin
 cli-error-handover-set-changed = The Tasks to hand over changed. Refresh and confirm the seating plan.
 cli-error-coordinator-role-required = Keep the Coordinator Role occupied in the seating plan.
 
-cli-error-service-manager-unavailable = The login service manager is unavailable. Run this command in your logged-in user session with its service manager available.
+cli-error-service-manager-unavailable = The login service manager is unavailable. Execute this command in your logged-in user session with its service manager available.
 
 cli-error-service-configuration-invalid = The service configuration is invalid. Check absolute executable, configuration, and runtime paths.
 
@@ -348,7 +348,7 @@ cli-pane-seating-stale = Current seating cannot be confirmed from this stale obs
 cli-pane-seating-unknown = Seating readiness and its reason cannot be determined from this observation. Inspect the intended pane, then refresh the pane list.
 cli-pairing-node = Node ID
 cli-pairing-input = Pairing input
-cli-pairing-next = Run on the Worker machine: { $command }
+cli-pairing-next = On the Worker machine: { $command }
     When prompted, paste only the pairing input.
 cli-join-prompt = Paste the pairing input and press Enter (input is hidden):
 
@@ -360,18 +360,18 @@ cli-error-worker-enrollment-interrupted = Worker enrollment was interrupted and 
 cli-heading-advanced = Advanced
 cli-command-pane = Inspect observed panes.
 cli-command-list = List observed panes before choosing seats.
-cli-command-server-start = Run the central server.
-cli-command-worker-start = Run the enrolled Node Worker.
+cli-command-server-start = Start the central server.
+cli-command-worker-start = Start the enrolled Node Worker.
 cli-command-check-ready = Check the loopback readiness endpoint and exit.
 cli-command-install-hooks = Install delivery receipt hooks for Claude Code and Codex.
 
 cli-command-create = Give a Member a bounded Task.
 
-cli-command-member = Inspect the current Member seats.
+cli-command-member = Show and manage Team membership.
 cli-command-current = Discover active seats for the current local pane.
 cli-member-current-empty = No active seat was found. Ask the Operator or coordinator to seat this agent, then run azami member show again. Do not obtain an Operator token.
-cli-member-current-one = One active seat was found. Use its status command; later operations verify the seat again.
-cli-member-current-many = Multiple active seats were found. Select Run and Member explicitly for the next operation; no seat was selected automatically.
+cli-member-current-one = One active seat was found. Later operations verify the seat again.
+cli-member-current-many = Several seats were found. Use --team for the intended Team and run from the intended pane.
 cli-error-service-recovery-required = A file was preserved at { $path }. Safe removal or restoration could not be completed. Inspect the retained file and the original location before retrying.
 
 cli-service-retained = Retained file
@@ -414,24 +414,13 @@ cli-skills-retained = Retained files (not loaded as skills; inspect before manua
 
 cli-skills-cross-device = Skills at { $path } are on a different filesystem from HOME backups. Cross-filesystem installation is unsupported; files were preserved. Use azami skills show.
 
-cli-error-member-selection-no-match = No active seat matches. Run azami member show, then supply --team from the intended seat.
-cli-error-member-selection-ambiguous = Several seats match. Run azami member show and choose the intended Team explicitly with --team.
+cli-error-member-selection-no-match = No active seat matches. Use azami member show, then supply --team from the intended seat.
+cli-error-member-selection-ambiguous = Several seats match. Use azami member show and choose the intended Team explicitly with --team.
 
 cli-member-added = Added { $count } Members.
 cli-error-member-add-role-unavailable = Only existing vacant Roles can be filled. Inspect the selected Team and choose vacant Roles; this command never replaces seats or starts another Team.
 
-cli-example-run-seat =
-    Add: --add ROLE@LABEL ... uses automatic Member IDs and only vacant Roles; check Role names in the Formation used to start the Run. pane list shows window labels, not Roles:
-      azami pane list
-    For identity_pending, complete one interaction in that pane, then list again. Replace the example names before running:
-      azami member add helper-1@work-a helper-2@work-b helper-3@work-c helper-4@work-d
-    Replace: seats with unfinished Tasks cannot be vacated; previous Member IDs cannot be reused. This is not Task handover or conversation recovery:
-      azami member add review --seat review=new-reviewer@review-pane
-    Remove only:
-      azami member add review
-    --add cannot mix with --seat, --vacate or --reseat. --reseat moves a current Member/session between Roles.
-    Without commands use Operator credentials. With multiple Runs, add --team '[RUN ID]' to each command.
-cli-option-add = Add only to vacant Roles, with automatic Member IDs; repeat ROLE@LABEL entries. Cannot combine with --seat, --vacate or --reseat.
+cli-option-add = Add only to vacant Roles, with automatic Member IDs; repeat ROLE@LABEL entries.
 
 cli-service-codex = Codex executable (saved service environment)
 cli-service-saved-path = Uses the saved PATH. To change it, run azami worker uninstall, then azami worker install from the intended terminal.
@@ -447,7 +436,7 @@ cli-error-team-ended = The Team has already ended.
 cli-error-team-has-open-tasks = Resolve the Team's open Tasks before ending it.
 
 cli-run-members-self = Below: your own details only (summary scope is unchanged)
-cli-run-members-all = Below: all seated Members in this Run
+cli-run-members-all = Below: all seated Members in this Team
 cli-run-members-unavailable = Member overview unavailable
 cli-run-members-role = Role
 cli-run-members-window = Window
@@ -475,7 +464,7 @@ cli-delivery-recovery = Task { $task }: Delivery { $delivery }, attempt { $attem
     }. Reason: { cli-delivery-reason } ({ $reason }). Next check (Unix ms; — means unscheduled): { $next }.
 cli-recovery-more-in-inbox = More recovery details are available in the paginated inbox.
 
-worker-task-cancellation = Run: { $run } | Member: { $member } | Canceled Azami Task: { $task }
+worker-task-cancellation = Team: { $run } | Member: { $member } | Canceled Azami Task: { $task }
     This Task is canceled. No further work or Report is requested for it. Authorized replacement work is unaffected. Read current work: { $inbox }
     This notice does not stop running tools or roll back their effects. Reason:
 
@@ -492,7 +481,7 @@ cli-command-team = Manage a Team.
 
 cli-command-team-create = Create a Team with initial seating.
 
-cli-command-team-show = Inspect the current state of a Team.
+cli-command-team-show = Inspect Team state, including open Task IDs for each visible Member.
 
 cli-command-team-close = Close an explicit Team that satisfies its closure conditions.
 
@@ -506,17 +495,17 @@ cli-command-member-list = List authorized Members in the selected Team.
 
 cli-command-member-add = Add Members to vacant Roles in one atomic batch. Check Role names in the Formation used to create the Team; pane list lists windows, not Roles.
 
-cli-command-member-delete = Remove explicit Members atomically. Unfinished Tasks block removal; retired Member IDs cannot be reused. This is not Task transfer or conversation recovery.
+cli-command-member-delete = Remove explicit seats atomically and retain all records. Unfinished Tasks block removal. Never reuse retired Member IDs.
 
 cli-command-member-move = Move Members and their sessions atomically using ROLE=MEMBER. Unfinished Tasks block moving; this does not transfer Tasks or recover conversations.
 
 cli-command-task-create = Give a Member a bounded Task. State the recipient explicitly.
 
-cli-command-task-write = Record progress or a result from standard input. --kind is required. Omit --task only for one currently held open Task.
+cli-command-task-write = Write --kind progress|result from standard input. Omit --task only for one currently held open Task.
 
 cli-command-task-read = Read report bodies. Omit --task only for one currently held open Task.
 
-cli-command-task-list = Read your assigned work and cancellation notices, not another person's queue.
+cli-command-task-list = Read your assigned requests, allowed paths, acceptance criteria and cancellation notices.
 
 cli-command-task-close = Accept the result and close an explicit Task.
 
@@ -524,13 +513,12 @@ cli-command-task-cancel = Cancel an explicit Task and record the reason.
 
 cli-command-task-wait = Wait for explicit Tasks. --after requires --progress; Results are never hidden.
 
-cli-example-member-add = Use azami pane list for window labels (no --operator from a seat). For identity_pending, exchange one message in that window, then inspect again.
+cli-example-member-add = Use azami pane list for window labels (no --operator from a seat). For identity_pending, ask the person in that pane to complete one turn, then inspect again.
     Example:
-      azami member add helper-1@work-a helper-2@work-b helper-3@work-c helper-4@work-d --team run-1
+      azami member add helper-1@work-a helper-2@work-b helper-3@work-c helper-4@work-d --team team-id
 
 cli-root-short =
     Human setup and maintenance: azami help setup
-    Detailed options and guidance: azami --help
     Version: -v, --version
 
     For agents
@@ -546,7 +534,7 @@ cli-root-long =
     Task reports
       task write requires --kind progress or --kind result; the body comes from stdin.
       Questions/blockers use progress. task wait defaults to Results; add --progress.
-      task read reads report bodies. task list reads your assigned work and cancellations.
+      task read reads report bodies. task list reads your requests, allowed paths, acceptance and cancellations.
     Work missing?
       Check task list → member show → team show for unread work, the seat and cancellation.
       If a check is blocked, ask the coordinator; do not seek Operator credentials.
@@ -586,4 +574,16 @@ cli-agent-footer =
       Seat unknown: azami member show
       Already loaded the relevant skill? You do not need to read it again.
 
-cli-error-explicit-team-seat-unavailable = No active seat matches this Team. If the source Team has ended, the write cannot be replayed from a seat. Inspect the record with azami team show --team TEAM from a verified seat, or azami team show --operator --team TEAM as its Operator.
+cli-error-explicit-team-seat-unavailable = No active seat matches. If the source Team ended, ask its administrator to inspect the record with azami team show --operator --team TEAM_ID. Use the original Team ID.
+
+cli-error-missing-target = Provide a nonempty target using { $flag }.
+
+cli-error-conflicting-target = The targets specified by position and { $flag } disagree.
+
+cli-error-task-create-stdin-not-supported = Put Task details in --summary and leave standard input empty.
+
+cli-option-team = Select the Team by its ID.
+
+cli-option-move-entry = Move a Member to the destination Role using ROLE=MEMBER.
+
+cli-error-reserved-member-id = Member IDs self and coordinator are reserved in any letter case. Choose another Member ID.

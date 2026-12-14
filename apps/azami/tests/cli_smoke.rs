@@ -3,6 +3,111 @@ mod support;
 use std::process::Command;
 
 #[test]
+fn invalid_stage_one_targets_stop_before_credentials() {
+    let fixture = ServerConfigFixture::new("stage-one-targets");
+    for (args, expected_code, option, next) in [
+        (
+            &["team", "show", "--team="][..],
+            "missing_target",
+            "--team",
+            "azami team show --help",
+        ),
+        (
+            &["member", "add", "role@window", "--team", " "][..],
+            "missing_target",
+            "--team",
+            "azami member add --help",
+        ),
+        (
+            &["task", "write", "", "--kind", "result"][..],
+            "missing_target",
+            "--task",
+            "azami task write --help",
+        ),
+        (
+            &["task", "read", "--task", " "][..],
+            "missing_target",
+            "--task",
+            "azami task read --help",
+        ),
+        (
+            &["task", "close"][..],
+            "missing_target",
+            "--task",
+            "azami task close --help",
+        ),
+        (
+            &["task", "close", "task:one", "--task", "task:other"][..],
+            "conflicting_target",
+            "--task",
+            "azami task close --help",
+        ),
+        (
+            &[
+                "team",
+                "create",
+                "--formation",
+                "unused",
+                "--seat",
+                "lead=CoOrDiNaToR@window",
+            ][..],
+            "reserved_member_id",
+            "reserved",
+            "azami team create --help",
+        ),
+    ] {
+        let output = fixture.azami().arg("--json").args(args).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty());
+        let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(error["code"], expected_code, "{args:?}: {error}");
+        assert!(
+            error["message"].as_str().unwrap().contains(option),
+            "{error}"
+        );
+        assert_eq!(error["next_commands"][0], next, "{error}");
+    }
+}
+
+#[test]
+fn task_create_rejects_piped_input_without_echoing_it() {
+    use std::{io::Write as _, process::Stdio};
+    let fixture = ServerConfigFixture::new("task-create-input");
+    let mut child = fixture
+        .azami()
+        .args([
+            "--json",
+            "task",
+            "create",
+            "member-2",
+            "--summary",
+            "Review",
+            "--acceptance",
+            "Report findings",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"private fixture body")
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty());
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        error.contains("task_create_stdin_not_supported") && error.contains("--summary"),
+        "{error}"
+    );
+    assert!(!error.contains("private fixture body"), "{error}");
+}
+
+#[test]
 fn build_identity_version_matches_embedded_metadata_without_configuration() {
     let fixture = ServerConfigFixture::new("build-version");
     let output = fixture
@@ -269,12 +374,7 @@ fn executable_localizes_member_commands_without_raw_binding_options() {
         ),
         ("task write", "--kind", "standard input", "標準入力"),
         ("task list", "--after", "previous page", "前のページ"),
-        (
-            "team show",
-            "--team",
-            "Inspect the current state of a Team",
-            "Team の現在の状態を表示",
-        ),
+        ("team show", "--team", "Inspect Team state", "Team の状態"),
     ] {
         for (lang, expected) in [("en", english), ("ja", japanese)] {
             let output = Command::new(env!("CARGO_BIN_EXE_azami"))
@@ -289,7 +389,7 @@ fn executable_localizes_member_commands_without_raw_binding_options() {
                 assert!(text.contains(item), "{text}");
             }
             if command == "team show" {
-                assert!(text.contains("azami team show --team run-1"), "{text}");
+                assert!(text.contains("azami team show --team team-id"), "{text}");
             }
             for raw in ["--pane", "--session", "--binding-revision"] {
                 assert!(!text.contains(raw), "{text}");
@@ -339,8 +439,7 @@ fn executable_localizes_nested_assignment_close_help() {
             summary,
             acceptance,
             retry,
-            "azami task read --help",
-            "azami task create --team run-1 --member reviewer",
+            "azami task create --team team-id --member member-2",
             "--command-id assign-review-1",
         ]
         .into_iter()
@@ -2525,6 +2624,23 @@ mod worker_connection {
         assert!(active.contains(r#""seated_roles":2"#), "{active}");
         assert!(active.contains(r#""ledger_sequence":3"#), "{active}");
 
+        let directory = invoke(&["team", "list"]).await.unwrap();
+        assert!(directory.status.success(), "{directory:?}");
+        let directory: serde_json::Value = serde_json::from_slice(&directory.stdout).unwrap();
+        let rows = directory["result"]["teams"].as_array().unwrap();
+        let listed = rows.iter().find(|row| row["team_id"] == run).unwrap();
+        for field in [
+            "team_name",
+            "formation_display_name",
+            "coordinator_node_name",
+        ] {
+            assert_eq!(
+                listed.get(field),
+                Some(&serde_json::Value::Null),
+                "{listed}"
+            );
+        }
+
         let view = operator
             .read_picker_view(ReadPickerViewRequest {
                 run_id: Some(run.into()),
@@ -3574,11 +3690,7 @@ mod worker_connection {
             assert!(text.contains(hint), "{text}");
         }
 
-        for args in [
-            vec!["task", "list"],
-            vec!["task", "list", "--team", run],
-            vec!["task", "list", "--member", "self"],
-        ] {
+        for args in [vec!["task", "list"], vec!["task", "list", "--team", run]] {
             let output = invoke("review-pane", &args, None).await.unwrap();
             assert!(output.status.success(), "{output:?}");
             let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -3594,9 +3706,7 @@ mod worker_connection {
             .unwrap();
         assert!(!mismatch.status.success());
         assert!(mismatch.stdout.is_empty());
-        assert!(
-            String::from_utf8_lossy(&mismatch.stderr).contains("client_member_credential_rejected")
-        );
+        assert!(String::from_utf8_lossy(&mismatch.stderr).contains("invalid_arguments"));
         let inbox_args = ["task", "list", "--team", run];
         let inbox = invoke_with_format("review-pane", &["--lang", "en"], &inbox_args, None)
             .await
@@ -4576,28 +4686,27 @@ mod worker_connection {
         let inbox = invoke("review-pane", &inbox_args, None).await.unwrap();
         assert!(inbox.status.success(), "{inbox:?}");
         let inbox = String::from_utf8(inbox.stdout).unwrap();
-        assert_eq!(inbox.matches(r#""sequence":"#).count(), 2, "{inbox}");
-        assert!(inbox.contains(r#""kind":21"#), "{inbox}");
-        assert!(inbox.contains(r#""kind":23"#), "{inbox}");
-        let cancellation_sequence = inbox
-            .split_once(r#""sequence":"#)
-            .unwrap()
-            .1
-            .split([',', '}'])
-            .next()
-            .unwrap()
-            .parse::<u64>()
+        let inbox_json: serde_json::Value = serde_json::from_str(&inbox).unwrap();
+        let entries = inbox_json["result"]["contexts"][0]["result"]["entries"]
+            .as_array()
             .unwrap();
+        // A notice for the previously canceled Task may arrive after this
+        // cursor. Check both events for the current Task independently.
+        let (current, concurrent): (Vec<_>, Vec<_>) = entries
+            .iter()
+            .partition(|entry| entry["task_id"] == "task:assign-cancel-fixture");
+        assert!(concurrent.iter().all(|entry| entry["task_id"] == "task:assign-input-fixture"
+            && entry["kind"] == 23), "{inbox}");
+        assert_eq!(current.len(), 2, "{inbox}");
+        assert_eq!(current[0]["kind"], 21, "{inbox}");
+        assert_eq!(current[1]["kind"], 23, "{inbox}");
+        let cancellation_sequence = current[0]["sequence"].as_u64().unwrap();
         assert!(
             cancellation_sequence > cursor.parse::<u64>().unwrap(),
             "{inbox}"
         );
-        let inbox_json: serde_json::Value = serde_json::from_str(&inbox).unwrap();
         let cancellation_json: serde_json::Value = serde_json::from_str(cancellation).unwrap();
-        assert_eq!(
-            inbox_json["result"]["contexts"][0]["result"]["entries"][0]["task_cancellation"],
-            cancellation_json
-        );
+        assert_eq!(current[0]["task_cancellation"], cancellation_json);
         let terminal = invoke_with_format("review-pane", &["--lang", "ja"], &inbox_args, None)
             .await
             .unwrap();
@@ -4753,12 +4862,15 @@ mod worker_connection {
         assert_eq!(failure["code"], "member_selection_no_match");
         assert_eq!(failure["retry_safe"], false);
         let message = failure["message"].as_str().unwrap();
-        assert!(message.contains("source Team has ended"), "{message}");
+        assert!(message.contains("source Team ended"), "{message}");
         assert!(
-            message.contains("azami team show --operator --team TEAM"),
+            message.contains("azami team show --operator --team TEAM_ID"),
             "{message}"
         );
-        assert_eq!(failure["next_commands"][0], "azami team show --help");
+        assert_eq!(
+            failure["next_commands"][0],
+            "azami team show --operator --help"
+        );
         assert_only_existing_notice_progress(&before_replay, &source_history().await);
         assert_eq!(
             source_ledger
@@ -4803,7 +4915,7 @@ mod worker_connection {
         .unwrap();
         assert!(terminal.status.success(), "{terminal:?}");
         let status = String::from_utf8(terminal.stdout).unwrap();
-        assert!(status.contains("was recorded after Run end"), "{status}");
+        assert!(status.contains("was recorded after Team end"), "{status}");
         assert!(status.contains("received"), "{status}");
         let localized = invoke_with_format(
             "lead-pane",
@@ -4816,7 +4928,7 @@ mod worker_connection {
         assert!(localized.status.success(), "{localized:?}");
         let localized = String::from_utf8(localized.stdout).unwrap();
         assert!(localized.contains("受領"), "{localized}");
-        assert!(localized.contains("Run 終了後"), "{localized}");
+        assert!(localized.contains("Team 終了後"), "{localized}");
 
         let other_member = invoke("review-pane", &["team", "show", "--team", run], None)
             .await
