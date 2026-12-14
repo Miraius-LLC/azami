@@ -89,8 +89,8 @@ with discover-member-identity's shared selector resolver rather than adding
 a second discovery path.
 
 Exactly one verified active seat may fill omitted selectors. When either
-selector is omitted, zero/multiple seats stop dispatch; a partial selector
-must not silently narrow multiple seats. Fully explicit Run and Member
+selector is omitted, apply any supplied selector and require exactly one
+matching verified seat. Zero or multiple matches stop dispatch. Fully explicit Run and Member
 selectors use normal binding and authority verification even when the caller
 has multiple seats. For example, a coordinator seated in two active Runs can
 explicitly select either Run and its Member to execute an authorized command.

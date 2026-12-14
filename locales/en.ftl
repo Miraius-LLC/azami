@@ -400,3 +400,6 @@ cli-skills-state-incomplete = incomplete
 cli-skills-retained = Retained files (not loaded as skills; inspect before manual removal):
 
 cli-skills-cross-device = Skills at { $path } are on a different filesystem from HOME backups. Cross-filesystem installation is unsupported; files were preserved. Use azami skills show.
+
+cli-error-member-selection-no-match = No active seat matches. Run azami member current, then supply --run and --as-member from the intended seat.
+cli-error-member-selection-ambiguous = Several seats match. Run azami member current and choose one Run and Member explicitly with --run and --as-member.

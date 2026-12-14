@@ -117,9 +117,9 @@ its failure cannot replace the earlier command's diagnostic.
 After explicit discovery and static guidance, complete a required v0.0.3 stage for
 Member-mode commands to omit `--run` and/or `--as-member`. Reuse verified
 active-seat discovery: fill missing values only when the complete verified
-seat set contains exactly one seat, and require any supplied selector to
-match it. Do not narrow multiple seats silently using a partial selector.
-Zero seats, multiple seats, a supplied-value mismatch, or failed verification
+seat set contains exactly one matching seat after applying supplied selectors.
+A partial selector may select one matching seat from multiple active Runs.
+Zero matches, multiple matches, a supplied-value mismatch, or failed verification
 stop before command dispatch, with an actionable typed failure and
 `azami member current` guidance. Fully explicit selectors retain their
 existing validation path. Never overwrite supplied IDs.

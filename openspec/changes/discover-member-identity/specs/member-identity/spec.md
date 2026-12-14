@@ -123,6 +123,6 @@ Member-mode commands SHALL allow omitted `--run` and/or `--as-member` in the req
 
 #### Scenario: Reject ambiguous or unavailable selection
 
-- **WHEN** selectors are omitted and discovery returns zero or multiple seats, a supplied selector mismatches, or verification fails
+- **WHEN** selectors are omitted and discovery returns zero or multiple seats matching the supplied selectors, a supplied selector mismatches, or verification fails
 - **THEN** the command stops before dispatch with a typed actionable failure and member current guidance
-- **AND** it does not narrow multiple seats using a partial selector, overwrite supplied IDs, or fall back to Operator authority
+- **AND** it does not choose between multiple matching seats, overwrite supplied IDs, or fall back to Operator authority

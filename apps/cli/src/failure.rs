@@ -12,6 +12,7 @@ use crate::output::product_message;
 #[derive(Debug, Error)]
 #[error("{}", self.report().message)]
 pub enum Failure {
+    MemberSelection(#[from] crate::member_selection::SelectionError),
     Service(ServiceFailure),
     TaskWaitTimeout {
         command: String,
@@ -205,6 +206,7 @@ impl Failure {
             return report;
         }
         let (code, retry_safe, next_command, exit_code) = match self {
+            Self::MemberSelection(error) => (error.code(), false, "azami member current", 2),
             Self::TaskWaitContext { .. } => unreachable!(),
             Self::TaskWaitTimeout { command } => ("task_wait_timeout", true, command.as_str(), 7),
             Self::TaskWaitInterrupted => {

@@ -13,8 +13,8 @@ Dual-authority commands SHALL require explicit Member-mode intent and SHALL pres
 - **THEN** missing selectors are filled from that seat and normal credential and authority validation follows
 
 #### Scenario: Ambiguous omitted selection
-- **WHEN** a Member-mode command omits either selector and there are zero or multiple verified active seats
-- **THEN** dispatch stops with typed guidance and does not silently narrow the seats using a partial selector
+- **WHEN** a Member-mode command omits either selector and there are zero or multiple verified active seats matching the supplied selectors
+- **THEN** dispatch stops with typed guidance and does not choose between multiple matching seats
 
 #### Scenario: Mismatched or unverified explicit selection
 - **WHEN** supplied selectors do not match the caller's verified current binding or verification fails

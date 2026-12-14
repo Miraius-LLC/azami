@@ -400,3 +400,6 @@ cli-skills-state-incomplete = 前回の操作が未完了
 cli-skills-retained = 保持したファイル（スキルとして読み込まれません。手動で削除する前に確認してください）:
 
 cli-skills-cross-device = スキルの配置先は HOME の退避先とは別のファイルシステムです: { $path }。この配置への導入は非対応です。ファイルは保持しています。azami skills show で読んでください。
+
+cli-error-member-selection-no-match = 一致する有効な席がありません。azami member current で確認し、目的の席の --run と --as-member を指定してください。
+cli-error-member-selection-ambiguous = 一致する席が複数あります。azami member current で確認し、1 つの Run と Member を --run と --as-member で指定してください。

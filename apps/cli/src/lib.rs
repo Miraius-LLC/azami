@@ -9,6 +9,7 @@ pub mod formation_picker;
 mod help;
 mod hook_settings;
 pub mod member_current;
+pub mod member_selection;
 mod output;
 mod pane_readiness;
 mod presentation;
