@@ -145,16 +145,60 @@ fn install_repeat_status_uninstall_preserves_other_skills() {
     let entries = install(&c).unwrap();
     assert_eq!(entries.len(), 4);
     assert!(entries.iter().all(|e| e.state == "current"));
+    assert!(entries.iter().all(|e| e.retained_paths.is_empty()));
     let p = c.home.join(".agents/skills/azami-member/SKILL.md");
     assert_eq!(fs::read_to_string(&p).unwrap(), BUNDLES[1].markdown);
     let before = fs::metadata(&p).unwrap().modified().unwrap();
-    install(&c).unwrap();
+    let backups = c.home.join(".azami-skill-backups");
+    for _ in 0..3 {
+        let mut notices = Vec::new();
+        let entries = c
+            .run(
+                SkillsCommand::Install { agent: None },
+                |_, path, retained| {
+                    if retained {
+                        notices.push(path.to_owned());
+                    }
+                },
+            )
+            .unwrap();
+        assert!(notices.is_empty());
+        assert!(entries.iter().all(|entry| entry.retained_paths.is_empty()));
+        assert!(fs::read_dir(&backups).unwrap().next().is_none());
+    }
     assert_eq!(fs::metadata(&p).unwrap().modified().unwrap(), before);
     fs::create_dir(c.home.join(".agents/skills/foreign")).unwrap();
     c.run(SkillsCommand::Uninstall { agent: None }, |_, _, _| {})
         .unwrap();
     assert!(!p.exists());
     assert!(c.home.join(".agents/skills/foreign").exists());
+}
+
+#[test]
+fn older_empty_skill_backups_are_ignored_without_deleting_them() {
+    let (_temp, c) = fixture();
+    let backups = c.home.join(".azami-skill-backups");
+    let empty = backups.join("codex-azami-member-unix-ms-1-empty");
+    let retained = backups.join("codex-azami-member-unix-ms-2-retained");
+    fs::create_dir_all(&empty).unwrap();
+    fs::create_dir_all(&retained).unwrap();
+    fs::write(retained.join("SKILL.md"), "retained content").unwrap();
+
+    let mut notices = Vec::new();
+    c.run(SkillsCommand::Install { agent: None }, |_, path, saved| {
+        if saved {
+            notices.push(path.to_owned());
+        }
+    })
+    .unwrap();
+    assert_eq!(notices.as_slice(), std::slice::from_ref(&retained));
+    let entries = c.run(SkillsCommand::Status, |_, _, _| {}).unwrap();
+    let member = entries
+        .iter()
+        .find(|entry| entry.agent == Agent::Codex && entry.skill == "azami-member")
+        .unwrap();
+    assert_eq!(member.retained_paths, [retained]);
+    assert!(fs::read_dir(empty).unwrap().next().is_none());
 }
 #[test]
 fn foreign_or_modified_targets_block_all_mutation() {
@@ -341,6 +385,10 @@ fn interrupted_staging_is_preserved_and_install_starts_fresh() {
             assert!(result.is_err(), "{operation}/{boundary}");
             let root = c.home.join(".azami-skill-backups");
             let before = snapshot(&root);
+            let empty_work = boundary == "work-created"
+                || (operation == "uninstall" && boundary == "before-retain")
+                || (operation == "install" && boundary == "published");
+            assert_eq!(before.is_empty(), empty_work, "{operation}/{boundary}");
             install(&c).unwrap();
             let after = snapshot(&root);
             for (path, content) in before {

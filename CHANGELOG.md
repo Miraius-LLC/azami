@@ -5,6 +5,7 @@
 ## Unreleased
 
 - **Respect Codex skill settings**: Unrelated skill rules no longer block installation, and Azami preserves disabled role skills and identifies them in status.
+- **Avoid empty skill backups**: Fresh and repeated skill installs leave no empty backup entries, and status omits older empty directories.
 
 - **Bound seat discovery exchanges**: For first-attempt PostgreSQL commands with `N` recorded Teams (including ended Teams), one matching seat, fenced delivery on create, and an explicit Task on read/write, application exchanges change from `50 + N` to 50 for `task create`, `45 + N` to 45 for `task write`, `38 + N` to 38 for `task read` with reports, and `35 + N` to 35 each for `task list`, `member show` (self), and seated `team show`. The same discovery budget applies with or without `--team`.
 - **Confirm setup changes**: Worker join and revoke report the Node and server, hooks install shows each settings file and always includes `warnings` and `settings` in its JSON result, and empty Worker credential input gets an actionable diagnostic.

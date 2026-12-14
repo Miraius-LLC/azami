@@ -22,3 +22,19 @@ name rule to each standard personal Codex role skill.
 
 - **WHEN** a Codex role is disabled and a user installs only for Claude or uninstalls verified owned skills
 - **THEN** Azami applies the existing ownership and layout checks and completes without editing the Codex setting
+
+### Requirement: Retain only skill workspaces with material
+
+An unchanged current installation SHALL create no per-skill backup or staging
+entry. A skill operation SHALL remove its own empty workspace on completion and
+preserve workspaces containing retained files or interrupted staging.
+
+#### Scenario: Daily installation finds the same bundled revisions
+
+- **WHEN** a fresh install is followed by repeated installs of the same revisions
+- **THEN** the installs leave no per-skill backup entries and status reports none
+
+#### Scenario: An older install left an empty backup directory
+
+- **WHEN** status finds a matching empty directory alongside a real backup
+- **THEN** it reports the real backup and leaves both existing directories untouched

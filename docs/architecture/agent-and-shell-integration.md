@@ -286,9 +286,10 @@ Keep both locations on the same filesystem, or read `azami skills show` instead.
 
 Replacement files and their ownership manifest are staged together under `new`
 in that same unique directory, then published with one rename. Interrupted staging
-is left untouched: the next install reports retained paths and starts fresh.
-Status and JSON output include `retained_paths`. Users decide when to remove these
-backups manually. There is no cleanup or operation journal. Legacy staging remnants
+with material is left untouched. The next install reports retained paths and starts
+fresh. An operation removes its own workspace if it is empty. Status and JSON
+output include `retained_paths` and omit older empty directories. Users decide when
+to remove existing backups manually. Legacy staging remnants
 are preserved with instructions to inspect and move them aside. Default uninstall
 selects providers with installed ownership records, even without their executable.
 

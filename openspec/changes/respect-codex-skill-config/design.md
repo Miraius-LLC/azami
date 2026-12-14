@@ -20,3 +20,12 @@ if they want to install. Azami never edits the configuration.
 [Official skill configuration guide](https://learn.chatgpt.com/docs/build-skills#enable-or-disable-local-codex-skills) ·
 [Codex selector implementation](https://github.com/openai/codex/blob/main/codex-rs/config/src/skills_config.rs) ·
 [Codex home path expansion](https://github.com/openai/codex/blob/main/codex-rs/utils/absolute-path/src/lib.rs)
+
+## Empty backups
+
+A current installation exits before allocating a per-skill workspace. A fresh
+installation uses its unique staging workspace for the atomic publish, then
+removes the workspace if it is empty. Recheck its identity and use a nonrecursive
+directory removal so a concurrent addition is preserved. Report a workspace
+when it retains a previous installation or interrupted staging. Status ignores
+preexisting empty directories without deleting them.

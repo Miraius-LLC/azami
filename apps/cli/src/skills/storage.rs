@@ -402,9 +402,22 @@ impl Context {
         let mut paths = Vec::new();
         for entry in fs::read_dir(&root).map_err(|e| io_error(&root, e))? {
             let entry = entry.map_err(|e| io_error(&root, e))?;
-            if entry.file_name().to_string_lossy().starts_with(&prefix) {
-                paths.push(entry.path());
+            if !entry.file_name().to_string_lossy().starts_with(&prefix) {
+                continue;
             }
+            let path = entry.path();
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                match fs::read_dir(&path) {
+                    Ok(mut children) => {
+                        if children.next().is_none() {
+                            continue;
+                        }
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                    Err(_) => (),
+                }
+            }
+            paths.push(path);
         }
         paths.sort();
         Ok(paths)
@@ -436,62 +449,78 @@ impl Context {
             .duration_since(std::time::UNIX_EPOCH)
             .map_err(|_| SkillsError::Recovery(root.clone()))?
             .as_millis();
-        // Keep immediately: neither errors nor normal return delete staged files.
+        // Keep immediately so abrupt interruption preserves staged files.
         let work = tempfile::Builder::new()
             .prefix(&format!("{}-{}-unix-ms-{stamp}-", agent.name(), b.name))
             .tempdir_in(&root)
             .map_err(|e| io_error(&root, e))?
             .keep();
-        notice(agent, &work, true);
-        checkpoint("work-created", &work)?;
-        let new = work.join("new");
-        if install {
-            fs::create_dir(&new).map_err(|e| io_error(&new, e))?;
-            checkpoint("new-created", &work)?;
-            for (name, content) in b.files() {
-                let path = new.join(name);
-                fs::create_dir_all(path.parent().expect("asset parent"))
-                    .map_err(|e| io_error(&path, e))?;
-                write_new(&path, content.as_bytes())?;
-                checkpoint(name, &work)?;
+        backup_guard.check(self)?;
+        let work_guard = ParentGuard::capture(self, &work)?;
+        let result = (|| {
+            checkpoint("work-created", &work)?;
+            let new = work.join("new");
+            if install {
+                fs::create_dir(&new).map_err(|e| io_error(&new, e))?;
+                checkpoint("new-created", &work)?;
+                for (name, content) in b.files() {
+                    let path = new.join(name);
+                    fs::create_dir_all(path.parent().expect("asset parent"))
+                        .map_err(|e| io_error(&path, e))?;
+                    write_new(&path, content.as_bytes())?;
+                    checkpoint(name, &work)?;
+                }
+                let manifest = Manifest {
+                    schema: 1,
+                    agent,
+                    skill: b.name.into(),
+                    destination: dest.clone(),
+                    version: env!("CARGO_PKG_VERSION").into(),
+                    revision: b.revision(),
+                    files: b
+                        .files()
+                        .into_iter()
+                        .map(|(p, c)| (p.into(), hash(c.as_bytes())))
+                        .collect(),
+                };
+                write_new(
+                    &new.join(MANIFEST),
+                    &serde_json::to_vec(&manifest).expect("manifest serializes"),
+                )?;
+                checkpoint("manifest-written", &work)?;
             }
-            let manifest = Manifest {
-                schema: 1,
-                agent,
-                skill: b.name.into(),
-                destination: dest.clone(),
-                version: env!("CARGO_PKG_VERSION").into(),
-                revision: b.revision(),
-                files: b
-                    .files()
-                    .into_iter()
-                    .map(|(p, c)| (p.into(), hash(c.as_bytes())))
-                    .collect(),
-            };
-            write_new(
-                &new.join(MANIFEST),
-                &serde_json::to_vec(&manifest).expect("manifest serializes"),
-            )?;
-            checkpoint("manifest-written", &work)?;
-        }
-        if old.is_some() {
-            owned(&dest, &dest, agent, b)?;
-            checkpoint("before-retain", &work)?;
-            guard.check(self)?;
-            backup_guard.check(self)?;
-            fs::rename(&dest, work.join("previous")).map_err(|e| io_error(&work, e))?;
-            checkpoint("retained", &work)?;
-        }
-        if install {
-            guard.check(self)?;
-            backup_guard.check(self)?;
-            if exists(&dest)? {
-                return Err(SkillsError::Conflict(dest));
+            if old.is_some() {
+                owned(&dest, &dest, agent, b)?;
+                checkpoint("before-retain", &work)?;
+                guard.check(self)?;
+                work_guard.check(self)?;
+                fs::rename(&dest, work.join("previous")).map_err(|e| io_error(&work, e))?;
+                checkpoint("retained", &work)?;
             }
-            fs::rename(&new, &dest).map_err(|e| io_error(&work, e))?;
-            checkpoint("published", &work)?;
-        }
-        Ok(())
+            if install {
+                guard.check(self)?;
+                work_guard.check(self)?;
+                if exists(&dest)? {
+                    return Err(SkillsError::Conflict(dest));
+                }
+                fs::rename(&new, &dest).map_err(|e| io_error(&work, e))?;
+                checkpoint("published", &work)?;
+            }
+            Ok(())
+        })();
+        // remove_dir removes only empty directories, including on error paths.
+        // Never recurse into an operation that still has staged or retained files.
+        let cleanup = work_guard
+            .check(self)
+            .and_then(|()| match fs::remove_dir(&work) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == io::ErrorKind::DirectoryNotEmpty => {
+                    notice(agent, &work, true);
+                    Ok(())
+                }
+                Err(e) => Err(io_error(&work, e)),
+            });
+        result.and(cleanup)
     }
 }
 fn side(dest: &Path, kind: &str) -> PathBuf {
