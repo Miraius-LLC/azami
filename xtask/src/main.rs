@@ -3,6 +3,7 @@
 mod decisions;
 mod figures;
 mod release_version;
+mod trial;
 
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -71,6 +72,7 @@ fn main() -> ExitCode {
         args.next().as_deref(),
         args.next(),
     ) {
+        (Some("trial"), None, None, None) => trial::run(),
         (Some("check"), postgres @ (None | Some("--postgres")), None, None) => {
             let ok = (postgres.is_none() || check_postgres_test_targets())
                 && check_workspace()
@@ -148,6 +150,7 @@ fn main() -> ExitCode {
         }
         _ => {
             eprintln!("usage: cargo xtask check [--postgres]");
+            eprintln!("       cargo xtask trial");
             eprintln!("       cargo xtask figures [--write]");
             eprintln!("       cargo xtask decisions [--write]");
             eprintln!("       cargo xtask check-release-version <tag> <object>");
