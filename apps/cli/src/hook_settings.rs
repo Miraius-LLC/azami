@@ -431,33 +431,64 @@ struct Change {
     replacement: Vec<u8>,
 }
 
-/// Settings whose unverified legacy receipt hooks were preserved.
+/// Hook installation outcomes and settings with preserved legacy hooks.
 #[derive(Debug, Default)]
 pub struct HookSettingsResult {
     unverified_legacy: Vec<PathBuf>,
+    installed: Vec<(PathBuf, bool)>,
 }
 
 impl HookSettingsResult {
+    /// Describe updates and already configured settings after installation.
+    ///
+    /// # Errors
+    /// Returns an error if the result cannot be written.
+    pub fn write_install_status(
+        &self,
+        mut output: impl Write,
+        language: Language,
+    ) -> io::Result<()> {
+        for (path, changed) in &self.installed {
+            let key = if *changed {
+                "cli-hook-settings-updated"
+            } else {
+                "cli-hook-settings-current"
+            };
+            let path = crate::formation::escape_terminal_text(&path.to_string_lossy(), false);
+            let message =
+                crate::diagnostics::render(language, key, &[("path", MessageValue::Text(&path))]);
+            writeln!(output, "{message}")?;
+        }
+        Ok(())
+    }
+
     /// Write localized guidance to the terminal or warnings in a JSON success record.
     ///
     /// # Errors
     /// Returns an error if the command result cannot be written.
     pub fn write(&self, mut output: impl Write, json: bool, language: Language) -> io::Result<()> {
         if json {
-            let result = (!self.unverified_legacy.is_empty()).then(|| {
-                let warnings: Vec<_> = self
-                    .unverified_legacy
-                    .iter()
-                    .map(|path| {
-                        json!({
-                            "code": "unverified_legacy_receipt_hook",
-                            "settings_file": path.to_string_lossy(),
-                            "message": legacy_hook_warning(Language::English, path),
+            let result =
+                (!self.unverified_legacy.is_empty() || !self.installed.is_empty()).then(|| {
+                    let warnings: Vec<_> = self
+                        .unverified_legacy
+                        .iter()
+                        .map(|path| {
+                            json!({
+                                "code": "unverified_legacy_receipt_hook",
+                                "settings_file": path.to_string_lossy(),
+                                "message": legacy_hook_warning(Language::English, path),
+                            })
                         })
-                    })
-                    .collect();
-                json!({ "warnings": warnings })
-            });
+                        .collect();
+                    let mut result = json!({ "warnings": warnings });
+                    if !self.installed.is_empty() {
+                        result["settings"] = json!(self.installed.iter().map(|(path, changed)| {
+                        json!({"settings_file": path.to_string_lossy(), "changed": changed})
+                    }).collect::<Vec<_>>());
+                    }
+                    result
+                });
             return write_json(output, &SuccessReport { result });
         }
         for path in &self.unverified_legacy {
@@ -598,6 +629,14 @@ fn apply_to_files(
     if let Some(change) = &codex_change {
         publish(codex, change)
             .map_err(|error| codex_action.publish_failure(error, claude_change.is_some()))?;
+    }
+    for (path, action, changed) in [
+        (claude, claude_action, claude_change.is_some()),
+        (codex, codex_action, codex_change.is_some()),
+    ] {
+        if matches!(action, Action::Install(_)) {
+            result.installed.push((path.to_owned(), changed));
+        }
     }
     Ok(result)
 }

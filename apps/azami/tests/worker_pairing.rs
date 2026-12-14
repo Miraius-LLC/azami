@@ -30,7 +30,8 @@ fn terminal_join_hides_input_and_restores_after_rejection_eof_and_cancellation()
     for language in ["en", "ja"] {
         for (input, expected) in [
             (&b"fixture-pairing\n"[..], 8),
-            (&b"\x04"[..], 12),
+            (&b"\x04"[..], 2),
+            (&b"\n"[..], 2),
             (&b"fixture-pairing\x04"[..], 8),
             (&b"cancel"[..], 130),
             (&b"\xff\n"[..], 74),
@@ -94,11 +95,13 @@ fn terminal_json_suppresses_prompt_and_restores_after_input() {
     let output = finish(child);
     terminal.assert_restored();
     assert!(terminal.output().is_empty());
-    assert_eq!(output.status.code(), Some(12));
+    assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(stderr.starts_with('{') && stderr.ends_with("}\n"));
     assert_eq!(stderr.lines().count(), 1);
+    let diagnostic: serde_json::Value = serde_json::from_str(&stderr).unwrap();
+    assert_eq!(diagnostic["code"], "worker_input_empty");
     assert!(!stderr.contains("入力"));
 }
 
@@ -121,6 +124,32 @@ fn pipe_reads_first_line_while_writer_remains_open_without_prompt() {
     assert!(!stderr.contains("Paste"));
     assert!(!stderr.contains("fixture-pairing"));
     assert!(!stderr.contains("second-line"));
+}
+
+#[test]
+fn terminal_pairing_reports_empty_operator_input_without_requesting_a_secret() {
+    let root = tempfile::tempdir().unwrap();
+    let mut terminal = Terminal::new();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let output = finish(
+        command(root.path(), "ja")
+            .args(["worker", "pairing", &origin])
+            .stdout(terminal.slave.try_clone().unwrap())
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    assert_eq!(output.status.code(), Some(2));
+    assert!(terminal.output().is_empty());
+    let diagnostic = String::from_utf8(output.stderr).unwrap();
+    assert!(diagnostic.contains("入力が空です"));
+    assert!(diagnostic.contains("azami worker pairing --help"));
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
 }
 
 #[test]
@@ -272,10 +301,10 @@ fn terminal_join_handles_disappearing_terminal_without_enrollment() {
     let output = finish(child);
     // A disconnected PTY may report EOF (empty input) or an I/O error.
     // Both are handled failures before enrollment on macOS and Linux.
-    assert!(matches!(output.status.code(), Some(12 | 74)));
+    assert!(matches!(output.status.code(), Some(2 | 74)));
     assert!(output.stdout.is_empty());
     let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(stderr.contains("worker_input_failed") || stderr.contains("authentication_failed"));
+    assert!(stderr.contains("worker_input_failed") || stderr.contains("worker_input_empty"));
     assert_eq!(
         listener.accept().unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock
