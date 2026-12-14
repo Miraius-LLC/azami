@@ -222,3 +222,10 @@ No new ignored tests were added. Daily-user reboot/login, real-provider
 Formation acceptance, Linux runtime and PostgreSQL ignored tests remain
 unexecuted. No push (including dry-run) or daily configuration/process
 changes were performed.
+
+Finally merged the requested Linux-only PTY test fix `848c8bf` (merge
+`9d55869`). The integrated `mise run check` passed again: exit 0, 679 passed,
+36 skipped, strict OpenSpec 42 passed. `git diff --check` passed. No additional
+ignored tests were introduced; the three service OS tests remain registered
+in NON_POSTGRES_IGNORED. This final paragraph records that completed check;
+it changes no executable or test inputs.
