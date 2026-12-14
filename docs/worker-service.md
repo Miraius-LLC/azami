@@ -68,8 +68,9 @@ Repeating install for an owned registration uses its saved executable entry,
 configuration, working directory, Herdr socket, and environment. It reports
 the current process state without starting or restarting the Worker or probing
 Herdr. Use `azami worker restart` to start a stopped registration or switch to
-a new build at the saved entry. Conflicting explicit inputs require uninstall
-then install. An interrupted install retains its ownership record for repair. Unknown, edited or symlinked service files are conflicts;
+a new build at the saved entry. If the executable at that entry is missing
+or unusable, restore it at the same path and repeat install. Conflicting
+explicit inputs require uninstall then install. An interrupted install retains its ownership record for repair. Unknown, edited or symlinked service files are conflicts;
 Azami never adopts them automatically.
 
 ## Replace a daily development build

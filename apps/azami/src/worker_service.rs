@@ -714,6 +714,11 @@ fn absolute(path: &Path, cwd: &Path) -> Result<PathBuf, Error> {
     Ok(path)
 }
 
+fn executable_available(path: &Path) -> bool {
+    fs::metadata(path)
+        .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+}
+
 fn executable_entry(explicit: Option<&Path>, cwd: &Path) -> Result<PathBuf, Error> {
     let entry = explicit
         .map(Path::to_owned)
@@ -728,8 +733,7 @@ fn executable_entry(explicit: Option<&Path>, cwd: &Path) -> Result<PathBuf, Erro
         entry
     };
     let entry = absolute(&entry, cwd)?;
-    let metadata = fs::metadata(&entry).map_err(|_| Error::ConfigurationInvalid)?;
-    if !metadata.is_file() || metadata.permissions().mode() & 0o111 == 0 {
+    if !executable_available(&entry) {
         return Err(Error::ConfigurationInvalid);
     }
     if explicit.is_none() && entry.components().any(|part| part.as_os_str() == "Cellar") {
@@ -1079,8 +1083,12 @@ async fn describe_registration(
         retained_files: Vec::new(),
         linger_command: (paths.platform == Platform::Linux)
             .then(|| format!("loginctl enable-linger {}", paths.uid)),
-        next_commands: if manifest.is_some() {
-            vec!["azami worker status".into(), "azami worker restart".into()]
+        next_commands: if let Some(manifest) = &manifest {
+            let mut commands = vec!["azami worker status".into()];
+            if executable_available(&manifest.plan.executable) {
+                commands.push("azami worker restart".into());
+            }
+            commands
         } else {
             vec!["azami worker install".into()]
         },
@@ -1270,6 +1278,11 @@ async fn apply_action(
                     working_directory.as_deref(),
                 )
                 .map_err(Failure::Service)?;
+                if !executable_available(&saved.plan.executable) {
+                    return Err(Failure::Service(Error::ExecutableUnavailable {
+                        path: format!("{:?}", saved.plan.executable),
+                    }));
+                }
                 saved.plan.clone()
             } else {
                 plan(

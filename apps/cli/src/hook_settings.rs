@@ -122,33 +122,31 @@ enum HookOwnership {
 
 fn hook_ownership(
     command: &str,
+    expected: &str,
     executable: Option<&Path>,
 ) -> Result<HookOwnership, InvalidSettings> {
-    if command == LEGACY_COMMAND {
+    if command == LEGACY_COMMAND || command == expected {
         return Ok(HookOwnership::Managed);
     }
     let marked = command.strip_suffix(OWNERSHIP_MARKER);
-    if marked.is_some_and(is_codex_hook_command) {
-        return Ok(HookOwnership::Managed);
-    }
-    if let Some((path, tail)) = read_quoted_path(marked.unwrap_or(command))
-        && tail == COMMAND_TAIL
-        && path.file_name().is_some()
+    let candidate = marked.unwrap_or(command);
+    if let Some((path, tail)) = read_quoted_path(candidate)
+        && (tail == COMMAND_TAIL || is_codex_hook_command(candidate))
     {
-        return Ok(
-            if marked.is_some()
-                || executable.is_some_and(|executable| {
-                    path.canonicalize().is_ok_and(|path| path == executable)
-                })
-            {
-                HookOwnership::Managed
-            } else {
-                HookOwnership::UnverifiedLegacy
-            },
-        );
+        // Reconstruct only forms made with a known entry for this executable.
+        // Other paths or routing arguments have no independent ownership proof.
+        if let Some((entry, expected_tail)) = read_quoted_path(expected)
+            && (path == entry || executable == Some(path.as_path()))
+            && let Ok(quoted) = quote_path(&path)
+        {
+            let generic = format!("{quoted}{COMMAND_TAIL}");
+            let routed = format!("{quoted}{expected_tail}");
+            if candidate == generic || (marked.is_some() && command == routed) {
+                return Ok(HookOwnership::Managed);
+            }
+        }
+        return Ok(HookOwnership::UnverifiedLegacy);
     }
-    // An edited Azami hook may perform user actions. Preserve the settings
-    // when a command claims our ownership but no longer has our shape.
     if marked.is_some()
         || command
             .strip_prefix(LEGACY_COMMAND)
@@ -162,7 +160,7 @@ fn hook_ownership(
 #[derive(Clone, Copy)]
 enum Action<'a> {
     Install(&'a str),
-    Uninstall,
+    Uninstall(&'a str),
 }
 
 impl Action<'_> {
@@ -170,8 +168,8 @@ impl Action<'_> {
         match (self, partial) {
             (Self::Install(_), false) => Failure::HookInstallFailed,
             (Self::Install(_), true) => Failure::CodexHookInstallFailedAfterClaude,
-            (Self::Uninstall, false) => Failure::HookUninstallFailed,
-            (Self::Uninstall, true) => Failure::CodexHookUninstallFailedAfterClaude,
+            (Self::Uninstall(_), false) => Failure::HookUninstallFailed,
+            (Self::Uninstall(_), true) => Failure::CodexHookUninstallFailedAfterClaude,
         }
     }
 
@@ -181,8 +179,8 @@ impl Action<'_> {
             (PublishError::Conflict, Self::Install(_), true) => {
                 Failure::CodexHookInstallConflictAfterClaude
             }
-            (PublishError::Conflict, Self::Uninstall, false) => Failure::HookUninstallConflict,
-            (PublishError::Conflict, Self::Uninstall, true) => {
+            (PublishError::Conflict, Self::Uninstall(_), false) => Failure::HookUninstallConflict,
+            (PublishError::Conflict, Self::Uninstall(_), true) => {
                 Failure::CodexHookUninstallConflictAfterClaude
             }
             (PublishError::Io(_), _, _) => self.failure(partial),
@@ -196,11 +194,19 @@ struct SettingsEdit {
     unverified_legacy: bool,
 }
 
+#[derive(Debug, thiserror::Error)]
+enum EditError {
+    #[error(transparent)]
+    Invalid(#[from] InvalidSettings),
+    #[error("the existing receipt hook cannot be verified")]
+    OwnershipConflict,
+}
+
 fn edit(
     mut settings: Value,
     action: Action<'_>,
     executable: Option<&Path>,
-) -> Result<SettingsEdit, InvalidSettings> {
+) -> Result<SettingsEdit, EditError> {
     let settings_object = settings.as_object_mut().ok_or(InvalidSettings)?;
     if matches!(action, Action::Install(_)) {
         settings_object.entry("hooks").or_insert_with(|| json!({}));
@@ -240,48 +246,63 @@ fn edit(
                 .get("type")
                 .and_then(Value::as_str)
                 .ok_or(InvalidSettings)?;
+            let expected = match action {
+                Action::Install(command) | Action::Uninstall(command) => command,
+            };
+            if handler_type != "command"
+                && matches!(action, Action::Install(_))
+                && handler
+                    .get("command")
+                    .and_then(Value::as_str)
+                    .is_some_and(|command| command.ends_with(OWNERSHIP_MARKER))
+            {
+                return Err(EditError::OwnershipConflict);
+            }
             if handler_type == "command" {
-                let command = handler.get_mut("command").ok_or(InvalidSettings)?;
-                let text = command.as_str().ok_or(InvalidSettings)?;
-                let ownership = hook_ownership(text, executable)?;
-                unverified_legacy |= ownership == HookOwnership::UnverifiedLegacy;
+                let text = handler
+                    .get("command")
+                    .and_then(Value::as_str)
+                    .ok_or(InvalidSettings)?;
+                let ownership = match hook_ownership(text, expected, executable) {
+                    Err(_) if matches!(action, Action::Install(_)) => {
+                        return Err(EditError::OwnershipConflict);
+                    }
+                    ownership => ownership?,
+                };
+                if ownership == HookOwnership::UnverifiedLegacy {
+                    if matches!(action, Action::Install(_)) {
+                        return Err(EditError::OwnershipConflict);
+                    }
+                    unverified_legacy = true;
+                }
                 if ownership == HookOwnership::Managed {
                     match action {
-                        Action::Install(_) if match_all && installed => {
-                            removed = true;
-                            changed = true;
-                            continue;
-                        }
-                        Action::Install(replacement) if match_all => {
-                            installed = true;
-                            let replacement = if let Some(previous) = text
-                                .strip_suffix(OWNERSHIP_MARKER)
-                                .filter(|text| is_codex_hook_command(text))
+                        Action::Install(replacement) => {
+                            // Even individually recognized entries may have different
+                            // placement or routing. Leave duplicate entries for review.
+                            if !match_all
+                                || installed
+                                || handler.as_object().is_some_and(|fields| {
+                                    fields.keys().any(|key| {
+                                        !matches!(key.as_str(), "command" | "type" | "timeout")
+                                    }) || fields
+                                        .get("timeout")
+                                        .is_some_and(|timeout| timeout.as_u64() != Some(1))
+                                })
                             {
-                                // The new default route is derived from this shell. Keep the
-                                // installed socket and home while retargeting the executable.
-                                let (_, previous_tail) =
-                                    read_quoted_path(previous).ok_or(InvalidSettings)?;
-                                let (entry, _) =
-                                    read_quoted_path(replacement).ok_or(InvalidSettings)?;
-                                let entry = quote_path(&entry).map_err(|_| InvalidSettings)?;
-                                format!("{entry}{previous_tail}{OWNERSHIP_MARKER}").into()
-                            } else {
-                                std::borrow::Cow::Borrowed(replacement)
-                            };
+                                return Err(EditError::OwnershipConflict);
+                            }
+                            installed = true;
                             if text != replacement {
-                                *command = json!(replacement);
+                                handler["command"] = json!(replacement);
                                 changed = true;
                             }
                         }
-                        Action::Uninstall => {
+                        Action::Uninstall(_) => {
                             removed = true;
                             changed = true;
                             continue;
                         }
-                        // Changing the matcher makes ownership of the placement
-                        // ambiguous. Avoid adding a second submission hook.
-                        Action::Install(_) => return Err(InvalidSettings),
                     }
                 }
             }
@@ -300,7 +321,7 @@ fn edit(
             }));
             changed = true;
         }
-        Action::Uninstall if changed && groups.is_empty() => {
+        Action::Uninstall(_) if changed && groups.is_empty() => {
             hooks.remove("UserPromptSubmit");
             if hooks.is_empty() {
                 settings_object.remove("hooks");
@@ -387,10 +408,15 @@ fn prepare(
     let original = read_settings(path).map_err(|_| failure())?;
     let settings = match &original {
         Some(bytes) => serde_json::from_slice(bytes).map_err(|_| failure())?,
-        None if matches!(action, Action::Uninstall) => return Ok(None),
+        None if matches!(action, Action::Uninstall(_)) => return Ok(None),
         None => json!({}),
     };
-    let edit = edit(settings, action, executable).map_err(|_| failure())?;
+    let edit = edit(settings, action, executable).map_err(|error| match error {
+        EditError::Invalid(_) => failure(),
+        EditError::OwnershipConflict => Failure::HookOwnershipConflict {
+            path: format!("{path:?}"),
+        },
+    })?;
     if edit.unverified_legacy {
         result.unverified_legacy.push(path.to_owned());
     }
@@ -507,11 +533,19 @@ fn provider_paths() -> Option<(std::path::PathBuf, std::path::PathBuf)> {
     ))
 }
 
-pub(super) fn install_agent_hooks(
+pub(super) fn apply_agent_hooks(
     codex_socket: Option<&Path>,
+    install: bool,
 ) -> Result<HookSettingsResult, Failure> {
-    let (claude, codex) = provider_paths().ok_or(Failure::HookInstallFailed)?;
-    let executable = std::env::current_exe().map_err(|_| Failure::HookInstallFailed)?;
+    let failure = || {
+        if install {
+            Failure::HookInstallFailed
+        } else {
+            Failure::HookUninstallFailed
+        }
+    };
+    let (claude, codex) = provider_paths().ok_or_else(failure)?;
+    let executable = std::env::current_exe().map_err(|_| failure())?;
     let legacy_executable = executable.canonicalize().ok();
     let executable = stable_homebrew_executable(&executable)
         .or_else(|| {
@@ -519,32 +553,23 @@ pub(super) fn install_agent_hooks(
             verified_invoked_entry(Path::new(&invoked), &executable)
         })
         .unwrap_or(executable);
-    let command = receipt_hook_command(&executable)?;
+    let command = receipt_hook_command(&executable).map_err(|_| failure())?;
     let codex_command = if let Some(socket) = codex_socket {
-        let home = codex.parent().ok_or(Failure::HookInstallFailed)?;
-        codex_hook_command(&executable, socket, home)?
+        let home = codex.parent().ok_or_else(failure)?;
+        codex_hook_command(&executable, socket, home).map_err(|_| failure())?
     } else {
         command.clone()
+    };
+    let action = if install {
+        Action::Install
+    } else {
+        Action::Uninstall
     };
     apply_to_files(
         &claude,
         &codex,
-        [Action::Install(&command), Action::Install(&codex_command)],
+        [action(&command), action(&codex_command)],
         legacy_executable.as_deref(),
-        persist,
-    )
-}
-
-pub(super) fn uninstall_agent_hooks() -> Result<HookSettingsResult, Failure> {
-    let (claude, codex) = provider_paths().ok_or(Failure::HookUninstallFailed)?;
-    let executable = std::env::current_exe()
-        .and_then(|executable| executable.canonicalize())
-        .ok();
-    apply_to_files(
-        &claude,
-        &codex,
-        [Action::Uninstall; 2],
-        executable.as_deref(),
         persist,
     )
 }
@@ -588,26 +613,32 @@ mod tests {
             json!({"hooks": {"UserPromptSubmit": [{"hooks": handlers}]}})
         };
 
-        let mut commands = unrelated.to_vec();
-        commands.extend([legacy, &command]);
         let installed = edit(
-            settings(&commands),
+            settings(&[legacy]),
             Action::Install(&command),
             Some(&canonical),
         )
         .unwrap();
-        assert!(installed.unverified_legacy);
-        commands.truncate(unrelated.len());
-        commands.push(&command);
-        assert_eq!(installed.replacement, Some(settings(&commands)));
+        assert_eq!(installed.replacement, Some(settings(&[&command])));
 
-        commands.push(legacy);
-        let uninstalled = edit(settings(&commands), Action::Uninstall, Some(&canonical)).unwrap();
+        let mut commands = unrelated.to_vec();
+        commands.push(&command);
+        assert!(matches!(
+            edit(
+                settings(&commands),
+                Action::Install(&command),
+                Some(&canonical)
+            ),
+            Err(EditError::OwnershipConflict)
+        ));
+        let uninstalled = edit(
+            settings(&commands),
+            Action::Uninstall(&command),
+            Some(&canonical),
+        )
+        .unwrap();
         assert!(uninstalled.unverified_legacy);
         assert_eq!(uninstalled.replacement, Some(settings(&unrelated)));
-        let untouched = edit(settings(&unrelated), Action::Uninstall, Some(&canonical)).unwrap();
-        assert!(untouched.unverified_legacy);
-        assert_eq!(untouched.replacement, None);
     }
 
     #[test]
@@ -620,15 +651,21 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            hook_ownership(&command, None).unwrap(),
+            hook_ownership(&command, &command, None).unwrap(),
             HookOwnership::Managed
         );
-        assert_eq!(
-            hook_ownership(command.strip_suffix(OWNERSHIP_MARKER).unwrap(), None).unwrap(),
-            HookOwnership::Unrelated
-        );
+        for edited in [
+            command.strip_suffix(OWNERSHIP_MARKER).unwrap().to_owned(),
+            command.replace("/home/user/", "/other/user/"),
+            command.replace("/opt/Azami", "/opt/wrapper"),
+        ] {
+            assert_eq!(
+                hook_ownership(&edited, &command, None).unwrap(),
+                HookOwnership::UnverifiedLegacy
+            );
+        }
         let modified = command.replace(" >/dev/null", " --unexpected >/dev/null");
-        assert!(hook_ownership(&modified, None).is_err());
+        assert!(hook_ownership(&modified, &command, None).is_err());
     }
 
     #[cfg(unix)]
@@ -655,11 +692,16 @@ mod tests {
         let command = receipt_hook_command(&launcher).unwrap();
         let legacy = command.strip_suffix(OWNERSHIP_MARKER).unwrap();
         assert_eq!(
-            hook_ownership(legacy, Some(&first.canonicalize().unwrap())).unwrap(),
+            hook_ownership(legacy, &command, Some(&first.canonicalize().unwrap())).unwrap(),
             HookOwnership::Managed
         );
         assert_eq!(
-            hook_ownership(legacy, Some(&next.canonicalize().unwrap())).unwrap(),
+            hook_ownership(
+                legacy,
+                &receipt_hook_command(&next).unwrap(),
+                Some(&next.canonicalize().unwrap())
+            )
+            .unwrap(),
             HookOwnership::UnverifiedLegacy
         );
     }
@@ -671,7 +713,7 @@ mod tests {
         let codex = directory.path().join("hooks.json");
         let command = receipt_hook_command(Path::new("/opt/azami")).unwrap();
 
-        for action in [Action::Install(&command), Action::Uninstall] {
+        for action in [Action::Install(&command), Action::Uninstall(&command)] {
             let original_claude = read_settings(&claude).unwrap();
             let original_codex = read_settings(&codex).unwrap();
             let lock =
@@ -794,8 +836,14 @@ mod tests {
             let settings = std::fs::read_to_string(path).unwrap();
             assert_eq!(settings.matches(&command).count(), 1);
         }
-        let failure =
-            apply_to_files(&claude, &codex, [Action::Uninstall; 2], None, fail_second).unwrap_err();
+        let failure = apply_to_files(
+            &claude,
+            &codex,
+            [Action::Uninstall(&command); 2],
+            None,
+            fail_second,
+        )
+        .unwrap_err();
         assert!(matches!(
             failure,
             Failure::CodexHookUninstallFailedAfterClaude
@@ -814,7 +862,14 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&claude).unwrap(), "{}\n");
         assert!(std::fs::read_to_string(&codex).unwrap().contains(&command));
 
-        apply_to_files(&claude, &codex, [Action::Uninstall; 2], None, persist).unwrap();
+        apply_to_files(
+            &claude,
+            &codex,
+            [Action::Uninstall(&command); 2],
+            None,
+            persist,
+        )
+        .unwrap();
         assert_eq!(std::fs::read_to_string(&codex).unwrap(), "{}\n");
     }
 }

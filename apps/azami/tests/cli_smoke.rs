@@ -6025,7 +6025,7 @@ fn hook_install_preserves_handlers_and_is_idempotent() {
 
 #[cfg(unix)]
 #[test]
-fn hook_install_retargets_owned_v002_hooks_and_keeps_the_saved_codex_route() {
+fn hook_install_preserves_unverified_commands_and_refuses_duplicates() {
     use std::{fs, os::unix::fs::symlink};
 
     let home = tempfile::tempdir_in("/tmp").unwrap();
@@ -6043,22 +6043,20 @@ fn hook_install_retargets_owned_v002_hooks_and_keeps_the_saved_codex_route() {
     let skill = root.join(".agents/skills/local/SKILL.md");
     fs::write(&skill, "local edit").unwrap();
     let entry = root.join("azami-current");
-    symlink(env!("CARGO_BIN_EXE_azami"), &entry).unwrap();
+    let actual = fs::canonicalize(env!("CARGO_BIN_EXE_azami")).unwrap();
+    symlink(&actual, &entry).unwrap();
     let claude = root.join(".claude/settings.json");
     let codex = root.join(".codex/hooks.json");
-    let settings = |route: &str| {
-        serde_json::json!({"custom": true, "hooks": {"UserPromptSubmit": [{"hooks": [
-            {"type":"command", "command":"other-hook"},
-            {"type":"command", "timeout": 1, "command":
-                format!("'/opt/homebrew/bin/azami' hook-receipt{route} >/dev/null 2>&1 || : # azami-delivery-receipt:v1")}
-        ]}]}})
+    let settings = |commands: &[&str]| {
+        let handlers: Vec<_> = commands
+            .iter()
+            .map(|command| serde_json::json!({"type": "command", "timeout": 1, "command":command}))
+            .collect();
+        serde_json::to_vec(&serde_json::json!({
+            "custom": true, "hooks": {"UserPromptSubmit": [{"hooks": handlers}]}
+        }))
+        .unwrap()
     };
-    let saved_route =
-        " --worker-socket '/tmp/saved socket/receipt.sock' --codex-home '/old/codex home'";
-    for (file, route) in [(&claude, ""), (&codex, saved_route)] {
-        fs::write(file, serde_json::to_vec(&settings(route)).unwrap()).unwrap();
-    }
-
     let install = || {
         Command::new(&entry)
             .env_clear()
@@ -6071,18 +6069,19 @@ fn hook_install_retargets_owned_v002_hooks_and_keeps_the_saved_codex_route() {
             .output()
             .unwrap()
     };
+
+    let generated = |executable: &std::path::Path| {
+        format!(
+            "'{}' hook-receipt >/dev/null 2>&1 || : # azami-delivery-receipt:v1",
+            executable.display()
+        )
+    };
+    let previous = generated(&actual);
+    fs::write(&claude, settings(&[&previous])).unwrap();
     let first = install();
     assert!(first.status.success(), "{first:?}");
     let installed = [&claude, &codex].map(|file| fs::read_to_string(file).unwrap());
-    for (file, route) in installed.iter().zip(["", saved_route]) {
-        let expected = format!(
-            "'{}' hook-receipt{route} >/dev/null 2>&1 || : # azami-delivery-receipt:v1",
-            entry.display()
-        );
-        assert_eq!(installed_receipt_hook(file), expected);
-        assert!(file.contains("other-hook"));
-        assert!(file.contains("\"custom\": true"));
-    }
+    assert_eq!(installed_receipt_hook(&installed[0]), generated(&entry));
     let repeated = install();
     assert!(repeated.status.success(), "{repeated:?}");
     assert_eq!(
@@ -6090,14 +6089,42 @@ fn hook_install_retargets_owned_v002_hooks_and_keeps_the_saved_codex_route() {
         [&claude, &codex].map(|file| fs::read_to_string(file).unwrap())
     );
 
-    let edited = installed[1].replace(" >/dev/null", " --user-edit >/dev/null");
-    fs::write(&codex, &edited).unwrap();
-    // Give the other provider a pending update so preflight must leave both untouched.
-    let claude_original = serde_json::to_vec(&settings("")).unwrap();
-    fs::write(&claude, &claude_original).unwrap();
-    assert!(!install().status.success());
-    assert_eq!(fs::read(&claude).unwrap(), claude_original);
-    assert_eq!(fs::read_to_string(&codex).unwrap(), edited);
+    let old_homebrew = generated(std::path::Path::new("/opt/homebrew/bin/azami"));
+    let unmarked = "'/missing/azami' hook-receipt >/dev/null 2>&1 || :";
+    let routed = installed_receipt_hook(&installed[1]);
+    let wrapper = routed.replacen(
+        &entry.display().to_string(),
+        &root.join("user-wrapper").display().to_string(),
+        1,
+    );
+    assert_ne!(wrapper, routed);
+    let same_binary_generic = generated(&entry);
+    let different_route = routed.replace("/rt/azami-hooks/", "/other/azami-hooks/");
+    assert_ne!(different_route, routed);
+    for commands in [
+        vec![wrapper.as_str()],
+        vec![routed, different_route.as_str()],
+        vec![routed, same_binary_generic.as_str()],
+        vec![old_homebrew.as_str()],
+        vec![unmarked],
+    ] {
+        // Claude has a pending update. A Codex conflict must preserve both files.
+        let claude_before = settings(&[&previous]);
+        let codex_before = settings(&commands);
+        fs::write(&claude, &claude_before).unwrap();
+        fs::write(&codex, &codex_before).unwrap();
+        let rejected = install();
+        assert_eq!(rejected.status.code(), Some(1), "{rejected:?}");
+        let diagnostic = String::from_utf8(rejected.stderr).unwrap();
+        assert_eq!(diagnostic.lines().count(), 1);
+        assert!(
+            diagnostic.contains("hook_settings_conflict"),
+            "{diagnostic}"
+        );
+        assert!(diagnostic.contains("hooks.json"), "{diagnostic}");
+        assert_eq!(fs::read(&claude).unwrap(), claude_before);
+        assert_eq!(fs::read(&codex).unwrap(), codex_before);
+    }
     assert_eq!(fs::read_to_string(skill).unwrap(), "local edit");
 }
 
@@ -6358,7 +6385,7 @@ fn retained_legacy_hook_warns_in_the_selected_language_or_json_result() {
 #[test]
 fn hook_settings_conflict_keeps_stderr_as_one_json_diagnostic() {
     let fixture = ServerConfigFixture::new("unverified-hook-conflict");
-    fixture.write("claude/settings.json", UNVERIFIED_LEGACY_RECEIPT_HOOK);
+    fixture.write("claude/settings.json", "{}");
     fixture.write("codex/hooks.json", "{}");
     let lock = std::fs::File::create(fixture.0.join("codex/.azami-hooks.json.lock")).unwrap();
     lock.try_lock().unwrap();

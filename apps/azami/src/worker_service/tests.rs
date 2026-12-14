@@ -201,7 +201,8 @@ async fn loaded_stopped_install_is_noop_and_start_failure_preserves_files() {
 
 #[tokio::test]
 async fn repeat_worker_install_keeps_running_pid_and_leaves_stopped_jobs_alone() {
-    let (_temp, paths, plan) = fixture();
+    let (_temp, paths, mut plan) = fixture();
+    plan.executable = "/bin/sh".into();
     {
         let _lock = lock(&paths).unwrap();
         prepare_files(&paths, &plan).unwrap();
