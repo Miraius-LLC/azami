@@ -8,13 +8,18 @@ Help operators and agents identify a server shutdown caused by Ledger reader ren
 
 ### Requirement: Explain fatal reader renewal failure
 
-The server SHALL emit one structured initiating failure record per fatal renewal failure. It SHALL include the failure category, last observed renewal stage, elapsed renewal time and remaining local budget at the start of the attempt when known. A timeout SHALL preserve uncertainty about the outcome of any unacknowledged COMMIT.
+The server SHALL emit one structured initiating failure record per fatal renewal failure. It SHALL include the failure category, last observed renewal stage, elapsed renewal time and remaining local budget at the start of the attempt when known. The wait stage SHALL distinguish COMMIT from ROLLBACK. A timeout SHALL preserve uncertainty about any unacknowledged COMMIT.
 
 #### Scenario: Renewal expires while waiting for COMMIT
 
 - **WHEN** renewal exhausts the local lease while awaiting its COMMIT
 - **THEN** the server reports reader lease expiry and the observed COMMIT wait and stops admission under the existing lease fence
-- **AND** the record does not claim the transaction rolled back or the database disk caused the delay
+- **AND** COMMIT is reported only as the last observed wait of this attempt, without attributing another slow statement or certifying the transaction outcome
+
+#### Scenario: Renewal expires while rolling back a failed update
+
+- **WHEN** the transaction body fails and the local lease expires while awaiting ROLLBACK
+- **THEN** the server reports lease expiry at the rollback stage and retains the earlier failure category when available
 
 #### Scenario: Slow operation recovers in budget
 
@@ -30,6 +35,11 @@ A fatal reader renewal failure SHALL return process exit code 1 and a stable typ
 - **WHEN** renewal initiates shutdown and retiring the reader subsequently fails
 - **THEN** the command returns exit 1 with the original reader diagnostic and records the retirement failure separately
 
+#### Scenario: Historical container exit cannot be verified
+
+- **WHEN** the event history for the incident's container ID and time window contains no matching die event with an exit code
+- **THEN** the operator guidance treats the container exit status as unknown
+
 ### Requirement: Report current readiness evidence
 
 The existing check-ready command SHALL distinguish reported startup, database probe failure, lease expiry, and draining while the listener can respond. An unreachable listener or legacy generic response SHALL report unavailable or unspecified readiness without inferring a shutdown cause. Success SHALL require the existing valid lease and database probe and refer to this check only.
@@ -39,6 +49,11 @@ The existing check-ready command SHALL distinguish reported startup, database pr
 - **WHEN** the old listener closes and a compatible server later starts on the same endpoint
 - **THEN** the closed listener yields a transport failure and the replacement reports ready only after its current lease and database probe are verified
 - **AND** a ready result does not attest to Worker reconnection or the health of future database writes
+
+#### Scenario: Target server overrides the health port
+
+- **WHEN** a container deployment supplies a non-default AZAMI_HEALTH_PORT
+- **THEN** the guidance directs the operator to run check-ready in that container with the effective health port and configuration
 
 ### Requirement: Distinguish Worker process and connection evidence
 
