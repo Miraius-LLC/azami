@@ -2453,13 +2453,22 @@ mod worker_connection {
             let listeners = ServerListeners::reserve();
             let listen = listeners.api_address().to_string();
             let health_port = listeners.health_address().port();
-            // Keep durable SQLite startup I/O away from compiler output. The
-            // database stays file-backed and is reused when this server restarts.
-            let database_directory = std::env::temp_dir().join(format!(
-                "azami-{name}-{}-{}",
-                std::process::id(),
-                listeners.api_address().port(),
-            ));
+            // Keep the SQLite database file-backed for the restart checks.
+            // CI supplies a memory-backed directory so fixture commits do not
+            // compete with build artifacts for the runner's disk.
+            let database_parent = if database_url.is_none() {
+                std::env::var_os("AZAMI_TEST_WORKER_SQLITE_DIR").map(PathBuf::from)
+            } else {
+                None
+            };
+            let database_directory =
+                database_parent
+                    .unwrap_or_else(std::env::temp_dir)
+                    .join(format!(
+                        "azami-{name}-{}-{}",
+                        std::process::id(),
+                        listeners.api_address().port(),
+                    ));
             std::fs::create_dir(&database_directory).unwrap();
             let sqlite = database_directory.join("test.db");
             let sqlite_fixture = database_url.is_none().then(|| sqlite.clone());
@@ -3569,6 +3578,11 @@ mod worker_connection {
             net::{TcpListener as AsyncTcpListener, UnixListener},
         };
 
+        let _ = tracing_subscriber::fmt()
+            .with_test_writer()
+            .with_max_level(tracing::Level::WARN)
+            .try_init();
+
         fixture.directory.write(
             "xdg/azami/config.toml",
             &format!(
@@ -3583,7 +3597,9 @@ mod worker_connection {
             }
         }
         fixture.directory.write("formation.toml", &definition);
+        let started = std::time::Instant::now();
         let server = fixture.start().await;
+        let ready = started.elapsed();
         let operator = Client::new(
             &fixture.origin,
             4_000,
@@ -3591,9 +3607,15 @@ mod worker_connection {
         )
         .unwrap();
         let grant = operator.grant_worker_pairing().await.unwrap();
+        let enrollment_started = started.elapsed();
         let enrollment = Client::enroll_worker(&fixture.origin, 4_000, grant.pairing_input)
             .await
-            .unwrap();
+            .unwrap_or_else(|error| {
+                panic!(
+                    "Worker enrollment failed: {error:?} (server ready at {ready:?}, enrollment started at {enrollment_started:?}, failed at {:?})",
+                    started.elapsed(),
+                )
+            });
         let worker_client = Client::new(
             &fixture.origin,
             4_000,
