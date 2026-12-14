@@ -16,7 +16,7 @@ describe the planned Web UI and MCP surfaces.
 
 The development server advertises `formation.member-pane-list` when Member
 credentials are supported. `ListMemberPanes` requires a verified current Member
-in the requested active Run. Ordinary Members and coordinators may see Node
+in the requested active Team. Ordinary Members and coordinators may see Node
 and pane IDs, labels, freshness, observation eligibility and bounded seating
 issues for the deployment, including unseated panes on enrolled Nodes. Labels
 are intentionally shared within this deployment; this is not tenant isolation.
@@ -24,17 +24,17 @@ Treat pane labels (window names) as visible to everyone in the deployment.
 Do not put secrets or names of work that should remain private in labels.
 Azami does not automatically hide or redact them.
 The response excludes raw sessions, binding revisions, activity, credentials,
-other Runs' seating and Task contents. Eligibility is observation
+other Teams' seating and Task contents. Eligibility is observation
 readiness, not permission to seat a pane.
 
 The full picker remains restricted to seating authority. A coordinator preparing
-a same-Formation follow-on reads it with the source Run and supplies that Run
+a same-Formation follow-on reads it with the source Team and supplies that Team
 as `StartRun.source_run_id`. Start, seating and end retain their existing
 transaction-time authority checks, actor attribution and retry contracts.
 The shared client rejects an old server without the inventory capability using
 `client_protocol_incompatible`; compare versions and update through the original
-installation channel. It never retries with Operator credentials. This API does
-not yet add Member-mode CLI arguments; those are a separate integration stage.
+installation channel. It never retries with Operator credentials. Stage 1 exposes authorized pane inventory through `azami pane list` with
+Member authority by default; `--operator` selects the Operator explicitly.
 
 ## Provider usage limits
 
@@ -48,7 +48,7 @@ the original display text and an absolute timestamp when resolvable.
 
 ## CLI, skills, and MCP
 
-The CLI is the v0.0.2 interface for agents. See
+The Stage 1 CLI is the interface for agents. See
 [Agent-first interface](../conventions/cli.md#agent-first-interface)
 for the command conventions and [Delivery receipt hooks](#delivery-receipt-hooks)
 for installation and removal.
@@ -110,14 +110,14 @@ Claude Code session.
 | Default, with approval for each Delivery | An approval dialog holds the original message. Approve it once while it is visible. Claude Code drops it when the dialog expires, after five minutes by default. | The Delivery can stay pending with approval guidance while no Receipt is available. Approval can produce a matching `turn_started` Receipt. A message discarded before it reaches Claude produces no such Receipt. |
 | User-selected `crossSessionInbound: accept` | An eligible inbound message reaches Claude without the approval dialog. | A Delivery can still appear pending until its Receipt arrives. For a test Delivery, check the pane for the absence of an approval dialog, then check status or inbox for one matching `turn_started` Receipt and for the pending guidance to clear. |
 
-Check `azami run status` or the coordinator's `azami inbox` for Receipts
+Check `azami team show` or the coordinator's `azami task list` for Receipts
 for that Delivery. A socket write leaves the handoff outcome unknown
 until a matching Receipt or explicit reconciliation resolves it.
 Silence alone does not make resending safe.
 If the input remains unresolved after the input lease and grace period,
-the Operator can record the reason with `azami run abandon-input`.
+the Operator can record the reason with `azami team abandon-input`.
 If work is still needed, the Assignee can open the same Task with
-`azami inbox`, do the work manually, and submit `azami report`.
+`azami task list`, do the work manually, and submit `azami task write`.
 See [CLI recovery](../conventions/cli.md#failure-codes-and-recovery).
 
 Claude Code users can choose `"crossSessionInbound": "accept"` for a
@@ -140,7 +140,7 @@ In a comparison on Linux with Claude Code 2.1.345, a bypass pane
 launched with `crossSessionInbound` set to `accept` received one Azami
 input, returned one response, and produced one matching `turn_started`
 Receipt without a hold. The Assignment was reported and closed, and
-the Run ended. A parallel bypass pane using the default policy held
+the Team ended. A parallel bypass pane using the default policy held
 its Delivery with no input or Receipt during the observation. Its
 Delivery remained pending. The test used launch-time settings and
 left the settings file unchanged.
@@ -187,10 +187,10 @@ tracks completion work.
 
 ## Herdr Formation picker
 
-The bundled Herdr plugin's planned picker starts a Formation Run from a
-definition and manages seating in a running Run. It presents pane activity
+The bundled Herdr plugin's planned picker starts a Formation Team from a
+definition and manages seating in a running Team. It presents pane activity
 from the server's Worker observation view and shows Role choices in Herdr.
-It applies the confirmed choices through the server's Run interface using
+It applies the confirmed choices through the server's Team interface using
 the observation revisions of affected bindings. v0.0.2 uses the CLI for
 observing panes and applying Seating plans. See the
 [Herdr Formation picker design](../../openspec/changes/add-herdr-formation-picker/design.md).

@@ -1,8 +1,8 @@
 # Web UI and monitoring
 
 The planned Phase 1 Web UI gives the coordinator, Members, reviewers,
-and Operators a way to inspect a Run and act on its work without installing
-a monitoring stack. v0.0.2 uses the CLI for Run operations and reads.
+and Operators a way to inspect a Team and act on its work without installing
+a monitoring stack. v0.0.2 uses the CLI for Team operations and reads.
 The screens and drill-down links below describe the design. The overview starts with counts of
 lost Members, overdue Task acknowledgments, and stuck Deliveries.
 Each count opens the affected list. Stuck Deliveries show how long they
@@ -25,8 +25,8 @@ when it helps explain an observation.
 
 | Screen | Who uses it and what they need to know | Ledger facts and read model |
 | --- | --- | --- |
-| Formation list and overview | A coordinator wants to see available Formations, active Runs, and what needs attention. | Formation definitions and Run-start facts feed the Run list. Member loss, Task transitions, and Delivery receipt projections supply the attention counts. |
-| Run timeline and progress | A coordinator or reviewer wants to see what happened in order, what moved forward, and where work is waiting. | Order the Run's events by ledger sequence. Include the Formation definition digest, Azami version, and policy version recorded at Run start. The Run projection shows Task progress and wait queues. |
+| Formation list and overview | A coordinator wants to see available Formations, active Teams, and what needs attention. | Formation definitions and Team-start facts feed the Team list. Member loss, Task transitions, and Delivery receipt projections supply the attention counts. |
+| Team timeline and progress | A coordinator or reviewer wants to see what happened in order, what moved forward, and where work is waiting. | Order the Team's events by ledger sequence. Include the Formation definition digest, Azami version, and policy version recorded at Team start. The Team projection shows Task progress and wait queues. |
 | Members and Tasks | A coordinator wants each Member's Role, Node, current Task, time since the last Receipt and heartbeat, and any loss that needs attention. A Member wants their own scope, acceptance criteria, and history. | Seating, loss, and reseating events establish placement. Receipt and liveness observations supply the latest timestamps. Task transitions from creation through closure feed current status and the per-Task timeline. |
 | Delivery receipts | A coordinator wants to see where a Message stopped, how long it has waited, and what confirms each stage. | Read the recorded stages and their sources. The pending Delivery projection shows its latest evidenced stage and wait age. The history includes supporting observations when available. |
 | Nodes and resources | An operator wants to see connected Nodes, available capacity, and the age of the resource information before placing work. | The Node projection uses connection and lease state. The planned resource history would supply samples from Worker handshakes. Show its timestamp and distinguish missing data from a measured zero. |

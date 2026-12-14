@@ -101,12 +101,12 @@ replacement and readiness instructions.
 `WorkerService.DiscoverMemberSeats` is an additive, read-only RPC gated by
 `worker.member_identity`. It accepts locally verified pane/session evidence;
 Node identity comes exclusively from the enrolled Worker bearer. It returns
-all active Run/Member/Role matches plus the connection generation and opaque
+all active Team/Member/Role matches plus the connection generation and opaque
 binding revision. It neither opens a Worker connection nor issues credentials.
 Existing messages and stored Event versions are unchanged.
 
 The application/storage read rechecks the Worker credential and reads current
-occupants under the existing ledger writer fence, excluding ended Runs. The
+occupants under the existing ledger writer fence, excluding ended Teams. The
 server compares the live observation generation and binding revision before
 and after that read. Changed, stale or unavailable bindings reject the entire
 result, including otherwise empty results. Reads are complete or fail; they
@@ -127,5 +127,5 @@ without sending the new RPC. Failures never fall back to Operator credentials.
 Discovery is point-in-time information, not authority: subsequent Member
 commands still perform normal preparation, local verification, credential
 exchange and current-seat authorization. The CLI exposes this read through
-[`azami member current`](../member-current.md), with explicit per-seat next
+[`azami member show`](../member-current.md), with explicit per-seat next
 commands and no automatic actor selection.

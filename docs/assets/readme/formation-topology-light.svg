@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="840" height="447" viewBox="0 0 840 447" role="img" aria-labelledby="figure-title figure-description">
   <title id="figure-title">Shared Ledger, local Workers</title>
-  <desc id="figure-description">A central Azami server keeps the Run Ledger. A coordinator pane and multiple Member panes sit on separate machines, with a Worker delivering to local panes on each machine.</desc>
+  <desc id="figure-description">A central Azami server keeps the Team Ledger. A coordinator pane and multiple Member panes sit on separate machines, with a Worker delivering to local panes on each machine.</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0l8 4-8 4z" fill="#9b229f"/></marker>
   </defs>
@@ -26,7 +26,7 @@
   <rect x="216" y="75" width="408" height="127" rx="15" class="emphasis"/>
   <rect x="234" y="93" width="5" height="44" rx="2" class="accent"/>
   <text x="250" y="109" class="heading">Central Azami server</text>
-  <text x="250" y="135" class="muted">Decides and records Run state</text>
+  <text x="250" y="135" class="muted">Decides and records Team state</text>
   <rect x="234" y="151" width="372" height="35" rx="8" class="inset"/>
   <text x="249" y="174" class="">Ledger · SQLite or PostgreSQL</text>
   <path d="M420 202v43M150 245H690" class="line"/>
@@ -50,5 +50,5 @@
   <text x="690" y="356" class="chip">Member pane</text>
   <rect x="370" y="232" width="100" height="26" rx="13" class="paper"/>
   <text x="420" y="250" class="tag">Direct TLS</text>
-  <text x="28" y="421" class="muted">Each Worker delivers to its local panes. Members report through the shared Run.</text>
+  <text x="28" y="421" class="muted">Each Worker delivers to its local panes. Members report through the shared Team.</text>
 </svg>

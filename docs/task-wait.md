@@ -1,17 +1,18 @@
 # Wait for Task reports
 
-This command ships with or after the Task CLI cutover. It is unavailable in
-v0.0.2 and is not added under `assign`.
+This guide uses the Stage 1 Team CLI. Wait always requires explicit Task IDs
+and one verified acting seat; it never defaults to all work or to the latest Task.
+Use --team to narrow a multi-seat caller. It is unavailable in v0.0.2.
 
 ```sh
-azami --json task wait 'task:a' 'task:b' --run 'run:work' --as-member 'lead' --timeout 300
+azami --json task wait 'task:a' 'task:b' --team 'run:work' --timeout 300
 ```
 
 The default returns on the first observed Result, including stored Results
 whose body has expired. It never closes or cancels work. Other targets are
-unconfirmed, not necessarily unfinished. Read bodies with `azami task reports`.
+unconfirmed, not necessarily unfinished. Read bodies with `azami task read`.
 Cancelled Tasks without a matching report may time out. One invocation selects
-one Run and Member; use separate invocations for two Runs.
+one Team and Member; use separate invocations for two Teams.
 
 Use `--progress` to also return when a previously unseen progress report is
 observed. Exit 0 means a matching report, **not Task completion**. Always inspect
@@ -38,7 +39,7 @@ scratch file by your caller:
 
 ```sh
 cursor=$(jq -er '.result.next_cursor' wait-result.json)
-azami --json task wait 'task:a' 'task:b' --run 'run:work' --as-member 'lead' --progress --after "$cursor"
+azami --json task wait 'task:a' 'task:b' --team 'run:work' --progress --after "$cursor"
 ```
 
 The cursor records consumed sequence separately for each Task. It does not skip
@@ -46,7 +47,7 @@ reports committed between invocations or unread records in a returned page.
 Without a cursor, existing progress counts as unseen. Results always match;
 remove a Task whose Result you already handled before waiting for others.
 New targets start at zero; removed targets are dropped. Cursors are scoped to
-Run and Member, not credentials, and must not be edited or used across deployments.
+Team and Member, not credentials, and must not be edited or used across deployments.
 There is no server subscription or durable wait state.
 
 `observed_progress` contains at most the latest observed progress per requested
@@ -62,11 +63,11 @@ On failure, JSON is written to stderr. Save it separately and extract the
 top-level cursor from the failure object, rather than `.result.next_cursor`:
 
 ```sh
-azami --json task wait 'task:a' --run 'run:work' --as-member 'lead' \
+azami --json task wait 'task:a' --team 'run:work' \
   --progress --timeout 300 >wait-result.json 2>wait-error.json
 # After a failure that includes a cursor:
 cursor=$(jq -er '.next_cursor' wait-error.json)
-azami --json task wait 'task:a' --run 'run:work' --as-member 'lead' \
+azami --json task wait 'task:a' --team 'run:work' \
   --progress --after "$cursor"
 ```
 

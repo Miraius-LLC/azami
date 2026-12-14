@@ -108,7 +108,7 @@ makes **no in-place downgrade promise to 0.0.2**. Until a candidate has target-r
 SQLite and PostgreSQL evidence, rollback is backup-only. Candidate records must
 name schema generation, activated Events and matching configuration/toolchain.
 
-Before either direction: pause commands, resolve uncertain Run/Task creations
+Before either direction: pause commands, resolve uncertain Team/Task creations
 with the originating toolchain and original command identity, and inspect status
 and reports. Empty reports do not prove creation failed. Stop Workers, then server;
 take consistent database and protected configuration/Worker-state/launcher/Formation

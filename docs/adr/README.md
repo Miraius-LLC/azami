@@ -10,4 +10,4 @@
 - [0008 — Separate Formation from integration](0008-separate-formation-from-integration.md)
 - [0009 — Object-first CLI](0009-object-first-cli.md)
 - [0010 — Start services at boot](0010-start-services-at-boot.md)
-- [0011 — Seated Run authority and membership expansion (proposed)](0011-seated-run-authority.md)
+- [0011 — Seated Team authority and membership expansion (proposed)](0011-seated-run-authority.md)

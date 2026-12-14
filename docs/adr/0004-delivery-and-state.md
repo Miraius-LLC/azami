@@ -2,7 +2,7 @@
 
 ## Context
 
-A Run coordinates agents on separate Nodes. The central ledger must
+A Team coordinates agents on separate Nodes. The central ledger must
 join their activity into one timeline, preserve evidence about delivery
 and work outcomes, and support recovery while other work continues.
 Analysis can be added later. The facts it needs must be captured from
@@ -46,7 +46,7 @@ the current Worker connection Lease in the server registry. See
 Worker reports and the planned capacity Leases.
 
 For v0.0.2, stop the current server and start its replacement against the
-same Ledger and server origin. Active Runs can stay open during the brief
+same Ledger and server origin. Active Teams can stay open during the brief
 connection gap. See [server deployment](../operations/server.md#database-and-startup)
 for migration and readiness checks.
 
@@ -65,7 +65,7 @@ for migration and readiness checks.
   [Native hook Receipts](#native-hook-receipts) for the evidence contract.
 - **Report.** The CLI can recover a Report whose submission was
   interrupted. It reuses the original Command ID and intent, refreshing
-  the credential for the same Run, Member, and verified binding when
+  the credential for the same Team, Member, and verified binding when
   required. Handshake, backoff, credential refresh, and retries share the
   [original unary deadline](../configuration.md#set-the-client-unary-deadline).
 
@@ -101,9 +101,10 @@ availability.
    the source clock, actor (Member, Role, and agent session identifiers),
    `node_id`, `command_id`, and `causation_id`. The stored
    `assignment_id` names an Azami Task; this storage contract is unchanged
-   by the CLI rename to `task_id`.
-   In Phase 1 the actor fields describe a Member. In v0.0.2, Run start,
-   Run end, and seating Events use a tagged identity in the envelope's
+   by the CLI rename to `task_id`. Stored `run_id` likewise remains frozen;
+   the Stage 1 public CLI uses `team_id`.
+   In Phase 1 the actor fields describe a Member. In v0.0.2, Team start,
+   Team end, and seating Events use a tagged identity in the envelope's
    actor field. The `operator` variant carries `operator_id`, the stable
    identity resolved through client authentication. The `member` variant
    carries the current coordinator's Member, Role, and agent session
@@ -130,7 +131,7 @@ availability.
    when all values are unknown.
 9. **Content and retention.** Keep Message and report bodies in a separate
    content table with a digest, redaction state, and retention class.
-   Bodies may expire under their retention policy. Run and Task
+   Bodies may expire under their retention policy. Team and Task
    metadata are retained indefinitely. In v0.0.2, the `report` content class
    expires 30 days after the server-recorded Event time, including bodies
    already stored. SQLite and PostgreSQL stop returning the body at that
@@ -138,7 +139,7 @@ availability.
    runs. Events, digests, and command result ranges remain available, and a
    matching command retry does not restore the body. General Message and
    failure-reason retention are planned.
-10. **Versions at run start.** Record the Azami version, Formation
+10. **Versions at team create.** Record the Azami version, Formation
     definition digest, and policy version for before-and-after comparisons.
 
 The append-only event table is the source of truth. Update current-state

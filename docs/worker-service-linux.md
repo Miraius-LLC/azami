@@ -1,5 +1,10 @@
 # Start a Worker with the Linux user manager
 
+The Stage 1 Team CLI leaves these setup commands unchanged. Find human
+operations with `azami help setup`. For a coordinated CLI/Worker/server update
+from an earlier development build, use the [upgrade procedure](operations/upgrade-v0-0-3.md);
+finish unresolved writes with the original CLI before replacing it.
+
 The unreleased Linux commands use one systemd user service,
 `azami-worker.service`. They share the macOS service's enrollment, provider
 selection, ownership, graceful-stop and running-build contracts. Linux
