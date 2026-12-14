@@ -1,10 +1,11 @@
 //! Assemble the application libraries into the azami executable.
 
 mod build_identity;
+mod worker_pairing;
 
 use std::{
     ffi::OsString,
-    io::{self, BufRead as _, Read as _, Write},
+    io::{self, BufRead as _, Write},
     path::{Path, PathBuf},
     process::ExitCode,
 };
@@ -560,7 +561,7 @@ async fn run_worker(
     deployment: Option<&Path>,
     action: Option<WorkerCommand>,
     json: bool,
-    _language: Language,
+    language: Language,
 ) -> Result<(), Failure> {
     let ((origin_path, xdg, home), environment) = capture_config_environment(|xdg, home| {
         let origin_path = worker_origin_path(xdg.as_deref(), home.as_deref())
@@ -626,9 +627,7 @@ async fn run_worker(
             let origin = explicit_origin()?.origin().ascii_serialization();
             let target = CredentialTarget::new(&origin, CredentialScope::Worker)
                 .map_err(worker_config_failure)?;
-            let issued = Client::enroll_worker(&origin, unary_deadline_ms, input_credential()?)
-                .await
-                .map_err(worker_failure)?;
+            let issued = worker_pairing::enroll(&origin, unary_deadline_ms, json, language).await?;
             CredentialStore::from_environment()
                 .save_enrollment(&target, Ok(issued.credential))
                 .map_err(|_| Failure::WorkerCredentialStore)?;
@@ -662,12 +661,13 @@ async fn run_worker(
                 .grant_worker_pairing()
                 .await
                 .map_err(worker_failure)?;
-            writeln!(
+            azami_cli::write_worker_pairing(
                 io::stdout().lock(),
-                "{}
-{}",
-                pairing.node_id,
-                pairing.pairing_input.expose_secret()
+                io::stderr().lock(),
+                language,
+                &pairing.node_id,
+                pairing.pairing_input.expose_secret(),
+                &explicit_origin()?.origin().ascii_serialization(),
             )
             .map_err(Failure::OutputFailed)
         }
@@ -714,7 +714,7 @@ async fn run_worker(
             let observation_host = host;
             #[cfg(unix)]
             let runtime_catalog =
-                azami_worker::native_input::runtime_catalog(_language).map_err(worker_failure)?;
+                azami_worker::native_input::runtime_catalog(language).map_err(worker_failure)?;
             #[cfg(unix)]
             let delivery_budget =
                 std::time::Duration::from_millis(settings.delivery_deadline_ms.value.get());
@@ -951,9 +951,12 @@ fn apply_saved_worker_origin<'a>(
 }
 
 fn input_credential() -> Result<SecretString, Failure> {
+    read_credential(io::stdin().lock())
+}
+
+fn read_credential(input: impl io::BufRead) -> Result<SecretString, Failure> {
     let mut secret = String::new();
-    io::stdin()
-        .lock()
+    input
         .take(4_097)
         .read_line(&mut secret)
         .map_err(worker_config_failure)?;

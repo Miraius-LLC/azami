@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- **Clarify Worker pairing**: Label the Node and copyable pairing input, show a secret-free join command, and hide terminal join input while preserving piped input and terminal restoration.
+
 - **Identify development builds**: Use `0.0.3-dev`, show the build commit and build-input state in `azami --version`, and retain timestamped server/Worker startup identity on stderr. Git-free builds report unknown metadata; stable version output is unchanged.
 - **Reject development publication**: Validate stable tags and committed Cargo versions before the release workflow can create a Release, rejecting development/RC tags and mismatched or missing workspace lock entries.
 

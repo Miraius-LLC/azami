@@ -35,11 +35,6 @@ work and confirm that the shipping workflow works in practice.
   removed forms fail normally, and launchers, container CMD, readiness
   probes, workflows, and current instructions use the new forms in the
   same integration candidate as the rename C+D.
-- [ ] Complete [clarify-worker-pairing](openspec/changes/clarify-worker-pairing/proposal.md)
-  (the original pairing item). Close when pairing labels the Node ID and
-  copyable pairing input, shows a secret-free join command, and join
-  prompts for hidden terminal input while piped input still works.
-  Keep private-network trust and short-code approval in their own proposal.
 - [ ] Complete the [pane-readiness follow-up in expose-formation-cli](openspec/changes/expose-formation-cli/tasks.md#4-explain-pane-readiness-in-v003)
   from `explain-unseatable-panes` (the original first-time seating item).
   Close when `azami pane list` distinguishes ready, pending, stale, and

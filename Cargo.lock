@@ -321,11 +321,13 @@ dependencies = [
  "azami-server",
  "azami-storage",
  "azami-worker",
+ "rustix",
  "secrecy",
  "tempfile",
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "zeroize",
 ]
 
 [[package]]

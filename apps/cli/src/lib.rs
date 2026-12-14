@@ -10,6 +10,7 @@ mod hook_settings;
 mod output;
 mod presentation;
 mod seating_target;
+mod worker_pairing;
 
 use std::{
     ffi::{OsStr, OsString},
@@ -29,6 +30,7 @@ pub use formation::{
 };
 pub use hook_settings::HookSettingsResult;
 pub use output::{SuccessReport, write_json};
+pub use worker_pairing::{worker_join_prompt, write_worker_pairing};
 
 /// Identity embedded at compilation; source state covers build inputs only.
 pub mod build_identity {
