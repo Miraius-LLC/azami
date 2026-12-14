@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- **Inspect Member work in Run status**: Add scoped Task ownership, report/cancellation metadata and pane observations with receipt age, while preserving baseline JSON and old-server status reads. Activity is evidence, not a stalled-work verdict.
+
 - **Use coordinator seats for Run operations**: Add explicit Member-mode pane inventory and Run start/seat/end/status, with no Operator fallback. `run seat --add` replaces the former `member add` entry and fills multiple existing vacant Roles atomically with automatic IDs and unchanged recorded-intent replay; localized help explains readiness and a four-Member example. New Role creation remains planned.
 - **Infer one matching Member seat**: Allow omitted Member selectors only for one verified matching seat, pin discovery's origin/pane/session through execution and recovery, and retain selected identities in failures without implying write authorization. Pin continuing work with `--run` when active Runs may change.
 

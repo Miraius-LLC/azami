@@ -1,5 +1,9 @@
 //! Worker generations, observation projections, and Delivery subscriptions.
 
+mod cancellation;
+mod recovery;
+use recovery::{DeferredRecovery, RecoveryCheck};
+
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     sync::{Arc, Mutex, MutexGuard},
@@ -37,6 +41,12 @@ use super::{delivery_receipt_error, now_ms};
 pub struct WorkerConnections {
     nodes: Mutex<HashMap<String, Node>>,
     input_admissions: Mutex<HashMap<DeliveryId, Instant>>,
+    recovery_checks: Mutex<HashMap<String, RecoveryCheck>>,
+    #[cfg(test)]
+    pub(super) recovery_commit_pause:
+        Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
+    recovery_schedule: Mutex<HashMap<DeliveryId, i64>>,
+    recovery_unavailable: Mutex<HashSet<DeliveryId>>,
     pub(super) lease_timeout: Duration,
     #[cfg(test)]
     pub(super) recovery_clock: Mutex<Option<Instant>>,
@@ -105,6 +115,11 @@ impl WorkerConnections {
     pub(crate) fn new(lease_timeout: Duration) -> Self {
         Self {
             nodes: Mutex::default(),
+            recovery_checks: Mutex::default(),
+            #[cfg(test)]
+            recovery_commit_pause: Mutex::default(),
+            recovery_schedule: Mutex::default(),
+            recovery_unavailable: Mutex::default(),
             input_admissions: Mutex::default(),
             lease_timeout,
             #[cfg(test)]
@@ -210,6 +225,9 @@ impl WorkerConnections {
             scanned_through: 0,
             next_scan: Instant::now(),
             in_flight: None,
+            deferred: DeferredRecovery::default(),
+            cancellation_cursor: 0,
+            next_cancellation_scan: Instant::now(),
         };
         Box::pin(futures_util::stream::try_unfold(
             recovery,
@@ -433,6 +451,64 @@ impl WorkerConnections {
         let connection = node.connection.as_ref()?;
         (*connection.deadline.borrow() > Instant::now())
             .then(|| read(&connection.generation, &node.projection))
+    }
+
+    pub(crate) fn member_observation(
+        &self,
+        binding: Option<&SeatBinding>,
+        ended: bool,
+    ) -> azami_protocol::azami::v1::MemberStatusObservation {
+        use azami_protocol::azami::v1::MemberStatusObservation;
+        let unavailable = |reason: &str| MemberStatusObservation {
+            continuity: "unknown".into(),
+            reason: Some(reason.into()),
+            ..Default::default()
+        };
+        if ended {
+            return unavailable("run_ended");
+        }
+        let Some(binding) = binding else {
+            return unavailable("not_observed");
+        };
+        let nodes = self.nodes();
+        let Some(node) = nodes.get(&binding.node_id) else {
+            return unavailable("not_observed");
+        };
+        let pane = match node.projection.pane(&binding.pane_id) {
+            PaneView::Current(pane) | PaneView::Stale(pane) => pane,
+            PaneView::Unavailable => return unavailable("not_observed"),
+        };
+        let Some(session) = pane
+            .observation
+            .session
+            .as_ref()
+            .filter(|s| s.session_id == binding.session_id)
+        else {
+            return unavailable("session_mismatch");
+        };
+        let now = Instant::now();
+        let received = pane
+            .received_at
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .and_then(|age| i64::try_from(age.as_millis()).ok());
+        let age = now
+            .checked_duration_since(pane.received_tick)
+            .and_then(|age| u64::try_from(age.as_millis()).ok());
+        MemberStatusObservation {
+            available: true,
+            continuity: if node.projection.is_current() && node.has_live_connection(now) {
+                "current"
+            } else {
+                "stale"
+            }
+            .into(),
+            activity: session.activity.clone(),
+            label: pane.observation.label.clone(),
+            received_at_unix_ms: received.filter(|_| age.is_some()),
+            age_ms: age.filter(|_| received.is_some()),
+            ..Default::default()
+        }
     }
 
     pub(crate) fn picker_observations(&self) -> Vec<PickerPaneObservation> {
@@ -770,7 +846,8 @@ const RECOVERY_RETRY_MAX: Duration = Duration::from_secs(1);
 const RECOVERY_SCAN_INTERVAL: Duration = Duration::from_secs(1);
 
 struct InFlightReoffer {
-    candidate: DeliveryReoffer,
+    run: azami_formation::RunId,
+    delivery: DeliveryId,
     deadline: Instant,
     retry: Duration,
 }
@@ -789,6 +866,9 @@ struct DeliveryRecovery {
     scanned_through: i64,
     next_scan: Instant,
     in_flight: Option<InFlightReoffer>,
+    deferred: DeferredRecovery,
+    cancellation_cursor: i64,
+    next_cancellation_scan: Instant,
 }
 
 impl DeliveryRecovery {
@@ -830,25 +910,17 @@ impl DeliveryRecovery {
                     self.candidates.extend(candidates);
                 }
             }
-            if self.candidates.is_empty() {
-                if !self.wait_for_scan_or_observation().await {
-                    return Ok(None);
-                }
-                continue;
-            }
-
             // A Worker can finish without recording admission or an outcome.
             // Bound how long that Delivery can hold up others on this stream.
             if let Some(prior) = &mut self.in_flight
                 && self.connections.recovery_now() < prior.deadline
             {
-                let run = self
-                    .lifecycle
-                    .load_run(&prior.candidate.run)
-                    .await
-                    .map_err(|_| ConnectError::unavailable("Could not read pending Delivery"))?;
+                let run =
+                    self.lifecycle.load_run(&prior.run).await.map_err(|_| {
+                        ConnectError::unavailable("Could not read pending Delivery")
+                    })?;
                 if run.as_ref().is_some_and(|run| {
-                    run.delivery_reoffer_target(&prior.candidate.delivery)
+                    run.delivery_reoffer_target(&prior.delivery)
                         .is_some_and(|(_, generation)| generation == self.generation)
                 }) {
                     #[cfg(test)]
@@ -862,6 +934,22 @@ impl DeliveryRecovery {
                 }
             }
             self.in_flight = None;
+            if let Some(offer) = self.next_cancellation_offer().await? {
+                return Ok(Some(offer));
+            }
+            if let Some(offer) = self.next_deferred_offer().await? {
+                return Ok(Some(offer));
+            }
+            if self
+                .connections
+                .recovery_check_pending(&self.node, &self.generation)
+                || self.candidates.is_empty()
+            {
+                if !self.wait_for_scan_or_observation().await {
+                    return Ok(None);
+                }
+                continue;
+            }
 
             // An inactive Event version is shared by all candidates. Wait for
             // activation with a read snapshot before attempting another write.
@@ -885,6 +973,15 @@ impl DeliveryRecovery {
                     .candidates
                     .pop_front()
                     .expect("remaining recovery candidate");
+                if candidate.requires_recovery_capability
+                    && !self
+                        .connections
+                        .capabilities(&self.node, &self.generation)?
+                        .iter()
+                        .any(|cap| cap == azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY)
+                {
+                    continue;
+                }
                 let destination = &candidate.destination;
                 let Some(revision) = self
                     .connections
@@ -922,7 +1019,7 @@ impl DeliveryRecovery {
                             .0
                             .strip_prefix("delivery:")
                             .expect("candidate has a recorded Assignment command");
-                        let offer = crate::run_commands::task_offer(
+                        let mut offer = crate::run_commands::task_offer(
                             &candidate.run,
                             command_id,
                             &task.id.0,
@@ -930,8 +1027,19 @@ impl DeliveryRecovery {
                             destination,
                             task.summary,
                         );
+                        if let Some(run) =
+                            self.lifecycle.load_run(&candidate.run).await.map_err(|_| {
+                                ConnectError::unavailable("Could not read original Message")
+                            })?
+                            && let Some(root) = run.delivery_root(&candidate.delivery)
+                            && let Some(command) = root.0.strip_prefix("delivery:")
+                        {
+                            offer.message.get_or_insert_default().message_id =
+                                format!("message:{command}");
+                        }
                         self.in_flight = Some(InFlightReoffer {
-                            candidate,
+                            run: candidate.run.clone(),
+                            delivery: candidate.delivery.clone(),
                             deadline: self.connections.recovery_now() + self.admission_wait,
                             retry: RECOVERY_RETRY_INITIAL,
                         });
@@ -1284,5 +1392,81 @@ mod tests {
         assert!(connections.renew("node", "expired").is_err());
         assert!(connections.subscribe("node", "expired").is_err());
         assert!(!connections.send_test_delivery("node", "expired", Delivery::default()));
+    }
+}
+
+#[cfg(test)]
+mod member_status_tests {
+    use super::*;
+
+    #[test]
+    fn observation_matches_the_seat_and_preserves_stale_and_unknown_evidence() {
+        let connections = WorkerConnections::new(Duration::from_secs(20));
+        let binding = SeatBinding {
+            node_id: "node".into(),
+            pane_id: "pane".into(),
+            session_id: "session".into(),
+        };
+        assert_eq!(
+            connections
+                .member_observation(Some(&binding), false)
+                .reason
+                .as_deref(),
+            Some("not_observed")
+        );
+        connections.connect("node", "generation", WorkerResources::default(), vec![]);
+        {
+            let mut nodes = connections.nodes();
+            nodes.get_mut("node").unwrap().projection.report(
+                "node",
+                "generation",
+                1,
+                ObservationReport::Snapshot(vec![PaneObservation {
+                    pane_id: "pane".into(),
+                    label: Some("Review".into()),
+                    session: Some(SessionObservation {
+                        session_id: "session".into(),
+                        agent_runtime_id: None,
+                        activity: None,
+                    }),
+                }]),
+            );
+        }
+        let observed = connections.member_observation(Some(&binding), false);
+        assert!(observed.available);
+        assert_eq!(observed.continuity, "current");
+        assert!(observed.activity.is_none());
+        assert!(observed.received_at_unix_ms.is_some() && observed.age_ms.is_some());
+        let changed = SeatBinding {
+            session_id: "replacement".into(),
+            ..binding.clone()
+        };
+        assert_eq!(
+            connections
+                .member_observation(Some(&changed), false)
+                .reason
+                .as_deref(),
+            Some("session_mismatch")
+        );
+        {
+            let mut nodes = connections.nodes();
+            let node = nodes.get_mut("node").unwrap();
+            node.connection
+                .as_ref()
+                .unwrap()
+                .deadline
+                .send_replace(Instant::now() - Duration::from_secs(1));
+        }
+        let stale = connections.member_observation(Some(&binding), false);
+        assert!(stale.available);
+        assert_eq!(stale.continuity, "stale");
+        assert_eq!(stale.received_at_unix_ms, observed.received_at_unix_ms);
+        assert_eq!(
+            connections
+                .member_observation(Some(&binding), true)
+                .reason
+                .as_deref(),
+            Some("run_ended")
+        );
     }
 }

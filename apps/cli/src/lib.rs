@@ -14,6 +14,7 @@ pub mod member_selection;
 mod output;
 mod pane_readiness;
 mod presentation;
+mod run_member_status;
 mod seating_target;
 pub mod skills;
 pub mod task_wait;

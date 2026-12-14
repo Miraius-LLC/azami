@@ -175,6 +175,10 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
         .unwrap();
     assert_eq!(status.status(), StatusCode::OK);
     let status: ReadRunStatusResponse = ProtoCodec::decode(&status.bytes().await.unwrap()).unwrap();
+    assert_eq!(status.member_overview.scope, "run");
+    assert_eq!(status.member_overview.members.len(), 1);
+    assert_eq!(status.member_overview.members[0].member_id, "member");
+    assert_eq!(status.member_overview.members[0].open_tasks.len(), 1);
     assert_eq!(status.formation_id, "team");
     assert_eq!(status.open_assignments, 1);
     assert!(status.delivery_receipts.is_empty());
@@ -552,5 +556,13 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
     assert_eq!(ended.status(), StatusCode::OK);
     let ended: ReadRunStatusResponse = ProtoCodec::decode(&ended.bytes().await.unwrap()).unwrap();
     assert!(ended.ended);
+    assert_eq!(ended.member_overview.scope, "run");
+    assert_eq!(
+        ended.member_overview.members[0]
+            .observation
+            .reason
+            .as_deref(),
+        Some("run_ended")
+    );
     task.abort();
 }

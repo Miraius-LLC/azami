@@ -18,6 +18,8 @@ tempfile = "3"
 thiserror = "2"
 sha2.workspace = true
 toml.workspace = true
+unicode-width = "0.2.3"
+time = { version = "0.3", features = ["formatting"] }
 
 [dev-dependencies]
 serde-saphyr = { version = "3", default-features = false, features = ["deserialize"] }

@@ -586,7 +586,7 @@ async fn cancel_task(
     }
     let run = RunId(request.run_id);
     let task = TaskId(request.assignment_id);
-    lifecycle
+    let result = lifecycle
         .cancel_task(
             &RunCommand {
                 run: &run,
@@ -604,7 +604,15 @@ async fn cancel_task(
             }
             other => command_error(other),
         })?;
+    let notice = result
+        .projection
+        .cancellation_notice_summaries()
+        .into_iter()
+        .find(|notice| notice.task_id == task.0);
     Ok(Response::new(CancelAssignmentResponse {
+        notice: notice
+            .map(crate::formation_reads::wire_cancellation_notice)
+            .into(),
         run_id: run.0,
         assignment_id: task.0,
         ..Default::default()

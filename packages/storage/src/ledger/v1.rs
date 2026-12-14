@@ -92,6 +92,11 @@ impl TryFrom<DeliveryDeferralReason> for DeferralReason {
             DeliveryDeferralReason::NoEligibleNativeRoute => Self::NoEligibleNativeRoute,
             DeliveryDeferralReason::WorkerAtCapacity => Self::WorkerAtCapacity,
             DeliveryDeferralReason::ObservationUnavailable => Self::ObservationUnavailable,
+            DeliveryDeferralReason::WorkerCancellationUnsupported => {
+                return Err(serde::ser::Error::custom(
+                    "unsupported cancellation requires its dedicated event kind",
+                ));
+            }
             DeliveryDeferralReason::PayloadTooLarge => {
                 return Err(serde::ser::Error::custom(
                     "payload-size deferral requires codec version 2",
@@ -457,6 +462,13 @@ impl TryFrom<&RunTransition> for Payload {
 
     fn try_from(transition: &RunTransition) -> Result<Self, Self::Error> {
         Ok(match transition {
+            RunTransition::RegisterCancellationNotice { .. }
+            | RunTransition::RegisterDeliverySuccessor { .. }
+            | RunTransition::RecordDeliveryRecovery { .. } => {
+                return Err(serde::ser::Error::custom(
+                    "Recovery requires its dedicated codec",
+                ));
+            }
             RunTransition::Start(start) => Self::RunStarted(Start::from(start)),
             RunTransition::StartWithSeating {
                 start,

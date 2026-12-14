@@ -31,7 +31,7 @@ cli-option-subcommand = ヘルプを表示するコマンド。
 cli-command-task = Member に作業を割り当て、Report を読み、Task を閉じます。取り消しもできます。
 cli-command-report = Task の進捗または結果を記録します。
 cli-command-close = 結果を受理して Task を閉じます。
-cli-command-cancel = 開いている Task を理由付きで取り消します。
+cli-command-cancel = Task を取り消し、通知を登録します。ツールの停止や即時の確認を保証しません。
 cli-command-reports = Task の報告を 1 ページ読み取ります。
 cli-option-page-token = 前のページが返したトークンで続きを読み取ります。
 cli-option-page-size = 1 ページの報告の上限を指定します。0 はサーバーの既定値です。
@@ -95,6 +95,16 @@ cli-receipt-source = { $source ->
 cli-delivery-receipt = Delivery { $delivery } の Receipt { $event } は { cli-receipt-stage }（{ cli-receipt-source }）です。
 cli-status-late-receipt = Delivery { $delivery } の Receipt { $event } は Run 終了後に記録されました。{ cli-receipt-stage }（{ cli-receipt-source }）。
 cli-delivery-reason = { $reason ->
+    [input_outcome_unknown] 入力結果が不明です
+    [invalid_identity] 元の Delivery の識別枠が無効です
+    [unsupported_runtime] このランタイムには対応するネイティブ経路がありません
+    [native_route_unavailable] ネイティブの届け先を一時的に利用できません
+    [checking_native_route] 入力せずネイティブ経路を確認しています
+    [task_or_destination_changed] Task または届け先の状態が変わり、自動復旧できません
+    [non_submission_unproven] 未入力を証明できていません
+    [awaiting_handoff] 引き渡しの証拠を待っています
+    [receipt_recorded] 一致する引き渡しの証拠を記録しました
+    [recovery_unavailable] 必要な Worker または Ledger reader の対応がありません
     [handoff_outcome_unknown] 引き渡し結果が不明です
     [worker_unavailable] Worker を利用できません
     [binding_changed] 配席の紐付けが変わりました
@@ -436,3 +446,40 @@ cli-error-team-actor-required = この Team の操作を許可された資格情
 cli-error-team-ended = この Team はすでに終了しています。
 
 cli-error-team-has-open-tasks = Team を終了する前に、未完了の Task に対処してください。
+
+cli-run-members-self = 以下は自分の分だけ（集計の公開範囲は従来どおり）
+cli-run-members-all = 以下はこのRunのMember全員
+cli-run-members-unavailable = Memberの概要は利用できません
+cli-run-members-role = Role
+cli-run-members-window = 窓
+cli-run-members-open = 未終了Task
+cli-run-members-closed = 終了済み
+cli-run-members-canceled = 取り消し済み
+cli-run-members-report = 最後に出した報告
+cli-run-members-cancellation = 最後の取り消し
+cli-run-members-observation = 観測
+cli-run-members-current = 連続性あり
+cli-run-members-stale = 古い観測
+cli-run-members-unknown = 不明
+cli-run-members-no-observation = 観測なし
+cli-run-members-received = 受信からの経過時間
+cli-run-members-guidance = 観測からTaskの進み具合や停止は判断できません。受信時刻は採取時刻ではありません。報告がなくても質問はあり得ます。報告で分からなければ示した窓を確認してください。
+cli-run-members-template = 報告確認の共通形（TASK_IDを上の完全なIDに置換）:
+cli-run-members-state-open = 未終了
+cli-delivery-recovery = Task { $task }: Delivery { $delivery }、試行 { $attempt }: { $state ->
+    [waiting] 自動復旧を待っています
+    [retrying] 届け直し中です。入力結果はまだ確認できていません
+    [recovered] 引き渡しの証拠を記録しました
+    [blocked] 自動復旧できません。理由を確認し、inbox で元の Task を読んでください
+    [uncertain] 入力結果が不明です。再送せず、元の証拠を確認してください
+   *[stopped] 自動復旧を停止しました
+    }。理由: { cli-delivery-reason }（{ $reason }）。次回確認（Unix ms、— は予定なし）: { $next }。
+cli-recovery-more-in-inbox = 続きの復旧状況は、ページ分割された inbox で確認できます。
+
+worker-task-cancellation = Run: { $run } | メンバー: { $member } | 取り消した Azami の Task: { $task }
+    この Task は取り消されました。この Task の作業や Report は不要です。許可済みの後続の仕事はそのままです。現在の仕事を確認: { $inbox }
+    この通知は実行中のツールを停止したり変更を巻き戻したりしません。理由:
+
+cli-cancellation-notice = Task { $task } の取消通知 { $delivery }: { $state }。前の作業が停止したことを示すものではありません。
+
+cli-cancellation-worker-unsupported = この Worker は取り消し通知に対応していません。今後の通知には Worker の更新が必要です。この保留済み通知は自動再送されません。inbox を確認してください。

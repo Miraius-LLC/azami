@@ -207,7 +207,7 @@ pub async fn write_run_status(
     language: Language,
 ) -> Result<(), Failure> {
     let command = status_command(&run);
-    write_status(client, run, command, output, json, language).await
+    write_status(client, run, None, command, output, json, language).await
 }
 
 pub async fn write_member_status(
@@ -218,7 +218,16 @@ pub async fn write_member_status(
     language: Language,
 ) -> Result<(), Failure> {
     let command = actor.status_command();
-    write_status(client, actor.run, command, output, json, language).await
+    write_status(
+        client,
+        actor.run,
+        Some(actor.as_member),
+        command,
+        output,
+        json,
+        language,
+    )
+    .await
 }
 
 #[derive(Serialize)]
@@ -350,6 +359,9 @@ impl<'a> From<&'a DeliveryDeferralNotice> for DeliveryNoticeOutput<'a> {
             Some(DeliveryDeferralReason::ObservationUnavailable) => "observation_unavailable",
             Some(DeliveryDeferralReason::WorkerAtCapacity) => "worker_at_capacity",
             Some(DeliveryDeferralReason::PayloadTooLarge) => "payload_too_large",
+            Some(DeliveryDeferralReason::WorkerCancellationUnsupported) => {
+                "worker_cancellation_unsupported"
+            }
             Some(DeliveryDeferralReason::Unspecified) => "unspecified",
             None => "unknown",
         };
@@ -379,7 +391,13 @@ impl<'a> From<&'a DeliveryDeferralNotice> for DeliveryNoticeOutput<'a> {
             task_id: &notice.assignment_id,
             reason: Some(notice.reason.to_i32()),
             reason_code,
-            guidance: if reason_code == "payload_too_large" {
+            guidance: if reason_code == "worker_cancellation_unsupported" {
+                render_run_message(
+                    Language::English,
+                    "cli-cancellation-worker-unsupported",
+                    &[],
+                )
+            } else if reason_code == "payload_too_large" {
                 render_run_message(Language::English, PAYLOAD_SIZE_GUIDANCE, &[])
             } else {
                 None
@@ -439,7 +457,9 @@ impl DeliveryNoticeOutput<'_> {
             .unwrap_or_else(|| format!("{}: {}", self.delivery_id, self.reason_code));
         writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
         if let Some(english) = &self.guidance {
-            let key = if self.reason_code == "payload_too_large" {
+            let key = if self.reason_code == "worker_cancellation_unsupported" {
+                "cli-cancellation-worker-unsupported"
+            } else if self.reason_code == "payload_too_large" {
                 PAYLOAD_SIZE_GUIDANCE
             } else {
                 PENDING_DELIVERY_GUIDANCE
@@ -501,16 +521,135 @@ impl CancellationOutput<'_> {
     }
 }
 
+#[derive(Serialize)]
+struct RecoveryOutput<'a> {
+    task_id: &'a str,
+    root_delivery_id: &'a str,
+    current_delivery_id: &'a str,
+    attempt_count: u64,
+    state: &'a str,
+    reason_code: &'a str,
+    proof_kind: &'a str,
+    next_retry_at_unix_ms: Option<i64>,
+}
+
+impl<'a> From<&'a azami_client::DeliveryRecoverySummary> for RecoveryOutput<'a> {
+    fn from(value: &'a azami_client::DeliveryRecoverySummary) -> Self {
+        Self {
+            task_id: &value.task_id,
+            root_delivery_id: &value.root_delivery_id,
+            current_delivery_id: &value.current_delivery_id,
+            attempt_count: value.attempt_count,
+            state: &value.state,
+            reason_code: &value.reason_code,
+            proof_kind: &value.proof_kind,
+            next_retry_at_unix_ms: value.next_retry_at_unix_ms,
+        }
+    }
+}
+
+impl RecoveryOutput<'_> {
+    fn write(&self, mut output: impl Write, language: Language) -> Result<(), Failure> {
+        let task = escape_terminal_text(self.task_id, false);
+        let delivery = escape_terminal_text(self.current_delivery_id, false);
+        let state = escape_terminal_text(self.state, false);
+        let reason = escape_terminal_text(self.reason_code, false);
+        let attempt = self.attempt_count.to_string();
+        let next = self
+            .next_retry_at_unix_ms
+            .map_or_else(|| "—".into(), |time| time.to_string());
+        let values = [
+            ("task", MessageValue::Text(&task)),
+            ("delivery", MessageValue::Text(&delivery)),
+            ("attempt", MessageValue::Text(&attempt)),
+            ("state", MessageValue::Text(&state)),
+            ("reason", MessageValue::Text(&reason)),
+            ("next", MessageValue::Text(&next)),
+        ];
+        let message = render_run_message(language, "cli-delivery-recovery", &values)
+            .unwrap_or_else(|| format!("{task}: {}", self.state));
+        writeln!(output, "{message}").map_err(Failure::OutputFailed)
+    }
+}
+
+#[derive(Serialize)]
+struct NoticeOutput<'a> {
+    task_id: &'a str,
+    member_id: &'a str,
+    delivery_id: &'a str,
+    message_id: &'a str,
+    state: &'a str,
+}
+
+impl<'a> From<&'a azami_client::CancellationNotice> for NoticeOutput<'a> {
+    fn from(n: &'a azami_client::CancellationNotice) -> Self {
+        Self {
+            task_id: &n.task_id,
+            member_id: &n.member_id,
+            delivery_id: &n.delivery_id,
+            message_id: &n.message_id,
+            state: &n.state,
+        }
+    }
+}
+
+impl NoticeOutput<'_> {
+    fn write(&self, mut output: impl Write, language: Language) -> Result<(), Failure> {
+        let task = escape_terminal_text(self.task_id, false);
+        let delivery = escape_terminal_text(self.delivery_id, false);
+        let state = escape_terminal_text(self.state, false);
+        let values = [
+            ("task", MessageValue::Text(&task)),
+            ("delivery", MessageValue::Text(&delivery)),
+            ("state", MessageValue::Text(&state)),
+        ];
+        let text = render_run_message(language, "cli-cancellation-notice", &values)
+            .unwrap_or_else(|| format!("Cancellation notice {delivery} for {task}: {state}. This does not confirm stopped work."));
+        writeln!(output, "{text}").map_err(Failure::OutputFailed)
+    }
+}
+
 async fn write_status(
     client: &Client,
     run: String,
+    member: Option<String>,
     command: String,
+    output: impl Write,
+    json: bool,
+    language: Language,
+) -> Result<(), Failure> {
+    let result = client
+        .read_run_status(ReadRunStatusRequest {
+            run_id: run.clone(),
+            ..Default::default()
+        })
+        .await
+        .map_err(|error| Failure::RunStatus { error, command })?;
+    let origin = client.origin().to_string();
+    let context = crate::run_member_status::Context {
+        run: &run,
+        member: member.as_deref(),
+        origin: &origin,
+    };
+    render_status(result, &context, output, json, language)
+}
+
+fn render_status(
+    result: azami_client::ReadRunStatusResponse,
+    context: &crate::run_member_status::Context<'_>,
     mut output: impl Write,
     json: bool,
     language: Language,
 ) -> Result<(), Failure> {
     #[derive(Serialize)]
     struct Status<'a> {
+        member_overview: serde_json::Value,
+        cancellation_notices: Vec<NoticeOutput<'a>>,
+        delivery_recovery: Vec<RecoveryOutput<'a>>,
+        waiting_recoveries: u64,
+        blocked_recoveries: u64,
+        uncertain_recoveries: u64,
+        recovery_details_in_inbox: bool,
         #[serde(rename = "team_id")]
         run_id: String,
         formation_id: String,
@@ -528,14 +667,25 @@ async fn write_status(
         latest_delivery_abandonment: Option<DeliveryNoticeOutput<'a>>,
         delivery_receipts: Vec<ReceiptOutput<'a>>,
     }
-    let result = client
-        .read_run_status(ReadRunStatusRequest {
-            run_id: run.clone(),
-            ..Default::default()
-        })
-        .await
-        .map_err(|error| Failure::RunStatus { error, command })?;
     let status = Status {
+        member_overview: crate::run_member_status::overview(
+            result.member_overview.as_option(),
+            context,
+        ),
+        cancellation_notices: result
+            .cancellation_notices
+            .iter()
+            .map(NoticeOutput::from)
+            .collect(),
+        delivery_recovery: result
+            .delivery_recovery
+            .iter()
+            .map(RecoveryOutput::from)
+            .collect(),
+        waiting_recoveries: result.waiting_recoveries,
+        blocked_recoveries: result.blocked_recoveries,
+        uncertain_recoveries: result.uncertain_recoveries,
+        recovery_details_in_inbox: result.recovery_details_in_inbox,
         run_id: result.run_id,
         formation_id: result.formation_id,
         ended: result.ended,
@@ -599,10 +749,26 @@ async fn write_status(
     if let Some(cancellation) = &status.latest_task_cancellation {
         cancellation.write(&mut output, language)?;
     }
+    for notice in &status.cancellation_notices {
+        notice.write(&mut output, language)?;
+    }
+    for recovery in &status.delivery_recovery {
+        recovery.write(&mut output, language)?;
+    }
+    if status.recovery_details_in_inbox {
+        let message = render_run_message(language, "cli-recovery-more-in-inbox", &[])
+            .unwrap_or_else(|| "See inbox for all recovery details.".into());
+        writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
+    }
     for receipt in &status.delivery_receipts {
         receipt.write(&mut output, language)?;
     }
-    Ok(())
+    let width = std::env::var("COLUMNS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|v| *v >= 2)
+        .unwrap_or(80);
+    crate::run_member_status::write(&status.member_overview, context, output, language, width)
 }
 
 /// Select the logical Member context that the Worker must verify.
@@ -801,7 +967,15 @@ impl ReportArgs {
                 error,
                 subcommand: "report",
                 command_id: Some(id.clone()),
-                inspect_command: Some(self.actor.status_command()),
+                inspect_command: Some(if error.code() == "assignment_already_closed" {
+                    format!(
+                        "azami inbox --run={} --as-member={}",
+                        quote_shell_word(&self.actor.run),
+                        quote_shell_word(&self.actor.as_member)
+                    )
+                } else {
+                    self.actor.status_command()
+                }),
             },
             failure => failure,
         })?;
@@ -933,7 +1107,7 @@ impl CancelArgs {
     pub async fn execute(
         self,
         client: &Client,
-        output: impl Write,
+        mut output: impl Write,
         json: bool,
         language: Language,
     ) -> Result<(), Failure> {
@@ -964,14 +1138,30 @@ impl CancelArgs {
                     inspect_command: Some(inspect),
                 },
             })?;
+        if json {
+            return write_json(
+                output,
+                &SuccessReport {
+                    result: serde_json::json!({
+                        "task_id": result.assignment_id, "command_id": id,
+                        "notice": result.notice.as_option().map(NoticeOutput::from)
+                    }),
+                },
+            )
+            .map_err(Failure::OutputFailed);
+        }
         write_recorded_command_result(
-            output,
+            &mut output,
             ("task_id", "cli-task-canceled"),
             result.assignment_id,
             id,
-            json,
+            false,
             language,
-        )
+        )?;
+        if let Some(notice) = result.notice.as_option() {
+            NoticeOutput::from(notice).write(&mut output, language)?;
+        }
+        Ok(())
     }
 }
 
@@ -1105,7 +1295,7 @@ fn write_task_reports(
     Ok(())
 }
 
-fn escape_terminal_text(text: &str, preserve_layout: bool) -> String {
+pub(super) fn escape_terminal_text(text: &str, preserve_layout: bool) -> String {
     let mut escaped = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(ch) = chars.next() {
@@ -1209,6 +1399,8 @@ impl InboxArgs {
                     "touching": entry.touching,
                     "acceptance": entry.acceptance,
                     "delivery_receipts": receipts,
+                    "cancellation_notices": entry.cancellation_notices.iter().map(NoticeOutput::from).collect::<Vec<_>>(),
+                    "delivery_recovery": entry.delivery_recovery.iter().map(RecoveryOutput::from).collect::<Vec<_>>(),
                     "delivery_deferral": entry.delivery_deferral.as_option().map(DeliveryNoticeOutput::from),
                     "pending_delivery": entry.pending_delivery.as_option().map(DeliveryNoticeOutput::from),
                     "delivery_abandonment": entry.delivery_abandonment.as_option().map(DeliveryNoticeOutput::from),
@@ -1220,6 +1412,12 @@ impl InboxArgs {
             }).map_err(Failure::OutputFailed);
         }
         for entry in page.entries {
+            for notice in &entry.cancellation_notices {
+                NoticeOutput::from(notice).write(&mut output, language)?;
+            }
+            for recovery in &entry.delivery_recovery {
+                RecoveryOutput::from(recovery).write(&mut output, language)?;
+            }
             let cancellation = entry.assignment_cancellation.as_option();
             if entry.kind.as_known() == Some(InboxEntryKind::AssignmentCanceled)
                 && cancellation.is_some()
@@ -2370,6 +2568,39 @@ fn run_write_failure(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn recovery_output_retains_identity_and_localizes_state_without_claiming_a_turn() {
+        let notice = azami_client::DeliveryRecoverySummary {
+            task_id: "task:example".into(),
+            root_delivery_id: "delivery:original".into(),
+            current_delivery_id: "delivery:successor".into(),
+            attempt_count: 2,
+            state: "retrying".into(),
+            reason_code: "awaiting_handoff".into(),
+            proof_kind: "before_admission".into(),
+            next_retry_at_unix_ms: None,
+            ..Default::default()
+        };
+        for language in [Language::English, Language::Japanese] {
+            let mut text = Vec::new();
+            RecoveryOutput::from(&notice)
+                .write(&mut text, language)
+                .unwrap();
+            let text = String::from_utf8(text).unwrap();
+            assert!(text.contains("task:example"));
+            assert!(text.contains("delivery:successor"));
+            assert!(text.contains(if language == Language::English {
+                "unconfirmed"
+            } else {
+                "確認できていません"
+            }));
+        }
+        let json = serde_json::to_value(RecoveryOutput::from(&notice)).unwrap();
+        assert_eq!(json["root_delivery_id"], "delivery:original");
+        assert_eq!(json["state"], "retrying");
+        assert_eq!(json["attempt_count"], 2);
+    }
     #[test]
     fn public_team_json_preserves_opaque_ids() {
         let mut bytes = Vec::new();
@@ -2441,6 +2672,47 @@ mod tests {
         assert_eq!(
             status_command("-run's\nname"),
             "azami team show --team='-run'\\''s\nname'",
+        );
+    }
+
+    #[test]
+    fn unsupported_cancellation_guidance_is_distinct_from_native_route_failure() {
+        let notice = DeliveryDeferralNotice {
+            delivery_id: "notice".into(),
+            assignment_id: "task".into(),
+            reason: DeliveryDeferralReason::WorkerCancellationUnsupported.into(),
+            ..Default::default()
+        };
+        let output = DeliveryNoticeOutput::from(&notice);
+        let json = serde_json::to_value(&output).unwrap();
+        assert_eq!(json["reason_code"], "worker_cancellation_unsupported");
+        assert!(
+            json["guidance"]
+                .as_str()
+                .unwrap()
+                .contains("Update the Worker")
+        );
+        for (language, update, no_retry) in [
+            (
+                Language::English,
+                "Update the Worker",
+                "will not be resent automatically",
+            ),
+            (Language::Japanese, "Worker の更新", "自動再送されません"),
+        ] {
+            let mut text = Vec::new();
+            output.write(&mut text, language).unwrap();
+            let text = String::from_utf8(text).unwrap();
+            assert!(text.contains(update) && text.contains(no_retry), "{text}");
+            assert!(!text.contains("azami pane list"), "{text}");
+        }
+        let route = DeliveryDeferralNotice {
+            reason: DeliveryDeferralReason::NoEligibleNativeRoute.into(),
+            ..notice
+        };
+        assert_eq!(
+            DeliveryNoticeOutput::from(&route).reason_code,
+            "no_eligible_native_route"
         );
     }
 
@@ -2951,4 +3223,148 @@ fn normalize_target(
         return Err(Failure::InvalidArguments);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod legacy_status_compatibility {
+    use super::*;
+    #[test]
+    fn preserves_pre_change_json_fields() {
+        let fixtures: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("../tests/fixtures/run-status-legacy.json")).unwrap();
+        for name in [
+            "operator",
+            "coordinator",
+            "member",
+            "cancellation",
+            "delivery",
+            "ended",
+            "old-server",
+            "populated-delivery",
+            "ended-receipt",
+        ] {
+            let mut response = azami_client::ReadRunStatusResponse {
+                run_id: "run:legacy".into(),
+                formation_id: "team".into(),
+                seated_roles: 8,
+                open_assignments: 5,
+                ledger_sequence: 42,
+                ended: matches!(name, "ended" | "ended-receipt"),
+                ..Default::default()
+            };
+            if name == "cancellation" || name == "member" {
+                response.canceled_assignments = 1;
+                response.latest_assignment_cancellation = Some(AssignmentCancellation {
+                    assignment_id: "assignment:legacy-task".into(),
+                    reason: "Replaced scope".into(),
+                    ..Default::default()
+                })
+                .into();
+            }
+            if name == "delivery" {
+                response.pending_deliveries = 1;
+                response.latest_pending_delivery = Some(DeliveryPendingNotice {
+                    assignment_id: "assignment:legacy-task".into(),
+                    delivery_id: "delivery:pending".into(),
+                    ..Default::default()
+                })
+                .into();
+                response.delivery_receipts.push(DeliveryReceipt {
+                    delivery_id: "delivery:received".into(),
+                    event_id: "event:receipt".into(),
+                    stage: ReceiptStage::Received.into(),
+                    source: ReceiptSource::Worker.into(),
+                    ..Default::default()
+                });
+            }
+            if matches!(name, "populated-delivery" | "ended-receipt") {
+                response.deferred_deliveries = 3;
+                response.abandoned_deliveries = 2;
+                let mut deferral = DeliveryDeferralNotice {
+                    delivery_id: "delivery:deferred".into(),
+                    assignment_id: "assignment:deferred-task".into(),
+                    reason: DeliveryDeferralReason::ObservationUnavailable.into(),
+                    ..Default::default()
+                };
+                deferral.non_submission = Some(Default::default()).into();
+                let details = deferral.non_submission.as_option_mut().unwrap();
+                details.route = DeliveryNativeRoute::SessionSocket.into();
+                details.reason = DeliveryNonSubmissionReason::SessionMismatch.into();
+                response.latest_delivery_deferral = Some(deferral).into();
+                response.latest_delivery_abandonment = Some(DeliveryAbandonmentNotice {
+                    delivery_id: "delivery:abandoned".into(),
+                    assignment_id: "assignment:abandoned-task".into(),
+                    reason: DeliveryAbandonmentReason::OperatorReportedUnknownOutcome.into(),
+                    detail: "Input outcome could not be confirmed.".into(),
+                    ..Default::default()
+                })
+                .into();
+                let mut receipt = DeliveryReceipt {
+                    delivery_id: "delivery:late".into(),
+                    event_id: "event:late-receipt".into(),
+                    stage: ReceiptStage::TurnStarted.into(),
+                    source: ReceiptSource::AgentHook.into(),
+                    after_run_end: name == "ended-receipt",
+                    ..Default::default()
+                };
+                receipt.source_at = Some(Default::default()).into();
+                receipt.source_at.as_option_mut().unwrap().seconds = 1_700_000_001;
+                receipt.source_at.as_option_mut().unwrap().nanos = 123_456_789;
+                receipt.occurred_at = Some(Default::default()).into();
+                receipt.occurred_at.as_option_mut().unwrap().seconds = 1_700_000_003;
+                receipt.occurred_at.as_option_mut().unwrap().nanos = 987_654_321;
+                response.delivery_receipts.push(receipt);
+            }
+            if name != "old-server" {
+                response.member_overview = Some(azami_client::RunMemberOverview {
+                    scope: if name == "member" { "self" } else { "run" }.into(),
+                    members: vec![azami_client::RunMemberStatus {
+                        member_id: "member-fixture".into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                })
+                .into();
+            }
+            let mut output = Vec::new();
+            let context = crate::run_member_status::Context {
+                run: "run:legacy",
+                member: None,
+                origin: "http://127.0.0.1:9999",
+            };
+            render_status(response, &context, &mut output, true, Language::English).unwrap();
+            let mut actual: serde_json::Value = serde_json::from_slice(&output).unwrap();
+            assert!(
+                actual["result"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("member_overview")
+                    .is_some()
+            );
+            // Recovery fields were added on develop after this frozen baseline.
+            // Check them explicitly before comparing all pre-overview fields.
+            for (field, expected) in [
+                ("delivery_recovery", serde_json::json!([])),
+                ("cancellation_notices", serde_json::json!([])),
+                ("waiting_recoveries", serde_json::json!(0)),
+                ("blocked_recoveries", serde_json::json!(0)),
+                ("uncertain_recoveries", serde_json::json!(0)),
+                ("recovery_details_in_inbox", serde_json::json!(false)),
+            ] {
+                assert_eq!(
+                    actual["result"].as_object_mut().unwrap().remove(field),
+                    Some(expected),
+                    "{name}: {field}"
+                );
+            }
+            assert_eq!(
+                actual,
+                fixtures
+                    .iter()
+                    .find(|fixture| fixture["case"] == name)
+                    .unwrap()["output"],
+                "{name}"
+            );
+        }
+    }
 }

@@ -541,3 +541,37 @@ Worker. Repeating install preserves the old PATH; uninstall/install is needed
 to replace it. A missing Codex warning permits registration but means Codex
 windows cannot receive native Delivery. Enrollment and credentials remain
 separate from the saved non-secret service environment.
+
+
+## Inspect Task owners and window evidence
+
+Use `azami run status --run RUN_ID --as-member MEMBER_ID` from a seated window
+(or `azami run status --run RUN_ID` with the owning Operator's credentials).
+The existing summary is followed by Member entries containing their Role,
+Node/pane, open Tasks, latest authored report, latest canceled Task and window
+observation. Long values wrap without shortening identifiers. JSON adds only
+`result.member_overview` and keeps complete identifiers and follow-up commands.
+
+| Caller | Detailed entries |
+| --- | --- |
+| Active coordinator or owning Operator | All seated Members in this Run |
+| Ordinary current Member | Own entry only, labeled explicitly; existing summary scope is unchanged |
+| Owning Operator after Run end | Final seating and historical work; no live observation |
+| Ended coordinator admitted for late receipts | Existing receipts only; overview unavailable |
+
+A Result does not close a Task. Canceled Tasks are listed separately from open
+Tasks, even if the Member has no other work. Read the reports using the shared
+command template, or inspect the named window if the reports do not explain it.
+A question only inside a window is not visible to Azami. `task wait --progress`
+remains the way to wait for reported events; status is a single snapshot.
+
+`current` means continuous observations and a live Worker, not recent activity.
+Receipt age measures time since the server accepted that pane's observation,
+not when the provider sampled it. Stale evidence, no observation and unknown
+activity/age are distinct. Neither idle nor blocked proves stopping; working
+does not prove Task progress. A changed pane session is not attributed to the
+old seat. After restart, observations are unavailable until received again.
+
+This overview requires server capability `formation.run-member-status`.
+Against an older 0.0.3-dev server, baseline status still succeeds and the
+overview is explicitly unavailable; an empty supported Run is different.

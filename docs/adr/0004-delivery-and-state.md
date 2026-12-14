@@ -37,6 +37,32 @@ The agent-side receipt is authoritative for agent acceptance. Screen
 observations can help diagnose delivery and cannot establish that the
 agent accepted the input.
 
+### Cancellation notice eligibility
+
+Cancellation commits its terminal Task event and a versioned notice registration
+in one storage transaction. The notice carries a distinct Delivery purpose;
+ordinary work remains ineligible after Task closure. A notice is bound to the
+current assignee and captured session, and has its own Message, admission and
+Receipts. Neither notice acceptance nor cancellation establishes stopped tools.
+
+The first fenced reservation commits before stream dispatch. Durable scans
+recover registrations left before that boundary; conditional writes permit one
+initial reservation. Once reserved, reconnect uses the same Delivery ID under
+the existing replacement-generation fence. No admission or uncertain input is
+retried. Notice input uses the existing hook and lease contracts. Seating checks
+notice admissions independently of open Task counts. A withdrawal that commits
+first invalidates unadmitted notices even when a reseat reuses the same session.
+
+The new registration kind is gated by live ledger readers; no migration rewrites
+historical cancellations or manufactures notices for them. Worker capability
+negotiation prevents older Workers from treating notices as new work. A separate
+reader-gated `cancellation_notice_unsupported` v1 event preserves the unsupported
+reason without changing historical generic deferrals. Deferred notices remain
+excluded from automatic redelivery even after a Worker upgrade or route repair;
+connecting notice deferrals to recovery is deferred to a separate change. Actual
+attention during native question/permission waits remains unverified pending
+disposable provider trials; failed required states return to design review.
+
 ### Updates and leases
 
 The registry design stores Repositories, Nodes, plugins, and allowlists
@@ -59,6 +85,17 @@ for migration and readiness checks.
   replaced offer. [Recovery](../../openspec/changes/add-message-delivery/specs/message-delivery/spec.md#scenario-recover-an-offer-after-replacing-the-server)
   bounds the wait between offers. Uncertain input stays unconfirmed until
   evidence or explicit Operator reconciliation resolves it.
+- **Deferred Delivery recovery.** A deferred Delivery remains terminal. The
+  server can register a linked successor for the same Task and original Message
+  only after durable non-submission evidence and a fresh native readiness check.
+  Ordinary deferral proves non-submission only before admission; admitted input
+  requires the separately validated definitive non-submission report. Missing
+  Receipts, disconnects, timeouts and abandonment never qualify. Successor
+  registration and admission are serialized against the intent head and current
+  Task/seat. Recovery checks record only changed classifications; counters and
+  deadlines are rebuilt conservatively after restart. New Event kinds and the
+  Worker recovery capability gate this extension. See the
+  [recovery change](../../openspec/changes/recover-deferred-deliveries/design.md).
 - **Receipt.** The Worker saves an accepted hook Receipt before
   acknowledging it locally. It can resend the saved evidence after
   reconnecting, using the original Command ID. See
@@ -160,6 +197,27 @@ may see both in `ps` while the command runs. Do not use the Codex native
 route on a host shared with other OS users. The
 [v0.0.3 roadmap](../roadmap/v0-0-3.md#codex-native-delivery) tracks a
 direct App Server connection.
+
+
+### Member evidence in Run status
+
+Run status composes authorized ledger facts with volatile pane observations.
+They retain separate provenance: activity, silence and receipt age never
+establish Task progress, completion or stopping. Canceled work is historical
+context, not open work. Follow-up commands keep the caller's authority and
+selected origin; they never substitute another credential.
+
+An ordinary Member sees only their own detailed row and authorized report
+metadata. The coordinator and owning Operator see their Run's seated Members.
+Existing aggregate and ended-Run late-receipt visibility remain unchanged.
+This does not widen the deployment pane inventory's observation scope.
+
+Receipt timing is volatile server evidence, not a ledger Event, provider sample
+time or a liveness lease. Restart loses observations without losing work state.
+ADR 0003 governs the additive `formation.run-member-status` capability; an
+older server remains usable with an explicitly unavailable overview. The view
+helps callers inspect windows and reports, but cannot detect unreported
+questions or diagnose a stalled agent.
 
 ## Alternatives
 

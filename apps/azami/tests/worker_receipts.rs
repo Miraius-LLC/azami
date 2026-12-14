@@ -516,7 +516,21 @@ async fn verify_oversized_codex_payload(database_url: Option<&str>) {
             let text = String::from_utf8(output.stdout).unwrap();
             assert!(text.contains(expected), "{text}");
             assert!(text.contains("azami inbox --help"), "{text}");
-            assert!(!text.contains("azami pane list"), "{text}");
+            // The deferral must guide users to inbox, not pane repair. The new
+            // independent Member overview may offer pane inventory inspection.
+            let deferral = if options.contains(&"--json") {
+                let output: serde_json::Value = serde_json::from_str(&text).unwrap();
+                output["result"]["latest_delivery_deferral"].to_string()
+            } else {
+                text.split("Below: all seated Members in this Run")
+                    .next()
+                    .unwrap()
+                    .split("以下はこのRunのMember全員")
+                    .next()
+                    .unwrap()
+                    .to_owned()
+            };
+            assert!(!deferral.contains("azami pane list"), "{deferral}");
         }
         stop.send(()).unwrap();
     };

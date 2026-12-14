@@ -12,10 +12,11 @@ use serde::{Deserialize, Serialize};
 
 pub use definition::{FormationDefinition, FormationParseError, Role, RoleId, TaskDefaults};
 pub use run::{
-    DeliveryDeferralReason, DeliveryHookEvidence, DeliveryId, DeliveryInputAdmission,
-    DeliveryInputBinding, DeliveryNativeRoute, DeliveryNonSubmission, DeliveryNonSubmissionReason,
-    DeliveryNonSubmissionReport, DeliveryReceiptRecord, DeliveryReceiptSource,
-    DeliveryReceiptStage, ReplayError, Report, ReportId, ReportKind, Run, RunEvent, RunId,
+    CancellationNoticeSummary, DeliveryDeferralReason, DeliveryHookEvidence, DeliveryId,
+    DeliveryInputAdmission, DeliveryInputBinding, DeliveryNativeRoute, DeliveryNonSubmission,
+    DeliveryNonSubmissionReason, DeliveryNonSubmissionReport, DeliveryReceiptRecord,
+    DeliveryReceiptSource, DeliveryReceiptStage, DeliveryRecoveryOutcome, DeliveryRecoveryProof,
+    DeliveryRecoverySummary, ReplayError, Report, ReportId, ReportKind, Run, RunEvent, RunId,
     RunStart, RunTransition, SeatBinding, SeatingActor, SeatingChange, SeatingError,
     SeatingPlanError, TaskState, TransitionError,
 };

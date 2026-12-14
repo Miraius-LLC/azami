@@ -7,7 +7,7 @@ disable-model-invocation: true
 
 # Work on an Azami Task
 
-Use these instructions when explicitly selected as a skill or read through `azami skills show member`, for a Task delivered to your verified Azami seat. If you are not seated in an active Run, stop this workflow and explain that you need a seat; do not search for Operator credentials. A coordinator assigning work should use azami-coordinator instead. An Azami Task is distinct from your agent runtime's internal task list.
+Use this explicitly invoked skill for Tasks delivered to your verified seat. Without an active seat, stop and request one; never seek Operator credentials. Coordinators use azami-coordinator. Azami Tasks differ from runtime tasks.
 
 ## Confirm before working
 
@@ -19,7 +19,7 @@ Stay within this Task's scope. Do not edit another Member's files or expand acce
 
 Send progress promptly when blocked. State what you tried, the blocker and the precise input or decision needed, then wait for the coordinator before the blocked work continues. Do not repeatedly retry an uncertain mutation or silently work around missing authority. If Azami reporting itself is unavailable, explain the blocker in the current conversation.
 
-Reports read their body from stdin. Replace every bracketed placeholder below. Do not run this example unchanged; choose a heredoc delimiter absent from your actual body.
+Reports read stdin. Replace every placeholder; choose a heredoc delimiter absent from your body.
 
 ```sh
 azami report --run '[RUN ID]' --as-member '[YOUR MEMBER ID]' --task '[TASK ID]' --kind result <<'AZAMI_REPORT'
@@ -28,6 +28,8 @@ AZAMI_REPORT
 ```
 
 For an update or blocker, use the same command with `--kind progress`. A Result must address the recorded acceptance with evidence; distinguish checks actually run from inspection or unexecuted checks. Never submit example text as a Result or claim success while blocked. The coordinator reviews the Result and decides whether to close the Task.
+
+When your Task is canceled, stop planning its work and Reports; refresh inbox. A notice does not stop a tool already running or roll back its effects. Do not discard authorized replacement work. On `task_already_closed`, inspect inbox rather than retrying the old Report or waiting for an answer to an obsolete question.
 
 On failure, read the error and next_commands. Inspect recorded state before retrying an uncertain write. Preserve the original command ID and report body when the returned recovery contract permits a retry. Do not create replacement work or switch to Operator authority. Use `azami report --help` for the installed syntax; do not assume planned commands exist.
 

@@ -1,6 +1,8 @@
 //! Server state for the pane observations reported by one Node.
 
 use std::collections::{HashMap, HashSet};
+use std::time::SystemTime;
+use tokio::time::Instant;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SessionObservation {
@@ -89,6 +91,8 @@ impl BindingRevision {
 pub struct ProjectedPane {
     pub observation: PaneObservation,
     pub revision: BindingRevision,
+    pub received_at: SystemTime,
+    pub received_tick: Instant,
 }
 
 /// Whether this projection can supply current evidence for a pane.
@@ -188,6 +192,25 @@ impl ObservationProjection {
         sequence: u64,
         report: ObservationReport,
     ) -> ReportOutcome {
+        self.report_at(
+            authenticated_node,
+            generation,
+            sequence,
+            report,
+            SystemTime::now(),
+            Instant::now(),
+        )
+    }
+
+    fn report_at(
+        &mut self,
+        authenticated_node: &str,
+        generation: &str,
+        sequence: u64,
+        report: ObservationReport,
+        received_at: SystemTime,
+        received_tick: Instant,
+    ) -> ReportOutcome {
         if !self.active || authenticated_node != self.node_id || generation != self.generation {
             return ReportOutcome::WrongConnection;
         }
@@ -220,7 +243,7 @@ impl ObservationProjection {
             self.current = false;
             ReportOutcome::SnapshotRequired
         } else {
-            self.apply(sequence, &report)
+            self.apply(sequence, &report, received_at, received_tick)
         };
         self.last = Some(LastReport {
             sequence,
@@ -230,18 +253,31 @@ impl ObservationProjection {
         outcome
     }
 
-    fn apply(&mut self, sequence: u64, report: &ObservationReport) -> ReportOutcome {
+    fn apply(
+        &mut self,
+        sequence: u64,
+        report: &ObservationReport,
+        received_at: SystemTime,
+        received_tick: Instant,
+    ) -> ReportOutcome {
         match report {
             ObservationReport::Snapshot(panes) => {
                 self.panes = panes
                     .iter()
-                    .map(|pane| (pane.pane_id.clone(), self.project(pane, sequence)))
+                    .map(|pane| {
+                        (
+                            pane.pane_id.clone(),
+                            self.project(pane, sequence, received_at, received_tick),
+                        )
+                    })
                     .collect();
                 self.current = true;
             }
             ObservationReport::PaneUpdated(pane) if self.current => {
-                self.panes
-                    .insert(pane.pane_id.clone(), self.project(pane, sequence));
+                self.panes.insert(
+                    pane.pane_id.clone(),
+                    self.project(pane, sequence, received_at, received_tick),
+                );
             }
             ObservationReport::PaneRemoved(pane_id) if self.current => {
                 self.panes.remove(pane_id);
@@ -257,7 +293,13 @@ impl ObservationProjection {
         ReportOutcome::Accepted
     }
 
-    fn project(&self, pane: &PaneObservation, sequence: u64) -> ProjectedPane {
+    fn project(
+        &self,
+        pane: &PaneObservation,
+        sequence: u64,
+        received_at: SystemTime,
+        received_tick: Instant,
+    ) -> ProjectedPane {
         let matching_binding = self.panes.get(&pane.pane_id).filter(|previous| {
             self.current && previous.observation.session_id() == pane.session_id()
         });
@@ -271,6 +313,8 @@ impl ObservationProjection {
         ProjectedPane {
             observation: pane.clone(),
             revision,
+            received_at,
+            received_tick,
         }
     }
 }
@@ -469,5 +513,88 @@ mod tests {
             .current_binding_revision(NODE, PANE, SESSION)
             .unwrap();
         assert_ne!(returned, &observed_before_seating);
+    }
+}
+
+#[cfg(test)]
+mod receipt_time_tests {
+    use super::*;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    #[test]
+    fn only_accepted_evidence_for_the_pane_refreshes_receipt_time() {
+        let mut projection = ObservationProjection::new("node", "generation");
+        let tick = Instant::now();
+        let wall = UNIX_EPOCH + Duration::from_secs(100);
+        let pane = |id: &str| PaneObservation {
+            pane_id: id.into(),
+            label: None,
+            session: None,
+        };
+        let report = ObservationReport::Snapshot(vec![pane("a"), pane("b")]);
+        assert_eq!(
+            projection.report_at("node", "generation", 1, report.clone(), wall, tick),
+            ReportOutcome::Accepted
+        );
+        assert_eq!(
+            projection.report_at(
+                "node",
+                "generation",
+                1,
+                report,
+                wall + Duration::from_secs(30),
+                tick + Duration::from_secs(30)
+            ),
+            ReportOutcome::Accepted
+        );
+        assert_eq!(projection.panes.get("a").unwrap().received_tick, tick);
+        assert_eq!(
+            projection.report_at(
+                "node",
+                "generation",
+                2,
+                ObservationReport::PaneUpdated(pane("b")),
+                wall + Duration::from_secs(40),
+                tick + Duration::from_secs(40)
+            ),
+            ReportOutcome::Accepted
+        );
+        assert_eq!(projection.panes.get("a").unwrap().received_at, wall);
+        assert_eq!(
+            projection.panes.get("b").unwrap().received_tick,
+            tick + Duration::from_secs(40)
+        );
+        assert_eq!(
+            projection.report_at(
+                "node",
+                "generation",
+                4,
+                ObservationReport::PaneUpdated(pane("a")),
+                wall,
+                tick
+            ),
+            ReportOutcome::SnapshotRequired
+        );
+        assert!(matches!(projection.pane("a"), PaneView::Stale(_)));
+        assert_eq!(projection.panes.get("a").unwrap().received_at, wall);
+        let new_tick = tick + Duration::from_secs(50);
+        assert_eq!(
+            projection.report_at(
+                "node",
+                "generation",
+                5,
+                ObservationReport::Snapshot(vec![pane("a")]),
+                wall,
+                new_tick
+            ),
+            ReportOutcome::Accepted
+        );
+        assert_eq!(projection.panes.get("a").unwrap().received_tick, new_tick);
+        projection.expire("generation");
+        assert!(matches!(projection.pane("a"), PaneView::Stale(_)));
+        assert!(matches!(
+            ObservationProjection::new("node", "new").pane("a"),
+            PaneView::Unavailable
+        ));
     }
 }

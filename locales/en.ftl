@@ -31,7 +31,7 @@ cli-option-subcommand = Command to show help for.
 cli-command-task = Give a Member work, read reports, close a Task, or cancel it.
 cli-command-report = Record progress or a result for a Task.
 cli-command-close = Accept the result and close a Task.
-cli-command-cancel = Cancel an open Task and record the reason.
+cli-command-cancel = Cancel an open Task and schedule a notice. This does not stop tools or guarantee immediate attention.
 cli-command-reports = Read one page of reports for a Task.
 cli-option-page-token = Continue with a token returned by the previous page.
 cli-option-page-size = Set the maximum reports per page. Zero uses the server default.
@@ -95,6 +95,16 @@ cli-receipt-source = { $source ->
 cli-delivery-receipt = Receipt { $event } for Delivery { $delivery }: { cli-receipt-stage } ({ cli-receipt-source }).
 cli-status-late-receipt = Receipt { $event } for Delivery { $delivery } was recorded after Run end: { cli-receipt-stage } ({ cli-receipt-source }).
 cli-delivery-reason = { $reason ->
+    [input_outcome_unknown] the input outcome is unknown
+    [invalid_identity] the original Delivery frame is invalid
+    [unsupported_runtime] this runtime has no supported native route
+    [native_route_unavailable] the native endpoint is temporarily unavailable
+    [checking_native_route] checking the native route without sending input
+    [task_or_destination_changed] the Task or destination no longer permits automatic recovery
+    [non_submission_unproven] non-submission has not been proven
+    [awaiting_handoff] waiting for handoff evidence
+    [receipt_recorded] matching handoff evidence is recorded
+    [recovery_unavailable] required Worker or Ledger reader support is unavailable
     [handoff_outcome_unknown] the handoff outcome is unknown
     [worker_unavailable] the Worker is unavailable
     [binding_changed] the seat binding changed
@@ -436,3 +446,40 @@ cli-error-team-actor-required = Use a credential authorized for this Team operat
 cli-error-team-ended = The Team has already ended.
 
 cli-error-team-has-open-tasks = Resolve the Team's open Tasks before ending it.
+
+cli-run-members-self = Below: your own details only (summary scope is unchanged)
+cli-run-members-all = Below: all seated Members in this Run
+cli-run-members-unavailable = Member overview unavailable
+cli-run-members-role = Role
+cli-run-members-window = Window
+cli-run-members-open = Open Task
+cli-run-members-closed = closed
+cli-run-members-canceled = canceled
+cli-run-members-report = Last authored report
+cli-run-members-cancellation = Last canceled
+cli-run-members-observation = Observation
+cli-run-members-current = continuous
+cli-run-members-stale = stale
+cli-run-members-unknown = unknown
+cli-run-members-no-observation = no observation
+cli-run-members-received = receipt age
+cli-run-members-guidance = Observations do not establish Task progress or stopping. Receipt age is not sample age. No report does not mean no question. Inspect the named window if reports do not explain it.
+cli-run-members-template = Report template: replace TASK_ID with a complete ID above.
+cli-run-members-state-open = open
+cli-delivery-recovery = Task { $task }: Delivery { $delivery }, attempt { $attempt }: { $state ->
+    [waiting] waiting for automatic recovery
+    [retrying] retrying; handoff remains unconfirmed
+    [recovered] handoff evidence recorded
+    [blocked] recovery blocked; inspect the reason and read the original Task in inbox
+    [uncertain] input outcome unknown; inspect existing evidence without resending
+   *[stopped] automatic recovery stopped
+    }. Reason: { cli-delivery-reason } ({ $reason }). Next check (Unix ms; — means unscheduled): { $next }.
+cli-recovery-more-in-inbox = More recovery details are available in the paginated inbox.
+
+worker-task-cancellation = Run: { $run } | Member: { $member } | Canceled Azami Task: { $task }
+    This Task is canceled. No further work or Report is requested for it. Authorized replacement work is unaffected. Read current work: { $inbox }
+    This notice does not stop running tools or roll back their effects. Reason:
+
+cli-cancellation-notice = Cancellation notice { $delivery } for { $task }: { $state }. This does not confirm that prior work stopped.
+
+cli-cancellation-worker-unsupported = This Worker does not support cancellation notices. Update the Worker for future notices. This deferred notice will not be resent automatically; inspect inbox.

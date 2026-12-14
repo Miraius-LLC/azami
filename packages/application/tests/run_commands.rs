@@ -229,7 +229,12 @@ async fn cancellation_reads_respect_assignment_ownership_and_inbox_cursors() {
                 .read_inbox(&f.assignee, &f.run, &member, after)
                 .await
                 .unwrap();
-            assert_eq!(page.entries.len(), 1);
+            assert_eq!(page.entries.len(), 2);
+            assert_eq!(
+                page.entries[1].kind,
+                azami_application::InboxKind::CancellationNotice
+            );
+            assert_eq!(page.entries[1].cancellation_notices.len(), 1);
             assert_eq!(
                 page.entries[0].kind,
                 azami_application::InboxKind::TaskCanceled
@@ -255,7 +260,7 @@ async fn cancellation_reads_respect_assignment_ownership_and_inbox_cursors() {
         .read_inbox(&f.assignee, &f.run, &member, 0)
         .await
         .unwrap();
-    assert_eq!(inbox.entries.len(), 2);
+    assert_eq!(inbox.entries.len(), 3);
     assert_eq!(
         inbox.entries[0].kind,
         azami_application::InboxKind::TaskIssued
@@ -366,7 +371,15 @@ async fn cancellation_after_handover_is_visible_to_the_successor() {
         .read_inbox(&principal, &f.run, &successor, 0)
         .await
         .unwrap();
-    assert_eq!(inbox.entries.len(), 2);
+    assert_eq!(inbox.entries.len(), 3);
+    assert_eq!(
+        inbox.entries[2].kind,
+        azami_application::InboxKind::CancellationNotice
+    );
+    assert_eq!(
+        inbox.entries[2].cancellation_notices[0].member_id,
+        successor.0
+    );
     for (entry, kind) in inbox.entries.iter().zip([
         azami_application::InboxKind::TaskHandedOver,
         azami_application::InboxKind::TaskCanceled,
@@ -2120,6 +2133,8 @@ async fn late_evidence_is_read_only_and_does_not_change_command_replays() {
     let status = f.lifecycle.read_status(&f.leader, &f.run).await.unwrap();
     assert_eq!(status.canceled_tasks, 0);
     assert!(status.latest_task_cancellation.is_none());
+    assert_eq!(status.member_overview.scope, "none");
+    assert!(status.member_overview.members.is_empty());
 
     assert!(f.lifecycle.read_status(&f.assignee, &f.run).await.is_err());
     assert!(

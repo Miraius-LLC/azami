@@ -2038,6 +2038,23 @@ async fn report_retry_diagnostic_requires_the_original_stdin() {
 mod pairing_terminal;
 
 mod worker_connection {
+    // Status is still read-only, but elapsed observation age advances between reads.
+    // Compare every ledger field and all other overview evidence unchanged.
+    fn status_without_receipt_age(bytes: impl AsRef<[u8]>) -> serde_json::Value {
+        let mut status: serde_json::Value = serde_json::from_slice(bytes.as_ref()).unwrap();
+        for member in status["result"]["member_overview"]["members"]
+            .as_array_mut()
+            .unwrap()
+        {
+            let age = &mut member["observation"]["age_ms"];
+            if !age.is_null() {
+                assert!(age.as_u64().is_some());
+                *age = serde_json::json!(0);
+            }
+        }
+        status
+    }
+
     #[cfg(unix)]
     mod running;
 
@@ -2583,7 +2600,10 @@ mod worker_connection {
         assert_eq!(seated.stdout, replayed.stdout);
         let unchanged = status(&["--json"], run).await.unwrap();
         assert!(unchanged.status.success(), "{unchanged:?}");
-        assert_eq!(committed.stdout, unchanged.stdout);
+        assert_eq!(
+            status_without_receipt_age(&committed.stdout),
+            status_without_receipt_age(&unchanged.stdout)
+        );
 
         // The reverse plan is valid, but this command ID belongs to the committed plan.
         let conflicting_plan = [
@@ -2626,7 +2646,10 @@ mod worker_connection {
         assert!(diagnostic.contains(&next), "{diagnostic}");
         let after = status(&["--json"], run).await.unwrap();
         assert!(after.status.success(), "{after:?}");
-        assert_eq!(before.stdout, after.stdout);
+        assert_eq!(
+            status_without_receipt_age(&before.stdout),
+            status_without_receipt_age(&after.stdout)
+        );
 
         let view = operator
             .read_picker_view(ReadPickerViewRequest {
@@ -2774,6 +2797,43 @@ mod worker_connection {
     #[tokio::test]
     async fn run_seat_add_replays_legacy_member_add_without_duplicate_members() {
         member_report_contract(ServerFixture::new("legacy-member-add"), true).await;
+    }
+
+    // Read-only operations and follow-on creation cannot mutate source Run facts.
+    // Existing cancellation notices may independently progress on the Worker stream.
+    fn assert_only_existing_notice_progress(
+        before: &[azami_storage::LedgerEvent],
+        after: &[azami_storage::LedgerEvent],
+    ) {
+        use azami_formation::RunTransition;
+        assert!(after.len() >= before.len(), "source history was removed");
+        assert_eq!(
+            &after[..before.len()],
+            before,
+            "source history was rewritten"
+        );
+        let notices: Vec<_> = before
+            .iter()
+            .filter_map(|row| match &row.entry.event.transition {
+                RunTransition::RegisterCancellationNotice { delivery, .. } => Some(delivery),
+                _ => None,
+            })
+            .collect();
+        for row in &after[before.len()..] {
+            let delivery = match &row.entry.event.transition {
+                RunTransition::ReserveFencedDeliveryOffer { delivery, .. }
+                | RunTransition::BindDeliverySession { delivery, .. }
+                | RunTransition::AdmitDeliveryInput { delivery, .. }
+                | RunTransition::DeferDelivery { delivery, .. }
+                | RunTransition::ConfirmDeliveryNoInput { delivery, .. }
+                | RunTransition::RecordDeliveryReceipt { delivery, .. } => delivery,
+                _ => panic!("unexpected source Run mutation: {row:?}"),
+            };
+            assert!(
+                notices.contains(&delivery),
+                "unrelated Delivery changed: {row:?}"
+            );
+        }
     }
 
     #[cfg(unix)]
@@ -2994,6 +3054,11 @@ mod worker_connection {
         .unwrap();
         assert!(start.status.success(), "{start:?}");
         let run = "run:member-cli";
+        let source_ledger = azami_storage::Storage::connect(&fixture.database_url)
+            .await
+            .unwrap();
+        let source_run = azami_formation::RunId(run.into());
+        let source_history = async || source_ledger.read_run_events(&source_run).await.unwrap();
         let operator_status = async || {
             let output = invoke("lead-pane", &["run", "status", "--run", run], None)
                 .await
@@ -3931,7 +3996,7 @@ mod worker_connection {
             "--page-size",
             "1",
         ];
-        let before_read = operator_status().await;
+        let before_read = source_history().await;
         // The new Task noun composes the existing authorized Report read.
         // A second target remains unconfirmed when the first already matches.
         let wait_args = [
@@ -3966,7 +4031,7 @@ mod worker_connection {
             "{text}"
         );
         assert!(text.contains(r#""kind":"progress""#), "{text}");
-        assert_eq!(before_read, operator_status().await);
+        assert_only_existing_notice_progress(&before_read, &source_history().await);
         let first = invoke("lead-pane", &history, None).await.unwrap();
         assert!(first.status.success(), "{first:?}");
         let first = String::from_utf8(first.stdout).unwrap();
@@ -4011,7 +4076,7 @@ mod worker_connection {
         let wrong_pane = invoke("review-pane", &history, None).await.unwrap();
         assert!(!wrong_pane.status.success(), "{wrong_pane:?}");
         assert!(wrong_pane.stdout.is_empty(), "{wrong_pane:?}");
-        assert_eq!(before_read, operator_status().await);
+        assert_only_existing_notice_progress(&before_read, &source_history().await);
 
         // Execute the exact command delivered by the Worker, including its quoting.
         // A shell function routes the public executable name to this test binary.
@@ -4561,8 +4626,9 @@ mod worker_connection {
         let inbox = invoke("review-pane", &inbox_args, None).await.unwrap();
         assert!(inbox.status.success(), "{inbox:?}");
         let inbox = String::from_utf8(inbox.stdout).unwrap();
-        assert_eq!(inbox.matches(r#""sequence":"#).count(), 1, "{inbox}");
+        assert_eq!(inbox.matches(r#""sequence":"#).count(), 2, "{inbox}");
         assert!(inbox.contains(r#""kind":21"#), "{inbox}");
+        assert!(inbox.contains(r#""kind":23"#), "{inbox}");
         let cancellation_sequence = inbox
             .split_once(r#""sequence":"#)
             .unwrap()
@@ -4617,6 +4683,11 @@ mod worker_connection {
                 .contains(r#""code":"task_already_closed""#),
             "{late_report:?}"
         );
+        let failure = String::from_utf8_lossy(&late_report.stderr);
+        assert!(
+            failure.contains("inbox") && failure.contains("reviewer") && failure.contains(run),
+            "{failure}"
+        );
         let status = operator_status().await;
         assert!(status.contains(r#""open_tasks":0"#), "{status}");
 
@@ -4641,7 +4712,23 @@ mod worker_connection {
             !denied.status.success() && denied.stdout.is_empty(),
             "{denied:?}"
         );
-        let before_follow_on = operator_status().await;
+        let before_follow_on = source_history().await;
+        // Force notice progress inside the comparison interval; no scheduler timing
+        // or successful retry is needed to exercise the former status-snapshot race.
+        let notice_receipt = worker
+            .record_delivery_receipt(RecordDeliveryReceiptRequest {
+                command_id: "follow-on-notice-receipt".into(),
+                receipt: DeliveryReceipt {
+                    delivery_id: "delivery:cancel:cancel-fixture".into(),
+                    stage: ReceiptStage::Received.into(),
+                    source: ReceiptSource::Worker.into(),
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
         let started = invoke_seated("lead-pane", &follow_on).await.unwrap();
         assert!(started.status.success(), "{started:?}");
         let value: serde_json::Value = serde_json::from_slice(&started.stdout).unwrap();
@@ -4651,7 +4738,14 @@ mod worker_connection {
         let replay = invoke_seated("lead-pane", &follow_on).await.unwrap();
         assert!(replay.status.success(), "{replay:?}");
         assert_eq!(replay.stdout, started.stdout);
-        assert_eq!(before_follow_on, operator_status().await);
+        let after_follow_on = source_history().await;
+        assert_only_existing_notice_progress(&before_follow_on, &after_follow_on);
+        assert!(
+            after_follow_on[before_follow_on.len()..]
+                .iter()
+                .any(|row| { row.entry.event_id == notice_receipt }),
+            "fixture must advance notice evidence within the comparison interval"
+        );
         let ambiguous = invoke_seated("lead-pane", &["inbox"]).await.unwrap();
         assert!(!ambiguous.status.success() && ambiguous.stdout.is_empty());
         assert!(String::from_utf8_lossy(&ambiguous.stderr).contains("member_selection_ambiguous"));
