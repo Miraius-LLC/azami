@@ -22,7 +22,7 @@ pub struct Role {
 pub struct TaskDefaults {
     /// Files a Member may change. An empty list means read-only work.
     pub touching: Vec<String>,
-    /// Default acceptance criteria. An Task still needs criteria to close.
+    /// Default acceptance criteria. A Task still needs criteria to close.
     pub acceptance: Vec<String>,
 }
 

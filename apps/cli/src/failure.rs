@@ -15,8 +15,7 @@ pub enum Failure {
     InvalidArguments,
     ParseArguments(Box<crate::ParseDiagnostic>),
     MissingOperatorCredential,
-    InvalidMigrationOptions,
-    InvalidAssignmentCommandId,
+    InvalidTaskCommandId,
     FormationFile(#[source] std::io::Error),
     ReportInput,
     InboxRead {
@@ -27,7 +26,7 @@ pub enum Failure {
         delivery_id: String,
         inspect_command: String,
     },
-    AssignmentReportsRead {
+    TaskReportsRead {
         error: ClientError,
         command: String,
     },
@@ -150,7 +149,7 @@ pub struct FailureReport<'a> {
     /// Earliest server-confirmed time at which the input may be abandoned.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub abandon_after_unix_ms: Option<i64>,
-    /// Delivery blocking an Assignment cancellation.
+    /// Delivery blocking a Task cancellation.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unresolved_delivery_id: Option<&'a str>,
     #[serde(skip)]
@@ -175,18 +174,13 @@ impl Failure {
     /// Localize terminal prose without changing the machine-readable classification.
     pub fn terminal_report(&self, language: Language) -> FailureReport<'_> {
         let (code, retry_safe, next_command, exit_code) = match self {
-            Self::InvalidArguments | Self::ParseArguments(_) | Self::InvalidMigrationOptions => {
-                let next = if matches!(self, Self::InvalidMigrationOptions) {
-                    "azami server migrate --help"
-                } else {
-                    "azami --help"
-                };
-                ("invalid_arguments", false, next, 2)
+            Self::InvalidArguments | Self::ParseArguments(_) => {
+                ("invalid_arguments", false, "azami --help", 2)
             }
             Self::FormationFile(_) => ("invalid_arguments", false, "azami run start --help", 2),
             Self::ReportInput => ("invalid_arguments", false, "azami report --help", 2),
-            Self::InvalidAssignmentCommandId => {
-                ("invalid_arguments", false, "azami assign --help", 2)
+            Self::InvalidTaskCommandId => {
+                ("invalid_arguments", false, "azami task create --help", 2)
             }
             Self::InboxRead { error, command } => {
                 client_classification(*error, Some(command), |action| {
@@ -201,9 +195,9 @@ impl Failure {
                 inspect_command.as_str(),
                 5,
             ),
-            Self::AssignmentReportsRead { error, command } => {
+            Self::TaskReportsRead { error, command } => {
                 client_classification(*error, Some(command), |action| {
-                    run_guidance(*error, action, "azami assign reports --help")
+                    run_guidance(*error, action, "azami task reports --help")
                 })
             }
             Self::InvalidSeatingSelection { subcommand } => (
@@ -446,6 +440,7 @@ impl Failure {
             };
             render(language).or_else(|| render(Language::English))
         });
+        let code = task_code(code);
         let log_code = match self {
             Self::ServerListener { log_code } => *log_code,
             _ => code,
@@ -509,7 +504,7 @@ impl Failure {
             | Self::MemberConnection(error)
             | Self::Worker { error, .. }
             | Self::InboxRead { error, .. }
-            | Self::AssignmentReportsRead { error, .. }
+            | Self::TaskReportsRead { error, .. }
             | Self::ReportRetry { error, .. }
             | Self::RunWrite { error, .. }
             | Self::RunStatus { error, .. }
@@ -525,10 +520,7 @@ impl Failure {
         }
         match self {
             Self::MissingOperatorCredential => "cli-repair-local-credential".to_owned(),
-            Self::InvalidMigrationOptions => "cli-error-invalid-migrate-arguments".to_owned(),
-            Self::InvalidAssignmentCommandId => {
-                "cli-error-invalid-assignment-command-id".to_owned()
-            }
+            Self::InvalidTaskCommandId => "cli-error-invalid-task-command-id".to_owned(),
             Self::FormationFile(_) => "cli-error-formation-file".to_owned(),
             Self::LedgerUnavailable { cause, .. } => {
                 format!("cli-error-ledger-connect-{}", cause.replace('_', "-"))
@@ -639,14 +631,26 @@ fn run_guidance(error: ClientError, action: RecoveryAction, help: &'static str) 
     }
 }
 
+// These registered CLI codes change spelling; transport/storage codes do not.
+fn task_code(code: &'static str) -> &'static str {
+    match code {
+        "assignment_not_found" => "task_not_found",
+        "assignment_already_closed" => "task_already_closed",
+        "assignment_result_required" => "task_result_required",
+        "run_has_open_assignments" => "run_has_open_tasks",
+        "member_has_open_assignments" => "member_has_open_tasks",
+        _ => code,
+    }
+}
+
 fn formation_write_help(subcommand: &str) -> &'static str {
     match subcommand {
         "start" => "azami run start --help",
         "abandon-input" => "azami run abandon-input --help",
-        "assign" => "azami assign --help",
+        "assign" => "azami task create --help",
         "report" => "azami report --help",
-        "close" => "azami assign close --help",
-        "cancel" => "azami assign cancel --help",
+        "close" => "azami task close --help",
+        "cancel" => "azami task cancel --help",
         _ => "azami run seat --help",
     }
 }

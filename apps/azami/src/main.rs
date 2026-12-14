@@ -12,10 +12,9 @@ use std::{
 };
 
 use azami_cli::{
-    AssignSubcommand, AssignmentCommand, Command, ConfigCommand, Failure, HookSettingsResult,
-    Language, LocalConfig, MemberArgs, ServerCommand, SuccessReport, WorkerCommand, explain_config,
-    member_client, operator_client, quote_shell_word, write_json, write_member_status,
-    write_run_status,
+    Command, ConfigCommand, Failure, HookSettingsResult, Language, LocalConfig, MemberArgs,
+    ServerCommand, SuccessReport, TaskCommand, WorkerCommand, explain_config, member_client,
+    operator_client, quote_shell_word, write_json, write_member_status, write_run_status,
 };
 use azami_client::{Client, ClientError, Credential};
 use azami_config::{
@@ -118,7 +117,7 @@ async fn run_invocation(invocation: azami_cli::ParsedInvocation) -> ExitCode {
             Command::Config { .. }
                 | Command::Run { .. }
                 | Command::Pane { .. }
-                | Command::Assign(_)
+                | Command::Task(_)
                 | Command::Report(_)
                 | Command::Inbox(_)
                 | Command::Hooks { .. }
@@ -262,10 +261,7 @@ async fn run(
                 .execute(&client, io::stdout().lock(), json, language)
                 .await
         }
-        Command::Assign(AssignmentCommand {
-            create: Some(args),
-            action: None,
-        }) => {
+        Command::Task(TaskCommand::Create(args)) => {
             let client = configured_member_client(&args.actor).await?;
             args.execute(&client, io::stdout().lock(), json, language)
                 .await
@@ -313,18 +309,12 @@ async fn run(
         Command::Report(_) => Err(Failure::MemberConnection(
             ClientError::MemberCredentialRejected,
         )),
-        Command::Assign(AssignmentCommand {
-            create: None,
-            action: Some(AssignSubcommand::Close(args)),
-        }) => {
+        Command::Task(TaskCommand::Close(args)) => {
             let client = configured_member_client(&args.actor).await?;
             args.execute(&client, io::stdout().lock(), json, language)
                 .await
         }
-        Command::Assign(AssignmentCommand {
-            create: None,
-            action: Some(AssignSubcommand::Cancel(args)),
-        }) => {
+        Command::Task(TaskCommand::Cancel(args)) => {
             let client = if let Some(actor) = args.member_actor() {
                 configured_member_client(&actor).await?
             } else {
@@ -333,15 +323,11 @@ async fn run(
             args.execute(&client, io::stdout().lock(), json, language)
                 .await
         }
-        Command::Assign(AssignmentCommand {
-            create: None,
-            action: Some(AssignSubcommand::Reports(args)),
-        }) => {
+        Command::Task(TaskCommand::Reports(args)) => {
             let client = configured_member_client(&args.actor).await?;
             args.execute(&client, io::stdout().lock(), json, language)
                 .await
         }
-        Command::Assign(_) => Err(Failure::InvalidArguments),
         Command::Inbox(args) => {
             let client = configured_member_client(&args.actor).await?;
             args.execute(&client, io::stdout().lock(), json, language)

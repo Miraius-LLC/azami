@@ -132,8 +132,8 @@ fn executable_localizes_root_and_nested_help_using_display_precedence() {
                 "使い方:",
                 "フォーメーションを調整",
                 "--lang",
-                "使用例:",
-                "azami assign reports --help",
+                "初めて使うとき",
+                "azami task create --help",
             ][..],
         ),
         (
@@ -147,7 +147,7 @@ fn executable_localizes_root_and_nested_help_using_display_precedence() {
             &[
                 "Usage:",
                 "Coordinate coding agents",
-                "azami assign reports --help",
+                "azami task create --help",
             ][..],
         ),
         (
@@ -270,10 +270,10 @@ fn executable_localizes_config_explain_help() {
 fn executable_localizes_member_commands_without_raw_binding_options() {
     for (command, option, english, japanese) in [
         (
-            "assign",
+            "task create",
             "--acceptance",
-            "Give a Member work",
-            "Member に作業を割り当て",
+            "Give a Member a bounded Task",
+            "Member に範囲を決めた Task を割り当て",
         ),
         ("report", "--kind", "standard input", "標準入力"),
         ("inbox", "--after", "previous page", "前のページ"),
@@ -314,7 +314,7 @@ fn executable_localizes_nested_assignment_close_help() {
     for (lang, assign, close, summary, acceptance, retry, example_text) in [
         (
             "en",
-            "close an Assignment",
+            "Give a Member a bounded Task",
             "Accept the result",
             "Describe the work the receiving Member should do",
             "Repeat --acceptance for each condition",
@@ -327,7 +327,7 @@ fn executable_localizes_nested_assignment_close_help() {
         ),
         (
             "ja",
-            "Assignment を閉じます",
+            "Member に範囲を決めた Task を割り当てます",
             "結果を受理",
             "受け取る Member が行う作業を説明",
             "条件ごとに --acceptance を指定",
@@ -340,7 +340,7 @@ fn executable_localizes_nested_assignment_close_help() {
         ),
     ] {
         let root = Command::new(env!("CARGO_BIN_EXE_azami"))
-            .args(["--lang", lang, "assign", "--help"])
+            .args(["--lang", lang, "task", "create", "--help"])
             .output()
             .unwrap();
         assert!(root.status.success(), "{root:?}");
@@ -350,8 +350,8 @@ fn executable_localizes_nested_assignment_close_help() {
             summary,
             acceptance,
             retry,
-            "azami assign reports --help",
-            "azami assign --run run-1 --as-member lead --member reviewer",
+            "azami task reports --help",
+            "azami task create --run run-1 --as-member lead --member reviewer",
             "--command-id assign-review-1",
         ]
         .into_iter()
@@ -361,34 +361,29 @@ fn executable_localizes_nested_assignment_close_help() {
         }
 
         let cancel = Command::new(env!("CARGO_BIN_EXE_azami"))
-            .args(["--lang", lang, "assign", "cancel", "--help"])
+            .args(["--lang", lang, "task", "cancel", "--help"])
             .output()
             .unwrap();
         assert!(cancel.status.success(), "{cancel:?}");
         let cancel = String::from_utf8(cancel.stdout).unwrap();
         let reason_help = if lang == "ja" {
-            "Assignment を取り消す理由を記録します"
+            "Task を取り消す理由を記録します"
         } else {
-            "Record why the Assignment is canceled"
+            "Record why the Task is canceled"
         };
-        for item in [
-            "azami assign cancel",
-            "<ASSIGNMENT>",
-            "--reason",
-            reason_help,
-        ] {
+        for item in ["azami task cancel", "<ASSIGNMENT>", "--reason", reason_help] {
             assert!(cancel.contains(item), "{cancel}");
         }
 
         let output = Command::new(env!("CARGO_BIN_EXE_azami"))
-            .args(["--lang", lang, "assign", "close", "--help"])
+            .args(["--lang", lang, "task", "close", "--help"])
             .output()
             .unwrap();
         assert!(output.status.success(), "{output:?}");
         let help = String::from_utf8(output.stdout).unwrap();
         for item in [
             close,
-            "azami assign close",
+            "azami task close",
             "<ASSIGNMENT>",
             "--run",
             "--as-member",
@@ -398,7 +393,7 @@ fn executable_localizes_nested_assignment_close_help() {
         ] {
             assert!(help.contains(item), "{help}");
         }
-        for rejected in ["--assignment", "--pane", "--session", "--binding-revision"] {
+        for rejected in ["--task", "--pane", "--session", "--binding-revision"] {
             assert!(!help.contains(rejected), "{help}");
         }
     }
@@ -1969,7 +1964,7 @@ async fn report_retry_diagnostic_requires_the_original_stdin() {
     let socket = socket_directory.path().join("herdr.sock");
     let listener = UnixListener::bind(&socket).unwrap();
     let body = "A private report body";
-    let next = "azami report --run='fixture-run' --as-member='fixture-member' --assignment='fixture-assignment' --kind=result --command-id='fixture-report'";
+    let next = "azami report --run='fixture-run' --as-member='fixture-member' --task='fixture-assignment' --kind=result --command-id='fixture-report'";
     let english = "pass the original Report body on standard input";
 
     let mut child = fixture
@@ -1981,7 +1976,7 @@ async fn report_retry_diagnostic_requires_the_original_stdin() {
             "fixture-run",
             "--as-member",
             "fixture-member",
-            "--assignment",
+            "--task",
             "fixture-assignment",
             "--kind",
             "result",
@@ -3048,7 +3043,8 @@ mod worker_connection {
 
         let mut offers = worker.subscribe_deliveries().await.unwrap();
         let assign = [
-            "assign",
+            "task",
+            "create",
             "--run",
             run,
             "--as-member",
@@ -3071,9 +3067,9 @@ mod worker_connection {
         let mut invalid_assign = assign;
         *invalid_assign.last_mut().unwrap() = "invalid\ncommand-id";
         for (language, json, message) in [
-            ("en", false, "The Assignment command ID"),
-            ("ja", false, "Assignment のコマンド ID"),
-            ("ja", true, "The Assignment command ID"),
+            ("en", false, "The Task command ID"),
+            ("ja", false, "Task のコマンド ID"),
+            ("ja", true, "The Task command ID"),
         ] {
             let mut prefix = vec!["--lang", language];
             if json {
@@ -3087,7 +3083,7 @@ mod worker_connection {
             let stderr = std::str::from_utf8(&rejected.stderr).unwrap();
             assert!(stderr.contains(message), "{stderr}");
             assert!(stderr.contains("invalid_arguments"), "{stderr}");
-            assert!(stderr.contains("azami assign --help"), "{stderr}");
+            assert!(stderr.contains("azami task create --help"), "{stderr}");
             assert!(!stderr.contains("command-id"), "{stderr}");
             if json {
                 assert!(stderr.contains(r#""exit_code":2"#), "{stderr}");
@@ -3128,7 +3124,7 @@ mod worker_connection {
         }
         let after_rejection = operator_status().await;
         assert!(
-            after_rejection.contains(r#""open_assignments":0"#),
+            after_rejection.contains(r#""open_tasks":0"#),
             "{after_rejection}"
         );
         assert!(
@@ -3173,7 +3169,7 @@ mod worker_connection {
         for field in [
             r#""pending_deliveries":1"#,
             r#""deferred_deliveries":0"#,
-            r#""latest_pending_delivery":{"delivery_id":"delivery:assign-fixture","assignment_id":"assignment:assign-fixture","reason_code":"handoff_outcome_unknown""#,
+            r#""latest_pending_delivery":{"delivery_id":"delivery:assign-fixture","task_id":"assignment:assign-fixture","reason_code":"handoff_outcome_unknown""#,
         ] {
             assert!(pending.contains(field), "{pending}");
         }
@@ -3190,7 +3186,7 @@ mod worker_connection {
             .unwrap();
         let deferred = operator_status().await;
         let latest_deferral = format!(
-            r#""latest_delivery_deferral":{{"delivery_id":"delivery:assign-fixture","assignment_id":"assignment:assign-fixture","reason":{},"reason_code":"no_eligible_native_route","next_commands":["azami pane list --json"]}}"#,
+            r#""latest_delivery_deferral":{{"delivery_id":"delivery:assign-fixture","task_id":"assignment:assign-fixture","reason":{},"reason_code":"no_eligible_native_route","next_commands":["azami pane list --json"]}}"#,
             reason as i32
         );
         for field in [
@@ -3267,7 +3263,7 @@ mod worker_connection {
             invoke(
                 pane,
                 &[
-                    "assign",
+                    "task",
                     "close",
                     "assignment:assign-fixture",
                     "--run",
@@ -3283,12 +3279,9 @@ mod worker_connection {
         let no_result = close("lead-pane", "leader").await.unwrap();
         assert!(!no_result.status.success(), "{no_result:?}");
         let diagnostic = String::from_utf8_lossy(&no_result.stderr);
+        assert!(diagnostic.contains("task_result_required"), "{diagnostic}");
         assert!(
-            diagnostic.contains("assignment_result_required"),
-            "{diagnostic}"
-        );
-        assert!(
-            diagnostic.contains("azami assign close --help"),
+            diagnostic.contains("azami task close --help"),
             "{diagnostic}"
         );
 
@@ -3300,7 +3293,7 @@ mod worker_connection {
                 run,
                 "--as-member",
                 "reviewer",
-                "--assignment",
+                "--task",
                 "assignment:assign-fixture",
                 "--kind",
                 "progress",
@@ -3467,7 +3460,7 @@ mod worker_connection {
             run,
             "--as-member",
             "reviewer",
-            "--assignment",
+            "--task",
             "assignment:assign-fixture",
             "--kind",
             "result",
@@ -3533,7 +3526,7 @@ mod worker_connection {
             ),
         );
         let next = format!(
-            r#""next_commands":["azami report --run='{run}' --as-member='reviewer' --assignment='assignment:assign-fixture' --kind=result --command-id='report-fixture'"]"#
+            r#""next_commands":["azami report --run='{run}' --as-member='reviewer' --task='assignment:assign-fixture' --kind=result --command-id='report-fixture'"]"#
         );
         for server_deadline in [true, false] {
             let (observed, terminal_fault) = tokio::sync::oneshot::channel();
@@ -3586,10 +3579,10 @@ mod worker_connection {
         .unwrap();
         assert!(status.status.success(), "{status:?}");
         assert!(String::from_utf8_lossy(&status.stdout).contains(run));
-        assert!(String::from_utf8_lossy(&status.stdout).contains(r#""open_assignments":1"#));
+        assert!(String::from_utf8_lossy(&status.stdout).contains(r#""open_tasks":1"#));
 
         let history = [
-            "assign",
+            "task",
             "reports",
             "assignment:assign-fixture",
             "--run",
@@ -3653,7 +3646,7 @@ mod worker_connection {
         assert!(closed.status.success(), "{closed:?}");
         let result = String::from_utf8_lossy(&closed.stdout);
         assert!(
-            result.contains(r#""assignment_id":"assignment:assign-fixture""#),
+            result.contains(r#""task_id":"assignment:assign-fixture""#),
             "{result}"
         );
         assert!(
@@ -3672,7 +3665,7 @@ mod worker_connection {
         .await
         .unwrap();
         assert!(status.status.success(), "{status:?}");
-        assert!(String::from_utf8_lossy(&status.stdout).contains(r#""open_assignments":0"#));
+        assert!(String::from_utf8_lossy(&status.stdout).contains(r#""open_tasks":0"#));
         let mut assign_input = assign;
         *assign_input.last_mut().unwrap() = "assign-input-fixture";
         let assigned = invoke("lead-pane", &assign_input, None).await.unwrap();
@@ -3693,7 +3686,7 @@ mod worker_connection {
                 run,
                 "--as-member",
                 "reviewer",
-                "--assignment",
+                "--task",
                 "assignment:assign-input-fixture",
                 "--kind",
                 "progress",
@@ -3783,7 +3776,7 @@ mod worker_connection {
             };
             for field in [
                 r#""delivery_id":"delivery:assign-input-fixture""#,
-                r#""assignment_id":"assignment:assign-input-fixture""#,
+                r#""task_id":"assignment:assign-input-fixture""#,
                 r#""reason_code":"handoff_outcome_unknown""#,
                 r#""guidance":"If the target is a Claude Code pane"#,
                 "approve the original message once",
@@ -3799,7 +3792,7 @@ mod worker_connection {
         let blocked_cancel = invoke(
             "lead-pane",
             &[
-                "assign",
+                "task",
                 "cancel",
                 "assignment:assign-input-fixture",
                 "--run",
@@ -3944,7 +3937,7 @@ mod worker_connection {
         let closed = invoke(
             "lead-pane",
             &[
-                "assign",
+                "task",
                 "close",
                 "assignment:assign-input-fixture",
                 "--run",
@@ -3958,14 +3951,13 @@ mod worker_connection {
         .unwrap();
         assert_eq!(closed.status.code(), Some(5), "{closed:?}");
         assert!(
-            String::from_utf8_lossy(&closed.stderr)
-                .contains(r#""code":"assignment_result_required""#),
+            String::from_utf8_lossy(&closed.stderr).contains(r#""code":"task_result_required""#),
             "{closed:?}"
         );
         let canceled = invoke(
             "lead-pane",
             &[
-                "assign",
+                "task",
                 "cancel",
                 "assignment:assign-input-fixture",
                 "--run",
@@ -4008,7 +4000,7 @@ mod worker_connection {
 
         let status = operator_status().await;
         assert!(
-            status.contains(r#""latest_delivery_deferral":{"delivery_id":"delivery:assign-observation-fixture","assignment_id":"assignment:assign-observation-fixture","reason":4,"reason_code":"observation_unavailable","next_commands":["azami pane list --json"]}"#),
+            status.contains(r#""latest_delivery_deferral":{"delivery_id":"delivery:assign-observation-fixture","task_id":"assignment:assign-observation-fixture","reason":4,"reason_code":"observation_unavailable","next_commands":["azami pane list --json"]}"#),
             "{status}"
         );
         let inbox = invoke("lead-pane", &coordinator_inbox, None).await.unwrap();
@@ -4041,7 +4033,7 @@ mod worker_connection {
                 run,
                 "--as-member",
                 "reviewer",
-                "--assignment",
+                "--task",
                 observation_assignment,
                 "--kind",
                 "result",
@@ -4054,7 +4046,7 @@ mod worker_connection {
         let closed = invoke(
             "lead-pane",
             &[
-                "assign",
+                "task",
                 "close",
                 observation_assignment,
                 "--run",
@@ -4073,7 +4065,7 @@ mod worker_connection {
         let assigned = invoke("lead-pane", &assign_cancel, None).await.unwrap();
         assert!(assigned.status.success(), "{assigned:?}");
         let cancel_args = [
-            "assign",
+            "task",
             "cancel",
             "assignment:assign-cancel-fixture",
             "--run",
@@ -4106,12 +4098,10 @@ mod worker_connection {
         assert!(replay.status.success(), "{replay:?}");
         assert_eq!(replay.stdout, canceled.stdout);
         let status = operator_status().await;
-        let cancellation = r#"{"assignment_id":"assignment:assign-cancel-fixture","reason":"No further work is needed"}"#;
-        assert!(status.contains(r#""canceled_assignments":2"#), "{status}");
+        let cancellation = r#"{"task_id":"assignment:assign-cancel-fixture","reason":"No further work is needed"}"#;
+        assert!(status.contains(r#""canceled_tasks":2"#), "{status}");
         assert!(
-            status.contains(&format!(
-                r#""latest_assignment_cancellation":{cancellation}"#
-            )),
+            status.contains(&format!(r#""latest_task_cancellation":{cancellation}"#)),
             "{status}"
         );
         let terminal_status = invoke_with_format(
@@ -4125,7 +4115,9 @@ mod worker_connection {
         assert!(terminal_status.status.success(), "{terminal_status:?}");
         let terminal_status = String::from_utf8(terminal_status.stdout).unwrap();
         assert!(
-            terminal_status.contains("Assignment assignment:assign-cancel-fixture canceled. Reason: No further work is needed"),
+            terminal_status.contains(
+                "Task assignment:assign-cancel-fixture canceled. Reason: No further work is needed"
+            ),
             "{terminal_status}"
         );
         let inbox_args = [
@@ -4155,9 +4147,11 @@ mod worker_connection {
             cancellation_sequence > cursor.parse::<u64>().unwrap(),
             "{inbox}"
         );
-        assert!(
-            inbox.contains(&format!(r#""assignment_cancellation":{cancellation}"#)),
-            "{inbox}"
+        let inbox_json: serde_json::Value = serde_json::from_str(&inbox).unwrap();
+        let cancellation_json: serde_json::Value = serde_json::from_str(cancellation).unwrap();
+        assert_eq!(
+            inbox_json["result"]["entries"][0]["task_cancellation"],
+            cancellation_json
         );
         let terminal = invoke_with_format("review-pane", &["--lang", "ja"], &inbox_args, None)
             .await
@@ -4166,7 +4160,7 @@ mod worker_connection {
         let terminal = String::from_utf8(terminal.stdout).unwrap();
         assert!(
             terminal.lines().any(|line| line == format!(
-                "{cancellation_sequence} Assignment assignment:assign-cancel-fixture は取り消されました。理由は「No further work is needed」です。"
+                "{cancellation_sequence} Task assignment:assign-cancel-fixture は取り消されました。理由は「No further work is needed」です。"
             )),
             "{terminal}"
         );
@@ -4179,7 +4173,7 @@ mod worker_connection {
                 run,
                 "--as-member",
                 "reviewer",
-                "--assignment",
+                "--task",
                 "assignment:assign-cancel-fixture",
                 "--kind",
                 "result",
@@ -4191,11 +4185,11 @@ mod worker_connection {
         assert_eq!(late_report.status.code(), Some(5), "{late_report:?}");
         assert!(
             String::from_utf8_lossy(&late_report.stderr)
-                .contains(r#""code":"assignment_already_closed""#),
+                .contains(r#""code":"task_already_closed""#),
             "{late_report:?}"
         );
         let status = operator_status().await;
-        assert!(status.contains(r#""open_assignments":0"#), "{status}");
+        assert!(status.contains(r#""open_tasks":0"#), "{status}");
 
         let ended = invoke("lead-pane", &["run", "end", "--run", run], None)
             .await
@@ -5636,7 +5630,8 @@ fn cli_mistakes_redact_input_and_explain_local_operator_credentials() {
             }
             let output = command
                 .args([
-                    "assign",
+                    "task",
+                    "create",
                     "--run",
                     "private-run-fixture",
                     "--as-member",
@@ -5655,7 +5650,7 @@ fn cli_mistakes_redact_input_and_explain_local_operator_credentials() {
             let text = String::from_utf8(output.stderr).unwrap();
             assert!(!text.contains("private-"), "{text}");
             assert!(text.contains("--acceptance='--example'"), "{text}");
-            assert!(text.contains("azami assign --help"));
+            assert!(text.contains("azami task create --help"));
         }
     }
     for args in [

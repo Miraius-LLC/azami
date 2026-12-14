@@ -28,7 +28,7 @@ pub struct FormationId(pub String);
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct MemberId(pub String);
 
-/// Identifier of an assignment.
+/// Identifier of a Task.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TaskId(pub String);
 
@@ -45,7 +45,7 @@ pub struct Task {
 }
 
 impl Task {
-    /// An assignment must say what done means.
+    /// A Task must say what done means.
     pub fn is_well_formed(&self) -> bool {
         !self.summary.trim().is_empty()
             && !self.acceptance.is_empty()

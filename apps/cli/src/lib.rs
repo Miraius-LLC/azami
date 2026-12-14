@@ -23,13 +23,13 @@ use std::{
 
 pub use azami_i18n::Language;
 pub use catalog::product_catalog;
-use clap::{Args, FromArgMatches, Parser, Subcommand};
+use clap::{FromArgMatches, Parser, Subcommand};
 pub use config::{ConfigCommand, LocalConfig, explain_config};
 pub use diagnostics::{Diagnostic, DiagnosticReason, ParseDiagnostic};
 pub use failure::{Failure, FailureReport};
 pub use formation::{
-    AssignArgs, AssignmentReportsArgs, CancelArgs, CloseArgs, InboxArgs, MemberArgs, ReportArgs,
-    RunSubcommand, end_run, list_panes, member_client, operator_client, write_member_status,
+    CancelArgs, CloseArgs, CreateTaskArgs, InboxArgs, MemberArgs, ReportArgs, RunSubcommand,
+    TaskReportsArgs, end_run, list_panes, member_client, operator_client, write_member_status,
     write_run_end_result, write_run_status,
 };
 pub use hook_settings::HookSettingsResult;
@@ -71,12 +71,12 @@ struct Cli {
 
 #[derive(Subcommand)]
 pub enum Command {
-    /// Give a Member work, read its reports, or close an Assignment.
-    #[command(subcommand_negates_reqs = true)]
-    Assign(AssignmentCommand),
-    /// Record progress or a result for an Assignment.
+    /// Create Tasks, read reports, cancel work, or accept results.
+    #[command(subcommand)]
+    Task(TaskCommand),
+    /// Record progress or a result for a Task.
     Report(ReportArgs),
-    /// Read a page of incoming Assignment notices.
+    /// Read a page of incoming Task notices.
     Inbox(InboxArgs),
     /// Run the central server.
     #[command(display_order = 100)]
@@ -122,22 +122,16 @@ pub enum Command {
     HookReceipt,
 }
 
-#[derive(Args)]
-pub struct AssignmentCommand {
-    #[command(flatten)]
-    pub create: Option<AssignArgs>,
-    #[command(subcommand)]
-    pub action: Option<AssignSubcommand>,
-}
-
 #[derive(Subcommand)]
-pub enum AssignSubcommand {
-    /// Accept the result and close an Assignment.
+pub enum TaskCommand {
+    /// Give a Member a bounded Task.
+    Create(CreateTaskArgs),
+    /// Accept the result and close a Task.
     Close(CloseArgs),
-    /// Cancel an open Assignment and record the reason.
+    /// Cancel an open Task and record the reason.
     Cancel(CancelArgs),
-    /// Read one page of reports for an Assignment.
-    Reports(AssignmentReportsArgs),
+    /// Read one page of reports for a Task.
+    Reports(TaskReportsArgs),
 }
 
 #[derive(Subcommand)]
@@ -308,13 +302,8 @@ fn leading_language(args: &[OsString]) -> (Result<Option<&OsStr>, Failure>, &[Os
 }
 
 fn validate_command(command: Command) -> Result<Command, Failure> {
-    if let Command::Assign(AssignmentCommand { create, action }) = &command {
-        if create.is_some() == action.is_some() {
-            return Err(Failure::InvalidArguments);
-        }
-        if let Some(create) = create {
-            create.validate_command_id()?;
-        }
+    if let Command::Task(TaskCommand::Create(create)) = &command {
+        create.validate_command_id()?;
     }
     Ok(command)
 }
@@ -322,12 +311,13 @@ fn validate_command(command: Command) -> Result<Command, Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::{Args, CommandFactory};
 
     #[test]
     fn formation_assignment_commands_keep_raw_binding_out_of_arguments() {
         let cases: &[&[&str]] = &[
             &[
-                "assign",
+                "task",
                 "close",
                 "assignment-1",
                 "--run",
@@ -338,7 +328,8 @@ mod tests {
                 "close-1",
             ],
             &[
-                "assign",
+                "task",
+                "create",
                 "--run",
                 "run-1",
                 "--as-member",
@@ -356,7 +347,7 @@ mod tests {
                 "run-1",
                 "--as-member",
                 "reviewer",
-                "--assignment",
+                "--task",
                 "assignment-1",
                 "--kind",
                 "result",
@@ -382,13 +373,74 @@ mod tests {
     }
 
     #[test]
+    fn introductory_examples_follow_setup_order_and_parse_without_dispatch() {
+        for language in [Language::English, Language::Japanese] {
+            let text = crate::catalog::cached_product_catalog(language)
+                .unwrap()
+                .render("cli-example", &[])
+                .unwrap();
+            let commands: Vec<_> = text
+                .lines()
+                .map(str::trim)
+                .filter(|line| line.starts_with("azami "))
+                .collect();
+            assert_eq!(
+                commands,
+                [
+                    "azami server start --help",
+                    "azami worker pairing --help",
+                    "azami worker join --help",
+                    "azami worker start --help",
+                    "azami pane list --help",
+                    "azami run start --help",
+                    "azami task create --help",
+                ]
+            );
+            for command in commands {
+                let error = Cli::try_parse_from(command.split_whitespace())
+                    .err()
+                    .unwrap();
+                assert_eq!(
+                    error.kind(),
+                    clap::error::ErrorKind::DisplayHelp,
+                    "{command}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn obsolete_assignment_commands_and_option_are_rejected() {
+        for action in ["create", "close", "cancel", "reports"] {
+            assert!(Cli::try_parse_from(["azami", "assign", action]).is_err());
+        }
+        let prefix = [
+            "azami",
+            "report",
+            "--run",
+            "run:old",
+            "--as-member",
+            "member",
+            "--kind",
+            "result",
+        ];
+        assert!(
+            Cli::try_parse_from(prefix.into_iter().chain(["--assignment", "assignment:old"]))
+                .is_err()
+        );
+        assert!(
+            Cli::try_parse_from(prefix.into_iter().chain(["--task", "assignment:old"])).is_ok()
+        );
+    }
+
+    #[test]
     fn assignment_creation_group_covers_every_creation_argument() {
         use std::collections::BTreeSet;
 
-        let command = AssignArgs::augment_args(clap::Command::new("assign"));
+        let command = CreateTaskArgs::augment_args(clap::Command::new("task create"));
         let group = command
             .get_groups()
-            .find(|group| Some(group.get_id().clone()) == AssignArgs::group_id())
+            .find(|group| Some(group.get_id().clone()) == CreateTaskArgs::group_id())
             .unwrap();
         assert_eq!(
             group.get_args().collect::<BTreeSet<_>>(),
@@ -398,55 +450,22 @@ mod tests {
 
     #[test]
     fn assignment_cli_routes_only_one_intent() {
-        let close = [
-            "close",
-            "assignment-1",
-            "--run",
-            "run-1",
-            "--as-member",
-            "lead",
-        ];
-        let create = [
-            "--run",
-            "run-1",
-            "--as-member",
-            "lead",
-            "--member",
-            "reviewer",
-            "--summary",
-            "Review",
-            "--acceptance",
-            "Pass",
-        ];
-        for (prefix, args) in [
-            (&["azami", "--json", "assign"][..], &close[..]),
-            (&["azami", "assign", "--json"][..], &close[..]),
-            (&["azami", "assign"][..], &create[..]),
+        for action in ["create", "close", "cancel", "reports"] {
+            let mut root = Cli::command();
+            let task = root.find_subcommand_mut("task").unwrap();
+            assert!(task.find_subcommand(action).is_some());
+        }
+        for args in [
+            vec!["azami", "assign"],
+            vec!["azami", "task"],
+            vec!["azami", "task", "create", "close"],
         ] {
-            let invocation = Cli::try_parse_from(prefix.iter().chain(args).copied()).unwrap();
-            let Command::Assign(AssignmentCommand { create, action }) = invocation.command else {
-                panic!("expected assign for {prefix:?} {args:?}");
-            };
-            assert_ne!(
-                create.is_some(),
-                action.is_some(),
-                "{prefix:?} {args:?}, create={}, close={}",
-                create.is_some(),
-                action.is_some()
+            assert!(
+                parse_invocation(args.into_iter().map(OsString::from).collect())
+                    .command
+                    .is_err()
             );
         }
-        let mixed = ["azami", "assign"]
-            .into_iter()
-            .chain(create)
-            .chain(close)
-            .map(OsString::from)
-            .collect();
-        assert!(parse_invocation(mixed).command.is_err());
-        let empty = ["azami", "assign"]
-            .into_iter()
-            .map(OsString::from)
-            .collect();
-        assert!(parse_invocation(empty).command.is_err());
         for args in [
             &[
                 "close",
@@ -456,10 +475,11 @@ mod tests {
                 "--as-member",
                 "lead",
             ][..],
-            &["assign", "close", "--run", "run-1", "--as-member", "lead"][..],
-            &["assign", "--run", "run-1", "--as-member", "lead"][..],
+            &["task", "close", "--run", "run-1", "--as-member", "lead"][..],
+            &["task", "create", "--run", "run-1", "--as-member", "lead"][..],
             &[
-                "assign",
+                "task",
+                "create",
                 "--summary",
                 "Review",
                 "close",
@@ -659,7 +679,7 @@ mod noun_command_tests {
                 "fixture",
                 "--as-member",
                 "fixture",
-                "--assignment",
+                "--task",
                 "fixture",
                 "--kind",
                 "result",
@@ -704,7 +724,7 @@ mod noun_command_tests {
                 "詳細設定:"
             };
             let (routine, preparation) = text.split_once(advanced).unwrap();
-            for command in ["run", "pane", "assign", "report", "inbox"] {
+            for command in ["run", "pane", "task", "report", "inbox"] {
                 assert!(
                     routine
                         .lines()

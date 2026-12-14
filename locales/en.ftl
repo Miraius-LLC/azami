@@ -25,40 +25,39 @@ cli-option-config = Read server settings from this TOML file.
 cli-option-worker-config = Read Worker deployment settings from this TOML file.
 cli-option-listen = Override the configured API listener address.
 cli-option-bind-address = Override the API bind address while preserving the configured port.
-cli-option-check-ready = Check the loopback readiness endpoint and exit.
 cli-option-help = Print help.
 cli-option-version = Print the version.
 cli-option-subcommand = Command to show help for.
-cli-command-assign = Give a Member work, read reports, close an Assignment, or cancel it.
-cli-command-report = Record progress or a result for an Assignment.
-cli-command-close = Accept the result and close an Assignment.
-cli-command-cancel = Cancel an open Assignment and record the reason.
-cli-command-reports = Read one page of reports for an Assignment.
+cli-command-task = Give a Member work, read reports, close a Task, or cancel it.
+cli-command-report = Record progress or a result for a Task.
+cli-command-close = Accept the result and close a Task.
+cli-command-cancel = Cancel an open Task and record the reason.
+cli-command-reports = Read one page of reports for a Task.
 cli-option-page-token = Continue with a token returned by the previous page.
 cli-option-page-size = Set the maximum reports per page. Zero uses the server default.
-cli-assignment-reports-empty = No reports recorded.
-cli-assignment-report-kind-progress = progress
-cli-assignment-report-kind-result = result
-cli-assignment-report-kind-unknown = unknown type
-cli-assignment-report-no-body = Report body is unavailable.
-cli-assignment-reports-more = Continue with --page-token={ $token }.
+cli-task-reports-empty = No reports recorded.
+cli-task-report-kind-progress = progress
+cli-task-report-kind-result = result
+cli-task-report-kind-unknown = unknown type
+cli-task-report-no-body = Report body is unavailable.
+cli-task-reports-more = Continue with --page-token={ $token }.
 cli-option-close-command-id = Choose a command ID, for example --command-id close-review-1. { -cli-command-id-recovery }
-cli-assignment-closed = Closed Assignment { $id } (command { $command }).
+cli-task-closed = Closed Task { $id } (command { $command }).
 cli-option-cancel-command-id = Choose a command ID. { -cli-command-id-recovery }
-cli-option-cancel-reason = Record why the Assignment is canceled.
-cli-assignment-cancellation = Assignment { $id } canceled. Reason: { $reason }
-cli-assignment-canceled = Canceled Assignment { $id } (command { $command }).
+cli-option-cancel-reason = Record why the Task is canceled.
+cli-task-cancellation = Task { $id } canceled. Reason: { $reason }
+cli-task-canceled = Canceled Task { $id } (command { $command }).
 cli-error-ledger-contains-secret = Remove credentials from the input before writing it to the ledger.
-cli-error-assignment-already-closed = This Assignment is already closed.
-cli-error-assignment-not-found = This Assignment was not found in the selected Run.
-cli-error-assignment-result-required = The assigned Member must record a result before the coordinator can close this Assignment.
-cli-command-inbox = Read a page of incoming Assignment notices.
+cli-error-task-already-closed = This Task is already closed.
+cli-error-task-not-found = This Task was not found in the selected Run.
+cli-error-task-result-required = The assigned Member must record a result before the coordinator can close this Task.
+cli-command-inbox = Read a page of incoming Task notices.
 cli-option-as-member = Select the Member context verified by the local Worker.
-cli-option-member = Select the Member who will receive the Assignment.
+cli-option-member = Select the Member who will receive the Task.
 cli-option-summary = Describe the work the receiving Member should do.
 cli-option-touching = Allow edits to this repository-relative path. Repeat to add paths.
 cli-option-acceptance = State what must be true before accepting the result. Repeat --acceptance for each condition.
-cli-option-assignment = Select the Assignment by its ID.
+cli-option-task = Select the Task by its ID.
 cli-option-kind = Select progress or result. The report text is read from standard input.
 cli-option-after = Continue after the sequence returned by the previous page.
 cli-error-hook-install-failed = Could not safely update the Claude Code or Codex hook settings.
@@ -69,7 +68,7 @@ cli-error-hook-settings-conflict = The hook settings changed or another writer i
 cli-error-hook-settings-conflict-partial = The Claude Code settings were updated. The Codex settings changed or another writer is updating them. Retry after the other update finishes.
 cli-warning-unverified-legacy-receipt-hook = An unverified legacy receipt hook was kept in { $path }. If it belongs to Azami, run the command with the original Azami executable or review the hook before removing it manually.
 cli-error-report-input = Provide non-empty UTF-8 report text on standard input.
-cli-assigned = Recorded Assignment { $id } (command { $command }).
+cli-assigned = Recorded Task { $id } (command { $command }).
 cli-reported = Recorded Report { $id } (command { $command }).
 cli-inbox-more = Continue with --after={ $after }.
 cli-inbox-allowed-paths = Allowed paths:
@@ -118,18 +117,18 @@ cli-delivery-non-submission-reason = { $reason ->
     [unavailable] the route was unavailable
    *[other] the reason is unknown
     }
-cli-delivery-pending = Delivery { $delivery } for Assignment { $assignment } is pending: { cli-delivery-reason }.
+cli-delivery-pending = Delivery { $delivery } for Task { $assignment } is pending: { cli-delivery-reason }.
 cli-delivery-pending-guidance =
     If the target is a Claude Code pane, approve the original message once while it is held. If the message is gone, the approval dialog may have expired (5 minutes by default).
     Check Receipts for this Delivery. Do not resend based on silence.
     If the outcome is still unresolved, the Operator can record the reason with azami run abandon-input after the input lease and grace period expire.
-    If work is still needed, the Assignee can read the same Assignment with azami inbox, do the work manually, and submit azami report.
-cli-delivery-deferred = Delivery { $delivery } for Assignment { $assignment } was deferred: { cli-delivery-reason }.
+    If work is still needed, the Assignee can read the same Task with azami inbox, do the work manually, and submit azami report.
+cli-delivery-deferred = Delivery { $delivery } for Task { $assignment } was deferred: { cli-delivery-reason }.
 cli-delivery-check-native-route = Run { $command } to check the target pane and its binding. Check the Worker log for the route rejection.
 cli-delivery-check-observation = Check the Worker observation and the target pane with { $command }. If the observation is missing or stale, check the Worker and Herdr connection.
-cli-delivery-payload-size-guidance = The assignee can read the original Assignment in inbox. Shorten the body for future handoffs.
+cli-delivery-payload-size-guidance = The assignee can read the original Task in inbox. Shorten the body for future handoffs.
 cli-delivery-payload-size-inbox = See { $command } for inbox usage.
-cli-delivery-abandoned = Input for Delivery { $delivery } (Assignment { $assignment }) was abandoned: { cli-delivery-reason }. Recorded explanation: { $detail }
+cli-delivery-abandoned = Input for Delivery { $delivery } (Task { $assignment }) was abandoned: { cli-delivery-reason }. Recorded explanation: { $detail }
 cli-delivery-non-submission = Route: { cli-delivery-route }. Input was not submitted because { cli-delivery-non-submission-reason }.
 cli-command-run = Manage a Run.
 cli-command-panes = List observed panes before choosing seats.
@@ -148,16 +147,20 @@ cli-heading-commands = Commands
 cli-heading-arguments = Arguments
 cli-heading-options = Options
 cli-example =
+    Getting started (help shows required settings and arguments):
+      azami server start --help
+      azami worker pairing --help
+      azami worker join --help
+      azami worker start --help
+      azami pane list --help
+      azami run start --help
+      azami task create --help
+cli-example-task-create =
     Examples:
-      azami --lang en server --help
-      azami --lang ja server migrate --help
-      azami assign reports --help
-cli-example-assign =
-    Examples:
-      azami assign --run run-1 --as-member lead --member reviewer \
+      azami task create --run run-1 --as-member lead --member reviewer \
         --summary "Review the patch" --acceptance "Review every changed file" \
         --acceptance "Report findings" --command-id assign-review-1
-      azami assign reports --help
+      azami task reports --help
 cli-example-status =
     Member access requires --as-member with your verified Member ID.
 
@@ -171,8 +174,7 @@ picker-controls = ↑ ↓ Select pane   ← → Choose Role   Enter Apply   Esc 
 
 cli-option-json = Write command results and diagnostics as JSON.
 cli-error-invalid-arguments = Invalid command-line arguments.
-cli-error-invalid-assignment-command-id = The Assignment command ID must contain a non-whitespace character and must not contain control characters.
-cli-error-invalid-migrate-arguments = --check-ready cannot be used with migrate.
+cli-error-invalid-task-command-id = The Task command ID must contain a non-whitespace character and must not contain control characters.
 cli-error-server-failed = The server command failed. Check the server log and reuse the same server settings when following the next command.
 -cli-server-repeat-environment = Run it from the same working directory with the original server environment, including AZAMI_DATABASE_URL if it was set.
 -cli-ledger-deployment-source = Check the effective database_url in the server deployment file selected by --config or AZAMI_CONFIG, and any AZAMI_DATABASE_URL override in the server environment.
@@ -226,7 +228,7 @@ cli-error-client-member-credential-rejected = The server rejected the Member tok
 cli-run-status = Run { $run } ({ $formation }) — { $ended ->
     [true] ended
    *[false] active
-    }; seated Roles { $seats }, open Assignments { $assignments }, ledger sequence { $sequence }.
+    }; seated Roles { $seats }, open Tasks { $assignments }, ledger sequence { $sequence }.
 cli-run-started = Started Run { $run } (command { $command }).
 cli-run-seated = Updated seating for Run { $run } (command { $command }).
 cli-error-formation-file = The Formation TOML file could not be read.
@@ -237,7 +239,7 @@ cli-error-run-end-outcome-unknown = The server may have ended the Run. Check the
 cli-error-run-not-found = The Run does not exist. Verify the Run ID and server origin.
 cli-error-run-actor-required = Use a credential authorized for this Run operation.
 cli-error-run-ended = The Run has already ended.
-cli-error-run-has-open-assignments = Resolve the Run's open Assignments before ending it.
+cli-error-run-has-open-tasks = Resolve the Run's open Tasks before ending it.
 cli-error-delivery-input-unresolved = Resolve the outstanding Delivery input before continuing.
 cli-error-delivery-input-lease-active = Wait until the Delivery input lease expires before abandoning it.
 cli-error-delivery-input-already-admitted = An input permit has already been issued for this Delivery.
@@ -250,8 +252,8 @@ cli-error-seat-identity-pending = The agent session has not been reported yet. S
 cli-error-target-session-ineligible = Select a target with a current session and confirm the plan.
 cli-error-role-occupant-changed = The Member seated in the Role changed. Refresh and confirm the seating plan.
 cli-error-seating-plan-conflict = The seating changes conflict. Revise and confirm the plan.
-cli-error-member-has-open-assignments = Resolve the Member's open Assignments before vacating the seat.
-cli-error-handover-set-changed = The Assignments to hand over changed. Refresh and confirm the seating plan.
+cli-error-member-has-open-tasks = Resolve the Member's open Tasks before vacating the seat.
+cli-error-handover-set-changed = The Tasks to hand over changed. Refresh and confirm the seating plan.
 cli-error-coordinator-role-required = Keep the Coordinator Role occupied in the seating plan.
 
 cli-repair-missing = Required arguments are missing: { $arguments }.
@@ -293,3 +295,5 @@ cli-command-server-start = Run the central server.
 cli-command-worker-start = Run the enrolled Node Worker.
 cli-command-check-ready = Check the loopback readiness endpoint and exit.
 cli-command-install-hooks = Install delivery receipt hooks for Claude Code and Codex.
+
+cli-command-create = Give a Member a bounded Task.

@@ -78,7 +78,8 @@ fn missing_and_unknown_arguments_have_safe_details() {
 fn hyphen_values_keep_the_grammar_and_offer_equals() {
     let prefix = [
         "azami",
-        "assign",
+        "task",
+        "create",
         "--run",
         "fixture",
         "--as-member",
@@ -227,7 +228,7 @@ fn numbers_and_report_paging_keep_existing_acceptance() {
     }
     let args = [
         "azami",
-        "assign",
+        "task",
         "reports",
         "fixture",
         "--run",
@@ -295,7 +296,7 @@ fn positions_follow_the_parser_boundary_and_never_identify_a_value_as_a_command(
         (
             vec![
                 "azami",
-                "assign",
+                "task",
                 "reports",
                 "fixture",
                 "--run",
@@ -452,7 +453,7 @@ fn corrected_typed_values_parse_without_dispatch_or_mutation() {
             "fixture",
             "--as-member",
             "fixture",
-            "--assignment",
+            "--task",
             "fixture",
             "--kind",
             "progress",
@@ -464,7 +465,7 @@ fn corrected_typed_values_parse_without_dispatch_or_mutation() {
             "fixture",
             "--as-member",
             "fixture",
-            "--assignment",
+            "--task",
             "fixture",
             "--kind",
             "result",

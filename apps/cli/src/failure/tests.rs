@@ -146,11 +146,11 @@ fn readiness_report_and_worker_store_diagnostics_preserve_their_outputs() {
         (
             Failure::ReportRetry {
                 error: ClientError::DeadlineExceeded,
-                retry_command: "azami report --run='fixture-run' --as-member='fixture-member' --assignment='fixture-assignment' --kind=result --command-id='fixture-report'".into(),
+                retry_command: "azami report --run='fixture-run' --as-member='fixture-member' --task='fixture-assignment' --kind=result --command-id='fixture-report'".into(),
             },
             "client_deadline_exceeded",
             true,
-            "azami report --run='fixture-run' --as-member='fixture-member' --assignment='fixture-assignment' --kind=result --command-id='fixture-report'",
+            "azami report --run='fixture-run' --as-member='fixture-member' --task='fixture-assignment' --kind=result --command-id='fixture-report'",
             7,
             "The server call exceeded its deadline. When retrying, pass the original Report body on standard input.",
             "サーバー呼び出しが期限を超えました。 再試行するときは、元と同じ Report 本文を標準入力で渡してください。",
@@ -293,7 +293,6 @@ fn catalogs_require_the_messages_used_by_cli_failures() {
 
     let failures = [
         Failure::InvalidArguments,
-        Failure::InvalidMigrationOptions,
         Failure::FormationFile(std::io::ErrorKind::NotFound.into()),
         Failure::ReportInput,
         Failure::MemberPreparationTimedOut,
@@ -379,7 +378,9 @@ fn catalogs_require_the_messages_used_by_cli_failures() {
             ));
         }
     }
-    messages.extend(RunRejection::codes().map(|code| (message_key_for_code(code), Vec::new())));
+    messages.extend(
+        RunRejection::codes().map(|code| (message_key_for_code(task_code(code)), Vec::new())),
+    );
     let required: Vec<_> = messages
         .iter()
         .map(|(key, variables)| (key.as_str(), variables.as_slice()))
@@ -450,4 +451,30 @@ fn interrupted_enrollment_is_not_safe_to_repeat() {
         assert_eq!(report.next_commands, ["azami worker recover --help"]);
         assert!(!report.message.is_empty());
     }
+}
+
+#[test]
+fn task_error_mapping_covers_only_registered_assignment_codes() {
+    let mapping = [
+        ("assignment_not_found", "task_not_found"),
+        ("assignment_already_closed", "task_already_closed"),
+        ("assignment_result_required", "task_result_required"),
+        ("run_has_open_assignments", "run_has_open_tasks"),
+        ("member_has_open_assignments", "member_has_open_tasks"),
+    ];
+    for (wire, public) in mapping {
+        assert_eq!(task_code(wire), public);
+    }
+    let registered: Vec<_> = azami_client::RunRejection::codes()
+        .filter(|code| code.contains("assignment"))
+        .collect();
+    assert_eq!(registered.len(), mapping.len());
+    for code in registered {
+        assert!(mapping.iter().any(|(wire, _)| *wire == code));
+    }
+    assert_eq!(
+        task_code("opaque_assignment_note"),
+        "opaque_assignment_note"
+    );
+    assert_eq!(task_code("invalid_arguments"), "invalid_arguments");
 }

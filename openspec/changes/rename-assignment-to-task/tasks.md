@@ -61,7 +61,7 @@ no disposable test database was configured; its existing ignored CI tests remain
 
 ## D. Switch the public workflow coherently with C
 
-- [ ] D.1 Add task create/close/cancel/reports and --task, remove old aliases,
+- [x] D.1 Add task create/close/cancel/reports and --task, remove old aliases,
   and map public JSON/enums/registered error codes explicitly. Preserve
   numeric exit/retry behavior and wire codes. Test removed/supported forms,
   local and remote errors, nested JSON and opaque content preservation.
@@ -99,3 +99,8 @@ no disposable test database was configured; its existing ignored CI tests remain
   with unchanged visible behavior; C/D and organize-cli-by-noun land together, never half-switched
   on develop. Preserve the daily-build workflow at every intermediate ref.
 - Reconcile archive order without renaming historical change paths.
+
+D.1 evidence: [public CLI mappings and verification](verification-cli.md).
+This candidate preserves ID generation, task_defaults and Worker delivery text
+for C/D.2/D.3 integration. D.1 completion does not authorize a standalone
+public cutover or close the remaining stages.
