@@ -97,6 +97,18 @@ fn stable_homebrew_executable(executable: &Path) -> Option<PathBuf> {
     Some(launcher)
 }
 
+fn verified_invoked_entry(invoked: &Path, executable: &Path) -> Option<PathBuf> {
+    let entry = if invoked.components().count() == 1 && !invoked.is_absolute() {
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .map(|base| base.join(invoked))
+            .find(|path| path.is_file())?
+    } else {
+        invoked.to_owned()
+    };
+    let entry = std::path::absolute(entry).ok()?;
+    (entry.canonicalize().ok()? == executable.canonicalize().ok()?).then_some(entry)
+}
+
 #[derive(Debug, thiserror::Error)]
 #[error("invalid or ambiguous receipt hook settings")]
 struct InvalidSettings;
@@ -242,6 +254,21 @@ fn edit(
                         }
                         Action::Install(replacement) if match_all => {
                             installed = true;
+                            let replacement = if let Some(previous) = text
+                                .strip_suffix(OWNERSHIP_MARKER)
+                                .filter(|text| is_codex_hook_command(text))
+                            {
+                                // The new default route is derived from this shell. Keep the
+                                // installed socket and home while retargeting the executable.
+                                let (_, previous_tail) =
+                                    read_quoted_path(previous).ok_or(InvalidSettings)?;
+                                let (entry, _) =
+                                    read_quoted_path(replacement).ok_or(InvalidSettings)?;
+                                let entry = quote_path(&entry).map_err(|_| InvalidSettings)?;
+                                format!("{entry}{previous_tail}{OWNERSHIP_MARKER}").into()
+                            } else {
+                                std::borrow::Cow::Borrowed(replacement)
+                            };
                             if text != replacement {
                                 *command = json!(replacement);
                                 changed = true;
@@ -252,7 +279,9 @@ fn edit(
                             changed = true;
                             continue;
                         }
-                        Action::Install(_) => {}
+                        // Changing the matcher makes ownership of the placement
+                        // ambiguous. Avoid adding a second submission hook.
+                        Action::Install(_) => return Err(InvalidSettings),
                     }
                 }
             }
@@ -484,7 +513,12 @@ pub(super) fn install_agent_hooks(
     let (claude, codex) = provider_paths().ok_or(Failure::HookInstallFailed)?;
     let executable = std::env::current_exe().map_err(|_| Failure::HookInstallFailed)?;
     let legacy_executable = executable.canonicalize().ok();
-    let executable = stable_homebrew_executable(&executable).unwrap_or(executable);
+    let executable = stable_homebrew_executable(&executable)
+        .or_else(|| {
+            let invoked = std::env::args_os().next()?;
+            verified_invoked_entry(Path::new(&invoked), &executable)
+        })
+        .unwrap_or(executable);
     let command = receipt_hook_command(&executable)?;
     let codex_command = if let Some(socket) = codex_socket {
         let home = codex.parent().ok_or(Failure::HookInstallFailed)?;

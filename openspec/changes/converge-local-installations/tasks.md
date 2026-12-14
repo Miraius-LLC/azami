@@ -1,14 +1,14 @@
 # Tasks
 
-The two stages have separate release criteria. All tasks below are planned.
+The two stages have separate release criteria. Tasks are tracked separately for each stage.
 
 ## 1. Stage 1: Installation convergence
 
-- [ ] 1.1 Derive repeated installation from the locked owned manifest. Test saved Herdr socket, PATH, configuration and working directory, explicit conflicts, and preservation of the registration bytes.
-- [ ] 1.2 Verify same-build repeated install leaves the running process unchanged and intentionally stopped installation stays stopped with explicit restart guidance, including when Herdr is unavailable. Check against the repeat-registration scenarios in `autostart-services`.
-- [ ] 1.3 Converge verifiably owned hooks through a stable executable entry where available. Test Homebrew symlink replacement, direct relocation, edited hooks and preserved provider arguments.
-- [ ] 1.4 Verify explicit `skills install` retains its revision, ownership and edit rules, and repeating Worker or hook installation leaves skills untouched. Document the separate install operations and Homebrew ownership.
-- [ ] 1.5 Verify and document the stage 1 release scope, including unchanged service process state on repeat install. Run strict OpenSpec validation and the workspace check.
+- [x] 1.1 Derive repeated installation from the locked owned manifest. Test saved Herdr socket, PATH, configuration and working directory, explicit conflicts, and preservation of the registration bytes.
+- [x] 1.2 Verify same-build repeated install leaves the running process unchanged and intentionally stopped installation stays stopped with explicit restart guidance, including when Herdr is unavailable. Check against the repeat-registration scenarios in `autostart-services`.
+- [x] 1.3 Converge verifiably owned hooks through a stable executable entry where available. Test Homebrew symlink replacement, direct relocation, edited hooks and preserved provider arguments.
+- [x] 1.4 Verify explicit `skills install` retains its revision, ownership and edit rules, and repeating Worker or hook installation leaves skills untouched. Document the separate install operations and Homebrew ownership.
+- [x] 1.5 Verify and document the stage 1 release scope, including unchanged service process state on repeat install. Run strict OpenSpec validation and the workspace check.
 
 ## 2. Stage 2: Activation and recovery
 

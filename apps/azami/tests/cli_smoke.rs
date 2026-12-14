@@ -6024,6 +6024,84 @@ fn hook_install_preserves_handlers_and_is_idempotent() {
 }
 
 #[cfg(unix)]
+#[test]
+fn hook_install_retargets_owned_v002_hooks_and_keeps_the_saved_codex_route() {
+    use std::{fs, os::unix::fs::symlink};
+
+    let home = tempfile::tempdir_in("/tmp").unwrap();
+    let root = home.path();
+    for dir in [
+        ".claude",
+        ".codex",
+        ".agents/skills/local",
+        "config",
+        "data",
+        "rt",
+    ] {
+        fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    let skill = root.join(".agents/skills/local/SKILL.md");
+    fs::write(&skill, "local edit").unwrap();
+    let entry = root.join("azami-current");
+    symlink(env!("CARGO_BIN_EXE_azami"), &entry).unwrap();
+    let claude = root.join(".claude/settings.json");
+    let codex = root.join(".codex/hooks.json");
+    let settings = |route: &str| {
+        serde_json::json!({"custom": true, "hooks": {"UserPromptSubmit": [{"hooks": [
+            {"type":"command", "command":"other-hook"},
+            {"type":"command", "timeout": 1, "command":
+                format!("'/opt/homebrew/bin/azami' hook-receipt{route} >/dev/null 2>&1 || : # azami-delivery-receipt:v1")}
+        ]}]}})
+    };
+    let saved_route =
+        " --worker-socket '/tmp/saved socket/receipt.sock' --codex-home '/old/codex home'";
+    for (file, route) in [(&claude, ""), (&codex, saved_route)] {
+        fs::write(file, serde_json::to_vec(&settings(route)).unwrap()).unwrap();
+    }
+
+    let install = || {
+        Command::new(&entry)
+            .env_clear()
+            .env("HOME", root)
+            .env("XDG_CONFIG_HOME", root.join("config"))
+            .env("XDG_DATA_HOME", root.join("data"))
+            .env("XDG_RUNTIME_DIR", root.join("rt"))
+            .current_dir(root)
+            .args(["--json", "hooks", "install"])
+            .output()
+            .unwrap()
+    };
+    let first = install();
+    assert!(first.status.success(), "{first:?}");
+    let installed = [&claude, &codex].map(|file| fs::read_to_string(file).unwrap());
+    for (file, route) in installed.iter().zip(["", saved_route]) {
+        let expected = format!(
+            "'{}' hook-receipt{route} >/dev/null 2>&1 || : # azami-delivery-receipt:v1",
+            entry.display()
+        );
+        assert_eq!(installed_receipt_hook(file), expected);
+        assert!(file.contains("other-hook"));
+        assert!(file.contains("\"custom\": true"));
+    }
+    let repeated = install();
+    assert!(repeated.status.success(), "{repeated:?}");
+    assert_eq!(
+        installed,
+        [&claude, &codex].map(|file| fs::read_to_string(file).unwrap())
+    );
+
+    let edited = installed[1].replace(" >/dev/null", " --user-edit >/dev/null");
+    fs::write(&codex, &edited).unwrap();
+    // Give the other provider a pending update so preflight must leave both untouched.
+    let claude_original = serde_json::to_vec(&settings("")).unwrap();
+    fs::write(&claude, &claude_original).unwrap();
+    assert!(!install().status.success());
+    assert_eq!(fs::read(&claude).unwrap(), claude_original);
+    assert_eq!(fs::read_to_string(&codex).unwrap(), edited);
+    assert_eq!(fs::read_to_string(skill).unwrap(), "local edit");
+}
+
+#[cfg(unix)]
 fn installed_receipt_hook(settings: &str) -> &str {
     settings
         .split("\"command\":")

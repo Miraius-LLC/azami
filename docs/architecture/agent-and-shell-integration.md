@@ -63,13 +63,22 @@ for the deferred tools.
 
 Run `azami hooks install` on the Worker node to register the prompt
 submission handler for Claude Code and Codex. Installation preserves
-existing user settings and other handlers. Running it again leaves a
-matching handler in place. Review and trust the new hook in Codex
+existing user settings and other handlers. Run it with the current Azami
+after replacing or moving the executable. It updates verified Azami handlers
+to that executable and leaves matching settings files untouched. A verified
+Homebrew bin link or a verified absolute invocation path can remain stable
+across package changes. Homebrew continues to own its package files. Review
+and trust the new hook in Codex
 through its normal hook controls. When the Worker uses a custom
 `XDG_RUNTIME_DIR`, run the installer with that same value. The installed
 Codex handler uses the recorded socket from the installer even when its
-App Server starts without that environment. Reinstall and review the
-Codex hook after moving the Worker socket.
+App Server starts without that environment. Repeating install preserves the
+recorded socket and Codex home. After moving the Worker socket, run
+`azami hooks uninstall`, then `azami hooks install` with the new environment
+and review the Codex hook.
+
+Use `azami skills install` separately to refresh managed skills. It retains
+locally edited skills and reports conflicts.
 
 Run `azami hooks uninstall` to remove the Azami receipt handlers. Removal preserves
 other hooks and setting values, including edits made after installation.
