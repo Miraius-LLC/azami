@@ -20,6 +20,93 @@ fn install(c: &Context) -> Result<Vec<storage::Entry>, SkillsError> {
     c.run(SkillsCommand::Install { agent: None }, |_, _, _| {})
 }
 #[test]
+fn codex_config_ignores_a_disable_rule_for_another_skill() {
+    let (_temp, c) = fixture();
+    let config = c.home.join(".codex/config.toml");
+    fs::create_dir(config.parent().unwrap()).unwrap();
+    let settings = "[[skills.config]]\npath = '~/.codex/skills/other/SKILL.md'\nenabled = false\n";
+    fs::write(&config, settings).unwrap();
+
+    let installed = install(&c).unwrap();
+    assert_eq!(installed.len(), 4);
+    assert!(installed.iter().all(|entry| !entry.disabled_by_codex));
+    assert_eq!(fs::read_to_string(config).unwrap(), settings);
+}
+
+#[test]
+fn codex_config_blocks_install_and_reports_config_separately_from_file_state() {
+    let (_temp, c) = fixture();
+    let config = c.home.join(".codex/config.toml");
+    fs::create_dir(config.parent().unwrap()).unwrap();
+    let settings =
+        "[[skills.config]]\npath = '~/.agents/skills/azami-member/SKILL.md'\nenabled = false\n";
+    fs::write(&config, settings).unwrap();
+
+    assert!(matches!(
+        install(&c),
+        Err(SkillsError::DisabledByCodex("azami-member"))
+    ));
+    assert!(!c.home.join(".agents").exists());
+    assert!(!c.home.join(".claude").exists());
+    let status = c.run(SkillsCommand::Status, |_, _, _| {}).unwrap();
+    let disabled: Vec<_> = status
+        .iter()
+        .filter(|entry| entry.disabled_by_codex)
+        .collect();
+    assert_eq!(disabled.len(), 1);
+    assert_eq!(disabled[0].skill, "azami-member");
+    assert_eq!(disabled[0].state, "absent");
+    c.run(
+        SkillsCommand::Install {
+            agent: Some(Agent::Claude),
+        },
+        |_, _, _| {},
+    )
+    .unwrap();
+    assert!(!c.home.join(".agents").exists());
+    assert_eq!(fs::read_to_string(config).unwrap(), settings);
+}
+
+#[test]
+fn codex_config_uses_last_match_and_preserves_disabled_installed_skills() {
+    let (_temp, c) = fixture();
+    let config = c.home.join(".codex/config.toml");
+    fs::create_dir(config.parent().unwrap()).unwrap();
+    let path_rule =
+        "[[skills.config]]\npath = '~/.agents/skills/azami-coordinator/SKILL.md'\nenabled = true\n";
+    let name_rule = "[[skills.config]]\nname = 'azami-coordinator'\nenabled = false\n";
+    fs::write(&config, format!("{name_rule}{path_rule}")).unwrap();
+    install(&c).unwrap();
+    let manifest = c
+        .home
+        .join(".agents/skills/azami-coordinator/.azami-owned.json");
+    let installed = fs::read(&manifest).unwrap();
+
+    let settings = format!("{path_rule}{name_rule}");
+    fs::write(&config, &settings).unwrap();
+    assert!(matches!(
+        install(&c),
+        Err(SkillsError::DisabledByCodex("azami-coordinator"))
+    ));
+    let status = c.run(SkillsCommand::Status, |_, _, _| {}).unwrap();
+    assert!(
+        status
+            .iter()
+            .any(|entry| entry.state == "current" && entry.disabled_by_codex)
+    );
+    assert_eq!(fs::read(&manifest).unwrap(), installed);
+    c.run(
+        SkillsCommand::Uninstall {
+            agent: Some(Agent::Codex),
+        },
+        |_, _, _| {},
+    )
+    .unwrap();
+    assert!(!manifest.exists());
+    assert_eq!(fs::read_to_string(config).unwrap(), settings);
+}
+
+#[test]
 fn canonical_metadata_and_budgets() {
     for b in &BUNDLES {
         let front = b
