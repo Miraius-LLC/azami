@@ -436,3 +436,26 @@ not register or start them. Without systemd-analyze it prints an explicit
 `SKIP` line, also visible in the CI nextest profile's final success output.
 On macOS the test is not compiled. Syntax verification does not replace the
 real-session procedure above.
+
+## Saved PATH and Codex delivery
+
+Install saves the invoking terminal's absolute PATH entries, in order. Empty
+and relative entries are discarded; no current-directory fallback is added.
+Only the existing non-secret environment allowlist is persisted. This keeps
+Codex and dependencies such as node available to both LaunchAgent and systemd
+Workers without importing shell profiles or credential variables.
+
+An identical install from another terminal keeps the saved PATH and says so.
+To change it, finish active work, run `azami worker uninstall`, then run
+`azami worker install` from the terminal whose PATH can run Codex, preserving
+the intended Herdr socket/configuration. Restart alone does not change PATH.
+Older registrations with only system directories remain readable and receive
+minimal-PATH guidance; their files are not rewritten automatically.
+
+Install/status show the Codex executable found with the saved environment
+and working directory, using delivery's `codex queue --help` capability check.
+JSON exposes `codex_executable`, `codex_delivery`, `minimal_service_path` and
+`codex_repair_commands`; null executable/unavailable means Codex-window
+delivery cannot work, although registration may proceed. A ready executable
+is not proof of a live session or successful delivery. Confirm actual delivery
+from the registered Worker before accepting a daily service installation.

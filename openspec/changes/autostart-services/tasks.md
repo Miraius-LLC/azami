@@ -14,6 +14,8 @@
 
 - [x] 1.9 Retain retired definitions with reported paths, preserve early startup errors and bounded final-line drains, document socket-preserving transitions, and test over ten minutes of provider retry with an advanced clock.
 
+- [x] 1.10 Preserve installer absolute PATH on both platforms, retain it on repeat install, expose native Codex diagnostics, verify dependent runtimes in the actual service environment and document legacy repair.
+
 ## 2. Linux Worker
 
 - [x] 2.1 Add session-scoped systemd Worker lifecycle using shared ownership, provider and build evidence; mock command construction, conflicts, partial state, graceful restart, failures and retained uninstall on macOS. Preserve macOS behavior and document journal/linger guidance.

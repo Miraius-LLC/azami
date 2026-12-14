@@ -26,3 +26,13 @@ None. Existing deployment, credential, migration and foreground shutdown contrac
 ## Impact
 
 CLI/clap, platform service adapters, safe rendering and ownership metadata, localized typed failures, deployment documentation, and isolated OS acceptance tests. Add managed-launch exit classification for bounded Linux retries, excluding port/migration/configuration failures; macOS initially has no crash respawn. No new RPC, Ledger event, migration or credential format. Preserves current foreground command spelling; running-build evidence reuses identify-prerelease-builds. Existing containers and custom services remain manually managed. TODO records the four delivery stages in Worker-first order.
+
+## Native delivery environment correction
+
+Worker install on macOS and Linux preserves the installer's absolute PATH
+entries so native delivery can locate Codex and its runtime dependencies.
+Repeat install retains the saved PATH, including older minimal-PATH records,
+and explains uninstall/install to update it. Install/status report Codex
+availability using the saved service environment, in human and JSON output.
+A missing native executable warns without blocking registration. Deferred
+Delivery retry behavior is outside this correction.

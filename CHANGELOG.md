@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- **Worker service PATH**: Preserve absolute installer PATH entries on macOS/Linux, retain saved PATH on repeated install, and show Codex route capability and repair guidance using the actual service environment. Older minimal-PATH registrations remain readable.
+
 - **Publish opt-in release candidates**: Permit numbered RCs with matching committed versions, explicitly exclude latest/Homebrew/image channels, and resume only verified missing release assets without overwriting public bytes.
 - **Discover Member seats**: Add explicit `member current` with verified active seats, localized guidance, and per-seat status commands without Operator credentials.
 

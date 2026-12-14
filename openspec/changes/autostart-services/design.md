@@ -252,8 +252,8 @@ accepts `--executable PATH` and `--working-directory DIR`. No socket flag or
 new foreground spelling is needed. It preserves existing saved enrollment
 and configuration, and rejects configuration that cannot work without shell
 credentials. Socket selection uses the existing resolver. The generated
-argv uses `/usr/bin/env -i` without a shell, with only HOME, a fixed system
-PATH, explicit provider socket, and configured XDG_CONFIG_HOME,
+argv uses `/usr/bin/env -i` without a shell, with only HOME, the installer's absolute
+PATH entries, explicit provider socket, and configured XDG_CONFIG_HOME,
 XDG_DATA_HOME and XDG_RUNTIME_DIR. This prevents arbitrary launchd environment
 values from overriding application settings. No server URL or secret is
 copied into the plist or manifest.
@@ -359,3 +359,21 @@ The Linux stop loop has a 30-second polling window checked between manager
 observations, after the stop request returns. Manager invocations each have
 a separate 35-second timeout. There is no end-to-end 30-second CLI deadline;
 documentation distinguishes this from the unit's own TimeoutStopSec=30.
+
+### Service PATH and native executable diagnostics
+
+Persist only absolute PATH entries in their original order, dropping empty,
+relative and control-containing entries. Keep the environment allowlist; do
+not copy secrets or source shell profiles. Repeated identical installation
+compares every other saved input, retains saved PATH even if the invoking
+terminal differs, and explains uninstall/install for changes. Existing
+schema-1 manifests with minimal system PATH remain valid and unmodified.
+
+Install/status use the same Codex queue-capability resolver as native Delivery,
+with the saved environment (including service-state path) and working directory.
+A bounded probe requires --thread/--message support; missing binaries, missing
+runtimes and failed probes produce unavailable rather than an install error.
+Human and JSON output identify the executable and repair commands. Selected
+build probing uses saved PATH too. This does not assert session eligibility
+or successful Delivery. Tests must cover an env-node launcher with node in a
+separate saved PATH directory; lifecycle-only acceptance missed this defect.
