@@ -1,38 +1,44 @@
 ---
 name: azami-member
 description: >-
-  Carry out a bounded Azami Task as its seated recipient, checking scope and reporting progress or results. Invoke explicitly only for an active Azami Run; not for coordinating other Members or ordinary work outside a Run.
+  Carry out a bounded Azami Task as its verified recipient, checking scope and writing progress or results. Invoke explicitly for an active Team, not coordination or unrelated work.
 disable-model-invocation: true
 ---
 
 # Work on an Azami Task
 
-Use these instructions when explicitly selected as a skill or read through `azami skills show member`, for a Task delivered to your verified Azami seat. If you are not seated in an active Run, stop this workflow and explain that you need a seat; do not search for Operator credentials. A coordinator assigning work should use azami-coordinator instead. An Azami Task is distinct from your agent runtime's internal task list.
+Use this skill explicitly or through `azami skills show member`. If already loaded, do not reread it unnecessarily. Azami Tasks differ from your runtime's internal task list. Coordinators use azami-coordinator. If you have no verified seat, ask to be seated; never search for Operator credentials or use `--operator` as fallback.
 
 ## Confirm before working
 
-Run the inbox command in the delivery. Read the original request, allowed paths and acceptance criteria before editing or executing work. Follow inbox continuation if needed. Use the exact Run, Member and Task IDs returned by Azami, including older IDs; never infer them from a directory name. If identity is unclear, run `azami member current`. Match the delivered Run and Member to a verified seat; if none matches or selection is ambiguous, ask the coordinator before acting. The selected Run state does not grant new authority.
+Read `azami task list` with the delivered Team context. It shows your assigned work and cancellation notices, not another person's queue. Read the original request, allowed paths and acceptance before working. Follow paging with the same explicit --team. Preserve exact Team, Member and Task IDs, including historical IDs; never infer them from directories or names.
 
-Stay within this Task's scope. Do not edit another Member's files or expand acceptance on your own. If the work needs another area, report that dependency and wait for coordination. Respect the user's existing execution and approval constraints. No manual receipt operation is needed.
+If identity is unclear, use `azami member show`. Match the delivered Team and Member to a verified seat. For multiple Teams, select --team; if multiple seats remain within it, use the intended pane or ask the coordinator. --member selects a target, never the actor. Do not guess or claim authority from a Team's displayed state.
 
-## Report actual work
+Stay within the Task's scope and acceptance. Do not edit another Member's files or expand work yourself. Report dependencies on another area and wait for coordination. Respect the user's execution and approval constraints. No manual receipt operation is needed.
 
-Send progress promptly when blocked. State what you tried, the blocker and the precise input or decision needed, then wait for the coordinator before the blocked work continues. Do not repeatedly retry an uncertain mutation or silently work around missing authority. If Azami reporting itself is unavailable, explain the blocker in the current conversation.
+## Write actual evidence
 
-Reports read their body from stdin. Replace every bracketed placeholder below. Do not run this example unchanged; choose a heredoc delimiter absent from your actual body.
+When blocked, promptly write Progress describing what you tried, the blocker and the precise decision needed. Wait before continuing blocked work. Do not repeatedly retry uncertain writes or bypass missing authority. If Azami reporting is unavailable, explain the blocker in this conversation.
+
+Reports take their body from stdin. Replace every bracketed placeholder; never execute this example unchanged. Choose a delimiter absent from your actual body:
 
 ```sh
-azami report --run '[RUN ID]' --as-member '[YOUR MEMBER ID]' --task '[TASK ID]' --kind result <<'AZAMI_REPORT'
-[REPLACE with actual outcome, verification performed, failures or skips, and remaining issues]
+azami task write --team '[TEAM ID]' --task '[TASK ID]' --kind result <<'AZAMI_REPORT'
+[REPLACE with actual outcome, executed checks, failures or skips, and remaining issues]
 AZAMI_REPORT
 ```
 
-For an update or blocker, use the same command with `--kind progress`. A Result must address the recorded acceptance with evidence; distinguish checks actually run from inspection or unexecuted checks. Never submit example text as a Result or claim success while blocked. The coordinator reviews the Result and decides whether to close the Task.
+Use --kind progress for questions, updates or blockers; --kind has no default. A Result must address acceptance with evidence, distinguishing actual checks from inspection and unexecuted checks. Never submit example text or claim success while blocked. The coordinator accepts and closes the Task; writing a Result does not close it.
 
-On failure, read the error and next_commands. Inspect recorded state before retrying an uncertain write. Preserve the original command ID and report body when the returned recovery contract permits a retry. Do not create replacement work or switch to Operator authority. Use `azami report --help` for the installed syntax; do not assume planned commands exist.
+Task write/read may omit --task only when exactly one currently held open Task resolves in one verified context. Prefer the delivered explicit IDs; never select the latest Task. Read recorded bodies with `azami task read '[TASK ID]' --team '[TEAM ID]'`.
 
-Respond in the user's requested language, including Japanese. Keep command names, IDs and recorded evidence unchanged. This skill adds no permission to send messages or modify files beyond the assigned Task.
+When canceled, stop planning the Task and reports; refresh task list. A notice cannot stop running tools or roll back effects. Preserve authorized replacement work. On task_already_closed, inspect task list rather than retrying.
 
-For each subsequent Task, recheck its scope and identities. After conversation compaction or lost guidance, ask for explicit reinvocation (`/azami-member` in Claude Code or `$azami-member` in Codex), or reread `azami skills show member`. Do not assume earlier skill context persists.
+On failure, follow the error and next_commands. Inspect recorded state before retrying uncertain writes; preserve command ID, body and context when recovery permits. Do not create replacement work or switch authority. Use `azami task write --help` for installed syntax.
 
-After reboot or disconnection, ask the user to check `azami worker status`, logs, server and Herdr. Never install or restart services without authorization.
+Respond in the requested language; preserve commands, IDs and evidence. This skill grants no extra permission for external messages or edits. Pin continuing work with --team; another Team ending can change inferred context.
+
+Missing work: check task list, member show and team show for unread work, seats and cancellation. Ask the coordinator if blocked; unresolved delivery goes to a human for worker status or help setup. Never change services without authorization.
+
+Recheck each Task's scope and identities. After compaction or lost guidance, request explicit reinvocation or read `azami skills show member`; do not assume lost context persists.
