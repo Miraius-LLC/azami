@@ -16,9 +16,18 @@ section keeps preparation visible without crowding routine work.
   such as `formation` between the executable and the object.
 - Separate preparation and administration objects in help under Advanced.
   This is presentation, not another command level or authority boundary.
-- Name a read of the caller's current object context `current`, with no
+- Name a read of the caller's own Member context `member self`, with no
   identity or target arguments. Resolve that context from the caller;
   ordinary global display options remain available.
+- A targeted Member read uses `member <member-id>`. This bounded read
+  exception selects the displayed Member, never the acting identity. It
+  shares the Team status projection and permissions; mutations retain verbs.
+- Use Team for the coordinated execution of a Formation in public and domain
+  vocabulary. The CLI object is `team`: `run` does not readily suggest the
+  group of agents. Historical storage and wire names remain compatibility
+  details, not a second public object. `team list` names the server-wide active
+  Team directory, not the caller's memberships; the owning specification
+  defines its explicit metadata permission separately from Team detail access.
 - The only short top-level operation exceptions are `report` and `inbox`.
   Agents repeatedly use these two unambiguous operations; adding command
   words would lengthen each interaction without clarifying its purpose.
@@ -33,6 +42,11 @@ sets the enduring shape, not those release-specific details.
 The [Task rename](../../openspec/changes/rename-assignment-to-task/proposal.md)
 owns the domain terminology change and its data and protocol implications.
 
+The [Team rename](../../openspec/changes/rename-run-to-team/proposal.md)
+owns its cutover, frozen data boundaries and targeted Member read. Its
+report/inbox alternatives remain under review; the existing exceptions above
+remain the decision until explicitly amended.
+
 ## Alternatives
 
 - **Prefix operations with `azami formation`.** This follows an internal
@@ -45,9 +59,13 @@ owns the domain terminology change and its data and protocol implications.
   configuration under a foundation or administration command separates
   concerns but adds navigation depth. A help section supplies the same
   separation while keeping objects at the top level.
+- **Keep `member current`.** `self` pairs directly with a named Member read
+  and distinguishes the caller from a selected target.
+- **Rename only the CLI to team.** This leaves Run and Team competing in
+  domain explanations; use one vocabulary behind explicit compatibility adapters.
 - **Use `whoami`.** It suggests an account or login identity and does not
-  identify which object's context is being read. Object-local `current`
-  states that scope and can be used consistently across objects.
+  identify which object's context is being read. Object-local `member self`
+  makes the Member scope explicit.
 - **Require two words for every operation.** Uniform depth would lengthen
   report and inbox interactions. Keeping these two exceptions preserves
   brevity without making bare verbs the default.
