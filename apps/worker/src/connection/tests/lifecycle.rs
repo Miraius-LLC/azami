@@ -152,7 +152,7 @@ async fn initialized_lifecycle_excludes_repeated_attempts_and_terminal_retry_pro
         async || pending().await,
     )
     .await;
-    assert_eq!(result, Err(ClientError::AuthenticationFailed));
+    assert_eq!(result, Err(ClientError::RemoteAuthenticationRejected));
     assert_eq!(
         *events.lock().unwrap(),
         [
