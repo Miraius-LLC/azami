@@ -45,6 +45,26 @@
   - [Codex CLI implementation references](research/codex-cli-references.md)
   - [Orchestration references](research/orchestration-references.md)
   - [Shepherdr and Azami](research/shepherdr-comparison.md)
+  - [Cancellation visibility to a working Member](research/cancellation-visibility.md)
+  - [Cross-team discovery and contact: source research](research/cross-team-discovery.md)
+  - [Deferred Delivery investigation](research/deferred-delivery.md)
+  - [Codex Delivery timing research](research/delivery-timing.md)
+  - [Herdr picker and seated pane labels](research/herdr-picker-and-labels.md)
+  - [Historical seats and command retry](research/historical-seat-retry.md)
+  - [Phase 1 acceptance evidence inventory](research/phase1-acceptance.md)
+  - [Reserved Member ID research](research/reserved-member-ids.md)
+  - [Run overview: research only](research/team-overview.md)
+  - [Self-update research (including the Homebrew addendum)](research/self-update.md)
+  - [Server autostart research](research/server-autostart.md)
+  - [Claude delivery deferred at session selection in the development deployment](research/native-session-mismatch.md)
+  - [Homebrew tap credential research](research/tap-credential.md)
+  - [Same-Task questions and answers: research only](research/task-questions-and-replies.md)
+  - [Rust CI and test speedups in other repositories](research/rust-ci-and-test-speed-in-other-repositories.md)
+- [reviews/](reviews/) records implementation and fixture verification.
+  - [Seats after restarting the host — research only](reviews/seat-restoration-fixture.md)
+  - [Clearing an agent conversation while keeping its Azami seat](reviews/seat-continuity-after-clear.md)
 - [experiments/](experiments/README.md) holds experiment plans, measurement conditions, and results.
+  - [Ledger reader expiry incident](experiments/server/ledger-reader-expiry-incident.md)
+  - [Worker diagnostic pipe backpressure](experiments/worker/diagnostic-pipe-backpressure.md)
 - [experiments/decisions/](experiments/decisions/README.md) holds one record per improvement proposal.
 - [release/](release/) holds the version records and their upgrade guidance, acceptance status, and links to evidence.

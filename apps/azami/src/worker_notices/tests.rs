@@ -217,8 +217,8 @@ fn stalled_notice_writer_does_not_hold_transport_or_shutdown() {
                         entered: entered_tx,
                     },
                 );
-                notices
-                    .run(async {
+                let (_, deadline) = notices
+                    .run_until_complete(async {
                         notices.observe(Connected);
                         tokio::task::yield_now().await;
                         notices.observe(Interrupted);
@@ -226,6 +226,11 @@ fn stalled_notice_writer_does_not_hold_transport_or_shutdown() {
                         notices.observe(Stopping);
                     })
                     .await;
+                assert!(
+                    deadline.saturating_duration_since(std::time::Instant::now())
+                        <= crate::worker_output::EXIT_BUDGET - STOP_NOTICE_BUDGET,
+                    "the stopping notice must consume the shared deadline",
+                );
                 done_tx.send(()).unwrap();
             });
     });
