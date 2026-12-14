@@ -3072,6 +3072,35 @@ mod worker_connection {
         New,
     }
 
+    #[cfg(unix)]
+    struct FixtureHeartbeat {
+        stop: tokio::sync::oneshot::Sender<()>,
+        task: JoinHandle<()>,
+    }
+
+    #[cfg(unix)]
+    impl FixtureHeartbeat {
+        fn start(worker: &azami_client::ConnectedWorker) -> Self {
+            let worker = worker.clone();
+            let (stop, mut stopping) = tokio::sync::oneshot::channel();
+            let task = tokio::spawn(async move {
+                let mut ticks = tokio::time::interval(Duration::from_secs(1));
+                loop {
+                    tokio::select! {
+                        _ = &mut stopping => return,
+                        _ = ticks.tick() => worker.heartbeat().await.expect("fixture Worker heartbeat"),
+                    }
+                }
+            });
+            Self { stop, task }
+        }
+
+        async fn finish(self) {
+            let _ = self.stop.send(());
+            self.task.await.unwrap();
+        }
+    }
+
     // Read-only operations and follow-on creation cannot mutate source Run facts.
     // Existing cancellation notices may independently progress on the Worker stream.
     fn assert_only_existing_notice_progress(
@@ -3167,6 +3196,7 @@ mod worker_connection {
             .connect_input_worker(report(), true)
             .await
             .unwrap();
+        let heartbeat = FixtureHeartbeat::start(&worker);
         let target = azami_config::CredentialTarget::new(
             &fixture.origin,
             azami_config::CredentialScope::Worker,
@@ -3748,6 +3778,7 @@ mod worker_connection {
                 assert_eq!(seats.len(), 1);
                 assert_eq!(seats[0].member_id, id.as_str().unwrap());
             }
+            heartbeat.finish().await;
             server.abort();
             assert!(server.await.unwrap_err().is_cancelled());
             return;
@@ -4214,6 +4245,7 @@ mod worker_connection {
             }
             output = &mut reported => panic!("Report exited before the reply was lost: {:?}", output.unwrap()),
         }
+        heartbeat.finish().await;
         server.abort();
         assert!(server.await.unwrap_err().is_cancelled());
         tokio::select! {
@@ -4239,6 +4271,7 @@ mod worker_connection {
             .connect_input_worker(report(), true)
             .await
             .unwrap();
+        let heartbeat = FixtureHeartbeat::start(&worker);
         worker
             .report_observations(
                 1,
@@ -4761,6 +4794,8 @@ mod worker_connection {
                 run,
                 "--reason",
                 "No result can be recovered",
+                "--command-id",
+                "cancel-input-fixture",
             ],
             None,
         )
@@ -4774,11 +4809,17 @@ mod worker_connection {
             .await
             .unwrap();
         assert!(assigned.status.success(), "{assigned:?}");
-        let observation_offer = timeout(Duration::from_secs(2), offers.receive())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
+        let observation_offer = timeout(Duration::from_secs(2), async {
+            loop {
+                let offer = offers.receive().await.unwrap().unwrap();
+                // The earlier cancellation notice is independent of this Task's offer.
+                if offer.delivery_id != "delivery:cancel:cancel-input-fixture" {
+                    break offer;
+                }
+            }
+        })
+        .await
+        .unwrap();
         assert_eq!(
             observation_offer.delivery_id,
             "delivery:assign-observation-fixture"
@@ -5373,6 +5414,7 @@ mod worker_connection {
 
         herdr.abort();
         assert!(herdr.await.unwrap_err().is_cancelled());
+        heartbeat.finish().await;
         server.abort();
         assert!(server.await.unwrap_err().is_cancelled());
         let (received, accepted) = tokio::sync::oneshot::channel();
