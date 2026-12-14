@@ -44,6 +44,8 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-14 | cli | Preregister novice-agent help discovery trials | On hold | The pilot exposed missing guidance. Provider variation, sample bias and operating cost need a controlled comparison. | [Record](../cli/help-discovery-trial.md#preregistration) |
+| 2026-12-14 | formation | Preregister Codex Delivery timing by stage | On hold | A logged-in disposable Codex session and a reviewed fixture are pending. Decide on production instrumentation after attribution and overhead checks. | [Record](../decisions/defer-codex-delivery-stage-measurement.md#codex-stage-preregistration) |
 | 2026-12-14 | worker | Verify cancellation notice attention during native provider waits | On hold | Both private provider authentication checks report unauthenticated; no attention samples have run. | [Record](../worker/cancellation-notice-attention.md) |
 | 2026-12-12 | formation | Defer Codex Delivery stage measurement to v0.0.3 | On hold | Measure session observation, queueing, and Receipt handling separately in the v0.0.3 follow-up before choosing an optimization. | [Record](../decisions/defer-codex-delivery-stage-measurement.md#trial-record) |
 | 2026-12-12 | herdr | Measure the macOS plugin build cost of sysinfo | On hold | The API was selected for correctness. A single build per variant gives no estimate of timing variation. | [Record](../decisions/macos-claude-process-environment.md#dependency-and-build-cost) |
@@ -112,6 +114,8 @@ No recorded trials.
 
 ## Revisit conditions
 
+- **Preregister novice-agent help discovery trials** — When help navigation changes, pin both binaries and the rubric, validate isolation and run the capped A/A and A/B pairs. ([Record](../cli/help-discovery-trial.md#preregistration))
+- **Preregister Codex Delivery timing by stage** — On the pinned disposable topology, run A/A and probe-off/on pairs through task create. Require matching Delivery evidence and uncertainty below the registered limits before attributing latency. ([Record](../decisions/defer-codex-delivery-stage-measurement.md#codex-stage-preregistration))
 - **Verify cancellation notice attention during native provider waits** — Use private authenticated Codex and Claude Code sessions on the pinned baseline to run the registered idle, active, question-wait and permission-wait matrix without touching existing sessions. ([Record](../worker/cancellation-notice-attention.md))
 - **Defer Codex Delivery stage measurement to v0.0.3** — Use the fixed Codex Assignment and live route. Instrument session observation, admission, queue, turn start, hook and durable Receipt on matching monotonic boundaries. Run marker-on versus marker-off controls and record A/A; preserve one submission and one Receipt. Apply the native p95 budgets to the offer-to-adapter and dispatch-to-evidenced-turn-start boundaries only. ([Record](../decisions/defer-codex-delivery-stage-measurement.md#trial-record))
 - **Measure the macOS plugin build cost of sysinfo** — Repeat the two locked archive variants with matching target and registry state and measure wall time against a preregistered threshold. ([Record](../decisions/macos-claude-process-environment.md#dependency-and-build-cost))
