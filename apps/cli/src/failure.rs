@@ -70,6 +70,9 @@ pub enum Failure {
     ParseArguments(Box<crate::ParseDiagnostic>),
     MissingOperatorCredential,
     InvalidTaskCommandId,
+    TaskIdPrefixRequired {
+        help: String,
+    },
     FormationFile(#[source] std::io::Error),
     InvalidFormation(#[source] azami_formation::FormationParseError),
     ReportInput,
@@ -346,6 +349,9 @@ impl Failure {
         let (code, retry_safe, next_command, exit_code) = match self {
             Self::MissingTarget { help, .. } => ("missing_target", false, help.as_str(), 2),
             Self::ConflictingTarget { help, .. } => ("conflicting_target", false, help.as_str(), 2),
+            Self::TaskIdPrefixRequired { help } => {
+                ("task_id_prefix_required", false, help.as_str(), 2)
+            }
             Self::ReservedMemberId => ("reserved_member_id", false, "azami team create --help", 2),
             Self::TaskCreateInput => (
                 "task_create_stdin_not_supported",
@@ -632,6 +638,7 @@ impl Failure {
             ) || matches!(
                 error.code(),
                 "ledger_command_conflict"
+                    | "source_formation_mismatch"
                     | "delivery_input_lease_active"
                     | "delivery_input_unresolved"
                     | "assignment_already_closed"

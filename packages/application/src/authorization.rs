@@ -42,6 +42,8 @@ pub enum RunAuthorizationError {
     Denied,
     #[error("The Run has ended")]
     RunEnded,
+    #[error("A follow-on Team must use the source Team's Formation")]
+    SourceFormationMismatch,
 }
 
 /// The actor and owner to preserve when starting a Run.
@@ -167,12 +169,15 @@ impl RunPrincipal {
         source: Option<&Run>,
     ) -> Result<StartAuthority, RunAuthorizationError> {
         if let Some(run) = source {
-            if !matches!(self, Self::Member { .. }) || &run.start_facts().definition.id != formation
-            {
+            if !matches!(self, Self::Member { .. }) {
                 return Err(RunAuthorizationError::Denied);
             }
+            let actor = self.authorize(run, RunIntent::Seat)?;
+            if &run.start_facts().definition.id != formation {
+                return Err(RunAuthorizationError::SourceFormationMismatch);
+            }
             return Ok(StartAuthority {
-                actor: self.authorize(run, RunIntent::Seat)?,
+                actor,
                 operator_id: run
                     .operator_id()
                     .ok_or(RunAuthorizationError::Denied)?

@@ -13,9 +13,6 @@ The [v0.0.3 roadmap](docs/roadmap/v0-0-3.md) holds the longer-term plan.
 - [ ] Use the Stage 1 CLI daily in three repositories at once. Close when a
   working day needs no workaround outside azami and every stumble found is
   either fixed or listed here as its own goal.
-- [ ] Explain two refusals in place: a follow-on `team create` with another
-  Formation (say it must use the source Team's Formation) and a Task ID
-  without the `task:` prefix. Close when each error names the fix.
 - [ ] Retarget the maintainer's real Claude Code and Codex hooks to the
   current azami. `azami hooks install` refuses them with
   `hook_settings_conflict`; close when it converges them without hand edits.
