@@ -5,15 +5,15 @@
 Proposed. The authority boundary below is the recommended design for
 [seated-run-commands](../../openspec/changes/seated-run-commands/proposal.md).
 The maintainer direction is to proceed with Stage B after Stage A. Stage A authority and addition are implemented in the current candidate;
-the fold into Run seating and Stage B remain designs.
+the reviewed fold into Run seating is implemented; Stage B remains a design.
 
 ## Context
 
 An agent pane can already hold a verified Member identity. The current
 coordinator is authorized by application and storage rules to manage seats,
 end its active Run and start a same-Formation follow-on, and the current candidate exposes explicit Member-mode Run commands and
-minimal pane inventory. Its separate `member add` and `run seat` commands
-provide overlapping entry points for changing the same Run membership.
+minimal pane inventory. The earlier separate `member add` and `run seat` commands
+provided overlapping entry points for changing the same Run membership.
 
 A Role currently exists only in the immutable Formation definition captured
 at Run start. Filling vacant Roles is already a supported seating operation;

@@ -48,14 +48,14 @@ Complete an initial agent turn only when the readiness guidance requests it;
 refresh stale observations and give duplicate pane labels distinct names.
 
 ```sh
-azami member add helper-1@work-a helper-2@work-b helper-3@work-c helper-4@work-d --command-id '[UNIQUE COMMAND ID]'
+azami run seat --as-member --add helper-1@work-a helper-2@work-b helper-3@work-c helper-4@work-d --command-id '[UNIQUE COMMAND ID]'
 ```
 
-Replace the command ID before running. `member add` intrinsically selects
-Member mode. It can omit selectors for one matching seat; in multiple Runs,
-add `--run '[RUN ID]'` or both `--run` and `--as-member`. Operator recovery is
-explicit: `azami member add helper-1@work-a --operator --run '[RUN ID]'`.
-Do not use this override to bypass a rejected Member operation.
+Replace the command ID before running. `--as-member` explicitly selects the
+coordinator seat. With multiple Runs add `--run '[RUN ID]'`; without
+`--as-member`, seating uses Operator credentials and requires `--run`.
+Check vacant Role names in the Formation used to start the Run: `pane list`
+lists window labels, not Roles. Do not switch actors to bypass a rejection.
 
 The command fills existing vacant Roles in one atomic batch. It cannot create
 Roles, replace seats or start another Run. Duplicate Roles/targets, absent or
@@ -80,3 +80,25 @@ seat. Assign new Tasks using the returned Member IDs, and keep existing work
 in the original Run. The command does not install hooks or start agents.
 
 If you have seats in two Runs and one ends, a write with all selectors omitted targets the remaining Run; use `--run` for continuing work.
+
+## Replace or remove explicitly
+
+`--add` cannot combine with `--seat`, `--vacate` or `--reseat`. Explicit
+`--seat ROLE=MEMBER@LABEL` still requires a caller-chosen, previously unused
+Member ID. Replacement needs an explicit removal in the same plan:
+
+```sh
+azami run seat --as-member --vacate review --seat review=new-reviewer@review-pane
+azami run seat --as-member --vacate review
+```
+
+Replace the example names before executing. A seat with unfinished Tasks cannot
+be vacated, and a previous Member ID cannot be reused. These operations are not
+Task handover or conversation recovery. `--reseat SOURCE=DESTINATION` retains
+its existing movement of a Member and session between Roles.
+
+The former `member add` entry is removed. To retry its recorded operation,
+use `run seat --as-member --add` with the same command ID, explicit Run/Member
+selectors and ordered Role/label pairs. For an original Operator operation,
+omit `--as-member` and retain `--run`. Stored intent and automatic IDs are
+unchanged; a renamed label does not create duplicate Members on replay.

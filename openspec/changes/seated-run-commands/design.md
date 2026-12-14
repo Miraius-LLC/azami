@@ -14,8 +14,8 @@ execution. These are inspected facts, not a new runtime verification.
 
 The coordinator reported two independent reviews choosing one seating entry
 point and an agent hesitating between `member add` and `run seat`. Those are
-reported observations, not trials rerun for this design. This revision proposes
-`run seat --add`; that spelling is not yet implemented. Remote-only commits
+reported observations, not trials rerun for this design. The reviewed revision uses
+`run seat --add`; the implementation retains the original add-only contract. Remote-only commits
 `f20efbb` and `6beb0aa` address Worker PATH/recovery and are not incorporated by
 this design-only revision. Branch-only seating work must not be mistaken for
 missing functionality based on the integration branch alone.
@@ -160,8 +160,8 @@ Member mode. Render the actual parser's help and parse every example in tests.
 
 | Intent | Example | Required explanation |
 | --- | --- | --- |
-| Add / 追加 | `azami run seat --as-member --add helper-1@work-a helper-2@work-b helper-3@work-c helper-4@work-d` | Existing vacant Roles; automatic Member IDs; all or none; cannot replace |
-| Replace / 入れ替え | `azami run seat --as-member --vacate review --seat review=new-reviewer@review-pane` | Explicitly remove the existing occupant and seat a new caller-named Member in one plan; preserve existing Task/Delivery restrictions |
+| Add / 追加 | `azami run seat --as-member --add helper-1@work-a helper-2@work-b helper-3@work-c helper-4@work-d` | Existing vacant Roles named in the Formation captured at Run start; pane list lists window labels, not Roles; automatic Member IDs; all or none; cannot replace |
+| Replace / 入れ替え | `azami run seat --as-member --vacate review --seat review=new-reviewer@review-pane` | Explicitly remove and replace in one plan; seats with unfinished Tasks cannot be vacated, previous Member IDs cannot be reused; not Task handover or conversation recovery |
 | Remove / 外す | `azami run seat --as-member --vacate review` | Vacate only; do not end the Run or cancel Tasks implicitly |
 
 Before additions, list labels with `azami pane list --as-member`. Without

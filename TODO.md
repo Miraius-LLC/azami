@@ -30,7 +30,7 @@ work and acceptance checks are listed below.
   end/replacement. Run the outstanding disposable PostgreSQL discovery checks.
 - [ ] Finish Stage A acceptance for [seated-run-commands](openspec/changes/seated-run-commands/tasks.md).
   Shared selector omission, explicit seated Run commands, minimal pane inventory,
-  and atomic `member add` for existing vacant Roles are implemented. Complete
+  and atomic `run seat --add` for existing vacant Roles are implemented. Complete
   the extended added-Member work loop and binding-rejection checks in task 2.4,
   plus final integration acceptance in 3.1. Keep Stage B separate.
 - [ ] After Stage A, complete Stage B of

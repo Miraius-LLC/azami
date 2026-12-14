@@ -355,40 +355,68 @@ mod tests {
     use clap::{Args, CommandFactory};
 
     #[test]
-    fn member_add_selects_member_intent_and_rejects_replacement_or_role_creation() {
-        assert!(Cli::try_parse_from(["azami", "member", "add", "review@pane"]).is_ok());
-        assert!(
-            Cli::try_parse_from([
-                "azami",
-                "member",
-                "add",
-                "review@pane",
-                "--operator",
-                "--run",
-                "run:a"
-            ])
-            .is_ok()
-        );
+    fn run_seat_add_requires_explicit_authority_and_rejects_mixed_plans() {
         for args in [
-            vec!["azami", "member", "add"],
-            vec!["azami", "member", "add", "review@pane", "--vacate", "lead"],
             vec![
                 "azami",
-                "member",
-                "add",
-                "review@pane",
-                "--new-role",
-                "review",
-            ],
-            vec![
-                "azami",
-                "member",
-                "add",
-                "review@pane",
-                "--operator",
+                "run",
+                "seat",
                 "--as-member",
-                "lead",
+                "--add",
+                "review@pane",
             ],
+            vec![
+                "azami",
+                "run",
+                "seat",
+                "--run",
+                "run:a",
+                "--add",
+                "review@pane",
+            ],
+            vec![
+                "azami",
+                "run",
+                "seat",
+                "--as-member",
+                "--add",
+                "one@a",
+                "two@b",
+                "--add",
+                "three@c",
+            ],
+        ] {
+            assert!(Cli::try_parse_from(args).is_ok());
+        }
+        for extra in [
+            vec!["--seat", "review=new@pane"],
+            vec!["--vacate", "review"],
+            vec!["--reseat", "one=two"],
+            vec!["--new-role", "review"],
+        ] {
+            let prefix = [
+                "azami",
+                "run",
+                "seat",
+                "--as-member",
+                "--add",
+                "review@pane",
+            ];
+            assert!(Cli::try_parse_from(prefix.into_iter().chain(extra)).is_err());
+        }
+        for args in [
+            vec!["azami", "member", "add", "review@pane"],
+            vec!["azami", "run", "seat", "--add", "review@pane"],
+            vec!["azami", "run", "seat", "--as-member", "--add"],
+            vec![
+                "azami",
+                "run",
+                "seat",
+                "--as-member",
+                "--seat",
+                "review@pane",
+            ],
+            vec!["azami", "run", "seat", "--as-member", "review@pane"],
         ] {
             assert!(Cli::try_parse_from(args).is_err());
         }
@@ -560,10 +588,10 @@ mod tests {
     }
 
     #[test]
-    fn member_add_help_explains_four_seats_in_both_languages() {
+    fn run_seat_help_explains_add_replace_remove_in_both_languages() {
         for language in [Language::English, Language::Japanese] {
             let error = help::command(language)
-                .try_get_matches_from(["azami", "member", "add", "--help"])
+                .try_get_matches_from(["azami", "run", "seat", "--help"])
                 .unwrap_err();
             assert_eq!(error.kind(), clap::error::ErrorKind::DisplayHelp);
             let text = error.to_string();
@@ -587,7 +615,7 @@ mod tests {
                 .map(str::trim)
                 .filter(|line| line.starts_with("azami "))
                 .collect();
-            assert_eq!(commands.len(), 2);
+            assert_eq!(commands.len(), 4);
             for command in commands {
                 assert!(
                     Cli::try_parse_from(command.split_whitespace()).is_ok(),

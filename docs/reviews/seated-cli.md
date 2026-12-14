@@ -102,3 +102,35 @@ PostgreSQL and actual Linux/macOS service installation, login and reboot checks
 were not executed. No live service or user configuration was changed. TODO
 removes completed selector omission while retaining extended Stage A acceptance
 and Stage B; CHANGELOG describes only implemented CLI behavior.
+
+## Fold automatic additions into Run seating
+
+The reviewed `--add` mode reuses the add-only adapter from `member add`, with
+Run seating's explicit Member opt-in and Operator default. The old public entry
+is removed; recorded `member-add` intent, `member-add-v1` ID derivation, output
+fields and error codes remain unchanged. Conflicting `--seat`, `--vacate` and
+`--reseat` options fail parsing. No new Role-list command or protocol is added.
+
+English/Japanese help distinguishes vacant-Role addition, replacement and removal.
+It points to the Formation captured at Run start for Role names and to pane list
+for window labels. Replacement warns about unfinished Tasks, retired Member IDs,
+and the absence of Task handover or conversation restoration. The coordinator
+skill preserves evidence-based acknowledgement and stays at 549 words.
+
+Focused verification passed: 106 CLI library tests and the SQLite legacy replay
+workflow. `member-add-recorded-intent.json` freezes the old canonical intent and
+IDs independently of the new adapter. The fixture writes that historical command
+through the existing seating RPC, then uses the new CLI spelling. It asserts
+original IDs and unchanged seating revision, followed by renamed-label replay,
+changed-intent conflict and the normal Member workflow. It does not execute an
+old installed binary. Fresh-add behavior remains in the separate existing SQLite
+workflow. PostgreSQL and live service trials remain unexecuted.
+
+An initial compile caught an obsolete localization key removed from English but
+not Japanese; both catalogs were corrected before the passing focused checks.
+No data, authority, assertion or safety limit was weakened to make tests pass.
+
+Final fold verification: `mise run check` passed, with 750 tests passed and
+36 skipped; all 42 OpenSpec items and documentation tests passed. PostgreSQL
+remains unexecuted without a disposable service. No push, live service operation
+or user-configuration change was performed.

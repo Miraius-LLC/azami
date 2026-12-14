@@ -4,7 +4,7 @@
 
 ## Unreleased
 
-- **Use coordinator seats for Run operations**: Add explicit Member-mode pane inventory and Run start/seat/end/status, with no Operator fallback. `member add` fills multiple existing vacant Roles atomically; localized help explains readiness and a four-Member example. New Role creation remains planned.
+- **Use coordinator seats for Run operations**: Add explicit Member-mode pane inventory and Run start/seat/end/status, with no Operator fallback. `run seat --add` replaces the former `member add` entry and fills multiple existing vacant Roles atomically with automatic IDs and unchanged recorded-intent replay; localized help explains readiness and a four-Member example. New Role creation remains planned.
 - **Infer one matching Member seat**: Allow omitted Member selectors only for one verified matching seat, pin discovery's origin/pane/session through execution and recovery, and retain selected identities in failures without implying write authorization. Pin continuing work with `--run` when active Runs may change.
 
 - **Publish opt-in release candidates**: Permit numbered RCs with matching committed versions, explicitly exclude latest/Homebrew/image channels, and resume only verified missing release assets without overwriting public bytes.

@@ -1292,19 +1292,11 @@ impl FromStr for MemberAddition {
     }
 }
 
-/// Add existing vacant Roles in one recorded seating batch.
-#[derive(Args)]
-pub struct MemberAddArgs {
-    #[command(flatten)]
-    pub actor: MemberArgs,
-    /// Explicitly use Operator credentials instead of a Member seat.
-    #[arg(long, conflicts_with = "as_member")]
-    pub operator: bool,
-    /// Select existing vacant Roles and unique ready panes.
-    #[arg(required = true, value_name = "ROLE@LABEL")]
+/// Internal adapter retaining the original add-only intent and ID contract.
+struct MemberAddArgs {
+    actor: MemberArgs,
+    operator: bool,
     additions: Vec<MemberAddition>,
-    /// Preserve this ID and all selections when recovering an uncertain write.
-    #[arg(long)]
     command_id: Option<String>,
 }
 
@@ -1663,14 +1655,17 @@ pub enum RunSubcommand {
         #[arg(
             long = "seat",
             value_name = "ROLE=MEMBER@LABEL",
-            required_unless_present_any = ["vacate", "reseat"]
+            required_unless_present_any = ["vacate", "reseat", "add"]
         )]
         seats: Vec<SeatSelection>,
+        /// Add ready panes to existing vacant Roles with automatic Member IDs.
+        #[arg(long, num_args = 1.., action = clap::ArgAction::Append, value_name = "ROLE@LABEL", conflicts_with_all = ["seats", "vacate", "reseat"])]
+        add: Vec<MemberAddition>,
         /// Vacate the current Member of this Role. Repeat for each removal.
-        #[arg(long, value_name = "ROLE", required_unless_present_any = ["seats", "reseat"])]
+        #[arg(long, value_name = "ROLE", required_unless_present_any = ["seats", "reseat", "add"])]
         vacate: Vec<String>,
         /// Move the current Member and session to another Role. Repeat within one plan to swap Roles.
-        #[arg(long, value_name = "SOURCE=DESTINATION", required_unless_present_any = ["seats", "vacate"])]
+        #[arg(long, value_name = "SOURCE=DESTINATION", required_unless_present_any = ["seats", "vacate", "add"])]
         reseat: Vec<ReseatSelection>,
         /// Use a caller-chosen command ID.
         #[arg(long)]
@@ -1874,12 +1869,27 @@ impl RunSubcommand {
             }
             Self::Seat {
                 run,
-                as_member: _,
+                as_member,
+                add,
                 seats,
                 vacate,
                 reseat,
                 command_id,
             } => {
+                if !add.is_empty() {
+                    let operator = as_member.is_none();
+                    return MemberAddArgs {
+                        actor: MemberArgs {
+                            run: run.ok_or(Failure::InvalidArguments)?,
+                            as_member: as_member.unwrap_or_default(),
+                        },
+                        operator,
+                        additions: add,
+                        command_id,
+                    }
+                    .execute(client, output, json, language)
+                    .await;
+                }
                 let replay_lookup = command_id.is_some();
                 let id = command_id.unwrap_or_else(|| new_command_id("seat"));
                 (

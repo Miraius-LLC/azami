@@ -2750,7 +2750,7 @@ mod worker_connection {
     #[cfg(unix)]
     #[tokio::test]
     async fn coordinator_assigns_and_assignee_reads_and_reports_from_verified_panes() {
-        member_report_contract(ServerFixture::new("member-commands")).await;
+        member_report_contract(ServerFixture::new("member-commands"), false).await;
     }
 
     #[cfg(unix)]
@@ -2763,15 +2763,21 @@ mod worker_connection {
             azami_storage::Backend::from_url(&database_url).unwrap(),
             azami_storage::Backend::Postgres
         );
-        member_report_contract(ServerFixture::with_database_url(
-            "postgres-member-commands",
-            Some(&database_url),
-        ))
+        member_report_contract(
+            ServerFixture::with_database_url("postgres-member-commands", Some(&database_url)),
+            false,
+        )
         .await;
     }
 
     #[cfg(unix)]
-    async fn member_report_contract(fixture: ServerFixture) {
+    #[tokio::test]
+    async fn run_seat_add_replays_legacy_member_add_without_duplicate_members() {
+        member_report_contract(ServerFixture::new("legacy-member-add"), true).await;
+    }
+
+    #[cfg(unix)]
+    async fn member_report_contract(fixture: ServerFixture, legacy_add: bool) {
         use std::{
             collections::VecDeque,
             io::Write as _,
@@ -3263,8 +3269,10 @@ mod worker_connection {
         );
 
         let add_args = [
-            "member",
-            "add",
+            "run",
+            "seat",
+            "--as-member",
+            "--add",
             "helper-1@work-a",
             "helper-2@work-b",
             "helper-3@work-c",
@@ -3278,10 +3286,93 @@ mod worker_connection {
             "{denied_add:?}"
         );
         let before_add: serde_json::Value = serde_json::from_str(&operator_status().await).unwrap();
+        // Frozen pre-fold wire intent and IDs, deliberately not produced by
+        // the current adapter. Replay must work across public CLI spellings.
+        let legacy: serde_json::Value =
+            serde_json::from_str(include_str!("fixtures/member-add-recorded-intent.json")).unwrap();
+        let recorded_revision = if legacy_add {
+            let view = coordinator
+                .read_picker_view(azami_client::ReadPickerViewRequest {
+                    run_id: Some(run.into()),
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            let mut changes = Vec::new();
+            for (index, label) in ["work-a", "work-b", "work-c", "work-d"].iter().enumerate() {
+                let observation = view
+                    .panes
+                    .iter()
+                    .find(|row| row.pane.label.as_deref() == Some(label))
+                    .unwrap();
+                let pane = observation.pane.as_option().unwrap();
+                changes.push(azami_client::SeatingChange {
+                    action: azami_client::SeatAdd {
+                        role_id: format!("helper-{}", index + 1),
+                        member_id: legacy["member_ids"][index].as_str().unwrap().into(),
+                        target: azami_client::SeatTarget {
+                            node_id: observation.node_id.clone(),
+                            pane_id: pane.pane_id.clone(),
+                            session_id: pane.session.session_id.clone(),
+                            binding_revision: observation.binding_revision.clone().unwrap(),
+                            ..Default::default()
+                        }
+                        .into(),
+                        ..Default::default()
+                    }
+                    .into(),
+                    ..Default::default()
+                });
+            }
+            coordinator
+                .apply_seating_plan(azami_client::ApplySeatingPlanRequest {
+                    command_id: "add-four".into(),
+                    run_id: run.into(),
+                    changes,
+                    seating_plan_revision: view.seating.seating_plan_revision.clone(),
+                    seating_intent: Some(legacy["intent"].as_str().unwrap().as_bytes().to_vec()),
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            Some(
+                coordinator
+                    .read_picker_view(azami_client::ReadPickerViewRequest {
+                        run_id: Some(run.into()),
+                        ..Default::default()
+                    })
+                    .await
+                    .unwrap()
+                    .seating
+                    .seating_plan_revision
+                    .clone(),
+            )
+        } else {
+            None
+        };
         let added = invoke_seated("lead-pane", &add_args).await.unwrap();
         assert!(added.status.success(), "{added:?}");
         let added_json: serde_json::Value = serde_json::from_slice(&added.stdout).unwrap();
         assert_eq!(added_json["result"]["run_id"], run);
+        if let Some(revision) = recorded_revision {
+            let view = coordinator
+                .read_picker_view(azami_client::ReadPickerViewRequest {
+                    run_id: Some(run.into()),
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            assert_eq!(view.seating.seating_plan_revision, revision);
+            for (index, member) in added_json["result"]["added"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .enumerate()
+            {
+                assert_eq!(member["member_id"], legacy["member_ids"][index]);
+            }
+        }
+
         assert_eq!(added_json["result"]["added"].as_array().unwrap().len(), 4);
         let after_add: serde_json::Value = serde_json::from_str(&operator_status().await).unwrap();
         assert_eq!(after_add["result"]["seated_roles"], 6);
@@ -3317,15 +3408,17 @@ mod worker_connection {
         assert!(replay_add.status.success(), "{replay_add:?}");
         assert_eq!(replay_add.stdout, added.stdout);
         let mut changed_add = add_args;
-        changed_add[2] = "helper-1@other-label";
+        changed_add[4] = "helper-1@other-label";
         let changed = invoke_seated("lead-pane", &changed_add).await.unwrap();
         assert!(!changed.status.success() && changed.stdout.is_empty());
         assert!(String::from_utf8_lossy(&changed.stderr).contains("ledger_command_conflict"));
         let occupied = invoke_seated(
             "lead-pane",
             &[
-                "member",
-                "add",
+                "run",
+                "seat",
+                "--as-member",
+                "--add",
                 "helper-1@work-a",
                 "--command-id",
                 "occupied-role",

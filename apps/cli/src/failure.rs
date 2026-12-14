@@ -274,7 +274,7 @@ impl Failure {
             Self::MemberAddRoleUnavailable => (
                 "member_add_role_unavailable",
                 false,
-                "azami member add --help",
+                "azami run seat --help",
                 2,
             ),
             Self::InvalidArguments | Self::ParseArguments(_) => {
@@ -770,7 +770,7 @@ fn task_code(code: &'static str) -> &'static str {
 
 fn formation_write_help(subcommand: &str) -> &'static str {
     match subcommand {
-        "member-add" => "azami member add --help",
+        "member-add" => "azami run seat --help",
         "start" => "azami run start --help",
         "abandon-input" => "azami run abandon-input --help",
         "assign" => "azami task create --help",

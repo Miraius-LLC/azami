@@ -228,9 +228,6 @@ async fn run(
 ) -> Result<(), Failure> {
     let mut binding = None;
     let actor = match &mut command {
-        Command::Member(azami_cli::member_current::MemberCommand::Add(args)) if !args.operator => {
-            Some(&mut args.actor)
-        }
         Command::Task(TaskCommand::Create(args)) => Some(&mut args.actor),
         Command::Task(TaskCommand::Close(args)) => Some(&mut args.actor),
         Command::Task(TaskCommand::Reports(args)) => Some(&mut args.actor),
@@ -269,11 +266,6 @@ async fn run(
             *member = actor.as_member.clone();
             selected = Some(actor);
         }
-        Command::Member(azami_cli::member_current::MemberCommand::Add(args))
-            if args.operator && args.actor.run.is_empty() =>
-        {
-            return Err(Failure::InvalidArguments);
-        }
         Command::Task(TaskCommand::Cancel(args)) => {
             if let Some(mut actor) = args.member_actor() {
                 resolve_member_selection(&mut actor, &mut binding).await?;
@@ -288,10 +280,7 @@ async fn run(
     let operator_mode = selected.is_none()
         && matches!(
             &command,
-            Command::Run { .. }
-                | Command::Pane { .. }
-                | Command::Task(TaskCommand::Cancel(_))
-                | Command::Member(azami_cli::member_current::MemberCommand::Add(_))
+            Command::Run { .. } | Command::Pane { .. } | Command::Task(TaskCommand::Cancel(_))
         );
     let source_run = match &command {
         Command::Run {
@@ -395,14 +384,6 @@ async fn run_command(
     mut binding: Option<MemberConnectionBinding>,
 ) -> Result<(), Failure> {
     match command {
-        Command::Member(azami_cli::member_current::MemberCommand::Add(args)) => {
-            let client = if args.operator {
-                configured_operator_client()?
-            } else {
-                configured_member_client(&args.actor, &mut binding).await?
-            };
-            args.execute(&client, &mut *output, json, language).await
-        }
         Command::Member(azami_cli::member_current::MemberCommand::Current) => {
             let seats = configured_member_seats().await?;
             azami_cli::member_current::write_current(seats, &mut *output, json, language)

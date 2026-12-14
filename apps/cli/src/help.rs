@@ -89,7 +89,7 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
     let example_key = match (parent, name.as_str()) {
         (None, "azami") => Some("cli-example"),
         (Some("task"), "create") => Some("cli-example-task-create"),
-        (Some("member"), "add") => Some("cli-example-member-add"),
+        (Some("run"), "seat") => Some("cli-example-run-seat"),
         (Some("run"), "status") => Some("cli-example-status"),
         _ => None,
     };

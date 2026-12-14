@@ -45,7 +45,7 @@ Compare the actual Result against acceptance, including changed files, executed 
 azami task close '[TASK ID]' --run '[RUN ID]' --as-member '[YOUR MEMBER ID]'
 ```
 
-Use the requested language; preserve commands and IDs. Start Runs or add Members only with supported seated authority and user authorization. If unsupported, report the limitation without seeking Operator credentials. This guide grants no additional permission for external communications, parallel agents, or environment changes.
+Use the requested language; preserve commands and IDs. Start Runs or use `run seat --as-member --add` for vacant Roles only with authorization. If unsupported, report the limitation without seeking Operator credentials. This guide grants no additional permission for external communications, parallel agents, or environment changes.
 
 Recheck scope and identities for each Task. After conversation compaction or lost guidance, ask for explicit reinvocation (`/azami-coordinator` in Claude Code or `$azami-coordinator` in Codex), or reread `azami skills show coordinator`. Do not assume earlier skill context persists.
 

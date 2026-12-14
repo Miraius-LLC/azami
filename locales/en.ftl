@@ -358,7 +358,7 @@ cli-command-install-hooks = Install delivery receipt hooks for Claude Code and C
 
 cli-command-create = Give a Member a bounded Task.
 
-cli-command-member = Inspect current seats and add Members to vacant Roles.
+cli-command-member = Inspect the current Member seats.
 cli-command-current = Discover active seats for the current local pane.
 cli-member-current-empty = No active seat was found. Ask the Operator or coordinator to seat this agent, then run azami member current again. Do not obtain an Operator token.
 cli-member-current-one = One active seat was found. Use its status command; later operations verify the seat again.
@@ -408,16 +408,18 @@ cli-skills-cross-device = Skills at { $path } are on a different filesystem from
 cli-error-member-selection-no-match = No active seat matches. Run azami member current, then supply --run and --as-member from the intended seat.
 cli-error-member-selection-ambiguous = Several seats match. Run azami member current and choose one Run and Member explicitly with --run and --as-member.
 
-cli-command-add = Add ready panes to existing vacant Roles in one batch.
-cli-option-operator = Explicitly use Operator credentials; never switch actors after failure.
 cli-member-added = Added { $count } Members.
 cli-error-member-add-role-unavailable = Only existing vacant Roles can be filled. Inspect the selected Run and choose vacant Roles; this command never replaces seats or starts another Run.
 
-cli-example-member-add =
-    Your Formation must already define vacant Roles. From your coordinator seat, find ready pane labels:
+cli-example-run-seat =
+    Add: --add ROLE@LABEL ... uses automatic Member IDs and only vacant Roles; check Role names in the Formation used to start the Run. pane list shows window labels, not Roles:
       azami pane list --as-member
-    Without --as-member, pane list uses Operator credentials. For identity_pending, complete one interaction in that pane, then list again.
-    Replace these four ROLE@LABEL pairs with your vacant Roles and ready pane labels:
-      azami member add helper-1@work-a helper-2@work-b helper-3@work-c helper-4@work-d
-    With seats in multiple Runs, add --run '[RUN ID]' to both commands.
-cli-option-additions = Existing vacant Roles and unique ready pane labels, as ROLE@LABEL; repeat to add several Members atomically.
+    For identity_pending, complete one interaction in that pane, then list again. Replace the example names before running:
+      azami run seat --as-member --add helper-1@work-a helper-2@work-b helper-3@work-c helper-4@work-d
+    Replace: seats with unfinished Tasks cannot be vacated; previous Member IDs cannot be reused. This is not Task handover or conversation recovery:
+      azami run seat --as-member --vacate review --seat review=new-reviewer@review-pane
+    Remove only:
+      azami run seat --as-member --vacate review
+    --add cannot mix with --seat, --vacate or --reseat. --reseat moves a current Member/session between Roles.
+    Without --as-member these commands use Operator credentials. With multiple Runs, add --run '[RUN ID]' to each command.
+cli-option-add = Add only to vacant Roles, with automatic Member IDs; repeat ROLE@LABEL entries. Cannot combine with --seat, --vacate or --reseat.

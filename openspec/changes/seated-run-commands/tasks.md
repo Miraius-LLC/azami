@@ -1,7 +1,7 @@
 # Tasks
 
-The Stage A baseline is implemented under the original spelling. The new
-fold into `run seat --add` is design only and must be reviewed before implementation;
+The Stage A baseline is implemented under the original spelling. The reviewed
+fold into `run seat --add` is implemented;
 Stage B follows Stage A under the maintainer direction in proposal.md.
 Both stages require review before implementation.
 
@@ -19,12 +19,12 @@ Both stages require review before implementation.
 - [x] 2.3 Reuse expose-formation-cli readiness and localized guidance; verify pending identity, stale observations, duplicate labels and unsupported readiness evidence block all writes, with stable secret-free JSON output.
 - [ ] 2.4 Document and exercise the four-window walkthrough with existing vacant Roles and active Tasks; verify the Run ID, existing Task IDs/assignees, Delivery state and reports remain unchanged, and each added pane can discover its seat without an Operator token. Assign a new Task to an added Member, verify inbox and report succeed from its own pane, and submit another report on a pre-existing Task from its original Member. Verify inbox/report rejection from another Node, another pane on the same Node, and an ended Run, without inbox disclosure, report writes or actor fallback.
 
-## 2F. Fold the implemented addition path into Run seating (not implemented)
+## 2F. Fold the implemented addition path into Run seating
 
-- [ ] 2F.1 Add `run seat --add ROLE@LABEL ...`, accepting repeated groups in order. Preserve Operator defaults and require explicit `--as-member` for the coordinator; retain shared selector/binding pinning and selected-actor diagnostics. Reject `--add` mixed with `--seat`, `--vacate`, or `--reseat` before I/O; keep explicit-ID parsing unchanged.
-- [ ] 2F.2 Move the existing add-only adapter without changing its canonical intent version/tag, deterministic ID derivation, atomic RPC or output/error contracts. Exercise old-spelling recorded results through the new parser, renamed labels, uncertain responses, changed intent/mode, occupied Roles, binding changes and concurrent batches; verify no duplicate or partial additions.
-- [ ] 2F.3 Remove public `member add`, retaining `member current`. Update current help, recovery strings, docs and skills together. Test English/Japanese add/replace/remove help, all examples against clap, four additions, `--as-member` on agent inventory examples and existing readiness advice; preserve historical records.
-- [ ] 2F.4 Repeat the four-window and existing explicit seating regressions after the fold, including ordinary-Member rejection and no actor fallback. Run strict OpenSpec and appropriate workspace checks, reporting skips; do not mark this design-only revision as implementation.
+- [x] 2F.1 Add `run seat --add ROLE@LABEL ...`, accepting repeated groups in order. Preserve Operator defaults and require explicit `--as-member` for the coordinator; retain shared selector/binding pinning and selected-actor diagnostics. Reject `--add` mixed with `--seat`, `--vacate`, or `--reseat` before I/O; keep explicit-ID parsing unchanged.
+- [x] 2F.2 Move the existing add-only adapter without changing its canonical intent version/tag, deterministic ID derivation, atomic RPC or output/error contracts. Exercise old-spelling recorded results through the new parser, renamed labels, uncertain responses, changed intent/mode, occupied Roles, binding changes and concurrent batches; verify no duplicate or partial additions.
+- [x] 2F.3 Remove public `member add`, retaining `member current`. Update current help, recovery strings, docs and skills together. Test English/Japanese add/replace/remove help, all examples against clap, four additions, `--as-member` on agent inventory examples and existing readiness advice; preserve historical records.
+- [x] 2F.4 Repeat the four-window and existing explicit seating regressions after the fold, including ordinary-Member rejection and no actor fallback. Run strict OpenSpec and appropriate workspace checks, reporting skips.
 
 ## 3. Stage A integration acceptance
 

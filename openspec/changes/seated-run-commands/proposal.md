@@ -2,11 +2,12 @@
 
 ## Why
 
-The current candidate exposes both `member add` and `run seat` for membership
+The pre-fold candidate exposed both `member add` and `run seat` for membership
 changes. Reported command reviews and an agent's hesitation motivate one
 seating entry point. Preserve the implemented add-only safety and coordinator
 authority while making add, replace and remove distinguishable in one help page.
-This revision is design only; `run seat --add` is not implemented yet.
+The reviewed Stage A fold is implemented as `run seat --add`; extended
+workflow acceptance and Stage B remain separately tracked.
 
 ## What Changes
 
