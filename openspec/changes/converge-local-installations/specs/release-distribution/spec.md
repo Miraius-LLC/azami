@@ -35,6 +35,10 @@ Automatic updates SHALL also require separate activation tests covering admissio
 - **WHEN** the old registration cannot provide a live compatible listener throughout replacement
 - **THEN** acceptance verifies that install refuses activation before the Worker stops and withholds automatic-update eligibility for that baseline
 
+#### Scenario: Previous Worker is v0.0.2
+- **WHEN** the source Worker is v0.0.2 and lacks the managed host and retirement barrier
+- **THEN** unattended activation from that source is ineligible even when the retained v0.0.2 hook works with a compatible host
+
 #### Scenario: Incomplete activation coverage
 - **WHEN** a required artifact or test is unavailable or the previous Worker cannot safely activate the candidate
 - **THEN** release evidence records the gap and withholds automatic-update eligibility

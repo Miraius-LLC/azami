@@ -148,14 +148,68 @@ and preserve saved records until a definitive disposition.
 - **WHEN** a receipt cannot be saved because the queue is full or its storage has failed
 - **THEN** the host does not acknowledge it as saved, retains previously accepted records and exposes the failure through existing diagnostics
 
-### Requirement: Reuse verified Codex hook routing
+### Requirement: Validate native session before saving a hook receipt
 
-In stage 2, `hooks install` SHALL reuse omitted routing values only from
-independent ownership evidence matching the complete saved hook entry.
-Ambiguous evidence or user edits SHALL leave both provider settings
-unchanged and return the hook settings conflict.
+The host SHALL use independent fresh provider observation to require exactly
+one matching native session before storage and durable acknowledgement,
+including while no delivery child runs. It SHALL retain validated evidence
+after that session moves or ends and reject missing or ambiguous matches.
 
-#### Scenario: Verified saved route and a different current shell
-- **WHEN** a repeated install can verify the stored command, socket and Codex home and no override changes the saved route
-- **THEN** it preserves that route while converging the executable
-- **AND** an already matching entry does not rewrite provider settings
+#### Scenario: Hook fires without a delivery child
+- **WHEN** a receipt arrives with a uniquely observed matching native session
+- **THEN** the host saves and acknowledges it, and the next child forwards it even if that session later moves or ends
+
+#### Scenario: Wrong session or observation unavailable
+- **WHEN** the report names a different, ended or ambiguous native session, or provider observation remains unavailable within the validation budget
+- **THEN** the host does not save or acknowledge it and reports the validation failure without treating missing evidence as proof of non-input
+
+### Requirement: Fence the retiring generation before activation
+
+Activation SHALL require a generation-scoped server barrier that accounts
+for all in-transit offers. Every unsettled unaccepted offer SHALL have a
+durable fenced reservation and an available reoffer path. The Worker SHALL
+refuse retirement when this proof is unavailable.
+
+#### Scenario: Generation fence Event is unavailable despite capability
+- **WHEN** any outstanding unaccepted offer uses an unfenced reservation
+- **THEN** install refuses activation before stopping the old child
+
+#### Scenario: Eligible old offer returns only through a new generation
+- **WHEN** an unaccepted fenced offer still meets the existing Task, binding and input-state recovery conditions
+- **THEN** the server can reoffer the same Delivery only to an eligible later generation
+- **AND** obsolete or uncertain offers follow their existing outcome without new input
+
+### Requirement: Verify readiness and handle disconnect around commit
+
+The host SHALL open replacement admission only after verifying target
+identity, the same authenticated origin and Node, a new usable generation
+and subscription with recovery support, fresh observations, and receipt access.
+A pre-commit disconnect SHALL invalidate preparation. A committed transition
+without verified barrier and retirement evidence SHALL keep admission
+closed and SHALL NOT authorize a replacement launch.
+
+#### Scenario: Connection changes before commit
+- **WHEN** the retiring generation disconnects before commit
+- **THEN** a new prepare is required on a fresh connection and the old acknowledgement cannot authorize retirement
+
+#### Scenario: Disconnect interrupts committed retirement
+- **WHEN** transport or control disconnects after commit
+- **THEN** the same host continues only on matching sealed-barrier and controlled-exit evidence
+- **AND** an ambiguous transition stays visible with admission closed
+
+### Requirement: Settle receipts only for the active claim
+
+The host SHALL bind a receipt claim to origin, Node, child instance, connection
+generation, command ID and attempt token. Only a matching current claim with a
+definitive typed submission result SHALL settle the record. Unknown outcomes,
+temporarily unavailable ledger support and stale confirmations SHALL retain
+the original evidence for retry.
+
+#### Scenario: Server commits but the response is lost
+- **WHEN** the original RPC response is lost, the child is replaced and its stale confirmation arrives
+- **THEN** the host retains the record and the new child retries the same command ID and payload
+- **AND** the ledger contains one Receipt and the provider records one input, counted independently
+
+#### Scenario: Definitive terminal rejection
+- **WHEN** a matching submission returns a typed terminal rejection under the existing Worker classification
+- **THEN** the host preserves the rejected evidence and reports rejection without claiming server acceptance
