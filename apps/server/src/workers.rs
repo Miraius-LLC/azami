@@ -466,6 +466,7 @@ fn worker_peer(
         capabilities.push(WORKER_DELIVERY_OFFERS_CAPABILITY.to_owned());
         capabilities.push(WORKER_DELIVERY_INPUT_CAPABILITY.to_owned());
         capabilities.push(WORKER_DELIVERY_REOFFER_CAPABILITY.to_owned());
+        capabilities.push(azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY.to_owned());
         capabilities.push(WORKER_DELIVERY_PAYLOAD_SIZE_CAPABILITY.to_owned());
     }
     PeerCompatibility {
@@ -932,6 +933,59 @@ impl WorkerService for WorkerTransport {
             validity_ms: u64::try_from(timing.0).expect("validated input lease"),
             ..Default::default()
         })
+    }
+
+    async fn report_delivery_recovery<'a>(
+        &'a self,
+        ctx: RequestContext,
+        request: ServiceRequest<'_, azami_protocol::azami::v1::ReportDeliveryRecoveryRequest>,
+    ) -> ServiceResult<
+        impl Encodable<azami_protocol::azami::v1::ReportDeliveryRecoveryResponse> + Send + use<'a>,
+    > {
+        let _admission = self.admission.lock().await;
+        let (origin, digest) = request_credential(&ctx)?;
+        let node = self.authenticate_credential(origin, &digest).await?;
+        let request = request.to_owned_message();
+        if !self
+            .connections
+            .capabilities(&node, &request.connection_generation)?
+            .iter()
+            .any(|cap| cap == azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY)
+        {
+            return Err(delivery_receipt_error(DeliveryReceiptError::InvalidCommand));
+        }
+        use azami_formation::DeliveryRecoveryOutcome as D;
+        use azami_protocol::azami::v1::DeliveryRecoveryOutcome as W;
+        let outcome = match request.outcome.as_known() {
+            Some(W::Ready) => D::Ready,
+            Some(W::Unavailable) => D::Unavailable,
+            Some(W::AtCapacity) => D::AtCapacity,
+            Some(W::ObservationUnavailable) => D::ObservationUnavailable,
+            Some(W::BindingChanged) => D::BindingChanged,
+            Some(W::InvalidIdentity) => D::InvalidIdentity,
+            Some(W::UnsupportedRuntime) => D::UnsupportedRuntime,
+            Some(W::PayloadTooLarge) => D::PayloadTooLarge,
+            _ => return Err(delivery_receipt_error(DeliveryReceiptError::InvalidCommand)),
+        };
+        self.connections
+            .complete_recovery_check(
+                &self.storage,
+                &node,
+                (
+                    &request.connection_generation,
+                    &request.check_id,
+                    &request.delivery_id,
+                ),
+                outcome,
+                (origin, &digest),
+            )
+            .await?;
+        Ok(Response::new(
+            azami_protocol::azami::v1::ReportDeliveryRecoveryResponse {
+                check_id: request.check_id,
+                ..Default::default()
+            },
+        ))
     }
 
     async fn report_delivery_deferral<'a>(

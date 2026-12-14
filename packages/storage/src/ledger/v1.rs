@@ -457,6 +457,12 @@ impl TryFrom<&RunTransition> for Payload {
 
     fn try_from(transition: &RunTransition) -> Result<Self, Self::Error> {
         Ok(match transition {
+            RunTransition::RegisterDeliverySuccessor { .. }
+            | RunTransition::RecordDeliveryRecovery { .. } => {
+                return Err(serde::ser::Error::custom(
+                    "Recovery requires its dedicated codec",
+                ));
+            }
             RunTransition::Start(start) => Self::RunStarted(Start::from(start)),
             RunTransition::StartWithSeating {
                 start,

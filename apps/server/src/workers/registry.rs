@@ -1,5 +1,8 @@
 //! Worker generations, observation projections, and Delivery subscriptions.
 
+mod recovery;
+use recovery::{DeferredRecovery, RecoveryCheck};
+
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     sync::{Arc, Mutex, MutexGuard},
@@ -37,6 +40,9 @@ use super::{delivery_receipt_error, now_ms};
 pub struct WorkerConnections {
     nodes: Mutex<HashMap<String, Node>>,
     input_admissions: Mutex<HashMap<DeliveryId, Instant>>,
+    recovery_checks: Mutex<HashMap<String, RecoveryCheck>>,
+    recovery_schedule: Mutex<HashMap<DeliveryId, i64>>,
+    recovery_unavailable: Mutex<HashSet<DeliveryId>>,
     pub(super) lease_timeout: Duration,
     #[cfg(test)]
     pub(super) recovery_clock: Mutex<Option<Instant>>,
@@ -105,6 +111,9 @@ impl WorkerConnections {
     pub(crate) fn new(lease_timeout: Duration) -> Self {
         Self {
             nodes: Mutex::default(),
+            recovery_checks: Mutex::default(),
+            recovery_schedule: Mutex::default(),
+            recovery_unavailable: Mutex::default(),
             input_admissions: Mutex::default(),
             lease_timeout,
             #[cfg(test)]
@@ -210,6 +219,7 @@ impl WorkerConnections {
             scanned_through: 0,
             next_scan: Instant::now(),
             in_flight: None,
+            deferred: DeferredRecovery::default(),
         };
         Box::pin(futures_util::stream::try_unfold(
             recovery,
@@ -770,7 +780,8 @@ const RECOVERY_RETRY_MAX: Duration = Duration::from_secs(1);
 const RECOVERY_SCAN_INTERVAL: Duration = Duration::from_secs(1);
 
 struct InFlightReoffer {
-    candidate: DeliveryReoffer,
+    run: azami_formation::RunId,
+    delivery: DeliveryId,
     deadline: Instant,
     retry: Duration,
 }
@@ -789,6 +800,7 @@ struct DeliveryRecovery {
     scanned_through: i64,
     next_scan: Instant,
     in_flight: Option<InFlightReoffer>,
+    deferred: DeferredRecovery,
 }
 
 impl DeliveryRecovery {
@@ -830,25 +842,17 @@ impl DeliveryRecovery {
                     self.candidates.extend(candidates);
                 }
             }
-            if self.candidates.is_empty() {
-                if !self.wait_for_scan_or_observation().await {
-                    return Ok(None);
-                }
-                continue;
-            }
-
             // A Worker can finish without recording admission or an outcome.
             // Bound how long that Delivery can hold up others on this stream.
             if let Some(prior) = &mut self.in_flight
                 && self.connections.recovery_now() < prior.deadline
             {
-                let run = self
-                    .lifecycle
-                    .load_run(&prior.candidate.run)
-                    .await
-                    .map_err(|_| ConnectError::unavailable("Could not read pending Delivery"))?;
+                let run =
+                    self.lifecycle.load_run(&prior.run).await.map_err(|_| {
+                        ConnectError::unavailable("Could not read pending Delivery")
+                    })?;
                 if run.as_ref().is_some_and(|run| {
-                    run.delivery_reoffer_target(&prior.candidate.delivery)
+                    run.delivery_reoffer_target(&prior.delivery)
                         .is_some_and(|(_, generation)| generation == self.generation)
                 }) {
                     #[cfg(test)]
@@ -862,6 +866,19 @@ impl DeliveryRecovery {
                 }
             }
             self.in_flight = None;
+            if let Some(offer) = self.next_deferred_offer().await? {
+                return Ok(Some(offer));
+            }
+            if self
+                .connections
+                .recovery_check_pending(&self.node, &self.generation)
+                || self.candidates.is_empty()
+            {
+                if !self.wait_for_scan_or_observation().await {
+                    return Ok(None);
+                }
+                continue;
+            }
 
             // An inactive Event version is shared by all candidates. Wait for
             // activation with a read snapshot before attempting another write.
@@ -922,7 +939,7 @@ impl DeliveryRecovery {
                             .0
                             .strip_prefix("delivery:")
                             .expect("candidate has a recorded Assignment command");
-                        let offer = crate::run_commands::task_offer(
+                        let mut offer = crate::run_commands::task_offer(
                             &candidate.run,
                             command_id,
                             &task.id.0,
@@ -930,8 +947,19 @@ impl DeliveryRecovery {
                             destination,
                             task.summary,
                         );
+                        if let Some(run) =
+                            self.lifecycle.load_run(&candidate.run).await.map_err(|_| {
+                                ConnectError::unavailable("Could not read original Message")
+                            })?
+                            && let Some(root) = run.delivery_root(&candidate.delivery)
+                            && let Some(command) = root.0.strip_prefix("delivery:")
+                        {
+                            offer.message.get_or_insert_default().message_id =
+                                format!("message:{command}");
+                        }
                         self.in_flight = Some(InFlightReoffer {
-                            candidate,
+                            run: candidate.run.clone(),
+                            delivery: candidate.delivery.clone(),
                             deadline: self.connections.recovery_now() + self.admission_wait,
                             retry: RECOVERY_RETRY_INITIAL,
                         });

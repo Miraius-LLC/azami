@@ -76,3 +76,6 @@ pub const MEMBER_IDENTITY_CAPABILITY: &str = "worker.member_identity";
 
 /// Minimal deployment pane inventory authorized by a current Member seat.
 pub const MEMBER_PANE_LIST_CAPABILITY: &str = "formation.member-pane-list";
+
+/// Read-only native readiness checks and linked deferred Delivery successors.
+pub const WORKER_DELIVERY_RECOVERY_CAPABILITY: &str = "worker.delivery_recovery";

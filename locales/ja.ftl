@@ -95,6 +95,16 @@ cli-receipt-source = { $source ->
 cli-delivery-receipt = Delivery { $delivery } の Receipt { $event } は { cli-receipt-stage }（{ cli-receipt-source }）です。
 cli-status-late-receipt = Delivery { $delivery } の Receipt { $event } は Run 終了後に記録されました。{ cli-receipt-stage }（{ cli-receipt-source }）。
 cli-delivery-reason = { $reason ->
+    [input_outcome_unknown] 入力結果が不明です
+    [invalid_identity] 元の Delivery の識別枠が無効です
+    [unsupported_runtime] このランタイムには対応するネイティブ経路がありません
+    [native_route_unavailable] ネイティブの届け先を一時的に利用できません
+    [checking_native_route] 入力せずネイティブ経路を確認しています
+    [task_or_destination_changed] Task または届け先の状態が変わり、自動復旧できません
+    [non_submission_unproven] 未入力を証明できていません
+    [awaiting_handoff] 引き渡しの証拠を待っています
+    [receipt_recorded] 一致する引き渡しの証拠を記録しました
+    [recovery_unavailable] 必要な Worker または Ledger reader の対応がありません
     [handoff_outcome_unknown] 引き渡し結果が不明です
     [worker_unavailable] Worker を利用できません
     [binding_changed] 配席の紐付けが変わりました
@@ -428,3 +438,13 @@ cli-service-codex = Codex の場所（保存済みの service 環境）
 cli-service-saved-path = 保存済みの PATH を使います。変更するには azami worker uninstall の後、使いたい端末で azami worker install を実行してください。
 cli-service-codex-unavailable = 保存済み PATH に利用できる Codex queue コマンドがありません。登録は続けられますが、Codex の窓へは届きません。codex と必要な実行ファイルを PATH で使えるようにして、azami worker uninstall、azami worker install を実行してください。
 cli-service-minimal-path = 保存済み PATH はシステムのディレクトリだけです。それ以外の場所のツールを使うには、azami worker uninstall の後、使いたい端末で azami worker install を実行してください。
+
+cli-delivery-recovery = Task { $task }: Delivery { $delivery }、試行 { $attempt }: { $state ->
+    [waiting] 自動復旧を待っています
+    [retrying] 届け直し中です。入力結果はまだ確認できていません
+    [recovered] 引き渡しの証拠を記録しました
+    [blocked] 自動復旧できません。理由を確認し、inbox で元の Task を読んでください
+    [uncertain] 入力結果が不明です。再送せず、元の証拠を確認してください
+   *[stopped] 自動復旧を停止しました
+    }。理由: { cli-delivery-reason }（{ $reason }）。次回確認（Unix ms、— は予定なし）: { $next }。
+cli-recovery-more-in-inbox = 続きの復旧状況は、ページ分割された inbox で確認できます。
