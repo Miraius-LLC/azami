@@ -1,0 +1,6 @@
+      - name: Publish or resume the immutable candidate
+        if: contains(github.ref_name, '-rc.')
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_COMMIT: ${{ github.sha }}
+        run: bash .config/release/publish-candidate.sh dist-manifest.json artifacts

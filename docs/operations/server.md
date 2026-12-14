@@ -431,6 +431,8 @@ checkout. Run the following from the repository root.
   docker buildx build --platform linux/amd64 --load \
     --file apps/azami/Dockerfile \
     --label "org.opencontainers.image.revision=$revision" \
+    --build-arg "AZAMI_BUILD_COMMIT=$revision" \
+    --build-arg AZAMI_BUILD_SOURCE_STATE=clean \
     --tag "$image_tag" .
   docker image inspect --format \
     '{{.Id}} {{.Os}}/{{.Architecture}} {{.Config.User}} {{index .Config.Labels "org.opencontainers.image.revision"}}' \
@@ -463,6 +465,9 @@ sha256sum --check azami-server.tar.sha256 &&
 
 Verify the loaded image ID and commit against the deployment record,
 and verify that the output includes `linux/amd64` and `10001:10001`.
+For a development build, also confirm that the executable reports the same
+commit with `docker run --rm --pull=never --entrypoint azami IMAGE_ID --version`.
+A stable version prints only its version number.
 Set `image_id` to the verified image ID, including the `sha256:` prefix.
 Set `config_path` and `tls_dir` to the absolute paths prepared above.
 Set `api_host` to the host IP reachable by authorized clients and

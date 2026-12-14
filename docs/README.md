@@ -10,6 +10,7 @@
 | Upgrade the command set from v0.0.2 | [Coordinated v0.0.3 upgrade](operations/upgrade-v0-0-3.md) |
 | Deploy and operate a server | [Server deployment](operations/server.md) |
 | Set up, inspect, or migrate configuration files | [Configuration files](configuration.md) |
+| Discover my Run, Member, and Role | [Current Member seats](member-current.md) |
 | Make a contribution | [Contributing](../CONTRIBUTING.md) |
 | Write a Formation file | [Formation file guide](formation-file.md) |
 | Install or remove agent receipt hooks | [Delivery receipt hooks](architecture/agent-and-shell-integration.md#delivery-receipt-hooks) |

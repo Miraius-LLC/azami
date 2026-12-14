@@ -7,7 +7,7 @@ disable-model-invocation: true
 
 # Coordinate an Azami Run
 
-Use this guide when explicitly selected or read through `azami skills show coordinator`, for an active Run where you are the seated coordinator. Confirm supplied IDs with `azami run status` and explicit `--run` and `--as-member` selectors. Ask the user if IDs are unclear. Verify the coordinator Role from the Run definition; never infer authority from its name. If unclear, ask. Recipients use azami-member. Never search for Operator tokens or use Operator credentials as a fallback.
+Use this guide when explicitly selected or read through `azami skills show coordinator`, for an active Run where you are the seated coordinator. Confirm your Run, Member and Role with `azami member current`. Select multiple seats explicitly; if none are found, ask the Operator or coordinator to seat this agent before continuing. Verify the coordinator Role from the Run definition; never infer authority from its name. Recipients use azami-member. Never search for Operator tokens or use Operator credentials as a fallback.
 
 If Azami is unavailable, ask the user in this conversation.
 
@@ -17,7 +17,7 @@ Read `azami run status` with Run and Member selectors and inspect inbox before a
 
 Write courteously; name the work, location and acceptance. When useful, acknowledge one specific strength of the previous work supported by its report or reviewed evidence; never invent praise.
 
-Example: “Your report identified the failing check. Could you review the parser? Please report defects with file references, or confirm none; no edits are needed.”
+Example: “Could you review the parser? Please report defects with file references, or confirm none; no edits are needed.”
 
 Check installed help. Replace bracketed values; this review example grants no edits.
 

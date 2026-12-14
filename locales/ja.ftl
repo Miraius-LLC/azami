@@ -224,7 +224,7 @@ cli-error-client-worker-pairing-revoked = Worker のペアリング入力は失�
 cli-error-client-worker-pairing-scope-mismatch = Worker 用に発行されたペアリング入力を使ってください。
 cli-error-client-protocol-incompatible = サーバーとクライアントが互換性のあるプロトコルを選べませんでした。両方のバージョンを確認し、元の導入経路で更新してください。Homebrew の formula を更新するか、配布アーカイブを入れ替えるか、互換性のあるソースのタグから再ビルドしてください。
 cli-error-client-server-error-unknown = サーバーが未認識のエラーを返しました。
-cli-error-client-member-credential-rejected = サーバーが Member token を拒否しました。Worker でセッションの結び付きを検証し、復旧してください。
+cli-error-client-member-credential-rejected = Member の席を確認できませんでした。Worker の接続とセッションの結び付きを確認し、azami member current で再確認してください。
 
 cli-run-status = Run { $run }（{ $formation }）は { $ended ->
     [true] 終了済み
@@ -357,6 +357,12 @@ cli-command-check-ready = ループバックの readiness を確認して終了�
 cli-command-install-hooks = Claude Code と Codex に Delivery の Receipt を記録するフックをインストールします。
 
 cli-command-create = Member に範囲を決めた Task を割り当てます。
+
+cli-command-member = 自分の現在のMember席を確認します。
+cli-command-current = 現在のローカルペインの有効な席を調べます。
+cli-member-current-empty = 有効な席がありません。Operatorまたは司令塔にこのagentの配席を依頼し、azami member current で再確認してください。Operatorのtokenを取得しないでください。
+cli-member-current-one = 有効な席が1つあります。表示されたstatusコマンドで確認してください。後続の操作では席を再検証します。
+cli-member-current-many = 有効な席が複数あります。次の操作ではRunとMemberを明示して選んでください。席は自動選択していません。
 cli-error-service-recovery-required = ファイルを { $path } に残しました。安全な削除または復元を完了できませんでした。残したファイルと元の場所を確認してからやり直してください。
 
 cli-service-retained = 退避して残したファイル

@@ -53,8 +53,8 @@ is executed by this proposal.
 | release.yml:279-291 | manifest announcement_is_prerelease supplies gh --prerelease; no explicit --latest=false | Assert plan and final manifest agree with RC classification; create as prerelease and explicitly not latest; assert public metadata afterward |
 | release.yml:293-305; homebrew-bump.yml stable-tag step | custom publish skips prerelease by default; inner stable regex and plan check reject RC even if called | Retain both guards, publish-prereleases=false and force-latest=false; no RC formula or tap mutation |
 | Cargo.toml:62; release-distribution spec | installers=[]; no Azami shell installer exists. release.yml curl installer installs dist itself | Preserve no shell assets. Do not document a fictional Azami curl installer; stable users get no new installer channel |
-| server-image-check.yml:9-47 | RC matches push glob and validation regex; tag must equal Cargo version; local amd64 build/smoke, no push | Limit accepted publication versions to stable/numbered RC; verify lock equality and candidate version metadata; check is not publication approval |
-| server-image-publish.yml:3-90 | Manual default-branch dispatch only; publish input, enable variable, first attempt and environment approval required; pushes exact tag only | Add fail-closed existing-tag digest/provenance check (matching=no-op, different=next RC, unknown=stop); preserve approval gates; RC reference v0.0.3-rc.N plus digest only; never latest, floating rc, major or minor tags |
+| server-image-check.yml:9-47 | RC matches push glob and validation regex; tag must equal Cargo version; local amd64 build/smoke, no push | Exclude RC push/dispatch/call before image jobs; stable behavior unchanged |
+| server-image-publish.yml:3-90 | Manual default-branch dispatch only; publish input, enable variable, first attempt and environment approval required; pushes exact tag only | Exclude RC dispatch before the check job; preserve the existing stable publication flow |
 | build-identity release.yml:63-68 (member-6) | New pre-host require-release-version guard accepts stable only and rejects RC | Extend its classification, do not remove/bypass/move guard; coordinate generated-workflow source and regeneration assertions |
 
 Primary sources inspected (in addition to repository source):
@@ -83,9 +83,7 @@ Linux uses `azami-x86_64-unknown-linux-gnu.tar.xz` and `sha256sum -c`.
 Follow [direct installation](../../../docs/release.md) for archive layout;
 record `--version` and commit provenance before any replacement.
 Do not overwrite Homebrew-managed files. `brew upgrade` remains stable-only.
-For an approved published image, select the exact RC tag and recorded digest
-using [container operations](../../../docs/operations/server.md#replace-a-container-or-switch-to-a-published-image).
-No RC image is implied to exist until its separately approved push succeeds.
+RC images are not published. Build locally from the exact commit if needed.
 
 ### Maintainer walkthrough (future procedure, not executed)
 
@@ -134,12 +132,11 @@ path until the external release helper's RC support is verified.
    git push origin refs/tags/v0.0.3-rc.1
    ```
 
-   In GitHub Actions, inspect **Release** and **Check server image** for that
-   tag. In Releases, verify the candidate's prerelease flag and complete
+   In GitHub Actions, inspect **Release** for that tag and confirm image jobs are excluded. In Releases, verify the candidate's prerelease flag and complete
    archives/checksums/attestations; verify the existing stable latest and tap
-   remain unchanged. Do not assume a green image check published an image.
-5. If an RC image is wanted, follow [the separate image procedure](#optional-image-publication) below.
-6. Install the exact archive or approved image as described above, perform
+   remain unchanged. No RC image is published.
+5. Do not dispatch image workflows for an RC. If needed, build locally from its exact commit.
+6. Install the exact archive or locally built image as described above, perform
    the coordinated backup/replacement procedure below, and exercise daily
    work on the RC. Record version/commit, dates, results and unresolved issues.
    Use the next RC number for fixes and repeat affected checks.
@@ -154,38 +151,14 @@ path until the external release helper's RC support is verified.
    version `0.0.4-dev` with matching lock entries and normal review; no tag.
    If any step fails, use the recovery table rather than advancing the version.
 
-### Optional image publication
+### RC images are not published
 
-After the candidate tag exists, open **Publish server image → Run workflow**
-on the default branch, enter `v0.0.3-rc.1` and leave publish false for a
-check-only run. For a separately authorized push, use a fresh dispatch with
-publish true and approve the server-image-publish environment prompt. Missing
-enablement or approval means unavailable, not permission to bypass a gate.
-Record the returned registry digest and confirm no latest tag was written.
-
-The current workflow pushes the tag unconditionally; a fresh approved dispatch
-can replace its contents. Approval and first-attempt checks do not prevent this.
-Add a fail-closed check at the publish entry, under the existing serialized
-publication concurrency, before any push:
-
-- If the exact tag is provably absent, publish the verified artifact and record
-  its registry manifest digest and provenance.
-- If it exists, verify its manifest digest and artifact provenance against the
-  approved checked artifact (including commit, version and platform). If they
-  match, return the verified existing digest and succeed without any push.
-- If bytes differ, reject with next-RC guidance. The same source commit alone
-  is not sufficient: rebuilds can produce different bytes.
-- Authentication failures, timeouts, malformed registry responses, missing
-  provenance or an ambiguous absence result stop publication. Never interpret
-  these as an absent tag. Compare registry manifest digests, not Docker image IDs.
-
-Retain checked artifact/digest evidence so a lost push response can be reconciled.
-Recheck immediately before the write; all authorized publishers must use this
-serialized entry. If another writer can mutate the tag outside this boundary,
-stop until access is restricted or registry immutability is enforced; a simple
-check-then-push does not provide atomic protection against external writers.
-On rerun, existing verified bytes are a no-op; conflicting bytes require the next
-RC even with a new approval. Document this in the workflow's own entry contract.
+This release does not publish or validate RC images through the image workflows.
+Their existing stable-only publication process remains unchanged. Preventing
+external writers from replacing a registry tag requires controls outside this
+change; adding them is disproportionate to an opt-in candidate. Users needing
+an RC image may build it locally from the exact candidate commit. No registry
+image, digest or floating tag is promised for an RC.
 
 ### Ledger and configuration transitions
 
@@ -246,7 +219,7 @@ readiness and Worker smoke checks because their build identity changed.
 | Guard/plan/build before public assets | Fix source and use next RC if candidate content changes; retry only same immutable commit/inputs for transient failures |
 | Release exists or some assets uploaded | Inspect tag commit, prerelease/latest flags, complete asset names/digests and run records before retry. Existing gh release create is not idempotent. Complete only verified missing steps from retained matching artifacts; never overwrite public bytes with a rebuild under the same tag |
 | Wrong metadata or corrupt/public candidate | Stop promotion, mark candidate withdrawn with reason, leave audit history, publish corrected next RC. Restore stable channel pointers if accidentally changed only after verifying prior values |
-| Image pushed but digest capture failed | Apply the publish-entry existing-tag check: return the verified matching digest without pushing; stop on unknown state or conflicting bytes. Conflicting bytes require next RC. Existing first-attempt gate requires a new approved dispatch, not rerun of publish job |
+| RC image requested | Unsupported; build locally from the exact commit. Stable image recovery remains unchanged. |
 | Homebrew or stable publication later fails | RC never invokes tap updates. Stable recovery follows release guide's verified asset/formula procedure; do not silently declare all channels complete |
 
 An absent API response does not prove nothing was published. Keep immutable

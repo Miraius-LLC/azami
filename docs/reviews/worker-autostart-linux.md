@@ -119,3 +119,27 @@ No live service, configuration, push or push dry-run was touched.
 Final `mise run check`: exit 0, 734 passed, 36 skipped; strict OpenSpec:
 42 passed. `git diff --check` passed. The Linux-only verifier is excluded by
 platform configuration on this host, not included in the 734 executed tests.
+
+## Disposable-account procedure and release-candidate integration
+
+Merged `8557cd0` from the release-candidate implementation, including its
+server-image changes. Resolved only the TODO progress wording to retain the
+Linux implementation/real-acceptance distinction.
+
+Replaced the remaining acceptance list with commands and expected results
+for a new, guarded disposable Linux account: explicitly start that UID's user
+manager/bus without linger, launch a test-only Herdr and local server, enroll,
+install/status/repeat/stop/restart, inject startup failure and TERM refusal,
+then verify retained files and remove the test account/tools. A fixture-ready
+PID file prevents testing SIGTERM before the ignore handler is installed.
+Startup-failure checks use the settled state, allowing a short-lived PID to
+have been observed by start. Fault modes never edit the owned unit/manifest.
+All lifecycle and deliberate SIGKILL cleanup commands target only that fresh
+UID's user bus; the ordinary user's service and linger are never addressed.
+
+The procedure is explicitly unexecuted on macOS. Syntax-only checks passed
+for all 17 shell blocks and both Python blocks; no block was executed.
+Integrated `mise run check`: exit 0, 741 passed, 36 skipped; strict OpenSpec
+validation: 42 passed. `git diff --check` passed. Linux runtime/verifier,
+login/reboot, actual fixture lifecycle, ignored LaunchAgent/PostgreSQL checks
+remain unexecuted. No push/dry-run or live configuration/service mutation.

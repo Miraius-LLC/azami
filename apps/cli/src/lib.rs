@@ -8,6 +8,7 @@ mod formation;
 pub mod formation_picker;
 mod help;
 mod hook_settings;
+pub mod member_current;
 mod output;
 mod pane_readiness;
 mod presentation;
@@ -73,6 +74,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 pub enum Command {
+    /// Discover the current local Member seats.
+    #[command(subcommand)]
+    Member(member_current::MemberCommand),
     /// Create Tasks, read reports, cancel work, or accept results.
     #[command(subcommand)]
     Task(TaskCommand),
@@ -853,6 +857,11 @@ mod noun_command_tests {
             )
             .unwrap()
         };
+        // The context has no Git metadata; without these the build is "unknown".
+        let (before_build, _) = dockerfile.split_once("RUN cargo build").unwrap();
+        for input in ["AZAMI_BUILD_COMMIT", "AZAMI_BUILD_SOURCE_STATE"] {
+            assert!(before_build.contains(&format!("ARG {input}\n")), "{input}");
+        }
         let entry = instruction("ENTRYPOINT ");
         assert_eq!(entry, ["azami", "server"]);
         let default = instruction("CMD ");

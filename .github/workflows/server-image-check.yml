@@ -8,7 +8,7 @@ on:
         required: true
         type: string
   push:
-    tags: ['v[0-9]*.[0-9]*.[0-9]*']
+    tags: ['v[0-9]*.[0-9]*.[0-9]*', '!v*-*']
   workflow_call:
     inputs:
       tag:
@@ -27,6 +27,7 @@ defaults:
 
 jobs:
   check:
+    if: ${{ !contains(inputs.tag || github.ref_name, '-') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -55,6 +56,8 @@ jobs:
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$(git rev-parse HEAD)" \
             --label "org.opencontainers.image.version=$RELEASE_TAG" \
+            --build-arg "AZAMI_BUILD_COMMIT=$(git rev-parse HEAD)" \
+            --build-arg AZAMI_BUILD_SOURCE_STATE=clean \
             --tag azami-server:checked .
           test "$(docker image inspect --format '{{.Os}}/{{.Architecture}} {{.Config.User}}' azami-server:checked)" = 'linux/amd64 10001:10001'
 

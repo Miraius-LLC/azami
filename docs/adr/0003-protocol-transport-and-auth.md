@@ -126,5 +126,6 @@ Clients reject peers without the capability as `client_protocol_incompatible`
 without sending the new RPC. Failures never fall back to Operator credentials.
 Discovery is point-in-time information, not authority: subsequent Member
 commands still perform normal preparation, local verification, credential
-exchange and current-seat authorization. The internal API does not by itself
-make the planned `azami member current` command available.
+exchange and current-seat authorization. The CLI exposes this read through
+[`azami member current`](../member-current.md), with explicit per-seat next
+commands and no automatic actor selection.

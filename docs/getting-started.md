@@ -300,7 +300,10 @@ azami --json task create --run "$run_id" --as-member coordinator \
 
 Keep the returned `result.task_id` exactly as printed. Do not create a
 second Task to retrieve a lost result; follow uncertain-outcome recovery.
-The Task is delivered to `work-pane` (Member `assignee`). There, replace
+The Task is delivered to `work-pane` (Member `assignee`). In that pane, run
+`azami member current` to verify the received Run and Member. If no seat is
+found, ask the coordinator to seat the agent; if several appear, select the
+matching seat explicitly. See [Member discovery](member-current.md). Then replace
 both ID placeholders with the received IDs, read the scope, do the work,
 and report through stdin. **Do not run the report example unchanged:**
 replace the bracketed body with the actual result and checks.
