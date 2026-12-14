@@ -19,11 +19,12 @@ organization as one verified candidate, before dependent work. Before
 releasing v0.0.3, the maintainer must use builds from `develop` in daily
 work and confirm that the shipping workflow works in practice.
 
-- [ ] Complete [identify-prerelease-builds](openspec/changes/identify-prerelease-builds/proposal.md).
-  Close when `develop` reports `0.0.3-dev` with its commit and source
-  state, server and Worker startup logs identify the running build, and
-  the release workflow rejects a development version before publishing.
-  Release candidate support follows in its own change.
+- [ ] Complete [publish-release-candidates](openspec/changes/publish-release-candidates/proposal.md).
+  Close when numbered RCs are explicit opt-in prereleases, stable Homebrew and
+  default/latest channels remain unchanged, partial publication is recoverable,
+  and candidate records require daily-use acceptance plus tested upgrade and
+  honest rollback limits. Preserve identify-prerelease-builds' dev guard.
+
 - [ ] Complete [rename-assignment-to-task](openspec/changes/rename-assignment-to-task/proposal.md).
   Close when Task terminology, `--task`, public JSON/error names, and new
   Task IDs switch together while existing Ledger data, wire contracts,
