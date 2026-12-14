@@ -1,0 +1,171 @@
+## Purpose
+
+Provide an explicit owned boot/session service lifecycle for Azami server and Worker without taking over custom deployments or deleting deployment state.
+
+## ADDED Requirements
+
+### Requirement: Expose independently shippable service actions
+
+The CLI SHALL expose server install, status, restart and uninstall under Advanced, on Linux first, macOS second, then Worker actions as stage three. Existing foreground start and server check-ready SHALL retain their contracts. Help SHALL NOT advertise unsupported platform or Worker actions.
+
+#### Scenario: Install only the server stage
+
+- **WHEN** only the server stage is shipped
+- **THEN** all server lifecycle actions work without Worker service support
+- **AND** hooks installation remains a separate operation
+
+### Requirement: Own only explicit service registration
+
+Server installation SHALL default to Linux user units with linger or macOS LaunchDaemons running as the installing non-root user. --at-login SHALL select session scope explicitly. Worker SHALL remain session-scoped. Installation SHALL reject foreign or edited definitions and keep identical installs idempotent. Privileged macOS OS actions SHALL be shown for user execution, never sudo of the entire Azami CLI.
+
+#### Scenario: Missing manager or conflicting definition
+
+- **WHEN** the user manager is unavailable or a service definition cannot be verified as unchanged and owned
+- **THEN** the operation fails with actionable typed guidance without replacing files or stopping foreign processes
+
+#### Scenario: Repeat installation
+
+- **WHEN** an identical owned service is already installed
+- **THEN** install reports its current state without restarting it
+
+### Requirement: Preserve deployment configuration and path meaning
+
+Install SHALL resolve config, executable and working-directory defaults with optional overrides, display all three before changes, and preserve relative SQLite resolution. Ambiguous paths SHALL fail with the needed override before creating data. It SHALL reject unsafe configuration permissions and exclude secrets and inherited application overrides from generated service definitions. It SHALL NOT migrate, relocate or delete deployment data.
+
+#### Scenario: Install a relative SQLite deployment
+
+- **WHEN** a protected configuration uses a relative SQLite URL
+- **THEN** service launch resolves it against the installed working directory just as the foreground deployment does
+- **AND** unit/plist and ownership metadata contain no token or database URL
+
+### Requirement: Bound recovery and distinguish readiness
+
+Linux managed server launches SHALL exclude typed port, migration and configuration exit codes from restart and bound other failure restarts to four starts per 300 seconds with a five-second delay. No prior-readiness gate SHALL apply. macOS SHALL start at boot without automatic respawn in stage two. Status SHALL distinguish registration, process, readiness and platform recovery limits. Explicit migration SHALL remain a user action.
+
+#### Scenario: Port collision or migration requirement
+
+- **WHEN** the server exits because a port is occupied or migration/configuration needs intervention
+- **THEN** it remains failed without a restart loop
+- **AND** the existing listener is untouched and recovery requires deliberate user action
+
+### Requirement: Preserve graceful shutdown and data
+
+Restart/uninstall SHALL request graceful termination and confirm exit before starting a replacement or completing removal. On stop timeout they SHALL report uncertainty without requesting force-kill escalation. Uninstall SHALL remove only verified owned registration and retain config, Ledger, credentials and logs.
+
+#### Scenario: Stop while a write is in flight
+
+- **WHEN** the owned server is stopped during a write
+- **THEN** the existing drain and transaction contracts apply
+- **AND** verification finds committed or rolled-back data, not a partially applied write
+- **AND** a timeout starts no replacement and does not claim removal succeeded
+
+### Requirement: Retain executable intent and running identity
+
+Service launch SHALL use the explicitly selected absolute executable entry without freezing a symlink target or falling back to PATH. Status SHALL distinguish selected-file identity from running-build evidence tied to the process instance, showing unknown when evidence is unavailable. Binary updates SHALL require deliberate restart or reinstall.
+
+#### Scenario: Replace the selected binary
+
+- **WHEN** an installed executable entry now selects a newer build while the old process is running
+- **THEN** status does not label that process with the new file's version
+- **AND** restart verifies the old process exited before starting the selected build
+
+### Requirement: Keep Worker setup separate
+
+Worker installation SHALL reuse existing enrollment, protected credential storage and explicitly configured provider/runtime paths without installing hooks, starting providers or discovering credentials from arbitrary shell environments. User startup SHALL require no manual environment exports after setup.
+
+#### Scenario: Provider appears after login
+
+- **WHEN** the installed Worker starts before its configured provider is available
+- **THEN** status reports disconnected or unknown rather than ready
+- **AND** existing reconnect behavior can connect when the provider becomes available without re-enrollment
+
+### Requirement: Persist the verified Worker provider endpoint
+
+When creating or recreating registration without a socket flag, install SHALL resolve in order: `AZAMI_WORKER_PROVIDER_SOCKET`, config `worker.provider_socket`, `HERDR_SOCKET_PATH`, then the existing default. It SHALL preserve relative path meaning, verify running Herdr with a read-only request, preview the absolute path and source, and save that non-secret path in the owned registration. Later launches SHALL use it without environment exports or secret capture.
+
+#### Scenario: Named session survives a new login environment
+
+- **WHEN** installation selects and verifies the socket of a named Herdr session
+- **THEN** the preview identifies that endpoint and the registration saves its path
+- **AND** after logout and login with neither socket environment variable exported, the Worker connects to that same session using the saved path
+
+#### Scenario: No usable unambiguous endpoint
+
+- **WHEN** creating or recreating registration and no endpoint is found, the selected endpoint is stale or not Herdr, verification times out, or multiple candidates cannot be disambiguated by existing precedence
+- **THEN** install fails before registration and explains selection through the existing environment/configuration settings and retrying install
+- **AND** it does not choose an arbitrary session or fall back from an unavailable higher-priority selection
+
+#### Scenario: Repeat installation while Herdr is stopped
+
+- **WHEN** an identical owned registration already exists and Herdr is stopped
+- **THEN** install leaves the registration unchanged and reports its current waiting/unavailable state without requiring live Herdr verification
+
+#### Scenario: Connection wait expires after registration
+
+- **WHEN** live verification succeeded and registration completed but the subsequent connection wait times out
+- **THEN** install retains the owned registration and reports registered/waiting rather than connected
+- **AND** this is distinct from verification failure before registration, which writes no registration
+
+### Requirement: Wait and reconnect at the saved provider path
+
+After installation the Worker SHALL wait and retry with backoff until Herdr becomes available at the saved path or the Worker is stopped. It SHALL reconnect after Herdr restarts at that path, without re-enrollment. Status SHALL expose the saved path and provider availability separately from server connection, and SHALL NOT silently switch endpoints.
+
+#### Scenario: Herdr starts after the Worker
+
+- **WHEN** a new login starts the Worker before Herdr
+- **THEN** the Worker remains waiting without a busy loop or manager crash loop
+- **AND** it connects when Herdr starts at the saved path without manual environment exports
+
+#### Scenario: Herdr restarts at the same path
+
+- **WHEN** the connected Herdr session stops and restarts at the saved socket path
+- **THEN** the Worker reconnects without reinstalling the service or changing credentials
+
+#### Scenario: Herdr moves to a different path
+
+- **WHEN** Herdr now listens at another path and the saved endpoint is unavailable
+- **THEN** status shows the saved path and unavailable provider, without claiming a connection failure proves a path change
+- **AND** it explains restoring the saved path or selecting the new endpoint and running `azami worker uninstall` followed by `azami worker install`, preserving enrollment and receipts
+- **AND** it does not select the new endpoint automatically
+
+### Requirement: Establish and report boot persistence
+
+Install SHALL preview and attempt self-linger without interactive authorization on Linux, stopping with explicit guidance if host policy requires authentication. It SHALL NOT change another user's linger or disable linger on uninstall. Status SHALL report requested scope, effective boot startup, login requirement and linger, using unknown when unavailable. macOS SHALL expose pre-login storage and Keychain limits.
+
+#### Scenario: Self-linger is authorized
+
+- **WHEN** Linux host policy allows the caller to enable their own linger
+- **THEN** install enables and verifies it and registers the user service for boot startup without a login
+
+#### Scenario: Administrator action is required
+
+- **WHEN** self-linger is denied or a macOS boot installation needs system-domain registration
+- **THEN** install reports the required user-run administrative steps without claiming installation success
+- **AND** it offers --at-login without silently selecting it
+
+#### Scenario: Avoid silently creating a different SQLite database
+
+- **WHEN** a relative SQLite target does not exist under the inferred working directory
+- **THEN** install stops before registration or database creation and requests --working-directory
+- **AND** choosing an explicit directory retains the ordinary server startup policy
+
+### Requirement: Reconcile partial registration and deliberate recovery
+
+Install/uninstall SHALL reconcile verified owned file-only, registration-only and manifest-only states without adopting unknown resources. Completed uninstall SHALL confirm process exit, manager-registration absence and definition-file absence. macOS SHALL use RunAtLoad for initial/boot/login activation and kickstart for a stopped loaded job. Explicit Linux restart SHALL reset only the owned unit's failed state and rate counter.
+
+#### Scenario: Finish interrupted removal
+
+- **WHEN** the manager job was unloaded but its owned definition remains
+- **THEN** uninstall removes the verified file or reports pending administrative action
+- **AND** success is withheld until file and registration are absent
+
+#### Scenario: Start a stopped registration
+
+- **WHEN** restart targets a verified loaded but stopped macOS job
+- **THEN** it kickstarts that domain and label without force-killing a process
+
+#### Scenario: Restart after rate exhaustion
+
+- **WHEN** a user explicitly restarts the owned Linux service after its start limit is hit
+- **THEN** only that unit's counter is reset before starting
+- **AND** automatic retries cannot reset the counter

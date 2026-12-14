@@ -170,3 +170,18 @@ synchronous diagnostic I/O remains a separate TODO with explicit completion
 criteria. The unused synchronous stalled-writer fixture and its release channel
 were removed; the permanently pending asynchronous sink and shutdown assertion
 remain.
+
+## Integration with d383211
+
+The merge retains foreground notices alongside the incoming pane-readiness,
+identity-discovery, pairing-interruption and build-identity implementations.
+The first combined workspace run exited 1 because the foreground PTY fixture
+assumed every JSON log was a connection event. The fixture now validates one
+startup build-identity record separately (including role, PID, build metadata,
+field set and ordering), then retains all connection, terminal-gate and JSON
+assertions. No production startup record or feature test was removed.
+
+`git diff d383211 --check` passed for this feature's integration delta. A check
+of the entire merge relative to its first parent also reports pre-existing
+trailing whitespace imported in the Formation verification record and the
+v0.0.2 capture patch; the historical fixture was preserved unchanged.

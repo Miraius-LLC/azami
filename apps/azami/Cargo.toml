@@ -20,6 +20,7 @@ azami-plugin-herdr.workspace = true
 azami-server.workspace = true
 azami-worker = { path = "../worker" }
 secrecy.workspace = true
+zeroize = "1"
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

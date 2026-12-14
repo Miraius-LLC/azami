@@ -1,6 +1,13 @@
 #!/bin/sh
 set -eu
 
+# Hooks export repository-local Git variables. Checks create disposable repositories
+# and must discover the checkout from their working directory instead.
+local_git_vars=$(git rev-parse --local-env-vars)
+for name in $local_git_vars; do
+    unset "$name"
+done
+
 push_refs=$(cat)
 branch_update=false
 while read -r _local_ref object remote_ref _remote_object; do

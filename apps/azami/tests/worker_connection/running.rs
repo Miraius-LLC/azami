@@ -218,11 +218,27 @@ async fn foreground_notices_use_both_output_terminals_and_preserve_diagnostics_a
             let out = stdout.text();
             let err = stderr.text();
             assert_eq!(out, if json { "{\"result\":null}\n" } else { "" });
+            let mut identities = 0;
             let mut diagnostic_events = Vec::new();
             let mut human = Vec::new();
             for line in err.lines() {
                 if line.starts_with('{') {
                     let record: serde_json::Value = serde_json::from_str(line).unwrap();
+                    if record["event"] == "build_identity" {
+                        identities += 1;
+                        assert!(diagnostic_events.is_empty() && human.is_empty());
+                        assert_eq!(record["role"], "worker");
+                        assert_eq!(record["pid"], process.0.id());
+                        assert!(record["started_at_unix_ms"].is_u64());
+                        assert_eq!(record["version"], azami_cli::build_identity::VERSION);
+                        assert_eq!(record["commit"], azami_cli::build_identity::COMMIT);
+                        assert_eq!(
+                            record["source_state"],
+                            azami_cli::build_identity::SOURCE_STATE
+                        );
+                        assert_eq!(record.as_object().unwrap().len(), 7);
+                        continue;
+                    }
                     assert_eq!(record["level"], "info");
                     assert!(record["timestamp_unix_ms"].is_u64());
                     let event = record["event"].as_str().unwrap();
@@ -247,6 +263,7 @@ async fn foreground_notices_use_both_output_terminals_and_preserve_diagnostics_a
                     human.push(line);
                 }
             }
+            assert_eq!(identities, 1);
             for event in [
                 "worker_connection_lost",
                 "worker_reconnect_attempt",

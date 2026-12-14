@@ -2,7 +2,7 @@
 
 ## 1. Discover seats through the existing authority boundary
 
-- [ ] 1.1 Add the capability-gated Worker discovery request/response and
+- [x] 1.1 Add the capability-gated Worker discovery request/response and
   shared client read; regenerate committed bindings and verify generated
   output and old-peer capability rejection. Document the additive API in
   the protocol/authentication reference.
@@ -11,9 +11,12 @@
   binding checks around the read. Test zero/multiple matches, ended Runs,
   wrong Node, stale observations, replacement during lookup and complete
   results on SQLite and PostgreSQL; preserve stored data without migration.
-- [ ] 1.3 Compose existing provider observation, origin pinning and Worker
-  credentials with discovery and a final local recheck. Test spoofed pane
-  selectors without matching evidence, duplicate/absent panes, replacement,
+  Implementation and SQLite coverage are complete; PostgreSQL execution against
+  an explicitly disposable database remains outstanding.
+- [x] 1.3 Compose existing provider observation, origin pinning and Worker
+  credentials with discovery and a final local recheck. Test selected panes
+  without matching observation evidence and selection of another real pane
+  within the trusted OS user, duplicate/absent panes, replacement,
   revoked credentials, bounded failure and absence of credential output;
   document that discovery is point-in-time rather than command authority.
 

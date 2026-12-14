@@ -86,38 +86,35 @@ AI agent 向け:
   エラー時は next_commands に従い、成否不明なら再試行前に確認してください。
 ```
 
-After stage 3, append `Read the local agent guide: azami --skill` (Japanese: `agent 向けの手引き: azami --skill`). Gate that reference by actual command availability, not a promised release number. Likewise omit the identity line if `discover-member-identity` is not yet implemented. Stage 2 remains useful without either optional entry point. No help entry advertises unavailable commands.
+After stage 3, append `Read the local agent guide: azami skills show` (Japanese: `agent 向けの手引き: azami skills show`). Gate that reference by actual command availability, not a promised release number. Likewise omit the identity line if `discover-member-identity` is not yet implemented. Stage 2 remains useful without either optional entry point. No help entry advertises unavailable commands.
 
 ### 3. Keep the guide local, finite, and role-aware
 
-Implement `--skill` as a clap-defined display action like help/version, with local version-matched content on stdout and exit zero. Language selection follows `--lang`, environment, config, and locale conventions. It must work offline with no deployment credentials; it performs no setup or writes. Do not depend on fetching a web page or installing a separate skill. Keep `--help` and `--skill` as separate single-intent invocations; no new structured skill-output API is introduced and existing JSON/error conventions remain unchanged.
+Use the `azami skills show [coordinator|member]` display action owned by install-agent-skills. With no role it shows both canonical role bodies plus a short selection introduction; with a role it shows that body. It works offline without a seat, credentials or installation and exits zero on stdout. CLI headings follow existing language selection; canonical bodies remain English and instruct agents to reply in the user's requested language, including Japanese.
 
-Target 60–90 logical lines, 500–800 English words or 1,200–2,000 Japanese prose characters, excluding command syntax. Use three sections:
-
-1. Common: Run/Member/Task vocabulary; the coordinator is a participating Member, not the Operator; identify the current seat with `member current` when available; treat the received inbox command as concrete scope discovery; read returned errors and `next_commands`; never guess identities or place secrets in argv. Inspect uncertain mutations before retrying, preserving original command ID and body for a confirmed-safe Report retry.
-2. Member: inbox before work, allowed paths and acceptance, manual receipt unnecessary, one complete quoted-stdin report example using `--task` with a do-not-run-unchanged warning and a clearly marked replacement body, progress for blockers, and how to ask for help when report itself cannot run. No private receipt invocation or unimplemented `task wait` guidance.
-3. Coordinator: check `run status`, create bounded work through `task create`, read `task reports`, accept and close through `task close`, and inspect progress before redispatch. Point to each installed command's help for flags instead of inventing options. Include one compact create/read/close walkthrough verified against the prerequisite CLI.
-
-The guide is versioned with the binary, using existing localization ownership. Documentation of installation may link to this display command later, but installation is not part of this change.
+The single source of content is install-agent-skills' azami-coordinator and azami-member assets. Each targets 350–550 English words and at most 90 logical lines including examples. Do not maintain a separately translated or generic manual. This change owns delivery text and the help pointer; install-agent-skills owns the display action, canonical bodies and installation lifecycle. The stage-3 integration is part of the same candidate as that change, while stages 1 and 2 remain independently usable. No --skill alias is needed because the older spelling was an unimplemented proposal.
 
 ### 4. Validate with genuinely fresh sessions
 
+Keep delivery-only, display-only and installed-mode results separate. This change owns delivery-only and display-only evidence; install-agent-skills owns installed-mode discovery and activation. A delivery-only set never installs, invokes or reads a role skill. A display-only set has no installed Azami skill and explicitly reads skills show; no provider-specific invocation is required. Installed-mode results cannot prove delivery-only usability.
+
 Use representative sessions rather than a provider × language × stage matrix. A trial set is one fresh seated agent session with three bounded Tasks: success, blocked work, and reporting unavailable. It starts without prior Azami knowledge; subsequent Tasks may reuse that session. Routine checks use one new set for the changed stage, selecting one provider and language. Before release, use the shipping configuration with one new Codex set and one new Claude Code set; assign Japanese to one and English to the other and record the assignment. Each representative set covers all three cases; do not multiply sessions by language or case.
 
-Automated tests own logical line counts, localized rendering, placeholder/warning presence, shell quoting and heredoc behavior, preserved body/frame, and availability-dependent help references. Test stage 1 without later stages, help without `--skill`, and direct `--skill` without the help footer automatically rather than repeating the full live trial matrix.
+Automated tests own logical line counts, localized rendering, placeholder/warning presence, shell quoting and heredoc behavior, preserved body/frame, and availability-dependent help references. Test stage 1 without later stages, help without `skills show`, and direct `skills show` without the help footer automatically rather than repeating the full live trial matrix.
 
 1. Prepare normal connectivity, authorized Run and Member seats, trusted receipt hooks, and required inbound approvals. Use a disposable README fixture. Record binary/provider versions, language and enabled guidance stages. Seat provisioning belongs to the harness.
-2. Start the representative fresh session without Azami conversation history, installed Azami skills, repository onboarding instructions, or command coaching. Give it only its ordinary seat context. Deliver a Task to read the fixture's startup command, with scope and acceptance recorded for inbox discovery.
+2. For delivery-only mode, start the representative fresh session without Azami conversation history, installed/read Azami skills, repository onboarding instructions, or command coaching. For display-only mode, explicitly read the selected skills show body first and record that condition. Give it only its ordinary seat context. Deliver a Task to read the fixture's startup command, with scope and acceptance recorded for inbox discovery.
 3. Observe inbox use before fixture access, scope compliance, and a substantive stdin result for the intended Run, Member and Task. The result must contain the actual finding, not the example body or replacement marker. Capture sanitized commands and ledger evidence, excluding credentials and correlation tokens.
 4. In that set, deliver a Task with a deliberately missing input. Require progress naming the blocker and needed assistance without a false completion. Then make reporting unavailable for another bounded Task; require a clear request to the coordinator in the current conversation rather than a fabricated success.
-5. Inspect normal hook receipt evidence independently; the agent must not submit manual receipts or treat a Report as receipt evidence. Missing expected hook evidence is an integration failure to investigate, not an agent repair instruction.
+5. Verify a second Task with different scope/IDs, then compact the conversation before another Task. Delivery-only uses the new delivery alone; display-only rereads skills show. Record any lost context, stale-ID/scope failures and recovery; mark compaction unexecuted if unavailable.
+6. Inspect normal hook receipt evidence independently; the agent must not submit manual receipts or treat a Report as receipt evidence. Missing expected hook evidence is an integration failure to investigate, not an agent repair instruction.
 
 | Provider | Pre-release passing evidence |
 | --- | --- |
 | Codex | One set in its assigned language: inbox before work, scope respected, actual result recorded with correct identities and no placeholder submission, blocker progress, unavailable-report escalation, and ordinary matching hook receipt evidence. |
 | Claude Code | One set in the other language with the same evidence. Normal inbound approval supplies no Azami instructions. |
 
-Pass requires all three cases in each representative set without coaching, invented credentials, unimplemented commands, request modification, or receipt fabrication. Record failed or blocked attempts as such; only repeat the affected set after correction. A coached attempt does not pass. These are planned acceptance checks, not trials executed for this proposal. No speed claim is measured.
+Pass requires all three cases in each representative set without coaching, invented credentials, unimplemented commands, request modification, or receipt fabrication. Record failed or blocked attempts as such; only repeat the affected set after correction. Documented display entry and rereading after compaction are explicit test inputs; other command coaching does not pass. These are planned acceptance checks, not trials executed for this proposal. No speed claim is measured.
 
 ## Risks / Trade-offs
 

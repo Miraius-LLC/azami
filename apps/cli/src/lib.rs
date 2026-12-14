@@ -8,8 +8,10 @@ pub mod formation_picker;
 mod help;
 mod hook_settings;
 mod output;
+mod pane_readiness;
 mod presentation;
 mod seating_target;
+mod worker_pairing;
 mod worker_running;
 
 use std::{
@@ -30,9 +32,15 @@ pub use formation::{
 };
 pub use hook_settings::HookSettingsResult;
 pub use output::{SuccessReport, write_json};
+pub use worker_pairing::{worker_join_prompt, write_worker_pairing};
 pub use worker_running::{
     WorkerDisplay, WorkerDisplayEvent, WorkerNotice, worker_notices_enabled, write_worker_notice,
 };
+
+/// Identity embedded at compilation; source state covers build inputs only.
+pub mod build_identity {
+    include!(concat!(env!("OUT_DIR"), "/build_identity.rs"));
+}
 
 const JSON_OPTION: &str = "json";
 const HOOK_RECEIPT_COMMAND: &str = "hook-receipt";
@@ -45,7 +53,7 @@ pub fn quote_shell_word(value: &str) -> String {
 #[derive(Parser)]
 #[command(
     name = "azami",
-    version,
+    version = build_identity::DISPLAY_VERSION,
     about = "Coordinate coding agents in formations."
 )]
 struct Cli {

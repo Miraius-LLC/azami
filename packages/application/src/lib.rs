@@ -288,3 +288,22 @@ impl RunLifecycle {
         Ok(Some((Run::replay(&events)?, sequence)))
     }
 }
+
+impl RunLifecycle {
+    /// Discover active occupants for an authenticated Worker binding.
+    /// The server confirms its observation inside the consistent storage read.
+    ///
+    /// # Errors
+    /// Returns a storage, credential or binding failure without partial results.
+    pub async fn discover_member_seats(
+        &self,
+        binding: &SeatBinding,
+        origin: &str,
+        worker_digest: &[u8; 32],
+        confirm: impl FnOnce() -> Result<(), LedgerError> + Send,
+    ) -> Result<Vec<azami_storage::ActiveMemberSeat>, LedgerError> {
+        self.storage
+            .discover_member_seats(binding, origin, worker_digest, confirm)
+            .await
+    }
+}

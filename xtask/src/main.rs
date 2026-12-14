@@ -2,7 +2,13 @@
 
 mod decisions;
 mod figures;
+mod git_environment;
+#[cfg(test)]
+#[path = "../tests/support/git.rs"]
+mod git_test_support;
 mod release_version;
+mod release_workflow;
+mod trial;
 
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -71,6 +77,7 @@ fn main() -> ExitCode {
         args.next().as_deref(),
         args.next(),
     ) {
+        (Some("trial"), None, None, None) => trial::run(),
         (Some("check"), postgres @ (None | Some("--postgres")), None, None) => {
             let ok = (postgres.is_none() || check_postgres_test_targets())
                 && check_workspace()
@@ -102,6 +109,15 @@ fn main() -> ExitCode {
         ) => {
             let strict = command.as_deref() == Some("require-release-version");
             match release_version::check(tag, object, strict) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("{error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        (Some("release-workflow"), write @ (None | Some("--write")), None, None) => {
+            match release_workflow::run(workspace_root(), write.is_some()) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => {
                     eprintln!("{error}");
@@ -148,6 +164,8 @@ fn main() -> ExitCode {
         }
         _ => {
             eprintln!("usage: cargo xtask check [--postgres]");
+            eprintln!("       cargo xtask release-workflow [--write]");
+            eprintln!("       cargo xtask trial");
             eprintln!("       cargo xtask figures [--write]");
             eprintln!("       cargo xtask decisions [--write]");
             eprintln!("       cargo xtask check-release-version <tag> <object>");
@@ -235,6 +253,14 @@ const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
     (
         "azami-worker::observations",
         "measure_worker_snapshot_to_current",
+    ),
+    (
+        "xtask::bin/xtask",
+        "trial::local::late_stop_tests::late_stop_fixture",
+    ),
+    (
+        "xtask::bin/xtask",
+        "trial::local::late_stop_tests::late_stop_services",
     ),
 ];
 

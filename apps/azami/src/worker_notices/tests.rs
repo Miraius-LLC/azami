@@ -231,11 +231,11 @@ fn stalled_notice_writer_does_not_hold_transport_or_shutdown() {
     });
     entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
     let completed = done_rx.recv_timeout(Duration::from_millis(500)).is_ok();
-    thread.join().unwrap();
     assert!(
         completed,
         "stalled presentation prevented transport/shutdown completion"
     );
+    thread.join().unwrap();
 }
 
 impl NoticeSink for StalledWriter {

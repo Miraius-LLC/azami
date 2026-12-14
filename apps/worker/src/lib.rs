@@ -21,7 +21,8 @@ pub use delivery::{
 pub use delivery::{hook_receipts, native_input};
 pub use host::{ActiveHost, start_host};
 pub use member_credentials::{
-    MemberCredentialExchangeError, exchange_member_credential, request_member_credential,
+    MemberCredentialExchangeError, discover_member_seats, exchange_member_credential,
+    request_member_credential,
 };
 pub use observations::{WorkerObservations, verify_local_binding};
 

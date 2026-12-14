@@ -187,8 +187,9 @@ independently with the existing diagnostic and enrollment contracts.
 
 ## Risks / Trade-offs
 
-- Human notices and JSON logs share terminal stderr → keep records intact and
-  notices line-oriented, without cursor movement, ANSI requirements, or repainting.
+- Human notices and JSON logs share terminal stderr → preserve diagnostic content,
+  accepting truncated notice lines under terminal backpressure as described above;
+  use no cursor movement, ANSI requirements, or repainting.
 - A transport handshake alone is insufficient → announce success only after
   subscription and required local connection setup succeed.
 - Slow graceful shutdown could look stuck → keep one stopping notice, cancel

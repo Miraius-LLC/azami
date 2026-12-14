@@ -1,5 +1,47 @@
 # Development
 
+## Identify a development build
+
+`cargo build --locked --package azami` embeds the source commit and the
+state of its build inputs. `azami --version` reports, for example,
+`azami 0.0.3-dev (commit <full-sha>; source dirty)`. Stable releases retain
+the plain `azami 0.0.3` output.
+
+`clean` and `dirty` cover `apps`, `packages`, `domain`, `plugins`, `locales`,
+`xtask`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.cargo`, and
+`.config/clippy.toml`. Nonignored untracked inputs count as dirty;
+documentation-only edits do not. This describes the build inputs observed
+at compilation, not the current working directory when the binary runs.
+Cargo watches existing build inputs, Git index/HEAD/reflog/ref paths, and
+linked worktree `.git` files. Git discovery uses `--no-optional-locks`, so
+it does not refresh the watched index itself. The build helper also records
+its compile-time `CARGO_MANIFEST_DIR`, which invalidates a cached library
+build script when switching source checkouts with a shared target. Ordinary
+Cargo builds need no wrapper; unchanged inputs remain fresh. Normal Cargo
+mtime limits apply; preserving old timestamps or editing concurrently is
+not supported.
+
+Git-free builds succeed with `commit unknown; source unknown`. Automation
+can supply `AZAMI_BUILD_COMMIT` (a full hexadecimal SHA) and
+`AZAMI_BUILD_SOURCE_STATE` (`clean`, `dirty`, or `unknown`) at build time.
+These are explicit provenance assertions, not an attestation. A commit-only
+override keeps that commit with unknown state; a state-only override yields
+unknown for both. Invalid values stop compilation without echoing the value.
+Do not use these variables to hide local changes.
+
+### Incremental identity verification
+
+The CLI integration test `build_identity` exercises unchanged builds,
+commit-only changes, edit/revert, untracked input addition/deletion,
+documentation-only edits, index-only removal/restoration, linked `.git`
+removal, Git-free builds, and A/B/A checkouts sharing a target. The fixture
+uses a library build script consumed by a binary, matching the application.
+A preliminary missing-sentinel fixture was rejected: its second and third
+builds recompiled the executable despite unchanged generated content. The
+concrete-path fixture kept unchanged and documentation-only builds fresh
+and detected deletion through directory watching. These are correctness
+observations, not build-speed measurements.
+
 ## Set up and check a checkout
 
 Install Git, mise, rustup, and a native linker. From the root of a fresh Azami
@@ -21,6 +63,17 @@ After resolving a merge or cherry-pick conflict, stage the resolved files
 before continuing.
 For pushes that update a branch, the pre-push hook runs
 `mise run check:shared` once unless the push qualifies for the record-only skip.
+Before invoking checks, pre-push unsets every variable listed by
+`git rev-parse --local-env-vars`. Fixture Git and build commands also remove
+all inherited `GIT_*` variables and disable system/global Git configuration.
+Build identity and release helpers remove inherited `GIT_*` variables so
+Git discovers their intended working directory; ordinary on-disk Git
+configuration still applies to production commands. Regression tests point
+these variables only at disposable decoy repositories and compare all decoy
+files, including refs, index, objects, and configuration, before and after.
+Pre-commit's staged-file checks deliberately retain Git's index selection;
+they do not create repositories or run test fixtures. Formatting does not
+execute build scripts or tests.
 
 If Gitleaks flags a confirmed false positive, add a `gitleaks:allow` comment
 on the flagged line and stage the updated file before retrying the commit.
@@ -165,3 +218,82 @@ the base before the changes that modify it. See the
 3. Record the [outcome and evidence](experiments/README.md#record-improvement-decisions)
    in the trial record, and regenerate the indexes with
    `cargo xtask decisions --write` in the same change.
+
+## Try the current checkout in isolation
+
+On macOS or Linux, with the checkout prerequisites and `herdr` on PATH:
+
+```sh
+mise exec -- cargo xtask trial
+```
+
+Run from the checkout root. The command builds its current source (including
+local changes), starts a loopback SQLite server, checks readiness, enrolls and
+connects a Worker, creates a pane in a new named Herdr session, and verifies
+that the CLI lists that pane on the enrolled Node. It does not launch agents,
+install hooks, replace installed binaries, or operate the main Herdr session.
+
+Each invocation retains a private `/tmp/azt-*` directory with dedicated HOME,
+XDG config/data/state/cache/runtime, temporary files and build output. Runtime
+children receive only these paths, a system PATH, shell and locale settings;
+existing Azami/Herdr overrides and agent credentials are not inherited. Build
+children additionally use the installed Rust toolchain and share only the
+Cargo registry cache through a private Cargo home. Cargo runs offline and
+locked: populate missing public dependencies with the normal checkout build
+first. The build runs with the private work directory as cwd and selects the checkout
+with --manifest-path, so neither the checkout nor its ancestors supply Cargo
+configuration. Personal Cargo configuration, credential files, wrappers and
+remote compiler caches are not shared. This isolates the supported development flow;
+it is not a sandbox for untrusted source or build scripts.
+
+The command prints stage exits and a `result.json` path. The result contains
+HEAD, the observed dirty state, binary SHA-256, owned process IDs and cleanup
+results; it never includes raw child output, tokens or pairing values. Failed
+build output is withheld too: run the ordinary build separately for compiler
+diagnostics. Pairing uses a private PTY and stdin; Worker credentials remain in
+the private data directory, never in command arguments. Treat the retained
+directory as secret and remove it when no longer needed. Do not publish its
+contents wholesale. Files are private to the current user, not protected from
+other programs running as that same user.
+
+### Cleanup ownership and failures
+
+Completion, errors, Ctrl-C and SIGTERM stop process groups whose leaders are
+still our unreaped direct children. Status checks use `waitid(NOWAIT)`; only
+after TERM/KILL and final observation are children reaped. Further Ctrl-C does
+not abort cleanup. Process listings never authorize signals. Processes that
+escape those groups are not signalled by recorded PID: any still-observed
+candidates are reported in `cleanup.unverified_pids` and `remaining_pids`.
+This is bounded observation, not proof that arbitrary daemonized descendants
+were discovered. The supported Herdr flow relies on its server shutting down
+its pane sessions; the explicit integration test checks that behavior.
+
+Stage failures include a short `next_action` in `result.json`, pointing to
+readiness/enrollment documentation or installed Herdr help without publishing
+raw output. For cleanup failures, keep the directory and inspect current process
+parent/group, start time and executable location against the result's stage
+names and private paths. A recorded PID alone is not authority: it may have been
+reused. Do not paste it into kill. If ownership cannot be established, leave it
+alone and report the uncertainty. Inspect Herdr only with this trial's private
+HOME/XDG values and named session, never the main session. Do not remove session
+files while a corresponding process might still be live. Inspection or signal
+failures, or a missing session-removal confirmation, make the trial fail.
+SIGKILL and host failure cannot run cleanup.
+
+After successful process cleanup, the helper also removes the private Herdr
+session's saved state and verifies its socket is gone. Other retained trial
+artifacts remain private. To exercise interruption after all three services
+are live, run the explicit integration test (requires Herdr):
+
+```sh
+mise exec -- cargo test -p xtask late_stop_services -- --ignored --nocapture
+```
+
+This builds the candidate once and starts three independent private trials.
+Each child announces readiness only after the enrolled Node's pane is visible
+and server, Worker and Herdr are still alive. The controller then sends SIGINT,
+SIGTERM, or SIGINT followed by another SIGINT after cleanup announces that it
+has begun. No fixed startup sleep selects the interruption point. It checks
+exit 130/143/130, received signal counts, empty remaining-process lists, and
+removal of the session state and socket. This real-service test is ignored by
+the normal workspace check to avoid repeated builds and provider dependencies.

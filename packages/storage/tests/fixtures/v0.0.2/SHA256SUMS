@@ -1,0 +1,8 @@
+991e897ab222d528df1a56fce7ffc03dbd5e8facde56b806ee69ae96fd3e09e2  packages/storage/tests/fixtures/v0.0.2/events.jsonl
+871f8ecd9b6258c479a5b0ff95db5a60da5d56b2e46b9477035ceabe50e1702a  packages/storage/tests/fixtures/v0.0.2/ledger.sql
+cc3f5514f9d37f83e1cc255ae5ffecea3eaad444d6a34f18392efbd20bc498e0  packages/storage/tests/fixtures/v0.0.2/capture.patch
+c682bea99b8f6951a8a4e6dc377c85734159b66edde3ef77b4f80bcb43ceba81  packages/protocol/tests/fixtures/v0.0.2/create.bin
+5cc72a2b9b9ab93fe3886af325b5469bc1ea29c3a95bf2d186fb4e83ac681d0b  packages/protocol/tests/fixtures/v0.0.2/created.bin
+7894e7bbe238f3304ea2d3ef7273f8cf783ad15c6bb802edb00138aa05ea717a  packages/protocol/tests/fixtures/v0.0.2/formation.proto
+efbd1808492b960a298ff618bb3fcb4f21ba96b13cad2495ff9cee6c5151371e  packages/protocol/tests/fixtures/v0.0.2/report.bin
+cde3329aae9ad4ddab88f3a6085da2dabfe9e87ca5197b36f29774a3fd469622  packages/storage/tests/fixtures/v0.0.2/README.md

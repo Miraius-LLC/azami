@@ -1,0 +1,152 @@
+--- a/packages/storage/src/ledger.rs
++++ b/packages/storage/src/ledger.rs
+@@ -2810,6 +2810,7 @@
+     })
+ }
+ 
++#[derive(serde::Serialize)]
+ struct EventRow {
+     sequence: i64,
+     event_id: String,
+@@ -2878,6 +2879,7 @@
+     }
+ 
+     fn decode(self) -> Result<LedgerEvent, LedgerError> {
++        let captured = serde_json::to_string(&self).unwrap();
+         let (transition, report_body_digest, seating_intent_digest) = match self.schema_version {
+             SCHEMA_VERSION => (self.decode_event_facts()?, None, None),
+             FENCED_OFFER_VERSION
+@@ -2973,6 +2975,12 @@
+             }
+             _ => return Err(LedgerError::InvalidEvent),
+         };
++        if let Ok(path) = std::env::var("AZAMI_FIXTURE_CAPTURE") {
++            use std::io::Write;
++            let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
++            let record = serde_json::json!({"test": std::thread::current().name(), "row": serde_json::from_str::<serde_json::Value>(&captured).unwrap()});
++            file.write_all(format!("{record}\n").as_bytes()).unwrap();
++        }
+         Ok(LedgerEvent {
+             seating_actor,
+             report_body_digest,
+@@ -4243,3 +4251,37 @@
+         .collect();
+     assert!(Run::replay(&events).unwrap().is_ended());
+ }
++
++#[cfg(test)]
++mod release_capture_supplement {
++    use super::*;
++    #[tokio::test]
++    async fn remaining_release_codecs() {
++        let storage = Storage::connect("sqlite://:memory:").await.unwrap();
++        storage.migrate(crate::MigrationMode::Explicit).await.unwrap();
++        let extra = [
++            r#"{"delivery_input_not_sent":{"delivery_id":"delivery:optional","generation":"generation","admission_event_id":"admission:fixture","details":{"route":"session_queue","reason":"rejected_before_input"}}}"#,
++            r#"{"run_started_with_communication":{"start":{"definition":{"id":"team","coordinator":"lead","roles":[{"id":"lead"},{"id":"worker"}],"assignment_defaults":{"touching":["docs/"],"acceptance":["Docs render"]}},"definition_digest":"fixture-digest","azami_version":"0.0.2","policy_version":"1"},"operator_id":"operator","communication_tag":"fixture-channel","source_run_id":"run:source-fixture","initial_seats":1}}"#,
++            r#"{"member_reseated":{"source":"lead","destination":"worker","member":"member","binding":{"node_id":"node","pane_id":"pane","session_id":"session"}}}"#,
++            r#"{"delivery_input_not_sent":{"delivery_id":"delivery:fixture","generation":"generation","details":{"route":"session_queue","reason":"rejected_before_input"}}}"#,
++            r#"{"delivery_receipt_recorded":{"delivery_id":"delivery:fixture","stage":"received","source":"worker","hook_evidence":null}}"#,
++            r#"{"delivery_receipt_recorded":{"delivery_id":"delivery:fixture","stage":"turn_started","source":"agent_hook","hook_evidence":{"session_id":"session","token_digest":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]},"after_run_end":true}}"#,
++        ];
++        for (i, payload) in include_str!("../tests/fixtures/ledger-v1.jsonl").lines().chain(extra).enumerate() {
++            let event_id = format!("fixture-{i}");
++            let transition = v1::decode_event(payload, &event_id, 1, Some(1)).unwrap();
++            let actor = requires_lifecycle_actor(&transition).then(|| SeatingActor::Operator { operator_id: "operator".into() });
++            let entry = NewLedgerEvent { event_id, occurred_at: 1, source_at: Some(1),
++                actor: LedgerActor { member: transition.acting_member().cloned(), role: None, session_id: None }, node_id: Some("node".into()), command_id: Some(format!("command-{i}")), causation_id: None,
++                event: RunEvent { run: RunId(format!("fixture-{i}")), transition } };
++            let mut tx = storage.begin_ledger_write().await.unwrap();
++            append(tx.connection(), &entry, actor.as_ref(), None, None).await.unwrap();
++            tx.finish(Ok(())).await.unwrap();
++            let mut tx = storage.begin_ledger_write().await.unwrap();
++            let LedgerConnection::Sqlite(c) = tx.connection() else { unreachable!() };
++            let rows: Vec<EventRow> = sqlx::query_as(READ_RANGE).bind(&entry.event.run.0).bind(i64::MIN).bind(i64::MAX).fetch_all(c).await.unwrap();
++            for row in rows { row.decode().unwrap(); }
++            tx.finish(Ok(())).await.unwrap();
++        }
++    }
++}
+--- a/packages/storage/tests/ledger.rs
++++ b/packages/storage/tests/ledger.rs
+@@ -767,6 +767,12 @@
+         .unwrap();
+     assert_eq!(bodies.len(), 1);
+     assert_eq!(bodies[&result.sequences[0]], body);
++    if let ReportContractConnection::Sqlite(connection) = &mut connection {
++        if let Ok(path) = std::env::var("AZAMI_LEDGER_CAPTURE") {
++            sqlx::query("VACUUM INTO ?").bind(path).execute(&mut *connection).await.unwrap();
++        }
++    }
++
+ 
+     assert_eq!(
+         f.storage
+@@ -1846,3 +1852,51 @@
+         assert_eq!(f.storage.read_run_events(&f.run).await.unwrap(), stored);
+     }
+ }
++
++#[tokio::test]
++async fn release_capture_replacement_reservation() {
++    use azami_formation::{
++        DeliveryHookEvidence, DeliveryId, DeliveryInputBinding, TransitionError,
++    };
++
++    let f = Fixture::new().await;
++    let origin = "https://fixture.invalid";
++    let pairing = [1; 32];
++    let worker = [2; 32];
++    assert!(
++        f.storage
++            .create_worker_pairing("node", origin, &pairing, std::time::Duration::from_secs(60),)
++            .await
++            .unwrap()
++    );
++    assert_eq!(
++        f.storage
++            .redeem_worker_pairing(origin, &pairing, &worker)
++            .await
++            .unwrap(),
++        azami_storage::WorkerPairingOutcome::Enrolled("node".into())
++    );
++    let assignment = f.assign();
++    let _issued = f
++        .storage
++        .append_assignment_fenced_delivery(&assignment, &f.lead_binding, |_, previous| {
++            assert_eq!(previous, None);
++            Ok(("original".into(), true))
++        })
++        .await
++        .unwrap();
++    let delivery = DeliveryId("delivery:assign".into());
++    let (_, offers) = f
++        .storage
++        .pending_delivery_reoffers("node", "replacement", 0)
++        .await
++        .unwrap();
++    assert_eq!(offers.len(), 1);
++    assert_eq!(offers[0].delivery, delivery);
++    let candidate = &offers[0];
++
++    assert!(f.storage.reserve_delivery_reoffer(candidate, "replacement", (origin, &worker), || Ok(())).await.unwrap().is_some());
++    let history = f.storage.read_run_events(&f.run).await.unwrap();
++    assert!(history.iter().any(|row| matches!(&row.entry.event.transition,
++        RunTransition::ReserveFencedDeliveryOffer { previous_generation: Some(previous), .. } if previous == "original")));
++}
+--- /dev/null
++++ b/packages/protocol/tests/release_capture.rs
+@@ -0,0 +1,13 @@
++
++use azami_protocol::azami::v1::*;
++use buffa::Message;
++#[test]
++fn capture_release_messages() {
++    let root = std::path::PathBuf::from(std::env::var("AZAMI_WIRE_CAPTURE").unwrap());
++    let create = CreateAssignmentRequest { command_id: "command:fixture".into(), run_id: "run:fixture".into(), member_id: "member:fixture".into(), summary: "Inspect the example".into(), editable_paths: vec!["src/".into()], acceptance_criteria: vec!["Report findings".into()], ..Default::default() };
++    let response = CreateAssignmentResponse { assignment_id: "assignment:command:fixture".into(), ..Default::default() };
++    let report = SubmitReportRequest { command_id: "report:fixture".into(), assignment_id: response.assignment_id.clone(), kind: ReportKind::Result.into(), body: "Example result".into(), ..Default::default() };
++    std::fs::write(root.join("create.bin"), create.encode_to_vec()).unwrap();
++    std::fs::write(root.join("created.bin"), response.encode_to_vec()).unwrap();
++    std::fs::write(root.join("report.bin"), report.encode_to_vec()).unwrap();
++}

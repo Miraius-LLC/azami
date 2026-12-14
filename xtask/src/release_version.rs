@@ -1,5 +1,4 @@
 use serde::Deserialize;
-use std::process::Command;
 
 #[derive(Deserialize)]
 struct Manifest {
@@ -101,7 +100,7 @@ pub fn check_plugin_compatibility() -> Result<(), String> {
 
     println!("Checking the azami plugin API against {tag}.");
     let baseline = format!("refs/tags/{tag}");
-    let status = Command::new("mise")
+    let status = crate::git_environment::command("mise")
         .args([
             "exec",
             "cargo-semver-checks@release",
@@ -159,7 +158,7 @@ fn read_toml<T: serde::de::DeserializeOwned>(commit: &str, path: &str) -> Result
 }
 
 fn git(args: &[&str]) -> Result<String, String> {
-    let output = Command::new("git")
+    let output = crate::git_environment::command("git")
         .args(args)
         .output()
         .map_err(|error| error.to_string())?;

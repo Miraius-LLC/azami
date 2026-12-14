@@ -31,6 +31,7 @@ use serde::Serialize;
 use crate::{
     Failure, SuccessReport,
     catalog::cached_product_catalog,
+    pane_readiness::{Seating, pane_list_command},
     quote_shell_word,
     seating_target::{TargetSelectionError, observed_target, target_by_label},
     write_json,
@@ -1468,17 +1469,10 @@ impl RunSubcommand {
                     .await
                     .map_err(|error| Failure::Client {
                         error,
-                        retry_command: Some(
-                            if json {
-                                "azami --json run panes"
-                            } else {
-                                "azami run panes"
-                            }
-                            .into(),
-                        ),
-                        inspect_command: Some("azami run panes --help".into()),
+                        retry_command: Some(pane_list_command(json, false)),
+                        inspect_command: Some(pane_list_command(false, true)),
                     })?;
-                return write_observed_panes(output, &view, json);
+                return write_observed_panes(output, &view, json, language);
             }
             Self::Start {
                 formation,
@@ -1553,6 +1547,7 @@ fn write_observed_panes(
     mut output: impl Write,
     view: &ReadPickerViewResponse,
     json: bool,
+    language: Language,
 ) -> Result<(), Failure> {
     #[derive(Serialize)]
     struct Pane<'a> {
@@ -1561,6 +1556,7 @@ fn write_observed_panes(
         label: Option<&'a str>,
         freshness: &'static str,
         binding_revision: Option<&'a str>,
+        seating: Seating,
     }
 
     let panes = view
@@ -1584,6 +1580,10 @@ fn write_observed_panes(
                 label: pane.label.as_deref(),
                 freshness,
                 binding_revision: observation.binding_revision.as_deref(),
+                seating: Seating::from_observation(
+                    observation,
+                    if json { Language::English } else { language },
+                ),
             })
         })
         .collect::<Result<Vec<_>, Failure>>()?;
@@ -1605,18 +1605,21 @@ fn write_observed_panes(
 
     writeln!(
         output,
-        "node_id\tpane_id\tlabel\tfreshness\tbinding_revision"
+        "node_id\tpane_id\tlabel\tfreshness\tbinding_revision\tseating\tguidance\tnext_commands"
     )
     .map_err(Failure::OutputFailed)?;
     for pane in panes {
         writeln!(
             output,
-            "{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             pane.node_id.escape_debug(),
             pane.pane_id.escape_debug(),
             pane.label.unwrap_or_default().escape_debug(),
             pane.freshness,
             pane.binding_revision.unwrap_or_default().escape_debug(),
+            pane.seating.status.code(),
+            pane.seating.guidance.as_deref().unwrap_or_default(),
+            pane.seating.next_commands.join("; "),
         )
         .map_err(Failure::OutputFailed)?;
     }
@@ -2018,8 +2021,11 @@ mod tests {
             ..Default::default()
         };
         let mut output = Vec::new();
-        write_observed_panes(&mut output, &view, true).unwrap();
-        let json = serde_json::from_slice::<serde_json::Value>(&output).unwrap();
+        write_observed_panes(&mut output, &view, true, Language::English).unwrap();
+        let mut json = serde_json::from_slice::<serde_json::Value>(&output).unwrap();
+        for pane in json["result"]["panes"].as_array_mut().unwrap() {
+            assert!(pane.as_object_mut().unwrap().remove("seating").is_some());
+        }
         assert_eq!(
             json,
             serde_json::json!({"result": {"panes": [
@@ -2035,11 +2041,123 @@ mod tests {
         );
 
         output.clear();
-        write_observed_panes(&mut output, &view, false).unwrap();
+        write_observed_panes(&mut output, &view, false, Language::English).unwrap();
         let text = String::from_utf8(output).unwrap();
         assert_eq!(text.lines().count(), 3);
         assert!(text.contains("node\tpane\teditor\\n\\u{1b}\tcurrent\topaque-revision"));
         assert!(!text.contains('\x1b'));
+    }
+
+    #[test]
+    fn pane_list_renders_mixed_rows_in_both_languages_without_changing_evidence() {
+        use azami_client::{
+            ObservedPane, ObservedSession, PickerPaneObservation, SeatingIssue, SeatingIssueReason,
+            SeatingRecoveryAction,
+        };
+        let ready = PickerPaneObservation {
+            node_id: "node".into(),
+            pane: ObservedPane {
+                pane_id: "ready".into(),
+                session: ObservedSession {
+                    session_id: "session".into(),
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            }
+            .into(),
+            freshness: ObservationFreshness::Current.into(),
+            binding_revision: Some("revision".into()),
+            ..Default::default()
+        };
+        let mut pending = ready.clone();
+        pending.pane.as_option_mut().unwrap().pane_id = "pending".into();
+        pending.pane.as_option_mut().unwrap().session = Default::default();
+        pending.binding_revision = None;
+        pending.seating_issue = SeatingIssue {
+            reason: SeatingIssueReason::IdentityPending.into(),
+            recovery_action: SeatingRecoveryAction::InteractWithAgent.into(),
+            ..Default::default()
+        }
+        .into();
+        let mut stale = pending.clone();
+        stale.freshness = ObservationFreshness::Stale.into();
+        let mut unknown = ready.clone();
+        unknown.binding_revision = None;
+        let view = ReadPickerViewResponse {
+            panes: vec![ready, pending, stale, unknown],
+            ..Default::default()
+        };
+        let original = view.clone();
+        let mut canonical = Vec::new();
+        write_observed_panes(&mut canonical, &view, true, Language::English).unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&canonical).unwrap();
+        let rows = json["result"]["panes"].as_array().unwrap();
+        for (row, status) in rows
+            .iter()
+            .zip(["ready", "identity_pending", "stale", "unknown"])
+        {
+            assert_eq!(row["seating"]["status"], status);
+            assert_eq!(
+                row["seating"]["next_commands"],
+                if status == "ready" {
+                    serde_json::json!([])
+                } else {
+                    serde_json::json!([pane_list_command(false, false)])
+                }
+            );
+        }
+        assert!(rows[0]["seating"]["guidance"].is_null());
+        assert_eq!(
+            rows[1]["seating"]["guidance"],
+            render_run_message(Language::English, "cli-error-seat-identity-pending", &[]).unwrap()
+        );
+        for (language, expected) in [
+            (Language::English, "Complete one turn there"),
+            (Language::Japanese, "そこで一度やり取りを終えて"),
+        ] {
+            let mut output = Vec::new();
+            write_observed_panes(&mut output, &view, true, language).unwrap();
+            assert_eq!(output, canonical);
+            output.clear();
+            write_observed_panes(&mut output, &view, false, language).unwrap();
+            let text = String::from_utf8(output).unwrap();
+            assert!(text.contains(expected), "{text}");
+            assert_eq!(text.matches(&pane_list_command(false, false)).count(), 3);
+            assert_eq!(text.lines().count(), 5);
+        }
+        assert_eq!(view, original);
+    }
+
+    #[test]
+    fn pane_list_preserves_empty_views_and_rejects_missing_body_without_partial_output() {
+        use azami_client::PickerPaneObservation;
+        let mut output = Vec::new();
+        write_observed_panes(
+            &mut output,
+            &ReadPickerViewResponse::default(),
+            true,
+            Language::English,
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&output).unwrap(),
+            serde_json::json!({"result":{"panes":[]}})
+        );
+        for json in [false, true] {
+            output.clear();
+            let view = ReadPickerViewResponse {
+                panes: vec![PickerPaneObservation::default()],
+                ..Default::default()
+            };
+            assert!(matches!(
+                write_observed_panes(&mut output, &view, json, Language::English),
+                Err(Failure::OperatorConnection(
+                    ClientError::ProtocolIncompatible
+                ))
+            ));
+            assert!(output.is_empty());
+        }
     }
 
     #[test]

@@ -1,0 +1,34 @@
+# Tasks
+
+This is a review draft. Stage A may be implemented after its normal review;
+Stage B follows Stage A under the maintainer direction in proposal.md.
+Both stages require review before implementation.
+
+## 1. Stage A1: explicit seated authority
+
+- [ ] 1.1 Compose the shared Member selector resolver with pane list and run start/seat/end/status; document explicit mode and source-Run selection, and verify zero/multiple seats reject omitted or partial selectors, a coordinator seated in two active Runs succeeds with both selectors explicitly supplied, and explicit mismatches and Operator rejection never switch actors.
+- [ ] 1.2 Expose the existing coordinator source_run_id start path using source-scoped picker preparation; verify active same-Formation success, ordinary-Member/cross-Formation/ended-source rejection, preserved actor/owner, original command retries and unchanged source Tasks.
+- [ ] 1.3 Add a capability-gated minimal Member pane inventory without relaxing full picker authority; regenerate bindings and verify field minimization, current-seat checks, absence of other Run/Task/session data, and old-server failure guidance. Document the deployment inventory visibility boundary.
+- [ ] 1.4 Enable Member-mode seat/end dispatch while preserving existing commit-time authorization and lifecycle rules; verify a coordinator changed after preparation cannot write, ordinary Members remain denied, and explicit Operator behavior is unchanged.
+
+## 2. Stage A2: add existing vacant seats
+
+- [ ] 2.1 Add member add as an intrinsically Member-mode, add-only batch command with explicit Operator override; implement deterministic Member identities and canonical selector intent, and verify four additions use one atomic existing seating command with no vacates or hidden Run start.
+- [ ] 2.2 Preserve committed intent lookup before label resolution and return the original result on same-ID retries; verify renamed labels, changed intent, occupied Roles, binding changes and concurrent batches do not duplicate or partially add Members.
+- [ ] 2.3 Reuse expose-formation-cli readiness and localized guidance; verify pending identity, stale observations, duplicate labels and unsupported readiness evidence block all writes, with stable secret-free JSON output.
+- [ ] 2.4 Document and exercise the four-window walkthrough with existing vacant Roles and active Tasks; verify the Run ID, existing Task IDs/assignees, Delivery state and reports remain unchanged, and each added pane can discover its seat without an Operator token. Assign a new Task to an added Member, verify inbox and report succeed from its own pane, and submit another report on a pre-existing Task from its original Member. Verify inbox/report rejection from another Node, another pane on the same Node, and an ended Run, without inbox disclosure, report writes or actor fallback.
+
+## 3. Stage A integration acceptance
+
+- [ ] 3.1 Review the command authority matrix and proposed ADR 0011 against code and negative authorization tests; validate OpenSpec, focused client/server/storage entry points and the workspace check, reporting actual failures/skips. Do not claim Stage B is complete when A passes.
+
+## 4. Stage B preparation
+
+- [ ] 4.1 Review the decided additive non-coordinator Role scope in ADR 0011 and verify Stage A is complete before implementing Stage B; retain the general capacity-expansion acceptance goal.
+
+## 5. Stage B: after Stage A
+
+- [ ] 5.1 Define effective Roles and new versioned Role-addition facts without changing original Formation start facts; audit all start.definition.roles consumers, implement replay and an explicit storage compatibility policy, and verify old Ledgers plus new-fact rejection by incompatible readers. Reuse the existing Event registry, reader leases and monotonic activation; add a new mechanism only for a demonstrated gap. On SQLite and disposable PostgreSQL separately, verify a live incompatible reader blocks activation and the complete Role-plus-seat write with no Role, seat, command-result or existing-work changes; retirement and expiry permit activation with compatible readers; valid additions then commit and replay; incompatible readers cannot rejoin after activation, even before the first Event or after all readers retire and restart.
+- [ ] 5.2 Add the capability-gated atomic Role-plus-seat command and regenerate bindings; verify commit-time coordinator authority, duplicate/existing/coordinator Role rejection, changed bindings, concurrent additions and recorded-intent retries on SQLite and PostgreSQL fixtures.
+- [ ] 5.3 Enable explicit --new-role in member add and effective-Role presentation; document immutable original definition/digest versus added Roles and verify old servers reject safely without a multi-command or Operator fallback.
+- [ ] 5.4 Exercise the four-window walkthrough when every original Role is occupied and Tasks are active; verify new Roles and Members commit together, no cross-Run Task migration or Delivery duplication occurs, and restart/replay preserves the result. Run relevant integration checks and update the final TODO acceptance evidence.

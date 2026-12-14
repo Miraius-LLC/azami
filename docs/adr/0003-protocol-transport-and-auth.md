@@ -95,3 +95,36 @@ replacement and readiness instructions.
 
 - What pairing input and revocation semantics should the future Client
   enrollment flow use? The Worker contract defines these for Worker pairing.
+
+### Binding-scoped Member discovery
+
+`WorkerService.DiscoverMemberSeats` is an additive, read-only RPC gated by
+`worker.member_identity`. It accepts locally verified pane/session evidence;
+Node identity comes exclusively from the enrolled Worker bearer. It returns
+all active Run/Member/Role matches plus the connection generation and opaque
+binding revision. It neither opens a Worker connection nor issues credentials.
+Existing messages and stored Event versions are unchanged.
+
+The application/storage read rechecks the Worker credential and reads current
+occupants under the existing ledger writer fence, excluding ended Runs. The
+server compares the live observation generation and binding revision before
+and after that read. Changed, stale or unavailable bindings reject the entire
+result, including otherwise empty results. Reads are complete or fail; they
+never silently truncate matches. Both SQLite and PostgreSQL use this contract
+without a schema migration or persistent index.
+
+The invoking surface pins the configured origin and uniquely observed local
+pane/session, uses the existing Worker credential store, and verifies that
+same local binding again after discovery. The selector must match a unique
+live provider observation and the authenticated Node's server binding. This
+verifies the selected binding, not the originating process. The OS user able
+to access the Worker credential and provider is trusted: selecting another
+real pane on that Node can return its seats. Same-user impersonation and
+isolation between agents sharing that user are outside this boundary.
+One caller deadline bounds discovery and local rechecks.
+Clients reject peers without the capability as `client_protocol_incompatible`
+without sending the new RPC. Failures never fall back to Operator credentials.
+Discovery is point-in-time information, not authority: subsequent Member
+commands still perform normal preparation, local verification, credential
+exchange and current-seat authorization. The internal API does not by itself
+make the planned `azami member current` command available.

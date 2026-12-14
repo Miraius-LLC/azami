@@ -9,3 +9,5 @@
 - [0007 — Phase 1 scope and central server](0007-phase-1-scope-and-central-server.md)
 - [0008 — Separate Formation from integration](0008-separate-formation-from-integration.md)
 - [0009 — Object-first CLI](0009-object-first-cli.md)
+- [0010 — Start services at boot](0010-start-services-at-boot.md)
+- [0011 — Seated Run authority and membership expansion (proposed)](0011-seated-run-authority.md)

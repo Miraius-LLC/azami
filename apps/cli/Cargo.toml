@@ -17,6 +17,7 @@ tempfile = "3"
 thiserror = "2"
 
 [build-dependencies]
+thiserror = "2"
 azami-i18n = { path = "../../packages/i18n" }
 
 [lints]
