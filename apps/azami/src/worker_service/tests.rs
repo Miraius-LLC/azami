@@ -7,6 +7,7 @@ struct FakeManager {
     actions: RefCell<Vec<Vec<String>>>,
     fail: Cell<bool>,
     stubborn: Cell<bool>,
+    unknown_after_kill: Cell<bool>,
     replace_on_bootout: RefCell<Option<(PathBuf, Vec<u8>)>>,
 }
 
@@ -23,6 +24,12 @@ impl Manager for FakeManager {
             "kill" if !self.stubborn.get() => {
                 if let Some(job) = self.job.borrow_mut().as_mut() {
                     job.pid = None;
+                    job.state = if self.unknown_after_kill.get() {
+                        "unknown"
+                    } else {
+                        "stopped"
+                    }
+                    .into();
                 }
             }
             "bootout" => {
@@ -789,4 +796,72 @@ fn registered_worker_arguments_use_explicit_start() {
         .position(|arg| arg == &plan.executable.to_string_lossy())
         .unwrap();
     assert_eq!(&args[start + 1..start + 4], ["worker", "start", "--config"]);
+}
+
+#[test]
+fn launchctl_after_login_lwcr_preserves_top_level_process_evidence() {
+    let job = parse_job(include_str!("fixtures/launchctl-after-login.txt")).unwrap();
+    assert_eq!(job.state, "running");
+    assert_eq!(job.pid, Some(4242));
+    assert_eq!(
+        job.path,
+        PathBuf::from("/Users/example/Library/LaunchAgents/org.azami.worker.plist")
+    );
+    assert_eq!(
+        job.arguments,
+        [
+            "/usr/bin/env",
+            "-i",
+            "AZAMI_WORKER_PROVIDER_SOCKET=/Users/example/.config/herdr/sessions/main/herdr.sock",
+            "HOME=/Users/example",
+            "PATH=/Users/example/.local/bin:/usr/bin:/bin",
+            "XDG_CONFIG_HOME=/Users/example/.config",
+            "AZAMI_WORKER_SERVICE_STATE=/Users/example/Library/Application Support/azami/org.azami.worker",
+            "/Users/example/.local/bin/azami",
+            "worker",
+            "start",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn missing_pid_never_allows_restart_or_uninstall_without_stopped_evidence() {
+    let (_temp, paths, plan) = fixture();
+    fs::create_dir_all(plan.executable.parent().unwrap()).unwrap();
+    fs::write(&plan.executable, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&plan.executable, fs::Permissions::from_mode(0o700)).unwrap();
+    let _lock = lock(&paths).unwrap();
+    prepare_files(&paths, &plan).unwrap();
+    let manager = FakeManager::default();
+    for state in ["running", "unknown", ""] {
+        register(&paths, &plan, &manager);
+        {
+            let mut job = manager.job.borrow_mut();
+            let job = job.as_mut().unwrap();
+            job.pid = None;
+            job.state = state.into();
+        }
+        assert!(matches!(
+            restart(&paths, &manager).await,
+            Err(Error::ManagerUnavailable)
+        ));
+        assert!(matches!(
+            uninstall(&paths, &manager).await,
+            Err(Error::ManagerUnavailable)
+        ));
+        assert!(manager.actions.borrow().is_empty());
+        assert!(paths.plist.exists() && paths.manifest().exists());
+    }
+    register(&paths, &plan, &manager);
+    manager.unknown_after_kill.set(true);
+    assert!(matches!(
+        stop(&paths, &manager, Duration::ZERO).await,
+        Err(Error::ManagerUnavailable)
+    ));
+    assert_eq!(manager.actions.borrow().len(), 1);
+    assert_eq!(manager.actions.borrow()[0][0], "kill");
+    assert!(paths.plist.exists() && paths.manifest().exists());
+    manager.job.borrow_mut().as_mut().unwrap().state = "stopped".into();
+    uninstall(&paths, &manager).await.unwrap();
+    assert!(!paths.plist.exists() && !paths.manifest().exists());
 }

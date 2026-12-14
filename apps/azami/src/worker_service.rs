@@ -234,7 +234,7 @@ fn parse_job(text: &str) -> Result<Job, Error> {
             depth = depth.saturating_sub(1);
             continue;
         }
-        if line.ends_with(" = {") {
+        if line.ends_with(" = {") || line.ends_with(" => {") {
             arguments = depth == 1 && line == "arguments = {";
             depth += 1;
             continue;
@@ -572,12 +572,22 @@ async fn stop_process(
     let Some(job) = job else {
         return Ok(());
     };
+    if job.pid.is_none() && job.state != "stopped" {
+        return Err(Error::ManagerUnavailable);
+    }
     if job.pid.is_some() {
         manager.action(&["kill".into(), "SIGTERM".into(), paths.target()])?;
         let deadline = Instant::now() + budget;
         loop {
-            if owned(paths, manager)?.1.is_none_or(|job| job.pid.is_none()) {
-                break;
+            match owned(paths, manager)?.1 {
+                None => break,
+                Some(job) if job.pid.is_none() => {
+                    if job.state != "stopped" {
+                        return Err(Error::ManagerUnavailable);
+                    }
+                    break;
+                }
+                Some(_) => {}
             }
             if Instant::now() >= deadline {
                 return Err(Error::StopTimeout);

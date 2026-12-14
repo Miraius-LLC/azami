@@ -224,7 +224,7 @@ tail -n 100 '/absolute/home/Library/Application Support/azami/org.azami.worker/s
 Next: azami worker install
 ```
 
-## Manual login/reboot acceptance draft
+## Manual login/reboot acceptance
 
 This procedure is for the person using the daily Mac, after the integrated
 0.0.3-dev build is available. The automated tests do not reboot the Mac.
@@ -273,3 +273,18 @@ JSON exposes `codex_executable`, `codex_delivery`, `minimal_service_path` and
 delivery cannot work, although registration may proceed. A ready executable
 is not proof of a live session or successful delivery. Confirm actual delivery
 from the registered Worker before accepting a daily service installation.
+
+### Recorded daily reboot acceptance: 2026-12-14
+
+The operator rebooted macOS 27.2 with eight Codex windows and one Claude Code
+window. Herdr 0.9.5 reopened the windows and conversations. Without manually
+starting Azami, the Worker started automatically, Member seats recovered, and
+Tasks and result reports completed a round trip. This is operator-observed
+reboot acceptance, not an automated reboot test.
+
+The same login exposed a status parsing defect: launchctl's nested LWCR
+requirements use `=> {`, causing PID and running-build evidence to be lost.
+The sanitized login-output regression fixture covers that nesting. Missing PID
+with an unknown/running state must not authorize restart or uninstall as if
+stopped. The parser repair has automated fixture coverage; its post-fix status
+on the daily LaunchAgent has not been exercised by this change.
