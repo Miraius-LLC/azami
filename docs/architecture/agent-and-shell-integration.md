@@ -67,8 +67,12 @@ existing user settings and other handlers. Run it with the current Azami
 after replacing or moving the executable. It updates verified Azami handlers
 to that executable and leaves matching settings files untouched. A verified
 Homebrew bin link or a verified absolute invocation path can remain stable
-across package changes. Homebrew continues to own its package files. If a
-previous installation points somewhere Azami cannot verify, or multiple
+across package changes. Homebrew continues to own its package files.
+A marked hook pointing at a recognized release executable can be updated
+from a different installation when its command and routing match. Azami
+checks the old file against known release digests without running it.
+The known digests cover the published v0.0.2 archives. If a previous
+installation points at a build Azami cannot verify, or multiple
 receipt handlers are present, install reports the affected settings file
 without editing either provider. Review the entries and remove a stale hook
 only after confirming its purpose, then repeat install. A marker alone does

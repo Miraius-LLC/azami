@@ -6089,7 +6089,7 @@ fn hook_install_preserves_unverified_commands_and_refuses_duplicates() {
         [&claude, &codex].map(|file| fs::read_to_string(file).unwrap())
     );
 
-    let old_homebrew = generated(std::path::Path::new("/opt/homebrew/bin/azami"));
+    let old_homebrew = generated(&root.join("unverified/opt/homebrew/bin/azami"));
     let unmarked = "'/missing/azami' hook-receipt >/dev/null 2>&1 || :";
     let routed = installed_receipt_hook(&installed[1]);
     let wrapper = routed.replacen(

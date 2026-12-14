@@ -43,6 +43,11 @@ In stage 1, `hooks install` SHALL point owned unedited hooks to the currently se
 - **THEN** repeated installation replaces those hook entries with the selected absolute executable path
 - **AND** a later move requires repeating `hooks install`
 
+#### Scenario: Prior release at a different executable path
+- **WHEN** a marked hook has the exact generated command shape and matching route, and the target bytes match a verified prior release
+- **THEN** install can retarget the hook to the selected executable without running the prior target
+- **AND** an unverified wrapper at the old path produces an ownership conflict
+
 #### Scenario: User modifies a hook
 - **WHEN** a previously owned hook entry has been edited by the user
 - **THEN** installation reports the conflict and preserves the edited entry and unrelated settings
