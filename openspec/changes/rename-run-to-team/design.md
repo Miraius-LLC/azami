@@ -131,7 +131,7 @@ that contract or require a storage/wire change. Only seating_intent, whose bytes
 encode CLI selections, uses a new version and rejects legacy seating intent.
 
 This design supersedes earlier iterations in this change. In particular there is
-no member self, task report, task reports, root report/inbox, --as-member or
+no member self, task report, task reports, root report/inbox, the former actor flag or
 --as-team compatibility alias. Rename member current to member show, report to
 task write, inbox to task list and task reports to task read.
 

@@ -53,7 +53,7 @@ cli-error-task-not-found = This Task was not found in the selected Run.
 cli-error-task-result-required = The assigned Member must record a result before the coordinator can close this Task.
 cli-command-inbox = Read a page of incoming Task notices.
 cli-option-as-member = Select the Member context verified by the local Worker.
-cli-option-member = Select the Member who will receive the Task.
+cli-option-member = Select the target Member, not the acting seat.
 cli-option-summary = Describe the work the receiving Member should do.
 cli-option-touching = Allow edits to this repository-relative path. Repeat to add paths.
 cli-option-acceptance = State what must be true before accepting the result. Repeat --acceptance for each condition.
@@ -149,7 +149,7 @@ cli-option-formation = Read the Formation definition from this TOML file.
 cli-option-seats = Seat a Member in a Role using an exact, unique current pane label. Repeat for each addition.
 cli-option-vacate = Vacate the current Member of a Role. Repeat for each removal.
 cli-option-reseat = Move the current Member and session to another Role. Repeat in one plan to swap Roles.
-cli-option-run = Select the Run by its ID.
+cli-option-run = Select the Team by its immutable ID.
 -cli-command-id-recovery = To recover an unknown result, check recorded state first. If you can retry, repeat the command with the same ID and inputs.
 cli-option-command-id = Choose a command ID, for example --command-id review-1. { -cli-command-id-recovery }
 cli-heading-usage = Usage
@@ -163,20 +163,19 @@ cli-example =
       azami worker join --help
       azami worker start --help
       azami pane list --help
-      azami run start --help
+      azami team create --help
       azami task create --help
     For Herdr and hooks preparation, see docs/getting-started.md.
 cli-example-task-create =
     Examples:
-      azami task create --run run-1 --as-member lead --member reviewer \
+      azami task create --team run-1 --member reviewer \
         --summary "Review the patch" --acceptance "Review every changed file" \
         --acceptance "Report findings" --command-id assign-review-1
-      azami task reports --help
-cli-example-status =
-    Member access requires --as-member with your verified Member ID.
+      azami task read --help
+cli-example-status = Example: azami team show --team run-1
 
     Example:
-      azami run status --run run-1 --as-member lead
+      azami team show --team run-1
 
 picker-new-run = Start { $formation }
 picker-active-run = { $formation } · { $time }
@@ -423,15 +422,15 @@ cli-error-member-add-role-unavailable = Only existing vacant Roles can be filled
 
 cli-example-run-seat =
     Add: --add ROLE@LABEL ... uses automatic Member IDs and only vacant Roles; check Role names in the Formation used to start the Run. pane list shows window labels, not Roles:
-      azami pane list --as-member
+      azami pane list
     For identity_pending, complete one interaction in that pane, then list again. Replace the example names before running:
-      azami run seat --as-member --add helper-1@work-a helper-2@work-b helper-3@work-c helper-4@work-d
+      azami member add helper-1@work-a helper-2@work-b helper-3@work-c helper-4@work-d
     Replace: seats with unfinished Tasks cannot be vacated; previous Member IDs cannot be reused. This is not Task handover or conversation recovery:
-      azami run seat --as-member --vacate review --seat review=new-reviewer@review-pane
+      azami member add review --seat review=new-reviewer@review-pane
     Remove only:
-      azami run seat --as-member --vacate review
+      azami member add review
     --add cannot mix with --seat, --vacate or --reseat. --reseat moves a current Member/session between Roles.
-    Without --as-member these commands use Operator credentials. With multiple Runs, add --run '[RUN ID]' to each command.
+    Without commands use Operator credentials. With multiple Runs, add --team '[RUN ID]' to each command.
 cli-option-add = Add only to vacant Roles, with automatic Member IDs; repeat ROLE@LABEL entries. Cannot combine with --seat, --vacate or --reseat.
 
 cli-service-codex = Codex executable (saved service environment)
@@ -486,3 +485,103 @@ cli-cancellation-worker-unsupported = This Worker does not support cancellation 
 
 cli-error-task-selection-no-match = No open Task is assigned to this Member. Use azami task list and specify --task.
 cli-error-task-selection-ambiguous = Several open Tasks are assigned to this Member. Use azami task list and specify --task.
+
+cli-self-default = Omit selectors to use your own seat. For multiple seats, use --team; team list and pane list are exceptions.
+
+cli-command-team = Manage a Team.
+
+cli-command-team-create = Create a Team with initial seating.
+
+cli-command-team-show = Inspect the current state of a Team.
+
+cli-command-team-close = Close an explicit Team that satisfies its closure conditions.
+
+cli-command-team-list = List active same-owner Teams across machines.
+
+cli-command-team-abandon-input = Record an unknown Delivery input outcome after its lease and grace period expire.
+
+cli-command-member-show = Inspect a Member; omit the target to list your verified seats. coordinator selects the coordinator, never the actor.
+
+cli-command-member-list = List authorized Members in the selected Team.
+
+cli-command-member-add = Add Members to vacant Roles in one atomic batch. Check Role names in the Formation used to create the Team; pane list lists windows, not Roles.
+
+cli-command-member-delete = Remove explicit Members atomically. Unfinished Tasks block removal; retired Member IDs cannot be reused. This is not Task transfer or conversation recovery.
+
+cli-command-member-move = Move Members and their sessions atomically using ROLE=MEMBER. Unfinished Tasks block moving; this does not transfer Tasks or recover conversations.
+
+cli-command-task-create = Give a Member a bounded Task. State the recipient explicitly.
+
+cli-command-task-write = Record progress or a result from standard input. --kind is required. Omit --task only for one currently held open Task.
+
+cli-command-task-read = Read report bodies. Omit --task only for one currently held open Task.
+
+cli-command-task-list = Read your assigned work and cancellation notices, not another person's queue.
+
+cli-command-task-close = Accept the result and close an explicit Task.
+
+cli-command-task-cancel = Cancel an explicit Task and record the reason.
+
+cli-command-task-wait = Wait for explicit Tasks. --after requires --progress; Results are never hidden.
+
+cli-example-member-add = Use azami pane list for window labels (no --operator from a seat). For identity_pending, exchange one message in that window, then inspect again.
+    Example:
+      azami member add helper-1@work-a helper-2@work-b helper-3@work-c helper-4@work-d --team run-1
+
+cli-root-short =
+    Human setup and maintenance: azami help setup
+    Detailed options and guidance: azami --help
+    Version: -v, --version
+
+    For agents
+      Coordinator: azami skills show coordinator
+      Member: azami skills show member
+      Seat unknown: azami member show
+      Already loaded the relevant skill? You do not need to read it again.
+
+cli-root-long =
+    Use azami <object> --help for verb descriptions, targets and defaults.
+    Human setup and maintenance: azami help setup
+
+    Task reports
+      task write requires --kind progress or --kind result; the body comes from stdin.
+      Questions/blockers use progress. task wait defaults to Results; add --progress.
+      task read reads report bodies. task list reads your assigned work and cancellations.
+    Work missing?
+      Check task list → member show → team show for unread work, the seat and cancellation.
+      If a check is blocked, ask the coordinator; do not seek Operator credentials.
+      If delivery remains unclear, ask a human for worker status (help setup if unavailable).
+
+    Options
+      -h
+          Show the short help for this command.
+      --help
+          Show detailed help for this command.
+      -v, --version
+          Show the build version. Use at the root, immediately after azami.
+      --lang <LANGUAGE>
+          Select display language. Only immediately after azami: azami --lang ja task --help.
+      --json
+          Use JSON for results/diagnostics. Available at the root or after subcommands;
+          help stays text. Target selectors belong only to commands that accept them.
+
+    References
+      Configuration: $XDG_CONFIG_HOME/azami/config.toml (absolute XDG path), otherwise
+          $HOME/.config/azami/config.toml; system: /etc/azami/config.toml. See docs/configuration.md.
+      Worker logs: azami worker status shows the platform's log command;
+          macOS: ~/Library/Application Support/azami/org.azami.worker; Linux: user journal.
+      Environment variables: docs/configuration.md and the shared-config key registry;
+          use azami config explain for effective public settings and sources. Never print tokens.
+
+    For agents
+      Coordinator: azami skills show coordinator
+      Member: azami skills show member
+      Seat unknown: azami member show
+      Already loaded the relevant skill? You do not need to read it again.
+
+cli-agent-footer =
+    For agents
+      Coordinator: azami skills show coordinator
+      Member: azami skills show member
+      Seat unknown: azami member show
+      Already loaded the relevant skill? You do not need to read it again.

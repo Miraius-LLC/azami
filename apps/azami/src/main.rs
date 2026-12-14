@@ -651,6 +651,7 @@ async fn run_command(
         Command::Worker { config, action } => {
             run_worker(config.as_deref(), action, json, language).await
         }
+        Command::Help { .. } => Err(Failure::InvalidArguments),
         Command::Hooks {
             action: azami_cli::HooksCommand::Install,
         } => {

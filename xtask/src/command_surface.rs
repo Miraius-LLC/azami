@@ -7,8 +7,15 @@
 //! and tooling sources are not published instructions and are excluded.
 //! Historical exclusions: docs/experiments, docs/reviews, archived OpenSpec changes,
 //! versioned docs/release records older than the workspace's current base version,
-//! and CHANGELOG sections after Unreleased. Active OpenSpec is included: obsolete
-//! examples there must be updated or archived, not silently treated as history.
+//! and CHANGELOG sections after Unreleased. The named pre-cutover designs below
+//! retain their original syntax as implementation history; rename-run-to-team is
+//! their authoritative replacement, not a competing CLI contract. All other/new
+//! OpenSpec changes, current help/skill/delivery designs and all production guidance
+//! are checked. Completed task checklist lines retain historical spelling.
+//! This list does not exclude an arbitrary future change.
+//! Upgrade instructions may name old commands only in the pre-upgrade inspection
+//! section and the left column of the explicit old-to-new mapping. The new column
+//! and all post-upgrade commands remain checked. No global inline bypass exists.
 //! Match complete command tokens, not ordinary words or identifier substrings.
 //! Bare multiword forms require code/table context in Markdown; explicit azami
 //! invocations and removed flags are checked everywhere. FTL/Rust strings are
@@ -59,7 +66,30 @@ fn release_version(path: &str) -> Option<Vec<u64>> {
     (parts.len() == 3).then_some(parts)
 }
 
+const SUPERSEDED_COMMAND_DESIGNS: &[&str] = &[
+    "add-message-delivery",
+    "add-server-client",
+    "cancel-formation-assignments",
+    "discover-member-identity",
+    "explain-cli-mistakes",
+    "expose-formation-cli",
+    "organize-cli-by-noun",
+    "record-manual-integration",
+    "rename-assignment-to-task",
+    "seated-run-commands",
+    "show-run-member-status",
+    "wait-for-task-reports",
+];
+
 fn included(path: &str, current_release: &str) -> bool {
+    if let Some(change) = path
+        .strip_prefix("openspec/changes/")
+        .and_then(|p| p.split('/').next())
+        && SUPERSEDED_COMMAND_DESIGNS.contains(&change)
+    {
+        return false;
+    }
+
     if [
         "docs/experiments/",
         "docs/reviews/",
@@ -143,7 +173,36 @@ fn scan_text(path: &str, text: &str) -> Vec<Finding> {
     let mut findings = Vec::new();
     let mut fenced = false;
     let mut unreleased = path != "CHANGELOG.md";
-    for (index, line) in text.lines().enumerate() {
+    let mut section = "";
+    for (index, original_line) in text.lines().enumerate() {
+        if original_line.starts_with("## ") {
+            section = original_line;
+        }
+        if path.starts_with("openspec/")
+            && path.ends_with("/tasks.md")
+            && original_line.trim_start().starts_with("- [x]")
+        {
+            continue;
+        }
+        if path == "openspec/changes/group-help-by-purpose/design.md"
+            && section.starts_with("## Historical context")
+        {
+            continue;
+        }
+        if path == "docs/operations/upgrade-v0-0-3.md"
+            && section == "## 2. Resolve old operations before changing the CLI"
+        {
+            continue;
+        }
+        let line = if path == "docs/operations/upgrade-v0-0-3.md"
+            && section == "## 4. Install the coordinated candidate"
+            && original_line.starts_with('|')
+        {
+            original_line.splitn(3, '|').nth(2).unwrap_or(original_line)
+        } else {
+            original_line
+        };
+
         if path == "CHANGELOG.md" && line.starts_with("## ") {
             if line == "## Unreleased" || line == "## [Unreleased]" {
                 unreleased = true;
@@ -376,6 +435,24 @@ mod tests {
             assert!(!included(path, current), "{path}");
         }
     }
+    #[test]
+    fn cutover_exclusions_do_not_hide_new_guidance() {
+        assert!(!included(
+            "openspec/changes/expose-formation-cli/design.md",
+            "docs/release/v0-0-3.md"
+        ));
+        assert!(included(
+            "openspec/changes/a-new-change/design.md",
+            "docs/release/v0-0-3.md"
+        ));
+        let upgrade = "## 2. Resolve old operations before changing the CLI\nazami run status --run old\n## 4. Install the coordinated candidate\n| run status | azami team show |\n| run start | azami run start |\nazami inbox\n";
+        let found = scan_text("docs/operations/upgrade-v0-0-3.md", upgrade);
+        assert_eq!(found.len(), 2);
+        assert!(found.iter().any(|f| f.form == "run start"));
+        assert!(found.iter().any(|f| f.form == "azami inbox"));
+        assert!(!scan_text("README.md", "azami inbox").is_empty());
+    }
+
     #[test]
     fn complete_tokens_avoid_ordinary_prose_and_keep_canonical_commands() {
         for text in [

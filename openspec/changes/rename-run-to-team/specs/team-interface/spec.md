@@ -6,7 +6,7 @@ preserving verified authority, readable history and honest help.
 ## ADDED Requirements
 
 ### Requirement: Stage 1 syntax and help
-The CLI SHALL implement the Stage 1 command table in design.md as its sole syntax contract, with shared operational verb meanings and member add/delete/move, member show and task list/write/read. Obsolete run, member current/self, root report/inbox, task report/reports and --as-member/--as-team SHALL NOT remain aliases. Unimplemented Stage 2 commands SHALL NOT appear in help or completion.
+The CLI SHALL implement the Stage 1 command table in design.md as its sole syntax contract, with shared operational verb meanings and member add/delete/move, member show and task list/write/read. Obsolete run, member current/self, root report/inbox, task report/reports and caller-supplied actor flags SHALL NOT remain aliases. Unimplemented Stage 2 commands SHALL NOT appear in help or completion.
 
 #### Scenario: Help follows the shipped tree
 - **WHEN** root help is displayed

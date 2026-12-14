@@ -53,7 +53,7 @@ cli-error-task-not-found = 選択した Run にこの Task が見つかりませ
 cli-error-task-result-required = coordinator がこの Task を閉じるには、担当 Member が結果を記録する必要があります。
 cli-command-inbox = 届いた Task の通知を1ページ読み取ります。
 cli-option-as-member = ローカルの Worker が検証する Member を指定します。
-cli-option-member = Task を受け取る Member を指定します。
+cli-option-member = 対象の Member を選びます。実行する席の指定ではありません。
 cli-option-summary = 依頼を受け取る Member が行う作業を説明します。
 cli-option-touching = 編集を許可するリポジトリ相対パスです。複数回指定できます。
 cli-option-acceptance = 結果を受け入れるための条件を示します。条件ごとに --acceptance を指定します。
@@ -149,7 +149,7 @@ cli-option-formation = この TOML ファイルから Formation 定義を読み�
 cli-option-seats = 現在のペインの一意なラベルを完全一致で指定し、Role に Member を配席します。追加する席ごとに指定します。
 cli-option-vacate = Role に配席されている Member の席を外します。外す席ごとに指定します。
 cli-option-reseat = 現在の Member とセッションを別の Role に移します。Role を交換するには、同じ計画で移動を繰り返し指定します。
-cli-option-run = ID で Run を指定します。
+cli-option-run = Team を不変の ID で選びます。
 -cli-command-id-recovery = 結果が不明な場合は、まず記録済みの状態を確認してください。再試行できる場合は、同じ ID と入力で実行してください。
 cli-option-command-id = コマンド ID を指定します。例は --command-id review-1 です。{ -cli-command-id-recovery }
 cli-heading-usage = 使い方
@@ -163,20 +163,19 @@ cli-example =
       azami worker join --help
       azami worker start --help
       azami pane list --help
-      azami run start --help
+      azami team create --help
       azami task create --help
     Herdr と hooks の準備は docs/getting-started.md を参照してください。
 cli-example-task-create =
     使用例:
-      azami task create --run run-1 --as-member lead --member reviewer \
+      azami task create --team run-1 --member reviewer \
         --summary "パッチをレビューする" --acceptance "変更した全ファイルを確認する" \
         --acceptance "指摘事項を報告する" --command-id assign-review-1
-      azami task reports --help
-cli-example-status =
-    Member として確認する場合は --as-member が必要です。検証済みの自分の Member ID を指定してください。
+      azami task read --help
+cli-example-status = 例: azami team show --team run-1
 
     使用例:
-      azami run status --run run-1 --as-member lead
+      azami team show --team run-1
 
 picker-new-run = { $formation }を開始
 picker-active-run = { $formation } · { $time }
@@ -423,15 +422,15 @@ cli-error-member-add-role-unavailable = 既存の空いている Role だけに�
 
 cli-example-run-seat =
     追加: --add ROLE@LABEL ... は空いた Role だけに、自動生成した Member ID で追加します。Role の名前は Run を始めたときの Formation で確認してください。pane list は窓の label の一覧で、Role の一覧ではありません:
-      azami pane list --as-member
+      azami pane list
     identity_pending なら、その窓で 1 回やり取りしてから一覧を見直します。例の名前を置き換えて実行してください:
-      azami run seat --as-member --add helper-1@work-a helper-2@work-b helper-3@work-c helper-4@work-d
+      azami member add helper-1@work-a helper-2@work-b helper-3@work-c helper-4@work-d
     入れ替え: 未完了の Task がある席は外せず、前の Member ID は使い直せません。Task の引継ぎや会話の復旧ではありません:
-      azami run seat --as-member --vacate review --seat review=new-reviewer@review-pane
+      azami member add review --seat review=new-reviewer@review-pane
     外すだけ:
-      azami run seat --as-member --vacate review
+      azami member add review
     --add は --seat、--vacate、--reseat と併用できません。--reseat は現在の Member と session を別の Role に移します。
-    --as-member を省くと Operator 用です。複数の Run に席がある場合は、各コマンドに --run '[RUN ID]' を付けてください。
+    Operator 用です。複数の Run に席がある場合は、各コマンドに --team '[RUN ID]' を付けてください。
 cli-option-add = 空いた Role だけに、自動生成した Member ID で追加します。ROLE@LABEL を複数指定できます。--seat、--vacate、--reseat とは併用できません。
 
 cli-service-codex = Codex の場所（保存済みの service 環境）
@@ -486,3 +485,103 @@ cli-cancellation-worker-unsupported = この Worker は取り消し通知に対�
 
 cli-error-task-selection-no-match = 自分が持つ未完了の Task がありません。azami task list で確認し、--task を指定してください。
 cli-error-task-selection-ambiguous = 自分が持つ未完了の Task が複数あります。azami task list で確認し、--task を指定してください。
+
+cli-self-default = 省いたら自分。席が2つ以上なら --team（team list と pane list は例外）。
+
+cli-command-team = Team を管理します。
+
+cli-command-team-create = Team を初期配席とともに作ります。
+
+cli-command-team-show = Team の現在の状態を表示します。
+
+cli-command-team-close = 対象を明示し、終了条件を満たした Team を終えます。
+
+cli-command-team-list = 同じ Operator の動いている Team を機械をまたいで一覧表示します。
+
+cli-command-team-abandon-input = 結果が不明な Delivery の入力を、リースと猶予期間の後で記録します。
+
+cli-command-member-show = Member を確認します。省略すると自分の席の一覧。coordinator は司令塔を指し、実行者を選びません。
+
+cli-command-member-list = 選んだ Team の、見る権限がある Member を一覧表示します。
+
+cli-command-member-add = 空いた Role に Member をまとめて足します。Role 名は Team 作成時の Formation で確認します。pane list は窓の一覧で、Role の一覧ではありません。
+
+cli-command-member-delete = 明示した Member をまとめて外します。未完了の Task がある席は外せず、前の Member ID は再利用できません。Task の引継ぎや会話の復旧ではありません。
+
+cli-command-member-move = ROLE=MEMBER で同じ Member とセッションをまとめて移します。未完了の Task があれば移せません。Task の引継ぎや会話の復旧ではありません。
+
+cli-command-task-create = Member に範囲を決めた Task を割り当てます。宛先は必ず指定します。
+
+cli-command-task-write = 標準入力から途中経過や結果を記録します。--kind は必須。--task の省略は自分が持つ未完了の仕事が1つだけの場合です。
+
+cli-command-task-read = 報告の本文を読みます。--task の省略は自分が持つ未完了の仕事が1つだけの場合です。
+
+cli-command-task-list = 自分に割り当てられた仕事と取り消しの知らせを読みます。他の人の一覧ではありません。
+
+cli-command-task-close = 結果を受理し、明示した Task を閉じます。
+
+cli-command-task-cancel = 明示した Task を取り消し、理由を記録します。
+
+cli-command-task-wait = 明示した Task を待ちます。--after には --progress が必要で、Result は隠れません。
+
+cli-example-member-add = 窓の label は azami pane list で確認します（席からは --operator を付けません）。identity_pending ならその窓で1回やり取りしてから見直します。
+    例:
+      azami member add helper-1@work-a helper-2@work-b helper-3@work-c helper-4@work-d --team run-1
+
+cli-root-short =
+    人が入れる・整えるとき: azami help setup
+    詳しいオプションと案内: azami --help
+    版: -v, --version
+
+    エージェントの方へ
+      司令塔: azami skills show coordinator
+      メンバー: azami skills show member
+      席が分からないとき: azami member show
+      対応するskillを読み込み済みなら、読み直す必要はありません。
+
+cli-root-long =
+    動詞の説明、対象、省略時の動き: azami <物> --help
+    人が入れる・整えるとき: azami help setup
+
+    仕事の報告
+      task write は --kind progress または --kind result が必須。本文は標準入力。
+      質問・行き詰まりはprogress。task waitの既定はResultのみ。途中報告には --progress。
+      task readで報告の本文、task listで自分に届いた仕事と取り消しを読む。
+    仕事が見当たらないとき
+      task list → member show → team showで未読、席、取り消しを確認。
+      確認できなければ司令塔に相談し、Operatorの資格情報は探さない。
+      配送がまだ不明なら、人にworker status（未対応ならhelp setup）の確認を頼む。
+
+    オプション
+      -h
+          このコマンドの短い一覧を表示する。
+      --help
+          このコマンドの詳しい説明を表示する。
+      -v, --version
+          buildの版を表示する。ルートで、azamiの直後に指定する。
+      --lang <LANGUAGE>
+          表示言語。azamiの直後だけで使える。例: azami --lang ja task --help。
+      --json
+          結果・診断をJSONにする。ルートでもサブコマンドの後でも使える。
+          helpは文字のまま。対象の指定は対応するコマンドだけで使える。
+
+    参照先
+      設定: 絶対パスの$XDG_CONFIG_HOME/azami/config.toml、未設定なら
+          $HOME/.config/azami/config.toml。システム: /etc/azami/config.toml。docs/configuration.md参照。
+      Workerのlog: azami worker statusがOSに合う参照コマンドを表示。
+          macOS: ~/Library/Application Support/azami/org.azami.worker。Linux: ユーザーjournal。
+      環境変数: docs/configuration.mdとshared-configのkey registry。
+          有効な公開設定と出所はazami config explainで確認。tokenは表示しない。
+
+    エージェントの方へ
+      司令塔: azami skills show coordinator
+      メンバー: azami skills show member
+      席が分からないとき: azami member show
+      対応するskillを読み込み済みなら、読み直す必要はありません。
+
+cli-agent-footer =
+    エージェントの方へ
+      司令塔: azami skills show coordinator
+      メンバー: azami skills show member
+      席が分からないとき: azami member show
+      対応するskillを読み込み済みなら、読み直す必要はありません。

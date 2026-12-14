@@ -27,10 +27,10 @@ English:
 ```text
 Run: run:sample | Member: member-3 | Azami Task: task:sample
 Before working, check scope and acceptance:
-azami inbox --run='run:sample' --as-member='member-3'
+azami task list --team='run:sample'
 No manual receipt operation is needed.
 Report through stdin. Do not run this example unchanged; replace the bracketed body:
-azami report --run='run:sample' --as-member='member-3' --task='task:sample' --kind result <<'AZAMI_REPORT'
+azami task write --team='run:sample' --task='task:sample' --kind result <<'AZAMI_REPORT'
 [REPLACE with your actual outcome, checks, and remaining issues]
 AZAMI_REPORT
 For progress or blockers, use the same command with --kind progress; state the blocker and help needed.
@@ -46,10 +46,10 @@ Japanese:
 ```text
 Run: run:sample | メンバー: member-3 | Azami の Task: task:sample
 作業前に範囲と受け入れ条件を確認してください:
-azami inbox --run='run:sample' --as-member='member-3'
+azami task list --team='run:sample'
 手動の受領操作は不要です。
 結果は標準入力で報告してください。例のまま実行しないで、角括弧の本文を置き換えてください:
-azami report --run='run:sample' --as-member='member-3' --task='task:sample' --kind result <<'AZAMI_REPORT'
+azami task write --team='run:sample' --task='task:sample' --kind result <<'AZAMI_REPORT'
 [置き換え: 実際の結果、確認したこと、残る問題]
 AZAMI_REPORT
 途中経過や行き詰まりは同じコマンドの --kind progress で、問題と必要な助けを伝えてください。
@@ -71,7 +71,7 @@ Use clap's existing help structure and localization. Keep the final agent sectio
 ```text
 For AI agents:
   Received a Task? Run the inbox command in its delivery to check scope first.
-  Need your current identity? Run azami member current.
+  Need your current identity? Run azami member show.
   Report through stdin; use progress for blockers and result for completion.
   On error, follow next_commands; inspect uncertain outcomes before retrying.
 ```
@@ -81,7 +81,7 @@ Japanese rendering:
 ```text
 AI agent 向け:
   Task が届いたら、文面の inbox コマンドで先に範囲を確認してください。
-  今の自分を azami member current で確認してください。
+  今の自分を azami member show で確認してください。
   報告は標準入力から、困ったときは progress、完了時は result を使ってください。
   エラー時は next_commands に従い、成否不明なら再試行前に確認してください。
 ```

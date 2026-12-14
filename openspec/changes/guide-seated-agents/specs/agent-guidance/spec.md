@@ -38,7 +38,7 @@ The generated Task guidance SHALL contain at most 16 logical lines, including ex
 
 ### Requirement: Show a version-matched agent help section
 
-Top-level help SHALL end with a localized agent section of at most six logical lines. It SHALL point to Task scope discovery and safe recovery using available commands. It SHALL mention `azami skills show` only when that same executable implements it, and `member current` only when available.
+Top-level help SHALL end with a localized agent section of at most six logical lines. It SHALL point to Task scope discovery and safe recovery using available commands. It SHALL mention `azami skills show` only when that same executable implements it, and `member show` only when available.
 
 #### Scenario: Ship help before the skill guide
 
@@ -64,7 +64,7 @@ Top-level help SHALL end with a localized agent section of at most six logical l
 
 - **WHEN** an agent reads the guide
 - **THEN** it can find inbox, stdin result/progress reporting, blocker escalation, and safe recovery
-- **AND** the coordinator section explains checking `run status`, creating bounded Tasks, reading `task reports`, and closing accepted work
+- **AND** the coordinator section explains checking `team show`, creating bounded Tasks, reading `task read`, and closing accepted work
 - **AND** coordinator participation is explained as a Member role, without directing a Member to use Operator credentials
 - **AND** only implemented command forms are presented as usable
 

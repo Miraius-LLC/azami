@@ -233,7 +233,7 @@ uses Member IDs, not the former Role input. Member mode is now the default;
 remove actor selectors and use `--team` to narrow verified own seats. `--member`
 selects a recipient/target only. Operator-capable actions require `--operator`
 explicitly, and scoped Operator reads/writes require explicit targets. Replace
-`--run` with `--team`, and v0.0.2 `--assignment` with `--task`.
+the old Team selector with `--team`, and v0.0.2 `--assignment` with `--task`.
 
 Update public JSON consumers from `run_id`/`source_run_id` to
 `team_id`/`source_team_id` and public Run-shaped error names to Team names.

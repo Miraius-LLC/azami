@@ -553,8 +553,8 @@ separate from the saved non-secret service environment.
 
 ## Inspect Task owners and window evidence
 
-Use `azami run status --run RUN_ID --as-member MEMBER_ID` from a seated window
-(or `azami run status --run RUN_ID` with the owning Operator's credentials).
+Use `azami team show --team RUN_ID` from a seated window
+(or `azami team show --team RUN_ID --operator` with the owning Operator's credentials).
 The existing summary is followed by Member entries containing their Role,
 Node/pane, open Tasks, latest authored report, latest canceled Task and window
 observation. Long values wrap without shortening identifiers. JSON adds only

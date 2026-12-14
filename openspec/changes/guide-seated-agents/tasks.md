@@ -2,7 +2,7 @@
 
 ## 1. Prerequisites
 
-- [ ] 1.1 Confirm `rename-assignment-to-task` and `organize-cli-by-noun` are integrated; verify the installed CLI exposes `task`, `run status`, and `report --task`. Check whether `member current` is available and omit references until it is.
+- [ ] 1.1 Confirm `rename-assignment-to-task` and `organize-cli-by-noun` are integrated; verify the installed CLI exposes `task`, `team show`, and `report --task`. Check whether `member show` is available and omit references until it is.
 
 ## 2. Stage 1: Task delivery guidance
 

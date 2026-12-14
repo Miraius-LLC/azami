@@ -6,13 +6,13 @@
 
 - **Inspect Member work in Run status**: Add scoped Task ownership, report/cancellation metadata and pane observations with receipt age, while preserving baseline JSON and old-server status reads. Activity is evidence, not a stalled-work verdict.
 
-- **Use coordinator seats for Run operations**: Add explicit Member-mode pane inventory and Run start/seat/end/status, with no Operator fallback. `run seat --add` replaces the former `member add` entry and fills multiple existing vacant Roles atomically with automatic IDs and unchanged recorded-intent replay; localized help explains readiness and a four-Member example. New Role creation remains planned.
-- **Infer one matching Member seat**: Allow omitted Member selectors only for one verified matching seat, pin discovery's origin/pane/session through execution and recovery, and retain selected identities in failures without implying write authorization. Pin continuing work with `--run` when active Runs may change.
+- **Use coordinator seats for Run operations**: Add explicit Member-mode pane inventory and Run start/seat/end/status, with no Operator fallback. `member add` replaces the former `member add` entry and fills multiple existing vacant Roles atomically with automatic IDs and unchanged recorded-intent replay; localized help explains readiness and a four-Member example. New Role creation remains planned.
+- **Infer one matching Member seat**: Allow omitted Member selectors only for one verified matching seat, pin discovery's origin/pane/session through execution and recovery, and retain selected identities in failures without implying write authorization. Pin continuing work with `--team` when active Runs may change.
 
 - **Worker service PATH**: Preserve absolute installer PATH entries on macOS/Linux, retain saved PATH on repeated install, and show Codex route capability and repair guidance using the actual service environment. Older minimal-PATH registrations remain readable.
 
 - **Publish opt-in release candidates**: Permit numbered RCs with matching committed versions, explicitly exclude latest/Homebrew/image channels, and resume only verified missing release assets without overwriting public bytes.
-- **Discover Member seats**: Add explicit `member current` with verified active seats, localized guidance, and per-seat status commands without Operator credentials.
+- **Discover Member seats**: Add explicit `member show` with verified active seats, localized guidance, and per-seat status commands without Operator credentials.
 
 - Add macOS Worker login service commands with verified Herdr selection, owned LaunchAgent lifecycle, retained private logs, and separate selected/running build evidence.
 - **Prepare Member seat discovery**: Add a capability-gated, binding-scoped Worker read for active seats, with current observation checks and no credential issuance.

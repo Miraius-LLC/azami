@@ -17,6 +17,7 @@ pub(super) fn command(language: Language) -> Command {
 fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Command {
     let name = command.get_name().to_owned();
     let key = match (parent, name.as_str()) {
+        (Some("team" | "member" | "task"), _) => format!("cli-command-{}-{name}", parent.unwrap()),
         (Some("skills"), _) => format!("cli-command-skills-{name}"),
         (None, "azami") => "cli-about".to_owned(),
         (Some("hooks"), "install") => "cli-command-install-hooks".to_owned(),
@@ -44,29 +45,19 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
         let mut template = format!("{{before-help}}{{about-with-newline}}\n{usage}: {{usage}}");
         if command.get_subcommands().any(|child| !child.is_hide_set()) {
             if parent.is_none() {
-                for (advanced, heading) in [
-                    (false, commands),
-                    (
-                        true,
-                        catalog
-                            .render("cli-heading-advanced", &[])
-                            .unwrap_or_else(|_| "Advanced".into()),
-                    ),
-                ] {
-                    template.push_str(&format!("\n\n{heading}:\n"));
-                    for child in command.get_subcommands().filter(|child| {
-                        !child.is_hide_set()
-                            && (child.get_display_order() >= 100 && child.get_display_order() < 200)
-                                == advanced
-                    }) {
-                        template.push_str(&format!(
-                            "  {:<12} {}\n",
-                            child.get_name(),
-                            child
-                                .get_about()
-                                .map(ToString::to_string)
-                                .unwrap_or_default()
-                        ));
+                template.push_str(&format!("\n\n{commands}:\n"));
+                for name in ["team", "member", "task", "pane", "skills"] {
+                    if let Some(child) = command.find_subcommand(name) {
+                        let verbs = child
+                            .get_subcommands()
+                            .filter(|verb| {
+                                !verb.is_hide_set()
+                                    && (name != "skills" || verb.get_name() == "show")
+                            })
+                            .map(|verb| verb.get_name())
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        template.push_str(&format!("  {name:<12} {verbs}\n"));
                     }
                 }
             } else {
@@ -87,10 +78,10 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
     }
 
     let example_key = match (parent, name.as_str()) {
-        (None, "azami") => Some("cli-example"),
+        (None, "azami") => Some("cli-root-short"),
         (Some("task"), "create") => Some("cli-example-task-create"),
-        (Some("run"), "seat") => Some("cli-example-run-seat"),
-        (Some("run"), "status") => Some("cli-example-status"),
+        (Some("member"), "add") => Some("cli-example-member-add"),
+        (Some("team"), "show") => Some("cli-example-status"),
         _ => None,
     };
     if let Some(key) = example_key
@@ -99,6 +90,19 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
         command = command.after_help(example);
     }
 
+    if parent.is_none() {
+        if let Ok(text) = catalog.render("cli-root-long", &[]) {
+            command = command.after_long_help(text);
+        }
+        if let Ok(text) = catalog.render("cli-self-default", &[]) {
+            command = command.before_help(text);
+        }
+    } else if parent == Some("azami") {
+        if let Ok(text) = catalog.render("cli-agent-footer", &[]) {
+            command = command.after_help(text);
+        }
+    }
+    command = command.next_line_help(true);
     command.mut_args(|arg| {
         let key = format!("cli-option-{}", arg.get_id().as_str().replace('_', "-"));
         match catalog.render(&key, &[]) {
@@ -106,4 +110,32 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
             Err(_) => arg,
         }
     })
+}
+
+/// Render help from the same localized tree without operational configuration.
+pub(super) fn topic(language: Language, topic: Option<&str>) -> String {
+    let mut root = command(language);
+    if topic == Some("setup") {
+        let mut text = String::new();
+        for name in ["server", "worker", "hooks", "config", "skills"] {
+            if let Some(child) = root.find_subcommand_mut(name) {
+                text.push_str(&child.render_long_help().to_string());
+                text.push('\n');
+            }
+        }
+        text.push_str("azami team abandon-input --help\n");
+        return text;
+    }
+    let canonical = match topic {
+        Some("teams") => Some("team"),
+        Some("members") => Some("member"),
+        Some("tasks") => Some("task"),
+        Some("panes") => Some("pane"),
+        value => value,
+    };
+    if let Some(child) = canonical.and_then(|name| root.find_subcommand_mut(name)) {
+        child.render_long_help().to_string()
+    } else {
+        root.render_long_help().to_string()
+    }
 }

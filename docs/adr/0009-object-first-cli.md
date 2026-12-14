@@ -18,8 +18,7 @@ object-local actions provide the model; its separate preparation guidance keeps 
 - Use five identity/authority options consistently: --team for the Team,
   --member for the target person (including self/coordinator), --task for the
   Task, --machine for a registered machine by immutable ID in Stage 1 (names are Stage 2), and --operator for explicit Operator authority. The actor comes from
-  the verified seat, never from a target option; do not expose --as-member or
-  --as-team. Omission means own context, and Task omission requires exactly one
+  the verified seat, never from a caller-supplied actor selector. Omission means own context, and Task omission requires exactly one
   eligible owned Task. Writes require one verified seat; reads can list multiple own seats with scope.
   Destructive actions require explicit targets even when only one candidate exists.
 - Each verb has one primary target kind that may also be positional. Named and

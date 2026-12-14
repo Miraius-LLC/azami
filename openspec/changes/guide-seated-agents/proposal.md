@@ -23,7 +23,7 @@ None. The existing delivery context and envelope contract remains intact; the ne
 
 ## Impact
 
-- Requires [rename-assignment-to-task](../rename-assignment-to-task/proposal.md) and [organize-cli-by-noun](../organize-cli-by-noun/proposal.md) first. Examples use `--task`, `task`, `run status`, and `member current`; this change does not implement those names or identity resolution.
+- Requires [rename-assignment-to-task](../rename-assignment-to-task/proposal.md) and [organize-cli-by-noun](../organize-cli-by-noun/proposal.md) first. Examples use `--task`, `task`, `team show`, and `member show`; this change does not implement those names or identity resolution.
 - Expected implementation owners: Worker delivery rendering and locales, CLI clap/help and guide rendering, focused presentation tests, and the agent integration documentation.
 - Complements [add-message-delivery](../add-message-delivery/proposal.md), [localize-formation-workflow](../localize-formation-workflow/proposal.md), and [discover-member-identity](../discover-member-identity/proposal.md). Member discovery must be available before it is advertised.
 - No protocol, ledger, credential, receipt, original request, or error contract changes. Skill installation, provider setup, and MCP registration remain separate planned work.

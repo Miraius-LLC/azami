@@ -263,8 +263,8 @@ has a new Delivery ID linked to the original Message; no retry command is
 required. The Worker uses the existing native Codex queue or Claude Code socket.
 Readiness checks do not enqueue or submit text.
 
-Use `azami run status --run <run> --as-member <member> --json` or the corresponding
-`azami inbox --run <run> --as-member <member> --json` to inspect `delivery_recovery`.
+Use `azami team show --team <team> --json` or the corresponding
+`azami task list --team <team> --json` to inspect `delivery_recovery`.
 Waiting, retrying, recovered, blocked and uncertain are distinct. The original
 `deferred_deliveries` count is historical; current recovery counts are separate.
 A recorded handoff does not imply a turn-start Receipt. Inbox preserves the

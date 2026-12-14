@@ -22,7 +22,7 @@ fn build_identity_version_matches_embedded_metadata_without_configuration() {
 #[test]
 fn executable_and_server_help_are_available() {
     for (args, entries) in [
-        (&["--help"][..], &["config", "server", "worker"][..]),
+        (&["help", "setup"][..], &["config", "server", "worker"][..]),
         (&["--version"][..], &["azami"][..]),
         (
             &["worker", "--help"][..],
@@ -124,8 +124,8 @@ fn executable_localizes_root_and_nested_help_using_display_precedence() {
                 "使い方:",
                 "フォーメーションを調整",
                 "--lang",
-                "初めて使うとき",
-                "azami task create --help",
+                "人が入れる・整えるとき",
+                "azami skills show coordinator",
             ][..],
         ),
         (
@@ -139,7 +139,7 @@ fn executable_localizes_root_and_nested_help_using_display_precedence() {
             &[
                 "Usage:",
                 "Coordinate coding agents",
-                "azami task create --help",
+                "azami skills show coordinator",
             ][..],
         ),
         (
@@ -235,7 +235,7 @@ fn executable_localizes_config_explain_help() {
         ),
     ] {
         for (args, expected) in [
-            (&["--help"][..], &[config][..]),
+            (&["help", "setup"][..], &[config][..]),
             (&["config", "--help"][..], &[explain][..]),
             (
                 &["config", "explain", "--help"][..],
@@ -270,10 +270,10 @@ fn executable_localizes_member_commands_without_raw_binding_options() {
         ("task write", "--kind", "standard input", "標準入力"),
         ("task list", "--after", "previous page", "前のページ"),
         (
-            "run status",
+            "team show",
             "--team",
-            "Member access requires --as-member",
-            "Member として確認する場合は --as-member が必要",
+            "Inspect the current state of a Team",
+            "Team の現在の状態を表示",
         ),
     ] {
         for (lang, expected) in [("en", english), ("ja", japanese)] {
@@ -288,7 +288,7 @@ fn executable_localizes_member_commands_without_raw_binding_options() {
             for item in [expected, option, "--team"] {
                 assert!(text.contains(item), "{text}");
             }
-            if command == "run status" {
+            if command == "team show" {
                 assert!(text.contains("azami team show --team run-1"), "{text}");
             }
             for raw in ["--pane", "--session", "--binding-revision"] {
@@ -381,7 +381,7 @@ fn executable_localizes_nested_assignment_close_help() {
         ] {
             assert!(help.contains(item), "{help}");
         }
-        for rejected in ["--task", "--pane", "--session", "--binding-revision"] {
+        for rejected in ["--as-member", "--pane", "--session", "--binding-revision"] {
             assert!(!help.contains(rejected), "{help}");
         }
     }
@@ -391,7 +391,7 @@ fn executable_localizes_nested_assignment_close_help() {
 fn executable_localizes_delivery_input_abandonment_help() {
     for (language, expected) in [
         ("en", "Record an unknown Delivery input outcome"),
-        ("ja", "結果が不明な Delivery の入力を記録"),
+        ("ja", "結果が不明な Delivery の入力"),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_azami"))
             .args(["--lang", language, "team", "abandon-input", "--help"])
@@ -409,77 +409,47 @@ fn executable_localizes_delivery_input_abandonment_help() {
 }
 
 #[test]
-fn executable_localizes_run_help_from_the_command_tree() {
-    let fixture = ServerConfigFixture::new("run-help");
-    for (language, panes, start, seat, end) in [
-        (
-            "en",
-            "List observed panes before choosing seats",
-            "Start a Run",
-            "Apply one seating plan",
-            "End a Run",
-        ),
-        (
-            "ja",
-            "配席を決める前に、観測済みのペインを一覧表示",
-            "Run を初期配席とともに開始",
-            "配席計画をまとめて適用",
-            "終了条件を満たした Run",
-        ),
-    ] {
-        let help = |args: &[&str]| {
+fn executable_localizes_team_help_from_the_command_tree() {
+    let fixture = ServerConfigFixture::new("team-help");
+    for language in ["en", "ja"] {
+        let help = |object: &str, verb: &str| {
             let output = fixture
                 .azami()
-                .args(["--lang", language, "run"])
-                .args(args)
+                .args(["--lang", language, object, verb, "--help"])
                 .output()
                 .unwrap();
             assert!(output.status.success(), "{output:?}");
             String::from_utf8(output.stdout).unwrap()
         };
-        let status_help = fixture
-            .azami()
-            .args(["--lang", language, "team", "show", "--help"])
-            .output()
-            .unwrap();
-        assert!(status_help.status.success(), "{status_help:?}");
-        let status_help = String::from_utf8(status_help.stdout).unwrap();
-        assert!(status_help.contains("--team"));
-        assert!(status_help.contains(if language == "ja" {
-            "Run の現在の状態を表示"
-        } else {
-            "Inspect the current state of a Run"
-        }));
-        let group = help(&["--help"]);
-        let panes_output = Command::new(env!("CARGO_BIN_EXE_azami"))
-            .args(["--lang", language, "pane", "list", "--help"])
-            .output()
-            .unwrap();
-        assert!(panes_output.status.success());
-        let panes_help = String::from_utf8(panes_output.stdout).unwrap();
-        assert!(panes_help.contains(panes), "{panes_help}");
-        let labels = [start, seat, end].map(|label| group.find(label).unwrap());
-        assert!(labels[0] < labels[1] && labels[1] < labels[2], "{group}");
-        let start_help = help(&["start", "--help"]);
-        assert!(start_help.contains(start) && start_help.contains("ROLE=MEMBER@LABEL"));
-        let seat_help = help(&["seat", "--help"]);
-        assert!(seat_help.contains(seat) && seat_help.contains("--vacate"));
-        assert!(seat_help.contains("--reseat") && seat_help.contains("SOURCE=DESTINATION"));
-        let reseat_help = if language == "ja" {
-            "現在の Member とセッションを別の Role に移します"
-        } else {
-            "Move the current Member and session to another Role"
-        };
-        assert!(seat_help.contains(reseat_help), "{seat_help}");
-        assert!(help(&["end", "--help"]).contains(end));
-        for help in [start_help, seat_help] {
+        let create = help("team", "create");
+        assert!(create.contains("ROLE=MEMBER@LABEL"), "{create}");
+        let show = help("team", "show");
+        assert!(show.contains("--team") && show.contains("Team"), "{show}");
+        let add = help("member", "add");
+        for text in [
+            "Formation",
+            "identity_pending",
+            "helper-4@work-d",
+            "azami pane list",
+        ] {
+            assert!(add.contains(text), "{add}");
+        }
+        let delete = help("member", "delete");
+        let moving = help("member", "move");
+        assert!(moving.contains("ROLE=MEMBER"), "{moving}");
+        for text in [&delete, &moving] {
+            assert!(text.contains("Task"), "{text}");
+        }
+        assert!(help("team", "close").contains("--team"));
+        for text in [create, add, delete, moving] {
             for raw in [
                 "--node-id",
                 "--pane-id",
                 "--session-id",
                 "--binding-revision",
+                "--as-member",
             ] {
-                assert!(!help.contains(raw), "{help}");
+                assert!(!text.contains(raw), "{text}");
             }
         }
     }
@@ -4557,12 +4527,11 @@ mod worker_connection {
             "--command-id",
             "cancel-fixture",
         ];
-        let mut assignee_cancel = cancel_args.to_vec();
-        assignee_cancel.extend(["reviewer"]);
+        let assignee_cancel = cancel_args;
         let denied = invoke("review-pane", &assignee_cancel, None).await.unwrap();
         assert_eq!(denied.status.code(), Some(6), "{denied:?}");
         assert!(
-            String::from_utf8_lossy(&denied.stderr).contains(r#""code":"run_actor_required""#),
+            String::from_utf8_lossy(&denied.stderr).contains(r#""code":"team_actor_required""#),
             "{denied:?}"
         );
 
@@ -4626,7 +4595,7 @@ mod worker_connection {
         let inbox_json: serde_json::Value = serde_json::from_str(&inbox).unwrap();
         let cancellation_json: serde_json::Value = serde_json::from_str(cancellation).unwrap();
         assert_eq!(
-            inbox_json["result"]["entries"][0]["task_cancellation"],
+            inbox_json["result"]["contexts"][0]["result"]["entries"][0]["task_cancellation"],
             cancellation_json
         );
         let terminal = invoke_with_format("review-pane", &["--lang", "ja"], &inbox_args, None)
@@ -4751,25 +4720,32 @@ mod worker_connection {
         .await
         .unwrap();
         assert!(seated.status.success(), "{seated:?}");
-        let ended_follow = invoke_seated(
-            "lead-pane",
-            &["team", "close", "--team", follow_run, "leader"],
-        )
-        .await
-        .unwrap();
+        let ended_follow = invoke_seated("lead-pane", &["team", "close", "--team", follow_run])
+            .await
+            .unwrap();
         assert!(ended_follow.status.success(), "{ended_follow:?}");
-        let ended_panes = invoke_seated(
-            "lead-pane",
-            &["pane", "list", "--team", follow_run, "leader"],
-        )
-        .await
-        .unwrap();
-        assert!(!ended_panes.status.success() && ended_panes.stdout.is_empty());
+        let ended_team = invoke_seated("lead-pane", &["team", "show", "--team", follow_run])
+            .await
+            .unwrap();
+        assert!(!ended_team.status.success() && ended_team.stdout.is_empty());
+        let remaining_panes = invoke_seated("lead-pane", &["pane", "list"]).await.unwrap();
+        assert!(remaining_panes.status.success(), "{remaining_panes:?}");
+        let contexts: serde_json::Value = serde_json::from_slice(&remaining_panes.stdout).unwrap();
+        assert_eq!(contexts["result"]["contexts"].as_array().unwrap().len(), 1);
+        assert_eq!(contexts["result"]["contexts"][0]["actor"]["team_id"], run);
 
         let ended = invoke("lead-pane", &["team", "close", "--team", run], None)
             .await
             .unwrap();
         assert!(ended.status.success(), "{ended:?}");
+        // General writes keep their content-based replay contract even after end.
+        // The source and created Team are now both ended; no active seat remains.
+        let replay_after_end = invoke_seated("lead-pane", &follow_on).await.unwrap();
+        assert!(
+            replay_after_end.status.success(),
+            "recorded creation must replay after source Team end: {replay_after_end:?}"
+        );
+        assert_eq!(replay_after_end.stdout, started.stdout);
         let late = worker
             .record_delivery_receipt(RecordDeliveryReceiptRequest {
                 command_id: "late-input-fixture".into(),

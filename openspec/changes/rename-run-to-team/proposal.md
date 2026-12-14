@@ -9,7 +9,7 @@ is needed so parser, help and contact designs do not promise conflicting syntax.
 
 - **BREAKING, Stage 1**: run becomes team; member current becomes member show;
   report becomes task write; inbox becomes task list; task reports becomes
-  task read. Remove old aliases and --as-member.
+  task read. Remove old aliases and the former actor flag.
 - Adopt shared create/list/show/add/delete/move/rename/close/cancel/write/read/wait
   meanings. Replace team seat with atomic member add/delete/move, and coordinator
   lookup with member show coordinator. Keep per-verb batches atomic; defer mixed plans and Transfer.

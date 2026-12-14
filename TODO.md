@@ -38,9 +38,8 @@ under `openspec/changes/`: `rename-run-to-team` (the single command table),
     `task create/list/write/read/wait/close/cancel` (`task list` replaces
     inbox, `task write --kind progress|result` replaces report, `task read`
     replaces reports); `pane list`; `skills show`.
-  - Remove `report`, `inbox`, `member current`, `member add`, `team seat`,
-    `--as-member` and `--run` without compatibility aliases. Old-syntax retries
-    replay only with the old CLI. `--plan FILE` is not part of stage 1.
+  - Remove obsolete syntax without compatibility aliases. Legacy seating retries
+    require the old CLI; general writes retain content-based replay. `--plan FILE` is not part of stage 1.
   - Selectors are only `--team`, `--member`, `--task`, `--machine` (ID only
     until machine names) and `--operator`. An omitted selector means self,
     except that `team close`, `task cancel`, `team rename`, `team abandon-input`,
@@ -79,13 +78,13 @@ under `openspec/changes/`: `rename-run-to-team` (the single command table),
   honest rollback limits. Preserve identify-prerelease-builds' dev guard.
 
 - [ ] Finish [Member discovery acceptance and rejection guidance](openspec/changes/discover-member-identity/tasks.md).
-  Explicit `member current` is implemented. Add the static Operator rejection
+  Explicit `member show` is implemented. Add the static Operator rejection
   hint without communication, verify unchanged uncertain/Member failures, and
   exercise discovery followed by status from a verified pane, including Run
   end/replacement. Run the outstanding disposable PostgreSQL discovery checks.
 - [ ] Finish Stage A acceptance for [seated-run-commands](openspec/changes/seated-run-commands/tasks.md).
   Shared selector omission, explicit seated Run commands, minimal pane inventory,
-  and atomic `run seat --add` for existing vacant Roles are implemented. Complete
+  and atomic `member add` for existing vacant Roles are implemented. Complete
   the extended added-Member work loop and binding-rejection checks in task 2.4,
   plus final integration acceptance in 3.1. Keep Stage B separate.
 - [ ] After Stage A, complete Stage B of
@@ -155,7 +154,7 @@ under `openspec/changes/`: `rename-run-to-team` (the single command table),
   when the Member's open Task changes, drop it when no Task is open, and never
   put report bodies or secrets in the label. Close when a seated pane shows its
   team and member in Herdr without manual renaming.
-- [ ] Explain the Formation rule when a seated follow-on `run start` is refused.
+- [ ] Explain the Formation rule when a seated follow-on `team create` is refused.
   Using a Formation other than the source Run's fails with only
   `run_actor_required`; the error should say that the follow-on Run must use
   the source Run's Formation.

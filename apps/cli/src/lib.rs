@@ -63,10 +63,15 @@ pub fn quote_shell_word(value: &str) -> String {
 #[derive(Parser)]
 #[command(
     name = "azami",
+    disable_help_subcommand = true,
+    disable_version_flag = true,
     version = build_identity::DISPLAY_VERSION,
     about = "Coordinate coding agents in formations."
 )]
 struct Cli {
+    /// Show the build version.
+    #[arg(short = 'v', long, action = clap::ArgAction::Version)]
+    version: Option<bool>,
     /// Select the display language. Place this option immediately after azami.
     #[arg(long, value_name = "LANGUAGE")]
     lang: Option<OsString>,
@@ -79,6 +84,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 pub enum Command {
+    /// Show detailed object help or human setup guidance.
+    Help {
+        #[arg(value_parser = ["team", "teams", "member", "members", "task", "tasks", "pane", "panes", "skills", "server", "worker", "hooks", "config", "setup"])]
+        topic: Option<String>,
+    },
     /// Discover the current local Member seats.
     #[command(subcommand, alias = "members")]
     Member(member_current::MemberCommand),
@@ -308,6 +318,13 @@ fn parse_invocation(args: Vec<OsString>) -> ParsedInvocation {
             .and_then(|matches| Cli::from_arg_matches(&matches))
     });
     let (json, command) = match parsed {
+        Some(Ok(Cli {
+            command: Command::Help { topic },
+            ..
+        })) => {
+            print!("{}", help::topic(language, topic.as_deref()));
+            (false, Ok(None))
+        }
         Some(Ok(cli)) => (cli.json, validate_command(cli.command).map(Some)),
         Some(Err(output)) if !output.use_stderr() => {
             let _ = output.print();
@@ -823,7 +840,7 @@ mod tests {
     fn run_seat_help_explains_add_replace_remove_in_both_languages() {
         for language in [Language::English, Language::Japanese] {
             let error = help::command(language)
-                .try_get_matches_from(["azami", "run", "seat", "--help"])
+                .try_get_matches_from(["azami", "member", "add", "--help"])
                 .unwrap_err();
             assert_eq!(error.kind(), clap::error::ErrorKind::DisplayHelp);
             let text = error.to_string();
@@ -831,33 +848,27 @@ mod tests {
                 "Formation",
                 "identity_pending",
                 "Operator",
-                "azami pane list --as-member",
-                "--run",
+                "azami pane list",
+                "--team",
                 "helper-4@work-d",
             ] {
                 assert!(text.contains(required), "{text}");
             }
             assert!(text.contains(if language == Language::Japanese {
-                "1 回やり取り"
+                "1回やり取り"
             } else {
-                "one interaction"
+                "exchange one message"
             }));
             let commands: Vec<_> = text
                 .lines()
                 .map(str::trim)
                 .filter(|line| line.starts_with("azami "))
                 .collect();
-            assert_eq!(commands.len(), 4);
+            assert_eq!(commands.len(), 1);
             for command in commands {
                 assert!(
                     Cli::try_parse_from(command.split_whitespace()).is_ok(),
                     "{command}"
-                );
-                assert!(
-                    Cli::try_parse_from(
-                        command.split_whitespace().chain(["--run", "run:selected"])
-                    )
-                    .is_ok()
                 );
             }
         }
@@ -883,7 +894,7 @@ mod tests {
                     "azami worker join --help",
                     "azami worker start --help",
                     "azami pane list --help",
-                    "azami run start --help",
+                    "azami team create --help",
                     "azami task create --help",
                 ]
             );
@@ -1185,13 +1196,9 @@ mod noun_command_tests {
         for language in [Language::English, Language::Japanese] {
             let mut root = help::command(language);
             let text = root.render_help().to_string();
-            let advanced = if language == Language::English {
-                "Advanced:"
-            } else {
-                "詳細設定:"
-            };
-            let (routine, preparation) = text.split_once(advanced).unwrap();
-            for command in ["run", "pane", "task", "report", "inbox"] {
+            let routine = &text;
+            assert!(text.contains("azami help setup"), "{text}");
+            for command in ["team", "member", "task", "pane", "skills"] {
                 assert!(
                     routine
                         .lines()
@@ -1199,13 +1206,17 @@ mod noun_command_tests {
                     "{text}"
                 );
             }
-            for command in ["server", "worker", "hooks", "config"] {
-                assert!(
-                    preparation
-                        .lines()
-                        .any(|line| line.trim_start().starts_with(&format!("{command} "))),
-                    "{text}"
-                );
+            let preparation = help::topic(language, Some("setup"));
+            for command in ["server", "worker", "hooks", "config", "skills"] {
+                assert!(preparation.contains(command), "{preparation}");
+                if command != "skills" {
+                    assert!(
+                        !text
+                            .lines()
+                            .any(|line| line.trim_start().starts_with(&format!("{command} "))),
+                        "{text}"
+                    );
+                }
             }
             for command in ["status", "install", "uninstall", "formation"] {
                 assert!(

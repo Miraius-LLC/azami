@@ -12,7 +12,7 @@ the Stage 1 CLI cutover updates its public interface; additive Roles remain a de
 An agent pane can already hold a verified Member identity. The current
 coordinator is authorized by application and storage rules to manage seats,
 end its active Team and start a same-Formation follow-on, and the current candidate exposes Member-authorized Team commands and
-minimal pane inventory. The earlier separate `member add` and `run seat` commands
+minimal pane inventory. The earlier separate addition and seating commands
 provided overlapping entry points for changing the same Team membership.
 
 A Role currently exists only in the immutable Formation definition captured
