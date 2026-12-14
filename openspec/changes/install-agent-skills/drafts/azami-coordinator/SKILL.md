@@ -15,7 +15,7 @@ If Azami is unavailable, ask the user in this conversation.
 
 Read `azami run status` with Run and Member selectors and inspect inbox before assigning more work. Keep Tasks reviewable with explicit scope and acceptance. Separate implementation and review when required; give parallel writers disjoint scopes.
 
-Write courteously; name the work, location and acceptance. Acknowledge strengths only when supported by evidence.
+Write courteously; name the work, location and acceptance. When evidence supports it, acknowledge one specific strength of the previous work; never invent praise.
 
 Example: “Could you review the parser? Please report defects with file references, or confirm none; no edits are needed.”
 
