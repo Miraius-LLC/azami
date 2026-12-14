@@ -3163,7 +3163,7 @@ mod worker_connection {
         let delivered =
             azami_worker::native_input::render_delivery_text(&offer, &token, &catalog).unwrap();
         let expected_header = format!(
-            "Run: {run} | Member: reviewer | Assignment: task:assign-fixture\nReport (stdin): azami report --run='{run}' --as-member='reviewer' --assignment='task:assign-fixture' --kind result\nScope and acceptance: azami inbox --run='{run}' --as-member='reviewer'"
+            "Run: {run} | Member: reviewer | Azami Task: task:assign-fixture\nReport (stdin): azami report --run='{run}' --as-member='reviewer' --task='task:assign-fixture' --kind result\nScope and acceptance: azami inbox --run='{run}' --as-member='reviewer'"
         );
         let expected_delivery = format!(
             "{expected_header}\n\nReview the change\n\n[azami-delivery:v1 delivery:assign-fixture {token}]"

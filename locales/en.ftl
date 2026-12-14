@@ -1,7 +1,7 @@
 cli-about = Coordinate coding agents in formations.
 worker-member-guidance = Follow the instructions for your { $role } role.
-worker-assignment-delivery =
-    Run: { $run } | Member: { $member } | Assignment: { $assignment }
+worker-task-delivery =
+    Run: { $run } | Member: { $member } | Azami Task: { $task }
     Report (stdin): { $command }
     Scope and acceptance: { $inbox }
 

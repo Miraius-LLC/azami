@@ -1,7 +1,7 @@
 cli-about = コーディングエージェントのフォーメーションを調整します。
 worker-member-guidance = { $role } ロールの指示に従ってください。
-worker-assignment-delivery =
-    Run: { $run } | メンバー: { $member } | 割り当て: { $assignment }
+worker-task-delivery =
+    Run: { $run } | メンバー: { $member } | Azami の Task: { $task }
     報告（標準入力）: { $command }
     作業範囲と受け入れ条件: { $inbox }
 
