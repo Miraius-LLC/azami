@@ -28,10 +28,9 @@ section keeps preparation visible without crowding routine work.
   details, not a second public object. `team list` names the server-wide active
   Team directory, not the caller's memberships; the owning specification
   defines its explicit metadata permission separately from Team detail access.
-- The only short top-level operation exceptions are `report` and `inbox`.
-  Agents repeatedly use these two unambiguous operations; adding command
-  words would lengthen each interaction without clarifying its purpose.
-  Adding another exception requires amending this ADR.
+- Agent operations belong to their objects: `task report` sends a Task report,
+  and `member inbox` reads a Member's incoming work. Do not retain bare root
+  report/inbox operations or exceptions for frequently used operations.
 
 The [CLI conventions](../conventions/cli.md) own interface rules such as
 parsing, output, and failures. The
@@ -43,9 +42,9 @@ The [Task rename](../../openspec/changes/rename-assignment-to-task/proposal.md)
 owns the domain terminology change and its data and protocol implications.
 
 The [Team rename](../../openspec/changes/rename-run-to-team/proposal.md)
-owns its cutover, frozen data boundaries and targeted Member read. Its
-report/inbox alternatives remain under review; the existing exceptions above
-remain the decision until explicitly amended.
+owns its cutover, frozen data boundaries and targeted Member read. It also
+reserves `member coordinator <team>` and `member list <team>`; their access
+policy must be decided before implementation, independently of directory access.
 
 ## Alternatives
 
@@ -66,9 +65,10 @@ remain the decision until explicitly amended.
 - **Use `whoami`.** It suggests an account or login identity and does not
   identify which object's context is being read. Object-local `member self`
   makes the Member scope explicit.
-- **Require two words for every operation.** Uniform depth would lengthen
-  report and inbox interactions. Keeping these two exceptions preserves
-  brevity without making bare verbs the default.
+- **Keep bare report and inbox for brevity.** Rejected: naming the object
+  consistently makes navigation predictable. Inbox belongs to Member because
+  its incoming work spans Tasks; reports belong to Task. The explicit targeted
+  Member read above remains a read syntax, not a bare root operation.
 
 ## Consequences
 

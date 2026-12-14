@@ -58,6 +58,10 @@ recorded creation must return the same identity, even after the Team ends.
 | run seat --add / --seat / --vacate / --reseat | team seat with the same mutually exclusive modes |
 | --run ID, on every public command | --team ID |
 | member current | member self |
+| report | task report |
+| inbox | member inbox |
+| no coordinator lookup | member coordinator TEAM (access policy pending) |
+| no Team-scoped Member list | member list TEAM (access policy pending) |
 | no global active directory | team list |
 | no targeted Member read | member MEMBER_ID |
 | structured run_id / source_run_id | team_id / source_team_id |
@@ -159,18 +163,63 @@ to own detailed row projection and its existing authorization. This change owns
 only directory metadata and its new permission. The old/new-server compatibility
 claim for the rename does not imply old servers support this new operation.
 
-### Report and inbox: decision intentionally reserved
+### Object-local report and inbox: adopted decision
 
-| Option | Forms | Trade-off |
-| --- | --- | --- |
-| A: keep short roots (recommended) | report, inbox | Short repeated agent actions; preserves ADR 0009's two explicit exceptions. |
-| B: group under task | task report, task inbox | Regular noun-first navigation, but longer; inbox is a Member's work queue, not a single Task's inbox. |
+Use `azami task report` and `azami member inbox`. Remove root `azami report`
+and `azami inbox` without aliases. Inbox still reads the Member's incoming work
+across Tasks; it is not `task inbox`. Report retains stdin, --task, --kind,
+command-ID replay, authority, exit and retry semantics. Both use --team in the
+new syntax generation. This replaces the earlier open alternatives; there is
+no remaining report/inbox placement decision.
 
-Both use --team and --task selectors and preserve report stdin and visibility.
-The owner explicitly reserved this choice: neither alternative is approved by
-this proposal. Do not implement B or add aliases speculatively. Record the final
-choice before updating Worker deliveries, skills and parser examples for release;
-if B wins, remove the two exceptions from ADR 0009 in that same candidate.
+Update parser, completion, help, failure next_commands, Worker deliveries,
+skills and executable examples together. Do not rewrite historical delivered
+text or user report bodies. The upgrade mapping covers both root removals.
+ADR 0009 no longer permits short root agent operations.
+
+### Team-scoped Member discovery: shape decided, access pending
+
+Reserve `azami member coordinator TEAM` for that Team's coordinator and
+`azami member list TEAM` for that Team's Members. The positional TEAM is the
+target Team ID, not a Formation name. This supports finding another Team's
+coordinator from a different repository; repository location is not authority.
+The target Team is distinct from any caller-seat authority source selector.
+
+Only these command shapes are decided. The access-policy investigation owns
+which Operators, coordinators and ordinary Members can discover other Teams'
+Members, which fields they receive, and absent/ended/unauthorized outcomes.
+Do not infer permission from the existing team list metadata table, silently
+reuse its cross-Team permission, or expose names before that decision. Gate
+implementation and final authorization scenarios on the investigation result.
+Existing targeted Member inspection and team list permissions remain unchanged.
+Reserve coordinator and list alongside self in the Member parser; literal
+Member IDs matching command words use the existing argument-terminator rule.
+
+### Alignment with object-first help
+
+The help design at 9ffb59a calls the nested alternative A while the earlier
+rename design called it B. The exact adopted spellings above are authoritative,
+not those labels. Translate its run/current wording to team/self. Use root
+object order task, team, member, pane, skills and descriptions Work, Team,
+Members, Windows, Guidance (Japanese: 仕事、チーム、メンバー、窓、案内).
+Member is no longer described only as Yourself because it includes target reads.
+
+The root summary is `azami <object> <verb>` / `azami <物> <動詞>`.
+List task report with Task verbs and member inbox with Member verbs; expose
+team list with Team verbs. Keep the decided `member MEMBER_ID` target-read
+syntax explicit in Member help rather than presenting the ID as a verb.
+Show coordinator/list as planned until their policy and implementation land;
+never advertise unavailable commands in executable help. Keep team abandon-input
+in Team help and cleanup guidance, outside the routine root verb summary.
+
+Match the help proposal's guidance semantics in both languages: questions use
+`azami task report --kind progress`; `task wait` defaults to Results, --progress
+includes questions/progress, and `task reports` reads bodies. Missing-work
+navigation is `member inbox → member self → team status`: check unread requests,
+actual seats and cancellation before escalating to the coordinator, then a human
+for Worker inspection. Executable examples include azami and required selectors;
+short navigation labels are not copy-and-run commands. `help setup` remains owned
+by the help change and must not be advertised as available before it ships.
 
 ## Risks / Trade-offs
 
@@ -185,8 +234,7 @@ if B wins, remove the two exceptions from ADR 0009 in that same candidate.
 
 ## Migration Plan
 
-1. Land/reuse the shared Member summary. Inventory public schemas, finalize the
-   report/inbox choice, and document the exact output/error mapping.
+1. Land/reuse the shared Member summary. Inventory public schemas, record the pending Member discovery access policy, and document the exact output/error mapping.
 2. Rename internal types behind frozen adapters; verify existing SQLite and
    disposable PostgreSQL histories, token/transport compatibility, and replay.
 3. Cut over parser, JSON, help, completion, recovery commands, Worker guidance,

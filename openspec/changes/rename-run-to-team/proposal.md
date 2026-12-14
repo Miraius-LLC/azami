@@ -16,8 +16,10 @@ specific Member without learning a second status model.
   owned by `show-run-member-status`.
 - Add `team list` as a server-wide directory of all active Teams, with explicit
   Operator/coordinator access and no ordinary-Member access.
-- Keep the placement of report/inbox explicitly undecided: retain the short
-  roots, or move them under task. Decide before the public cutover.
+- **BREAKING**: replace root `report` with `task report` and root `inbox`
+  with `member inbox`, without compatibility aliases.
+- Reserve `member coordinator TEAM` and `member list TEAM` for Team-scoped
+  discovery; authorization awaits the separate access-policy investigation.
 - Amend ADR 0009 for Team, self, and the targeted Member read.
 
 ## Capabilities

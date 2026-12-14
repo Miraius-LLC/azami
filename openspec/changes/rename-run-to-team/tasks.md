@@ -2,7 +2,7 @@
 
 ## 1. Resolve the public cutover contract
 
-- [ ] 1.1 Record the owner's report/inbox placement choice and update ADR/specs/examples accordingly; verify exactly one public spelling per operation is documented.
+- [ ] 1.1 Record the access-policy investigation for member coordinator/list, including caller/target selection, visible fields and denied/absent/ended outcomes; verify authorization scenarios are approved before implementing those two entries.
 - [ ] 1.2 Inventory all public commands, selectors, JSON fields/enum values and error codes and record the explicit old/new mapping; verify each existing output fixture has a mapped or deliberately unchanged contract.
 - [ ] 1.3 Coordinate with show-run-member-status and confirm one owner for its projection, renderer and visibility tests; verify this change only adds entry-point selection and terminology.
 
@@ -17,9 +17,12 @@
 - [ ] 3.1 Implement team commands, --team and member self, with parser/help/locales/completion tests for valid syntax and rejection of legacy spellings; preserve selector inference, binding checks and all seating/replay tests.
 - [ ] 3.2 Implement explicit public JSON/error mappings; verify frozen IDs, user text, numbers, exit statuses and retry_safe do not change using golden fixtures.
 - [ ] 3.3 Implement targeted Member reads through the shared authorized overview; test self/other/nonexistent/reserved targets, both authority modes, ambiguous seats, unsupported servers and ended Teams with no information disclosure.
-- [ ] 3.4 Update Worker delivery, skill sources, recovery commands, docs and upgrade/rollback instructions for the chosen report/inbox shape; parse every example and exercise a delivered report without rewriting stored Task bodies.
+- [ ] 3.4 Update Worker delivery, skill sources, recovery commands, docs and upgrade/rollback instructions for task report and member inbox; parse every example and exercise a delivered report without rewriting stored Task bodies.
 
 - [ ] 3.5 Add the capability-gated active-Team directory RPC and CLI with bounded pagination; test all authority classes, cross-owner visibility, lifecycle, multiple Teams per Formation, failed pages and unsupported servers. Verify generated bindings and document the new shared-metadata boundary and authority-source selectors.
+
+- [ ] 3.6 After 1.1 resolves authorization, implement member coordinator TEAM and member list TEAM; verify cross-repository discovery, each authority class, target/actor separation, reserved-word parsing and information-disclosure cases against that policy.
+- [ ] 3.7 Align help with group-help-by-purpose using team/self and object-local report/inbox; verify English/Japanese root order, Member terminology, executable examples and rejection of obsolete root commands.
 
 ## 4. Integration
 

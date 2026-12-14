@@ -93,3 +93,24 @@ Directory reads SHALL disclose their selected authority, enforce it server-side 
 #### Scenario: Unsupported directory
 - **WHEN** the server lacks the active-Team directory capability
 - **THEN** the CLI reports unsupported and does not substitute discovered seats
+
+### Requirement: Object-local agent operations
+The CLI SHALL expose task report and member inbox and reject the obsolete root report and inbox commands without aliases. The move SHALL preserve report stdin, Task selection, command replay, authority, exit status and retry safety, and inbox's scope across the Member's incoming Tasks.
+
+#### Scenario: New report path
+- **WHEN** a Member submits a report through task report with --task and stdin
+- **THEN** the existing report contract applies using the new --team selector
+- **AND** the root report spelling is rejected
+
+#### Scenario: Member inbox scope
+- **WHEN** a Member invokes member inbox
+- **THEN** incoming work is not narrowed to a single Task
+- **AND** the root inbox spelling is rejected
+
+### Requirement: Reserved Team-scoped Member command shapes
+The planned Member discovery interface SHALL use member coordinator TEAM and member list TEAM. Their implementation SHALL wait for an explicit access policy defining authorized callers and visible fields. Directory permission alone SHALL NOT authorize either operation.
+
+#### Scenario: Policy remains undecided
+- **WHEN** Team-scoped Member discovery authorization has not been approved
+- **THEN** these shapes remain planned and are not exposed as available executable operations
+- **AND** no cross-Team Member disclosure is inferred from team list access
