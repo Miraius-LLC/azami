@@ -1,8 +1,16 @@
 use super::*;
-use std::fs;
+use std::{fs, path::Path};
 use storage::Context;
 fn fixture() -> (tempfile::TempDir, Context) {
-    let temp = tempfile::tempdir().unwrap();
+    fixture_in(None)
+}
+
+fn fixture_in(scratch: Option<&Path>) -> (tempfile::TempDir, Context) {
+    let temp = match scratch {
+        Some(directory) => tempfile::tempdir_in(directory),
+        None => tempfile::tempdir(),
+    }
+    .expect("create a private skills fixture directory");
     let home = temp.path().join("home");
     let cwd = temp.path().join("repo");
     fs::create_dir(&home).unwrap();
@@ -209,6 +217,7 @@ fn make_outdated(c: &Context) {
 
 #[test]
 fn interrupted_staging_is_preserved_and_install_starts_fresh() {
+    let scratch = std::env::var_os("AZAMI_TEST_SKILLS_SCRATCH");
     for operation in ["install", "update", "uninstall"] {
         for boundary in [
             "work-created",
@@ -226,7 +235,7 @@ fn interrupted_staging_is_preserved_and_install_starts_fresh() {
             {
                 continue;
             }
-            let (_temp, c) = fixture();
+            let (_temp, c) = fixture_in(scratch.as_deref().map(Path::new));
             if operation != "install" {
                 install(&c).unwrap();
                 make_outdated(&c);

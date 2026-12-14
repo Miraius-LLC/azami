@@ -18,6 +18,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-15 | check | Compare APFS and RAM-backed scratch for skills recovery | Adopted | RAM-backed scratch shortened the recovery test by 13.147 seconds in paired median with all 17 checkpoints and 255 sync calls preserved. | [Record](../check/slow-test-fixture-trials.md#skills-scratch) |
 | 2026-12-14 | cli | Drain pending Task report pages before idle backoff | Adopted | The deterministic eight-target regression passes the five-second observation gate only with global pending-page tracking. | [Record](../cli/task-wait-backoff.md) |
 | 2026-12-12 | check | Remove duplicate deadline waits from locale checks | Adopted | The selected tests passed at both revisions. Their combined median execution time fell by 3.371 seconds. | [Record](../check/worker-deadline-test-wait.md) |
 | 2026-12-12 | storage | Reduce writer occupancy during Member credential revalidation | Adopted | The reduction exceeded the registered 20 ms threshold on both backends. Apply the committed suffix for ordinary Assignment and Report updates. Use full replay for other Events to retain established seating, Run end, and Receipt rules. | [Record](../decisions/member-credential-seat-replay.md#trial-record) |
@@ -44,6 +45,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-15 | check | Narrow the build identity Git isolation fixture | On hold | The focused fixture used 24 fewer nested builds, but its 10.30-second median saving stayed within the 16.277-second A/A bound. | [Record](../check/slow-test-fixture-trials.md#build-identity) |
 | 2026-12-14 | cli | Preregister novice-agent help discovery trials | On hold | The pilot exposed missing guidance. Provider variation, sample bias and operating cost need a controlled comparison. | [Record](../cli/help-discovery-trial.md#preregistration) |
 | 2026-12-14 | formation | Preregister Codex Delivery timing by stage | On hold | A logged-in disposable Codex session and a reviewed fixture are pending. Decide on production instrumentation after attribution and overhead checks. | [Record](../decisions/defer-codex-delivery-stage-measurement.md#codex-stage-preregistration) |
 | 2026-12-14 | server | Diagnose reader expiry after slow SQL | On hold | The logs leave transaction attribution and the reported container exit unverified. | [Record](../server/ledger-reader-expiry-incident.md#preregistration) |
@@ -116,6 +118,7 @@ No recorded trials.
 
 ## Revisit conditions
 
+- **Narrow the build identity Git isolation fixture** — Repeat paired suite measurements with the same workload and qualifying negative controls. ([Record](../check/slow-test-fixture-trials.md#build-identity))
 - **Preregister novice-agent help discovery trials** — When help navigation changes, pin both binaries and the rubric, validate isolation and run the capped A/A and A/B pairs. ([Record](../cli/help-discovery-trial.md#preregistration))
 - **Preregister Codex Delivery timing by stage** — On the pinned disposable topology, run A/A and probe-off/on pairs through task create. Require matching Delivery evidence and uncertainty below the registered limits before attributing latency. ([Record](../decisions/defer-codex-delivery-stage-measurement.md#codex-stage-preregistration))
 - **Diagnose reader expiry after slow SQL** — If expiry recurs, correlate renewal stage and recorded termination with same-workload write counts and host observations before comparing builds. ([Record](../server/ledger-reader-expiry-incident.md#preregistration))
