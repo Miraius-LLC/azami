@@ -239,6 +239,14 @@ const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
         "azami-worker::observations",
         "measure_worker_snapshot_to_current",
     ),
+    (
+        "xtask::bin/xtask",
+        "trial::local::late_stop_tests::late_stop_fixture",
+    ),
+    (
+        "xtask::bin/xtask",
+        "trial::local::late_stop_tests::late_stop_services",
+    ),
 ];
 
 #[derive(Deserialize)]
