@@ -115,12 +115,21 @@ mod tests {
             }
         }
         assert!(full, "disposable PTY did not reach backpressure");
-        let wait = sink.write_notice(&[b'y'; 4096]);
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(100), wait)
+        // Linux moves queued bytes to the line discipline after reporting a full
+        // PTY, so a later write can still fit. Each accepted write uses up that
+        // room; stop at the first write that stays pending.
+        let mut pending = false;
+        for _ in 0..64 {
+            let write = sink.write_notice(&[b'y'; 4096]);
+            if tokio::time::timeout(std::time::Duration::from_millis(100), write)
                 .await
                 .is_err()
-        );
+            {
+                pending = true;
+                break;
+            }
+        }
+        assert!(pending, "full PTY never left a notice pending");
         assert_eq!(fcntl_getfl(&slave).unwrap(), original);
     }
 }
