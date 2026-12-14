@@ -46,6 +46,7 @@ for the source format.
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-15 | check | Narrow the build identity Git isolation fixture | On hold | The focused fixture used 24 fewer nested builds, but its 10.30-second median saving stayed within the 16.277-second A/A bound. | [Record](../check/slow-test-fixture-trials.md#build-identity) |
+| 2026-12-15 | check | Count disk sync calls in selected SQLite tests | On hold | SQLite used no full sync calls in the sampled paths, and ordinary sync accounted for about 3% and 7% of the two slow smokes. | [Record](../check/sqlite-test-sync-audit.md) |
 | 2026-12-14 | cli | Preregister novice-agent help discovery trials | On hold | The pilot exposed missing guidance. Provider variation, sample bias and operating cost need a controlled comparison. | [Record](../cli/help-discovery-trial.md#preregistration) |
 | 2026-12-14 | formation | Preregister Codex Delivery timing by stage | On hold | A logged-in disposable Codex session and a reviewed fixture are pending. Decide on production instrumentation after attribution and overhead checks. | [Record](../decisions/defer-codex-delivery-stage-measurement.md#codex-stage-preregistration) |
 | 2026-12-14 | server | Diagnose reader expiry after slow SQL | On hold | The logs leave transaction attribution and the reported container exit unverified. | [Record](../server/ledger-reader-expiry-incident.md#preregistration) |
@@ -119,6 +120,7 @@ No recorded trials.
 ## Revisit conditions
 
 - **Narrow the build identity Git isolation fixture** — Repeat paired suite measurements with the same workload and qualifying negative controls. ([Record](../check/slow-test-fixture-trials.md#build-identity))
+- **Count disk sync calls in selected SQLite tests** — Reopen if a slow test shows significant sync time attributable to repeated fixture preparation that its contract permits sharing. ([Record](../check/sqlite-test-sync-audit.md))
 - **Preregister novice-agent help discovery trials** — When help navigation changes, pin both binaries and the rubric, validate isolation and run the capped A/A and A/B pairs. ([Record](../cli/help-discovery-trial.md#preregistration))
 - **Preregister Codex Delivery timing by stage** — On the pinned disposable topology, run A/A and probe-off/on pairs through task create. Require matching Delivery evidence and uncertainty below the registered limits before attributing latency. ([Record](../decisions/defer-codex-delivery-stage-measurement.md#codex-stage-preregistration))
 - **Diagnose reader expiry after slow SQL** — If expiry recurs, correlate renewal stage and recorded termination with same-workload write counts and host observations before comparing builds. ([Record](../server/ledger-reader-expiry-incident.md#preregistration))
