@@ -297,3 +297,14 @@ has begun. No fixed startup sleep selects the interruption point. It checks
 exit 130/143/130, received signal counts, empty remaining-process lists, and
 removal of the session state and socket. This real-service test is ignored by
 the normal workspace check to avoid repeated builds and provider dependencies.
+
+### Stage 1 command surface guard
+
+`cargo xtask check-command-surface` checks published source guidance against the
+Stage 1 CLI cutover. The workspace check calls the same guard before expensive
+checks, so `mise run check` also rejects obsolete examples. Diagnostics identify
+file, line and removed form; the summary counts distinct file/line/form findings.
+The authoritative scope, historical exclusions and matching policy live only in
+[`xtask/src/command_surface.rs`](../xtask/src/command_surface.rs). Update current
+instructions or archive historical records instead of adding per-line exceptions.
+The guard checks source text; it does not replace generated help/parser tests.

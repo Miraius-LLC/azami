@@ -4125,10 +4125,12 @@ version = "0.0.3-dev"
 dependencies = [
  "getrandom 0.4.3",
  "nix",
+ "proc-macro2",
  "rustix",
  "serde",
  "serde_json",
  "sha2 0.11.3",
+ "syn 2.0.119",
  "tempfile",
  "thiserror",
  "tokio",
