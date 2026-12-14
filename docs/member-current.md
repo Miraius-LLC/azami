@@ -11,6 +11,16 @@ need an Operator token, create credentials, or change seating.
 - Multiple seats: choose the intended Run and Member explicitly. No seat is
   selected automatically.
 
+After selecting a seat, ordinary Members can read their inbox:
+
+```sh
+azami inbox --run '[RUN ID]' --as-member '[MEMBER ID]'
+```
+
+Replace the placeholders with the selected seat's IDs. Coordinators can
+continue with `azami task --help` to choose the appropriate Task operation;
+use that same Run and Member when the operation requires selectors.
+
 Use `azami --json member current` for `result.seats`. Each seat has `run_id`,
 `member_id`, `role`, and `next_commands`. Empty results have English `guidance`
 and a result-level recheck command; nonempty results have null guidance and

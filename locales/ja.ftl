@@ -223,7 +223,7 @@ cli-error-client-worker-pairing-revoked = Worker のペアリング入力は失�
 cli-error-client-worker-pairing-scope-mismatch = Worker 用に発行されたペアリング入力を使ってください。
 cli-error-client-protocol-incompatible = サーバーとクライアントが互換性のあるプロトコルを選べませんでした。両方のバージョンを確認し、元の導入経路で更新してください。Homebrew の formula を更新するか、配布アーカイブを入れ替えるか、互換性のあるソースのタグから再ビルドしてください。
 cli-error-client-server-error-unknown = サーバーが未認識のエラーを返しました。
-cli-error-client-member-credential-rejected = サーバーが Member token を拒否しました。Worker でセッションの結び付きを検証し、復旧してください。
+cli-error-client-member-credential-rejected = Member の席を確認できませんでした。Worker の接続とセッションの結び付きを確認し、azami member current で再確認してください。
 
 cli-run-status = Run { $run }（{ $formation }）は { $ended ->
     [true] 終了済み

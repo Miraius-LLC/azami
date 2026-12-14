@@ -223,7 +223,7 @@ cli-error-client-worker-pairing-revoked = The Worker pairing input was revoked. 
 cli-error-client-worker-pairing-scope-mismatch = The pairing input must be issued for a Worker.
 cli-error-client-protocol-incompatible = The server and client could not negotiate a compatible protocol. Compare their versions and update through the original installation channel. Upgrade the Homebrew formula, replace the release archive, or rebuild from a compatible source tag.
 cli-error-client-server-error-unknown = The server returned an unrecognized failure.
-cli-error-client-member-credential-rejected = The server rejected the Member token. Ask the Worker to verify and restore the session binding.
+cli-error-client-member-credential-rejected = The Member seat could not be verified. Check the Worker connection and session binding, then run azami member current again.
 
 cli-run-status = Run { $run } ({ $formation }) — { $ended ->
     [true] ended
