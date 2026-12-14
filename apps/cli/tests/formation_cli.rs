@@ -333,7 +333,7 @@ fn uncertain_member_writes_offer_read_only_status_for_the_same_member() {
 }
 
 #[test]
-fn uncertain_run_end_guides_the_operator_to_status() {
+fn uncertain_team_close_guides_the_operator_to_team_show() {
     let command = "azami team close --team='run-1' --command-id='end-1'";
     let status = "azami team show --team='run-1'";
     let failure = Failure::RunEnd {
@@ -346,9 +346,9 @@ fn uncertain_run_end_guides_the_operator_to_status() {
     assert_eq!(report.exit_code, 9);
     assert!(!report.retry_safe);
     assert_eq!(report.next_commands, [status]);
-    assert!(report.message.contains("status"));
+    assert!(report.message.contains("team show"));
     let japanese = failure.terminal_report(Language::Japanese);
-    assert!(japanese.message.contains("status"));
+    assert!(japanese.message.contains("team show"));
     assert_eq!(japanese.code, report.code);
     assert_eq!(japanese.exit_code, report.exit_code);
     assert_eq!(japanese.retry_safe, report.retry_safe);
