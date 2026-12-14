@@ -18,7 +18,7 @@ use azami_protocol::azami::v1::{
 use azami_storage::LedgerError;
 use connectrpc::{ConnectError, RequestContext, Response, ServiceResult, handler_fn};
 
-/// Registers only the three read routes. The parent server provides the
+/// Registers the Formation read routes. The parent server provides the
 /// authenticated Run principal through the request extensions.
 pub fn router(lifecycle: Arc<RunLifecycle>) -> Router {
     router_with_connections(
@@ -34,9 +34,15 @@ pub(crate) fn router_with_connections(
     connections: Arc<crate::workers::WorkerConnections>,
 ) -> Router {
     let status_connections = Arc::clone(&connections);
+    let directory = Arc::clone(&lifecycle);
     let status = Arc::clone(&lifecycle);
     let inbox = Arc::clone(&lifecycle);
     let service = connectrpc::Router::new()
+        .route(
+            FORMATION_SERVICE_SERVICE_NAME,
+            "ListActiveTeams",
+            handler_fn(move |ctx, request| list_active_teams(Arc::clone(&directory), ctx, request)),
+        )
         .route(
             FORMATION_SERVICE_SERVICE_NAME,
             "ReadRunStatus",
@@ -63,6 +69,10 @@ pub(crate) fn router_with_connections(
         )
         .into_axum_service();
     Router::new()
+        .route_service(
+            "/azami.v1.FormationService/ListActiveTeams",
+            service.clone(),
+        )
         .route_service("/azami.v1.FormationService/ReadRunStatus", service.clone())
         .route_service("/azami.v1.FormationService/ReadInbox", service.clone())
         .route_service("/azami.v1.FormationService/ListAssignmentReports", service)
@@ -453,5 +463,153 @@ pub(crate) fn wire_cancellation_notice(
         message_id: notice.message_id,
         state: notice.state,
         ..Default::default()
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+enum DirectoryInputError {
+    #[error("Invalid directory page or machine selector")]
+    InvalidRequest,
+    #[error("Directory cursor does not match the verified contexts and filters")]
+    InvalidCursor,
+}
+
+impl DirectoryInputError {
+    fn rpc_error(self) -> ConnectError {
+        // Reuse the shared invalid-arguments classification (exit 2, no retry).
+        ConnectError::invalid_argument("invalid_arguments")
+    }
+}
+
+async fn list_active_teams(
+    lifecycle: Arc<RunLifecycle>,
+    ctx: RequestContext,
+    request: azami_protocol::azami::v1::ListActiveTeamsRequest,
+) -> ServiceResult<azami_protocol::azami::v1::ListActiveTeamsResponse> {
+    use azami_protocol::azami::v1::{ActiveTeam, ListActiveTeamsResponse};
+    let principal = principal_from_request_extensions(&ctx)?;
+    let limit = match request.page_size {
+        0 => 50,
+        1..=100 => request.page_size as usize,
+        _ => return Err(DirectoryInputError::InvalidRequest.rpc_error()),
+    };
+    if request
+        .machine_id
+        .as_ref()
+        .is_some_and(|id| id.trim().is_empty())
+    {
+        return Err(DirectoryInputError::InvalidRequest.rpc_error());
+    }
+    let directory = lifecycle
+        .read_team_directory(principal, request.machine_id.as_deref())
+        .await
+        .map_err(|error| read_error(ReadRunError::Load(error)))?;
+    let (entries, next_page_token) = directory_page(directory, &request, limit)?;
+    Response::ok(ListActiveTeamsResponse {
+        teams: entries
+            .into_iter()
+            .map(|entry| ActiveTeam {
+                team_id: entry.team_id,
+                coordinator_node_id: entry.coordinator_node_id,
+                // Names have no authoritative persistence in Stage 1.
+                ..Default::default()
+            })
+            .collect(),
+        next_page_token,
+        ..Default::default()
+    })
+}
+
+fn directory_page(
+    directory: azami_application::TeamDirectory,
+    request: &azami_protocol::azami::v1::ListActiveTeamsRequest,
+    limit: usize,
+) -> Result<(Vec<azami_application::TeamDirectoryEntry>, String), ConnectError> {
+    use sha2::{Digest as _, Sha256};
+    let mut digest = Sha256::new();
+    for field in directory
+        .context
+        .iter()
+        .map(String::as_str)
+        .chain([request.machine_id.as_deref().unwrap_or("")])
+    {
+        digest.update((field.len() as u64).to_le_bytes());
+        digest.update(field.as_bytes());
+    }
+    digest.update((limit as u64).to_le_bytes());
+    let scope = hex::encode(digest.finalize());
+    let invalid = || DirectoryInputError::InvalidCursor.rpc_error();
+    let after = if request.page_token.is_empty() {
+        String::new()
+    } else {
+        if request.page_token.len() > 8192 {
+            return Err(invalid());
+        }
+        let (prefix, encoded) = request.page_token.split_once(':').ok_or_else(invalid)?;
+        if prefix != scope {
+            return Err(invalid());
+        }
+        String::from_utf8(hex::decode(encoded).map_err(|_| invalid())?).map_err(|_| invalid())?
+    };
+    let mut rows = directory
+        .entries
+        .into_iter()
+        .filter(|row| row.team_id > after);
+    let entries: Vec<_> = rows.by_ref().take(limit).collect();
+    let token = if rows.next().is_some() {
+        format!(
+            "{scope}:{}",
+            hex::encode(
+                entries
+                    .last()
+                    .expect("nonzero page size")
+                    .team_id
+                    .as_bytes()
+            )
+        )
+    } else {
+        String::new()
+    };
+    Ok((entries, token))
+}
+
+#[cfg(test)]
+mod directory_tests {
+    use super::*;
+    use azami_application::{TeamDirectory, TeamDirectoryEntry};
+    use azami_protocol::azami::v1::ListActiveTeamsRequest;
+
+    fn snapshot(context: &str) -> TeamDirectory {
+        TeamDirectory {
+            context: vec![context.into()],
+            entries: ["a", "b", "c"]
+                .into_iter()
+                .map(|id| TeamDirectoryEntry {
+                    team_id: id.into(),
+                    coordinator_node_id: None,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn directory_pages_bind_context_filter_and_size() {
+        let mut request = ListActiveTeamsRequest {
+            page_size: 2,
+            ..Default::default()
+        };
+        let (rows, token) = directory_page(snapshot("owner-a"), &request, 2).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(!token.is_empty());
+        request.page_token = token;
+        let (rows, last) = directory_page(snapshot("owner-a"), &request, 2).unwrap();
+        assert_eq!(rows[0].team_id, "c");
+        assert!(last.is_empty());
+        assert!(directory_page(snapshot("owner-b"), &request, 2).is_err());
+        assert!(directory_page(snapshot("owner-a"), &request, 1).is_err());
+        request.machine_id = Some("different-node".into());
+        assert!(directory_page(snapshot("owner-a"), &request, 2).is_err());
+        request.page_token = "invalid".into();
+        assert!(directory_page(snapshot("owner-a"), &request, 2).is_err());
     }
 }

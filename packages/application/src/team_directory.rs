@@ -1,0 +1,115 @@
+//! Minimal same-owner directory, authorized against a single ledger snapshot.
+
+use std::collections::BTreeSet;
+
+use crate::{LoadRunError, RunAuthorizationError, RunIntent, RunLifecycle, RunPrincipal};
+use azami_formation::Run;
+
+/// A directory row, never a Member or work projection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TeamDirectoryEntry {
+    pub team_id: String,
+    pub coordinator_node_id: Option<String>,
+}
+
+/// Authorized rows and private context material used to bind pagination.
+#[derive(Debug)]
+pub struct TeamDirectory {
+    pub entries: Vec<TeamDirectoryEntry>,
+    /// Server-internal only: hash this before creating a public cursor.
+    pub context: Vec<String>,
+}
+
+impl RunLifecycle {
+    /// Read all active Teams visible to the verified context set, optionally on one Node.
+    ///
+    /// # Errors
+    /// Rejects invalid seats, ordinary Members, Workers and unknown owners.
+    pub async fn read_team_directory(
+        &self,
+        principal: &RunPrincipal,
+        machine: Option<&str>,
+    ) -> Result<TeamDirectory, LoadRunError> {
+        let teams = self.storage.read_team_directory_snapshot().await?;
+        directory(&teams, principal, machine).map_err(LoadRunError::from)
+    }
+}
+
+fn directory(
+    teams: &[Run],
+    principal: &RunPrincipal,
+    machine: Option<&str>,
+) -> Result<TeamDirectory, RunAuthorizationError> {
+    let mut owners = BTreeSet::new();
+    let mut context = Vec::new();
+    match principal {
+        RunPrincipal::Operator { operator_id } if !operator_id.trim().is_empty() => {
+            owners.insert(operator_id.clone());
+            context.extend(["operator".into(), operator_id.clone()]);
+        }
+        RunPrincipal::Member { run, binding, .. } => {
+            // A token for a retired seat cannot bootstrap another seat's authority.
+            let anchor = teams
+                .iter()
+                .find(|team| team.id() == run)
+                .ok_or(RunAuthorizationError::Denied)?;
+            principal.authorize(anchor, RunIntent::Status)?;
+            if anchor.is_ended() {
+                return Err(RunAuthorizationError::Denied);
+            }
+            context.extend([
+                "member".into(),
+                binding.node_id.clone(),
+                binding.pane_id.clone(),
+                binding.session_id.clone(),
+            ]);
+            for team in teams.iter().filter(|team| !team.is_ended()) {
+                for role in &team.start_facts().definition.roles {
+                    if let Some(member) = team.occupant(&role.id)
+                        && team.seat_binding(member) == Some(binding)
+                    {
+                        let owner = team
+                            .operator_id()
+                            .filter(|owner| !owner.trim().is_empty())
+                            .ok_or(RunAuthorizationError::Denied)?;
+                        context.extend([
+                            team.id().0.clone(),
+                            member.0.clone(),
+                            role.id.0.clone(),
+                            owner.into(),
+                        ]);
+                        if role.id == team.start_facts().definition.coordinator {
+                            owners.insert(owner.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+        _ => return Err(RunAuthorizationError::Denied),
+    }
+    if owners.is_empty() {
+        return Err(RunAuthorizationError::Denied);
+    }
+    let entries = teams
+        .iter()
+        .filter(|team| !team.is_ended())
+        .filter(|team| {
+            team.operator_id()
+                .is_some_and(|owner| owners.contains(owner))
+        })
+        .filter_map(|team| {
+            let coordinator_node_id = team
+                .occupant(&team.start_facts().definition.coordinator)
+                .and_then(|member| team.seat_binding(member))
+                .map(|binding| binding.node_id.clone());
+            if machine.is_some_and(|machine| coordinator_node_id.as_deref() != Some(machine)) {
+                return None;
+            }
+            Some(TeamDirectoryEntry {
+                team_id: team.id().0.clone(),
+                coordinator_node_id,
+            })
+        })
+        .collect();
+    Ok(TeamDirectory { entries, context })
+}

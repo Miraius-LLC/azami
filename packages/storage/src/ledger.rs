@@ -803,6 +803,38 @@ impl Storage {
         append_command(self, entries, write, || Ok(())).await
     }
 
+    /// Replay all Teams from one read-only ledger snapshot for directory authorization.
+    /// No names, credentials, or indexes are created by this read.
+    ///
+    /// # Errors
+    /// Returns a read or replay failure without a partial snapshot.
+    pub async fn read_team_directory_snapshot(&self) -> Result<Vec<Run>, LedgerError> {
+        let mut transaction = self.begin_ledger_read().await?;
+        let result = async {
+            const IDS: &str = "SELECT DISTINCT run_id FROM azami_ledger_events ORDER BY run_id";
+            let ids: Vec<String> = match transaction.connection() {
+                LedgerConnection::Sqlite(connection) => {
+                    sqlx::query_scalar(IDS).fetch_all(connection).await
+                }
+                LedgerConnection::Postgres(connection) => {
+                    sqlx::query_scalar(IDS).fetch_all(connection).await
+                }
+            }
+            .map_err(|_| LedgerError::Read)?;
+            let mut teams = Vec::with_capacity(ids.len());
+            for id in ids {
+                let events =
+                    read_run_events_through(transaction.connection(), &RunId(id), i64::MAX).await?;
+                let history: Vec<_> = events.into_iter().map(|event| event.entry.event).collect();
+                teams.push(Run::replay(&history).map_err(|_| LedgerError::InvalidEvent)?);
+            }
+            teams.sort_by(|left, right| left.id().0.cmp(&right.id().0));
+            Ok(teams)
+        }
+        .await;
+        transaction.finish(result).await
+    }
+
     /// Read the complete active seat set under the ledger writer fence.
     /// Authentication is rechecked in the same transaction. The synchronous
     /// callback rechecks the server observation before the snapshot is released.

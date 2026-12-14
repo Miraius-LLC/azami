@@ -15,7 +15,7 @@ use std::{
 };
 
 pub use azami_protocol::azami::v1::{
-    AbandonDeliveryInputRequest, AbandonDeliveryInputResponse, ApplySeatingPlanRequest,
+    AbandonDeliveryInputRequest, AbandonDeliveryInputResponse, ActiveTeam, ApplySeatingPlanRequest,
     ApplySeatingPlanResponse, AssignmentCancellation, AssignmentReport, BindDeliverySessionRequest,
     CancelAssignmentRequest, CancelAssignmentResponse, CancellationNotice, CloseAssignmentRequest,
     CloseAssignmentResponse, CreateAssignmentRequest, CreateAssignmentResponse, Delivery,
@@ -24,18 +24,18 @@ pub use azami_protocol::azami::v1::{
     DeliveryNonSubmission, DeliveryNonSubmissionReason, DeliveryPendingNotice, DeliveryPurpose,
     DeliveryReceipt, DeliveryRecoveryOutcome, DeliveryRecoverySummary, DiscoverMemberSeatsRequest,
     DiscoverMemberSeatsResponse, DiscoveredMemberSeat, EndRunRequest, EndRunResponse, InboxEntry,
-    InboxEntryKind, ListAssignmentReportsRequest, ListAssignmentReportsResponse,
-    ListMemberPanesRequest, ListMemberPanesResponse, MemberCredentialBinding,
-    MemberCredentialRevision, MemberPane, ObservationContinuityLost, ObservationContinuityReason,
-    ObservationFreshness, ObservationSnapshot, ObservedPane, ObservedSession,
-    PickerPaneObservation, PickerSeat, PickerSeating, ReadInboxRequest, ReadInboxResponse,
-    ReadPickerViewRequest, ReadPickerViewResponse, ReadRunStatusRequest, ReadRunStatusResponse,
-    ReceiptSource, ReceiptStage, RecordDeliveryReceiptRequest, ReportDeliveryDeferralRequest,
-    ReportDeliveryRecoveryRequest, ReportKind, SeatAdd, SeatReseat, SeatTarget, SeatTransfer,
-    SeatVacate, SeatingChange, SeatingIssue, SeatingIssueReason, SeatingRecoveryAction,
-    StartRunRequest, StartRunResponse, SubmitReportRequest, SubmitReportResponse, WorkerHandshake,
-    WorkerResources, report_observations_request::Report as WorkerObservationReport,
-    seating_change,
+    InboxEntryKind, ListActiveTeamsRequest, ListActiveTeamsResponse, ListAssignmentReportsRequest,
+    ListAssignmentReportsResponse, ListMemberPanesRequest, ListMemberPanesResponse,
+    MemberCredentialBinding, MemberCredentialRevision, MemberPane, ObservationContinuityLost,
+    ObservationContinuityReason, ObservationFreshness, ObservationSnapshot, ObservedPane,
+    ObservedSession, PickerPaneObservation, PickerSeat, PickerSeating, ReadInboxRequest,
+    ReadInboxResponse, ReadPickerViewRequest, ReadPickerViewResponse, ReadRunStatusRequest,
+    ReadRunStatusResponse, ReceiptSource, ReceiptStage, RecordDeliveryReceiptRequest,
+    ReportDeliveryDeferralRequest, ReportDeliveryRecoveryRequest, ReportKind, SeatAdd, SeatReseat,
+    SeatTarget, SeatTransfer, SeatVacate, SeatingChange, SeatingIssue, SeatingIssueReason,
+    SeatingRecoveryAction, StartRunRequest, StartRunResponse, SubmitReportRequest,
+    SubmitReportResponse, WorkerHandshake, WorkerResources,
+    report_observations_request::Report as WorkerObservationReport, seating_change,
 };
 use azami_protocol::azami::v1::{
     BeginDeliveryInputRequest, EnrollRequest, EnrollmentScope, EnrollmentServiceClient,
@@ -1775,6 +1775,25 @@ impl Client {
             async |client, options| {
                 client
                     .list_assignment_reports_with_options(request.clone(), options)
+                    .await
+                    .map(|response| response.into_owned())
+            },
+        )
+        .await
+    }
+
+    /// Read one page of the same-owner directory; unsupported peers fail explicitly.
+    pub async fn list_active_teams(
+        &self,
+        request: ListActiveTeamsRequest,
+    ) -> Result<ListActiveTeamsResponse, ClientError> {
+        self.formation_unary(
+            ReplayPolicy::ReadOnly,
+            Some(azami_protocol::ACTIVE_TEAM_DIRECTORY_CAPABILITY),
+            |error| self.classify_run_rpc_error(error),
+            async |client, options| {
+                client
+                    .list_active_teams_with_options(request.clone(), options)
                     .await
                     .map(|response| response.into_owned())
             },

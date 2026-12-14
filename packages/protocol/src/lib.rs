@@ -84,3 +84,5 @@ pub const WORKER_DELIVERY_RECOVERY_CAPABILITY: &str = "worker.delivery_recovery"
 
 /// Worker can render a cancellation notice without requesting a Report.
 pub const WORKER_CANCELLATION_NOTICE_CAPABILITY: &str = "worker.cancellation-notice";
+/// Minimal same-owner active Team directory with context-bound paging.
+pub const ACTIVE_TEAM_DIRECTORY_CAPABILITY: &str = "formation.active-team-directory";

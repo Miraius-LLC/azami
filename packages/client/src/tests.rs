@@ -1925,3 +1925,81 @@ async fn report_reader_negotiates_once_and_preserves_read_rejections() {
     assert_eq!(handshakes.load(Ordering::Relaxed), 1);
     assert_eq!(reads.load(Ordering::Relaxed), 4);
 }
+
+#[tokio::test]
+async fn team_directory_is_capability_gated_without_actor_fallback() {
+    use azami_protocol::{
+        ACTIVE_TEAM_DIRECTORY_CAPABILITY, azami::v1::FORMATION_SERVICE_LIST_ACTIVE_TEAMS_SPEC,
+    };
+    for supported in [false, true] {
+        let router = Router::new()
+            .route(
+                HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure,
+                post(move |headers: HeaderMap, body: Bytes| async move {
+                    assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture-credential");
+                    let request = HandshakeRequest::decode_from_slice(&body).unwrap();
+                    assert_eq!(
+                        request.peer.capabilities,
+                        [ACTIVE_TEAM_DIRECTORY_CAPABILITY]
+                    );
+                    protobuf(&HandshakeResponse {
+                        peer: PeerCompatibility {
+                            version: 1,
+                            minimum_supported_version: 1,
+                            capabilities: if supported {
+                                vec![ACTIVE_TEAM_DIRECTORY_CAPABILITY.into()]
+                            } else {
+                                vec![]
+                            },
+                            ..Default::default()
+                        }
+                        .into(),
+                        outcome: Some(Outcome::NegotiatedVersion(1)),
+                        ..Default::default()
+                    })
+                }),
+            )
+            .route(
+                FORMATION_SERVICE_LIST_ACTIVE_TEAMS_SPEC.procedure,
+                post(move |headers: HeaderMap, body: Bytes| async move {
+                    assert!(supported, "an old server must not receive an inventory RPC");
+                    assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture-credential");
+                    let request = super::ListActiveTeamsRequest::decode_from_slice(&body).unwrap();
+                    assert_eq!(request.machine_id.as_deref(), Some("node"));
+                    assert_eq!(request.page_size, 10);
+                    assert_eq!(request.page_token, "opaque-cursor");
+                    protobuf(&super::ListActiveTeamsResponse {
+                        teams: vec![super::ActiveTeam {
+                            team_id: "team".into(),
+                            coordinator_node_id: Some("node".into()),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    })
+                }),
+            );
+        let server = TestServer::start(router).await;
+        let result = Client::new(
+            &server.origin,
+            5_000,
+            Credential::Member(SecretString::from("fixture-credential")),
+        )
+        .unwrap()
+        .list_active_teams(super::ListActiveTeamsRequest {
+            machine_id: Some("node".into()),
+            page_size: 10,
+            page_token: "opaque-cursor".into(),
+            ..Default::default()
+        })
+        .await;
+        if supported {
+            assert_eq!(result.unwrap().teams[0].team_id, "team");
+        } else {
+            assert_eq!(result, Err(ClientError::ProtocolIncompatible));
+            assert_eq!(
+                ClientError::ProtocolIncompatible.code(),
+                "client_protocol_incompatible"
+            );
+        }
+    }
+}
