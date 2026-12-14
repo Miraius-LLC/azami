@@ -32,7 +32,6 @@ pub struct FormationDefinition {
     pub id: FormationId,
     pub coordinator: RoleId,
     pub roles: Vec<Role>,
-    #[serde(rename = "assignment_defaults")]
     pub task_defaults: TaskDefaults,
 }
 
@@ -80,7 +79,7 @@ struct RawFormation {
     coordinator: Spanned<String>,
     roles: Vec<RawRole>,
     #[serde(default)]
-    assignment_defaults: TaskDefaults,
+    task_defaults: TaskDefaults,
 }
 
 #[derive(Deserialize)]
@@ -92,7 +91,16 @@ struct RawRole {
 fn decode<T: DeserializeOwned>(source: &str) -> Result<T, FormationParseError> {
     toml::from_str(source).map_err(|error: toml::de::Error| {
         let offset = error.span().map_or(source.len(), |span| span.start);
-        FormationParseError::at(source, offset, error.message())
+        let message = if error
+            .message()
+            .contains("unknown field `assignment_defaults`")
+            && error.message().contains("`task_defaults`")
+        {
+            "Rename assignment_defaults to task_defaults; keep version = 1"
+        } else {
+            error.message()
+        };
+        FormationParseError::at(source, offset, message)
     })
 }
 
@@ -183,7 +191,7 @@ impl FormationDefinition {
                     id: RoleId(role.id.into_inner()),
                 })
                 .collect(),
-            task_defaults: raw.assignment_defaults,
+            task_defaults: raw.task_defaults,
         })
     }
 

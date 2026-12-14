@@ -5765,3 +5765,53 @@ fn cli_mistakes_ip_and_enum_repairs_use_help_and_allowed_values() {
         }
     }
 }
+
+#[test]
+fn legacy_formation_defaults_are_rejected_before_network_dispatch() {
+    let fixture = ServerConfigFixture::new("legacy-formation-defaults");
+    fixture.write("formation.toml", "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[assignment_defaults]\nacceptance = ['private fixture content']\n");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    for json in [false, true] {
+        let mut command = fixture.azami();
+        command
+            .env(
+                "AZAMI_SERVER_URL",
+                format!("http://{}", listener.local_addr().unwrap()),
+            )
+            .env("AZAMI_TOKEN", "local-fixture-credential")
+            .args([
+                "--lang",
+                "en",
+                "run",
+                "start",
+                "--formation",
+                "formation.toml",
+                "--command-id",
+                "legacy-start",
+                "--seat",
+                "lead=member@fixture",
+            ]);
+        if json {
+            command.arg("--json");
+        }
+        let output = command.output().unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        let diagnostic = String::from_utf8(output.stderr).unwrap();
+        assert!(diagnostic.contains("line 6, column 2"), "{diagnostic}");
+        assert!(
+            diagnostic.contains("Rename assignment_defaults to task_defaults; keep version = 1"),
+            "{diagnostic}"
+        );
+        assert!(!diagnostic.contains("private fixture content"));
+        if json {
+            let value: serde_json::Value = serde_json::from_str(&diagnostic).unwrap();
+            assert_eq!(value["code"], "invalid_arguments");
+        }
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+}

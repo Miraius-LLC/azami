@@ -18,6 +18,7 @@ pub enum Failure {
     InvalidMigrationOptions,
     InvalidAssignmentCommandId,
     FormationFile(#[source] std::io::Error),
+    InvalidFormation(#[source] azami_formation::FormationParseError),
     ReportInput,
     InboxRead {
         error: ClientError,
@@ -183,7 +184,9 @@ impl Failure {
                 };
                 ("invalid_arguments", false, next, 2)
             }
-            Self::FormationFile(_) => ("invalid_arguments", false, "azami run start --help", 2),
+            Self::FormationFile(_) | Self::InvalidFormation(_) => {
+                ("invalid_arguments", false, "azami run start --help", 2)
+            }
             Self::ReportInput => ("invalid_arguments", false, "azami report --help", 2),
             Self::InvalidAssignmentCommandId => {
                 ("invalid_arguments", false, "azami assign --help", 2)
@@ -587,6 +590,9 @@ impl Failure {
     }
 
     fn message(&self, code: &str, language: Language) -> String {
+        if let Self::InvalidFormation(error) = self {
+            return error.to_string();
+        }
         if let Self::ParseArguments(detail) = self {
             return detail.message(language);
         }
