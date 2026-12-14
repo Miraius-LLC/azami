@@ -135,6 +135,9 @@ pub enum Failure {
         error: ClientError,
         retry_command: Option<&'static str>,
     },
+    EmptyWorkerInput {
+        next_command: &'static str,
+    },
     WorkerInputCancelled,
     WorkerInputFailed,
     WorkerEnrollmentInterrupted,
@@ -530,6 +533,9 @@ impl Failure {
                 "azami worker recover --help",
                 130,
             ),
+            Self::EmptyWorkerInput { next_command } => {
+                ("worker_input_empty", true, *next_command, 2)
+            }
             Self::WorkerInputCancelled => (
                 "worker_input_cancelled",
                 true,

@@ -116,3 +116,19 @@ protected storage, and recovery SHALL retain their existing contracts.
 - **WHEN** the server rejects a supplied pairing input or TLS verification fails
 - **THEN** join preserves the prior saved credential under the existing enrollment contract
 - **AND** neither diagnostics nor guidance expose the input
+
+### Requirement: Confirm Worker administration without exposing credentials
+
+Successful join SHALL acknowledge the Node ID and validated server origin
+after saving the credential and origin. Successful revoke SHALL acknowledge
+the requested Node ID and server origin after the server confirms revocation.
+Human acknowledgments SHALL be localized. JSON SHALL contain one success
+record with `result.node_id`, `result.server_url`, and `result.status`
+(`enrolled` or `revoked`). Neither format includes credentials.
+
+#### Scenario: Reject an empty credential before enrollment or administration
+
+- **WHEN** supported stdin for pairing, join, or revoke supplies EOF or an empty first line
+- **THEN** the CLI reports `worker_input_empty` with a command-specific next action and makes no request
+- **AND** JSON diagnostics contain no prompt or submitted value
+- **AND** pairing secrets remain restricted to intentional terminal pairing output

@@ -626,3 +626,9 @@ cli-error-member-add-role-exists = That Role already exists. Choose a new Role I
 cli-team-added-roles = Added Roles: { $roles }
 cli-team-vacant-roles = Vacant Roles: { $roles }
 picker-role-added = (added Role)
+
+cli-error-worker-input-empty = The input is empty. Supply the pairing input or Operator token on standard input as described in the command help.
+cli-worker-enrolled = Enrolled Worker Node { $node } for { $origin }.
+cli-worker-revoked = Revoked Worker Node { $node } on { $origin }.
+cli-hook-settings-updated = Installed the receipt hook in { $path }.
+cli-hook-settings-current = The receipt hook is already configured in { $path }.
