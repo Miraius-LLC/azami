@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- **Bound seat discovery exchanges**: For first-attempt PostgreSQL commands with `N` recorded Teams (including ended Teams), one matching seat, fenced delivery on create, and an explicit Task on read/write, application exchanges change from `50 + N` to 50 for `task create`, `45 + N` to 45 for `task write`, `38 + N` to 38 for `task read` with reports, and `35 + N` to 35 each for `task list`, `member show` (self), and seated `team show`. The same discovery budget applies with or without `--team`.
+- **Confirm setup changes**: Worker join and revoke report the Node and server, hooks install shows each settings file and always includes `warnings` and `settings` in its JSON result, and empty Worker credential input gets an actionable diagnostic.
 - **Breaking: object-first CLI (Stage 1)**: Use `team create/show/list/close`, `member show/list/add/delete/move` and `task create/list/write/read/wait/close/cancel`, with `--team`, `--member`, `--task`, `--machine` and `--operator` as the only selectors and an omitted selector meaning yourself, except for irreversible targets. The former Run, report, inbox and current-Member commands and the Run and acting-Member flags are removed without aliases; hidden `ls` and plural aliases remain. Follow the [upgrade procedure](docs/operations/upgrade-v0-0-3.md).
 - **Help grouped by object**: Short `-h` and detailed `--help` in English and Japanese, `azami help OBJECT`, `-v, --version`, a closing section for agents, and human setup behind `azami help setup`. A check fails when removed commands remain in docs, help or skills.
 - **List active Teams**: `team list` shows the same Operator's active Teams across machines and filters by machine ID.
@@ -11,11 +13,15 @@
 - **Use coordinator seats for Team operations**: Coordinators create, show and close Teams and fill several vacant Roles atomically with `member add`, without Operator credentials. New Role creation remains planned.
 - **Infer and discover Member seats**: `member show` lists verified active seats; omitted selectors resolve only to one verified seat, pinned through execution and recovery.
 - **Notify Members of cancelled Tasks**: Cancelling a Task delivers a durable notice to the assigned Member through the native route.
+- **Diagnose missing Receipts**: Give hook intake failures cause priority in Worker diagnostics so they survive routine log pressure, and document closing a Task with a Result after the Operator records unknown input.
 - **Recover deferred Deliveries**: When evidence proves a deferred Delivery was never submitted, azami schedules a successor for the same Task and shows the recovery state in status.
+- **Clarify Delivery recovery**: Guidance points to `azami task list`, Team status JSON uses `recovery_details_in_task_list`, and `task close` reports the unresolved Delivery ID and how to proceed.
 - **Explain ledger reader shutdown**: The server log says why the server stopped when its ledger reader lease expired, and whether it recovered. Readiness reasons in `server check-ready` remain planned.
 - **Converge local installations**: Repeating `worker install` and `hooks install` brings them to the current build without losing saved settings; unverified hooks and missing Worker executables are rejected.
+- **Unblock managed Worker replacement**: An unused Delivery reservation for a closed Task no longer blocks switching the Worker build.
 - **Worker login services**: Manage a macOS LaunchAgent or Linux user service with verified Herdr selection, retained private logs, preserved installer PATH and Codex route repair guidance.
 - **Wait for Task reports**: Add bounded `task wait` with optional progress wake-up and resumable per-Task observation.
+- **Keep Task wait polling past read history**: Continue from the latest fully read page and retain idle backoff when no new reports arrive.
 - **Preserve old agent skills**: Updates and uninstall keep whole directories in timestamped backups and protect edited or foreign skills.
 - **Clarify Worker pairing**: Label the Node and pairing input, show a secret-free join command, and hide terminal join input.
 - **Protect Worker enrollment**: Show the previous Node and affected seats when available, and require confirmation or `--replace` before replacing an existing registration.

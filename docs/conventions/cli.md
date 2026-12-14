@@ -139,6 +139,7 @@ on temporary unavailability within the
 | `readiness_starting` | 16 | Yes | Wait for `Server listening`, then repeat `azami server check-ready` with the same server settings. |
 | `hook_install_failed`, `hook_uninstall_failed` | 1 | No | Check the indicated provider settings and follow `azami hooks install --help` or `azami hooks uninstall --help`. |
 | `hook_settings_conflict` | 1 | No | Let the competing update finish before repeating the indicated hook command. A diagnostic may report that the other provider was already updated. |
+| `worker_input_empty` | 2 | Yes | Supply the expected input on stdin. The diagnostic links to the corresponding Worker command help. |
 | `worker_input_cancelled` | 130 | Yes | Join was cancelled before enrollment. See `azami worker join --help`. |
 | `worker_input_failed` | 74 | Yes | Check the terminal before retrying; enrollment was not attempted. See `azami worker join --help`. |
 | `worker_enrollment_interrupted` | 130 | No | Enrollment may have completed remotely. Verify any prior saved credential with `azami worker recover SERVER`; unresolved enrollment needs Operator revocation of the pairing Node before a fresh pairing. |
@@ -194,6 +195,13 @@ An active lease diagnostic supplies the same status command. When the server
 supplies the deadline, the terminal shows the earliest abandonment time and
 JSON reports it as `abandon_after_unix_ms`.
 
+`azami task close` reports `delivery_input_unresolved` with the blocking
+Delivery ID when the server supplies it. Use the suggested `azami team show`
+command to check for a matching Receipt. If the outcome is still unknown after
+the input lease and grace period, the owning Operator can record it with
+`azami team abandon-input`. Retry the close after the input is resolved. Closing
+still requires a Result.
+
 The Team Operator or current coordinator can cancel an open Task
 without a Result Report. The Operator runs
 `azami task cancel <TASK> --operator --team <TEAM> --reason <REASON> --command-id <COMMAND>`.
@@ -208,8 +216,9 @@ Cancellation also atomically registers one Message and Delivery for the current
 assignee. The command returns their identities without waiting for attention.
 The Worker sends a cancellation-specific notice through the verified native
 route; it does not request a Report on closed work. `cancellation_notices` in
-status and inbox associates each notice with its own Delivery evidence. A late
-Report keeps `task_already_closed` and directs the Member to inbox.
+`azami team show` and `azami task list` associates each notice with its own
+Delivery evidence. A late Report keeps `task_already_closed` and directs the
+Member to `azami task list`.
 
 Cancellation, notice handoff, and `turn_started` do not prove that earlier tools
 stopped or that effects were rolled back. Actual native consumption while an
@@ -223,7 +232,7 @@ The `worker_cancellation_unsupported` reason means the Worker must be updated fo
 future notices; `no_eligible_native_route` remains a distinct route failure.
 Deferred cancellation notices are not automatically resent after a Worker update
 or route repair. They are excluded from ordinary deferred-work recovery. Read
-the cancellation through inbox; integration with redelivery is future work.
+the cancellation through `azami task list`.
 Historical generic deferrals retain their original reason and are not inferred
 to mean unsupported Workers.
 

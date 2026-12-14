@@ -144,6 +144,54 @@ pub fn worker_join_prompt(language: Language) -> String {
     render(language, "cli-join-prompt", &[])
 }
 
+/// The completed change to a Worker registration.
+pub enum WorkerRegistrationStatus {
+    Enrolled,
+    Revoked,
+}
+
+impl WorkerRegistrationStatus {
+    /// Write the confirmed registration change, using only public identifiers.
+    ///
+    /// # Errors
+    /// Returns an error if the result cannot be written.
+    pub fn write(
+        self,
+        mut output: impl Write,
+        json: bool,
+        language: Language,
+        node: &str,
+        origin: &str,
+        previous: &[EnrollmentImpact],
+    ) -> io::Result<()> {
+        let (status, key) = match self {
+            Self::Enrolled => ("enrolled", "cli-worker-enrolled"),
+            Self::Revoked => ("revoked", "cli-worker-revoked"),
+        };
+        if json {
+            let mut result =
+                serde_json::json!({"status": status, "node_id": node, "server_url": origin});
+            if !previous.is_empty() {
+                result["previous_enrollments"] = serde_json::json!(previous);
+                result["cleanup"] =
+                    serde_json::json!(replacement_completed(Language::English, previous));
+            }
+            return crate::write_json(output, &crate::SuccessReport { result });
+        }
+        let node = node.escape_debug().to_string();
+        let origin = origin.escape_debug().to_string();
+        let message = crate::diagnostics::render(
+            language,
+            key,
+            &[
+                ("node", MessageValue::Text(&node)),
+                ("origin", MessageValue::Text(&origin)),
+            ],
+        );
+        writeln!(output, "{message}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

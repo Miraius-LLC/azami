@@ -1869,6 +1869,7 @@ impl ServerConfigFixture {
         command
             .env_clear()
             .current_dir(&self.0)
+            .env("HOME", self.0.join("home"))
             .env("XDG_CONFIG_HOME", self.0.join("xdg"))
             .env("XDG_DATA_HOME", self.0.join("data"))
             .env("AZAMI_DATABASE_URL", "sqlite://:memory:");
@@ -1938,8 +1939,81 @@ fn worker_commands_reject_invalid_origins_before_connecting() {
             .stdin(std::process::Stdio::null())
             .output()
             .unwrap();
-        assert_eq!(output.status.code(), Some(12), "{output:?}");
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
     }
+}
+
+#[test]
+fn empty_worker_input_is_actionable_without_connecting() {
+    use std::io::Write as _;
+    use std::process::Stdio;
+
+    let fixture = ServerConfigFixture::new("empty-worker-input");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    for (action, help) in [
+        ("join", "azami worker join --help"),
+        ("revoke", "azami worker revoke --help"),
+    ] {
+        for (input, json, language) in [
+            ("", false, "ja"),
+            ("\r\n", true, "ja"),
+            (" \t \n", false, "en"),
+        ] {
+            let mut command = fixture.azami();
+            command
+                .env("HOME", fixture.0.join("home"))
+                .args(["--lang", language]);
+            if json {
+                command.arg("--json");
+            }
+            command.args(["worker", action, &origin]);
+            if action == "revoke" {
+                command.arg("abcd");
+            }
+            let mut child = command
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(input.as_bytes())
+                .unwrap();
+            let output = child.wait_with_output().unwrap();
+            assert_eq!(output.status.code(), Some(2), "{output:?}");
+            assert!(output.stdout.is_empty(), "{output:?}");
+            let diagnostic = String::from_utf8(output.stderr).unwrap();
+            if json {
+                let value: serde_json::Value = serde_json::from_str(&diagnostic).unwrap();
+                assert_eq!(value["code"], "worker_input_empty");
+                assert_eq!(value["retry_safe"], true);
+                assert_eq!(value["next_commands"], serde_json::json!([help]));
+                assert!(
+                    value["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("input is empty")
+                );
+            } else {
+                let message = if language == "en" {
+                    "The input is empty."
+                } else {
+                    "入力が空です"
+                };
+                assert!(diagnostic.contains(message), "{diagnostic}");
+                assert!(diagnostic.contains(help), "{diagnostic}");
+            }
+        }
+    }
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
 }
 
 #[test]
@@ -2441,14 +2515,18 @@ mod worker_connection {
         use super::pairing_terminal::{Terminal, finish};
         use std::{io::Write as _, os::unix::fs::PermissionsExt as _, process::Stdio};
 
-        for (language, terminal_input) in [("en", true), ("ja", true), ("en", false)] {
+        for (language, terminal_input, json) in [
+            ("en", true, false),
+            ("ja", true, false),
+            ("en", false, true),
+        ] {
             let fixture =
                 ServerFixture::new(&format!("pairing-presentation-{language}-{terminal_input}"));
             let server = fixture.start().await;
             let mut pairing = fixture.directory.azami();
             pairing.args(["--lang", language, "worker", "pairing", &fixture.origin]);
             let origin = fixture.origin.clone();
-            let input = tokio::task::spawn_blocking(move || {
+            let (node, input) = tokio::task::spawn_blocking(move || {
                 let mut terminal = Terminal::new();
                 let mut child = pairing
                     .stdin(Stdio::piped())
@@ -2476,12 +2554,21 @@ mod worker_connection {
                 assert!(guidance.contains(&format!("azami worker join '{}'", origin)));
                 assert!(!guidance.contains(OPERATOR));
                 assert!(!guidance.contains(lines[2]));
-                lines[2].to_owned()
+                (
+                    lines[0].strip_prefix("Node ID: ").unwrap().to_owned(),
+                    lines[2].to_owned(),
+                )
             })
             .await
             .unwrap();
             let mut join = fixture.directory.azami();
             join.args(["--lang", language, "worker", "join", &fixture.origin]);
+            if json {
+                join.arg("--json");
+            }
+            join.env("HOME", fixture.directory.0.join("home"));
+            let join_node = node.clone();
+            let join_origin = fixture.origin.clone();
             let input_for_join = input.clone();
             tokio::task::spawn_blocking(move || {
                 let mut terminal = Terminal::new();
@@ -2501,7 +2588,15 @@ mod worker_connection {
                 }
                 let output = finish(child);
                 assert!(output.status.success());
-                assert!(output.stdout.is_empty());
+                let stdout = String::from_utf8(output.stdout).unwrap();
+                assert!(!stdout.contains(&input_for_join));
+                if json {
+                    let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+                    assert_eq!(value, serde_json::json!({"result":{"status":"enrolled","node_id":join_node,"server_url":join_origin}}));
+                } else {
+                    assert!(stdout.contains(&join_node) && stdout.contains(&join_origin));
+                    assert!(stdout.contains(if language == "ja" { "登録しました" } else { "Enrolled" }));
+                }
                 let stderr = String::from_utf8(output.stderr).unwrap();
                 assert!(!stderr.contains(&input_for_join));
                 if terminal_input {
@@ -2535,6 +2630,7 @@ mod worker_connection {
             // Reuse is rejected without replacing the already enrolled credential.
             let mut rejected = fixture.directory.azami();
             rejected.args(["worker", "join", &fixture.origin, "--replace"]);
+            let reused_input = input.clone();
             tokio::task::spawn_blocking(move || {
                 let mut child = rejected
                     .stdin(Stdio::piped())
@@ -2542,10 +2638,14 @@ mod worker_connection {
                     .stderr(Stdio::piped())
                     .spawn()
                     .unwrap();
-                writeln!(child.stdin.take().unwrap(), "{input}").unwrap();
+                writeln!(child.stdin.take().unwrap(), "{reused_input}").unwrap();
                 let output = finish(child);
                 assert_eq!(output.status.code(), Some(12));
-                assert!(!String::from_utf8(output.stderr).unwrap().contains(&input));
+                assert!(
+                    !String::from_utf8(output.stderr)
+                        .unwrap()
+                        .contains(&reused_input)
+                );
             })
             .await
             .unwrap();
@@ -2558,7 +2658,19 @@ mod worker_connection {
                 .await
                 .unwrap();
             let mut revoke = fixture.directory.azami();
-            revoke.args(["worker", "revoke", &fixture.origin, connected.node_id()]);
+            revoke.args([
+                "--lang",
+                language,
+                "worker",
+                "revoke",
+                &fixture.origin,
+                connected.node_id(),
+            ]);
+            revoke.env("HOME", fixture.directory.0.join("home"));
+            if json {
+                revoke.arg("--json");
+            }
+            let revoke_origin = fixture.origin.clone();
             tokio::task::spawn_blocking(move || {
                 let mut child = revoke
                     .stdin(Stdio::piped())
@@ -2569,7 +2681,15 @@ mod worker_connection {
                 writeln!(child.stdin.take().unwrap(), "{OPERATOR}").unwrap();
                 let output = finish(child);
                 assert!(output.status.success());
-                assert!(output.stdout.is_empty());
+                let stdout = String::from_utf8(output.stdout).unwrap();
+                assert!(!stdout.contains(OPERATOR) && !stdout.contains(&input));
+                if json {
+                    let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+                    assert_eq!(value, serde_json::json!({"result":{"status":"revoked","node_id":node,"server_url":revoke_origin}}));
+                } else {
+                    assert!(stdout.contains(&node) && stdout.contains(&revoke_origin));
+                    assert!(stdout.contains(if language == "ja" { "取り消しました" } else { "Revoked" }));
+                }
                 assert!(output.stderr.is_empty());
             })
             .await
@@ -4934,6 +5054,41 @@ mod worker_connection {
             assert!(json.contains(r#""delivery_receipts":[]"#), "{json}");
         }
 
+        let close_pending = ["task", "close", "task:assign-input-fixture", "--team", run];
+        let (close_json, close_en, close_ja) = tokio::join!(
+            invoke("lead-pane", &close_pending, None),
+            invoke_with_format("lead-pane", &["--lang", "en"], &close_pending, None),
+            invoke_with_format("lead-pane", &["--lang", "ja"], &close_pending, None),
+        );
+        let close_json = close_json.unwrap();
+        assert_eq!(close_json.status.code(), Some(5), "{close_json:?}");
+        assert!(close_json.stdout.is_empty());
+        let report: serde_json::Value = serde_json::from_slice(&close_json.stderr).unwrap();
+        assert_eq!(report["code"], "delivery_input_unresolved");
+        assert_eq!(report["unresolved_delivery_id"], delivery);
+        assert_eq!(report["retry_safe"], false);
+        assert_eq!(
+            report["next_commands"],
+            serde_json::json!([format!("azami team show --team='{run}'")])
+        );
+        for output in [close_en, close_ja] {
+            let output = output.unwrap();
+            assert_eq!(output.status.code(), Some(5), "{output:?}");
+            let diagnostic = String::from_utf8(output.stderr).unwrap();
+            for expected in [
+                delivery,
+                "Receipt",
+                "azami team abandon-input",
+                "azami team show",
+            ] {
+                assert!(diagnostic.contains(expected), "{diagnostic}");
+            }
+            assert!(
+                !diagnostic.contains("azami task close --help"),
+                "{diagnostic}"
+            );
+        }
+
         let blocked_cancel = invoke(
             "lead-pane",
             &[
@@ -6239,7 +6394,10 @@ mod worker_connection {
         .await
         .unwrap();
         assert!(joined.status.success(), "{joined:?}");
-        assert!(joined.stdout.is_empty(), "{joined:?}");
+        assert!(
+            String::from_utf8_lossy(&joined.stdout).contains(&fixture.origin),
+            "{joined:?}"
+        );
         assert!(joined.stderr.is_empty(), "{joined:?}");
         let mut start = fixture.directory.azami();
         start.args(["worker", "start", "--config", "long-heartbeat.toml"]);
@@ -6538,9 +6696,13 @@ fn hook_install_preserves_handlers_and_is_idempotent() {
     )
     .unwrap();
     let runtime = tempfile::tempdir_in("/tmp").unwrap();
-    let install = || {
-        fixture
-            .azami()
+    let install = |json, language| {
+        let mut command = fixture.azami();
+        command.args(["--lang", language]);
+        if json {
+            command.arg("--json");
+        }
+        command
             .args(["hooks", "install"])
             .env("HOME", &home)
             .env("CLAUDE_CONFIG_DIR", fixture.0.join("claude"))
@@ -6549,8 +6711,19 @@ fn hook_install_preserves_handlers_and_is_idempotent() {
             .output()
             .unwrap()
     };
-    let first = install();
+    let first = install(false, "ja");
     assert!(first.status.success(), "{:?}", first.stderr);
+    let summary = String::from_utf8(first.stdout).unwrap();
+    for (line, path) in summary.lines().zip(paths) {
+        assert_eq!(
+            line,
+            format!(
+                "{} に受領フックを設定しました。",
+                fixture.0.join(path).display()
+            )
+        );
+    }
+    assert_eq!(summary.lines().count(), 2);
     let configured = paths.map(|path| std::fs::read_to_string(fixture.0.join(path)).unwrap());
     let token = "a".repeat(64);
     for (file, provider_fields) in configured.iter().zip(["", r#","turn_id":"fixture-turn""#]) {
@@ -6588,7 +6761,36 @@ fn hook_install_preserves_handlers_and_is_idempotent() {
         );
         assert!(!fixture.0.join("old-azami-called").exists());
     }
-    assert!(install().status.success());
+    let unchanged = install(false, "en");
+    assert!(unchanged.status.success(), "{unchanged:?}");
+    let text = String::from_utf8(unchanged.stdout).unwrap();
+    for (line, path) in text.lines().zip(paths) {
+        assert_eq!(
+            line,
+            format!(
+                "The receipt hook is already configured in {}.",
+                fixture.0.join(path).display()
+            )
+        );
+    }
+    assert_eq!(text.lines().count(), 2);
+
+    let repeated = install(true, "en");
+    assert!(repeated.status.success(), "{repeated:?}");
+    let result: serde_json::Value = serde_json::from_slice(&repeated.stdout).unwrap();
+    for (settings, path) in result["result"]["settings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(paths)
+    {
+        assert_eq!(
+            settings["settings_file"],
+            fixture.0.join(path).to_str().unwrap()
+        );
+        assert_eq!(settings["changed"], false);
+    }
+    assert_eq!(result["result"]["settings"].as_array().unwrap().len(), 2);
     assert_eq!(
         configured,
         paths.map(|path| std::fs::read_to_string(fixture.0.join(path)).unwrap())
@@ -6652,6 +6854,14 @@ fn hook_install_preserves_unverified_commands_and_refuses_duplicates() {
     fs::write(&claude, settings(&[&previous])).unwrap();
     let first = install();
     assert!(first.status.success(), "{first:?}");
+    let output: serde_json::Value = serde_json::from_slice(&first.stdout).unwrap();
+    assert_eq!(
+        output,
+        serde_json::json!({"result": {"warnings": [], "settings": [
+            {"settings_file": claude, "changed": true},
+            {"settings_file": codex, "changed": true},
+        ]}})
+    );
     let installed = [&claude, &codex].map(|file| fs::read_to_string(file).unwrap());
     assert_eq!(installed_receipt_hook(&installed[0]), generated(&entry));
     let repeated = install();

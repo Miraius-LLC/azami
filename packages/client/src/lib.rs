@@ -145,14 +145,17 @@ pub enum ClientError {
     OutcomeUnknown,
 }
 
-/// Failure to cancel an Assignment, with the unresolved Delivery when supplied.
+/// Failure to close or cancel a Task, with the unresolved Delivery when supplied.
 #[derive(Debug, thiserror::Error)]
-pub enum CancelTaskError {
+pub enum TaskCompletionError {
     #[error("Delivery {delivery_id} has unresolved input.")]
     UnresolvedInput { delivery_id: String },
     #[error(transparent)]
     Client(#[from] ClientError),
 }
+
+/// Failure to cancel a Task.
+pub type CancelTaskError = TaskCompletionError;
 
 fn unresolved_delivery(error: &ConnectError) -> Option<String> {
     use azami_protocol::azami::v1::UnresolvedDeliveryInput;
@@ -175,6 +178,15 @@ fn unresolved_delivery(error: &ConnectError) -> Option<String> {
         let detail = UnresolvedDeliveryInput::decode_from_slice(&bytes).ok()?;
         (!detail.delivery_id.is_empty()).then_some(detail.delivery_id)
     })
+}
+
+fn task_completion_rejection<T>(
+    error: ConnectError,
+) -> Result<Result<T, TaskCompletionError>, ConnectError> {
+    match unresolved_delivery(&error) {
+        Some(delivery_id) => Ok(Err(TaskCompletionError::UnresolvedInput { delivery_id })),
+        None => Err(error),
+    }
 }
 
 /// A recognized Run rejection with stable classification.
@@ -1582,10 +1594,7 @@ impl Client {
                 .await
             {
                 Ok(response) => Ok(Ok(response.into_owned())),
-                Err(error) => match unresolved_delivery(&error) {
-                    Some(delivery_id) => Ok(Err(CancelTaskError::UnresolvedInput { delivery_id })),
-                    None => Err(error),
-                },
+                Err(error) => task_completion_rejection(error),
             },
         )
         .await?
@@ -1597,19 +1606,20 @@ impl Client {
     pub async fn close_task(
         &self,
         request: CloseAssignmentRequest,
-    ) -> Result<CloseAssignmentResponse, ClientError> {
+    ) -> Result<CloseAssignmentResponse, TaskCompletionError> {
         self.formation_unary(
             ReplayPolicy::Mutation,
             None,
             |error| self.classify_run_rpc_error(error),
-            async |client, options| {
-                client
-                    .close_assignment_with_options(request.clone(), options)
-                    .await
-                    .map(|response| response.into_owned())
+            async |client, options| match client
+                .close_assignment_with_options(request.clone(), options)
+                .await
+            {
+                Ok(response) => Ok(Ok(response.into_owned())),
+                Err(error) => task_completion_rejection(error),
             },
         )
-        .await
+        .await?
     }
 
     /// Record the assignee's report through the authenticated Member session.

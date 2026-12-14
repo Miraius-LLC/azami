@@ -3,7 +3,7 @@ worker-member-guidance = { $role } ロールの指示に従ってください。
 worker-task-delivery =
     Team: { $run } | メンバー: { $member } | Azami の Task: { $task }
     報告（標準入力）: { $command }
-    作業範囲と受け入れ条件: { $inbox }
+    作業範囲と受け入れ条件: { $task_list }
 
 cli-command-config = 共有設定を確認します。
 cli-command-explain = 有効な公開設定とその出どころを表示します。
@@ -137,8 +137,8 @@ cli-delivery-pending-guidance =
 cli-delivery-deferred = Task { $assignment } の Delivery { $delivery } は延期されました。{ cli-delivery-reason }。
 cli-delivery-check-native-route = { $command } で対象ペインと binding を確認し、Worker ログで経路が使えなかった理由を確認してください。
 cli-delivery-check-observation = { $command } で Worker の観測状況と対象ペインを確認してください。観測がないか古い場合は、Worker と Herdr の接続を確認してください。
-cli-delivery-payload-size-guidance = 担当 Member は inbox で元の Task を読めます。次回の配送では本文を短くしてください。
-cli-delivery-payload-size-inbox = inbox の使い方は { $command } で確認できます。
+cli-delivery-payload-size-guidance = 担当 Member は azami task list で元の Task を読めます。次回の配送では本文を短くしてください。
+cli-delivery-payload-size-task-list = Task の一覧の使い方は { $command } で確認できます。
 cli-delivery-abandoned = Task { $assignment } の Delivery { $delivery } の入力は放棄されました。{ cli-delivery-reason }。記録理由は「{ $detail }」です。
 cli-delivery-non-submission = { cli-delivery-route } 経由の入力は送信されませんでした。{ cli-delivery-non-submission-reason }。
 cli-command-run = Team を操作します。
@@ -256,7 +256,7 @@ cli-error-run-not-found = Team が見つかりません。Team ID とサーバ�
 cli-error-run-actor-required = この Team の操作を許可された資格情報を使用してください。
 cli-error-run-ended = この Team はすでに終了しています。
 cli-error-run-has-open-tasks = Team を終了する前に、未完了の Task に対処してください。
-cli-error-delivery-input-unresolved = 続行する前に、結果が未確定の Delivery の入力を解決してください。
+cli-error-delivery-input-unresolved = Delivery の入力結果が未確定です。Team の状態で対応する Receipt を確認し、入力結果が確定してからやり直してください。入力リースと猶予期間が終わっても不明なら、Team を所有する Operator に azami team abandon-input --operator で結果を記録するよう依頼してください。
 cli-error-delivery-input-lease-active = Delivery の入力を放棄するには、入力許可の有効期間が過ぎるまで待ってください。
 cli-error-delivery-input-already-admitted = この Delivery には入力許可がすでに発行されています。
 cli-error-delivery-invalid-transition = Delivery の現在の状態では、この操作を実行できません。
@@ -470,19 +470,19 @@ cli-delivery-recovery = Task { $task }: Delivery { $delivery }、試行 { $attem
     [waiting] 自動復旧を待っています
     [retrying] 届け直し中です。入力結果はまだ確認できていません
     [recovered] 引き渡しの証拠を記録しました
-    [blocked] 自動復旧できません。理由を確認し、inbox で元の Task を読んでください
+    [blocked] 自動復旧できません。理由を確認し、azami task list で元の Task を読んでください
     [uncertain] 入力結果が不明です。再送せず、元の証拠を確認してください
    *[stopped] 自動復旧を停止しました
     }。理由: { cli-delivery-reason }（{ $reason }）。次回確認（Unix ms、— は予定なし）: { $next }。
-cli-recovery-more-in-inbox = 続きの復旧状況は、ページ分割された inbox で確認できます。
+cli-recovery-more-in-task-list = 続きの復旧状況は { $command } を開き、ページの続きを確認してください。
 
 worker-task-cancellation = Team: { $run } | メンバー: { $member } | 取り消した Azami の Task: { $task }
-    この Task は取り消されました。この Task の作業や Report は不要です。許可済みの後続の仕事はそのままです。現在の仕事を確認: { $inbox }
+    この Task は取り消されました。この Task の作業や Report は不要です。許可済みの後続の仕事はそのままです。現在の仕事を確認: { $task_list }
     この通知は実行中のツールを停止したり変更を巻き戻したりしません。理由:
 
 cli-cancellation-notice = Task { $task } の取消通知 { $delivery }: { $state }。前の作業が停止したことを示すものではありません。
 
-cli-cancellation-worker-unsupported = この Worker は取り消し通知に対応していません。今後の通知には Worker の更新が必要です。この保留済み通知は自動再送されません。inbox を確認してください。
+cli-cancellation-worker-unsupported = この Worker は取り消し通知に対応していません。今後の通知には Worker の更新が必要です。この保留済み通知は自動再送されません。azami task list を確認してください。
 
 cli-error-task-selection-no-match = 自分が持つ未完了の Task がありません。azami task list で確認し、--task を指定してください。
 cli-error-task-selection-ambiguous = 自分が持つ未完了の Task が複数あります。azami task list で確認し、--task を指定してください。
@@ -638,3 +638,8 @@ cli-join-revoke-old-node = 以前のサーバーに対して { $command } を実
 cli-join-revoke-unknown-node = { $origin } の以前の Node を確認し、azami worker revoke SERVER NODE を実行して Operator の token を標準入力で渡してください。
 cli-error-worker-enrollment-busy = 別の登録または復旧が進行中です。完了してからやり直してください。
 cli-option-replace = 既存の Worker 登録を明示的に置き換えます。
+cli-error-worker-input-empty = 入力が空です。コマンドのヘルプに従い、ペアリング入力または Operator トークンを標準入力に渡してください。
+cli-worker-enrolled = Worker Node { $node } を { $origin } に登録しました。
+cli-worker-revoked = { $origin } の Worker Node { $node } の登録を取り消しました。
+cli-hook-settings-updated = { $path } に受領フックを設定しました。
+cli-hook-settings-current = { $path } の受領フックは設定済みです。

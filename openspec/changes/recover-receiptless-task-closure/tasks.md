@@ -1,0 +1,5 @@
+## 1. Recovery and diagnostics
+
+- [x] 1.1 Document and verify reasoned abandonment followed by coordinator closure of a Task with a Result and no Receipt.
+- [x] 1.2 Emit stage-specific diagnostics for foreground and managed hook receipt intake and verify the failure classifications.
+- [x] 1.3 Update Unreleased and run strict OpenSpec validation and the workspace check.

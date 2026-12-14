@@ -894,6 +894,9 @@ impl Run {
                 state.destination.node_id != node
                     || state.offered_generation.as_deref() != Some(generation)
                     || !self.delivery_is_pending(delivery)
+                    || (!state.input_unresolved()
+                        && !self.is_cancellation_delivery(delivery)
+                        && self.task(&state.task).is_some_and(TaskState::is_closed))
                     || self.delivery_reoffer_target(delivery).is_some()
             })
     }

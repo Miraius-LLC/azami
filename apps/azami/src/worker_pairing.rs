@@ -7,12 +7,14 @@ use std::{
     path::Path,
 };
 
-use azami_cli::{EnrollmentImpact, Failure, Language, SuccessReport};
+use azami_cli::{EnrollmentImpact, Failure, Language, WorkerRegistrationStatus};
 use azami_client::{Client, Credential};
 use azami_config::{
     CredentialScope, CredentialStore, CredentialTarget, load_worker_origin, save_worker_origin,
 };
 use secrecy::SecretString;
+
+const JOIN_HELP: &str = "azami worker join --help";
 
 pub(crate) fn lock_enrollment(origin_path: &Path) -> Result<File, Failure> {
     let directory = origin_path.parent().ok_or(Failure::WorkerCredentialStore)?;
@@ -116,18 +118,17 @@ pub(crate) async fn join(
         .save_enrollment(&target, Ok(issued.credential))
         .map_err(|_| Failure::WorkerCredentialStore)?;
     save_worker_origin(origin_path, &origin).map_err(Failure::WorkerOriginSaveFailed)?;
-    if json {
-        let result = if previous.is_empty() {
-            serde_json::Value::Null
-        } else {
-            serde_json::json!({
-                "previous_enrollments": previous,
-                "cleanup": azami_cli::replacement_completed(Language::English, &previous),
-            })
-        };
-        azami_cli::write_json(io::stdout().lock(), &SuccessReport { result })
-            .map_err(Failure::OutputFailed)?;
-    } else if !previous.is_empty() {
+    WorkerRegistrationStatus::Enrolled
+        .write(
+            io::stdout().lock(),
+            json,
+            language,
+            &issued.node_id,
+            &origin,
+            &previous,
+        )
+        .map_err(Failure::OutputFailed)?;
+    if !json && !previous.is_empty() {
         writeln!(
             io::stderr().lock(),
             "{}",
@@ -149,7 +150,7 @@ async fn enroll(
         return azami_client::Client::enroll_worker(
             origin,
             deadline_ms,
-            super::input_credential()?,
+            super::input_credential(JOIN_HELP)?,
         )
         .await
         .map_err(super::worker_failure);
@@ -170,12 +171,7 @@ async fn enroll(
         }
         let prompt = (!json).then(|| azami_cli::worker_join_prompt(language));
         let input = terminal_line(prompt.as_deref(), &mut cancellation).await?;
-        if input.is_empty() || input.len() > 4_096 {
-            return Err(super::worker_failure(
-                azami_client::ClientError::AuthenticationFailed,
-            ));
-        }
-        let pairing = SecretString::from(input.as_str());
+        let pairing = super::validate_credential(input.as_str(), JOIN_HELP)?;
         tokio::select! {
             biased;
             () = cancellation.cancelled() => Err(Failure::WorkerEnrollmentInterrupted),
@@ -330,7 +326,7 @@ mod tests {
             ("".to_owned(), None),
             ("\n".to_owned(), None),
             ("\r\n".to_owned(), None),
-            ("  \n".to_owned(), Some("  ".to_owned())),
+            ("  \n".to_owned(), None),
             (" first \nsecond\n".to_owned(), Some(" first ".to_owned())),
             ("x".repeat(4096), Some("x".repeat(4096))),
             (format!("{}\n", "x".repeat(4096)), Some("x".repeat(4096))),
@@ -339,7 +335,7 @@ mod tests {
             ("x".repeat(4097), None),
             (format!("{}\n", "x".repeat(4097)), None),
         ] {
-            let actual = crate::read_credential(std::io::Cursor::new(input));
+            let actual = crate::read_credential(std::io::Cursor::new(input), super::JOIN_HELP);
             assert_eq!(
                 actual.as_ref().ok().map(|v| v.expose_secret()),
                 expected.as_deref()

@@ -15298,7 +15298,9 @@ pub struct ListAssignmentReportsRequest {
     ///
     /// Field 1: `assignment_id`
     pub assignment_id: ::buffa::alloc::string::String,
-    /// Opaque token from a preceding page in this Assignment's history.
+    /// Use the returned continuation token to read a pending page. After the
+    /// final page, a decimal ledger sequence from an observed report resumes
+    /// strictly after that sequence. Empty starts at the beginning.
     ///
     /// Field 2: `page_token`
     pub page_token: ::buffa::alloc::string::String,
@@ -46926,7 +46928,9 @@ pub mod __buffa {
             ///
             /// Field 1: `assignment_id`
             pub assignment_id: &'a str,
-            /// Opaque token from a preceding page in this Assignment's history.
+            /// Use the returned continuation token to read a pending page. After the
+            /// final page, a decimal ledger sequence from an observed report resumes
+            /// strictly after that sequence. Empty starts at the beginning.
             ///
             /// Field 2: `page_token`
             pub page_token: &'a str,
@@ -47204,7 +47208,9 @@ pub mod __buffa {
             pub fn assignment_id(&self) -> &'_ str {
                 self.0.reborrow().assignment_id
             }
-            /// Opaque token from a preceding page in this Assignment's history.
+            /// Use the returned continuation token to read a pending page. After the
+            /// final page, a decimal ledger sequence from an observed report resumes
+            /// strictly after that sequence. Empty starts at the beginning.
             ///
             /// Field 2: `page_token`
             #[must_use]
