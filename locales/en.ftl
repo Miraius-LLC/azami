@@ -297,3 +297,9 @@ cli-command-check-ready = Check the loopback readiness endpoint and exit.
 cli-command-install-hooks = Install delivery receipt hooks for Claude Code and Codex.
 
 cli-command-create = Give a Member a bounded Task.
+
+cli-command-member = Inspect your current Member seats.
+cli-command-current = Discover active seats for the current local pane.
+cli-member-current-empty = No active seat was found. Ask the Operator or coordinator to seat this agent, then run azami member current again. Do not obtain an Operator token.
+cli-member-current-one = One active seat was found. Use its status command; later operations verify the seat again.
+cli-member-current-many = Multiple active seats were found. Select Run and Member explicitly for the next operation; no seat was selected automatically.

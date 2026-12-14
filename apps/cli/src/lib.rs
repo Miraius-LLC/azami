@@ -8,6 +8,7 @@ mod formation;
 pub mod formation_picker;
 mod help;
 mod hook_settings;
+pub mod member_current;
 mod output;
 mod pane_readiness;
 mod presentation;
@@ -71,6 +72,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 pub enum Command {
+    /// Discover the current local Member seats.
+    #[command(subcommand)]
+    Member(member_current::MemberCommand),
     /// Create Tasks, read reports, cancel work, or accept results.
     #[command(subcommand)]
     Task(TaskCommand),

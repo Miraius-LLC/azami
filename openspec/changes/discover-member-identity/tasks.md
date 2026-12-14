@@ -22,7 +22,7 @@
 
 ## 2. Expose explicit identity and static recovery guidance
 
-- [ ] 2.1 Add `member current` to clap without command arguments, coordinating
+- [x] 2.1 Add `member current` to clap without command arguments, coordinating
   placement with organize-cli-by-noun. Implement sorted Run/Member/Role
   output and per-seat Member status next commands; test parsing, quoting,
   zero/one/multiple seats, empty-result recovery, failures, old peers,

@@ -297,3 +297,9 @@ cli-command-check-ready = ループバックの readiness を確認して終了�
 cli-command-install-hooks = Claude Code と Codex に Delivery の Receipt を記録するフックをインストールします。
 
 cli-command-create = Member に範囲を決めた Task を割り当てます。
+
+cli-command-member = 自分の現在のMember席を確認します。
+cli-command-current = 現在のローカルペインの有効な席を調べます。
+cli-member-current-empty = 有効な席がありません。Operatorまたは司令塔にこのagentの配席を依頼し、azami member current で再確認してください。Operatorのtokenを取得しないでください。
+cli-member-current-one = 有効な席が1つあります。表示されたstatusコマンドで確認してください。後続の操作では席を再検証します。
+cli-member-current-many = 有効な席が複数あります。次の操作ではRunとMemberを明示して選んでください。席は自動選択していません。

@@ -8,6 +8,7 @@
 | Enroll a Worker and start a Formation Run | [Worker enrollment](getting-started.md#enroll-and-start-a-worker) · [First Run](getting-started.md#start-a-formation-run) |
 | Deploy and operate a server | [Server deployment](operations/server.md) |
 | Set up, inspect, or migrate configuration files | [Configuration files](configuration.md) |
+| Discover my Run, Member, and Role | [Current Member seats](member-current.md) |
 | Make a contribution | [Contributing](../CONTRIBUTING.md) |
 | Write a Formation file | [Formation file guide](formation-file.md) |
 | Install or remove agent receipt hooks | [Delivery receipt hooks](architecture/agent-and-shell-integration.md#delivery-receipt-hooks) |

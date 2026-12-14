@@ -114,7 +114,8 @@ async fn run_invocation(invocation: azami_cli::ParsedInvocation) -> ExitCode {
     let writes_result = matches!(
         invocation.command,
         Ok(Some(
-            Command::Config { .. }
+            Command::Member(_)
+                | Command::Config { .. }
                 | Command::Run { .. }
                 | Command::Pane { .. }
                 | Command::Task(_)
@@ -168,6 +169,10 @@ async fn run(
     language_option: Option<OsString>,
 ) -> Result<(), Failure> {
     match command {
+        Command::Member(azami_cli::member_current::MemberCommand::Current) => {
+            let seats = configured_member_seats().await?;
+            azami_cli::member_current::write_current(seats, io::stdout().lock(), json, language)
+        }
         Command::Server { config, action } => {
             let (listen, bind_address) = match &action {
                 ServerCommand::Start {
@@ -558,7 +563,14 @@ async fn configured_member_binding(
     Ok((host, binding))
 }
 
-/// Internal discovery composition; no CLI command is exposed at this stage.
+#[cfg(not(unix))]
+async fn configured_member_seats() -> Result<Vec<azami_client::DiscoveredMemberSeat>, Failure> {
+    Err(Failure::MemberConnection(
+        ClientError::MemberCredentialRejected,
+    ))
+}
+
+/// Discover seats for the explicit Member identity command.
 /// The result describes a point in time and is not a Member credential.
 ///
 /// # Errors
