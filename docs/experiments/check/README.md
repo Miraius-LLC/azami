@@ -24,7 +24,7 @@ Cross-workspace checks, CI, and build and test costs.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-15 | Wall | Compare APFS and RAM-backed scratch for skills recovery | Adopted | RAM-backed scratch shortened the recovery test by 13.147 seconds in paired median with all 17 checkpoints and 255 sync calls preserved. | [Record](../check/slow-test-fixture-trials.md#skills-scratch) |
+| 2026-12-15 | Wall | Compare APFS and RAM-backed scratch for skills recovery | Adopted | RAM-backed scratch shortened the recovery test by 13.147 seconds in paired median with all 17 checkpoints and 255 sync calls preserved. It is opt-in through AZAMI_TEST_SKILLS_SCRATCH; the default check does not use it. | [Record](../check/slow-test-fixture-trials.md#skills-scratch) |
 | 2026-12-12 | Wall | Remove duplicate deadline waits from locale checks | Adopted | The selected tests passed at both revisions. Their combined median execution time fell by 3.371 seconds. | [Record](../check/worker-deadline-test-wait.md) |
 | 2026-12-07 | Instructions | Limit development debug information | Adopted | Both instruction reductions exceed the 0.1% A/A bound and wall remains within the 17.13% A/A bound. Revisit if limited debug information impedes common debugging tasks. | [Record](../decisions/limit-development-debug-information.md) |
 | 2026-12-07 | Instructions | Merge storage integration test binaries | Adopted | The candidate exceeds the 0.5% adoption threshold, preserves the test inventory, and leaves ordinary library build instructions within the predefined tolerance. | [Record](../decisions/merge-storage-integration-test-binaries.md) |

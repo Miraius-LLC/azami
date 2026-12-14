@@ -16,7 +16,7 @@ trial_kind = "wall"
 title = "Compare APFS and RAM-backed scratch for skills recovery"
 anchor = "skills-scratch"
 status = "Adopted"
-reason = "RAM-backed scratch shortened the recovery test by 13.147 seconds in paired median with all 17 checkpoints and 255 sync calls preserved."
+reason = "RAM-backed scratch shortened the recovery test by 13.147 seconds in paired median with all 17 checkpoints and 255 sync calls preserved. It is opt-in through AZAMI_TEST_SKILLS_SCRATCH; the default check does not use it."
 revisit_when = "Repeat the same skills recovery comparison with an isolated RAM-backed volume and preserved recovery checks."
 +++
 
