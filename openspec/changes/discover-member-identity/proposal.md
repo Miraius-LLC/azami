@@ -9,9 +9,12 @@ Member path.
 
 ## What Changes
 
-- Add `azami member current` to list all verified current seats for the invoking
+- Add `azami member current` to list all verified current seats for the locally selected
   pane without arguments or an Operator token, excluding ended Runs; return
   Run, Member, Role, and an explicit Member status command for each seat.
+- Preserve the existing Worker/OS-user trust boundary: selecting another real
+  pane on the authenticated Node can discover its seats; discovery does not
+  authenticate the calling process or isolate agents sharing that OS user.
 - Report an empty verified result with a next action and never select one
   of several seats implicitly.
 - Add one capability-gated Worker read for binding-scoped seat discovery;

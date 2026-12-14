@@ -487,6 +487,24 @@ async fn configured_member_connection(
     settings: &ResolvedSettings<'_>,
     verified_binding: &mut Option<MemberConnectionBinding>,
 ) -> Result<Client, Failure> {
+    let (host, binding) = configured_member_binding(pane, settings, verified_binding).await?;
+    formation_member_client(
+        settings,
+        host.as_ref(),
+        &actor.run,
+        &actor.as_member,
+        &binding.pane,
+        &binding.session,
+    )
+    .await
+}
+
+#[cfg(unix)]
+async fn configured_member_binding(
+    pane: &TargetId,
+    settings: &ResolvedSettings<'_>,
+    verified_binding: &mut Option<MemberConnectionBinding>,
+) -> Result<(Box<dyn WorkerHost>, MemberConnectionBinding), Failure> {
     let no_binding = || Failure::MemberConnection(ClientError::MemberCredentialRejected);
     let provider = if settings.worker_provider_socket.is_none() {
         let socket = azami_worker::hook_receipts::socket_path()
@@ -534,16 +552,47 @@ async fn configured_member_connection(
         return Err(no_binding());
     }
     // Pin the first locally verified binding before making any Server calls.
-    let binding = verified_binding.get_or_insert(binding);
-    formation_member_client(
-        settings,
-        host.as_ref(),
-        &actor.run,
-        &actor.as_member,
-        &binding.pane,
-        &binding.session,
-    )
+    let binding = verified_binding.get_or_insert(binding).clone();
+    Ok((host, binding))
+}
+
+/// Internal discovery composition; no CLI command is exposed at this stage.
+/// The result describes a point in time and is not a Member credential.
+///
+/// # Errors
+/// Returns the existing configuration, observation or Worker connection failure.
+#[cfg(unix)]
+pub async fn configured_member_seats() -> Result<Vec<azami_client::DiscoveredMemberSeat>, Failure> {
+    let configuration = MemberConfiguration::capture()?;
+    let settings = configuration.resolve()?;
+    let budget =
+        std::time::Duration::from_millis(settings.non_replayable_unary_deadline_ms().get());
+    tokio::time::timeout(budget, async {
+        let (host, binding) =
+            configured_member_binding(&configuration.pane, &settings, &mut None).await?;
+        let worker = enrolled_worker_client(
+            &binding.origin,
+            settings.non_replayable_unary_deadline_ms().get(),
+        )?;
+        azami_worker::discover_member_seats(
+            host.as_ref(),
+            &worker,
+            &binding.pane,
+            &binding.session,
+            budget,
+        )
+        .await
+        .map_err(|error| match error {
+            azami_worker::MemberCredentialExchangeError::ObservationTimedOut => {
+                Failure::MemberPreparationTimedOut
+            }
+            azami_worker::MemberCredentialExchangeError::Client(error) => {
+                Failure::MemberConnection(error)
+            }
+        })
+    })
     .await
+    .map_err(|_| Failure::MemberPreparationTimedOut)?
 }
 
 #[cfg(unix)]

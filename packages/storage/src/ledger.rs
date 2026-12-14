@@ -31,6 +31,14 @@ const FENCED_OFFER_VERSION: i64 = 2;
 const NATIVE_BIND_VERSION: i64 = 2;
 const PAYLOAD_SIZE_DEFERRAL_VERSION: i64 = 2;
 
+/// A current occupant of an active Run, without credential or session material.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveMemberSeat {
+    pub run: RunId,
+    pub member: MemberId,
+    pub role: RoleId,
+}
+
 /// A connection borrowed from a ledger transaction. Helpers must execute on
 /// this connection without borrowing a pool or opening another transaction.
 pub(crate) enum LedgerConnection<'a> {
@@ -795,6 +803,66 @@ impl Storage {
         write: CommandWrite<'_>,
     ) -> Result<LedgerCommandResult, LedgerError> {
         append_command(self, entries, write, || Ok(())).await
+    }
+
+    /// Read the complete active seat set under the ledger writer fence.
+    /// Authentication is rechecked in the same transaction. The synchronous
+    /// callback rechecks the server observation before the snapshot is released.
+    /// No events, indexes or credentials are written.
+    ///
+    /// # Errors
+    /// Returns a ledger, Worker credential or changed binding failure.
+    pub async fn discover_member_seats(
+        &self,
+        binding: &SeatBinding,
+        origin: &str,
+        worker_digest: &[u8; 32],
+        confirm: impl FnOnce() -> Result<(), LedgerError> + Send,
+    ) -> Result<Vec<ActiveMemberSeat>, LedgerError> {
+        let mut transaction = self.begin_ledger_write().await?;
+        let outcome = async {
+            crate::workers::require_worker(
+                &mut transaction,
+                &binding.node_id,
+                origin,
+                worker_digest,
+            )
+            .await?;
+            const RUNS: &str = "SELECT DISTINCT run_id FROM azami_ledger_events ORDER BY run_id";
+            let runs: Vec<String> = match transaction.connection() {
+                LedgerConnection::Sqlite(conn) => sqlx::query_scalar(RUNS).fetch_all(conn).await,
+                LedgerConnection::Postgres(conn) => sqlx::query_scalar(RUNS).fetch_all(conn).await,
+            }
+            .map_err(|_| LedgerError::Read)?;
+            let mut seats = Vec::new();
+            for id in runs {
+                let history =
+                    read_run_events_through(transaction.connection(), &RunId(id), i64::MAX).await?;
+                let events: Vec<_> = history.into_iter().map(|row| row.entry.event).collect();
+                let run = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
+                if run.is_ended() {
+                    continue;
+                }
+                for role in &run.start_facts().definition.roles {
+                    if let Some(member) = run.occupant(&role.id)
+                        && run.seat_binding(member) == Some(binding)
+                    {
+                        seats.push(ActiveMemberSeat {
+                            run: run.id().clone(),
+                            member: member.clone(),
+                            role: role.id.clone(),
+                        });
+                    }
+                }
+            }
+            confirm()?;
+            seats.sort_by(|left, right| {
+                (&left.run.0, &left.member.0).cmp(&(&right.run.0, &right.member.0))
+            });
+            Ok(seats)
+        }
+        .await;
+        transaction.finish(outcome).await
     }
 
     /// Whether this deployment can verify a Member credential at issuance.
@@ -4249,3 +4317,6 @@ async fn replays_a_version_one_end_with_tagged_actor() {
 
 #[cfg(test)]
 mod release_contract;
+
+#[cfg(test)]
+mod member_discovery_tests;

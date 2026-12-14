@@ -64,6 +64,10 @@ service WorkerService {
 
   // Record Worker handoff evidence or an agent-side Receipt.
   rpc RecordDeliveryReceipt(RecordDeliveryReceiptRequest) returns (RecordDeliveryReceiptResponse);
+
+  // Read active seats for the authenticated Worker and verified local binding.
+  // Requires worker.member_identity; does not mint credentials.
+  rpc DiscoverMemberSeats(DiscoverMemberSeatsRequest) returns (DiscoverMemberSeatsResponse);
 }
 
 message BeginDeliveryInputRequest {
@@ -996,4 +1000,23 @@ message PickerSeat {
   string node_id = 3;
   string pane_id = 4;
   string session_id = 5;
+}
+
+// Node identity is derived exclusively from the Worker credential.
+message DiscoverMemberSeatsRequest {
+  string pane_id = 1;
+  string session_id = 2;
+}
+
+message DiscoveredMemberSeat {
+  string run_id = 1;
+  string member_id = 2;
+  string role = 3;
+}
+
+// A complete point-in-time result, not authority for a later command.
+message DiscoverMemberSeatsResponse {
+  repeated DiscoveredMemberSeat seats = 1;
+  string connection_generation = 2;
+  string binding_revision = 3;
 }
