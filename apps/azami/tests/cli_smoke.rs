@@ -2038,6 +2038,23 @@ async fn report_retry_diagnostic_requires_the_original_stdin() {
 mod pairing_terminal;
 
 mod worker_connection {
+    // Status is still read-only, but elapsed observation age advances between reads.
+    // Compare every ledger field and all other overview evidence unchanged.
+    fn status_without_receipt_age(bytes: impl AsRef<[u8]>) -> serde_json::Value {
+        let mut status: serde_json::Value = serde_json::from_slice(bytes.as_ref()).unwrap();
+        for member in status["result"]["member_overview"]["members"]
+            .as_array_mut()
+            .unwrap()
+        {
+            let age = &mut member["observation"]["age_ms"];
+            if !age.is_null() {
+                assert!(age.as_u64().is_some());
+                *age = serde_json::json!(0);
+            }
+        }
+        status
+    }
+
     #[cfg(unix)]
     mod running;
 
@@ -2583,7 +2600,10 @@ mod worker_connection {
         assert_eq!(seated.stdout, replayed.stdout);
         let unchanged = status(&["--json"], run).await.unwrap();
         assert!(unchanged.status.success(), "{unchanged:?}");
-        assert_eq!(committed.stdout, unchanged.stdout);
+        assert_eq!(
+            status_without_receipt_age(&committed.stdout),
+            status_without_receipt_age(&unchanged.stdout)
+        );
 
         // The reverse plan is valid, but this command ID belongs to the committed plan.
         let conflicting_plan = [
@@ -2626,7 +2646,10 @@ mod worker_connection {
         assert!(diagnostic.contains(&next), "{diagnostic}");
         let after = status(&["--json"], run).await.unwrap();
         assert!(after.status.success(), "{after:?}");
-        assert_eq!(before.stdout, after.stdout);
+        assert_eq!(
+            status_without_receipt_age(&before.stdout),
+            status_without_receipt_age(&after.stdout)
+        );
 
         let view = operator
             .read_picker_view(ReadPickerViewRequest {
@@ -3966,7 +3989,10 @@ mod worker_connection {
             "{text}"
         );
         assert!(text.contains(r#""kind":"progress""#), "{text}");
-        assert_eq!(before_read, operator_status().await);
+        assert_eq!(
+            status_without_receipt_age(&before_read),
+            status_without_receipt_age(operator_status().await)
+        );
         let first = invoke("lead-pane", &history, None).await.unwrap();
         assert!(first.status.success(), "{first:?}");
         let first = String::from_utf8(first.stdout).unwrap();
@@ -4011,7 +4037,10 @@ mod worker_connection {
         let wrong_pane = invoke("review-pane", &history, None).await.unwrap();
         assert!(!wrong_pane.status.success(), "{wrong_pane:?}");
         assert!(wrong_pane.stdout.is_empty(), "{wrong_pane:?}");
-        assert_eq!(before_read, operator_status().await);
+        assert_eq!(
+            status_without_receipt_age(&before_read),
+            status_without_receipt_age(operator_status().await)
+        );
 
         // Execute the exact command delivered by the Worker, including its quoting.
         // A shell function routes the public executable name to this test binary.
@@ -4651,7 +4680,10 @@ mod worker_connection {
         let replay = invoke_seated("lead-pane", &follow_on).await.unwrap();
         assert!(replay.status.success(), "{replay:?}");
         assert_eq!(replay.stdout, started.stdout);
-        assert_eq!(before_follow_on, operator_status().await);
+        assert_eq!(
+            status_without_receipt_age(&before_follow_on),
+            status_without_receipt_age(operator_status().await)
+        );
         let ambiguous = invoke_seated("lead-pane", &["inbox"]).await.unwrap();
         assert!(!ambiguous.status.success() && ambiguous.stdout.is_empty());
         assert!(String::from_utf8_lossy(&ambiguous.stderr).contains("member_selection_ambiguous"));

@@ -106,10 +106,14 @@ async fn reads_committed_work_without_delivery_and_pages_only_the_recipient() {
     assert_eq!(status.seated_roles, 2);
     assert_eq!(status.open_tasks, 53);
     assert!(!status.ended);
-    assert_eq!(
-        lifecycle.read_status(&principal, &run).await.unwrap(),
-        status
-    );
+    let own_status = lifecycle.read_status(&principal, &run).await.unwrap();
+    assert_eq!(own_status.open_tasks, status.open_tasks);
+    assert_eq!(own_status.ledger_sequence, status.ledger_sequence);
+    assert_eq!(status.member_overview.scope, "run");
+    assert_eq!(status.member_overview.members.len(), 2);
+    assert_eq!(own_status.member_overview.scope, "self");
+    assert_eq!(own_status.member_overview.members.len(), 1);
+    assert_eq!(own_status.member_overview.members[0].open_tasks.len(), 51);
 
     let first = lifecycle
         .read_inbox(&principal, &run, &member, 0)
@@ -337,6 +341,22 @@ async fn reads_committed_work_without_delivery_and_pages_only_the_recipient() {
         )
         .await
         .unwrap();
+    let transferred = lifecycle.read_status(&operator, &run).await.unwrap();
+    let successor_row = transferred
+        .member_overview
+        .members
+        .iter()
+        .find(|row| row.member == successor)
+        .unwrap();
+    assert!(successor_row.latest_report.is_none());
+    let owned = successor_row
+        .open_tasks
+        .iter()
+        .find(|row| row.task == task)
+        .unwrap();
+    assert_eq!(owned.latest_report.as_ref().unwrap().report.by.0, "member");
+    assert!(owned.has_result);
+    assert!(lifecycle.read_status(&principal, &run).await.is_err());
     let new_delivery = DeliveryId("successor-delivery".into());
     register(&new_delivery, binding("successor")).await;
     received(&new_delivery, "successor-received").await;

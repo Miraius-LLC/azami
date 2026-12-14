@@ -2120,6 +2120,8 @@ async fn late_evidence_is_read_only_and_does_not_change_command_replays() {
     let status = f.lifecycle.read_status(&f.leader, &f.run).await.unwrap();
     assert_eq!(status.canceled_tasks, 0);
     assert!(status.latest_task_cancellation.is_none());
+    assert_eq!(status.member_overview.scope, "none");
+    assert!(status.member_overview.members.is_empty());
 
     assert!(f.lifecycle.read_status(&f.assignee, &f.run).await.is_err());
     assert!(

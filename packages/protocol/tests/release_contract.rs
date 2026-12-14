@@ -75,3 +75,56 @@ fn release_002_schema_contract_is_preserved() {
         "changed v0.0.2 declarations: {missing:?}"
     );
 }
+
+#[test]
+fn old_schema_decodes_status_with_an_unknown_member_overview() {
+    use azami_protocol::azami::v1::{ReadRunStatusResponse, RunMemberOverview};
+    use buffa::Message;
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+    };
+    let response = ReadRunStatusResponse {
+        run_id: "run:legacy".into(),
+        open_assignments: 3,
+        member_overview: Some(RunMemberOverview {
+            scope: "run".into(),
+            ..Default::default()
+        })
+        .into(),
+        ..Default::default()
+    };
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut decoder = Command::new(protoc_bin_vendored::protoc_bin_path().unwrap())
+        .arg("--decode=azami.v1.ReadRunStatusResponse")
+        .arg(format!(
+            "--proto_path={}",
+            root.join("tests/fixtures/v0.0.2").display()
+        ))
+        .arg(format!(
+            "--proto_path={}",
+            protoc_bin_vendored::include_path().unwrap().display()
+        ))
+        .arg("formation.proto")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    decoder
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(&response.encode_to_vec())
+        .unwrap();
+    let output = decoder.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("run_id: \"run:legacy\""));
+    assert!(text.contains("open_assignments: 3"));
+    assert!(!text.contains("member_overview"));
+}

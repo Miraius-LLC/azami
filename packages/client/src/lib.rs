@@ -43,6 +43,10 @@ use azami_protocol::azami::v1::{
     SubscribeDeliveriesRequest, WorkerHeartbeatRequest, WorkerServiceClient, enroll_response,
     handshake_response::Outcome, report_observations_response,
 };
+pub use azami_protocol::azami::v1::{
+    MemberStatusObservation, MemberStatusSeat, OpenTaskStatus, RunMemberOverview, RunMemberStatus,
+    StatusCancellation, StatusReport,
+};
 pub use azami_protocol::start_run_id;
 use azami_protocol::{
     ENROLLMENT_CAPABILITY, ENROLLMENT_CREDENTIAL_HEADER, MEMBER_CREDENTIAL_CAPABILITY,
@@ -1647,22 +1651,54 @@ impl Client {
         .await
     }
 
+    /// The validated, credential-free origin selected for this client.
+    pub fn origin(&self) -> &Uri {
+        &self.origin
+    }
+
     /// Read the authenticated caller's view of committed Run state.
     pub async fn read_run_status(
         &self,
         request: ReadRunStatusRequest,
     ) -> Result<ReadRunStatusResponse, ClientError> {
-        self.formation_unary(
-            ReplayPolicy::ReadOnly,
-            None,
-            |error| self.classify_run_rpc_error(error),
-            async |client, options| {
-                client
-                    .read_run_status_with_options(request.clone(), options)
-                    .await
-                    .map(|response| response.into_owned())
-            },
-        )
+        self.retry_unary(ReplayPolicy::ReadOnly, async |deadline| {
+            let (transport, config, bearer) = self.prepare()?;
+            let handshake = HandshakeServiceClient::new(transport.clone(), config.clone());
+            let (_, peer) = self
+                .negotiate(
+                    &handshake,
+                    &bearer,
+                    deadline,
+                    None,
+                    None,
+                    &[azami_protocol::RUN_MEMBER_STATUS_CAPABILITY],
+                )
+                .await?;
+            let supported = peer
+                .peer
+                .capabilities
+                .iter()
+                .any(|capability| capability == azami_protocol::RUN_MEMBER_STATUS_CAPABILITY);
+            let client = FormationServiceClient::new(transport, config);
+            let mut response = timeout_at(
+                deadline,
+                client.read_run_status_with_options(
+                    request.clone(),
+                    call_options(&bearer, deadline)?,
+                ),
+            )
+            .await
+            .map_err(|_| ClientError::DeadlineExceeded)?
+            .map_err(|error| self.classify_run_rpc_error(error))?
+            .into_owned();
+            if supported && response.member_overview.as_option().is_none() {
+                return Err(ClientError::ProtocolIncompatible);
+            }
+            if !supported {
+                response.member_overview = None.into();
+            }
+            Ok(response)
+        })
         .await
     }
 
@@ -2481,4 +2517,80 @@ async fn a_reader_without_input_support_rejects_admission_after_binding() {
             .any(|cap| cap == WORKER_DELIVERY_INPUT_CAPABILITY)
     );
     server.abort();
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn run_member_status_is_optional_but_advertised_support_requires_a_response() {
+    use axum::{Router, routing::post};
+    for (advertised, included) in [(false, false), (true, true), (true, false), (false, true)] {
+        let router = Router::new()
+            .route(
+                "/azami.v1.HandshakeService/Handshake",
+                post(move || async move {
+                    let response = HandshakeResponse {
+                        peer: PeerCompatibility {
+                            version: 1,
+                            minimum_supported_version: 1,
+                            capabilities: if advertised {
+                                vec![azami_protocol::RUN_MEMBER_STATUS_CAPABILITY.into()]
+                            } else {
+                                vec![]
+                            },
+                            ..Default::default()
+                        }
+                        .into(),
+                        outcome: Some(Outcome::NegotiatedVersion(1)),
+                        ..Default::default()
+                    };
+                    (
+                        [(http::header::CONTENT_TYPE, "application/proto")],
+                        response.encode_to_vec(),
+                    )
+                }),
+            )
+            .route(
+                "/azami.v1.FormationService/ReadRunStatus",
+                post(move || async move {
+                    let response = ReadRunStatusResponse {
+                        run_id: "legacy".into(),
+                        open_assignments: 3,
+                        member_overview: included
+                            .then(|| RunMemberOverview {
+                                scope: "run".into(),
+                                ..Default::default()
+                            })
+                            .into(),
+                        ..Default::default()
+                    };
+                    (
+                        [(http::header::CONTENT_TYPE, "application/proto")],
+                        response.encode_to_vec(),
+                    )
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let client = Client::new(
+            &format!("http://{addr}"),
+            5000,
+            Credential::Client(SecretString::from("fixture")),
+        )
+        .unwrap();
+        let response = client
+            .read_run_status(ReadRunStatusRequest {
+                run_id: "legacy".into(),
+                ..Default::default()
+            })
+            .await;
+        if advertised && !included {
+            assert!(matches!(response, Err(ClientError::ProtocolIncompatible)));
+        } else {
+            let response = response.unwrap();
+            assert_eq!(response.open_assignments, 3);
+            assert_eq!(response.member_overview.as_option().is_some(), advertised);
+        }
+        server.abort();
+    }
 }

@@ -1,6 +1,6 @@
 # Draft addendum to ADR 0004: Member status evidence
 
-Status: proposed; promote into ADR 0004 only after design review.
+Status: adopted in [ADR 0004](../../../docs/adr/0004-delivery-and-state.md#member-evidence-in-run-status) after design review.
 
 ## Context
 

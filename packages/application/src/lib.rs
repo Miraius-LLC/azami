@@ -1,8 +1,12 @@
 //! Shared Formation use cases for authenticated server entry points.
 
 mod authorization;
+mod member_status;
 mod run_commands;
 mod run_reads;
+pub use member_status::{
+    MemberOverview, MemberStatus, OpenTaskStatus, StatusCancellation, StatusReport,
+};
 
 pub use authorization::{RunAuthorizationError, RunIntent, RunPrincipal, StartAuthority};
 pub use run_commands::{

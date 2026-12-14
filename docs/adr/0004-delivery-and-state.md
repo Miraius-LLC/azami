@@ -161,6 +161,27 @@ route on a host shared with other OS users. The
 [v0.0.3 roadmap](../roadmap/v0-0-3.md#codex-native-delivery) tracks a
 direct App Server connection.
 
+
+### Member evidence in Run status
+
+Run status composes authorized ledger facts with volatile pane observations.
+They retain separate provenance: activity, silence and receipt age never
+establish Task progress, completion or stopping. Canceled work is historical
+context, not open work. Follow-up commands keep the caller's authority and
+selected origin; they never substitute another credential.
+
+An ordinary Member sees only their own detailed row and authorized report
+metadata. The coordinator and owning Operator see their Run's seated Members.
+Existing aggregate and ended-Run late-receipt visibility remain unchanged.
+This does not widen the deployment pane inventory's observation scope.
+
+Receipt timing is volatile server evidence, not a ledger Event, provider sample
+time or a liveness lease. Restart loses observations without losing work state.
+ADR 0003 governs the additive `formation.run-member-status` capability; an
+older server remains usable with an explicitly unavailable overview. The view
+helps callers inspect windows and reports, but cannot detect unreported
+questions or diagnose a stalled agent.
+
 ## Alternatives
 
 - **Let workers own local state and decisions.** This keeps decisions

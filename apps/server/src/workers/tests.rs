@@ -666,6 +666,8 @@ fn worker_peer_omits_member_exchange_for_an_unsupported_ledger() {
             WORKER_CONNECTION_CAPABILITY,
             WORKER_OBSERVATIONS_CAPABILITY,
             PICKER_VIEW_CAPABILITY,
+            // Status summaries introduce no storage format or credential exchange.
+            azami_protocol::RUN_MEMBER_STATUS_CAPABILITY,
         ]
     );
 }

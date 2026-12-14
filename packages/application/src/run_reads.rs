@@ -16,6 +16,7 @@ const INBOX_PAGE_SIZE: usize = 50;
 /// The current state of an authorized Run.
 #[derive(Debug, PartialEq, Eq)]
 pub struct RunStatus {
+    pub member_overview: crate::MemberOverview,
     pub run: RunId,
     pub formation_id: String,
     pub ended: bool,
@@ -205,6 +206,7 @@ impl RunLifecycle {
         let canceled_tasks =
             usize::from(latest_task_cancellation.is_some()) + cancellations.count();
         Ok(RunStatus {
+            member_overview: crate::member_status::member_overview(&run, &events, principal),
             run: id.clone(),
             formation_id: definition.id.0.clone(),
             ended: run.is_ended(),

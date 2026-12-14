@@ -1,0 +1,14 @@
+# Run status JSON baseline
+
+`run-status-legacy.json` records output from the pre-overview renderer inherited
+by this worktree (the implementation base is 06c2946 plus the design merge).
+During implementation the existing renderer was first extracted without changing
+its fields, then executed against the seven response constructors retained in
+`legacy_status_compatibility::preserves_pre_change_json_fields`. The temporary
+capture test was removed before adding overview rendering. These expected values
+must not be regenerated from the new renderer.
+
+The comparison removes only `result.member_overview`. It compares the remaining
+whole envelope structurally, including null fields, empty arrays and legacy
+Task IDs. Separate server tests establish authorization; these fixed response
+fixtures check rendering compatibility, not production measurements.

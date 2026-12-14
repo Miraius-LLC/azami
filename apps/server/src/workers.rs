@@ -455,6 +455,7 @@ fn worker_peer(
         WORKER_CONNECTION_CAPABILITY.to_owned(),
         WORKER_OBSERVATIONS_CAPABILITY.to_owned(),
         PICKER_VIEW_CAPABILITY.to_owned(),
+        azami_protocol::RUN_MEMBER_STATUS_CAPABILITY.to_owned(),
     ];
     if member_credentials_supported {
         capabilities.push(MEMBER_CREDENTIAL_CAPABILITY.to_owned());

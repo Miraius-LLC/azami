@@ -206,7 +206,7 @@ pub async fn write_run_status(
     language: Language,
 ) -> Result<(), Failure> {
     let command = status_command(&run);
-    write_status(client, run, command, output, json, language).await
+    write_status(client, run, None, command, output, json, language).await
 }
 
 pub async fn write_member_status(
@@ -217,7 +217,16 @@ pub async fn write_member_status(
     language: Language,
 ) -> Result<(), Failure> {
     let command = actor.status_command();
-    write_status(client, actor.run, command, output, json, language).await
+    write_status(
+        client,
+        actor.run,
+        Some(actor.as_member),
+        command,
+        output,
+        json,
+        language,
+    )
+    .await
 }
 
 #[derive(Serialize)]
@@ -503,13 +512,38 @@ impl CancellationOutput<'_> {
 async fn write_status(
     client: &Client,
     run: String,
+    member: Option<String>,
     command: String,
+    output: impl Write,
+    json: bool,
+    language: Language,
+) -> Result<(), Failure> {
+    let result = client
+        .read_run_status(ReadRunStatusRequest {
+            run_id: run.clone(),
+            ..Default::default()
+        })
+        .await
+        .map_err(|error| Failure::RunStatus { error, command })?;
+    let origin = client.origin().to_string();
+    let context = crate::run_member_status::Context {
+        run: &run,
+        member: member.as_deref(),
+        origin: &origin,
+    };
+    render_status(result, &context, output, json, language)
+}
+
+fn render_status(
+    result: azami_client::ReadRunStatusResponse,
+    context: &crate::run_member_status::Context<'_>,
     mut output: impl Write,
     json: bool,
     language: Language,
 ) -> Result<(), Failure> {
     #[derive(Serialize)]
     struct Status<'a> {
+        member_overview: serde_json::Value,
         run_id: String,
         formation_id: String,
         ended: bool,
@@ -526,14 +560,11 @@ async fn write_status(
         latest_delivery_abandonment: Option<DeliveryNoticeOutput<'a>>,
         delivery_receipts: Vec<ReceiptOutput<'a>>,
     }
-    let result = client
-        .read_run_status(ReadRunStatusRequest {
-            run_id: run.clone(),
-            ..Default::default()
-        })
-        .await
-        .map_err(|error| Failure::RunStatus { error, command })?;
     let status = Status {
+        member_overview: crate::run_member_status::overview(
+            result.member_overview.as_option(),
+            context,
+        ),
         run_id: result.run_id,
         formation_id: result.formation_id,
         ended: result.ended,
@@ -600,7 +631,12 @@ async fn write_status(
     for receipt in &status.delivery_receipts {
         receipt.write(&mut output, language)?;
     }
-    Ok(())
+    let width = std::env::var("COLUMNS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|v| *v >= 2)
+        .unwrap_or(80);
+    crate::run_member_status::write(&status.member_overview, context, output, language, width)
 }
 
 /// Select the logical Member context that the Worker must verify.
@@ -1071,7 +1107,7 @@ fn write_task_reports(
     Ok(())
 }
 
-fn escape_terminal_text(text: &str, preserve_layout: bool) -> String {
+pub(super) fn escape_terminal_text(text: &str, preserve_layout: bool) -> String {
     let mut escaped = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(ch) = chars.next() {
@@ -1616,7 +1652,7 @@ impl ReseatSelection {
 
 #[derive(Debug, Subcommand)]
 pub enum RunSubcommand {
-    /// Inspect the current state of a Run.
+    /// Inspect Run state, Task owners, reports, and window observations.
     Status {
         /// Select the Run by its ID.
         #[arg(long, required_unless_present = "as_member")]
@@ -2770,5 +2806,93 @@ mod tests {
         assert_eq!(report.code, "client_authentication_failed");
         assert_eq!(report.next_commands, ["azami worker join --help"]);
         assert!(!report.retry_safe);
+    }
+}
+
+#[cfg(test)]
+mod legacy_status_compatibility {
+    use super::*;
+    #[test]
+    fn preserves_pre_change_json_fields() {
+        let fixtures: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("../tests/fixtures/run-status-legacy.json")).unwrap();
+        for name in [
+            "operator",
+            "coordinator",
+            "member",
+            "cancellation",
+            "delivery",
+            "ended",
+            "old-server",
+        ] {
+            let mut response = azami_client::ReadRunStatusResponse {
+                run_id: "run:legacy".into(),
+                formation_id: "team".into(),
+                seated_roles: 8,
+                open_assignments: 5,
+                ledger_sequence: 42,
+                ended: name == "ended",
+                ..Default::default()
+            };
+            if name == "cancellation" || name == "member" {
+                response.canceled_assignments = 1;
+                response.latest_assignment_cancellation = Some(AssignmentCancellation {
+                    assignment_id: "assignment:legacy-task".into(),
+                    reason: "Replaced scope".into(),
+                    ..Default::default()
+                })
+                .into();
+            }
+            if name == "delivery" {
+                response.pending_deliveries = 1;
+                response.latest_pending_delivery = Some(DeliveryPendingNotice {
+                    assignment_id: "assignment:legacy-task".into(),
+                    delivery_id: "delivery:pending".into(),
+                    ..Default::default()
+                })
+                .into();
+                response.delivery_receipts.push(DeliveryReceipt {
+                    delivery_id: "delivery:received".into(),
+                    event_id: "event:receipt".into(),
+                    stage: ReceiptStage::Received.into(),
+                    source: ReceiptSource::Worker.into(),
+                    ..Default::default()
+                });
+            }
+            if name != "old-server" {
+                response.member_overview = Some(azami_client::RunMemberOverview {
+                    scope: if name == "member" { "self" } else { "run" }.into(),
+                    members: vec![azami_client::RunMemberStatus {
+                        member_id: "member-fixture".into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                })
+                .into();
+            }
+            let mut output = Vec::new();
+            let context = crate::run_member_status::Context {
+                run: "run:legacy",
+                member: None,
+                origin: "http://127.0.0.1:9999",
+            };
+            render_status(response, &context, &mut output, true, Language::English).unwrap();
+            let mut actual: serde_json::Value = serde_json::from_slice(&output).unwrap();
+            assert!(
+                actual["result"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("member_overview")
+                    .is_some()
+            );
+            assert_eq!(
+                actual,
+                fixtures
+                    .iter()
+                    .find(|fixture| fixture["case"] == name)
+                    .unwrap()["output"],
+                "{name}"
+            );
+        }
     }
 }

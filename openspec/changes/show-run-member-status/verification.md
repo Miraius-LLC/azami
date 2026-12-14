@@ -1,0 +1,76 @@
+# Implementation verification
+
+All checks used this checkout and disposable fixtures. No live user server,
+Worker, Herdr session or user configuration was changed. No push was attempted.
+
+## Implemented boundaries
+
+- Application status derives scoped ownership/report/cancellation summaries
+  from its existing authorized ledger snapshot. Storage formats are unchanged.
+- Server status composes those rows with identity-matched volatile observations
+  and receipt timing. The response and capability are additive.
+- Client baseline status succeeds without the optional capability; advertised
+  support with an absent overview is a typed protocol incompatibility.
+- CLI adds one JSON field, scoped localized blocks and authorized follow-up
+  commands. It retains the selected credential-free origin. Time formatting
+  uses `time`; terminal cell widths use `unicode-width`. Release notices were
+  regenerated for these dependencies.
+
+## Executed checks
+
+- Application: eight Members, multiple Tasks, Result before close, canceled
+  work with and without Progress, own-row visibility, wrong/former Members,
+  wrong Operator, handover report authorship, ended-coordinator late-receipt
+  restriction, empty projection and unchanged rejection of legacy unowned Runs.
+- Server: authorized HTTP status, ended Operator observations, matching and
+  replaced sessions, unknown activity, expired connection continuity, receipt
+  timing across snapshots, duplicate/out-of-order updates, unrelated panes and
+  restart. Timing tests use supplied instants, not latency measurements.
+- Client: old/new optional capability combinations, including unexpected
+  overview without advertisement and advertised-but-missing overview.
+- Protocol: regeneration equality, frozen release declarations/bytes and
+  decoding the new response using bundled protoc with the old release schema.
+- CLI: English/Japanese at 80/120 columns, complete identifiers, multiple
+  Tasks, cancellation distinction, explicit self scope, quoting and parsing
+  of supported next commands. The original renderer's seven JSON fixtures
+  are compared after removing only the new overview field. See the fixture
+  README for capture provenance; executable smoke tests also compare their
+  existing actor envelope.
+- Strict OpenSpec validation: 43 items passed.
+- Formatting, scoped Clippy, release-notice generation and `git diff --check`
+  passed. Final workspace Clippy with all targets and warnings denied passed.
+- Workspace doc tests passed.
+
+## Workspace check and repairs
+
+`mise run check` ran once. Its static checks passed, then nextest stopped after
+83 passes and 3 failures (682 selected tests not yet run, 36 skipped). Existing
+read/retry smoke tests compared the entire status response byte-for-byte;
+receipt age now advances between reads. Their comparisons now normalize only
+non-null `age_ms`, preserving all old fields and every other new evidence field.
+A focused retry exposed another identical comparison in the same test; that
+comparison was corrected too.
+
+The subsequent complete nextest run executed all 768 selected tests: 766 passed
+and 2 failed. Both remaining failures were old expectations: the exact capability
+list omitted the additive status capability, and a payload deferral test forbade
+pane guidance anywhere in the response, including the independent new overview.
+The capability test still forbids unsupported credential exchange. The deferral
+test now checks its own notice, preserving inbox guidance and rejecting pane
+repair guidance there. Both repaired tests then passed in a workspace-filtered
+run. The other 766 passed on the same product code. Workspace doc tests and
+workspace Clippy were run after these test-only repairs and passed.
+
+Thus all 768 selected tests have passing results on the final product code;
+there was no second end-to-end `mise run check` invocation. Do not describe the
+initial invocation as successful. The 36 normally skipped tests, including
+PostgreSQL/environment-dependent integration tests, were not run. No new ignored
+test was introduced. Live-service acceptance was not run.
+
+Earlier development attempts also exposed fixture mistakes (empty Task
+acceptance, cancellation through the generic append path, empty initial seating,
+and an unowned legacy Run). Fixtures were corrected or made explicit rejection
+tests without weakening production validation. A temporary capture test tried
+to serialize a non-Serde wire type; it was corrected before recording the old
+renderer outputs. A shell-continuation string typo was fixed before compilation.
+These attempts are not successful verification results.

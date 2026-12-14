@@ -21,13 +21,29 @@ use connectrpc::{ConnectError, RequestContext, Response, ServiceResult, handler_
 /// Registers only the three read routes. The parent server provides the
 /// authenticated Run principal through the request extensions.
 pub fn router(lifecycle: Arc<RunLifecycle>) -> Router {
+    status_router(lifecycle, None)
+}
+
+pub(crate) fn router_with_observations(
+    lifecycle: Arc<RunLifecycle>,
+    workers: Arc<crate::workers::WorkerConnections>,
+) -> Router {
+    status_router(lifecycle, Some(workers))
+}
+
+fn status_router(
+    lifecycle: Arc<RunLifecycle>,
+    workers: Option<Arc<crate::workers::WorkerConnections>>,
+) -> Router {
     let status = Arc::clone(&lifecycle);
     let inbox = Arc::clone(&lifecycle);
     let service = connectrpc::Router::new()
         .route(
             FORMATION_SERVICE_SERVICE_NAME,
             "ReadRunStatus",
-            handler_fn(move |ctx, request| read_status(Arc::clone(&status), ctx, request)),
+            handler_fn(move |ctx, request| {
+                read_status(Arc::clone(&status), workers.clone(), ctx, request)
+            }),
         )
         .route(
             FORMATION_SERVICE_SERVICE_NAME,
@@ -85,6 +101,7 @@ fn read_error(error: ReadRunError) -> ConnectError {
 
 async fn read_status(
     lifecycle: Arc<RunLifecycle>,
+    workers: Option<Arc<crate::workers::WorkerConnections>>,
     ctx: RequestContext,
     request: ReadRunStatusRequest,
 ) -> ServiceResult<ReadRunStatusResponse> {
@@ -94,7 +111,13 @@ async fn read_status(
         .read_status(principal, &id)
         .await
         .map_err(read_error)?;
+    let member_overview = crate::member_status::wire_overview(
+        status.member_overview,
+        workers.as_deref(),
+        status.ended,
+    )?;
     Response::ok(ReadRunStatusResponse {
+        member_overview: Some(member_overview).into(),
         run_id: status.run.0,
         formation_id: status.formation_id,
         ended: status.ended,

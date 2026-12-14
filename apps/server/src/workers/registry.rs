@@ -435,6 +435,64 @@ impl WorkerConnections {
             .then(|| read(&connection.generation, &node.projection))
     }
 
+    pub(crate) fn member_observation(
+        &self,
+        binding: Option<&SeatBinding>,
+        ended: bool,
+    ) -> azami_protocol::azami::v1::MemberStatusObservation {
+        use azami_protocol::azami::v1::MemberStatusObservation;
+        let unavailable = |reason: &str| MemberStatusObservation {
+            continuity: "unknown".into(),
+            reason: Some(reason.into()),
+            ..Default::default()
+        };
+        if ended {
+            return unavailable("run_ended");
+        }
+        let Some(binding) = binding else {
+            return unavailable("not_observed");
+        };
+        let nodes = self.nodes();
+        let Some(node) = nodes.get(&binding.node_id) else {
+            return unavailable("not_observed");
+        };
+        let pane = match node.projection.pane(&binding.pane_id) {
+            PaneView::Current(pane) | PaneView::Stale(pane) => pane,
+            PaneView::Unavailable => return unavailable("not_observed"),
+        };
+        let Some(session) = pane
+            .observation
+            .session
+            .as_ref()
+            .filter(|s| s.session_id == binding.session_id)
+        else {
+            return unavailable("session_mismatch");
+        };
+        let now = Instant::now();
+        let received = pane
+            .received_at
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .and_then(|age| i64::try_from(age.as_millis()).ok());
+        let age = now
+            .checked_duration_since(pane.received_tick)
+            .and_then(|age| u64::try_from(age.as_millis()).ok());
+        MemberStatusObservation {
+            available: true,
+            continuity: if node.projection.is_current() && node.has_live_connection(now) {
+                "current"
+            } else {
+                "stale"
+            }
+            .into(),
+            activity: session.activity.clone(),
+            label: pane.observation.label.clone(),
+            received_at_unix_ms: received.filter(|_| age.is_some()),
+            age_ms: age.filter(|_| received.is_some()),
+            ..Default::default()
+        }
+    }
+
     pub(crate) fn picker_observations(&self) -> Vec<PickerPaneObservation> {
         let nodes = self.nodes();
         let now = Instant::now();
@@ -1284,5 +1342,81 @@ mod tests {
         assert!(connections.renew("node", "expired").is_err());
         assert!(connections.subscribe("node", "expired").is_err());
         assert!(!connections.send_test_delivery("node", "expired", Delivery::default()));
+    }
+}
+
+#[cfg(test)]
+mod member_status_tests {
+    use super::*;
+
+    #[test]
+    fn observation_matches_the_seat_and_preserves_stale_and_unknown_evidence() {
+        let connections = WorkerConnections::new(Duration::from_secs(20));
+        let binding = SeatBinding {
+            node_id: "node".into(),
+            pane_id: "pane".into(),
+            session_id: "session".into(),
+        };
+        assert_eq!(
+            connections
+                .member_observation(Some(&binding), false)
+                .reason
+                .as_deref(),
+            Some("not_observed")
+        );
+        connections.connect("node", "generation", WorkerResources::default(), vec![]);
+        {
+            let mut nodes = connections.nodes();
+            nodes.get_mut("node").unwrap().projection.report(
+                "node",
+                "generation",
+                1,
+                ObservationReport::Snapshot(vec![PaneObservation {
+                    pane_id: "pane".into(),
+                    label: Some("Review".into()),
+                    session: Some(SessionObservation {
+                        session_id: "session".into(),
+                        agent_runtime_id: None,
+                        activity: None,
+                    }),
+                }]),
+            );
+        }
+        let observed = connections.member_observation(Some(&binding), false);
+        assert!(observed.available);
+        assert_eq!(observed.continuity, "current");
+        assert!(observed.activity.is_none());
+        assert!(observed.received_at_unix_ms.is_some() && observed.age_ms.is_some());
+        let changed = SeatBinding {
+            session_id: "replacement".into(),
+            ..binding.clone()
+        };
+        assert_eq!(
+            connections
+                .member_observation(Some(&changed), false)
+                .reason
+                .as_deref(),
+            Some("session_mismatch")
+        );
+        {
+            let mut nodes = connections.nodes();
+            let node = nodes.get_mut("node").unwrap();
+            node.connection
+                .as_ref()
+                .unwrap()
+                .deadline
+                .send_replace(Instant::now() - Duration::from_secs(1));
+        }
+        let stale = connections.member_observation(Some(&binding), false);
+        assert!(stale.available);
+        assert_eq!(stale.continuity, "stale");
+        assert_eq!(stale.received_at_unix_ms, observed.received_at_unix_ms);
+        assert_eq!(
+            connections
+                .member_observation(Some(&binding), true)
+                .reason
+                .as_deref(),
+            Some("run_ended")
+        );
     }
 }

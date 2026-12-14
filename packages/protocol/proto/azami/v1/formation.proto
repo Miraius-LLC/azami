@@ -832,6 +832,61 @@ message ReadRunStatusResponse {
   DeliveryAbandonmentNotice latest_delivery_abandonment = 21;
   uint64 canceled_assignments = 22;
   AssignmentCancellation latest_assignment_cancellation = 23;
+  RunMemberOverview member_overview = 24;
+}
+
+// Optional, capability-gated summary. Existing status fields retain their scope.
+message RunMemberOverview {
+  string scope = 1;
+  repeated RunMemberStatus members = 2;
+}
+
+message RunMemberStatus {
+  string member_id = 1;
+  string role_id = 2;
+  MemberStatusSeat seat = 3;
+  repeated OpenTaskStatus open_tasks = 4;
+  StatusReport latest_report = 5;
+  StatusCancellation latest_cancellation = 6;
+  MemberStatusObservation observation = 7;
+}
+
+message MemberStatusSeat {
+  string node_id = 1;
+  string pane_id = 2;
+}
+
+message OpenTaskStatus {
+  string task_id = 1;
+  bool has_result = 2;
+  StatusReport latest_report = 3;
+}
+
+message StatusReport {
+  string task_id = 1;
+  string task_state = 2;
+  string report_id = 3;
+  string member_id = 4;
+  ReportKind kind = 5;
+  uint64 sequence = 6;
+  int64 occurred_at_unix_ms = 7;
+}
+
+message StatusCancellation {
+  string task_id = 1;
+  uint64 sequence = 2;
+  int64 occurred_at_unix_ms = 3;
+}
+
+// Receipt age is neither provider sample age nor time spent in an activity.
+message MemberStatusObservation {
+  bool available = 1;
+  string continuity = 2;
+  optional string activity = 3;
+  optional int64 received_at_unix_ms = 4;
+  optional uint64 age_ms = 5;
+  optional string reason = 6;
+  optional string label = 7;
 }
 
 message ReadInboxRequest {
