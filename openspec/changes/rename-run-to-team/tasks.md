@@ -6,7 +6,9 @@
 - [ ] 1.2 Inventory all public commands, selectors, JSON fields/enum values and error codes and record the explicit old/new mapping; verify each existing output fixture has a mapped or deliberately unchanged contract.
 - [ ] 1.3 Coordinate with show-run-member-status and confirm one owner for its projection, renderer and visibility tests; verify this change only adds entry-point selection and terminology.
 
-- [ ] 1.4 Implement the design's complete selector table as a shared argument contract; verify all team/member/task/pane/skills leaves, self defaults, zero/multiple/partial seats, cross-Team actor/target separation, explicit Operator mode, preserved bindings, and rejected positional forms. Update setup/recovery examples and JSON selected-context fixtures with the same candidate.
+- [ ] 1.4 Implement the design's complete selector table as a shared argument contract; verify all team/member/task/pane/skills leaves, self defaults, zero/multiple/partial seats, cross-Team actor/target separation, explicit Operator mode, preserved bindings, unique owned Task defaults, symbolic Member targets, and equal/conflicting positional forms. Update setup/recovery examples and JSON selected-context fixtures with the same candidate.
+
+- [ ] 1.5 Inventory literal Member IDs colliding with self/coordinator and specify an unambiguous migration/representation before implementation; verify no stored identity is rewritten or silently redirected. Verify content options and stdin normalization preserve existing command fingerprints.
 
 ## 2. Rename behind frozen boundaries
 

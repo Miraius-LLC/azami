@@ -16,20 +16,17 @@ section keeps preparation visible without crowding routine work.
   such as `formation` between the executable and the object.
 - Separate preparation and administration objects in help under Advanced.
   This is presentation, not another command level or authority boundary.
-- Name a read of the caller's own Member context `member self`, with no
-  identity or target arguments. Resolve that context from the caller;
-  ordinary global display options remain available.
-- Use named selectors consistently: --team for the target Team, --as-member
-  for the verified actor, and --member for the target Member. --as-team selects
-  the actor's source Team when necessary; never confuse a target with authority.
-  Omitted context means the caller's own verified seat. Zero or multiple matching
-  seats stop with selection guidance; partial selectors must resolve uniquely.
-  Operator authority requires --operator and never substitutes for missing seats.
-  Discovery and offline guidance do not require selecting a seat. Compound seating
-  plans remain explicit operation data rather than actor selectors.
-- Inspect a Member with `member show --member ID`; omit the target for self.
-  Do not mix positional identity selectors with named selectors for the same
-  concept. The owning OpenSpec defines all command inputs and permitted modes.
+- Use four identity/authority options consistently: --team for the Team,
+  --member for the target person (including self/coordinator), --task for the
+  Task, and --operator for explicit Operator authority. The actor comes from
+  the verified seat, never from a target option; do not expose --as-member or
+  --as-team. Omission means own context, and Task omission requires exactly one
+  eligible owned Task. Zero or multiple candidates stop with selection guidance.
+- Each verb has one primary target kind that may also be positional. Named and
+  positional forms resolve identically; conflicting values stop before action.
+  Inspect a person with member show, and the caller with member self. Content
+  and display options are separate from identity. Offline guidance and explicit
+  global listings retain their documented scope without inventing an actor.
 - Use Team for the coordinated execution of a Formation in public and domain
   vocabulary. The CLI object is `team`: `run` does not readily suggest the
   group of agents. Historical storage and wire names remain compatibility

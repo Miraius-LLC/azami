@@ -21,9 +21,11 @@ specific Member without learning a second status model.
 - Reserve `member coordinator [--team TEAM]` and `member list [--team TEAM]` for Team-scoped
   discovery; both default to the uniquely resolved own Team and stops
   on missing or ambiguous seats. Authorization awaits the separate investigation.
-- **BREAKING**: standardize named Team/actor/target selectors, default seated
+- **BREAKING**: standardize four identity/authority options and primary-target positional
+  shorthand, default seated
   agent actions to self, require explicit --operator for Operator mode, and
-  standardize Task selection on --task.
+  infer omitted Tasks only from a unique owned Task. Remove --as-member and
+  --as-team; derive the actor from a verified seat.
 - Amend ADR 0009 for Team, self, and the targeted Member read.
 
 ## Capabilities

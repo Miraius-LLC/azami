@@ -77,107 +77,125 @@ Do not recursively replace text in arbitrary JSON or rewrite opaque values.
 No legacy CLI/flag aliases or dual public JSON fields are retained. Ordinary
 parser errors and existing typo hints handle obsolete syntax.
 
-`member self` remains an argumentless discovery read and returns all verified
-seats, not a silently chosen Team. For mutations, keep unique-seat inference,
-partial selectors and pinned binding checks; continuing work should specify
---team because another Team ending can change the sole inferred seat.
+### Common selectors and self defaults (addenda 3 and 4)
 
-### Common selectors and defaults
+There are exactly four identity/authority options: --team (target Team), --member
+(target person, including self/coordinator), --task (target Task), and --operator
+(explicit Operator authority). Remove --as-member and --as-team without aliases.
+Neither a target ID nor a symbolic Member value chooses who acts.
 
-Use named selectors consistently, not positional Team/Member IDs:
+Without --operator, discover the caller's verified local seats. --team can narrow
+those seats to that Team. Exactly one matching seat permits execution; zero or
+multiple matching seats stop with safe selection guidance, never selecting by
+order, repository, recency, --member or --task. If an explicit cross-Team read has
+no matching local seat, a single verified local seat may supply the caller only
+where the pending cross-Team policy permits it. Multiple source seats cannot be
+chosen with another flag: stop and ask the caller to use the intended seated pane.
+This is a deliberate limitation of the four-option design, not permission to
+invent a source selector. Zero verified seats always stops Member-mode actions.
 
-- `--team TEAM`: the operation's target Team. Omitted means the verified actor's
-  own Team, never all Teams or a recently used Team.
-- `--as-member MEMBER`: who acts, verified through the local Worker. Omitted
-  means the caller's own uniquely resolved seat, not Operator mode.
-- `--member MEMBER`: the target/recipient Member, never authority. Omitted on
-  commands supporting this selector means the resolved actor; it never chooses
-  another Member. Cross-Team operations without a matching actor in the target
-  Team require an explicit target Member rather than guessing by ID.
-- `--as-team TEAM`: the actor's source Team when it differs from the target, or
-  when disambiguating a directory read. This always selects authority context,
-  never rows. Without it, --team constrains local actor selection for ordinary
-  same-Team operations; for cross-Team reads, explicitly provide --as-team.
-- `--operator`: explicitly selects Operator authority only on operations already
-  supporting it (and the approved directory). It conflicts with --as-member and
-  --as-team. No token/seat fallback in either direction. Operator has no own seat:
-  target Team and recipient selectors must be explicit where applicable.
+Resolve omitted --team to the actor's Team; omitted --member to the actor itself.
+Resolve --member self to that same person, not an identically named Member in
+another Team. Resolve --member coordinator to the selected Team's current
+coordinator under the approved visibility policy, then apply the operation's
+normal authorization. Symbolic resolution does not confer coordinator authority.
+If the actor is not a Member of a cross-Team target, self cannot fabricate a target
+there: stop and request a valid target, or the coordinator lookup where allowed.
+self/coordinator are reserved selector words; existing literal-ID collisions must
+be inventoried before implementation and must never silently address another person.
 
-Resolve supplied actor selectors against verified seats first. Zero matching
-seats or two or more matching seats stop and show selection guidance; a partial
-selector succeeds only if exactly one seat remains. Do not choose by repository,
-recency, matching target Member ID, or order. Preserve origin/pane/session through
-execution and stop on binding changes. Display actor, source Team and target Team
-separately in text/JSON and retain selected IDs on failure. Supplying --member
-never narrows actor discovery. Omitted target Team is filled only after actor
-resolution. Omitted target Member is filled only for commands that accept one.
+For operations addressing existing Tasks, omitted --task means exactly one open,
+non-canceled Task currently owned by the actor in the selected Team. A Result
+does not close a Task. Zero or two or more candidates stop with --task guidance;
+never choose the latest Task or one owned by --member. Inspect only authorized
+candidates. Explicit --task can address historical Tasks where the existing verb
+allows it. Create produces a new Task and does not infer an existing one. Pin
+resolved IDs and verified origin/pane/session through execution and retries;
+revalidate ownership/authority at the existing server boundary. A changed binding
+stops before writing. Defaults are intent resolution, not weaker permission.
 
-This is a deliberate breaking default change for former Operator-default
-commands such as pane list and team status. Initial human setup uses explicit
---operator; ordinary agent commands need no authority switch. Never pretend a
-newly started Team is the source Team: team start uses --as-team for the source
-and returns a new team_id. --team is rejected on start because no target exists.
-Team list is inherently all active Teams; reject --team as a filter, and use
---as-team to select the calling coordinator. Its visibility table is unchanged.
+--operator is supported only where the operation already grants Operator authority
+or a new approved policy does so. It never falls back to a seat. Operator mode has
+no own Team, Member or Task: require applicable targets explicitly, and reject self
+without a verified Member identity. Global team list and new team start have no
+existing target to require. Report author remains the verified actor, not --member.
+Show authority and resolved Team/Member/Task IDs in text and JSON, including selected
+IDs on failure. Continuing work should pin --team and --task: defaults may change
+when another Team ends or another Task closes.
+
+### Positional shorthand and input classes
+
+Each verb has at most one primary target kind in the table below. Its positional
+form and named option are equivalent, not two independent selectors. If both
+are supplied, normalize and resolve them under one verified context: accept the
+same identity, reject different identities before action with both spellings in
+usage guidance. Do not echo secret input. For multi-Task wait, compare ordered
+Task-ID lists; do not silently concatenate conflicting positional/flag lists.
+All other identity kinds use flags. A Task ID never chooses the actor's seat.
+
+Content options are --summary, --acceptance, --touching, --kind and stdin for the
+body. Keep --command-id for replay and --json/--lang for presentation. These are
+not identity selectors. Preserve verb-specific controls such as wait timeout,
+pagination, Formation input and atomic seating plan syntax; do not turn their
+Role/pane data into actor selectors. Existing --reason content maps to stdin on
+cancel/abandon-input rather than introducing a second body channel. Empty required
+content remains an error. The cutover must preserve stored command intent after
+input normalization, including retry fingerprints.
 
 ### Complete agent command argument table
 
-`S` means --as-member/--as-team, with unique own-seat defaults above. `T` means
---team, defaulting to that actor's Team. `M` means --member, defaulting to that
-actor only where valid. A dash rejects that selector rather than ignoring it.
-All rows retain global display options; operation options not concerning identity
-keep their existing meaning. No positional Team, Member or Task selectors remain.
-Task IDs use --task consistently; wait accepts repeated --task for several Tasks.
+T/M/K mean --team/--member/--task with the defaults above. A dash means the flag
+is rejected. Member authority is default; O means --operator is also supported.
+P marks an authority policy still pending. Each row retains appropriate display
+and replay controls, not options that have no meaning for that verb.
 
-| Command | Target Team | Actor | Target Member | Other operation inputs / scope |
-| --- | --- | --- | --- | --- |
-| team start | — | S or --operator | — | --formation, --seat ROLE=MEMBER@LABEL; returns new Team |
-| team status | T | S or --operator | — | Existing authorized Team overview |
-| team seat | T | S or --operator | — | --add ROLE@LABEL, --seat ROLE=MEMBER@LABEL, --vacate ROLE, --reseat SOURCE=DESTINATION; existing conflicts |
-| team end | T | S or --operator | — | Existing closure checks and --command-id |
-| team abandon-input | T, explicit | --operator required | — | --delivery, --reason, --command-id; no new Member authority |
-| team list | — (all active) | S or --operator | — | --page-size, --page-token; --as-team is authority only |
-| member self | — | — | — | Local discovery returns all own seats, even zero/multiple; selects no actor |
-| member show | T | S or --operator | M | Shared authorized single-row overview |
-| member inbox | T | S | — | Own incoming work; existing paging options |
-| member coordinator | T | S; other authority pending policy | — | Team coordinator; access investigation gates implementation |
-| member list | T | S; other authority pending policy | — | Team Members; access investigation gates implementation |
-| task create | T | S | M | Existing Task body input, --command-id; default recipient self, still subject to coordinator rules |
-| task report | T | S | — | --task required, --kind, stdin, --command-id; author is actor |
-| task reports | T | S | — | --task required, existing pagination |
-| task wait | T | S | — | One or more --task, --timeout, --progress, --after |
-| task close | T | S | — | --task required, --command-id |
-| task cancel | T | S or --operator | — | --task required, --reason, --command-id |
-| pane list | — | S or --operator | — | --as-team selects authority; existing visible pane scope |
-| skills show | — | — | — | Optional role (coordinator/member), offline bundled guidance |
-| skills install | — | — | — | Optional --agent, local installation |
-| skills status | — | — | — | Local installed/bundled versions |
-| skills uninstall | — | — | — | Optional --agent, local owned files |
+| Command | Team | Member target | Task target | Primary positional target | Authority / other inputs |
+| --- | --- | --- | --- | --- | --- |
+| team start | T (source Team in Member mode) | — | — | Team (source) | Member/O; --formation, --seat plan; new Team returned; O rejects source |
+| team status | T | — | — | Team | Member/O; authorized overview |
+| team seat | T | — | — | Team | Member/O; --add, --seat, --vacate, --reseat plans and existing conflicts |
+| team end | T | — | — | Team | Member/O; existing closure checks |
+| team abandon-input | T, explicit | — | — | Team | O only; --delivery, reason body on stdin |
+| team list | T (authority context only) | — | — | Team (authority context) | Member/O; all active Teams regardless of T; pagination; O needs no T |
+| member self | T | self only | — | Member (self only) | Member; unique own-seat identity, no arbitrary target |
+| member show | T | M | — | Member | Member/O; shared status row |
+| member inbox | T | self only | — | Member (self only) | Member; own incoming work, existing paging |
+| member coordinator | T | coordinator only | — | Team | Member/P; selected Team's coordinator |
+| member list | T | — | — | Team | Member/P; selected Team's Members |
+| task create | T | M | — | Member (recipient) | Member; --summary, --acceptance, --touching, body stdin |
+| task report | T | — | K | Task | Member; --kind, body stdin; actor authors report |
+| task reports | T | — | K | Task | Member; pagination |
+| task wait | T | — | K, repeatable | Tasks | Member; --timeout, --progress, --after |
+| task close | T | — | K | Task | Member; existing acceptance checks |
+| task cancel | T | — | K | Task | Member/O; reason body stdin |
+| pane list | T (authority context) | — | — | Team (authority context) | Member/O; existing visible pane scope |
+| skills show | — | — | — | None (role is content, not identity) | Offline; optional coordinator/member role |
+| skills install | — | — | — | None | Local; optional --agent |
+| skills status | — | — | — | None | Local installed/bundled versions |
+| skills uninstall | — | — | — | None | Local; optional --agent |
 
-Compound seating plan entries are intentional structured operation data, not
-actor selectors or positional Member arguments. Their embedded Member IDs stay
-explicit, and --add continues automatic ID generation. Do not default a seating
-plan to self. Skills are local/offline operations, not seated actions: retain
-the existing no-role guidance and never require a seat merely to read guidance.
-member self is the diagnostic discovery exception needed to recover from zero
-or ambiguous seats. Task IDs and destructive plan/reason inputs never mean self.
+For fixed-self/coordinator verbs, omission means the verb's declared target;
+explicit incompatible --member values fail rather than changing intent.
+member self now resolves one seat: zero/multiple seats produce a diagnostic with
+safe candidate/selection guidance, not a successful arbitrary identity. This
+supersedes the earlier all-seats-success draft. Offline skills still need no seat.
+Team list is the explicit all-Team listing exception: --team selects only the
+calling seat's context and never filters rows. Its existing authority table stays.
+Seating plans contain explicit destination Role/pane/Member data; --add still
+creates Member IDs automatically and never defaults a plan to self.
 
-Examples (planned syntax): `azami member coordinator`, `azami member list
---team TEAM`, `azami member show --member member-3`, and
-`azami member coordinator --team OTHER --as-team OWN --as-member CALLER`.
-The last example's access remains pending the separate policy decision.
-For continuing work pin --team: when one of two Teams ends, an entirely omitted
-selector can resolve to the remaining Team. Explicit actor flags never authorize
-an unverified seat.
+Examples: `member show member-3` equals `member show --member member-3`;
+`task close task:x` equals `task close --task task:x`; `member coordinator`
+uses the caller's Team, and `member coordinator OTHER` equals
+`member coordinator --team OTHER`. Add azami and required content when presenting
+executable examples. Cross-Team access remains gated by the pending policy.
 
 ### Targeted Member read
 
-`azami member show --member MEMBER_ID --team TEAM_ID --as-member CALLER` reads a
-target through the caller's verified seat. Operator mode requires --operator and
-the target Team. The --member target never selects the actor. This replaces the
-previous positional `member MEMBER_ID` draft and avoids collisions with self,
-list and coordinator. Literal IDs named self/current are values of --member;
-obsolete positional syntax is rejected rather than interpreted as an alias.
+`azami member show --member MEMBER_ID --team TEAM_ID` reads the target through
+the caller's verified seat. --operator explicitly selects existing Operator
+permissions. `member show MEMBER_ID` is equivalent shorthand. Bare
+`member MEMBER_ID` remains rejected; named targets never choose the actor.
 
 Reuse the ReadRunStatus response and authorized overview from
 `show-run-member-status`, then select one row locally from that already-authorized
@@ -223,10 +241,9 @@ bodies, counts of Tasks or reports, or recovery commands implying detail access.
 An ordinary Member denial must be independent of the number or names of Teams.
 Use `member self` to discover that caller's own seats.
 
-No flags uses the caller's uniquely resolved Member seat. Explicit --operator
-selects Operator mode; --as-team/--as-member selects the coordinator source.
-Reject --team here: this directory is never filtered to one Team. Show authority
-in text and JSON and never fall back between credential modes.
+No flags uses the caller's uniquely verified seat. --team narrows the calling
+seat context only; the result still includes every active Team. --operator
+selects Operator authority explicitly. There is no --as-member or --as-team.
 
 Add a capability-gated ListActiveTeams RPC (`formation.active-team-directory`)
 with bounded pagination and opaque cursors bound to the authorized caller and
@@ -264,8 +281,8 @@ ADR 0009 no longer permits short root agent operations.
 Use `azami member coordinator [--team TEAM]` and
 `azami member list [--team TEAM]`. Both default to the caller's own uniquely
 verified Team under the shared selector rules; zero or ambiguous seats stop with
-selection guidance. --team names the target, while --as-team and --as-member
-identify the caller for cross-Team discovery. Repository location is not authority.
+selection guidance. --team names the target and verified seat discovery identifies the caller;
+--member never selects authority. Repository location is not authority.
 
 Only these command shapes are decided. The access-policy investigation owns
 which Operators, coordinators and ordinary Members can discover other Teams'
@@ -288,7 +305,7 @@ Member is no longer described only as Yourself because it includes target reads.
 The root summary is `azami <object> <verb>` / `azami <物> <動詞>`.
 List task report with Task verbs and member inbox with Member verbs; expose
 team list with Team verbs. List show with the other Member verbs and describe --member as the target,
-separately from --as-member (the actor).
+separately from the verified acting seat.
 Show coordinator/list as planned until their policy and implementation land;
 never advertise unavailable commands in executable help. Keep team abandon-input
 in Team help and cleanup guidance, outside the routine root verb summary.

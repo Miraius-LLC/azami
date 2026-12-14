@@ -6,7 +6,7 @@ preserving existing identities, stored history, and transport compatibility.
 ## ADDED Requirements
 
 ### Requirement: Team command surface
-The CLI SHALL expose team start, status, seat, end and abandon-input, use --team selectors, and expose member self for argumentless seat discovery. It SHALL reject obsolete run commands, --run flags and member current rather than accepting aliases.
+The CLI SHALL expose team start, status, seat, end and abandon-input, use --team selectors, and expose member self for own-seat discovery. It SHALL reject obsolete run commands, --run flags and member current rather than accepting aliases.
 
 #### Scenario: Seating mode survives the rename
 - **WHEN** a coordinator invokes team seat --add with valid vacant roles
@@ -15,7 +15,7 @@ The CLI SHALL expose team start, status, seat, end and abandon-input, use --team
 
 #### Scenario: Discovery and obsolete spelling
 - **WHEN** an agent invokes member self
-- **THEN** it receives its verified seats without selecting a target identity
+- **THEN** it resolves its unique verified seat or stops with selection guidance if zero or multiple seats match
 - **AND** the old member current spelling is not an alias
 
 ### Requirement: Persisted identities and history
@@ -50,9 +50,9 @@ The CLI SHALL support member show --member MEMBER_ID using the selected Team's a
 - **THEN** the result contains that Member's shared status row, including its seat, open Tasks and latest authored report metadata
 - **AND** report-body redaction, cancellation, observation and ended-Team rules match the shared status policy
 
-#### Scenario: Literal reserved identifier
-- **WHEN** a target is named self and supplied through --member
-- **THEN** the target read is used rather than self discovery
+#### Scenario: Symbolic target
+- **WHEN** --member coordinator resolves to the selected Team's coordinator
+- **THEN** the caller remains the verified actor and gains no coordinator authority
 
 ### Requirement: Honest compatibility limits
 Existing operations SHALL retain their wire compatibility. A targeted Member read SHALL report an unavailable overview when the server lacks the shared status capability, rather than inventing a row or reporting the target absent. Syntax upgrades SHALL document coordinated CLI, Worker and skill replacement.
@@ -82,7 +82,7 @@ The system SHALL provide team list for all started, non-ended Teams on the confi
 Directory reads SHALL disclose their selected authority, enforce it server-side on every page and preserve bounded pagination without silent truncation. Unsupported servers SHALL return unsupported, not an empty or own-Team listing. Existing wire contracts SHALL remain unchanged by the additive directory capability.
 
 #### Scenario: Explicit coordinator source
-- **WHEN** team list uses --as-member and --as-team to select a coordinator seat
+- **WHEN** team list uses --team to disambiguate a verified coordinator seat
 - **THEN** that Team supplies authority but does not filter directory rows
 - **AND** no Operator fallback occurs
 
@@ -130,31 +130,52 @@ When coordinator or member list omits --team, the CLI SHALL use verified seat se
 - **WHEN** coordinator or member list omits --team and no verified seat exists
 - **THEN** it stops with selection guidance and does not look up an arbitrary Team
 
-### Requirement: Consistent actor and target selectors
-Seated agent commands SHALL default to the caller's verified seat. --team SHALL select the target Team, --as-member the actor, --as-team the source Team, and --member the target Member. Zero or multiple matching seats SHALL stop with guidance. Targets SHALL NOT select authority. Supported Operator actions SHALL require explicit --operator without fallback.
-
-#### Scenario: Partial actor selection
-- **WHEN** explicit actor selectors leave exactly one verified seat
-- **THEN** missing actor context is filled from that seat and its binding is preserved through execution
-- **AND** zero or multiple matches stop without executing the operation
+### Requirement: Four identity and authority options
+The CLI SHALL use --team, --member, --task and --operator for identity and authority. The actor SHALL come from a verified seat, never --member; --as-member and --as-team SHALL be rejected. Omitted Team/Member targets SHALL mean own context. Zero or multiple matching seats SHALL stop with guidance. Operator mode SHALL be explicit without credential fallback.
 
 #### Scenario: Target cannot select actor
-- **WHEN** a caller supplies --member while their own seat remains ambiguous
-- **THEN** the command stops with actor-selection guidance instead of acting as that target
+- **WHEN** --member is supplied while the acting seat remains ambiguous
+- **THEN** the command stops rather than acting as the target
 
-#### Scenario: Defaults and explicit authority
-- **WHEN** a seated command omits target selectors after resolving a unique actor
-- **THEN** supported Team and Member targets default to that actor's own context
-- **AND** missing seats never cause an Operator fallback
+#### Scenario: Team narrows local seats
+- **WHEN** --team narrows the caller's verified seats to exactly one
+- **THEN** that seat supplies authority and its binding is preserved through execution
+- **AND** zero or multiple eligible seats stop without action
 
-### Requirement: Uniform command argument forms
-The CLI SHALL use member show --member for a targeted read, --team for Team-scoped Member lookup, and --task for Task selection including repeated --task for wait. It SHALL reject superseded positional identity forms. Discovery, offline skills, explicit seating plans and all-Team directory scope SHALL retain the exceptions documented in the command table.
+### Requirement: Unique owned Task default
+For verbs addressing existing Tasks, omitted --task SHALL resolve only when the actor owns exactly one open non-canceled Task in the selected Team. Zero or multiple candidates SHALL stop with --task guidance. Resolution SHALL NOT use the target Member's Tasks, bypass permissions or change a resolved command during retry.
 
-#### Scenario: Member lookup scope
-- **WHEN** member coordinator or member list omits --team
-- **THEN** it uses the unique own-seat default without widening its authorization
+#### Scenario: One Task with a Result
+- **WHEN** the actor owns exactly one open Task that already has a Result
+- **THEN** omitted --task selects that Task, subject to the verb's existing authorization
 
-#### Scenario: Global directory and offline guidance
-- **WHEN** team list is invoked with --team as a filter
-- **THEN** it rejects that selector and explains --as-team for actor selection
-- **AND** skills show and member self remain usable without selecting a unique seat
+#### Scenario: Ambiguous or empty work
+- **WHEN** the actor owns zero or multiple eligible Tasks
+- **THEN** omitted --task stops without choosing by recency
+
+### Requirement: Primary target shorthand
+Each verb SHALL have at most one primary positional target kind, equivalent to its named option. Both forms SHALL be resolved in the same verified context; equal identities SHALL be accepted and different identities rejected before action. Other identity kinds SHALL use flags. Offline skills and global listings SHALL retain their declared scope.
+
+#### Scenario: Equal target spellings
+- **WHEN** task close task:x --task task:x is parsed
+- **THEN** it selects one Task with the same meaning as either spelling alone
+
+#### Scenario: Conflicting target spellings
+- **WHEN** member show member-3 --member member-4 is parsed
+- **THEN** it stops with usage guidance before lookup or mutation
+
+#### Scenario: Multi-Task wait
+- **WHEN** positional Tasks and repeated --task are supplied together
+- **THEN** they must resolve to the same ordered list rather than silently combining different targets
+
+### Requirement: Symbolic Member targets and fixed intent
+--member self SHALL resolve to the caller, and --member coordinator to the target Team's coordinator under its access policy. Resolution SHALL NOT select authority. Fixed-self and coordinator verbs SHALL reject incompatible Member targets. Existing literal-ID collisions SHALL NOT silently resolve to another person.
+
+#### Scenario: Coordinator does not become actor
+- **WHEN** an ordinary Member selects --member coordinator
+- **THEN** existing permissions still apply to the ordinary Member as actor
+
+#### Scenario: Directory and offline scope
+- **WHEN** team list receives --team to select the calling seat context
+- **THEN** the listing remains all active Teams rather than filtering to that Team
+- **AND** offline skills remain usable without seat discovery
