@@ -285,23 +285,34 @@ RPC, migration, or auto-update supervisor is added.
 
 Installation persists a new definition with no-clobber semantics, including
 when Herdr verification yielded to another writer. Uninstall moves the actual
-file into a unique private recovery directory, then checks its contents.
-Only matching content is deleted. Mismatched content is restored with an
-exclusive rename; if the original location is already occupied, retain both
-files and report the exact recovery path. Apply the same rule to ownership
-metadata and replaced startup identity records. Keep the manifest on a
-partial failure, so a missing manager job does not authorize deleting an
-independent definition.
+file into a unique private recovery directory and permanently retains it.
+The result reports retained paths; edits through still-open descriptors are
+preserved too. No inspect-then-delete or restoration step remains. Ownership
+metadata is retained the same way. A partial failure reports the recovery
+directory. The generated running-build snapshot is separate replaceable
+metadata, updated atomically without accumulating retired snapshots.
 
 Managed Worker logging is initialized before its async runtime using safe
 rustix descriptor operations. Each stdout/stderr pipe has a dedicated drain
 and a disk writer with a bounded queue of 32 x 4096-byte chunks. Saturation
 omits diagnostics rather than waiting on disk; a later marker reports omitted
 bytes when capacity returns. Disk failure disables writes until restart but
-continues draining. No shutdown join can wait indefinitely on disk. Each
+continues draining. Shutdown closes pipe writers and allows a shared 500 ms
+deadline for drain completion, without joining blocked threads. Each
 stream has a 1 MiB current file and one 1 MiB previous file. Rotation copies
 between verified open descriptors and truncates them without renaming over
 independently replaced paths. This adds no child-process supervisor and does
 not alter foreground streams or Worker reconnect behavior. A separate small
 startup record preserves running-build evidence when logs rotate or chunks
 are omitted. Startup record I/O occurs before delivery begins.
+
+launchd directs early stderr to private startup.log, which is truncated at
+startup when larger than 64 KiB. Status includes its viewing command. Normal
+logging begins after ownership validation; initialization failures remain in
+the startup file. Capturing the existing foreground socket before Ctrl+C and
+passing that exact value to install (and back to foreground execution) is the
+primary documented transition.
+
+Startup manager requests allow 20 seconds for launchd's default ten-second
+spawn throttle; read-only manager inspection retains its ten-second limit.
+This changes no respawn policy and adds no force-kill of the Worker.

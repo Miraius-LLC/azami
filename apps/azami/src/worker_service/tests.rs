@@ -522,6 +522,25 @@ async fn exercise_worker_identity(require_replacement: bool) {
         }
     }
     let before = wait_identity(&paths, &manager).await;
+    if !require_replacement {
+        for _ in 0..3 {
+            let began = Instant::now();
+            if let Err(error) = restart(&paths, &manager).await {
+                let startup = fs::read_to_string(paths.log("startup")).unwrap_or_default();
+                assert!(!startup.contains("isolated-worker-test-input"));
+                panic!(
+                    "rapid restart failed after {:?}: {error:?}; startup: {startup}",
+                    began.elapsed()
+                );
+            }
+        }
+    }
+    let before = if require_replacement {
+        before
+    } else {
+        wait_identity(&paths, &manager).await
+    };
+
     assert_no_terminal_notices(&paths);
     assert_eq!(before.running_build.as_ref().unwrap().version, "0.0.3-dev");
     assert_eq!(before.state, "running");
@@ -559,7 +578,11 @@ async fn exercise_worker_identity(require_replacement: bool) {
     if let Err(error) = restart(&paths, &manager).await {
         let diagnostic = fs::read_to_string(paths.log("stderr")).unwrap_or_default();
         assert!(!diagnostic.contains("isolated-worker-test-input"));
-        panic!("isolated restart failed: {error:?}; fixture diagnostics: {diagnostic}");
+        let startup = fs::read_to_string(paths.log("startup")).unwrap_or_default();
+        assert!(!startup.contains("isolated-worker-test-input"));
+        panic!(
+            "isolated restart failed: {error:?}; fixture diagnostics: {diagnostic}; startup: {startup}"
+        );
     }
     let after = wait_identity(&paths, &manager).await;
     assert_ne!(after.pid, before.pid);
@@ -655,7 +678,7 @@ async fn file_created_while_waiting_for_herdr_is_not_replaced() {
 }
 
 #[tokio::test]
-async fn changed_during_stop_is_restored_and_ownership_is_retained() {
+async fn changed_during_stop_is_retained_without_deletion() {
     let (_temp, paths, plan) = fixture();
     let _lock = lock(&paths).unwrap();
     prepare_files(&paths, &plan).unwrap();
@@ -665,34 +688,38 @@ async fn changed_during_stop_is_restored_and_ownership_is_retained() {
         paths.plist.clone(),
         b"independent edit during stop".to_vec(),
     ));
-    assert!(matches!(
-        uninstall(&paths, &manager).await,
-        Err(Error::DefinitionConflict)
-    ));
+    let retained = uninstall(&paths, &manager).await.unwrap();
+    assert_eq!(retained.len(), 2);
     assert_eq!(
-        fs::read(&paths.plist).unwrap(),
+        fs::read(&retained[0]).unwrap(),
         b"independent edit during stop"
     );
-    assert!(paths.manifest().exists());
+    assert!(!paths.plist.exists());
+    assert!(!paths.manifest().exists());
     assert!(manager.job.borrow().is_none());
 }
 
 #[test]
-fn restoration_never_replaces_another_file_and_reports_the_preserved_location() {
+fn edits_through_open_descriptor_survive_retirement() {
     let (_temp, paths, plan) = fixture();
     let _lock = lock(&paths).unwrap();
     prepare_files(&paths, &plan).unwrap();
-    fs::write(&paths.plist, b"first independent edit").unwrap();
-    let result =
-        remove_owned_file_with(&paths, &paths.plist, &plist(&paths, &plan).unwrap(), || {
-            create_new_file(&paths.plist, b"second independent edit").unwrap();
-        });
-    let Err(Error::RecoveryRequired { path }) = result else {
-        panic!("preserved location required");
-    };
-    assert_eq!(fs::read(path).unwrap(), b"first independent edit");
-    assert_eq!(fs::read(&paths.plist).unwrap(), b"second independent edit");
-    assert!(paths.manifest().exists());
+    let mut original = OpenOptions::new().write(true).open(&paths.plist).unwrap();
+    let held = retain_file(&paths, &paths.plist).unwrap().unwrap();
+    create_new_file(&paths.plist, b"new independent definition").unwrap();
+    original.set_len(0).unwrap();
+    original
+        .write_all(b"late edit through open descriptor")
+        .unwrap();
+    drop(original);
+    assert_eq!(
+        fs::read(held).unwrap(),
+        b"late edit through open descriptor"
+    );
+    assert_eq!(
+        fs::read(&paths.plist).unwrap(),
+        b"new independent definition"
+    );
 }
 
 fn assert_no_terminal_notices(paths: &Paths) {

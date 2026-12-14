@@ -183,3 +183,42 @@ OpenSpec validation (42 items). The OS-mutating case above is skipped by the
 default suite, so this result does not supersede its explicit failure.
 `git diff --check` passed. No push/dry-run, daily process/configuration
 change or reboot was performed.
+
+## Retained definitions, startup errors and bounded exit drain
+
+The second review revision permanently retains moved plist/ownership files
+and reports their paths. No post-inspection deletion or restoration remains.
+Generated running-build snapshots are replaced atomically; they are not user
+service definitions and do not accumulate recovery copies. Tests preserve
+edits made during stop and through an open descriptor after retirement.
+
+launchd stderr now targets startup.log (64 KiB truncation threshold at
+startup). Status prints its viewing command. Subprocess tests verify early
+initialization failure evidence and final stdout/stderr lines. Exit closes
+managed pipes and waits at most 500 ms total for disk completion. Saturated
+queues still do not block delivery. Socket-preserving foreground/install
+instructions now start with recording the exact socket before Ctrl+C.
+
+The production observation retry loop was exercised with its injected sleep
+clock advanced beyond 600 seconds before making Herdr available. The same
+Worker/report stream produced the late snapshot without reconstruction.
+This is a clock-driven loop test, not ten minutes of wall-clock OS uptime.
+
+The actual Worker retention test initially passed twice with startup logging.
+A new three-successive-restart case then reproduced StartFailed after 10.157
+seconds, with an empty startup log. launchctl kickstart was still waiting
+for launchd's documented default ten-second spawn throttle when the CLI's
+10-second manager timeout killed that request. This provides evidence for
+the integration failure beyond the earlier PID-publication hypothesis.
+Startup requests now have a bounded 20-second allowance; inspection retains
+its 10-second limit. The same rapid-restart/retention test passed afterward
+(exit 0), including non-terminal notice suppression and cleanup. Only the
+disposable HOME and unique test label were used; a filtered launchctl list
+confirmed no test Worker labels remained.
+
+Focused service tests: 19 passed. Ten-minute retry test: passed. Full
+`mise run check`: exit 0, 679 passed, 36 skipped; strict OpenSpec: 42 passed.
+No new ignored tests were added. Daily-user reboot/login, real-provider
+Formation acceptance, Linux runtime and PostgreSQL ignored tests remain
+unexecuted. No push (including dry-run) or daily configuration/process
+changes were performed.

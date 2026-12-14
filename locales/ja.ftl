@@ -346,3 +346,5 @@ cli-error-worker-input-failed = Worker の非表示入力、または端末設�
 cli-error-worker-enrollment-interrupted = Worker の登録待ちを中断しました。サーバーでは登録が完了した可能性があります。新しい資格情報は保存していません。以前の資格情報があれば azami worker recover SERVER で確認できますが、今回の登録結果の確認にはなりません。解決しない場合は Operator に、ペアリング出力の Node を azami worker revoke SERVER NODE で取り消してから新しいペアリング入力を発行するよう依頼してください。
 
 cli-error-service-recovery-required = ファイルを { $path } に残しました。安全な削除または復元を完了できませんでした。残したファイルと元の場所を確認してからやり直してください。
+
+cli-service-retained = 退避して残したファイル

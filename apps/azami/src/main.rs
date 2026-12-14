@@ -45,16 +45,22 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     #[cfg(target_os = "macos")]
-    if matches!(
+    let _managed_logs = if matches!(
         &invocation.command,
         Ok(Some(Command::Worker { action: None, .. }))
-    ) && let Err(error) = worker_service::logging::start_from_environment()
-    {
-        let failure = Failure::Service(error);
-        let report = failure.terminal_report(invocation.language);
-        let _ = writeln!(io::stderr().lock(), "{report}");
-        return ExitCode::from(report.exit_code);
-    }
+    ) {
+        match worker_service::logging::start_from_environment() {
+            Ok(guard) => guard,
+            Err(error) => {
+                let failure = Failure::Service(error);
+                let report = failure.terminal_report(invocation.language);
+                let _ = writeln!(io::stderr().lock(), "{report}");
+                return ExitCode::from(report.exit_code);
+            }
+        }
+    } else {
+        None
+    };
     let mut runtime = tokio::runtime::Builder::new_multi_thread();
     if !matches!(
         invocation.command,

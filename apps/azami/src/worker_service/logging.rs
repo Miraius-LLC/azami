@@ -1,8 +1,8 @@
 //! Bounded managed logs. Foreground streams retain their existing behavior.
 //!
 //! A pipe drain never waits for disk: its bounded queue drops diagnostic chunks
-//! when full. Delivery does not wait for the disk writer. Shutdown does not join
-//! potentially blocked writers, so queued diagnostics are best effort.
+//! when full. Delivery does not wait for the disk writer. Shutdown allows a
+//! bounded drain interval; blocked writers cannot hold the process open.
 use super::*;
 use std::{
     io::{self, Seek, SeekFrom},
@@ -130,7 +130,7 @@ fn drain(mut input: impl Read, output: mpsc::SyncSender<Vec<u8>>) {
     }
 }
 
-fn redirect(paths: &Paths, stream: &str) -> Result<(), Error> {
+fn redirect(paths: &Paths, stream: &str) -> Result<mpsc::Receiver<()>, Error> {
     let mut log = RotatingLog::open(paths, stream, LIMIT)?;
     let (reader, writer) = rustix::pipe::pipe().map_err(|_| Error::OperationFailed)?;
     for fd in [&reader, &writer] {
@@ -138,6 +138,7 @@ fn redirect(paths: &Paths, stream: &str) -> Result<(), Error> {
             .map_err(|_| Error::OperationFailed)?;
     }
     let (sender, receiver) = mpsc::sync_channel::<Vec<u8>>(QUEUE);
+    let (done, completed) = mpsc::channel();
     thread::Builder::new()
         .name(format!("worker-{stream}-disk"))
         .spawn(move || {
@@ -149,6 +150,7 @@ fn redirect(paths: &Paths, stream: &str) -> Result<(), Error> {
                     failed = true;
                 }
             }
+            let _ = done.send(());
         })
         .map_err(|_| Error::OperationFailed)?;
     thread::Builder::new()
@@ -162,12 +164,49 @@ fn redirect(paths: &Paths, stream: &str) -> Result<(), Error> {
     } else {
         rustix::stdio::dup2_stdout(&writer)
     }
-    .map_err(|_| Error::OperationFailed)
+    .map_err(|_| Error::OperationFailed)?;
+    Ok(completed)
 }
 
-pub(crate) fn start_from_environment() -> Result<(), Error> {
+const STARTUP_LIMIT: u64 = 64 * 1024;
+const FLUSH_BUDGET: Duration = Duration::from_millis(500);
+
+pub(super) fn prepare_startup(paths: &Paths) -> Result<File, Error> {
+    let mut file = open_log(&paths.log("startup"), paths.uid)?;
+    if file.metadata().map_err(|_| Error::OperationFailed)?.len() > STARTUP_LIMIT {
+        file.set_len(0).map_err(|_| Error::OperationFailed)?;
+    }
+    file.seek(SeekFrom::End(0))
+        .map_err(|_| Error::OperationFailed)?;
+    Ok(file)
+}
+
+pub(crate) struct LogGuard {
+    startup: File,
+    null: File,
+    completed: Vec<mpsc::Receiver<()>>,
+}
+
+fn finish(completed: &[mpsc::Receiver<()>], budget: Duration) {
+    let deadline = Instant::now() + budget;
+    for receiver in completed {
+        let _ = receiver.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+    }
+}
+
+impl Drop for LogGuard {
+    fn drop(&mut self) {
+        // Closing the pipe writers lets their readers drain to EOF. Never join
+        // disk threads: a child holding a pipe or stuck disk has a fixed budget.
+        let _ = rustix::stdio::dup2_stdout(&self.null);
+        let _ = rustix::stdio::dup2_stderr(&self.startup);
+        finish(&self.completed, FLUSH_BUDGET);
+    }
+}
+
+pub(crate) fn start_from_environment() -> Result<Option<LogGuard>, Error> {
     let Some(state) = std::env::var_os("AZAMI_WORKER_SERVICE_STATE").map(PathBuf::from) else {
-        return Ok(());
+        return Ok(None);
     };
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -180,6 +219,17 @@ pub(crate) fn start_from_environment() -> Result<(), Error> {
     if state != paths.state {
         return Err(Error::ConfigurationInvalid);
     }
+    validate_paths(&paths)?;
+    let startup = prepare_startup(&paths)?;
+    rustix::stdio::dup2_stderr(&startup).map_err(|_| Error::OperationFailed)?;
+    let mut guard = LogGuard {
+        startup,
+        null: OpenOptions::new()
+            .write(true)
+            .open("/dev/null")
+            .map_err(|_| Error::OperationFailed)?,
+        completed: Vec::new(),
+    };
     let (manifest, job) = owned(&paths, &Launchctl)?;
     // launchd can publish its new PID after exec has reached this function.
     // Validate the loaded definition; reject a different published process.
@@ -188,9 +238,10 @@ pub(crate) fn start_from_environment() -> Result<(), Error> {
     {
         return Err(Error::DefinitionConflict);
     }
-    redirect(&paths, "stdout")?;
-    redirect(&paths, "stderr")?;
-    MANAGED.set(paths).map_err(|_| Error::OperationFailed)
+    guard.completed.push(redirect(&paths, "stdout")?);
+    guard.completed.push(redirect(&paths, "stderr")?);
+    MANAGED.set(paths).map_err(|_| Error::OperationFailed)?;
+    Ok(Some(guard))
 }
 
 pub(crate) fn save_identity(record: &str) {
@@ -208,10 +259,9 @@ pub(crate) fn save_identity(record: &str) {
             if previous_record.event != "build_identity" || previous_record.role != "worker" {
                 return Err(Error::DefinitionConflict);
             }
-            remove_owned_file(paths, &path, &previous)?;
         }
         // Written once before delivery. No queue or log-retention dependency.
-        create_new_file(&path, record.as_bytes())
+        atomic_write(&path, record.as_bytes())
     };
     if let Err(error) = save() {
         eprintln!("Worker startup identity was not saved: {error}");
@@ -221,6 +271,121 @@ pub(crate) fn save_identity(record: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn managed_exit_child() {
+        let Some(home) = std::env::var_os("AZAMI_TEST_LOG_HOME") else {
+            return;
+        };
+        let paths = Paths::new(
+            home.into(),
+            nix::unistd::Uid::effective().as_raw(),
+            "test-logs".into(),
+        );
+        if std::env::var_os("AZAMI_TEST_EARLY_FAILURE").is_some() {
+            // No owned definition exists: initialization must leave the reason
+            // in startup.log, even though no managed pipe has been installed.
+            let failure = start_from_environment();
+            assert!(failure.is_err());
+            eprintln!("fixture early initialization failure");
+            return;
+        }
+        let mut guard = LogGuard {
+            startup: prepare_startup(&paths).unwrap(),
+            null: OpenOptions::new().write(true).open("/dev/null").unwrap(),
+            completed: Vec::new(),
+        };
+        guard.completed.push(redirect(&paths, "stdout").unwrap());
+        guard.completed.push(redirect(&paths, "stderr").unwrap());
+        eprintln!("fixture final failure or graceful stop line");
+        println!("fixture final stdout line");
+        drop(guard);
+    }
+
+    #[test]
+    fn subprocess_preserves_early_failure_and_final_lines() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = Paths::new(
+            home.path().to_owned(),
+            nix::unistd::Uid::effective().as_raw(),
+            "test-logs".into(),
+        );
+        let _lock = lock(&paths).unwrap();
+        for early in [false, true] {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("HOME", home.path())
+                .env("AZAMI_TEST_LOG_HOME", home.path())
+                .env("AZAMI_WORKER_SERVICE_STATE", &paths.state)
+                .args([
+                    "--exact",
+                    "worker_service::logging::tests::managed_exit_child",
+                    "--nocapture",
+                ]);
+            if early {
+                child.env("AZAMI_TEST_EARLY_FAILURE", "1");
+            }
+            let output = child.output().unwrap();
+            assert!(output.status.success(), "child failed: {:?}", output.status);
+        }
+        assert!(
+            fs::read_to_string(paths.log("startup"))
+                .unwrap()
+                .contains("fixture early initialization failure")
+        );
+        assert!(
+            fs::read_to_string(paths.log("stderr"))
+                .unwrap()
+                .contains("fixture final failure or graceful stop line")
+        );
+        assert!(
+            fs::read_to_string(paths.log("stdout"))
+                .unwrap()
+                .contains("fixture final stdout line")
+        );
+    }
+
+    #[test]
+    fn startup_log_is_bounded_before_normal_logging() {
+        let (_temp, paths, _) = super::super::tests::fixture();
+        let _lock = lock(&paths).unwrap();
+        let mut file = prepare_startup(&paths).unwrap();
+        file.write_all(&vec![b'x'; STARTUP_LIMIT as usize + 1])
+            .unwrap();
+        drop(file);
+        let mut file = prepare_startup(&paths).unwrap();
+        file.write_all(b"early failure\n").unwrap();
+        assert_eq!(fs::read(paths.log("startup")).unwrap(), b"early failure\n");
+    }
+
+    #[test]
+    fn completion_wait_drains_final_lines_and_has_a_shared_deadline() {
+        let (_temp, paths, _) = super::super::tests::fixture();
+        let _lock = lock(&paths).unwrap();
+        let mut log = RotatingLog::open(&paths, "stderr", 1024).unwrap();
+        let (sender, receiver) = mpsc::sync_channel::<Vec<u8>>(QUEUE);
+        let (done, completed) = mpsc::channel();
+        let writer = thread::spawn(move || {
+            for bytes in receiver {
+                log.write(&bytes).unwrap();
+            }
+            done.send(()).unwrap();
+        });
+        sender
+            .send(b"last failure or shutdown line\n".to_vec())
+            .unwrap();
+        drop(sender);
+        finish(&[completed], FLUSH_BUDGET);
+        assert_eq!(
+            fs::read(paths.log("stderr")).unwrap(),
+            b"last failure or shutdown line\n"
+        );
+        writer.join().unwrap();
+        let (_held, blocked) = mpsc::channel();
+        finish(&[blocked], Duration::ZERO);
+    }
 
     #[test]
     fn rotation_is_bounded_without_replacing_an_independent_path() {

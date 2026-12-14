@@ -7,16 +7,21 @@ and server service installation are later stages and are not available yet.
 
 ## Install and inspect
 
-If a foreground `azami worker` is running, stop it yourself with Ctrl+C in
-its terminal after finishing the work you intend to keep running. The
-installer detects the existing receipt lock, explains this step, and never
-stops that Worker. Use the same HOME and XDG runtime context as your normal
-Worker and Member commands.
+Before stopping your foreground Worker, record the exact socket from the
+command or environment used to start it. If you supplied
+`AZAMI_WORKER_PROVIDER_SOCKET` only for that invocation, it is not necessarily
+set in another terminal. Keep the same HOME and XDG runtime context too.
+After finishing current work, stop that Worker yourself with Ctrl+C. Then
+install with the same socket (replace this example with your recorded value):
 
 ```sh
-azami worker install
+AZAMI_WORKER_PROVIDER_SOCKET=/absolute/saved/herdr.sock azami worker install
 azami worker status
 ```
+
+The installer detects an existing receipt lock and never stops a foreground
+Worker. If you used only the documented default selection, plain
+`azami worker install` preserves that selection.
 
 Install shows the executable, configuration, working directory, and selected
 Herdr socket before saving the service. Selection uses, in order,
@@ -72,7 +77,8 @@ azami worker status
 ```
 
 Restart checks the executable, sends SIGTERM to the owned job, waits up to
-30 seconds for exit, then starts it once. A timeout leaves the registration
+30 seconds for exit, then starts it once. The launchctl startup request has a
+20-second limit, allowing for launchd's default ten-second spawn throttle. A timeout leaves the registration
 and files intact and starts no replacement. There is no force-kill option.
 Status separates the selected executable's `--version` from the current
 Worker's small `running-build.json` startup record. Log retention does not
@@ -100,12 +106,15 @@ the current PID and process start time. It survives log retention.
 A dedicated pipe drain feeds each disk writer through a bounded 128 KiB
 queue. When the queue is full, diagnostic chunks are omitted and a later
 marker reports omitted bytes when possible. Disk failures disable that
-writer until restart while the pipe keeps draining. Shutdown does not wait
-for a blocked writer; queued diagnostics can be lost. This is best-effort
+writer until restart while the pipe keeps draining. Shutdown closes the log pipes and waits up to 500 ms in total for queued
+diagnostics to finish. A blocked writer or inherited pipe cannot extend this
+budget; diagnostics still pending at the deadline can be lost. This is best-effort
 local diagnosis, not an audit ledger. Delivery never waits on the disk log
 writer. The startup build record is written separately before delivery.
-launchd's fallback stdout/stderr go to `/dev/null`; the managed Worker owns
-bounded logging after startup validation. Use a build supporting these
+launchd sends early stderr to the private `startup.log`; stdout goes to
+`/dev/null`. Status also prints the startup-log command. At each startup,
+`startup.log` is truncated if larger than 64 KiB, before service validation
+and normal log setup. It contains startup failures, not ongoing diagnostics. Use a build supporting these
 service commands, rather than an older binary with no managed-log support.
 
 Neither service definition nor ownership record contains credentials. The
@@ -118,14 +127,14 @@ protected credential store.
 azami worker uninstall
 ```
 
-Uninstall gracefully stops the owned Worker and removes only its verified
-LaunchAgent and ownership record. Before deleting a definition, it moves it
-into a private recovery directory and checks the moved bytes. A concurrent
-edit is restored without replacing a newer file at the original path. If
-restoration is impossible, the error reports the retained recovery path.
-Do not delete that file until you have compared it with the original.
+Uninstall gracefully stops the owned Worker and moves its LaunchAgent and
+ownership record into private recovery directories. It never deletes the
+moved files, including edits made through an open descriptor after the move.
+The result lists the retained paths (`retained_files` in JSON). Keep them
+until you have inspected their contents. A failure after the first move
+reports the recovery directory; no automatic cleanup removes its contents.
 Creation also refuses to replace a file that appeared while Herdr was being
-verified. Interrupted operations retain their ownership record.
+verified. Interrupted operations retain their recovery evidence.
 
 Enrollment, receipts, configuration, logs and the small build record remain.
 Repeating uninstall is safe. OS logout/shutdown can impose its own deadline;
@@ -136,7 +145,8 @@ definitions are never silently adopted.
 
 ## Return to a foreground Worker
 
-Record the saved socket, config and runtime context from status, then run:
+Before uninstalling, record the saved socket, config and runtime context
+from status. Keep that socket value for the foreground invocation, then run:
 
 ```sh
 azami worker uninstall
@@ -150,13 +160,11 @@ Once the managed process is confirmed stopped, use the same HOME and
 XDG runtime context in the intended Herdr session:
 
 ```sh
-azami worker
+AZAMI_WORKER_PROVIDER_SOCKET=/absolute/saved/herdr.sock azami worker
 ```
 
 Keep that terminal open and use Ctrl+C to stop it. If the service used a
 nondefault deployment file, use `azami worker --config /absolute/worker.toml`.
-If the current session does not select the saved socket, use
-`AZAMI_WORKER_PROVIDER_SOCKET=/absolute/saved/herdr.sock azami worker`.
 No re-enrollment or hook reinstall is needed.
 
 ## Screen examples
@@ -182,6 +190,7 @@ Herdr: /absolute/herdr.sock (available)
 Starts after login. Does not respawn after a crash.
 Server connection is not observed by this command; inspect Worker diagnostics. A running process alone does not prove it is connected.
 Logs: tail -n 100 '/absolute/home/Library/Application Support/azami/org.azami.worker/stderr.log'
+tail -n 100 '/absolute/home/Library/Application Support/azami/org.azami.worker/startup.log'
 Next: azami worker status; azami worker restart
 ```
 
@@ -198,12 +207,15 @@ status begins with `Worker の状態`, `登録済み`, `ログイン時に起動
 `選択中の版`, and `稼働中の版`. Uninstall reports:
 
 ```text
+Retained file: /absolute/home/Library/Application Support/azami/org.azami.worker/recovery/removed-example/org.azami.worker.plist
+Retained file: /absolute/home/Library/Application Support/azami/org.azami.worker/recovery/removed-example2/ownership.json
 Worker status: not_loaded (pid: -)
 Installed: false; Enabled at login: false
 Selected build: unknown
 Running build: unknown
 No login service is installed. Enrollment and logs are retained.
 Logs: tail -n 100 '/absolute/home/Library/Application Support/azami/org.azami.worker/stderr.log'
+tail -n 100 '/absolute/home/Library/Application Support/azami/org.azami.worker/startup.log'
 Next: azami worker install
 ```
 
@@ -212,8 +224,10 @@ Next: azami worker install
 This procedure is for the person using the daily Mac, after the integrated
 0.0.3-dev build is available. The automated tests do not reboot the Mac.
 
-1. Finish current work, keep Herdr running, and stop the foreground Worker
-   yourself. Run `azami --version`, then `azami worker install`. Check the
+1. Record the foreground Worker's socket before Ctrl+C. Finish current work,
+   keep Herdr running, and stop the foreground Worker yourself. Run
+   `azami --version`, then install with the recorded
+   `AZAMI_WORKER_PROVIDER_SOCKET` as shown above. Check the
    displayed executable and socket are the intended daily installation.
 2. Run `azami worker status`. Record the selected and running versions,
    PID, saved socket and log command. Run install again and confirm the PID

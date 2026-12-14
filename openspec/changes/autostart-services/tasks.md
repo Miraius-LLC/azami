@@ -8,9 +8,11 @@
 - [x] 1.4 Implement graceful restart/uninstall and status with separate manager/process/provider/server/build evidence. Verify no force kill or replacement after stop timeout, selected-entry binary updates, retained enrollment/receipts/logs and running-versus-selected identity.
 - [x] 1.5 Document install/repeat/status/binary-swap/restart/uninstall screens, log viewing and retention, and Fujii's manual login/reboot acceptance procedure. Verify examples against the executable and record actual disposable acceptance results and skips; never reboot this machine or touch its daily Worker.
 
-- [x] 1.6 Protect plist creation/removal against concurrent writers; verify creation during Herdr wait, edits during stop, and occupied restore destinations without losing either file.
+- [x] 1.6 Protect plist creation/removal against concurrent writers; verify creation during Herdr wait, edits during stop, and edits through open descriptors after retirement without deleting retained files.
 - [x] 1.7 Bound live macOS Worker logs and decouple disk writes; retain separate startup identity and verify saturation, retention and actual Worker status after log retirement.
 - [x] 1.8 Document returning to foreground operation and record the post-d383211 full check, isolated OS cleanup and unexecuted user reboot checks.
+
+- [x] 1.9 Retain retired definitions with reported paths, preserve early startup errors and bounded final-line drains, document socket-preserving transitions, and test over ten minutes of provider retry with an advanced clock.
 
 ## 2. Linux Worker (deferred)
 

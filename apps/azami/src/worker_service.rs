@@ -112,7 +112,17 @@ impl Launchctl {
             .stderr(Stdio::null())
             .spawn()
             .map_err(|_| Error::ManagerUnavailable)?;
-        let deadline = Instant::now() + Duration::from_secs(10);
+        // kickstart can wait for launchd's default ten-second spawn throttle.
+        // Inspection remains short; allow startup requests bounded headroom.
+        let budget = if args
+            .first()
+            .is_some_and(|arg| matches!(arg.as_str(), "kickstart" | "bootstrap"))
+        {
+            Duration::from_secs(20)
+        } else {
+            Duration::from_secs(10)
+        };
+        let deadline = Instant::now() + budget;
         let status = loop {
             match child.try_wait().map_err(|_| Error::OperationFailed)? {
                 Some(status) => break status,
@@ -267,7 +277,6 @@ fn read_private(path: &Path, uid: u32) -> Result<Option<Vec<u8>>, Error> {
     Ok(Some(bytes))
 }
 
-#[cfg(test)]
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), Error> {
     let mut file =
         tempfile::NamedTempFile::new_in(path.parent().ok_or(Error::ConfigurationInvalid)?)
@@ -296,60 +305,25 @@ fn create_new_file(path: &Path, bytes: &[u8]) -> Result<(), Error> {
     Ok(())
 }
 
-/// Move first, inspect the actual moved file, then delete only matching bytes.
-/// A failed no-replace restoration leaves the conflicting file at a reported path.
-fn remove_owned_file(paths: &Paths, original: &Path, expected: &[u8]) -> Result<(), Error> {
-    remove_owned_file_with(paths, original, expected, || {})
-}
-
-fn remove_owned_file_with(
-    paths: &Paths,
-    original: &Path,
-    expected: &[u8],
-    after_move: impl FnOnce(),
-) -> Result<(), Error> {
+/// Retain the moved file permanently: even an edit through an open descriptor
+/// after the move must survive. Never inspect and then delete a retired file.
+fn retain_file(paths: &Paths, original: &Path) -> Result<Option<PathBuf>, Error> {
     let recovery = paths.state.join("recovery");
     directory(&recovery, paths.uid, true)?;
-    let held_directory = tempfile::Builder::new()
+    let directory = tempfile::Builder::new()
         .prefix("removed-")
         .tempdir_in(&recovery)
-        .map_err(|_| Error::OperationFailed)?
-        .keep();
-    let held = held_directory.join("definition");
+        .map_err(|_| Error::OperationFailed)?;
+    let held = directory
+        .path()
+        .join(original.file_name().ok_or(Error::ConfigurationInvalid)?);
     match fs::rename(original, &held) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            let _ = fs::remove_dir(held_directory);
-            return Ok(());
+        Ok(()) => {
+            let _ = directory.keep();
+            Ok(Some(held))
         }
-        Err(_) => {
-            let _ = fs::remove_dir(held_directory);
-            return Err(Error::OperationFailed);
-        }
-    }
-    after_move();
-    if read_private(&held, paths.uid).ok().flatten().as_deref() == Some(expected) {
-        fs::remove_file(&held).map_err(|_| Error::RecoveryRequired {
-            path: held.display().to_string(),
-        })?;
-        let _ = fs::remove_dir(held_directory);
-        return Ok(());
-    }
-    if rustix::fs::renameat_with(
-        rustix::fs::CWD,
-        &held,
-        rustix::fs::CWD,
-        original,
-        rustix::fs::RenameFlags::NOREPLACE,
-    )
-    .is_ok()
-    {
-        let _ = fs::remove_dir(held_directory);
-        Err(Error::DefinitionConflict)
-    } else {
-        Err(Error::RecoveryRequired {
-            path: held.display().to_string(),
-        })
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(Error::OperationFailed),
     }
 }
 
@@ -420,9 +394,9 @@ fn plist(paths: &Paths, plan: &Plan) -> Result<Vec<u8>, Error> {
 <key>ExitTimeOut</key><integer>30</integer>
 <key>Umask</key><integer>63</integer>
 <key>StandardOutPath</key><string>/dev/null</string>
-<key>StandardErrorPath</key><string>/dev/null</string>
+<key>StandardErrorPath</key><string>{}</string>
 </dict></plist>
-"#, xml(&paths.label), xml(&string(&plan.working_directory)?)).into_bytes())
+"#, xml(&paths.label), xml(&string(&plan.working_directory)?), xml(&string(&paths.log("startup"))?)).into_bytes())
 }
 
 fn digest(bytes: &[u8]) -> String {
@@ -495,6 +469,7 @@ fn receipt_running(plan: &Plan) -> Result<bool, Error> {
 }
 
 fn prepare_logs(paths: &Paths) -> Result<(), Error> {
+    logging::prepare_startup(paths)?;
     for stream in ["stdout", "stderr"] {
         for suffix in ["", ".1"] {
             let path = paths.state.join(format!("{stream}.log{suffix}"));
@@ -630,20 +605,30 @@ async fn restart(paths: &Paths, manager: &impl Manager) -> Result<(), Error> {
     }
 }
 
-async fn uninstall(paths: &Paths, manager: &impl Manager) -> Result<(), Error> {
-    let (saved, _) = owned(paths, manager)?;
-    let Some(saved) = saved else {
-        return Ok(());
-    };
-    let record = read_private(&paths.manifest(), paths.uid)?.ok_or(Error::DefinitionConflict)?;
-    let expected = plist(paths, &saved.plan)?;
-    stop(paths, manager, STOP_BUDGET).await?;
-    remove_owned_file(paths, &paths.plist, &expected)?;
-    // A new file at the original location is never evidence of completed removal.
-    if fs::symlink_metadata(&paths.plist).is_ok() {
-        return Err(Error::DefinitionConflict);
+async fn uninstall(paths: &Paths, manager: &impl Manager) -> Result<Vec<PathBuf>, Error> {
+    if owned(paths, manager)?.0.is_none() {
+        return Ok(Vec::new());
     }
-    remove_owned_file(paths, &paths.manifest(), &record)
+    stop(paths, manager, STOP_BUDGET).await?;
+    let mut retained = Vec::new();
+    for original in [&paths.plist, &paths.manifest()] {
+        match retain_file(paths, original) {
+            Ok(Some(path)) => retained.push(path),
+            Ok(None) => {}
+            Err(error) if retained.is_empty() => return Err(error),
+            Err(_) => {
+                return Err(Error::RecoveryRequired {
+                    path: paths.state.join("recovery").display().to_string(),
+                });
+            }
+        }
+    }
+    if paths.plist.exists() || paths.manifest().exists() {
+        return Err(Error::RecoveryRequired {
+            path: paths.state.join("recovery").display().to_string(),
+        });
+    }
+    Ok(retained)
 }
 
 fn absolute(path: &Path, cwd: &Path) -> Result<PathBuf, Error> {
@@ -827,6 +812,7 @@ struct Status {
     server_connection: &'static str,
     plan: Option<Plan>,
     log_commands: Vec<String>,
+    retained_files: Vec<PathBuf>,
     next_commands: Vec<String>,
 }
 
@@ -869,10 +855,16 @@ async fn status(paths: &Paths, manager: &impl Manager) -> Result<Status, Error> 
         provider_availability,
         server_connection: "unknown",
         plan: manifest.as_ref().map(|manifest| manifest.plan.clone()),
-        log_commands: vec![format!(
-            "tail -n 100 {}",
-            quote_shell_word(&string(&paths.log("stderr"))?)
-        )],
+        log_commands: ["stderr", "startup"]
+            .into_iter()
+            .map(|stream| {
+                Ok(format!(
+                    "tail -n 100 {}",
+                    quote_shell_word(&string(&paths.log(stream))?)
+                ))
+            })
+            .collect::<Result<_, Error>>()?,
+        retained_files: Vec::new(),
         next_commands: if manifest.is_some() {
             vec!["azami worker status".into(), "azami worker restart".into()]
         } else {
@@ -1026,6 +1018,7 @@ pub(super) async fn run(
         }
         let _lock = lock(&paths).map_err(Failure::Service)?;
         let (saved, job) = owned(&paths, &manager).map_err(Failure::Service)?;
+        let mut retained_files = Vec::new();
         match action {
             WorkerCommand::Install { .. } => {
                 let plan = proposed.ok_or(Failure::Service(Error::ConfigurationInvalid))?;
@@ -1040,10 +1033,12 @@ pub(super) async fn run(
                 start(&paths, &manager).await.map_err(Failure::Service)?;
             }
             WorkerCommand::Restart => restart(&paths, &manager).await.map_err(Failure::Service)?,
-            WorkerCommand::Uninstall => uninstall(&paths, &manager).await.map_err(Failure::Service)?,
+            WorkerCommand::Uninstall => retained_files = uninstall(&paths, &manager).await.map_err(Failure::Service)?,
             _ => return Err(Failure::InvalidArguments),
         }
-        status(&paths, &manager).await.map_err(Failure::Service)
+        let mut result = status(&paths, &manager).await.map_err(Failure::Service)?;
+        result.retained_files = retained_files;
+        Ok(result)
     }.await?;
     render_status(&result, json, language).map_err(Failure::OutputFailed)
 }
@@ -1054,6 +1049,9 @@ fn render_status(result: &Status, json: bool, language: Language) -> std::io::Re
     }
     let message = |key| azami_cli::service_message(language, key);
     let mut output = std::io::stdout().lock();
+    for path in &result.retained_files {
+        writeln!(output, "{}: {}", message("retained"), path.display())?;
+    }
     writeln!(
         output,
         "{}: {} (pid: {})",

@@ -175,10 +175,9 @@ Install/uninstall SHALL reconcile verified owned file-only, registration-only an
 
 Creating an owned definition SHALL use an operation that cannot replace an
 existing file. Removal SHALL move the actual file into private recovery
-storage before checking its contents and SHALL delete only matching owned
-content. A mismatch SHALL be restored without overwriting a new file at the
-original path, or retained with its recovery path reported. Ownership metadata
-SHALL remain when removal is incomplete.
+storage and retain it permanently, without deleting after inspection.
+The result SHALL report the retained paths, including ownership metadata.
+Partial failures SHALL identify the recovery directory.
 
 #### Scenario: A definition appears during provider verification
 
@@ -188,8 +187,8 @@ SHALL remain when removal is incomplete.
 #### Scenario: A definition changes while the process stops
 
 - **WHEN** another writer edits the plist during graceful stop
-- **THEN** uninstall preserves the edited bytes and reports a conflict
-- **AND** if restoration would overwrite another file, it preserves both and reports the recovery path
+- **THEN** uninstall retains the moved file and reports its recovery path
+- **AND** edits through an open descriptor after the move also remain intact
 
 ### Requirement: Bound managed Worker diagnostics independently of build evidence
 
@@ -210,3 +209,21 @@ and validated against the current PID and process start time.
 - **WHEN** a managed diagnostic queue is full
 - **THEN** the pipe drain continues consuming and omits excess diagnostic chunks
 - **AND** foreground stream behavior and Worker delivery/reconnection behavior remain unchanged
+
+#### Scenario: Logging initialization fails
+
+- **WHEN** a managed Worker fails before its normal log pipes are ready
+- **THEN** launchd stderr preserves the failure in a private startup log
+- **AND** status reports its path and startup truncates it when larger than 64 KiB
+
+#### Scenario: A Worker exits with queued diagnostics
+
+- **WHEN** a managed Worker exits after a quick failure or graceful shutdown
+- **THEN** it closes log pipes and waits up to 500 ms total for final lines
+- **AND** a blocked writer or inherited pipe cannot extend that deadline
+
+#### Scenario: Herdr starts more than ten minutes after the Worker
+
+- **WHEN** Herdr is absent for over ten minutes and then appears at the saved socket
+- **THEN** the same Worker continues its existing retry loop and observes Herdr
+- **AND** no supervisor restart or new Worker process is needed
