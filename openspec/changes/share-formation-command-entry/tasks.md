@@ -23,11 +23,11 @@ ID lookup before target resolution and seating revision selection.
 
 ## 2. Storage, proof and write boundary
 
-- [ ] 2.1 Derive placement identity from committed placement Events using
+- [x] 2.1 Derive placement identity from committed placement Events using
   shared full and suffix replay rules. Verify on SQLite and PostgreSQL with
   initial and additive seating, transfer, withdrawal, move-away-and-back
-  before write admission and before a read decision, unrelated Events, and history written by
-  the preceding compatible Server. Verify a post-lock read sees the
+  before write admission and before a read decision, unrelated Events, and
+  history written by the preceding compatible Server. Verify a post-lock read sees the
   previous writer's commit.
 - [ ] 2.2 Add the versioned preparation and admission and regenerate bindings.
   Verify rejection on changed scope, origin, issuer, generation, revocation

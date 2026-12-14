@@ -17,6 +17,7 @@ pub mod test_fixtures;
 mod workers;
 
 pub use ledger::event_registry::{LedgerReaderLease, ReaderRenewalFailure};
+pub use ledger::member_entry::{MemberEntryQuery, MemberPlacement};
 pub use ledger::{
     ActiveMemberSeat, CancellationOffer, DeliveryRecoveryCandidate, DeliveryReoffer, LedgerActor,
     LedgerCommandResult, LedgerError, LedgerEvent, NewLedgerEvent,

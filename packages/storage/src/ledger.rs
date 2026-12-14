@@ -13,6 +13,7 @@ use crate::{Backend, Pool, Storage};
 
 pub(super) mod event_registry;
 // Frozen persistence codecs own serialized vocabulary; domain names are not
+pub(super) mod member_entry;
 // storage names. See tests/fixtures/v0.0.2/README.md before renaming fields.
 mod cancellation;
 pub use cancellation::CancellationOffer;
@@ -3471,23 +3472,37 @@ const READ_DISCOVERY_HISTORIES: &str =
         occurred_at, source_at, actor_member_id, actor_role_id, actor_session_id, node_id,
         command_id, causation_id, transition, actor_kind, actor_operator_id
      FROM azami_ledger_events
+     WHERE ($1 IS NULL OR run_id = $1)
      ORDER BY run_id, sequence";
 
 async fn read_discovery_seats(
     connection: LedgerConnection<'_>,
     binding: &SeatBinding,
 ) -> Result<Vec<ActiveMemberSeat>, LedgerError> {
+    let mut seats = Vec::new();
+    visit_discovery_histories(connection, None, |history| {
+        collect_discovery_seats(history, binding, &mut seats)
+    })
+    .await?;
+    Ok(seats)
+}
+
+async fn visit_discovery_histories(
+    connection: LedgerConnection<'_>,
+    team: Option<&RunId>,
+    mut visit: impl FnMut(&mut Vec<LedgerEvent>) -> Result<(), LedgerError>,
+) -> Result<(), LedgerError> {
     #[cfg(test)]
     member_discovery_tests::count_history_statement();
+    let team = team.map(|run| run.0.as_str());
     let mut rows = match connection {
-        LedgerConnection::Sqlite(conn) => {
-            sqlx::query_as::<_, EventRow>(READ_DISCOVERY_HISTORIES).fetch(conn)
-        }
-        LedgerConnection::Postgres(conn) => {
-            sqlx::query_as::<_, EventRow>(READ_DISCOVERY_HISTORIES).fetch(conn)
-        }
+        LedgerConnection::Sqlite(conn) => sqlx::query_as::<_, EventRow>(READ_DISCOVERY_HISTORIES)
+            .bind(team)
+            .fetch(conn),
+        LedgerConnection::Postgres(conn) => sqlx::query_as::<_, EventRow>(READ_DISCOVERY_HISTORIES)
+            .bind(team)
+            .fetch(conn),
     };
-    let mut seats = Vec::new();
     let mut history: Vec<LedgerEvent> = Vec::new();
     // Buffer only the current Team rather than materializing the Ledger.
     while let Some(row) = std::future::poll_fn(|cx| rows.as_mut().poll_next(cx)).await {
@@ -3496,14 +3511,17 @@ async fn read_discovery_seats(
             .first()
             .is_some_and(|first| first.entry.event.run.0 != row.run_id)
         {
-            collect_discovery_seats(&mut history, binding, &mut seats)?;
+            validate_seating_envelopes(&history)?;
+            visit(&mut history)?;
+            history.clear();
         }
         history.push(row.decode()?);
     }
     if !history.is_empty() {
-        collect_discovery_seats(&mut history, binding, &mut seats)?;
+        validate_seating_envelopes(&history)?;
+        visit(&mut history)?;
     }
-    Ok(seats)
+    Ok(())
 }
 
 fn collect_discovery_seats(
@@ -3511,7 +3529,6 @@ fn collect_discovery_seats(
     binding: &SeatBinding,
     seats: &mut Vec<ActiveMemberSeat>,
 ) -> Result<(), LedgerError> {
-    validate_seating_envelopes(history)?;
     let events: Vec<_> = history.drain(..).map(|row| row.entry.event).collect();
     let run = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
     if !run.is_ended() {

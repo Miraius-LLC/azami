@@ -1,8 +1,13 @@
+use super::member_entry::MemberEntryQuery;
 use super::*;
 
 #[tokio::test]
 async fn sqlite_member_discovery_is_complete_scoped_and_read_only() {
-    let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let database = directory.path().join("placement.sqlite");
+    let storage = Storage::connect(&format!("sqlite://{}?mode=rwc", database.display()))
+        .await
+        .unwrap();
     contract(storage).await;
 }
 
@@ -144,6 +149,7 @@ async fn contract(storage: Storage) {
             .await,
         Err(LedgerError::WorkerCredentialRejected)
     ));
+    member_entry_placement_contract(&storage, origin, &digest).await;
     storage.revoke_worker_registration("node").await.unwrap();
     assert!(matches!(
         read().await,
@@ -441,5 +447,262 @@ async fn discovery_exchange_contract(storage: Storage) {
             "{command}: 1 Team {:?}, 32 Teams {:?}",
             projected[0], projected[1]
         );
+    }
+}
+
+async fn member_entry_placement_contract(storage: &Storage, origin: &str, digest: &[u8; 32]) {
+    use std::time::Duration;
+
+    let run = RunId("placement-fixture".into());
+    let worker = RoleId("worker".into());
+    let extra = RoleId("extra".into());
+    let member = MemberId("worker-member".into());
+    let coordinator = MemberId("coordinator-member".into());
+    let lead = RoleId("lead".into());
+    let binding = SeatBinding {
+        node_id: "node".into(),
+        pane_id: "placement-pane".into(),
+        session_id: "placement-session".into(),
+    };
+    let coordinator_binding = SeatBinding {
+        pane_id: "coordinator-pane".into(),
+        session_id: "coordinator-session".into(),
+        ..binding.clone()
+    };
+    let RunTransition::Start(mut start) = v1::decode(
+        include_str!("../../tests/fixtures/ledger-v1.jsonl")
+            .lines()
+            .next()
+            .unwrap(),
+    )
+    .unwrap() else {
+        unreachable!()
+    };
+    start
+        .definition
+        .roles
+        .push(azami_formation::Role { id: extra.clone() });
+
+    let initial = [
+        RunTransition::StartWithSeating {
+            start,
+            operator_id: "operator".into(),
+            communication_tag: None,
+            source_run: None,
+            seats: 2,
+        },
+        RunTransition::ChangeSeat(SeatingChange::Add {
+            role: lead,
+            member: coordinator.clone(),
+            binding: coordinator_binding,
+        }),
+        RunTransition::ChangeSeat(SeatingChange::Add {
+            role: worker.clone(),
+            member: member.clone(),
+            binding: binding.clone(),
+        }),
+    ];
+    let mut transaction = storage.begin_ledger_write().await.unwrap();
+    append_placement_history(&mut transaction, &run, "placement-start", initial).await;
+    transaction.finish(Ok(())).await.unwrap();
+
+    let query = MemberEntryQuery {
+        binding: &binding,
+        team: Some(&run),
+        allow_ended_coordinator: false,
+    };
+    let read = || storage.with_member_entry(query, (origin, digest), Ok);
+    let first = read().await.unwrap();
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].event_id, "placement-start-2");
+
+    let mut transaction = storage.begin_ledger_write().await.unwrap();
+    append_placement_history(
+        &mut transaction,
+        &run,
+        "unrelated-task",
+        [RunTransition::IssueTask {
+            by: coordinator.clone(),
+            task: Task {
+                id: TaskId("unrelated-task".into()),
+                member: coordinator,
+                summary: "Unrelated report task".into(),
+                touching: vec![],
+                acceptance: vec!["Record a result".into()],
+            },
+        }],
+    )
+    .await;
+    transaction.finish(Ok(())).await.unwrap();
+    assert_eq!(read().await.unwrap(), first);
+
+    let moves = |source, destination| {
+        [
+            RunTransition::SeatingPlanApplied { entries: 1 },
+            RunTransition::ChangeSeat(SeatingChange::Reseat {
+                source,
+                destination,
+                member: member.clone(),
+                binding: binding.clone(),
+            }),
+        ]
+    };
+    let mut transaction = storage.begin_ledger_write().await.unwrap();
+    append_placement_history(
+        &mut transaction,
+        &run,
+        "placement-away",
+        moves(worker.clone(), extra.clone()),
+    )
+    .await;
+    append_placement_history(
+        &mut transaction,
+        &run,
+        "placement-return",
+        moves(extra, worker),
+    )
+    .await;
+
+    let waiting = read();
+    tokio::pin!(waiting);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(20), &mut waiting)
+            .await
+            .is_err()
+    );
+    transaction.finish(Ok(())).await.unwrap();
+    let returned = tokio::time::timeout(Duration::from_secs(5), waiting)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(returned.len(), 1);
+    assert_eq!(returned[0].seat, first[0].seat);
+    assert_eq!(returned[0].event_id, "placement-return-1");
+
+    let replacement = SeatBinding {
+        pane_id: "replacement-pane".into(),
+        session_id: "replacement-session".into(),
+        ..binding.clone()
+    };
+    let added = SeatBinding {
+        pane_id: "added-pane".into(),
+        session_id: "added-session".into(),
+        ..binding.clone()
+    };
+    let replacement_member = MemberId("replacement-member".into());
+    let role = RoleId("additive-role".into());
+    let worker = first[0].seat.role.clone();
+    let mut transaction = storage.begin_ledger_write().await.unwrap();
+    append_placement_history(
+        &mut transaction,
+        &run,
+        "placement-transfer",
+        [
+            RunTransition::SeatingPlanApplied { entries: 1 },
+            RunTransition::ChangeSeat(SeatingChange::Transfer {
+                role: worker,
+                outgoing: member,
+                successor: replacement_member,
+                binding: replacement.clone(),
+                tasks: vec![],
+            }),
+        ],
+    )
+    .await;
+    append_placement_history(
+        &mut transaction,
+        &run,
+        "placement-additive",
+        [
+            RunTransition::RolesAdded {
+                roles: vec![role.clone()],
+                intent_digest: [8; 32],
+                actor_binding: None,
+            },
+            RunTransition::SeatingPlanApplied { entries: 1 },
+            RunTransition::ChangeSeat(SeatingChange::Add {
+                role: role.clone(),
+                member: MemberId("added-member".into()),
+                binding: added.clone(),
+            }),
+        ],
+    )
+    .await;
+    transaction.finish(Ok(())).await.unwrap();
+    assert!(read().await.unwrap().is_empty());
+    for (binding, event_id) in [
+        (&replacement, "placement-transfer-1"),
+        (&added, "placement-additive-2"),
+    ] {
+        let matches = storage
+            .with_member_entry(MemberEntryQuery { binding, ..query }, (origin, digest), Ok)
+            .await
+            .unwrap();
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].event_id, event_id);
+    }
+    let mut transaction = storage.begin_ledger_write().await.unwrap();
+    append_placement_history(
+        &mut transaction,
+        &run,
+        "placement-vacate",
+        [
+            RunTransition::SeatingPlanApplied { entries: 1 },
+            RunTransition::ChangeSeat(SeatingChange::Vacate {
+                role,
+                member: MemberId("added-member".into()),
+            }),
+        ],
+    )
+    .await;
+    transaction.finish(Ok(())).await.unwrap();
+    assert!(
+        storage
+            .with_member_entry(
+                MemberEntryQuery {
+                    binding: &added,
+                    ..query
+                },
+                (origin, digest),
+                Ok
+            )
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+async fn append_placement_history(
+    transaction: &mut LedgerWriteTx,
+    run: &RunId,
+    command: &str,
+    transitions: impl IntoIterator<Item = RunTransition>,
+) {
+    let actor = SeatingActor::Operator {
+        operator_id: "operator".into(),
+    };
+    for (index, transition) in transitions.into_iter().enumerate() {
+        let provenance = requires_lifecycle_actor(&transition).then_some(&actor);
+        append(
+            transaction.connection(),
+            &NewLedgerEvent {
+                event_id: format!("{command}-{index}"),
+                occurred_at: 1,
+                source_at: None,
+                actor: LedgerActor::default(),
+                node_id: None,
+                command_id: Some(command.into()),
+                causation_id: None,
+                event: RunEvent {
+                    run: run.clone(),
+                    transition,
+                },
+            },
+            provenance,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
     }
 }
