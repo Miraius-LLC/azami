@@ -413,3 +413,71 @@ fn optional_values_do_not_shift_unknown_input_positions() {
         }
     }
 }
+
+#[test]
+fn corrected_typed_values_parse_without_dispatch_or_mutation() {
+    for args in [
+        vec!["azami", "server", "--bind-address", "127.0.0.1"],
+        vec!["azami", "server", "--bind-address", "::1"],
+        vec![
+            "azami",
+            "report",
+            "--run",
+            "fixture",
+            "--as-member",
+            "fixture",
+            "--assignment",
+            "fixture",
+            "--kind",
+            "progress",
+        ],
+        vec![
+            "azami",
+            "report",
+            "--run",
+            "fixture",
+            "--as-member",
+            "fixture",
+            "--assignment",
+            "fixture",
+            "--kind",
+            "result",
+        ],
+        vec![
+            "azami",
+            "inbox",
+            "--run",
+            "fixture",
+            "--as-member",
+            "fixture",
+            "--after",
+            "0",
+        ],
+    ] {
+        for language in ["en", "ja"] {
+            let mut localized = vec!["azami", "--lang", language, "--json"];
+            localized.extend_from_slice(&args[1..]);
+            assert!(
+                parse_invocation(localized.into_iter().map(OsString::from).collect())
+                    .command
+                    .is_ok(),
+                "{args:?}"
+            );
+        }
+    }
+    let mut root = Command::new("azami").arg(
+        clap::Arg::new("count")
+            .long("count")
+            .value_parser(clap::value_parser!(std::num::NonZeroU32)),
+    );
+    root.build();
+    let bad: Vec<_> = ["azami", "--count", "0"]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+    let error = root.clone().try_get_matches_from(&bad).unwrap_err();
+    let repair = parse(&error, &bad, &root).unwrap();
+    assert!(repair.message(Language::English).contains("from 1 through"));
+    assert!(repair.message(Language::Japanese).contains("1以上"));
+    assert!(root.try_get_matches_from(["azami", "--count", "1"]).is_ok());
+}
