@@ -20,12 +20,18 @@ not affect Azami's skill operations.
 - **WHEN** the skills section or its rule array cannot be decoded, or a decoded rule has both selectors or no usable selector
 - **THEN** Azami warns and ignores the malformed section or rule as appropriate and continues with the usable settings
 
-#### Scenario: A targeted Azami skill is disabled
+#### Scenario: An explicit Codex install includes a disabled Azami skill
 
-- **WHEN** a user selects an installation that includes a disabled Codex role skill
+- **WHEN** a user explicitly selects Codex and an Azami role skill is disabled
 - **THEN** Azami refuses the install with guidance before writing any selected skill
 - **AND** status identifies the affected Codex role separately from its file state
 - **AND** Codex configuration and existing skill files are preserved
+
+#### Scenario: Automatic installation includes disabled Codex roles
+
+- **WHEN** the user installs without selecting a provider and one or both Codex roles are disabled
+- **THEN** Azami skips each disabled Codex role and warns with the effective rule's file and line
+- **AND** Azami installs or updates the other selected roles and exits successfully if those operations succeed or there is nothing eligible to install
 
 #### Scenario: Manage another provider or remove an owned skill
 

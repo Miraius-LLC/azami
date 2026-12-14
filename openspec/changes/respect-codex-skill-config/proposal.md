@@ -7,7 +7,7 @@ fresh installs also leave empty staging directories that status reports as backu
 ## What Changes
 
 - Read Codex's local per-skill rules and keep checking the standard personal layout.
-- Report disabled Azami skills in status and refuse an install targeting disabled Codex skills without changing the user's settings.
+- Report disabled Azami skills in status, skip and warn on default installs, and refuse explicit Codex installs that select a disabled skill.
 - Remove empty staging directories owned by the completed operation and show retained paths only when they contain material or need inspection.
 
 ## Capabilities

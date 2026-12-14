@@ -4,7 +4,7 @@
 
 ## Unreleased
 
-- **Respect Codex skill settings**: Read rules from the active Codex home, skip invalid rules with guidance, and preserve disabled Azami role skills.
+- **Respect Codex skill settings**: Use the active Codex home and skip disabled roles on default installs, with warnings that identify the setting and line.
 - **Avoid empty skill backups**: Fresh and repeated skill installs leave no empty backup entries, and status omits older empty directories.
 
 - **Bound seat discovery exchanges**: For first-attempt PostgreSQL commands with `N` recorded Teams (including ended Teams), one matching seat, fenced delivery on create, and an explicit Task on read/write, application exchanges change from `50 + N` to 50 for `task create`, `45 + N` to 45 for `task write`, `38 + N` to 38 for `task read` with reports, and `35 + N` to 35 each for `task list`, `member show` (self), and seated `team show`. The same discovery budget applies with or without `--team`.

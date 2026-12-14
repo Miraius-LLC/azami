@@ -20,6 +20,14 @@ fn fixture() -> (tempfile::TempDir, Context) {
 fn install(c: &Context) -> Result<Vec<storage::Entry>, SkillsError> {
     c.run(SkillsCommand::Install { agent: None }, |_, _, _| {})
 }
+fn install_codex(c: &Context) -> Result<Vec<storage::Entry>, SkillsError> {
+    c.run(
+        SkillsCommand::Install {
+            agent: Some(Agent::Codex),
+        },
+        |_, _, _| {},
+    )
+}
 #[test]
 fn codex_config_ignores_a_disable_rule_for_another_skill() {
     let (_temp, c) = fixture();
@@ -44,7 +52,7 @@ fn codex_config_blocks_install_and_reports_config_separately_from_file_state() {
     fs::write(&config, settings).unwrap();
 
     assert!(matches!(
-        install(&c),
+        install_codex(&c),
         Err(SkillsError::DisabledByCodex {
             skill: "azami-member",
             ..
@@ -89,7 +97,7 @@ fn codex_config_uses_last_match_and_preserves_disabled_installed_skills() {
     let settings = format!("{path_rule}{name_rule}");
     fs::write(&config, &settings).unwrap();
     assert!(matches!(
-        install(&c),
+        install_codex(&c),
         Err(SkillsError::DisabledByCodex {
             skill: "azami-coordinator",
             ..
@@ -192,7 +200,7 @@ fn codex_config_skips_rules_with_both_or_neither_selector() {
         1
     );
     assert!(matches!(
-        install(&c),
+        install_codex(&c),
         Err(SkillsError::DisabledByCodex {
             skill: "azami-member",
             ..
@@ -209,7 +217,7 @@ fn codex_config_resolves_relative_selectors_from_the_config_directory() {
         "[[skills.config]]\npath = '../.agents/skills/azami-coordinator/SKILL.md'\nenabled = false\n",
     ).unwrap();
     assert!(matches!(
-        install(&c),
+        install_codex(&c),
         Err(SkillsError::DisabledByCodex {
             skill: "azami-coordinator",
             ..
@@ -241,7 +249,7 @@ fn custom_codex_home_controls_rules_and_legacy_duplicates_only() {
 
     fs::write(&config, settings.replace("true", "false")).unwrap();
     assert!(matches!(
-        install(&c),
+        install_codex(&c),
         Err(SkillsError::DisabledByCodex { skill: "azami-member", config: found }) if found == config
     ));
     let legacy = c.codex_home.join("skills/azami-member");
@@ -250,6 +258,111 @@ fn custom_codex_home_controls_rules_and_legacy_duplicates_only() {
         install(&c),
         Err(SkillsError::Duplicate(found)) if found == legacy
     ));
+}
+
+#[test]
+fn automatic_install_skips_one_disabled_codex_role_with_winning_rule_location() {
+    let (_temp, c) = fixture();
+    fs::create_dir(&c.codex_home).unwrap();
+    let config = c.codex_home.join("config.toml");
+    let settings = concat!(
+        "[skills]\n",
+        "config = [\n",
+        "  { name = 'azami-member', enabled = false },\n",
+        "  { name = 'azami-member', enabled = true },\n",
+        "  { path = '../.agents/skills/azami-member/SKILL.md', enabled = false },\n",
+        "]\n",
+    );
+    fs::write(&config, settings).unwrap();
+    let disabled = c.home.join(".agents/skills/azami-member/SKILL.md");
+    fs::create_dir_all(disabled.parent().unwrap()).unwrap();
+    fs::write(&disabled, "local skill content").unwrap();
+
+    let mut warnings = Vec::new();
+    let entries = c
+        .run(
+            SkillsCommand::Install { agent: None },
+            |agent, path, notice| {
+                if let Notice::SkippedCodexSkill { skill, line } = notice {
+                    warnings.push((agent, path.to_owned(), skill, line));
+                }
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        warnings,
+        [(Agent::Codex, config.clone(), "azami-member", 5)]
+    );
+    assert_eq!(entries.len(), 3);
+    assert!(entries.iter().all(|entry| entry.state == "current"));
+    assert!(
+        c.home
+            .join(".agents/skills/azami-coordinator/SKILL.md")
+            .is_file()
+    );
+    assert!(
+        c.home
+            .join(".claude/skills/azami-member/SKILL.md")
+            .is_file()
+    );
+    assert_eq!(fs::read_to_string(disabled).unwrap(), "local skill content");
+    assert_eq!(fs::read_to_string(config).unwrap(), settings);
+}
+
+#[test]
+fn automatic_install_with_all_codex_roles_disabled_only_installs_other_providers() {
+    for claude_detected in [false, true] {
+        let (_temp, mut c) = fixture();
+        if !claude_detected {
+            c.detected = vec![Agent::Codex];
+        }
+        fs::create_dir(&c.codex_home).unwrap();
+        fs::write(
+            c.codex_home.join("config.toml"),
+            concat!(
+                "[[skills.config]]\nname = 'azami-coordinator'\nenabled = false\n",
+                "[[skills.config]]\nname = 'azami-member'\nenabled = false\n",
+            ),
+        )
+        .unwrap();
+        let mut warnings = Vec::new();
+        let entries = c
+            .run(SkillsCommand::Install { agent: None }, |_, _, notice| {
+                if let Notice::SkippedCodexSkill { skill, line } = notice {
+                    warnings.push((skill, line));
+                }
+            })
+            .unwrap();
+        assert_eq!(warnings, [("azami-coordinator", 3), ("azami-member", 6)]);
+        assert_eq!(entries.len(), if claude_detected { 2 } else { 0 });
+        assert!(
+            entries
+                .iter()
+                .all(|entry| entry.agent == Agent::Claude && entry.state == "current")
+        );
+        assert!(!c.home.join(".agents").exists());
+    }
+}
+
+#[test]
+fn automatic_install_with_no_disabled_roles_installs_both_providers_without_warning() {
+    let (_temp, c) = fixture();
+    fs::create_dir(&c.codex_home).unwrap();
+    fs::write(
+        c.codex_home.join("config.toml"),
+        concat!(
+            "[[skills.config]]\nname = 'azami-member'\nenabled = false\n",
+            "[[skills.config]]\nname = 'azami-member'\nenabled = true\n",
+        ),
+    )
+    .unwrap();
+    let entries = c
+        .run(SkillsCommand::Install { agent: None }, |_, _, notice| {
+            assert!(!matches!(notice, Notice::SkippedCodexSkill { .. }));
+        })
+        .unwrap();
+    assert_eq!(entries.len(), 4);
+    assert!(entries.iter().all(|entry| entry.state == "current"));
 }
 
 #[test]

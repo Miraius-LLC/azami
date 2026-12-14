@@ -404,6 +404,7 @@ cli-skills-home = HOME must be an absolute existing directory.
 cli-skills-layout = Unsupported skills layout at { $path }. Use separate standard folders or azami skills show. No layout was repaired.
 cli-skills-codex-disabled = Codex configuration disables { $skill }. Review { $path } before installing, or read azami skills show.
 cli-skills-codex-disabled-status = Disabled in Codex configuration at { $path }. Review the rule before installing for Codex.
+cli-skills-codex-disabled-skipped = Skipping { $skill } for Codex. It is disabled at { $path }.
 cli-skills-codex-config-ignored = Ignored invalid Codex skill settings in { $path }. Review the skills.config entries.
 cli-skills-linked = The skills parent is a symbolic link: { $path }. Its target was not changed. Use separate standard folders, or read azami skills show.
 cli-skills-recovery = Preserved interrupted or changed files at { $path }. Retry azami skills install. If still refused, save and move the indicated files aside before retrying.

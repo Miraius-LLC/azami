@@ -231,6 +231,21 @@ pub fn execute(command: SkillsCommand, json: bool, language: Language) -> Result
     }
     let context = storage::Context::environment()?;
     let result = context.run(command, |agent, path, notice| {
+        if let storage::Notice::SkippedCodexSkill { skill, line } = notice {
+            let location = format!("{path:?}:{line}");
+            eprintln!(
+                "{}",
+                localized(
+                    language,
+                    "cli-skills-codex-disabled-skipped",
+                    &[
+                        ("skill", azami_i18n::MessageValue::Text(skill)),
+                        ("path", azami_i18n::MessageValue::Text(&location)),
+                    ],
+                )
+            );
+            return;
+        }
         if notice == storage::Notice::IgnoredCodexConfig {
             let path = format!("{path:?}");
             eprintln!(

@@ -13,8 +13,8 @@ invalid skills section or rule array. Within a valid array, warn and
 skip entries without exactly one usable selector. Keep refusing
 unreadable config files, invalid TOML and unsafe layouts.
 
-Reject an install that includes Codex if either target is disabled
-before changing any selected provider. Recheck enablement with the
+Reject an explicit Codex install if either target is disabled.
+Recheck enablement with the
 existing locked preflight. Status keeps its existing file state and
 reports a separate disable indication. Explicit Claude-only install
 and verified uninstall are still available. The diagnostic offers
@@ -27,14 +27,16 @@ who want to install. Azami never edits the configuration.
 [Codex config path resolution](https://github.com/openai/codex/blob/main/codex-rs/config/src/loader/mod.rs) ·
 [Codex skill discovery roots](https://github.com/openai/codex/blob/main/codex-rs/ext/skills/src/host_roots.rs)
 
-### Proposed automatic install behavior
+### Automatic install behavior
 
-Pending approval. With an omitted `--agent`, warn for each disabled Codex
-role and omit only those roles from the install plan. Apply the ordinary
+With an omitted `--agent`, warn for each disabled Codex role and omit it
+from the install plan. The warning identifies the active config file and
+the line of the winning `enabled = false` value. Apply the ordinary
 ownership checks to the remaining targets, including Claude, and exit
-successfully if they succeed or if nothing remains. Leave the disabled
-roles and configuration untouched. An explicit Codex install would keep
-its current refusal and guidance.
+successfully if they succeed or if nothing remains. Leave disabled roles
+and configuration untouched. Recheck the rules after acquiring the
+selected locks. A newly disabled target is skipped, and a target left
+out of the original plan stays out until the next invocation.
 
 ## Empty backups
 

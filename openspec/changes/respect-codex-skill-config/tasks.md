@@ -12,3 +12,8 @@
 
 - [x] 3.1 Match the Codex rule shapes and path resolution, and read from the active Codex home.
 - [x] 3.2 Verify unrelated keys, invalid shapes and selectors, relative paths, and custom Codex home handling.
+
+## 4. Automatic install
+
+- [x] 4.1 Skip disabled Codex roles on default installs and report the effective rule's location.
+- [x] 4.2 Verify one, all, and no disabled roles and document the behavior.
