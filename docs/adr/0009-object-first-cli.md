@@ -75,17 +75,13 @@ independently of directory visibility.
 | write | Record content on the selected object (Task progress/Result; later Message content) |
 | read | Read recorded content |
 | wait | Wait for explicit evidence |
-| update | Align an installed integration with the invoking Azami version |
 
 Objects implement only meaningful verbs. Do not invent start/status/end synonyms
 for create/show/close in agent workflows. Coordinator is a Member selector value,
 not a verb. Batch membership changes preserve one atomic plan and command replay;
 Stage 1 batches contain one verb only; mixed plans and Transfer are deferred.
 Administrative setup and recovery retain their specialized operations under help
-setup; they are not competing agent workflow vocabulary. Stage 1 skills update,
-hooks update and worker update share the update meaning. Worker restart retains
-the saved executable for recovery; update selects the invoking executable while
-preserving saved settings. There is no server update.
+setup; they are not competing agent workflow vocabulary.
 
 ## Alternatives
 

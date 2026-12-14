@@ -32,55 +32,22 @@ than maintain a competing copy. `T`, `M`, `K`, `N` mean --team, --member, --task
 | skills show | — | — | — | — | Optional skill role (content, not identity) | Offline guidance |
 | skills install | — | — | — | — | None | Local --agent option |
 | skills status | — | — | — | — | None | Local version/ownership inspection |
-| skills update | — | — | — | — | None | Human maintenance; update installed Azami skills; preserve user edits |
-| hooks update | — | — | — | — | None | Human maintenance; retarget owned hooks to the invoking Azami |
-| worker update | — | — | — | — | None | Human maintenance; replace executable and restart with saved settings |
 | skills uninstall | — | — | — | — | None | Local --agent option |
 
 Human preparation remains under existing server/worker/hooks/config objects,
-reachable through `azami help setup`. Stage 1 adds skills/hooks/worker update
-with the maintenance contract below; other setup syntax and authority remain
-unchanged. No worker rename/join naming is added. --help, --version,
+reachable through `azami help setup`; their existing syntax and authority remain
+unchanged in Stage 1. No worker rename/join naming is added. --help, --version,
 --json and the established --lang placement remain available. The operational
 objects above plus the existing setup objects constitute the Stage 1 tree.
 
-## Stage 1 maintenance update (separate implementation task)
+## Post-Stage-1 installation refresh design
 
-The three update commands are Stage 1 requirements, but their implementation is
-split from the agent syntax cutover. They appear under `azami help setup` only
-when implemented; this design does not claim the current executable supports
-them. They use local installation ownership, not Team/Member/Operator selectors.
-
-- `azami skills update` refreshes installed Azami role skills from the invoking
-  binary's bundled source, reusing the replacement and user-edit protection of
-  repeated skills install. It preserves manually modified files and reports the
-  existing conflict guidance. With no installed target, it directs the user to
-  skills install instead of silently creating a new installation.
-- `azami hooks update` retargets Azami-owned installed hook entries to the invoking
-  executable's stable entry, retaining unrelated settings and the existing
-  protection for user changes. It does not install hooks for a new agent target.
-- `azami worker update` changes the owned autostart executable to the invoking
-  Azami entry and restarts it with the saved configuration, working directory,
-  Herdr socket, PATH and other saved environment. It must not reconstruct these
-  settings from the caller's current shell or uninstall/reinstall the service.
-  Preserve the existing ownership, graceful-stop and partial-failure recovery
-  rules; report a failed replacement or restart without claiming success.
-  Configuration, ledger and credentials remain intact. Status identifies the
-  configured executable/version and the actual running state.
-
-There is no server update. Worker restart remains recovery using the saved
-executable; update deliberately selects the invoking executable. An absent owned
-installation receives install guidance, not implicit registration. Updating an
-unchanged integration remains safe; hand-edited or foreign registrations are not
-silently replaced. Executable selection preserves stable symlink entries using
-existing installation rules rather than pinning a Homebrew Cellar path.
-
-This needs separate implementation because restart currently retains the saved
-executable and install rejects a changed plan. Worker update therefore needs an
-owned-definition transition with failure recovery, not an alias for either.
-Tests use temporary settings and fake service managers, never live registration.
-After Stage 1, investigate stable hook launchers, automatic skill replacement and
-automatic Worker restart to reduce manual upgrade work; none is promised here.
+The shared vocabulary remains twelve verbs; no update verb or skills/hooks/worker
+update command is added. A separate design after Stage 1 will define repeated
+install as aligning an installed integration with the invoking Azami version:
+refreshing skills, retargeting hooks and restarting the Worker while preserving
+saved settings and user-edit protections. These installation behavior changes
+are outside this Stage 1 implementation and must not be advertised as available.
 
 ## Hidden input aliases and object help (Stage 1)
 
@@ -170,13 +137,12 @@ task write, inbox to task list and task reports to task read.
 
 ## Shared verbs and atomic membership plans
 
-The operational vocabulary has thirteen meanings: create makes a new object; list
+The operational vocabulary has twelve meanings: create makes a new object; list
 lists entries; show inspects one selected object (own seats may be a scoped list);
 add inserts into a containing object; delete removes from that container without
 erasing history; move relocates the same identity; rename changes only its label;
 close completes normally; cancel abandons without claiming completion; write
-records content; read reads content; wait waits for the stated evidence; update
-aligns an installed integration with the invoking Azami version. Not every
+records content; read reads content; wait waits for the stated evidence. Not every
 object implements every verb. Setup-only install/restart and Operator recovery
 abandon-input remain local administrative operations, not alternative agent verbs.
 
