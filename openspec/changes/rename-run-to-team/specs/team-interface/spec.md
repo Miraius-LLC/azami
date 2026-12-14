@@ -150,11 +150,21 @@ help OBJECT SHALL render the same localized object help as OBJECT --help, includ
 - **THEN** normal parser rejection applies without a custom destination hint or compatibility dispatch
 
 ### Requirement: Reserved targets and explicit Task semantics
-New Member IDs SHALL NOT be self or coordinator, including IDs in team create --seat. task list SHALL expose only the caller's assigned work and cancellation notices in Stage 1. task write SHALL require --kind progress/result. task close SHALL require a Task ID, not a separately selected Result. Only add/delete/move/wait SHALL accept multiple primary positional entries.
+The CLI SHALL reject self and coordinator as new Member IDs regardless of case, including in team create --seat. task list SHALL expose only the caller's assigned work and cancellation notices in Stage 1. task write SHALL require --kind progress/result. task close SHALL require a Task ID, not a separately selected Result. Only add/delete/move/wait SHALL accept multiple primary positional entries.
 
 #### Scenario: Reserved Member ID
 - **WHEN** initial seating assigns coordinator as a Member ID
 - **THEN** creation fails, without rejecting a Role merely named coordinator
+
+#### Scenario: Explicit blank target
+
+- **WHEN** the caller explicitly supplies an empty or whitespace-only target
+- **THEN** the CLI rejects the input before seat selection and points to the verb's help
+
+#### Scenario: Task creation has redirected input
+
+- **WHEN** task create receives nonempty standard input
+- **THEN** it rejects the invocation before writing and asks for the details in --summary
 
 #### Scenario: Another Member's work
 - **WHEN** task list targets another Member

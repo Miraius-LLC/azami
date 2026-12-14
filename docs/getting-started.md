@@ -449,13 +449,12 @@ In `review-pane` (Member `member-lead`):
 export AZAMI_SERVER_URL=http://127.0.0.1:7420
 team_id='[REPLACE with result.team_id from team create]'
 azami --json task create --team "$team_id" \
-  --member assignee --summary 'Calculate 2 + 2 and report the result. Do not edit files.' \
+  --member assignee --summary 'Calculate 2 + 2. Report the sum and how you checked it. Do not edit files.' \
   --acceptance 'The Result states the correct sum and no files were changed.' \
-  --command-id calculate-example-1 <<'AZAMI_TASK'
-Calculate 2 + 2. Do not edit files. Report the sum and how you checked it.
-AZAMI_TASK
+  --command-id calculate-example-1
 ```
 
+Include request details in `--summary`. Task creation rejects nonempty standard input.
 Keep the returned `result.task_id` exactly as printed. Do not create a
 second Task to retrieve a lost result; follow uncertain-outcome recovery.
 The Task is delivered to `work-pane` (Member `assignee`). In that pane, run

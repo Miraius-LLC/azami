@@ -21,7 +21,7 @@ Replace every bracketed placeholder. The recipient is explicit; `--member` selec
 azami --json task create --team '[TEAM ID]' --member '[RECIPIENT MEMBER ID]' --summary 'Review the agreed change; do not edit files.' --acceptance 'Report defects with file references and evidence, or explicitly report none.'
 ```
 
-Preserve `result.task_id`. Supply actual request details on stdin where needed. For edits, specify `--touching` paths without broadening scope. Preserve command identity for uncertain creation recovery.
+Preserve `result.task_id`. Put request details in --summary. Creation rejects stdin content. For edits, specify `--touching` paths without broadening scope. Preserve command identity for uncertain creation recovery.
 
 ## Watch and read
 

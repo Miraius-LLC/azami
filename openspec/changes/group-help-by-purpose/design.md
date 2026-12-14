@@ -52,7 +52,6 @@ pane    Windows    list
 skills  Guidance   show
 
 Human setup and maintenance: azami help setup
-Detailed options and guidance: azami --help
 Version: -v, --version
 
 For agents
@@ -74,7 +73,6 @@ pane    窓       list
 skills  案内     show
 
 人が入れる・整えるとき: azami help setup
-詳しいオプションと案内: azami --help
 版: -v, --version
 
 エージェントの方へ
@@ -101,7 +99,7 @@ Human setup and maintenance: azami help setup
 Task reports
   task write requires --kind progress or --kind result; the body comes from stdin.
   Questions/blockers use progress. task wait defaults to Results; add --progress.
-  task read reads report bodies. task list reads your assigned work and cancellations.
+  task read reads report bodies. task list reads your requests, allowed paths, acceptance and cancellations.
 Work missing?
   Check task list → member show → team show for unread work, the seat and cancellation.
   If a check is blocked, ask the coordinator; do not seek Operator credentials.

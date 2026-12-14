@@ -20,9 +20,9 @@ than maintain a competing copy. `T`, `M`, `K`, `N` mean --team, --member, --task
 | team abandon-input | Required explicit T | — | — | — | Team | O only; required --delivery evidence reference, --reason, --command-id |
 | team list | — | — | — | Optional N | None | O; all active same-owner Teams across Nodes; never a Team selector disguised as a filter |
 | member show | Optional T | M, default self; coordinator is symbolic target | — | — | Member | O; no selectors returns verified own seats as a list, including zero/multiple |
-| task list | T | self only | — | — | Member (self only) | Work assigned to self and cancellation notices; other-person targets rejected; scoped multi-seat reads |
+| task list | T | — | — | — | None | Own requests, allowed paths, acceptance and cancellation notices; scoped multi-seat reads |
 | member list | T | — | — | — | Team | O; authorized same-Team rows only, never a cross-Team roster |
-| task create | T | Required explicit M | — | — | Recipient Member | Exactly one acting seat; --summary, --acceptance, --touching, body stdin; no --title yet |
+| task create | T | Required explicit M | — | — | Recipient Member | Exactly one acting seat; --summary carries request details; --acceptance and --touching; nonempty stdin is rejected |
 | task write | T | — | K | — | Task | Required --kind progress/result (no default); stdin; omitted K only for one currently held open Task |
 | task read | T | — | K | — | Task | Report bodies; omitted K only for one currently held open Task; paging |
 | task wait | T | — | Required explicit K, repeatable | — | Tasks | Always state monitored Tasks; --timeout, --progress, --after |
@@ -136,8 +136,7 @@ that contract or require a storage/wire change. Only seating_intent, whose bytes
 encode CLI selections, uses a new version and rejects legacy seating intent.
 
 This design supersedes earlier iterations in this change. In particular there is
-no member self, task report, task reports, root report/inbox, the former actor flag or
---as-team compatibility alias. Rename member current to member show, report to
+no compatibility aliases for removed verbs or actor flags. Rename member current to member show, report to
 task write, inbox to task list and task reports to task read.
 
 ## Shared verbs and atomic membership plans
@@ -330,7 +329,7 @@ Japanese: “省いたら自分。席が 2 つ以上なら --team（team list �
 English adds “Except team list and pane list.”For member show this is narrowing
 guidance, not a claim that its default list fails. Each verb explains mandatory
 exceptions such as explicit Task/recipient inputs. Show azami --version in root
-help. Order operational objects task, team, member, pane, skills and derive actual
+help. Order operational objects team, member, task, pane, skills and derive actual
 verbs/options from clap. Human setup/maintenance is reached through azami help setup,
 not a competing Advanced command hierarchy. Retain ordinary --help discoverability.
 team abandon-input is hidden from root summaries, normal Team help and completion;
@@ -413,3 +412,5 @@ existing same-result/conflict behavior. Preserve old stored data and receipts;
 do not rewrite user bodies or regenerate an uncertain operation with a new ID. Handle reserved legacy Member IDs during that readiness
 review. The organize-cli-by-noun mapping is a historical predecessor, not a second
 current source of truth; this design's Stage 1 table alone governs implementation.
+
+New CLI seating rejects reserved Member IDs case-insensitively. Enforcing the same rule at the server boundary for legacy clients is follow-up work, including checking replay of existing IDs.

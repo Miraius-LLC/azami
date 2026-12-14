@@ -258,6 +258,9 @@ prompts. Do not resend deliveries or recreate Tasks to replace their wording.
 
 ## 5. Start the server, then clients
 
+Install and verify the Stage 1 server before using Stage 1 CLI membership
+writes. The new client sends seating intent v2; older servers only accept v1.
+
 On the server machine, start the upgraded server and check readiness there:
 
 ```sh
@@ -361,8 +364,9 @@ install a login service. See [return to a foreground Worker](../worker-service.m
 
 Tasks created by the newer version remain readable by the older version,
 with their stored `task:` IDs unchanged. Readability does not imply that
-creation retries work across rollback or syntax generations: repeating the creation with the same
-command ID and input on the older version returns `ledger_command_conflict`.
+seating retries work across rollback. Retrying a v2 membership command with a
+v1 client can return `ledger_command_conflict`. General writes still compare
+recorded content when the original actor can be verified.
 If this happens, do not create a new command ID or submit replacement work.
 Inspect the recorded Team state and Task history with that version's read
 commands to confirm whether the Task already exists before taking further

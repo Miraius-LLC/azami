@@ -77,6 +77,8 @@ under `openspec/changes/`: `rename-run-to-team` (the single command table),
   and candidate records require daily-use acceptance plus tested upgrade and
   honest rollback limits. Preserve identify-prerelease-builds' dev guard.
 
+- [ ] Enforce reserved Member selectors at the server boundary after auditing
+  compatible replay of historical Member IDs and older clients.
 - [ ] Design safe identity verification for retries from historical seats.
   Stage 1 requires a current verified seat for Member writes. Determine how to
   confirm the original actor after the source Team ends before allowing replay.
