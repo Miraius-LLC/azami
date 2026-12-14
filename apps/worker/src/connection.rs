@@ -11,7 +11,9 @@ use std::{
 };
 
 #[cfg(unix)]
-use crate::hook_receipts::{MAX_PENDING_RECEIPTS, ReceiptStore};
+use crate::hook_receipts::{
+    MAX_PENDING_RECEIPTS, ReceiptStore, acknowledge_intake, log_intake_failure,
+};
 use crate::{
     delivery::{DeliveryInputGate, defer_capacity_offer, defer_unroutable_offer, delivery_refused},
     diagnostics::{Priority, emit},
@@ -840,6 +842,8 @@ impl HookReceiptQueue {
             let full =
                 self.pending.lock().expect("hook Receipt queue").len() >= MAX_PENDING_RECEIPTS;
             if full {
+                #[cfg(unix)]
+                log_intake_failure("persist", "queue_full");
                 self.settled.notified().await;
                 continue;
             }
@@ -863,18 +867,8 @@ impl HookReceiptQueue {
                     .expect("hook Receipt store")
                     .as_ref()
                     .map_or(Ok(()), |store| store.save(&request));
-                if let Err(error) = saved {
-                    let delivery_id = request
-                        .receipt
-                        .as_option()
-                        .map_or("unknown", |receipt| &receipt.delivery_id);
-                    emit(
-                        Priority::Cause,
-                        format_args!(
-                            "Hook receipt not accepted for Delivery {delivery_id}: {}",
-                            error.kind()
-                        ),
-                    );
+                if saved.is_err() {
+                    log_intake_failure("persist", "store_unavailable");
                     continue;
                 }
             }
@@ -889,14 +883,8 @@ impl HookReceiptQueue {
             }
             #[cfg(unix)]
             if let Some(mut peer) = peer {
-                use tokio::io::AsyncWriteExt as _;
-
                 // A lost ACK leaves the original saved evidence pending.
-                let _ = tokio::time::timeout(
-                    Duration::from_millis(25),
-                    peer.write_all(crate::hook_receipts::DURABLE_ACK),
-                )
-                .await;
+                acknowledge_intake(&mut peer).await;
             }
         }
     }

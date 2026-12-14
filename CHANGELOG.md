@@ -11,6 +11,7 @@
 - **Use coordinator seats for Team operations**: Coordinators create, show and close Teams and fill several vacant Roles atomically with `member add`, without Operator credentials. New Role creation remains planned.
 - **Infer and discover Member seats**: `member show` lists verified active seats; omitted selectors resolve only to one verified seat, pinned through execution and recovery.
 - **Notify Members of cancelled Tasks**: Cancelling a Task delivers a durable notice to the assigned Member through the native route.
+- **Diagnose missing Receipts**: Distinguish hook intake failures and document closing a Task with a Result after the Operator records unknown input.
 - **Recover deferred Deliveries**: When evidence proves a deferred Delivery was never submitted, azami schedules a successor for the same Task and shows the recovery state in status.
 - **Explain ledger reader shutdown**: The server log says why the server stopped when its ledger reader lease expired, and whether it recovered. Readiness reasons in `server check-ready` remain planned.
 - **Converge local installations**: Repeating `worker install` and `hooks install` brings them to the current build without losing saved settings; unverified hooks and missing Worker executables are rejected.

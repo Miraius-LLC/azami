@@ -1587,13 +1587,33 @@ async fn input_admission_requires_the_specialized_writer_and_expires_durably() {
         .append_bound_member_command(&result, &f.worker_binding)
         .await
         .unwrap();
+    // The coordinator uses the same bound-member write as Task close.
+    let close = f.event(
+        "close-without-receipt",
+        "close-without-receipt",
+        member_actor(&f.lead, "coordinator", &f.lead_binding),
+        RunTransition::CloseTask {
+            by: f.lead.clone(),
+            task: task.clone(),
+        },
+    );
+    assert_eq!(
+        f.storage
+            .append_bound_member_command(&close, &f.lead_binding)
+            .await,
+        Err(LedgerError::DeliveryTransition(
+            TransitionError::DeliveryInputUnresolved {
+                delivery: delivery.clone()
+            }
+        ))
+    );
     let mut legacy_close = f.event(
         "legacy-close",
         "unused",
         member_actor(&f.lead, "coordinator", &f.lead_binding),
         RunTransition::CloseTask {
             by: f.lead.clone(),
-            task,
+            task: task.clone(),
         },
     );
     legacy_close.command_id = None;
@@ -1735,7 +1755,22 @@ async fn input_admission_requires_the_specialized_writer_and_expires_durably() {
             .await;
         assert_eq!(outcome, Err(LedgerError::DeliveryTransition(expected)));
     }
-    f.storage.append_run_event(&legacy_close).await.unwrap();
+    let closed = f
+        .storage
+        .append_bound_member_command(&close, &f.lead_binding)
+        .await
+        .unwrap();
+    let closed_task = closed.projection.task(&task).unwrap();
+    assert!(closed_task.is_closed());
+    assert_eq!(closed_task.reports().len(), 1);
+    assert_eq!(closed_task.reports()[0].id, ReportId("result".into()));
+    assert!(closed.projection.delivery_receipts(&delivery).is_empty());
+    assert!(
+        closed
+            .projection
+            .delivery_recovery_proof(&delivery)
+            .is_none()
+    );
     let ended = f
         .storage
         .append_run_end(&end, &f.operator, None)
