@@ -1,0 +1,17 @@
+# Tasks
+
+## 1. Explain renewal failure and exit
+
+- [ ] 1.1 Carry typed expiry and other renewal failures with the last observed stage and bounded timing evidence. Exercise expiry during writer acquisition and COMMIT wait, an earlier database error, and slow renewal within budget using deterministic fixtures.
+- [ ] 1.2 Emit the initiating record before draining and preserve it through secondary drain or retirement failures. Verify terminal and JSON diagnostics, actual process exit 1, and normal signal shutdown in disposable fixtures. Check the exec-form deployment entry point separately from service-manager status.
+- [ ] 1.3 Run existing SQLite and disposable PostgreSQL mixed-reader tests to verify the expiry fence, monotonic activation, and incompatible reader rejection.
+
+## 2. Report readiness and Worker recovery
+
+- [ ] 2.1 Carry allowlisted readiness reasons through the existing loopback probe. Verify expiry versus draining, probe timeout and error, listener loss, replacement readiness, and old or unknown headers without changing the current readiness deadline or exit codes.
+- [ ] 2.2 Explain process, provider, and connection evidence in existing Worker status and guide users to existing logs when connection evidence is unknown. Cover a still-running Worker through loss and reconnect using disposable fixtures. Preserve existing foreground notices.
+- [ ] 2.3 Document how to read the fatal event, verify actual exit status, and confirm server readiness and Worker recovery separately. Explain the limits of these signals and leave unattended recovery for a later decision informed by shutdown frequency and impact.
+
+## 3. Verify the implementation
+
+- [ ] 3.1 Run strict OpenSpec validation, focused diagnostic and CLI tests, and the workspace check. Record the actual backend coverage, failures, and skips.
