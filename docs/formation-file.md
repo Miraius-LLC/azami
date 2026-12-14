@@ -6,25 +6,33 @@ read without starting a Run or seating Members.
 
 ## File structure
 
+Starting with v0.0.3, use `[task_defaults]` for Azami Task defaults.
+The file format remains `version = 1`. Follow the
+[coordinated upgrade](operations/upgrade-v0-0-3.md) and resolve unknown
+creation outcomes with the original file before editing it. Then replace a v0.0.2
+`[assignment_defaults]` table with `[task_defaults]`; files without that
+table need no change. The old key is rejected with its line and column
+and a correction in both human-readable and JSON CLI diagnostics.
+
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `version` | Integer | Required format version. Use `1`. |
 | `id` | String | Required Formation ID. Use a nonblank value. |
 | `coordinator` | String | Required ID of the Role that assigns work and receives reports. Match a Role ID exactly. |
 | `[[roles]]` | Array of tables | At least one Role. Give each Role a unique, nonblank string `id`. |
-| `[assignment_defaults]` | Table | Optional proposed defaults stored with the Run definition. |
-| `assignment_defaults.touching` | Array of strings | Suggested repository-relative paths for the Assignment scope. |
-| `assignment_defaults.acceptance` | Array of strings | Suggested acceptance criteria for an Assignment. |
+| `[task_defaults]` | Table | Optional proposed defaults stored with the Run definition. |
+| `task_defaults.touching` | Array of strings | Suggested repository-relative paths for the Task scope. |
+| `task_defaults.acceptance` | Array of strings | Suggested acceptance criteria for a Task. |
 
 Put `version`, `id`, and `coordinator` at the root, above the tables.
 Either defaults array can be omitted. An omitted array is empty, including
 when the entire defaults table is omitted. Unknown keys are rejected at
 the root and in both kinds of table.
 
-The v0.0.2 CLI uses the arguments supplied to `azami assign`. Supply
-`--acceptance` when creating every Assignment and repeat it for multiple
+The v0.0.3 CLI uses the arguments supplied to `azami task create`. Supply
+`--acceptance` when creating every Task and repeat it for multiple
 criteria. Supply `--touching` for each editable path. Omitting
-`--touching` leaves the Assignment's edit scope empty, even if the
+`--touching` leaves the Task's edit scope empty, even if the
 Formation file contains suggested paths.
 
 ## Minimal example
@@ -44,7 +52,7 @@ id = "lead"
 
 The coordinator can assign work to an implementer and a reviewer. The
 definition records suggested paths and criteria. Pass them as arguments
-when creating an Assignment from the CLI.
+when creating a Task from the CLI.
 
 ```toml
 version = 1
@@ -60,7 +68,7 @@ id = "implementer"
 [[roles]]
 id = "reviewer"
 
-[assignment_defaults]
+[task_defaults]
 touching = ["src/lib.rs"]
 acceptance = ["Describe the behavior change", "Run the relevant tests"]
 ```

@@ -18,7 +18,7 @@ Use snake_case for every `.rs` filename and for Rust module directories. This
 includes modules under `src/` and Rust code under `src/bin/`, `tests/`,
 `benches/`, and `examples/`. For example, use `src/formation_run.rs`,
 `src/formation_run/dispatch_event.rs`, `src/bin/inspect_member.rs`,
-`tests/claim_assignment.rs`, and `examples/start_formation.rs`.
+`tests/claim_task.rs`, and `examples/start_formation.rs`.
 
 Use kebab-case with the `azami-` prefix for Cargo package names, such as
 `azami-formation`. Use snake_case for their Rust names in code, such as
@@ -45,10 +45,10 @@ Use date prefixes only for review documents.
 
 ## Rust identifiers and domain terms
 
-Use PascalCase for types (`AssignmentStatus`), snake_case for functions,
-variables, and modules (`claim_assignment`, `member_id`, `formation_run`), and
+Use PascalCase for types (`TaskStatus`), snake_case for functions,
+variables, and modules (`claim_task`, `member_id`, `formation_run`), and
 UPPER_SNAKE_CASE for constants (`MAX_MEMBERS`).
 
 Use the terms in [CONTEXT.md](../../CONTEXT.md) in code and documentation.
-Spell out names such as `assignment` and `coordinator` and use established terms
+Spell out names such as `task` and `coordinator` and use established terms
 consistently.

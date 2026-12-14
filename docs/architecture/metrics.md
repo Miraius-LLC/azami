@@ -53,18 +53,18 @@ base units, including seconds for time and bytes for sizes, and the
 | --- | --- | --- | --- |
 | `azami_active_runs` | Gauge | None | Active Runs in the Run projection. |
 | `azami_attention_items` | Gauge | `kind` = `lost_member`, `overdue_acknowledgment`, `stuck_delivery` | Count for each attention list on the overview. The kinds count different entities. |
-| `azami_assignments_waiting` | Gauge | None | Assignments currently waiting in the dispatch queue. |
-| `azami_assignment_ack_wait_seconds` | Histogram | None | Completed elapsed time from an Assignment's delivery transition to its acknowledgment transition. Compute from the paired ledger events. |
+| `azami_tasks_waiting` | Gauge | None | Tasks currently waiting in the dispatch queue. |
+| `azami_task_ack_wait_seconds` | Histogram | None | Completed elapsed time from a Task's delivery transition to its acknowledgment transition. Compute from the paired ledger events. |
 | `azami_delivery_pending` | Gauge | `stage` = `sent`, `received` | Pending Deliveries, grouped by the latest evidenced stage. |
 | `azami_delivery_stages_total` | Counter | `stage` = `sent`, `received`, `turn_started` | Recorded Delivery stage facts, one observation per stage per Delivery. |
 | `azami_oldest_stuck_delivery_age_seconds` | Gauge | None | Age of the oldest item in the stuck Delivery list. Zero when the list is empty. |
-| `azami_assignment_failures_total` | Counter | `failure_class` = `check_failed`, `timeout`, `resource` | Recorded failure results, grouped by the ledger's class. |
+| `azami_task_failures_total` | Counter | `failure_class` = `check_failed`, `timeout`, `resource` | Recorded failure results, grouped by the ledger's class. |
 | `azami_connected_workers` | Gauge | None | Workers currently connected to the server. Member liveness is evaluated separately from connection state. |
 | `azami_node_resource_reports_total` | Counter | None | Node resource report events recorded from Worker handshakes. |
 | `azami_reviews_recorded_total` | Counter | None | Review events recorded in the ledger. The planned Web UI would show verdicts and their evidence. |
 
 Use the ledger server timestamps for elapsed times between committed
-Assignment transitions. Treat current queue counts and completed waits as
+Task transitions. Treat current queue counts and completed waits as
 separate measurements.
 
 ## Planned Phase 1 Worker metrics
@@ -88,7 +88,7 @@ acceptance. Measure local handoff duration with a monotonic clock.
 - Use an explicit allowlist of label keys and finite values for each family.
   The tables provide the application label sets. Histograms also emit the
   Prometheus bucket boundary label.
-- Keep Run, Assignment, Member, Message, Delivery, Node, and other record
+- Keep Run, Task, Member, Message, Delivery, Node, and other record
   identifiers in the ledger and Web UI. Exclude identifiers, repository
   names, paths, commands, error text, and user-supplied values from labels.
 - The planned Web UI would show individual Nodes and Roles. The planned
@@ -112,10 +112,10 @@ zeroes. Format elapsed results in seconds.
 | Panel | Display and calculation | Web UI drill-down |
 | --- | --- | --- |
 | Work that needs attention | Three stats from `azami_attention_items`, one per kind. Show `azami_oldest_stuck_delivery_age_seconds` alongside the stuck count. | Lost Members, overdue acknowledgments, and stuck Deliveries. |
-| Active Runs and waiting work | Time series for `azami_active_runs` and `azami_assignments_waiting`. | Run overview and Assignment wait queues. |
+| Active Runs and waiting work | Time series for `azami_active_runs` and `azami_tasks_waiting`. | Run overview and Task wait queues. |
 | Delivery progress | Current pending counts by stage from `azami_delivery_pending`. Plot the rate of `azami_delivery_stages_total` for each stage. | Delivery list and Receipt history. |
-| Assignment acknowledgment wait | Median and 95th percentile of `azami_assignment_ack_wait_seconds` using histogram quantiles on bucket rates. Show the sample count for the selected interval. | Assignment timelines and overdue acknowledgments. |
-| Failures and reviews | Plot the rate of `azami_assignment_failures_total` by class and the rate of `azami_reviews_recorded_total` in a separate panel. | Failure and retry details, or candidate and review evidence. |
+| Task acknowledgment wait | Median and 95th percentile of `azami_task_ack_wait_seconds` using histogram quantiles on bucket rates. Show the sample count for the selected interval. | Task timelines and overdue acknowledgments. |
+| Failures and reviews | Plot the rate of `azami_task_failures_total` by class and the rate of `azami_reviews_recorded_total` in a separate panel. | Failure and retry details, or candidate and review evidence. |
 | Worker and Node availability | Show `azami_connected_workers` and the rate of `azami_node_resource_reports_total`. With Worker scrapes enabled, show `azami_worker_server_connected` and the rate of `azami_worker_reconnect_attempts_total` per target. | Node list and latest resource reports. |
 | Worker handoff and Receipt reporting | With Worker scrapes enabled, plot `azami_worker_handoffs_in_flight`, the rates of `azami_worker_handoff_attempts_total` and `azami_worker_receipt_reports_total` by outcome, and quantiles from `azami_worker_handoff_duration_seconds`. | Pending Deliveries and their Receipt history. |
 

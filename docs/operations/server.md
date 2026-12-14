@@ -1,5 +1,9 @@
 # Server deployment
 
+Command examples use v0.0.3. For a v0.0.2 executable or container image,
+use the [v0.0.2 operations guide](https://github.com/Miraius-LLC/azami/blob/v0.0.2/docs/operations/server.md).
+Use deployment files from the same version as the executable.
+
 For a first Run with SQLite, follow [Getting started](../getting-started.md).
 Use this guide to start the server with PostgreSQL, connect a Worker over
 HTTPS, or deploy a container on a Linux host.
@@ -12,6 +16,10 @@ direct PostgreSQL connection URL. Keep database credentials in protected
 configuration.
 
 ### Replace the server
+
+For the breaking v0.0.2 to v0.0.3 command/Task cutover, follow the
+[coordinated upgrade](upgrade-v0-0-3.md), including stopping and upgrading
+Workers. The procedure below covers a compatible server replacement.
 
 Stop the previous server and confirm it has exited. Back up the Ledger
 before starting the replacement with the same deployment configuration,
@@ -65,13 +73,13 @@ migration and startup:
 
 ```sh
 azami server migrate --config server.toml
-azami server --config server.toml
+azami server start --config server.toml
 ```
 
 ### Check readiness
 
 Check readiness from the server host with
-`azami server --config server.toml --check-ready`. Run the check inside the
+`azami server check-ready --config server.toml`. Run the check inside the
 server container for container deployments. The command calls `/readyz` on
 the loopback health listener. The probe succeeds after startup while the
 server has a current Ledger reader lease and a Ledger query completes
@@ -87,7 +95,7 @@ responsiveness independently of the Ledger. If the probe reports
 
 After a replacement, check that the Worker has reconnected and that
 the intended panes have current observations before assigning new work.
-Use `azami --json run panes` from the Operator terminal.
+Use `azami --json pane list` from the Operator terminal.
 
 ### Start with PostgreSQL
 
@@ -127,8 +135,8 @@ for remote databases before deploying.
 
 Add the [Operator token digest](../getting-started.md#start-a-local-server)
 to the same server configuration before enrolling Workers or using the
-Formation CLI. Start with `azami server --config server.toml`, then run
-`azami server --config server.toml --check-ready` on the server host.
+Formation CLI. Start with `azami server start --config server.toml`, then run
+`azami server check-ready --config server.toml` on the server host.
 If the log requests an explicit migration, follow the backup and
 migration steps above.
 
@@ -203,7 +211,7 @@ ports.
    Set `origin` in the Worker terminal to the same HTTPS origin. Run
    `azami worker join "$origin"` and give the pairing input on standard
    input. Start the Worker, then check
-   `azami --json run panes` from the Operator terminal with the same
+   `azami --json pane list` from the Operator terminal with the same
    origin and the Client token. Match the pane's Node ID to the one
    printed during pairing.
 
@@ -216,6 +224,26 @@ the one used for pairing, including its port, and check whether the
 pairing input expired or was already used. See
 [CLI failure codes and recovery](../conventions/cli.md#failure-codes-and-recovery).
 
+#### Worker connection notices
+
+When stdout and stderr are both terminals and JSON mode is off, the Worker
+prints `Worker connected and running. Keep this terminal open. Press Ctrl+C
+to stop.` after its connection and local initialization succeed. Keep that
+terminal open while the Worker is needed. If it cannot connect initially,
+it says `Worker is not connected yet. Retrying automatically.` and gives the
+same keep-open guidance once.
+
+After a connection interruption, the Worker retries automatically. It prints
+`Worker connection interrupted. Waiting for a stable connection.` once,
+then `Worker connection restored and running.` after the latest initialized
+connection remains up for two seconds. Diagnostic logs still show the
+individual transport events. Press Ctrl+C to stop; `Stopping Worker...`
+means shutdown has begun and pending work may still be draining. The process
+exit and existing diagnostics indicate the outcome. These notices use your
+selected English or Japanese display language. Redirecting either output
+stream or using `--json` suppresses the notices without changing diagnostics.
+No service is installed automatically.
+
 #### Read Worker logs
 
 The Worker writes connection diagnostics to standard error. A foreground
@@ -224,7 +252,7 @@ standard-error capture. Azami does not create a Worker log file by default.
 To append diagnostics to a file from a shell, run:
 
 ```sh
-azami worker 2>>worker.log
+azami worker start 2>>worker.log
 ```
 
 Look for JSON events at the `info` level:
@@ -293,7 +321,7 @@ terminal. Wait for `Server listening` from the current startup, then
 run the readiness probe. Stop following the log with Ctrl+C. If the
 process exits or logs a startup error before listening, investigate
 using the [startup guidance](#check-readiness).
-After a host reboot, run the `azami server --check-ready` probe for your
+After a host reboot, run the `azami server check-ready` probe for your
 startup path below from inside the running container.
 
 After readiness succeeds, set `AZAMI_SERVER_URL` in the Operator terminal
@@ -304,7 +332,7 @@ client or use a TCP forwarder. With `operator_token_file` set to the
 private token file on the Operator machine, verify authenticated access.
 
 ```sh
-AZAMI_TOKEN="$(cat "$operator_token_file")" azami --json run panes
+AZAMI_TOKEN="$(cat "$operator_token_file")" azami --json pane list
 ```
 
 An empty pane list is expected before enrolling a Worker.
@@ -383,7 +411,7 @@ compose_server logs --follow server
 After `Server listening` appears, check readiness.
 
 ```sh
-compose_server exec -T server azami server --check-ready
+compose_server exec -T server azami server check-ready
 ```
 
 ### Build and run from source
@@ -477,7 +505,7 @@ docker logs --follow "$container_name"
 After `Server listening` appears, check readiness.
 
 ```sh
-docker exec "$container_name" azami server --check-ready
+docker exec "$container_name" azami server check-ready
 ```
 
 ### Replace a container or switch to a published image

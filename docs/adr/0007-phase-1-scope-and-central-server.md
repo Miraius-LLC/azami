@@ -12,7 +12,7 @@ work.
 
 ### One server and a pool of Nodes
 
-One central server per deployment owns the ledger and makes Assignment,
+One central server per deployment owns the ledger and makes Task,
 delivery, and wake decisions. Each Node runs a Worker that connects to the
 server, observes local agent sessions, and reports what happened. Clients
 see the same work through the server. The shared ledger gives a Run one
@@ -75,9 +75,9 @@ this milestone.
 | Start the Run | Azami validates a TOML Formation and records one Run for it. |
 | Connect the Nodes | One x86-64 Linux Node and two Arm64 macOS Nodes register with the same server. The ledger contains a resource report for each Worker handshake. |
 | Seat the coordinator and Members | In the same Run, attach to existing agent sessions in Herdr panes and seat at least one Member on each of the three Nodes. The seating records show a Member in the coordinator Role and Members using both Claude Code and Codex. |
-| Deliver work and report back | Deliver an Assignment across Nodes and verify both Claude Code and Codex native routes. For each route, the ledger records dispatch and matching agent-hook evidence of turn start. Record a pane-handoff Receipt when Worker evidence establishes it. A Member's report reaches the coordinator and is recorded against the Assignment. |
-| Observe from a second client | An independently connected client sees the same Run, Member placements, Assignment state, Receipts, and report. |
-| Recover from either restart | Restart the server and a Worker in separate trials while work is in flight. The Run continues after reconnect, and each Assignment, Delivery, and report retains its identity and recorded evidence. Complete handoff once when prior evidence proves no input occurred. Reconcile a confirmed handoff without resubmitting. If input may have occurred and evidence is inconclusive, keep the outcome visibly unconfirmed and submit no additional input. |
+| Deliver work and report back | Deliver a Task across Nodes and verify both Claude Code and Codex native routes. For each route, the ledger records dispatch and matching agent-hook evidence of turn start. Record a pane-handoff Receipt when Worker evidence establishes it. A Member's report reaches the coordinator and is recorded against the Task. |
+| Observe from a second client | An independently connected client sees the same Run, Member placements, Task state, Receipts, and report. |
+| Recover from either restart | Restart the server and a Worker in separate trials while work is in flight. The Run continues after reconnect, and each Task, Delivery, and report retains its identity and recorded evidence. Complete handoff once when prior evidence proves no input occurred. Reconcile a confirmed handoff without resubmitting. If input may have occurred and evidence is inconclusive, keep the outcome visibly unconfirmed and submit no additional input. |
 | Record shipping evidence | A Candidate and its review evidence can be retrieved from the Ledger. Recording them leaves the repository refs at their previous commits. This criterion belongs to the planned [manual Integration work](../../openspec/changes/record-manual-integration/tasks.md). |
 
 #### Public release audit
