@@ -270,6 +270,7 @@ and Tasks should remain; do not start a replacement Run to check the upgrade.
 In the original coordinator pane, retaining its original Run and Member IDs:
 
 ```sh
+azami member current
 azami task reports 'TASK_ID' --run 'RUN_ID' --as-member 'COORDINATOR_ID'
 azami inbox --run 'RUN_ID' --as-member 'COORDINATOR_ID'
 ```
@@ -280,8 +281,11 @@ instructions. Do not send a synthetic report just to test the deployment.
 A missing Operator credential in an agent pane is not repaired by a Member
 seat: run Operator commands in the configured Operator terminal. Values that
 start with `-` use equals syntax, such as `--acceptance='--example'`; diagnostics
-never echo submitted values. `member current` is a separate feature, so these
-steps use explicit identities and do not depend on its availability.
+never echo submitted values. Compare `member current` with the original
+Run and Member before continuing. With multiple seats, select the intended
+one explicitly; with none, ask for seating rather than obtaining Operator
+credentials. Later commands still require explicit selectors. See
+[Member discovery](../member-current.md).
 
 ## Roll back deliberately
 

@@ -12,12 +12,10 @@ See the [v0.0.3 roadmap](docs/roadmap/v0-0-3.md) for deferred work, including
 [passcode pairing](docs/roadmap/v0-0-3.md#private-network-pairing), and
 [Codex native delivery](docs/roadmap/v0-0-3.md#codex-native-delivery).
 
-Integrate the proposal items below in order. The internal preparation in
-the Task rename, stages A and B, can enter `develop` alongside the first
-two items. Its public switch, stages C and D, enters together with the CLI
-organization as one verified candidate, before dependent work. Before
-releasing v0.0.3, the maintainer must use builds from `develop` in daily
-work and confirm that the shipping workflow works in practice.
+Before releasing v0.0.3, the maintainer must use builds from `develop` in
+daily work and confirm the shipping workflow in practice. The coordinated
+Task/CLI cutover and explicit Member discovery are implemented; remaining
+work and acceptance checks are listed below.
 
 - [ ] Complete [publish-release-candidates](openspec/changes/publish-release-candidates/proposal.md).
   Close when numbered RCs are explicit opt-in prereleases, stable Homebrew and
@@ -25,27 +23,11 @@ work and confirm that the shipping workflow works in practice.
   and candidate records require daily-use acceptance plus tested upgrade and
   honest rollback limits. Preserve identify-prerelease-builds' dev guard.
 
-- [ ] Complete [rename-assignment-to-task](openspec/changes/rename-assignment-to-task/proposal.md).
-  Close when Task terminology, `--task`, public JSON/error names, and new
-  Task IDs switch together while existing Ledger data, wire contracts,
-  IDs, and committed retries remain readable and valid under the stated
-  upgrade policy. Integrate C+D together with CLI organization below; keep
-  every intermediate `develop` build usable.
-- [ ] Complete [organize-cli-by-noun](openspec/changes/organize-cli-by-noun/proposal.md).
-  Close when the noun/action command tree and Advanced help are available,
-  removed forms fail normally, and launchers, container CMD, readiness
-  probes, workflows, and current instructions use the new forms in the
-  same integration candidate as the rename C+D.
-- [ ] Complete the [pane-readiness follow-up in expose-formation-cli](openspec/changes/expose-formation-cli/tasks.md#4-explain-pane-readiness-in-v003)
-  from `explain-unseatable-panes` (the original first-time seating item).
-  Close when `azami pane list` distinguishes ready, pending, stale, and
-  unknown observations and gives safe next steps, including completing a
-  first agent turn when supported by the observed evidence.
-- [ ] Complete [discover-member-identity](openspec/changes/discover-member-identity/proposal.md)
-  (the original seated-agent identity item). Close when a seated agent can
-  run `azami member current` without arguments or an Operator token to
-  read its verified Run, Member, and Role, with explicit handling of zero
-  or multiple seats and useful guidance after definitive Operator rejection.
+- [ ] Finish [Member discovery acceptance and rejection guidance](openspec/changes/discover-member-identity/tasks.md).
+  Explicit `member current` is implemented. Add the static Operator rejection
+  hint without communication, verify unchanged uncertain/Member failures, and
+  exercise discovery followed by status from a verified pane, including Run
+  end/replacement. Run the outstanding disposable PostgreSQL discovery checks.
 - [ ] Complete the [required v0.0.3 selector-omission stage](openspec/changes/discover-member-identity/tasks.md#4-required-v003-second-stage-optional-member-selectors)
   of `discover-member-identity` after explicit discovery. Close when
   Member-mode commands can omit `--run` and/or `--as-member` for exactly
@@ -66,26 +48,17 @@ work and confirm that the shipping workflow works in practice.
   expansion goal only when it also works without vacant predefined Roles,
   preserving current Tasks and versioned Ledger replay. Follow the maintainer direction
   in [proposed ADR 0011](docs/adr/0011-seated-run-authority.md).
-- [ ] Complete [wait-for-task-reports](openspec/changes/wait-for-task-reports/proposal.md).
-  Close when `azami task wait` uses explicit Run/Member selection, returns
-  the first observed Result and reporting Member within a finite deadline,
-  labels other targets unconfirmed, and preserves read failures without
-  closing or cancelling Tasks.
 - [ ] Complete [guide-seated-agents](openspec/changes/guide-seated-agents/proposal.md).
   Close when concise Task delivery guidance, the help footer, and the local
   display-only guide can ship independently without advertising unavailable
   commands; representative fresh Codex/Claude Code checks cover actual
   results rather than example text, blockers, and unavailable reporting.
-- [ ] Complete [install-agent-skills](openspec/changes/install-agent-skills/proposal.md).
-  Close when skills install/status/uninstall/show distribute both role skills
-  to detected Claude Code/Codex without duplicate entries or lost local edits,
-  expose outdated revisions, share canonical bodies with the display guide,
-  and pass seated role-selection/workflow and outside-Run non-activation checks.
-- [ ] Show that a foreground Worker is running: [show-worker-running](openspec/changes/show-worker-running/proposal.md).
-  Close when `azami worker`
-  reports on a terminal that it is connected and must stay open, reports
-  a lost and restored connection, and keeps its diagnostic log events
-  unchanged.
+- [ ] Finish [agent skill workflow acceptance](openspec/changes/install-agent-skills/tasks.md#3-workflow-acceptance-and-verification).
+  Install/status/uninstall/show and canonical role bodies are implemented.
+  In disposable Codex/Claude Code environments, verify role discovery and
+  explicit activation, outside-Run non-activation, end-to-end seated work,
+  second-Task scope refresh and post-compaction behavior. Record unavailable
+  compaction checks as unexecuted, not passed.
 - [ ] Isolate Worker diagnostic writes from transport progress. Synchronous stderr
   writes can stall Delivery, heartbeat, reconnect, and shutdown when a terminal
   or pipe stops draining, a filesystem stalls, or another writer holds stderr's
@@ -95,12 +68,11 @@ work and confirm that the shipping workflow works in practice.
   disposable blocked-sink tests prove transport progress and bounded shutdown
   without waiting indefinitely for the writer. Keep optional foreground notices
   separate from this follow-up.
-- [ ] Complete [autostart-services](openspec/changes/autostart-services/proposal.md)
-  in this order: macOS Worker, Linux Worker, Linux server, macOS server.
-  Ship macOS Worker login startup first, with verified saved Herdr selection,
-  manual-Worker conflict guidance, graceful lifecycle, running build identity,
-  private retained logs, and a disposable acceptance check. Keep later platforms
-  independent; server stages own boot startup and explicit login fallback.
+- [ ] Finish [service autostart acceptance and later platforms](openspec/changes/autostart-services/tasks.md).
+  macOS Worker implementation and disposable acceptance are complete; daily-user
+  login/reboot, actual provider login and end-to-end Formation checks remain.
+  Then implement Linux Worker, Linux server and macOS server in that order.
+  Server stages own boot startup and explicit login fallback.
 - [ ] Replace the `HOMEBREW_TAP_TOKEN` used by the
   [Homebrew update workflow](.github/workflows/homebrew-bump.yml) with a
   GitHub App or a deploy key. Close before the current token expires on
