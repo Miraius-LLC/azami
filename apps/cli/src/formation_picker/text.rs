@@ -49,6 +49,10 @@ impl PickerText {
                 "\n{focus} {label}  {}",
                 role.as_deref().unwrap_or(&unassigned)
             );
+            if row.role_added {
+                screen.push_str("  ");
+                screen.push_str(&self.0.render("picker-role-added", &[])?);
+            }
             if row.seating_issue.is_some_and(identity_pending) {
                 let message = self.0.render("cli-error-seat-identity-pending", &[])?;
                 let _ = write!(screen, "  {message}");

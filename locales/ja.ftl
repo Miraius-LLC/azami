@@ -499,7 +499,7 @@ cli-command-member-show = Member を確認します。省略すると自分の�
 
 cli-command-member-list = 選んだ Team の、見る権限がある Member を一覧表示します。
 
-cli-command-member-add = 空いた Role に Member をまとめて足します。Role 名は Team 作成時の Formation で確認します。pane list は窓の一覧で、Role の一覧ではありません。
+cli-command-member-add = 空き Role に Member を追加します。--new-role では新しい Role と席を作ります。既存の Role 名は Team の作成に使った Formation で、窓の名前は pane list で確認してください。
 
 cli-command-member-delete = 明示した席をまとめて外し、すべての記録を残します。未完了の Task がある席は外せず、以前の Member ID は再利用できません。
 
@@ -607,3 +607,8 @@ cli-details-pane = 対象と権限: list は自分の席から閲覧できる窓
 cli-details-skills = 対象と権限: show は役割を指定してオフラインで読めます。導入、状態確認、削除は手元のファイルを対象にします。azami help setup を参照してください。
 cli-error-hook-ownership-conflict = { $path } にある既存の受領フックを Azami が確認できませんでした。設定を確認し、不要と確かめた項目だけを取り除いてから azami hooks install を再実行してください。
 cli-error-service-executable-unavailable = 保存済みの Worker 実行ファイルを { $path } で利用できません。同じ場所に実行可能なファイルを戻してから azami worker install を再実行してください。登録とプロセスはそのままです。
+
+cli-option-new-role = 新しい Role と最初の Member の席を追加します。組ごとに --new-role ROLE@LABEL を指定します。
+cli-error-member-add-role-exists = その Role はすでにあります。新しい Role ID を選ぶか、既存の空き Role には --new-role なしで member add を使ってください。
+cli-team-added-roles = 追加した Role: { $roles }
+picker-role-added = （追加した Role）

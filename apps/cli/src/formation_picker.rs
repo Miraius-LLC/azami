@@ -47,6 +47,7 @@ pub struct Pane {
 pub struct View {
     pub run: Run,
     pub roles: Vec<String>,
+    pub added_role_ids: Vec<String>,
     pub panes: Vec<Pane>,
     pub seating_plan_revision: Option<String>,
 }
@@ -95,6 +96,7 @@ pub struct Row<'a> {
     pub agent_runtime_id: Option<&'a str>,
     pub activity: Option<&'a str>,
     pub role: Option<&'a str>,
+    pub role_added: bool,
     pub focused: bool,
     pub seating_issue: Option<&'a SeatingIssue>,
 }
@@ -157,6 +159,8 @@ impl<'a, C: PickerClient> Picker<'a, C> {
                 agent_runtime_id: pane.agent_runtime_id.as_deref(),
                 activity: pane.activity.as_deref(),
                 role: role.map(|role| self.view.roles[role].as_str()),
+                role_added: role
+                    .is_some_and(|role| self.view.added_role_ids.contains(&self.view.roles[role])),
                 focused: index == self.focus,
                 seating_issue: pane.seating_issue.as_ref(),
             })

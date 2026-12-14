@@ -57,6 +57,7 @@ pub enum Failure {
     },
     Skills(#[from] crate::skills::SkillsError),
     MemberAddRoleUnavailable,
+    MemberAddRoleExists,
     TaskSelection(crate::task_selection::SelectionError),
     InvalidArguments,
     ParseArguments(Box<crate::ParseDiagnostic>),
@@ -348,6 +349,12 @@ impl Failure {
                 ("task_wait_interrupted", true, "azami task wait --help", 130)
             }
             Self::Service(error) => (error.code(), false, "azami worker status", 5),
+            Self::MemberAddRoleExists => (
+                "member_add_role_exists",
+                false,
+                "azami member add --help",
+                5,
+            ),
             Self::MemberAddRoleUnavailable => (
                 "member_add_role_unavailable",
                 false,

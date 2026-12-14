@@ -74,6 +74,7 @@ fn server_view(run: Run, definition_roles: Vec<String>, response: ReadPickerView
     View {
         run,
         roles,
+        added_role_ids: seating.map_or_else(Vec::new, |seating| seating.added_role_ids.clone()),
         panes,
         seating_plan_revision,
     }

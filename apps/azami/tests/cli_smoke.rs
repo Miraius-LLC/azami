@@ -3032,7 +3032,7 @@ mod worker_connection {
     #[cfg(unix)]
     #[tokio::test]
     async fn coordinator_assigns_and_assignee_reads_and_reports_from_verified_panes() {
-        member_report_contract(ServerFixture::new("member-commands"), false).await;
+        member_report_contract(ServerFixture::new("member-commands"), Addition::Vacant).await;
     }
 
     #[cfg(unix)]
@@ -3047,7 +3047,7 @@ mod worker_connection {
         );
         member_report_contract(
             ServerFixture::with_database_url("postgres-member-commands", Some(&database_url)),
-            false,
+            Addition::Vacant,
         )
         .await;
     }
@@ -3055,7 +3055,21 @@ mod worker_connection {
     #[cfg(unix)]
     #[tokio::test]
     async fn member_add_rejects_legacy_intent_without_duplicate_members() {
-        member_report_contract(ServerFixture::new("legacy-member-add"), true).await;
+        member_report_contract(ServerFixture::new("legacy-member-add"), Addition::Legacy).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn coordinator_creates_four_roles_while_work_is_active() {
+        member_report_contract(ServerFixture::new("stage-b-member-add"), Addition::New).await;
+    }
+
+    #[cfg(unix)]
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Addition {
+        Vacant,
+        Legacy,
+        New,
     }
 
     // Read-only operations and follow-on creation cannot mutate source Run facts.
@@ -3096,7 +3110,7 @@ mod worker_connection {
     }
 
     #[cfg(unix)]
-    async fn member_report_contract(fixture: ServerFixture, legacy_add: bool) {
+    async fn member_report_contract(fixture: ServerFixture, addition: Addition) {
         use std::{
             collections::VecDeque,
             io::Write as _,
@@ -3124,10 +3138,13 @@ mod worker_connection {
                 fixture.origin
             ),
         );
-        fixture.directory.write(
-            "formation.toml",
-            "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'review'\n[[roles]]\nid = 'helper-1'\n[[roles]]\nid = 'helper-2'\n[[roles]]\nid = 'helper-3'\n[[roles]]\nid = 'helper-4'\n",
-        );
+        let mut definition = "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'review'\n".to_owned();
+        if addition != Addition::New {
+            for id in 1..=4 {
+                definition.push_str(&format!("[[roles]]\nid = 'helper-{id}'\n"));
+            }
+        }
+        fixture.directory.write("formation.toml", &definition);
         let server = fixture.start().await;
         let operator = Client::new(
             &fixture.origin,
@@ -3616,7 +3633,28 @@ mod worker_connection {
             "--command-id",
             "add-four",
         ];
-        let denied_add = invoke_seated("review-pane", &add_args).await.unwrap();
+        let new_args = [
+            "member",
+            "add",
+            "--team",
+            run,
+            "--new-role",
+            "helper-1@work-a",
+            "--new-role",
+            "helper-2@work-b",
+            "--new-role",
+            "helper-3@work-c",
+            "--new-role",
+            "helper-4@work-d",
+            "--command-id",
+            "add-four",
+        ];
+        let add_args = if addition == Addition::New {
+            &new_args[..]
+        } else {
+            &add_args[..]
+        };
+        let denied_add = invoke_seated("review-pane", add_args).await.unwrap();
         assert!(
             !denied_add.status.success() && denied_add.stdout.is_empty(),
             "{denied_add:?}"
@@ -3626,7 +3664,7 @@ mod worker_connection {
         // the current adapter. New seating syntax must reject the legacy intent.
         let legacy: serde_json::Value =
             serde_json::from_str(include_str!("fixtures/member-add-recorded-intent.json")).unwrap();
-        let recorded_revision = if legacy_add {
+        let recorded_revision = if addition == Addition::Legacy {
             let view = coordinator
                 .read_picker_view(azami_client::ReadPickerViewRequest {
                     run_id: Some(run.into()),
@@ -3686,7 +3724,7 @@ mod worker_connection {
         } else {
             None
         };
-        let added = invoke_seated("lead-pane", &add_args).await.unwrap();
+        let added = invoke_seated("lead-pane", add_args).await.unwrap();
         if let Some(revision) = recorded_revision {
             assert_eq!(added.status.code(), Some(5), "{added:?}");
             assert!(added.stdout.is_empty());
@@ -3721,6 +3759,25 @@ mod worker_connection {
         assert_eq!(added_json["result"]["added"].as_array().unwrap().len(), 4);
         let after_add: serde_json::Value = serde_json::from_str(&operator_status().await).unwrap();
         assert_eq!(after_add["result"]["seated_roles"], 6);
+        if addition == Addition::New {
+            assert_eq!(
+                after_add["result"]["added_role_ids"],
+                serde_json::json!(["helper-1", "helper-2", "helper-3", "helper-4"])
+            );
+            let other_mode = [
+                "member",
+                "add",
+                "--add",
+                "helper-1@work-a",
+                "--command-id",
+                "add-four",
+            ];
+            let conflict = invoke_seated("lead-pane", &other_mode).await.unwrap();
+            assert_eq!(conflict.status.code(), Some(5));
+            assert!(String::from_utf8_lossy(&conflict.stderr).contains("ledger_command_conflict"));
+            let denied_replay = invoke_seated("review-pane", add_args).await.unwrap();
+            assert!(!denied_replay.status.success() && denied_replay.stdout.is_empty());
+        }
         for field in [
             "open_tasks",
             "pending_deliveries",
@@ -3750,7 +3807,7 @@ mod worker_connection {
             .await
             .unwrap();
         let before_add_replay = source_history().await;
-        let replay_add = invoke_seated("lead-pane", &add_args).await.unwrap();
+        let replay_add = invoke_seated("lead-pane", add_args).await.unwrap();
         assert!(replay_add.status.success(), "{replay_add:?}");
         assert_eq!(replay_add.stdout, added.stdout);
         assert_eq!(
@@ -3758,8 +3815,9 @@ mod worker_connection {
             source_history().await,
             "member-add replay must not append seats or any source Run event"
         );
-        let mut changed_add = add_args;
-        changed_add[3] = "helper-1@other-label";
+        let mut changed_add = add_args.to_vec();
+        let first_selection = if addition == Addition::New { 5 } else { 3 };
+        changed_add[first_selection] = "helper-1@other-label";
         let changed = invoke_seated("lead-pane", &changed_add).await.unwrap();
         assert!(!changed.status.success() && changed.stdout.is_empty());
         assert!(String::from_utf8_lossy(&changed.stderr).contains("ledger_command_conflict"));
@@ -5039,6 +5097,24 @@ mod worker_connection {
         assert!(started.status.success(), "{started:?}");
         let value: serde_json::Value = serde_json::from_slice(&started.stdout).unwrap();
         let follow_run = value["result"]["team_id"].as_str().unwrap();
+        if addition == Addition::New {
+            let view = operator
+                .read_picker_view(azami_client::ReadPickerViewRequest {
+                    run_id: Some(follow_run.into()),
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            assert_eq!(view.seating.role_ids, ["lead", "review"]);
+            assert!(view.seating.added_role_ids.is_empty());
+            let mut wrong_team = new_args;
+            wrong_team[3] = follow_run;
+            let rejected = invoke_seated("lead-pane", &wrong_team).await.unwrap();
+            assert_eq!(rejected.status.code(), Some(5), "{rejected:?}");
+            assert!(rejected.stdout.is_empty());
+            assert!(String::from_utf8_lossy(&rejected.stderr).contains("ledger_command_conflict"));
+        }
+
         assert_eq!(value["source_team_id"], run);
         assert_eq!(value["actor"]["member_id"], "leader");
         let replay = invoke_seated("lead-pane", &follow_on).await.unwrap();
@@ -5093,6 +5169,62 @@ mod worker_connection {
         let contexts: serde_json::Value = serde_json::from_slice(&remaining_panes.stdout).unwrap();
         assert_eq!(contexts["result"]["contexts"].as_array().unwrap().len(), 1);
         assert_eq!(contexts["result"]["contexts"][0]["actor"]["team_id"], run);
+
+        if addition == Addition::New {
+            let member = added_json["result"]["added"][0]["member_id"]
+                .as_str()
+                .unwrap();
+            let created = invoke_seated(
+                "lead-pane",
+                &[
+                    "task",
+                    "create",
+                    "--team",
+                    run,
+                    "--member",
+                    member,
+                    "--summary",
+                    "Check the new seat",
+                    "--acceptance",
+                    "Return evidence",
+                    "--command-id",
+                    "worked-after-expansion",
+                ],
+            )
+            .await
+            .unwrap();
+            assert!(created.status.success(), "{created:?}");
+            let task = "task:worked-after-expansion";
+            let listed = invoke_seated("work-a-pane", &["task", "list", "--team", run])
+                .await
+                .unwrap();
+            assert!(
+                listed.status.success() && String::from_utf8_lossy(&listed.stdout).contains(task),
+                "{listed:?}"
+            );
+            let written = invoke(
+                "work-a-pane",
+                &[
+                    "task", "write", "--team", run, "--task", task, "--kind", "result",
+                ],
+                Some("New seat verified"),
+            )
+            .await
+            .unwrap();
+            assert!(written.status.success(), "{written:?}");
+            let read = invoke_seated("lead-pane", &["task", "read", task, "--team", run])
+                .await
+                .unwrap();
+            assert!(
+                read.status.success()
+                    && String::from_utf8_lossy(&read.stdout).contains("New seat verified"),
+                "{read:?}"
+            );
+            let closed = invoke_seated("lead-pane", &["task", "close", task, "--team", run])
+                .await
+                .unwrap();
+            assert!(closed.status.success(), "{closed:?}");
+        }
 
         let ended = invoke("lead-pane", &["team", "close", "--team", run], None)
             .await

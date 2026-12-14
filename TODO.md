@@ -92,13 +92,12 @@ under `openspec/changes/`: `rename-run-to-team` (the single command table),
   and atomic `member add` for existing vacant Roles are implemented. Complete
   the extended added-Member work loop and binding-rejection checks in task 2.4,
   plus final integration acceptance in 3.1. Keep Stage B separate.
-- [ ] After Stage A, complete Stage B of
-  [seated-run-commands](openspec/changes/seated-run-commands/design.md#stage-b-additive-roles-after-stage-a).
-  Allow explicit non-coordinator Roles to be added atomically
-  with their seats in the same active Run. Close the general four-window
-  expansion goal only when it also works without vacant predefined Roles,
-  preserving current Tasks and versioned Ledger replay. Follow the maintainer direction
-  in [proposed ADR 0011](docs/adr/0011-seated-run-authority.md).
+- [ ] Finish Stage B acceptance for
+  [seated-run-commands](openspec/changes/seated-run-commands/tasks.md#5-stage-b-after-stage-a).
+  `member add --new-role ROLE@LABEL` adds a Role and its initial seat to the
+  active Team in one batch. Complete the disposable PostgreSQL compatibility
+  and retry checks before closing the four-window expansion goal. Exercise
+  native-provider delivery separately from the scripted pane fixture.
 - [ ] Complete [guide-seated-agents](openspec/changes/guide-seated-agents/proposal.md).
   Close when concise Task delivery guidance, the help footer, and the local
   display-only guide can ship independently without advertising unavailable

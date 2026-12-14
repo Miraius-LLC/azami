@@ -499,7 +499,7 @@ cli-command-member-show = Inspect a Member; omit the target to list your verifie
 
 cli-command-member-list = List authorized Members in the selected Team.
 
-cli-command-member-add = Add Members to vacant Roles in one atomic batch. Check Role names in the Formation used to create the Team; pane list lists windows, not Roles.
+cli-command-member-add = Add Members to vacant Roles or create Roles with --new-role. Check existing Role names in the Formation used to create the Team. Use pane list for window labels.
 
 cli-command-member-delete = Remove explicit seats atomically and retain all records. Unfinished Tasks block removal. Never reuse retired Member IDs.
 
@@ -607,3 +607,8 @@ cli-details-pane = Targets and authority: list uses authorized panes across your
 cli-details-skills = Targets and authority: show accepts a role and works offline. Installation, status and removal apply to local skill files; see azami help setup.
 cli-error-hook-ownership-conflict = Azami could not verify the existing receipt hook in { $path }. Review the entries there. Remove a stale entry only after confirming its purpose, then run azami hooks install again.
 cli-error-service-executable-unavailable = The saved Worker executable is unavailable at { $path }. Restore an executable at that exact path, then retry azami worker install. The registration and process were left as found.
+
+cli-option-new-role = Create one new Role and seat its first Member. Repeat --new-role ROLE@LABEL for each pair.
+cli-error-member-add-role-exists = That Role already exists. Choose a new Role ID, or use member add without --new-role for an existing vacant Role.
+cli-team-added-roles = Added Roles: { $roles }
+picker-role-added = (added Role)

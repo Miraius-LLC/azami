@@ -48,6 +48,16 @@ Stage A acceptance with the current Stage 1 table and `member add`, `member show
 - [ ] 5.5 Use the shared ordered effective-Role projection for picker, Member discovery, Team list role consumers, seat ordering and older CLI reads against a compatible server. Verify continued visibility limits and that a same-Formation follow-on receives only the Roles in its submitted definition.
 - [ ] 5.6 Document the rollback boundary. On both backends show that an old reader can register before activation, and that compatible startup alone can activate the version and block old-reader admission before any Stage B command. After activation verify compatible restart and old-reader refusal without altering registry state.
 
+### Stage B implementation evidence
+
+The CLI, capability, versioned Role event and counted seating range are
+implemented. The `coordinator_creates_four_roles_while_work_is_active` fixture
+uses a disposable SQLite server, a scripted pane provider and fake enrollment.
+`sqlite_ledger_core_roundtrip` exercises activation, authorization and retry,
+including malformed seating history and concurrent additions. The same ledger
+contract is included in `postgres_ledger_core_roundtrip` for CI. A live native
+provider and the PostgreSQL test service are separate acceptance environments.
+
 ## Stage A server preparation
 
 The server/protocol/client portion of 1.3 adds the capability-gated minimal

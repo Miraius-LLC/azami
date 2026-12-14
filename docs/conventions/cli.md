@@ -276,6 +276,25 @@ this conditional guidance in English or Japanese, and as English `guidance`
 in the JSON pending notice. A missing Receipt leaves the outcome unknown.
 See [Claude Code native Delivery approval](../architecture/agent-and-shell-integration.md#claude-code-native-delivery-approval).
 
+### Expand an active Team
+
+Use `azami member add --team TEAM --new-role helper@work-pane` to add a
+Role and its first seat together. Repeat `--new-role ROLE@LABEL` for each pair
+in the same batch. Check ready pane labels with `azami pane list`. Use the
+ordinary positional or `--add ROLE@LABEL` form for existing vacant Roles in a
+separate batch. A verified coordinator or the explicit owning Operator can add
+Roles. The Team's existing Tasks and Deliveries keep their identities.
+
+On an uncertain response, repeat the same command ID, Team and ordered inputs
+with the original actor while that actor still has authority. `azami team show`
+labels added Roles separately. The original Formation snapshot stays intact, and
+a follow-on Team only receives Roles in its submitted definition.
+
+An older server may lack Role addition support. Even a capable server rejects
+new Role writes while an incompatible Ledger reader holds a lease. Starting a
+capable reader can activate the new Event version before any Role is added.
+After activation, use a compatible binary to reopen that Ledger.
+
 A status read shows current Team state. After an uncertain start, a missing
 Team can mean the start is still in progress. After an uncertain seating
 change, the number of seated Roles alone cannot distinguish plans that
