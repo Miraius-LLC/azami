@@ -189,14 +189,21 @@ fn parses_run_end_and_derives_its_help() {
 
 #[test]
 fn parses_panes_before_a_run_and_rejects_seating_options() {
-    let invocation = FormationCli::try_parse_from(["azami run", "panes"]).unwrap();
-    assert!(matches!(invocation.command, RunSubcommand::Panes));
-    for option in ["--run", "--seat", "--command-id"] {
-        assert!(FormationCli::try_parse_from(["azami run", "panes", option, "value"]).is_err());
+    #[derive(clap::Parser)]
+    struct PaneCli {
+        #[command(subcommand)]
+        command: azami_cli::PaneCommand,
     }
-    let help = FormationCli::try_parse_from(["azami run", "panes", "--help"]).unwrap_err();
+    let invocation = PaneCli::try_parse_from(["azami pane", "list"]).unwrap();
+    assert!(matches!(invocation.command, azami_cli::PaneCommand::List));
+    for option in ["--run", "--seat", "--command-id"] {
+        assert!(PaneCli::try_parse_from(["azami pane", "list", option, "value"]).is_err());
+    }
+    let help = PaneCli::try_parse_from(["azami pane", "list", "--help"])
+        .err()
+        .unwrap();
     assert_eq!(help.kind(), ErrorKind::DisplayHelp);
-    assert!(help.to_string().contains("panes"));
+    assert!(help.to_string().contains("list"));
 }
 
 #[test]
@@ -233,7 +240,7 @@ fn abandon_input_requires_its_own_reasoned_intent() {
 
 #[test]
 fn uncertain_input_abandonment_suggests_read_only_status() {
-    let status = "azami status --run='run-1'";
+    let status = "azami run status --run='run-1'";
     let failure = Failure::RunWrite {
         error: ClientError::OutcomeUnknown,
         subcommand: "abandon-input",
@@ -288,7 +295,7 @@ fn parses_a_single_run_seating_intent_without_raw_observation_arguments() {
 
 #[test]
 fn uncertain_member_writes_offer_read_only_status_for_the_same_member() {
-    let status = "azami status --run='run-1' --as-member='member-1'";
+    let status = "azami run status --run='run-1' --as-member='member-1'";
     for command in ["assign", "report", "close"] {
         for (error, exit_code) in [
             (ClientError::OutcomeUnknown, 9),
@@ -316,7 +323,7 @@ fn uncertain_member_writes_offer_read_only_status_for_the_same_member() {
 #[test]
 fn uncertain_run_end_guides_the_operator_to_status() {
     let command = "azami run end --run='run-1' --command-id='end-1'";
-    let status = "azami status --run='run-1'";
+    let status = "azami run status --run='run-1'";
     let failure = Failure::RunEnd {
         error: ClientError::OutcomeUnknown,
         inspect_command: status.into(),
@@ -351,7 +358,7 @@ fn safe_run_end_retries_preserve_the_original_command_id() {
     ] {
         let failure = Failure::RunEnd {
             error,
-            inspect_command: "azami status --run='run-1'".into(),
+            inspect_command: "azami run status --run='run-1'".into(),
             retry_command: command.into(),
         };
         let report = failure.report();

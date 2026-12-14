@@ -8,7 +8,7 @@
   removing their replaced forms. Verify new paths, ordinary rejection
   without dispatch, argument values, global flags and the `--` terminator;
   update current workflow examples.
-- [ ] 1.2 Require server start/check-ready and worker start; expose hooks
+- [x] 1.2 Require server start/check-ready and worker start; expose hooks
   install/uninstall and remove the replaced action forms. Verify config
   forwarding, startup options, normal missing-action errors, and that
   explicit help starts no service. Update service and hook setup examples.
@@ -25,7 +25,7 @@
 
 ## 2. Update help and deployment consumers
 
-- [ ] 2.1 Render Commands and Advanced from clap metadata with existing
+- [x] 2.1 Render Commands and Advanced from clap metadata with existing
   language selection and fallback. Verify English/Japanese listings,
   usage, and examples expose only supported paths. Check alignment with
   ADR 0009 and CLI conventions; keep domain/formation unchanged.
@@ -36,7 +36,7 @@
   explicit CMD override that includes start using isolated image/Compose
   entry points. Document that startup CMD overrides must supply start;
   retain existing checks.
-- [ ] 2.3 Update .github/workflows/server-image-check.yml and other workflow
+- [x] 2.3 Update .github/workflows/server-image-check.yml and other workflow
   or verification invocations using moved paths. Verify service startup,
   readiness, and shutdown checks still exercise their original contracts;
   document actual executed checks and any unexecuted workflow inspection.
@@ -81,3 +81,19 @@ owns the domain, glossary, Ledger, protocol, and JSON rename.
 That change implements task create/close/cancel/reports. This change owns
 other command rearrangements and verifies those Task operations against
 the integrated help and layout, without duplicating their implementation.
+
+## Noun-switch implementation scope
+
+See [verification.md](verification.md) for the mapping, executed checks and skips.
+
+- 1.1: pane list and run status are implemented; Task operations remain owned
+  by the later rename and their integrated verification is still pending.
+- 1.3: report, inbox and installed hook-receipt entry points are preserved and
+  tested. The --task/post-rename contract check remains pending the rename.
+- 1.4: command strings and parser-tested recovery are updated; codes, exits,
+  retry safety and non-command fields are preserved. Current owning-spec
+  references are aligned; post-rename JSON checks remain integration work.
+- 2.2: Dockerfile, Compose and parser checks are updated. Actual isolated image
+  and Compose execution remains unchecked because no Docker daemon is available.
+- 2.4 remains with the documentation candidate. No README or docs edits were
+  made here. 3.0 remains required before merging this candidate into develop.

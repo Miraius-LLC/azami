@@ -47,21 +47,22 @@ These commands require `dist` 0.33.0 on PATH and generate local YAML only.
 check during plan/build/host; otherwise the required guard makes even a
 stable plan fail. The xtask copies tracked and nonignored source files into
 a temporary directory and removes the setting only from that copy. It
-compares the complete generated workflow plus both overlay steps against
-the real workflow without writing the checkout. Successful `--write` uses
+compares the complete generated workflow with the publication guards and RC
+publication overlay against the real workflow without writing the checkout. Successful `--write` uses
 an atomic replacement of release.yml; failures or interruption during
 generation leave both original files unchanged. Git metadata and ignored
 build products are not copied; symbolic-link inputs are rejected. Run it
 without concurrent source edits.
-The overlay inserts the stable-version guard before dist installation and
-the mandatory full-workflow check after installation, before any host or
-Release creation. Both steps are preserved by regeneration; template drift
+The overlay inserts the stable-or-numbered-RC version guard before dist
+installation and the mandatory full-workflow check after installation, before any host or
+Release creation, and adds RC plan validation and resumable publication.
+All overlay changes are preserved by regeneration; template drift
 fails closed. The normal CI workflow also installs pinned dist and runs the
 same full comparison on the checked-out source.
 Use this check instead of bare `dist generate --mode ci --check`, which
 cannot account for the mandatory overlay. Do not publish regenerated YAML
-that bypasses the guard. The workspace test checks both overlay steps, their ordering, the normal CI
-invocation and the scoped `allow-dirty` setting, so dropping a guard or its
+that bypasses the guard. The workspace tests check the publication guards, RC
+channel handling, ordering, the normal CI invocation and the scoped `allow-dirty` setting, so dropping a guard or its
 verification step fails `mise run check`.
 
 ## v0.0.1 baseline
@@ -119,79 +120,11 @@ publication.
 ## Prepare and publish later releases
 
 For 0.0.3 and later, use [the commit-before-tag procedure](release-candidates.md#prepare-before-tagging)
-for both candidates and stable releases. The older resolver flow below checks
-develop before making a version commit and is not sufficient candidate evidence.
+for both candidates and stable releases. Stable preparation now commits the
+version first and verifies that exact SHA before creating a release tag.
 
-### Earlier resolver procedure
-
-1. On `develop`, prepare and land the version's
-   [release record](#release-records) before running the version
-   command. Copy the reviewed upgrade instructions and user-facing
-   changes from `Unreleased` into that record so they are present in
-   the tagged checkout. Keep the `Unreleased` entries for comparison
-   until publication. Run the usual workspace checks, then run
-   `.config/develop-tools/resolve release release check`. This dispatches
-   the [platform check](../.github/workflows/platform-check.yml) for the
-   current commit on `origin/develop` and waits for Linux and macOS to pass.
-   The release check also compares the public API of `azami-plugin` with
-   the latest stable release tag in the checked commit's history. It skips
-   this comparison when no baseline exists, as for the first release.
-2. Set `version` to the chosen version number without the tag prefix, then run
-   `.config/develop-tools/resolve release release "$version"`. The
-   [release configuration](../.config/develop-tools.json) selects AI-generated
-   notes in English for a public audience. The command makes at most one
-   AI request. If AI is unavailable or its response cannot be used, the
-   configured fallback uses the generated version subsection in
-   `CHANGELOG.md` when `release.changelog` is `git-log`. The command
-   records the fallback reason code in
-   `release-notes-fallback.jsonl` under the common Git directory, available
-   through `git rev-parse --git-common-dir`. If the log cannot be written,
-   the command reports a warning.
-
-   With `release.changelog` set to `git-log`, the command generates a
-   dated version subsection under the month's `## YYYY-MM` heading from
-   commit subjects since the previous release tag. Keep `changelogStamp`
-   disabled in this mode. The command updates the declared Cargo version
-   files, commits the changes, fast-forwards `main`, and creates the
-   annotated tag using the generated notes. Read the local tag annotation
-   with `git tag -l --format='%(contents)' "v$version"` and compare it
-   with the version's release record before pushing the tag. Finalize the
-   annotation locally before publishing.
-3. Confirm that the Azami repository and its Homebrew tap are both public
-   before pushing the release tag. Then run
-   `.config/develop-tools/resolve release release push`. This pushes
-   `develop` and `main`, waits for CI on the `main` release commit, and
-   pushes the tag after CI succeeds. The release workflow publishes GitHub
-   artifact attestations before creating the release. If the checks fail,
-   resolve the issue on `develop` before retrying.
-   After the release and its assets are published, cargo-dist calls the
-   [Homebrew update workflow](../.github/workflows/homebrew-bump.yml).
-   It verifies the stable tag and the published checksums, then writes
-   the archive formula to the tap. If the Azami repository was private
-   when the tag was pushed, the workflow skips the tap update and explains
-   the reason in the job summary. If the tap update fails after publication,
-   select **Re-run failed jobs** in that workflow run. This retries the
-   formula update against the existing release and preserves any archive
-   formula for the same or a newer version.
-4. After the [release workflow](../.github/workflows/release.yml) creates the
-   GitHub Release and uploads its assets, use the version's
-   `docs/release/vX-Y-Z.md` as the main content of the release body. Put a
-   link to the detailed notes at the top. Rewrite repository-relative
-   links and section links as absolute GitHub URLs pinned to the published
-   tag, preserving relevant fragments. The detailed notes URL follows
-   `https://github.com/Miraius-LLC/azami/blob/vX.Y.Z/docs/release/vX-Y-Z.md`.
-   For repository-relative images, including HTML `img` sources, use
-   `https://raw.githubusercontent.com/Miraius-LLC/azami/vX.Y.Z/PATH`
-   with the image's repository path and any existing fragment. Keep cargo-dist's
-   download and installation instructions. Confirm that the tag, release
-   notes, archives, and checksums are publicly accessible, and verify both
-   archive attestations using the commands
-   below. In a follow-up commit on `develop`, add any missing shipped
-   entries to the dated version section of `CHANGELOG.md` and remove those
-   entries from `Unreleased`. Leave entries for future versions in
-   `Unreleased` and keep the published tag at its original commit.
-5. Run the [published Homebrew verification](#verify-homebrew-installation-and-upgrade)
-   after the formula update, and record the result for this version.
+The earlier resolver procedure is preserved only in
+[the historical release guide](https://github.com/Miraius-LLC/azami/blob/12d2e78f62759a8a1f20709c855af105c6a3fd10/docs/release.md#earlier-resolver-procedure).
 
 ## Release assets
 
@@ -244,6 +177,10 @@ options. The Homebrew formula uses the published `.tar.xz` archive and
 its SHA-256 for the selected platform.
 
 ## Verify Homebrew installation and upgrade
+
+Use the getting-started commands for the version being verified. The
+current guide uses v0.0.3; for v0.0.2 installation or upgrade checks, use
+the [v0.0.2 guide](https://github.com/Miraius-LLC/azami/blob/v0.0.2/docs/getting-started.md).
 
 Before publishing, build the candidate archives and their checksum files
 with `dist build --tag <tag> --artifacts=local --target <target>` in a

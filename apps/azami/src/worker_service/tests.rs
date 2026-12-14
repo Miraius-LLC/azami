@@ -749,3 +749,44 @@ fn assert_no_terminal_notices(paths: &Paths) {
         }
     }
 }
+
+#[tokio::test]
+async fn legacy_worker_definition_status_explains_cutover_without_mutation() {
+    let (_temp, paths, plan) = fixture();
+    let _lock = lock(&paths).unwrap();
+    prepare_files(&paths, &plan).unwrap();
+    let current = fs::read_to_string(&paths.plist).unwrap();
+    assert!(current.contains("<string>worker</string><string>start</string>"));
+    let legacy = current.replace(
+        "<string>worker</string><string>start</string>",
+        "<string>worker</string>",
+    );
+    fs::write(&paths.plist, &legacy).unwrap();
+    let mut manifest: Manifest =
+        serde_json::from_slice(&fs::read(paths.manifest()).unwrap()).unwrap();
+    manifest.plist_sha256 = digest(legacy.as_bytes());
+    fs::write(paths.manifest(), serde_json::to_vec(&manifest).unwrap()).unwrap();
+    let manager = FakeManager::default();
+    let error = status(&paths, &manager).await.err().unwrap();
+    assert!(matches!(error, Error::DefinitionConflict));
+    for language in [Language::English, Language::Japanese] {
+        let failure = Failure::Service(Error::DefinitionConflict);
+        let report = failure.terminal_report(language);
+        assert!(report.message.contains("azami worker uninstall"));
+        assert!(report.message.contains("azami worker install"));
+    }
+    assert_eq!(fs::read_to_string(&paths.plist).unwrap(), legacy);
+    assert!(manager.actions.borrow().is_empty());
+}
+
+#[test]
+fn registered_worker_arguments_use_explicit_start() {
+    let (_temp, paths, mut plan) = fixture();
+    plan.config = Some(paths.home.join("worker.toml"));
+    let args = arguments(&paths, &plan).unwrap();
+    let start = args
+        .iter()
+        .position(|arg| arg == &plan.executable.to_string_lossy())
+        .unwrap();
+    assert_eq!(&args[start + 1..start + 4], ["worker", "start", "--config"]);
+}

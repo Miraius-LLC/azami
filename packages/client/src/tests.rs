@@ -1050,7 +1050,7 @@ async fn writes_assignments_reports_and_closure_with_the_original_member_credent
         SubmitReportRequest, SubmitReportResponse,
     };
 
-    let assignment = CreateAssignmentRequest {
+    let task = CreateAssignmentRequest {
         command_id: "assign-fixture".into(),
         run_id: "run-fixture".into(),
         member_id: "assignee".into(),
@@ -1088,7 +1088,7 @@ async fn writes_assignments_reports_and_closure_with_the_original_member_credent
         .route(
             FORMATION_SERVICE_CREATE_ASSIGNMENT_SPEC.procedure,
             post({
-                let expected = assignment.clone();
+                let expected = task.clone();
                 move |headers: HeaderMap, body: Bytes| async move {
                     assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture-member");
                     assert_eq!(
@@ -1162,11 +1162,7 @@ async fn writes_assignments_reports_and_closure_with_the_original_member_credent
     .unwrap();
 
     assert_eq!(
-        client
-            .create_assignment(assignment)
-            .await
-            .unwrap()
-            .assignment_id,
+        client.create_task(task).await.unwrap().assignment_id,
         "assignment-fixture"
     );
     assert_eq!(
@@ -1176,7 +1172,7 @@ async fn writes_assignments_reports_and_closure_with_the_original_member_credent
     let recovered = client.submit_report(lost_report).await.unwrap();
     assert_eq!(recovered.report_id, "recorded-before-restart");
     assert_eq!(lost_report_attempts.load(Ordering::Relaxed), 3);
-    let closed = client.close_assignment(close).await.unwrap();
+    let closed = client.close_task(close).await.unwrap();
     assert_eq!(closed.run_id, "run-fixture");
     assert_eq!(closed.assignment_id, "assignment-fixture");
 }
@@ -1643,7 +1639,7 @@ async fn classifies_run_preconditions_on_all_formation_reads() {
             .await
             .unwrap_err(),
         client
-            .list_assignment_reports(ListAssignmentReportsRequest::default())
+            .list_task_reports(ListAssignmentReportsRequest::default())
             .await
             .unwrap_err(),
     ];
@@ -1861,4 +1857,71 @@ async fn member_pane_inventory_is_capability_gated_without_actor_fallback() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn report_reader_negotiates_once_and_preserves_read_rejections() {
+    use azami_protocol::azami::v1::{
+        FORMATION_SERVICE_LIST_ASSIGNMENT_REPORTS_SPEC, ListAssignmentReportsRequest,
+        ListAssignmentReportsResponse,
+    };
+    let handshakes = Arc::new(AtomicUsize::new(0));
+    let reads = Arc::new(AtomicUsize::new(0));
+    let handshake_calls = Arc::clone(&handshakes);
+    let read_calls = Arc::clone(&reads);
+    let router = Router::new()
+        .route(
+            HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure,
+            post(move || {
+                handshake_calls.fetch_add(1, Ordering::Relaxed);
+                async { handshake_response(1, 1, 1) }
+            }),
+        )
+        .route(
+            FORMATION_SERVICE_LIST_ASSIGNMENT_REPORTS_SPEC.procedure,
+            post(move |headers: HeaderMap| {
+                let call = read_calls.fetch_add(1, Ordering::Relaxed);
+                async move {
+                    assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture-member");
+                    if call < 3 {
+                        Response::builder()
+                            .header(header::CONTENT_TYPE, "application/proto")
+                            .body(Body::from(
+                                ListAssignmentReportsResponse::default().encode_to_vec(),
+                            ))
+                            .unwrap()
+                    } else {
+                        (
+                            StatusCode::BAD_REQUEST,
+                            [(header::CONTENT_TYPE, "application/json")],
+                            r#"{"code":"failed_precondition","message":"run_ended"}"#,
+                        )
+                            .into_response()
+                    }
+                }
+            }),
+        );
+    let server = TestServer::start(router).await;
+    let reader = Client::new(
+        &server.origin,
+        5_000,
+        Credential::Member(SecretString::from("fixture-member")),
+    )
+    .unwrap()
+    .into_report_reader()
+    .await
+    .unwrap();
+    for _ in 0..3 {
+        reader
+            .read(ListAssignmentReportsRequest::default())
+            .await
+            .unwrap();
+    }
+    let error = reader
+        .read(ListAssignmentReportsRequest::default())
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), "run_ended");
+    assert_eq!(handshakes.load(Ordering::Relaxed), 1);
+    assert_eq!(reads.load(Ordering::Relaxed), 4);
 }

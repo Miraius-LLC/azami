@@ -13,9 +13,9 @@ id = 'reviewer'
 ";
 
 #[test]
-fn reads_roles_and_assignment_defaults() {
+fn reads_roles_and_task_defaults() {
     let input = format!(
-        "{VALID}\n[assignment_defaults]\ntouching = ['README.md']\nacceptance = ['Review the draft']\n"
+        "{VALID}\n[task_defaults]\ntouching = ['README.md']\nacceptance = ['Review the draft']\n"
     );
     let definition = FormationDefinition::from_toml(&input).unwrap();
     assert_eq!(definition.id.0, "review");
@@ -23,18 +23,15 @@ fn reads_roles_and_assignment_defaults() {
     assert_eq!(definition.roles.len(), 2);
     assert_eq!(definition.roles[0].id.0, "lead");
     assert_eq!(definition.roles[1].id.0, "reviewer");
-    assert_eq!(definition.assignment_defaults.touching, ["README.md"]);
-    assert_eq!(
-        definition.assignment_defaults.acceptance,
-        ["Review the draft"]
-    );
+    assert_eq!(definition.task_defaults.touching, ["README.md"]);
+    assert_eq!(definition.task_defaults.acceptance, ["Review the draft"]);
 }
 
 #[test]
 fn omitted_defaults_are_empty() {
     let definition = FormationDefinition::from_toml(VALID).unwrap();
-    assert!(definition.assignment_defaults.touching.is_empty());
-    assert!(definition.assignment_defaults.acceptance.is_empty());
+    assert!(definition.task_defaults.touching.is_empty());
+    assert!(definition.task_defaults.acceptance.is_empty());
 }
 
 #[test]
@@ -42,10 +39,7 @@ fn rejects_an_unknown_key_at_each_level() {
     for (input, line) in [
         (format!("extra = true\n{VALID}"), 1),
         (format!("{VALID}extra = true\n"), 10),
-        (
-            format!("{VALID}\n[assignment_defaults]\nextra = true\n"),
-            12,
-        ),
+        (format!("{VALID}\n[task_defaults]\nextra = true\n"), 12),
     ] {
         let error = FormationDefinition::from_toml(&input).unwrap_err();
         assert_eq!((error.line, error.column), (line, 1));
@@ -146,4 +140,25 @@ fn reports_blank_ids_before_an_unknown_coordinator() {
             format!("line {line}, column 6: {message} ID must not be blank"),
         );
     }
+}
+
+#[test]
+fn rejects_legacy_defaults_with_a_position_and_replacement() {
+    let input =
+        format!("{VALID}\n[task_defaults]\ntouching = ['src/']\nacceptance = ['Checks pass']\n");
+    let definition = FormationDefinition::from_toml(&input).unwrap();
+    let encoded = toml::to_string(&definition).unwrap();
+    assert!(encoded.contains("[task_defaults]"));
+    let decoded: FormationDefinition = toml::from_str(&encoded).unwrap();
+    assert_eq!(decoded, definition);
+    let legacy = input.replace("task_defaults", "assignment_defaults");
+    let error = FormationDefinition::from_toml(&legacy).unwrap_err();
+    assert_eq!((error.line, error.column), (11, 2));
+    assert!(
+        error
+            .to_string()
+            .contains("Rename assignment_defaults to task_defaults; keep version = 1")
+    );
+    let both = format!("{input}\n[assignment_defaults]\n");
+    assert!(FormationDefinition::from_toml(&both).is_err());
 }

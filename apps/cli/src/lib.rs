@@ -8,10 +8,13 @@ mod formation;
 pub mod formation_picker;
 mod help;
 mod hook_settings;
+pub mod member_current;
 mod output;
 mod pane_readiness;
 mod presentation;
 mod seating_target;
+pub mod skills;
+pub mod task_wait;
 mod worker_pairing;
 mod worker_running;
 
@@ -23,13 +26,13 @@ use std::{
 
 pub use azami_i18n::Language;
 pub use catalog::product_catalog;
-use clap::{Args, FromArgMatches, Parser, Subcommand};
+use clap::{FromArgMatches, Parser, Subcommand};
 pub use config::{ConfigCommand, LocalConfig, explain_config};
 pub use diagnostics::{Diagnostic, DiagnosticReason, ParseDiagnostic};
 pub use failure::{Failure, FailureReport, ServiceFailure};
 pub use formation::{
-    AssignArgs, AssignmentReportsArgs, CancelArgs, CloseArgs, InboxArgs, MemberArgs, ReportArgs,
-    RunSubcommand, end_run, member_client, operator_client, write_member_status,
+    CancelArgs, CloseArgs, CreateTaskArgs, InboxArgs, MemberArgs, ReportArgs, RunSubcommand,
+    TaskReportsArgs, end_run, list_panes, member_client, operator_client, write_member_status,
     write_run_end_result, write_run_status,
 };
 pub use hook_settings::HookSettingsResult;
@@ -71,109 +74,115 @@ struct Cli {
 
 #[derive(Subcommand)]
 pub enum Command {
-    /// Give a Member work, read its reports, or close an Assignment.
-    #[command(subcommand_negates_reqs = true)]
-    Assign(AssignmentCommand),
-    /// Record progress or a result for an Assignment.
+    /// Discover the current local Member seats.
+    #[command(subcommand)]
+    Member(member_current::MemberCommand),
+    /// Create Tasks, read reports, cancel work, or accept results.
+    #[command(subcommand)]
+    Task(TaskCommand),
+    /// Install, inspect, remove, or read bundled agent skills.
+    #[command(display_order = 105)]
+    Skills {
+        #[command(subcommand)]
+        action: skills::SkillsCommand,
+    },
+    /// Record progress or a result for a Task.
     Report(ReportArgs),
-    /// Read a page of incoming Assignment notices.
+    /// Read a page of incoming Task notices.
     Inbox(InboxArgs),
     /// Run the central server.
+    #[command(display_order = 100)]
     Server {
         /// Read server settings from this TOML file.
         #[arg(long, global = true)]
         config: Option<PathBuf>,
-        /// Override the configured API listener address.
-        #[arg(long)]
-        listen: Option<String>,
-        /// Override the API bind address while preserving the configured port.
-        #[arg(long, conflicts_with = "listen")]
-        bind_address: Option<IpAddr>,
-        /// Check the loopback readiness endpoint and exit.
-        #[arg(long, conflicts_with_all = ["listen", "bind_address"])]
-        check_ready: bool,
         #[command(subcommand)]
-        action: Option<ServerCommand>,
+        action: ServerCommand,
     },
     /// Manage a Run.
     Run {
         #[command(subcommand)]
         action: formation::RunSubcommand,
     },
-    /// Inspect the current state of a Run.
-    Status {
-        /// Select the Run by its ID.
-        #[arg(long)]
-        run: String,
-        /// Select a Member context verified by the local Worker.
-        #[arg(long)]
-        as_member: Option<String>,
+    /// Inspect observed panes.
+    Pane {
+        #[command(subcommand)]
+        action: PaneCommand,
     },
     /// Inspect shared configuration.
+    #[command(display_order = 102)]
     Config {
         #[command(subcommand)]
         action: ConfigCommand,
     },
     /// Run the enrolled Node Worker.
+    #[command(display_order = 101)]
     Worker {
         /// Read Worker deployment settings from this TOML file.
-        #[arg(long = "config", id = "worker_config")]
+        #[arg(long = "config", id = "worker_config", global = true)]
         config: Option<PathBuf>,
         #[command(subcommand)]
-        action: Option<WorkerCommand>,
+        action: WorkerCommand,
     },
-    /// Install local agent integrations.
-    Install {
+    /// Manage local agent receipt hooks.
+    #[command(display_order = 103)]
+    Hooks {
         #[command(subcommand)]
-        target: InstallTarget,
-    },
-    /// Remove local agent integrations.
-    Uninstall {
-        #[command(subcommand)]
-        target: UninstallTarget,
+        action: HooksCommand,
     },
     #[command(name = HOOK_RECEIPT_COMMAND, hide = true)]
     HookReceipt,
 }
 
-#[derive(Args)]
-pub struct AssignmentCommand {
-    #[command(flatten)]
-    pub create: Option<AssignArgs>,
-    #[command(subcommand)]
-    pub action: Option<AssignSubcommand>,
-}
-
 #[derive(Subcommand)]
-pub enum AssignSubcommand {
-    /// Accept the result and close an Assignment.
+pub enum TaskCommand {
+    /// Wait for reports from one or more Tasks.
+    Wait(task_wait::TaskWaitArgs),
+    /// Give a Member a bounded Task.
+    Create(CreateTaskArgs),
+    /// Accept the result and close a Task.
     Close(CloseArgs),
-    /// Cancel an open Assignment and record the reason.
+    /// Cancel an open Task and record the reason.
     Cancel(CancelArgs),
-    /// Read one page of reports for an Assignment.
-    Reports(AssignmentReportsArgs),
+    /// Read one page of reports for a Task.
+    Reports(TaskReportsArgs),
 }
 
 #[derive(Subcommand)]
-pub enum InstallTarget {
+pub enum HooksCommand {
     /// Install delivery receipt hooks for Claude Code and Codex.
-    Hooks,
+    Install,
+    /// Remove Azami delivery receipt hooks for Claude Code and Codex.
+    Uninstall,
 }
 
 #[derive(Subcommand)]
-pub enum UninstallTarget {
-    /// Remove Azami delivery receipt hooks for Claude Code and Codex.
-    Hooks,
+pub enum PaneCommand {
+    /// List observed panes before choosing seats.
+    List,
 }
 
 #[derive(Subcommand)]
 pub enum ServerCommand {
+    /// Run the central server.
+    Start {
+        /// Override the configured API listener address.
+        #[arg(long)]
+        listen: Option<String>,
+        /// Override the bind address while preserving the configured port.
+        #[arg(long, conflicts_with = "listen")]
+        bind_address: Option<IpAddr>,
+    },
+    /// Check the loopback readiness endpoint and exit.
+    CheckReady,
     /// Apply pending ledger migrations using the server's database settings.
     Migrate,
 }
 
 #[derive(Subcommand)]
 pub enum WorkerCommand {
+    /// Run the enrolled Node Worker.
+    Start,
     /// Start the enrolled Worker at login on this Mac.
     #[cfg(target_os = "macos")]
     Install {
@@ -326,23 +335,8 @@ fn leading_language(args: &[OsString]) -> (Result<Option<&OsStr>, Failure>, &[Os
 }
 
 fn validate_command(command: Command) -> Result<Command, Failure> {
-    if matches!(
-        command,
-        Command::Server {
-            check_ready: true,
-            action: Some(ServerCommand::Migrate),
-            ..
-        }
-    ) {
-        return Err(Failure::InvalidMigrationOptions);
-    }
-    if let Command::Assign(AssignmentCommand { create, action }) = &command {
-        if create.is_some() == action.is_some() {
-            return Err(Failure::InvalidArguments);
-        }
-        if let Some(create) = create {
-            create.validate_command_id()?;
-        }
+    if let Command::Task(TaskCommand::Create(create)) = &command {
+        create.validate_command_id()?;
     }
     Ok(command)
 }
@@ -350,9 +344,20 @@ fn validate_command(command: Command) -> Result<Command, Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::{Args, CommandFactory};
 
     #[test]
     fn worker_service_actions_are_platform_scoped_and_keep_enrollment_separate() {
+        assert!(
+            Cli::try_parse_from([
+                "azami",
+                "worker",
+                "start",
+                "--config",
+                "/absolute/worker.toml"
+            ])
+            .is_ok()
+        );
         for action in ["install", "status", "restart", "uninstall"] {
             assert_eq!(
                 Cli::try_parse_from(["azami", "worker", action]).is_ok(),
@@ -366,10 +371,47 @@ mod tests {
     }
 
     #[test]
+    fn task_wait_requires_explicit_actor_and_rejects_invalid_timeout() {
+        assert!(
+            Cli::try_parse_from([
+                "azami",
+                "task",
+                "wait",
+                "task:a",
+                "--run",
+                "run:x",
+                "--as-member",
+                "lead",
+                "--progress"
+            ])
+            .is_ok()
+        );
+        for args in [
+            vec!["azami", "task", "wait"],
+            vec!["azami", "task", "wait", "task:a"],
+            vec![
+                "azami",
+                "task",
+                "wait",
+                "task:a",
+                "--run",
+                "run:x",
+                "--as-member",
+                "lead",
+                "--timeout",
+                "0",
+            ],
+            vec!["azami", "assign", "wait", "task:a"],
+        ] {
+            assert!(Cli::try_parse_from(args).is_err());
+        }
+    }
+
+    #[test]
     fn formation_assignment_commands_keep_raw_binding_out_of_arguments() {
         let cases: &[&[&str]] = &[
             &[
-                "assign",
+                "task",
                 "close",
                 "assignment-1",
                 "--run",
@@ -380,7 +422,8 @@ mod tests {
                 "close-1",
             ],
             &[
-                "assign",
+                "task",
+                "create",
                 "--run",
                 "run-1",
                 "--as-member",
@@ -398,7 +441,7 @@ mod tests {
                 "run-1",
                 "--as-member",
                 "reviewer",
-                "--assignment",
+                "--task",
                 "assignment-1",
                 "--kind",
                 "result",
@@ -412,7 +455,7 @@ mod tests {
                 "--after",
                 "7",
             ],
-            &["status", "--run", "run-1", "--as-member", "reviewer"],
+            &["run", "status", "--run", "run-1", "--as-member", "reviewer"],
         ];
         for args in cases {
             let argv = std::iter::once("azami").chain(args.iter().copied());
@@ -424,13 +467,74 @@ mod tests {
     }
 
     #[test]
+    fn introductory_examples_follow_setup_order_and_parse_without_dispatch() {
+        for language in [Language::English, Language::Japanese] {
+            let text = crate::catalog::cached_product_catalog(language)
+                .unwrap()
+                .render("cli-example", &[])
+                .unwrap();
+            let commands: Vec<_> = text
+                .lines()
+                .map(str::trim)
+                .filter(|line| line.starts_with("azami "))
+                .collect();
+            assert_eq!(
+                commands,
+                [
+                    "azami server start --help",
+                    "azami worker pairing --help",
+                    "azami worker join --help",
+                    "azami worker start --help",
+                    "azami pane list --help",
+                    "azami run start --help",
+                    "azami task create --help",
+                ]
+            );
+            for command in commands {
+                let error = Cli::try_parse_from(command.split_whitespace())
+                    .err()
+                    .unwrap();
+                assert_eq!(
+                    error.kind(),
+                    clap::error::ErrorKind::DisplayHelp,
+                    "{command}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn obsolete_assignment_commands_and_option_are_rejected() {
+        for action in ["create", "close", "cancel", "reports"] {
+            assert!(Cli::try_parse_from(["azami", "assign", action]).is_err());
+        }
+        let prefix = [
+            "azami",
+            "report",
+            "--run",
+            "run:old",
+            "--as-member",
+            "member",
+            "--kind",
+            "result",
+        ];
+        assert!(
+            Cli::try_parse_from(prefix.into_iter().chain(["--assignment", "assignment:old"]))
+                .is_err()
+        );
+        assert!(
+            Cli::try_parse_from(prefix.into_iter().chain(["--task", "assignment:old"])).is_ok()
+        );
+    }
+
+    #[test]
     fn assignment_creation_group_covers_every_creation_argument() {
         use std::collections::BTreeSet;
 
-        let command = AssignArgs::augment_args(clap::Command::new("assign"));
+        let command = CreateTaskArgs::augment_args(clap::Command::new("task create"));
         let group = command
             .get_groups()
-            .find(|group| Some(group.get_id().clone()) == AssignArgs::group_id())
+            .find(|group| Some(group.get_id().clone()) == CreateTaskArgs::group_id())
             .unwrap();
         assert_eq!(
             group.get_args().collect::<BTreeSet<_>>(),
@@ -440,55 +544,22 @@ mod tests {
 
     #[test]
     fn assignment_cli_routes_only_one_intent() {
-        let close = [
-            "close",
-            "assignment-1",
-            "--run",
-            "run-1",
-            "--as-member",
-            "lead",
-        ];
-        let create = [
-            "--run",
-            "run-1",
-            "--as-member",
-            "lead",
-            "--member",
-            "reviewer",
-            "--summary",
-            "Review",
-            "--acceptance",
-            "Pass",
-        ];
-        for (prefix, args) in [
-            (&["azami", "--json", "assign"][..], &close[..]),
-            (&["azami", "assign", "--json"][..], &close[..]),
-            (&["azami", "assign"][..], &create[..]),
+        for action in ["create", "close", "cancel", "reports"] {
+            let mut root = Cli::command();
+            let task = root.find_subcommand_mut("task").unwrap();
+            assert!(task.find_subcommand(action).is_some());
+        }
+        for args in [
+            vec!["azami", "assign"],
+            vec!["azami", "task"],
+            vec!["azami", "task", "create", "close"],
         ] {
-            let invocation = Cli::try_parse_from(prefix.iter().chain(args).copied()).unwrap();
-            let Command::Assign(AssignmentCommand { create, action }) = invocation.command else {
-                panic!("expected assign for {prefix:?} {args:?}");
-            };
-            assert_ne!(
-                create.is_some(),
-                action.is_some(),
-                "{prefix:?} {args:?}, create={}, close={}",
-                create.is_some(),
-                action.is_some()
+            assert!(
+                parse_invocation(args.into_iter().map(OsString::from).collect())
+                    .command
+                    .is_err()
             );
         }
-        let mixed = ["azami", "assign"]
-            .into_iter()
-            .chain(create)
-            .chain(close)
-            .map(OsString::from)
-            .collect();
-        assert!(parse_invocation(mixed).command.is_err());
-        let empty = ["azami", "assign"]
-            .into_iter()
-            .map(OsString::from)
-            .collect();
-        assert!(parse_invocation(empty).command.is_err());
         for args in [
             &[
                 "close",
@@ -498,10 +569,11 @@ mod tests {
                 "--as-member",
                 "lead",
             ][..],
-            &["assign", "close", "--run", "run-1", "--as-member", "lead"][..],
-            &["assign", "--run", "run-1", "--as-member", "lead"][..],
+            &["task", "close", "--run", "run-1", "--as-member", "lead"][..],
+            &["task", "create", "--run", "run-1", "--as-member", "lead"][..],
             &[
-                "assign",
+                "task",
+                "create",
                 "--summary",
                 "Review",
                 "close",
@@ -658,5 +730,161 @@ mod receipt_hook_input_tests {
         );
         assert!(read_hook_submission(json.replace("observed", " ").as_bytes()).is_none());
         assert!(read_hook_submission(&b"not json"[..]).is_none());
+    }
+}
+
+#[cfg(test)]
+mod noun_command_tests {
+    use super::*;
+    use clap::{CommandFactory, error::ErrorKind};
+
+    #[test]
+    fn moved_paths_require_actions_and_preserve_global_flags_and_values() {
+        Cli::command().debug_assert();
+        for args in [
+            vec!["pane", "list"],
+            vec![
+                "run",
+                "status",
+                "--run",
+                "run:fixture",
+                "--as-member",
+                "member:fixture",
+            ],
+            vec!["server", "start", "--bind-address", "0.0.0.0"],
+            vec![
+                "server",
+                "--config",
+                "with spaces.toml",
+                "start",
+                "--listen",
+                "127.0.0.1:7420",
+            ],
+            vec!["server", "check-ready", "--config", "with spaces.toml"],
+            vec!["server", "migrate", "--config", "with spaces.toml"],
+            vec!["worker", "start", "--config", "with spaces.toml"],
+            vec!["worker", "join", "--", "https://example.test"],
+            vec!["hooks", "install"],
+            vec!["hooks", "uninstall"],
+            vec!["inbox", "--run", "fixture", "--as-member", "fixture"],
+            vec![
+                "report",
+                "--run",
+                "fixture",
+                "--as-member",
+                "fixture",
+                "--task",
+                "fixture",
+                "--kind",
+                "result",
+            ],
+            vec!["hook-receipt"],
+        ] {
+            for language in ["en", "ja"] {
+                let argv = ["azami", "--lang", language, "--json"]
+                    .into_iter()
+                    .chain(args.iter().copied());
+                assert!(Cli::try_parse_from(argv).is_ok(), "{args:?}");
+            }
+        }
+        for args in [
+            vec!["status", "--run", "fixture"],
+            vec!["run", "panes"],
+            vec!["server"],
+            vec!["server", "--check-ready"],
+            vec!["server", "--listen", "127.0.0.1:7420"],
+            vec!["worker"],
+            vec!["install", "hooks"],
+            vec!["uninstall", "hooks"],
+            vec!["server", "check-ready", "--listen", "127.0.0.1:7420"],
+            vec!["server", "migrate", "--bind-address", "0.0.0.0"],
+            vec!["server", "start", "--", "--json"],
+        ] {
+            let error = Cli::try_parse_from(["azami"].into_iter().chain(args.iter().copied()))
+                .err()
+                .expect("old/invalid path rejected");
+            assert_ne!(error.kind(), ErrorKind::DisplayHelp, "{args:?}");
+        }
+    }
+
+    #[test]
+    fn help_groups_preparation_without_exposing_removed_paths() {
+        for language in [Language::English, Language::Japanese] {
+            let mut root = help::command(language);
+            let text = root.render_help().to_string();
+            let advanced = if language == Language::English {
+                "Advanced:"
+            } else {
+                "詳細設定:"
+            };
+            let (routine, preparation) = text.split_once(advanced).unwrap();
+            for command in ["run", "pane", "task", "report", "inbox"] {
+                assert!(
+                    routine
+                        .lines()
+                        .any(|line| line.trim_start().starts_with(&format!("{command} "))),
+                    "{text}"
+                );
+            }
+            for command in ["server", "worker", "hooks", "config"] {
+                assert!(
+                    preparation
+                        .lines()
+                        .any(|line| line.trim_start().starts_with(&format!("{command} "))),
+                    "{text}"
+                );
+            }
+            for command in ["status", "install", "uninstall", "formation"] {
+                assert!(
+                    !text
+                        .lines()
+                        .any(|line| line.trim_start().starts_with(&format!("{command} "))),
+                    "{text}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn container_entrypoint_cmd_and_probe_parse_without_dispatch() {
+        let dockerfile = include_str!("../../azami/Dockerfile");
+        let instruction = |prefix: &str| -> Vec<String> {
+            serde_json::from_str(
+                dockerfile
+                    .lines()
+                    .find_map(|line| line.strip_prefix(prefix))
+                    .unwrap(),
+            )
+            .unwrap()
+        };
+        // The context has no Git metadata; without these the build is "unknown".
+        let (before_build, _) = dockerfile.split_once("RUN cargo build").unwrap();
+        for input in ["AZAMI_BUILD_COMMIT", "AZAMI_BUILD_SOURCE_STATE"] {
+            assert!(before_build.contains(&format!("ARG {input}\n")), "{input}");
+        }
+        let entry = instruction("ENTRYPOINT ");
+        assert_eq!(entry, ["azami", "server"]);
+        let default = instruction("CMD ");
+        for cmd in [
+            default,
+            vec!["migrate".into()],
+            vec!["check-ready".into()],
+            vec!["start".into(), "--listen".into(), "0.0.0.0:8320".into()],
+        ] {
+            assert!(Cli::try_parse_from(entry.iter().cloned().chain(cmd)).is_ok());
+        }
+        let compose = include_str!("../../../deploy/compose.yaml");
+        let probe: Vec<String> = serde_json::from_str(
+            compose
+                .lines()
+                .find_map(|line| line.trim().strip_prefix("test: "))
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(probe[0], "CMD");
+        assert!(Cli::try_parse_from(&probe[1..]).is_ok());
+        let workflow = include_str!("../../../.github/workflows/server-image-check.yml");
+        assert!(workflow.contains("docker exec azami-smoke-api azami server check-ready"));
+        assert!(!workflow.contains("--check-ready"));
     }
 }

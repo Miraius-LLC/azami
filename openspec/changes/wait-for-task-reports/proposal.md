@@ -14,8 +14,10 @@ and identify the reporting Member so the coordinator can act immediately.
   Result, without waiting for other targets. Return its Task, Member,
   and Report IDs plus the remaining Task IDs as unconfirmed.
   Read Report bodies separately with `task reports`.
-- Reuse existing paginated Report reads and read-only retries. Progress
-  does not satisfy the wait, and waiting never closes or cancels work.
+- Reuse existing paginated Report reads and read-only retries. By default only
+  Result satisfies wait; optional --progress also returns on unseen progress.
+  Return a resumable --after cursor and latest observed progress metadata per
+  Task, without bodies. Waiting never closes or cancels work.
 - Space unsuccessful polls within the overall deadline and prevent one
   large Report history from indefinitely delaying other targets.
 - On timeout, state that no Result was observed before the deadline and

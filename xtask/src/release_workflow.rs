@@ -3,7 +3,6 @@ use std::{fs, io::Write, path::Path};
 
 const CHECK: &str = include_str!("../release/check-step.yml");
 const CANDIDATE: &str = include_str!("../release/candidate-step.yml");
-
 const GUARD: &str = include_str!("../release/guard-step.yml");
 
 #[derive(Debug, thiserror::Error)]
@@ -23,10 +22,9 @@ pub enum Error {
 }
 
 fn guarded(source: &str) -> Result<String, Error> {
-    let plan = source
+    let (plan, _) = source
         .split_once("  build-local-artifacts:")
-        .ok_or(Error::Template)?
-        .0;
+        .ok_or(Error::Template)?;
     let anchor = "      - name: Install dist\n";
     if plan.matches(anchor).count() != 1 || source.contains(GUARD) {
         return Err(Error::Template);
@@ -35,10 +33,9 @@ fn guarded(source: &str) -> Result<String, Error> {
     if plan.matches(check_anchor).count() != 1 || source.contains(CHECK) {
         return Err(Error::Template);
     }
-    let source = source
+    let mut source = source
         .replacen(anchor, &format!("{GUARD}{anchor}"), 1)
         .replacen(check_anchor, &format!("{CHECK}{check_anchor}"), 1);
-    let mut source = source;
     for (old, new) in [
         (
             "(!github.event.pull_request && format('host",
@@ -58,7 +55,11 @@ fn guarded(source: &str) -> Result<String, Error> {
         ),
         (
             "  custom-homebrew-bump:",
-            "CANDIDATE_ANCHOR  custom-homebrew-bump:",
+            &format!("{CANDIDATE}\n  custom-homebrew-bump:"),
+        ),
+        (
+            "|| 'plan' }} --output-format=json > plan-dist-manifest.json",
+            "|| (!github.event.pull_request && format('plan --tag={0}', github.ref_name)) || 'plan' }} --output-format=json > plan-dist-manifest.json",
         ),
     ] {
         if source.matches(old).count() != 1 {
@@ -66,8 +67,7 @@ fn guarded(source: &str) -> Result<String, Error> {
         }
         source = source.replacen(old, new, 1);
     }
-    source = source.replace("|| 'plan' }} --output-format=json > plan-dist-manifest.json", "|| (!github.event.pull_request && format('plan --tag={0}', github.ref_name)) || 'plan' }} --output-format=json > plan-dist-manifest.json");
-    Ok(source.replace("CANDIDATE_ANCHOR", &format!("{CANDIDATE}\n")))
+    Ok(source)
 }
 
 pub fn run(root: &Path, write: bool) -> Result<(), Error> {

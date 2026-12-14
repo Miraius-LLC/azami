@@ -14,14 +14,14 @@ Phase 1 because they cannot be reconstructed after the fact.
 
 A Worker is a thin daemon on a Node. It observes terminal panes,
 accepts Deliveries from the server, and returns Receipts. The server owns
-the Ledger, Assignments, and wake decisions. Heartbeats and Lease expiry
+the Ledger, Tasks, and wake decisions. Heartbeats and Lease expiry
 support liveness detection. A planned Watchdog plugin owns deeper diagnosis
 and recovery policy.
 
 Workers connect outbound to the server. Deliveries arrive on a Connect
 server stream. Workers send receipts and observations via unary calls and
 reconcile interrupted deliveries on reconnect. The server serializes
-writes per assignment. A client-chosen command ID provides idempotency.
+writes per task. A client-chosen command ID provides idempotency.
 Clients omit the ledger revision.
 
 Record each delivery stage with its source:
@@ -53,7 +53,7 @@ for migration and readiness checks.
 - **Delivery.** After a Worker subscribes in a new connection generation
   and verifies the destination, the server scans for fenced offers from
   earlier generations. It can offer the same Delivery again if the
-  Assignment remains open at the same binding and the Ledger contains
+  Task remains open at the same binding and the Ledger contains
   no input admission, Receipt, or deferral for that Delivery. The
   previous generation can no longer obtain input admission for the
   replaced offer. [Recovery](../../openspec/changes/add-message-delivery/specs/message-delivery/spec.md#scenario-recover-an-offer-after-replacing-the-server)
@@ -99,14 +99,16 @@ availability.
    `event_id`, a global sequence number, `run_id`, `assignment_id`, type,
    `schema_version`, `occurred_at` from the server clock, `source_at` from
    the source clock, actor (Member, Role, and agent session identifiers),
-   `node_id`, `command_id`, and `causation_id`.
+   `node_id`, `command_id`, and `causation_id`. The stored
+   `assignment_id` names an Azami Task; this storage contract is unchanged
+   by the CLI rename to `task_id`.
    In Phase 1 the actor fields describe a Member. In v0.0.2, Run start,
    Run end, and seating Events use a tagged identity in the envelope's
    actor field. The `operator` variant carries `operator_id`, the stable
    identity resolved through client authentication. The `member` variant
    carries the current coordinator's Member, Role, and agent session
    identifiers. Client credentials stay out of the Ledger.
-2. **Assignment transitions.** Record every transition as an event,
+2. **Task transitions.** Record every transition as an event,
    including creation, delivery, acknowledgment, reporting, review,
    and closure. Calculate wait times from these events.
 3. **Delivery receipts.** Retain all three stages and the source of each.
@@ -128,7 +130,7 @@ availability.
    when all values are unknown.
 9. **Content and retention.** Keep Message and report bodies in a separate
    content table with a digest, redaction state, and retention class.
-   Bodies may expire under their retention policy. Run and Assignment
+   Bodies may expire under their retention policy. Run and Task
    metadata are retained indefinitely. In v0.0.2, the `report` content class
    expires 30 days after the server-recorded Event time, including bodies
    already stored. SQLite and PostgreSQL stop returning the body at that
@@ -171,7 +173,7 @@ direct App Server connection.
   An event log also preserves the transitions needed for wait times,
   diagnosis, and rebuilding projections.
 - **Require a global drain for updates.** A drain avoids overlap during
-  replacement but makes maintenance depend on every active assignment.
+  replacement but makes maintenance depend on every active task.
   Ledger-backed reconciliation supports replacement during active work.
 - **Use a single failure code.** A single code simplifies the result
   format. Distinct codes let callers retry capacity or timeout

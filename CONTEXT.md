@@ -10,7 +10,7 @@ The terms under **Avoid** can have other meanings in their own contexts.
 
   **Avoid** team instance, swarm, or crew as names for a Formation.
 - **Run** is one execution of a Formation. It tracks the Members and
-  Assignments involved in that execution.
+  Tasks involved in that execution.
 
   **Avoid** Formation instance, session, or job as names for a Run.
 - **Operator** is the person who owns a Run. The Operator acts in a
@@ -33,18 +33,23 @@ The terms under **Avoid** can have other meanings in their own contexts.
   an existing Run. The picker edits a draft before confirmation. A submitted
   plan carries the expected seating-plan revision and the affected
   pane-to-session binding revisions. The **seating-plan revision** changes
-  when seating changes or the set of open Assignments for an affected
+  when seating changes or the set of open Tasks for an affected
   Member changes.
 - **Reseat** moves the same Member to another Role within a Run. **Role
-  transfer** gives the same Role to a new Member. **Assignment handover**
-  moves an open Assignment to the successor while preserving its identity
+  transfer** gives the same Role to a new Member. **Task handover**
+  moves an open Task to the successor while preserving its identity
   and history. A Role transfer records a handover for each affected open
-  Assignment.
-- **Assignment** is a bounded unit of work given to a Member in a Run. Its
+  Task.
+- **Task** is a bounded unit of work given to a Member in a Run. Its
   scope limits the work, and its acceptance criteria define what counts as
   complete.
 
-  **Avoid** task, ticket, or job as names for an Assignment.
+  **Avoid** Assignment, ticket, or job as names for a Task.
+
+  In agent-facing guidance, use **Azami Task** to distinguish this work
+  from Codex or Claude Code runtime tasks. Legacy assignment names remain
+  only in frozen storage/protocol contracts and historical content; existing
+  IDs retain their values, while new Task IDs use `task:`.
 - **Message** is a unit of communication sent to a recipient in a Run.
 
   **Avoid** payload, prompt, or delivery as names for a Message.
@@ -89,8 +94,8 @@ The terms under **Avoid** can have other meanings in their own contexts.
 - **Communication language** governs shared Formation communication.
   The **Run communication tag** records that setting at Run start.
 - **Member guidance** is Azami-authored text such as seating acknowledgments
-  and Assignment instructions. The Worker renders the native Assignment
-  header in its presentation language and preserves the submitted Assignment
+  and Task instructions. The Worker renders the native Task
+  header in its presentation language and preserves the submitted Task
   body.
 - **Artifact language** is the repository policy for code, comments,
   documentation, and commit messages.
@@ -122,7 +127,7 @@ The terms under **Avoid** can have other meanings in their own contexts.
   explicitly. The admission can still require reconciliation after expiry.
 
   **Avoid** permanent lock or session as names for a Lease.
-- **Event** is an immutable record of a fact, such as an Assignment transition
+- **Event** is an immutable record of a fact, such as a Task transition
   or a change in the Member occupying a Role.
 
   **Avoid** command, message, or log line as names for an Event.
@@ -130,13 +135,13 @@ The terms under **Avoid** can have other meanings in their own contexts.
   for work state.
 
   **Avoid** transcript or current-state table as names for the Ledger.
-- **Report** records progress or a result for an Assignment. The Run
+- **Report** records progress or a result for a Task. The Run
   retains its identity, kind, and author in the Ledger. Report text is
   stored separately. The
   [Ledger retention policy](docs/adr/0004-delivery-and-state.md#phase-1-ledger-data)
   defines when the body expires and which facts remain.
 - **Projection** is a view derived from Events, such as the current status of
-  an Assignment. Azami can rebuild a Projection from the Ledger.
+  a Task. Azami can rebuild a Projection from the Ledger.
 
   **Avoid** source of truth, event log, or cache as names for a Projection.
 

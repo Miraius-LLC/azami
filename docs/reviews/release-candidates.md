@@ -54,3 +54,18 @@ Stable image behavior is retained rather than claiming new registry immutability
 Final workspace check: `mise run check` exited 0; strict OpenSpec validation
 passed all 42 items. `git diff --check` passed. PostgreSQL and release acceptance
 checks above remain unexecuted; the full check does not supply that evidence.
+
+## Final integration review
+
+Merged image identity and noun-command changes from be4bf33. Resolved only
+CHANGELOG overlap by retaining both additions and the current RC guard wording.
+The current release guide now links to historical instructions rather than
+presenting the old flow as a parallel procedure. Stable preparation explicitly
+requires a committed version and matching-SHA verification before tagging.
+All workflow overlay substitutions verify one matching target; source length
+remains 301 lines. Full regeneration comparison and nine offline publication
+fixtures passed after the merge. OpenSpec strict validation passed 42 items.
+
+Final merged workspace check: `mise run check` exited 0; Summary [  16.489s] 731 tests run: 731 passed, 36 skipped.
+No workflow, publication, image build or push was executed. Previously recorded
+release acceptance checks remain unexecuted.

@@ -1,6 +1,6 @@
 use azami_formation::{
-    Assignment, AssignmentId, FormationDefinition, MemberId, ReplayError, Report, ReportId,
-    ReportKind, RoleId, Run, RunEvent, RunId, RunStart, RunTransition, TransitionError,
+    FormationDefinition, MemberId, ReplayError, Report, ReportId, ReportKind, RoleId, Run,
+    RunEvent, RunId, RunStart, RunTransition, Task, TaskId, TransitionError,
 };
 use proptest::prelude::*;
 
@@ -8,9 +8,9 @@ fn member(id: &str) -> MemberId {
     MemberId(id.into())
 }
 
-fn work(acceptance: &[&str]) -> Assignment {
-    Assignment {
-        id: AssignmentId("docs".into()),
+fn work(acceptance: &[&str]) -> Task {
+    Task {
+        id: TaskId("docs".into()),
         member: member("writer"),
         summary: "Read the guide".into(),
         touching: vec![],
@@ -61,22 +61,22 @@ id = "writer"
 }
 
 fn issue(by: &str, acceptance: &[&str]) -> RunEvent {
-    event(RunTransition::IssueAssignment {
+    event(RunTransition::IssueTask {
         by: member(by),
-        assignment: work(acceptance),
+        task: work(acceptance),
     })
 }
 
 fn acknowledge(by: &str) -> RunEvent {
-    event(RunTransition::AcknowledgeAssignment {
+    event(RunTransition::AcknowledgeTask {
         by: member(by),
-        assignment: work(&[]).id,
+        task: work(&[]).id,
     })
 }
 
 fn report(kind: ReportKind, id: &str) -> RunEvent {
     event(RunTransition::RecordReport {
-        assignment: work(&[]).id,
+        task: work(&[]).id,
         report: Report {
             by: member("writer"),
             id: ReportId(id.into()),
@@ -86,9 +86,9 @@ fn report(kind: ReportKind, id: &str) -> RunEvent {
 }
 
 fn close(by: &str) -> RunEvent {
-    event(RunTransition::CloseAssignment {
+    event(RunTransition::CloseTask {
         by: member(by),
-        assignment: work(&[]).id,
+        task: work(&[]).id,
     })
 }
 
@@ -143,8 +143,8 @@ fn rebuilds_seating_assignment_and_reports_from_ordered_events() {
         events.push(next);
     }
     let id = work(&[]).id;
-    let open = run.assignment(&id).unwrap();
-    assert!(open.assignment().touching.is_empty());
+    let open = run.task(&id).unwrap();
+    assert!(open.task().touching.is_empty());
     assert!(open.is_acknowledged());
     assert!(!open.is_closed());
     assert_eq!(open.reports().len(), 2);
@@ -154,7 +154,7 @@ fn rebuilds_seating_assignment_and_reports_from_ordered_events() {
     run.apply(&closed).unwrap();
     events.push(closed);
     assert_eq!(run, Run::replay(&events).unwrap());
-    let closed = run.assignment(&id).unwrap();
+    let closed = run.task(&id).unwrap();
     assert!(closed.is_closed());
     assert_eq!(closed.reports()[1].id, ReportId("result".into()));
 }
@@ -172,18 +172,12 @@ fn rejects_invalid_events_without_changing_the_projection() {
             issue("writer", &["Read the guide"]),
             TransitionError::CoordinatorRequired,
         ),
+        (issue("coordinator", &[]), TransitionError::InvalidTask),
+        (issue("coordinator", &["   "]), TransitionError::InvalidTask),
         (
-            issue("coordinator", &[]),
-            TransitionError::InvalidAssignment,
-        ),
-        (
-            issue("coordinator", &["   "]),
-            TransitionError::InvalidAssignment,
-        ),
-        (
-            event(RunTransition::IssueAssignment {
+            event(RunTransition::IssueTask {
                 by: member("coordinator"),
-                assignment: unseated_target,
+                task: unseated_target,
             }),
             TransitionError::MemberNotSeated,
         ),
@@ -199,10 +193,7 @@ fn rejects_invalid_events_without_changing_the_projection() {
     let issued = issue("coordinator", &["Read the guide"]);
     run.apply(&issued).unwrap();
     let before = run.clone();
-    assert_eq!(
-        run.apply(&issued),
-        Err(TransitionError::DuplicateAssignment)
-    );
+    assert_eq!(run.apply(&issued), Err(TransitionError::DuplicateTask));
     assert_eq!(
         run.apply(&acknowledge("coordinator")),
         Err(TransitionError::AssigneeRequired)
@@ -230,7 +221,7 @@ fn rejects_invalid_events_without_changing_the_projection() {
     run.apply(&close("coordinator")).unwrap();
     assert_eq!(
         run.apply(&report(ReportKind::Progress, "late")),
-        Err(TransitionError::AssignmentClosed)
+        Err(TransitionError::TaskClosed)
     );
 }
 
@@ -264,7 +255,7 @@ fn replay_rejects_an_empty_or_invalid_history_at_the_first_error() {
         Run::replay(&events),
         Err(ReplayError::InvalidEvent {
             index: 3,
-            source: TransitionError::UnknownAssignment,
+            source: TransitionError::UnknownTask,
         }),
     );
 }
@@ -304,18 +295,18 @@ fn handover_preserves_reports_and_requires_the_coordinator_and_successor() {
     }
 
     let transfer = |by, successor| {
-        event(RunTransition::HandoverAssignment {
+        event(RunTransition::HandoverTask {
             by: member(by),
-            assignment: id.clone(),
+            task: id.clone(),
             successor: member(successor),
         })
     };
-    let ack_successor = event(RunTransition::AcknowledgeAssignment {
+    let ack_successor = event(RunTransition::AcknowledgeTask {
         by: member("successor"),
-        assignment: id.clone(),
+        task: id.clone(),
     });
     let successor_result = event(RunTransition::RecordReport {
-        assignment: id.clone(),
+        task: id.clone(),
         report: Report {
             id: ReportId("result".into()),
             by: member("successor"),
@@ -346,9 +337,9 @@ fn handover_preserves_reports_and_requires_the_coordinator_and_successor() {
     let handover = transfer("coordinator", "successor");
     run.apply(&handover).unwrap();
     events.push(handover);
-    let state = run.assignment(&id).unwrap();
-    assert_eq!(state.assignment().id, id);
-    assert_eq!(state.assignment().member, member("successor"));
+    let state = run.task(&id).unwrap();
+    assert_eq!(state.task().id, id);
+    assert_eq!(state.task().member, member("successor"));
     assert!(!state.is_acknowledged());
     assert_eq!(state.reports()[0].by, member("writer"));
 
@@ -357,14 +348,14 @@ fn handover_preserves_reports_and_requires_the_coordinator_and_successor() {
         run.apply(&next).unwrap();
         events.push(next);
     }
-    let state = run.assignment(&id).unwrap();
+    let state = run.task(&id).unwrap();
     assert_eq!(state.reports()[1].by, member("successor"));
     assert!(state.is_acknowledged());
     assert!(state.is_closed());
     assert_eq!(run, Run::replay(&events).unwrap());
     assert_eq!(
         run.apply(&transfer("coordinator", "successor")),
-        Err(TransitionError::AssignmentClosed),
+        Err(TransitionError::TaskClosed),
     );
 }
 
@@ -373,25 +364,19 @@ fn replay_preserves_read_only_and_editable_scope() {
     let mut events = history();
     let read_only = work(&["Read the guide"]);
     let mut editable = read_only.clone();
-    editable.id = AssignmentId("edit-docs".into());
+    editable.id = TaskId("edit-docs".into());
     editable.touching = vec!["README.md".into()];
-    for assignment in [&read_only, &editable] {
-        events.push(event(RunTransition::IssueAssignment {
+    for task in [&read_only, &editable] {
+        events.push(event(RunTransition::IssueTask {
             by: member("coordinator"),
-            assignment: assignment.clone(),
+            task: task.clone(),
         }));
     }
 
     let run = Run::replay(&events).unwrap();
-    assert!(
-        run.assignment(&read_only.id)
-            .unwrap()
-            .assignment()
-            .touching
-            .is_empty()
-    );
+    assert!(run.task(&read_only.id).unwrap().task().touching.is_empty());
     assert_eq!(
-        run.assignment(&editable.id).unwrap().assignment().touching,
+        run.task(&editable.id).unwrap().task().touching,
         ["README.md"],
     );
 }

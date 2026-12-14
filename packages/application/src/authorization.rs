@@ -1,7 +1,7 @@
 //! Shared authorization for authenticated Formation operations.
 
 use azami_formation::{
-    AssignmentId, FormationId, MemberId, RoleId, Run, RunId, SeatBinding, SeatingActor,
+    FormationId, MemberId, RoleId, Run, RunId, SeatBinding, SeatingActor, TaskId,
 };
 use thiserror::Error;
 
@@ -26,11 +26,11 @@ pub enum RunIntent<'a> {
     Status,
     ReadLateDeliveryReceipts,
     Inbox { recipient: &'a MemberId },
-    Assign { assignee: &'a MemberId },
-    Report { assignment: &'a AssignmentId },
-    CloseAssignment,
-    CancelAssignment,
-    ReadReports { assignment: &'a AssignmentId },
+    CreateTask { assignee: &'a MemberId },
+    Report { task: &'a TaskId },
+    CloseTask,
+    CancelTask,
+    ReadReports { task: &'a TaskId },
     Seat,
     End,
 }
@@ -113,23 +113,23 @@ impl RunPrincipal {
             RunIntent::Inbox { recipient } => {
                 matches!(&actor, SeatingActor::Member { member, .. } if member == recipient)
             }
-            RunIntent::Assign { assignee } => {
+            RunIntent::CreateTask { assignee } => {
                 coordinator
                     && run
                         .member_role(assignee)
                         .and_then(|role| run.occupant(role))
                         == Some(assignee)
             }
-            RunIntent::Report { assignment } | RunIntent::ReadReports { assignment } => {
-                run.assignment(assignment).is_some_and(|state| {
+            RunIntent::Report { task } | RunIntent::ReadReports { task } => {
+                run.task(task).is_some_and(|state| {
                     matches!(&actor, SeatingActor::Member { member, .. }
-                        if &state.assignment().member == member)
+                        if &state.task().member == member)
                         || (matches!(intent, RunIntent::ReadReports { .. })
                             && (coordinator || matches!(&actor, SeatingActor::Operator { .. })))
                 })
             }
-            RunIntent::CloseAssignment => coordinator,
-            RunIntent::Seat | RunIntent::End | RunIntent::CancelAssignment => {
+            RunIntent::CloseTask => coordinator,
+            RunIntent::Seat | RunIntent::End | RunIntent::CancelTask => {
                 coordinator || matches!(&actor, SeatingActor::Operator { .. })
             }
         };

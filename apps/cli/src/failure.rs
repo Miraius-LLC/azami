@@ -13,12 +13,26 @@ use crate::output::product_message;
 #[error("{}", self.report().message)]
 pub enum Failure {
     Service(ServiceFailure),
+    TaskWaitTimeout {
+        command: String,
+    },
+    TaskWaitInterrupted,
+    TaskWaitReportsRead {
+        error: ClientError,
+        command: String,
+    },
+    TaskWaitContext {
+        error: Box<Failure>,
+        observed_progress: Vec<crate::task_wait::TaskProgress>,
+        next_cursor: String,
+    },
+    Skills(#[from] crate::skills::SkillsError),
     InvalidArguments,
     ParseArguments(Box<crate::ParseDiagnostic>),
     MissingOperatorCredential,
-    InvalidMigrationOptions,
-    InvalidAssignmentCommandId,
+    InvalidTaskCommandId,
     FormationFile(#[source] std::io::Error),
+    InvalidFormation(#[source] azami_formation::FormationParseError),
     ReportInput,
     InboxRead {
         error: ClientError,
@@ -28,7 +42,7 @@ pub enum Failure {
         delivery_id: String,
         inspect_command: String,
     },
-    AssignmentReportsRead {
+    TaskReportsRead {
         error: ClientError,
         command: String,
     },
@@ -133,6 +147,10 @@ pub enum Failure {
 /// The shared diagnostic record for terminal output and serialization.
 #[derive(Debug, Serialize)]
 pub struct FailureReport<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observed_progress: Option<&'a [crate::task_wait::TaskProgress]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<&'a str>,
     pub code: &'static str,
     pub message: String,
     /// A redacted reason within the public failure code, when available.
@@ -151,7 +169,7 @@ pub struct FailureReport<'a> {
     /// Earliest server-confirmed time at which the input may be abandoned.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub abandon_after_unix_ms: Option<i64>,
-    /// Delivery blocking an Assignment cancellation.
+    /// Delivery blocking a Task cancellation.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unresolved_delivery_id: Option<&'a str>,
     #[serde(skip)]
@@ -175,20 +193,33 @@ impl Failure {
 
     /// Localize terminal prose without changing the machine-readable classification.
     pub fn terminal_report(&self, language: Language) -> FailureReport<'_> {
+        if let Self::TaskWaitContext {
+            error,
+            observed_progress,
+            next_cursor,
+        } = self
+        {
+            let mut report = error.terminal_report(language);
+            report.observed_progress = Some(observed_progress);
+            report.next_cursor = Some(next_cursor);
+            return report;
+        }
         let (code, retry_safe, next_command, exit_code) = match self {
-            Self::Service(error) => (error.code(), false, "azami worker status", 5),
-            Self::InvalidArguments | Self::ParseArguments(_) | Self::InvalidMigrationOptions => {
-                let next = if matches!(self, Self::InvalidMigrationOptions) {
-                    "azami server migrate --help"
-                } else {
-                    "azami --help"
-                };
-                ("invalid_arguments", false, next, 2)
+            Self::TaskWaitContext { .. } => unreachable!(),
+            Self::TaskWaitTimeout { command } => ("task_wait_timeout", true, command.as_str(), 7),
+            Self::TaskWaitInterrupted => {
+                ("task_wait_interrupted", true, "azami task wait --help", 130)
             }
-            Self::FormationFile(_) => ("invalid_arguments", false, "azami run start --help", 2),
+            Self::Service(error) => (error.code(), false, "azami worker status", 5),
+            Self::InvalidArguments | Self::ParseArguments(_) => {
+                ("invalid_arguments", false, "azami --help", 2)
+            }
+            Self::FormationFile(_) | Self::InvalidFormation(_) => {
+                ("invalid_arguments", false, "azami run start --help", 2)
+            }
             Self::ReportInput => ("invalid_arguments", false, "azami report --help", 2),
-            Self::InvalidAssignmentCommandId => {
-                ("invalid_arguments", false, "azami assign --help", 2)
+            Self::InvalidTaskCommandId => {
+                ("invalid_arguments", false, "azami task create --help", 2)
             }
             Self::InboxRead { error, command } => {
                 client_classification(*error, Some(command), |action| {
@@ -203,9 +234,14 @@ impl Failure {
                 inspect_command.as_str(),
                 5,
             ),
-            Self::AssignmentReportsRead { error, command } => {
+            Self::TaskWaitReportsRead { error, command } => {
                 client_classification(*error, Some(command), |action| {
-                    run_guidance(*error, action, "azami assign reports --help")
+                    run_guidance(*error, action, "azami task wait --help")
+                })
+            }
+            Self::TaskReportsRead { error, command } => {
+                client_classification(*error, Some(command), |action| {
+                    run_guidance(*error, action, "azami task reports --help")
                 })
             }
             Self::InvalidSeatingSelection { subcommand } => (
@@ -260,23 +296,24 @@ impl Failure {
                 retry_command.as_deref().unwrap_or("azami server --help"),
                 124,
             ),
+            Self::Skills(error) => error.classification(),
             Self::HookInstallFailed | Self::CodexHookInstallFailedAfterClaude => (
                 "hook_install_failed",
                 false,
-                "azami install hooks --help",
+                "azami hooks install --help",
                 1,
             ),
             Self::HookUninstallFailed | Self::CodexHookUninstallFailedAfterClaude => (
                 "hook_uninstall_failed",
                 false,
-                "azami uninstall hooks --help",
+                "azami hooks uninstall --help",
                 1,
             ),
             Self::HookInstallConflict | Self::CodexHookInstallConflictAfterClaude => {
-                ("hook_settings_conflict", false, "azami install hooks", 1)
+                ("hook_settings_conflict", false, "azami hooks install", 1)
             }
             Self::HookUninstallConflict | Self::CodexHookUninstallConflictAfterClaude => {
-                ("hook_settings_conflict", false, "azami uninstall hooks", 1)
+                ("hook_settings_conflict", false, "azami hooks uninstall", 1)
             }
             Self::ReadinessCheckFailed => {
                 ("readiness_check_failed", true, "azami server --help", 4)
@@ -338,8 +375,13 @@ impl Failure {
                 let inspect = inspect_command
                     .as_deref()
                     .filter(|command| !command.trim().is_empty())
-                    .unwrap_or("azami status");
-                default_client_guidance(action, inspect, "azami setup", "azami config explain")
+                    .unwrap_or("azami run status --help");
+                default_client_guidance(
+                    action,
+                    inspect,
+                    "azami config explain",
+                    "azami config explain",
+                )
             }),
             Self::MissingOperatorCredential => (
                 "client_authentication_failed",
@@ -403,7 +445,7 @@ impl Failure {
             }),
             Self::RunStatus { error, command } => {
                 client_classification(*error, Some(command), |action| {
-                    run_guidance(*error, action, "azami status --help")
+                    run_guidance(*error, action, "azami run status --help")
                 })
             }
             Self::RunEnd {
@@ -443,11 +485,14 @@ impl Failure {
             };
             render(language).or_else(|| render(Language::English))
         });
+        let code = task_code(code);
         let log_code = match self {
             Self::ServerListener { log_code } => *log_code,
             _ => code,
         };
         FailureReport {
+            observed_progress: None,
+            next_cursor: None,
             code,
             log_code,
             message: self.message(code, language),
@@ -506,7 +551,8 @@ impl Failure {
             | Self::MemberConnection(error)
             | Self::Worker { error, .. }
             | Self::InboxRead { error, .. }
-            | Self::AssignmentReportsRead { error, .. }
+            | Self::TaskReportsRead { error, .. }
+            | Self::TaskWaitReportsRead { error, .. }
             | Self::ReportRetry { error, .. }
             | Self::RunWrite { error, .. }
             | Self::RunStatus { error, .. }
@@ -522,10 +568,7 @@ impl Failure {
         }
         match self {
             Self::MissingOperatorCredential => "cli-repair-local-credential".to_owned(),
-            Self::InvalidMigrationOptions => "cli-error-invalid-migrate-arguments".to_owned(),
-            Self::InvalidAssignmentCommandId => {
-                "cli-error-invalid-assignment-command-id".to_owned()
-            }
+            Self::InvalidTaskCommandId => "cli-error-invalid-task-command-id".to_owned(),
             Self::FormationFile(_) => "cli-error-formation-file".to_owned(),
             Self::LedgerUnavailable { cause, .. } => {
                 format!("cli-error-ledger-connect-{}", cause.replace('_', "-"))
@@ -593,8 +636,14 @@ impl Failure {
     }
 
     fn message(&self, code: &str, language: Language) -> String {
+        if let Self::InvalidFormation(error) = self {
+            return error.to_string();
+        }
         if let Self::ParseArguments(detail) = self {
             return detail.message(language);
+        }
+        if let Self::Skills(error) = self {
+            return error.message(language);
         }
         if let Some((key, values)) = self.contextual_message() {
             let render = |language| cached_product_catalog(language)?.render(key, &values).ok();
@@ -634,9 +683,21 @@ fn run_guidance(error: ClientError, action: RecoveryAction, help: &'static str) 
         RecoveryAction::UpdateClient | RecoveryAction::CheckVersion => "azami --version",
         _ => match error.code() {
             "run_actor_required" | "run_not_found" => "azami config explain",
-            "ledger_event_kind_unavailable" => "azami server --check-ready",
+            "ledger_event_kind_unavailable" => "azami server check-ready",
             _ => help,
         },
+    }
+}
+
+// These registered CLI codes change spelling; transport/storage codes do not.
+fn task_code(code: &'static str) -> &'static str {
+    match code {
+        "assignment_not_found" => "task_not_found",
+        "assignment_already_closed" => "task_already_closed",
+        "assignment_result_required" => "task_result_required",
+        "run_has_open_assignments" => "run_has_open_tasks",
+        "member_has_open_assignments" => "member_has_open_tasks",
+        _ => code,
     }
 }
 
@@ -644,10 +705,10 @@ fn formation_write_help(subcommand: &str) -> &'static str {
     match subcommand {
         "start" => "azami run start --help",
         "abandon-input" => "azami run abandon-input --help",
-        "assign" => "azami assign --help",
+        "assign" => "azami task create --help",
         "report" => "azami report --help",
-        "close" => "azami assign close --help",
-        "cancel" => "azami assign cancel --help",
+        "close" => "azami task close --help",
+        "cancel" => "azami task cancel --help",
         _ => "azami run seat --help",
     }
 }
@@ -678,7 +739,7 @@ fn default_client_guidance<'a>(
         | RecoveryAction::InteractWithAgent => inspect,
         RecoveryAction::InspectConfiguration => configuration,
         RecoveryAction::RestoreEnrollment => enrollment,
-        RecoveryAction::RestoreMember => "azami status",
+        RecoveryAction::RestoreMember => "azami run status --help",
         RecoveryAction::UpdateClient | RecoveryAction::CheckVersion => "azami --version",
     }
 }
@@ -695,6 +756,18 @@ impl fmt::Display for FailureReport<'_> {
         }
         if let Some(delivery) = self.unresolved_delivery_id {
             write!(formatter, "\nDelivery: {}", delivery.escape_debug())?;
+        }
+        if let Some(progress) = self.observed_progress {
+            for report in progress {
+                write!(
+                    formatter,
+                    "\nprogress: {:?} / {:?} / {:?}",
+                    report.task_id, report.member_id, report.report_id
+                )?;
+            }
+        }
+        if let Some(cursor) = self.next_cursor {
+            write!(formatter, "\n--after={}", crate::quote_shell_word(cursor))?;
         }
         if let Some(note) = &self.next_note {
             write!(formatter, "\n{note}")?;
@@ -755,7 +828,7 @@ mod worker_diagnostics {
                 "client_unavailable",
                 8,
                 true,
-                "azami worker",
+                "azami worker start",
             ),
             (
                 ClientError::ProtocolIncompatible,
@@ -788,7 +861,7 @@ mod worker_diagnostics {
         ] {
             let failure = Failure::Worker {
                 error,
-                retry_command: Some("azami worker"),
+                retry_command: Some("azami worker start"),
             };
             let report = failure.report();
             assert_eq!(report.code, code);

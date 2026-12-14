@@ -55,7 +55,7 @@ Installation SHALL use independent regular directories only in standard HOME/.ag
 
 ### Requirement: Track revisions and preserve edits
 
-Status SHALL distinguish bundled and installed versions and content revisions, including develop builds sharing a version. Install SHALL update only unchanged owned regular files. Uninstall SHALL remove only verified owned entries, preserve modified or foreign material, and report partial outcomes honestly.
+Status SHALL distinguish bundled and installed versions and content revisions, including develop builds sharing a version. Install SHALL update only unchanged owned regular files. Uninstall SHALL rename verified owned directories into timestamped retained backups outside skill discovery. Azami SHALL NOT delete old skill files and SHALL report retained paths. Modified or foreign installed material SHALL be refused without changes.
 
 #### Scenario: Upgrade and update
 
@@ -90,12 +90,17 @@ Both role frontmatters SHALL parse as YAML mappings with string names/descriptio
 
 ### Requirement: Preserve edits during interrupted installation
 
-Updates SHALL record recoverable per-destination staging state and verified hashes. Status SHALL remain read-only; install SHALL reconcile only verified owned state, preserve concurrent edits, and report partial outcomes.
+Updates SHALL stage new files separately and rename old directories into unique timestamped backups outside discovery roots. Ownership metadata SHALL travel with the new directory. After interruption, install SHALL leave prior temporary and backup paths untouched, report their locations and start fresh or refuse a conflicting destination with guidance. No deletion journal or cleanup phase SHALL be used.
 
-#### Scenario: Stop between directory replacement and manifest update
+#### Scenario: Stop between old and new directory renames
 
-- **WHEN** installation is interrupted after a destination changes
-- **THEN** status explains the incomplete transaction and the next install safely reconciles it or preserves changed material with conflict guidance
+- **WHEN** an update stops after retaining the old directory but before publishing the new directory
+- **THEN** the next install preserves both retained directories, reports their locations and installs from a fresh staging directory
+
+#### Scenario: Edit after ownership verification
+
+- **WHEN** a user changes old content after verification or after its rename
+- **THEN** that content remains in the retained directory and Azami never deletes it
 
 ### Requirement: Support reading and repeated use
 

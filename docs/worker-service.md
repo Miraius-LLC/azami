@@ -141,7 +141,12 @@ Repeating uninstall is safe. OS logout/shutdown can impose its own deadline;
 the CLI's no-force-kill guarantee does not control power loss or OS termination.
 A service created by an earlier unreleased definition format must be
 uninstalled with that build before installing this one; edited or obsolete
-definitions are never silently adopted.
+definitions are never silently adopted. In particular, a definition that starts
+`azami worker` must be removed with the previous binary before switching to
+`azami worker start`. If the binary was already replaced, `worker status`
+reports a definition conflict and directs you to use the previous binary
+for `worker uninstall`, then the new binary for `worker install`. Do not
+edit the owned plist or manifest to bypass the check.
 
 ## Return to a foreground Worker
 
@@ -160,11 +165,11 @@ Once the managed process is confirmed stopped, use the same HOME and
 XDG runtime context in the intended Herdr session:
 
 ```sh
-AZAMI_WORKER_PROVIDER_SOCKET=/absolute/saved/herdr.sock azami worker
+AZAMI_WORKER_PROVIDER_SOCKET=/absolute/saved/herdr.sock azami worker start
 ```
 
 Keep that terminal open and use Ctrl+C to stop it. If the service used a
-nondefault deployment file, use `azami worker --config /absolute/worker.toml`.
+nondefault deployment file, use `azami worker start --config /absolute/worker.toml`.
 No re-enrollment or hook reinstall is needed.
 
 ## Screen examples

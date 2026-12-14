@@ -11,7 +11,7 @@ Use these instructions when explicitly selected as a skill or read through `azam
 
 ## Confirm before working
 
-Run the inbox command in the delivery. Read the original request, allowed paths and acceptance criteria before editing or executing work. Follow inbox continuation if needed. Use the exact Run, Member and Task IDs returned by Azami, including older IDs; never infer them from a directory name. If identity is unclear, use `azami member current` and make any multiple-seat selection explicit. It reports Run, Member and Role; it does not grant new authority.
+Run the inbox command in the delivery. Read the original request, allowed paths and acceptance criteria before editing or executing work. Follow inbox continuation if needed. Use the exact Run, Member and Task IDs returned by Azami, including older IDs; never infer them from a directory name. If identity is unclear, run `azami member current`. Match the delivered Run and Member to a verified seat; if none matches or selection is ambiguous, ask the coordinator before acting. The selected Run state does not grant new authority.
 
 Stay within this Task's scope. Do not edit another Member's files or expand acceptance on your own. If the work needs another area, report that dependency and wait for coordination. Respect the user's existing execution and approval constraints. No manual receipt operation is needed.
 

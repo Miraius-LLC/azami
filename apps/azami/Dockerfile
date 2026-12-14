@@ -8,6 +8,9 @@ COPY locales/ locales/
 COPY packages/ packages/
 COPY plugins/ plugins/
 COPY xtask/ xtask/
+# The build context has no Git metadata, so the caller supplies the identity.
+ARG AZAMI_BUILD_COMMIT
+ARG AZAMI_BUILD_SOURCE_STATE
 RUN cargo build --locked --release --package azami --bin azami
 
 FROM debian:bookworm-slim
@@ -18,4 +21,4 @@ ENV AZAMI_REQUIRE_POSTGRES=1
 USER 10001:10001
 EXPOSE 7420
 ENTRYPOINT ["azami", "server"]
-CMD ["--bind-address", "0.0.0.0"]
+CMD ["start", "--bind-address", "0.0.0.0"]

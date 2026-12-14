@@ -1,10 +1,10 @@
 //! Authorization and ledger writes for Run commands.
 
 use azami_formation::{
-    Assignment, AssignmentId, DeliveryDeferralReason, DeliveryHookEvidence, DeliveryId,
-    DeliveryNonSubmissionReport, DeliveryReceiptRecord, DeliveryReceiptSource,
-    DeliveryReceiptStage, MemberId, Report, ReportId, ReportKind, Run, RunEvent, RunId,
-    RunTransition, SeatBinding, SeatingActor, SeatingChange,
+    DeliveryDeferralReason, DeliveryHookEvidence, DeliveryId, DeliveryNonSubmissionReport,
+    DeliveryReceiptRecord, DeliveryReceiptSource, DeliveryReceiptStage, MemberId, Report, ReportId,
+    ReportKind, Run, RunEvent, RunId, RunTransition, SeatBinding, SeatingActor, SeatingChange,
+    Task, TaskId,
 };
 use azami_storage::{LedgerActor, LedgerCommandResult, LedgerError, NewLedgerEvent};
 use thiserror::Error;
@@ -344,41 +344,41 @@ impl RunLifecycle {
         Ok(event_id)
     }
 
-    /// Issues an Assignment under the shared Run policy.
+    /// Issues an Task under the shared Run policy.
     ///
     /// # Errors
     /// Returns a typed error if authorization, Run loading, or the ledger write fails.
-    pub async fn assign(
+    pub async fn create_task(
         &self,
         command: &RunCommand<'_>,
         principal: &RunPrincipal,
-        assignment: Assignment,
+        task: Task,
     ) -> Result<LedgerCommandResult, RunCommandError> {
-        let assignee = assignment.member.clone();
+        let assignee = task.member.clone();
         self.write_member_command(
             command,
             principal,
-            RunIntent::Assign {
+            RunIntent::CreateTask {
                 assignee: &assignee,
             },
             None,
-            |by| RunTransition::IssueAssignment { by, assignment },
+            |by| RunTransition::IssueTask { by, task },
         )
         .await
     }
 
-    /// Issues an Assignment with a Delivery to its current durable binding.
+    /// Issues an Task with a Delivery to its current durable binding.
     ///
     /// # Errors
     /// Returns a typed error if authorization, Run loading, or either write fails.
-    pub async fn assign_with_delivery(
+    pub async fn create_task_with_delivery(
         &self,
         command: &RunCommand<'_>,
         principal: &RunPrincipal,
-        assignment: Assignment,
+        task: Task,
         mut reserve: impl FnMut(&SeatBinding) -> Result<String, DeliveryDeferralReason> + Send,
     ) -> Result<LedgerCommandResult, RunCommandError> {
-        self.assign_with_fenced_delivery(command, principal, assignment, |destination, previous| {
+        self.create_task_with_fenced_delivery(command, principal, task, |destination, previous| {
             if previous.is_some() {
                 return Err(DeliveryDeferralReason::WorkerUnavailable);
             }
@@ -391,11 +391,11 @@ impl RunLifecycle {
     ///
     /// # Errors
     /// Returns an authorization or ledger failure.
-    pub async fn assign_with_fenced_delivery(
+    pub async fn create_task_with_fenced_delivery(
         &self,
         command: &RunCommand<'_>,
         principal: &RunPrincipal,
-        assignment: Assignment,
+        task: Task,
         reserve: impl FnMut(
             &SeatBinding,
             Option<&str>,
@@ -413,16 +413,16 @@ impl RunLifecycle {
             return Err(RunAuthorizationError::Denied.into());
         };
         let event = command.event(
-            RunTransition::IssueAssignment {
+            RunTransition::IssueTask {
                 by: member.clone(),
-                assignment,
+                task,
             },
             &actor,
             Some(binding),
         );
         match self
             .storage
-            .append_assignment_fenced_delivery(&event, binding, reserve)
+            .append_task_fenced_delivery(&event, binding, reserve)
             .await
         {
             Err(LedgerError::DeliveryTransition(
@@ -440,11 +440,11 @@ impl RunLifecycle {
         &self,
         command: &RunCommand<'_>,
         principal: &RunPrincipal,
-        assignment: &AssignmentId,
+        task: &TaskId,
         id: ReportId,
         kind: ReportKind,
     ) -> Result<LedgerCommandResult, RunCommandError> {
-        self.record_report(command, principal, assignment, id, kind, None)
+        self.record_report(command, principal, task, id, kind, None)
             .await
     }
 
@@ -457,12 +457,12 @@ impl RunLifecycle {
         &self,
         command: &RunCommand<'_>,
         principal: &RunPrincipal,
-        assignment: &AssignmentId,
+        task: &TaskId,
         id: ReportId,
         kind: ReportKind,
         body: &str,
     ) -> Result<LedgerCommandResult, RunCommandError> {
-        self.record_report(command, principal, assignment, id, kind, Some(body))
+        self.record_report(command, principal, task, id, kind, Some(body))
             .await
     }
 
@@ -470,39 +470,35 @@ impl RunLifecycle {
         &self,
         command: &RunCommand<'_>,
         principal: &RunPrincipal,
-        assignment: &AssignmentId,
+        task: &TaskId,
         id: ReportId,
         kind: ReportKind,
         body: Option<&str>,
     ) -> Result<LedgerCommandResult, RunCommandError> {
-        self.write_member_command(
-            command,
-            principal,
-            RunIntent::Report { assignment },
-            body,
-            |by| RunTransition::RecordReport {
-                assignment: assignment.clone(),
+        self.write_member_command(command, principal, RunIntent::Report { task }, body, |by| {
+            RunTransition::RecordReport {
+                task: task.clone(),
                 report: Report { id, kind, by },
-            },
-        )
+            }
+        })
         .await
     }
 
     /// Accepts a recorded result as the current coordinator.
     ///
     /// # Errors
-    /// Returns a typed error if the coordinator is unauthorized, the Assignment
+    /// Returns a typed error if the coordinator is unauthorized, the Task
     /// cannot be closed, or the ledger write fails.
-    pub async fn close_assignment(
+    pub async fn close_task(
         &self,
         command: &RunCommand<'_>,
         principal: &RunPrincipal,
-        assignment: &AssignmentId,
+        task: &TaskId,
     ) -> Result<LedgerCommandResult, RunCommandError> {
-        self.write_member_command(command, principal, RunIntent::CloseAssignment, None, |by| {
-            RunTransition::CloseAssignment {
+        self.write_member_command(command, principal, RunIntent::CloseTask, None, |by| {
+            RunTransition::CloseTask {
                 by,
-                assignment: assignment.clone(),
+                task: task.clone(),
             }
         })
         .await
@@ -511,30 +507,26 @@ impl RunLifecycle {
     /// Cancels open work as its Run Operator or current coordinator.
     ///
     /// # Errors
-    /// Returns a typed failure for authorization, Assignment state, or a
+    /// Returns a typed failure for authorization, Task state, or a
     /// rejected write to the ledger.
-    pub async fn cancel_assignment(
+    pub async fn cancel_task(
         &self,
         command: &RunCommand<'_>,
         principal: &RunPrincipal,
-        assignment: AssignmentId,
+        task: TaskId,
         reason: String,
     ) -> Result<LedgerCommandResult, RunCommandError> {
         let actor = self
-            .authorize_command(command, principal, RunIntent::CancelAssignment)
+            .authorize_command(command, principal, RunIntent::CancelTask)
             .await?;
         let expected = match principal {
             RunPrincipal::Member { binding, .. } => Some(binding),
             _ => None,
         };
-        let entry = command.event(
-            RunTransition::CancelAssignment { assignment, reason },
-            &actor,
-            expected,
-        );
+        let entry = command.event(RunTransition::CancelTask { task, reason }, &actor, expected);
         Ok(self
             .storage
-            .append_assignment_cancellation(&entry, &actor, expected)
+            .append_task_cancellation(&entry, &actor, expected)
             .await?)
     }
 
@@ -703,7 +695,7 @@ impl RunLifecycle {
         let recorded = history
             .iter()
             .position(|record| record.entry.command_id.as_deref() == Some(command_id))
-            .filter(|_| !matches!(intent, RunIntent::CloseAssignment));
+            .filter(|_| !matches!(intent, RunIntent::CloseTask));
 
         // A recorded seating plan can change its caller's own Role or binding.
         // Check the identity in the state preceding that plan. The ledger still

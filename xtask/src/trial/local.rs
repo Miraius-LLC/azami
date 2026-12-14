@@ -361,7 +361,7 @@ impl Trial {
         write_private(&config, format!("listen = \"{address}\"\nhealth_port = {health_port}\ndatabase_url = \"sqlite://{}/ledger.db?mode=rwc\"\nclient_token_sha256 = \"{}\"\n", self.root.display(), hex(&Sha256::digest(token.as_bytes()))).as_bytes())?;
         drop((api, health));
         let mut cmd = self.command(binary);
-        cmd.args(["server", "--config"]).arg(&config);
+        cmd.args(["server", "start", "--config"]).arg(&config);
         let server = self
             .processes
             .spawn(&mut cmd, "server", None, false, false)?;
@@ -370,9 +370,7 @@ impl Trial {
                 return Err(TrialError::Stage("server"));
             }
             let mut cmd = trial.command(binary);
-            cmd.args(["server", "--config"])
-                .arg(&config)
-                .arg("--check-ready");
+            cmd.args(["server", "check-ready", "--config"]).arg(&config);
             let (code, _) = trial.call(
                 &mut cmd,
                 "readiness_probe",
@@ -458,7 +456,7 @@ impl Trial {
             .ok_or(TrialError::Stage("pane_id"))?
             .to_owned();
         let mut cmd = self.command(binary);
-        cmd.arg("worker")
+        cmd.args(["worker", "start"])
             .env("AZAMI_WORKER_PROVIDER_SOCKET", &socket);
         let worker = self
             .processes
@@ -468,7 +466,7 @@ impl Trial {
                 return Err(TrialError::Stage("worker"));
             }
             let mut cmd = trial.command(binary);
-            cmd.args(["--json", "run", "panes"])
+            cmd.args(["--json", "pane", "list"])
                 .env("AZAMI_SERVER_URL", &origin)
                 .env("AZAMI_TOKEN", token.as_str());
             let (code, output) = trial.call(

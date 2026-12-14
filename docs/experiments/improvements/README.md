@@ -18,6 +18,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-14 | cli | Drain pending Task report pages before idle backoff | Adopted | The deterministic eight-target regression passes the five-second observation gate only with global pending-page tracking. | [Record](../cli/task-wait-backoff.md) |
 | 2026-12-12 | check | Remove duplicate deadline waits from locale checks | Adopted | The selected tests passed at both revisions. Their combined median execution time fell by 3.371 seconds. | [Record](../check/worker-deadline-test-wait.md) |
 | 2026-12-12 | storage | Reduce writer occupancy during Member credential revalidation | Adopted | The reduction exceeded the registered 20 ms threshold on both backends. Apply the committed suffix for ordinary Assignment and Report updates. Use full replay for other Events to retain established seating, Run end, and Receipt rules. | [Record](../decisions/member-credential-seat-replay.md#trial-record) |
 | 2026-12-12 | server | Return SQLite startup timeouts without waiting for busy handler restoration | Adopted | A gate on the SQLite worker reproduced a second wait after the timeout was known. Discard the affected connection instead of waiting for its original busy handler to be restored. | [Record](../server/sqlite-startup-deadline-under-contention.md#trial-sqlite-timeout-cleanup) |

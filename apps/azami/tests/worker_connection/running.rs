@@ -136,7 +136,7 @@ async fn foreground_notices_use_both_output_terminals_and_preserve_diagnostics_a
                 command.arg("--json");
             }
             command
-                .args(["worker", "--config", "worker.toml"])
+                .args(["worker", "start", "--config", "worker.toml"])
                 .env("XDG_RUNTIME_DIR", runtime.path());
             command.stdin(if stdin_terminal {
                 Stdio::from(input_terminal.slave.try_clone().unwrap())
@@ -304,7 +304,7 @@ async fn enrollment_and_terminal_json_failures_gain_no_running_notices() {
             vec!["worker", "pairing", "http://127.0.0.1:1"],
             vec!["worker", "recover", "http://127.0.0.1:1"],
             vec!["worker", "revoke", "http://127.0.0.1:1", "fixture-node"],
-            vec!["--json", "worker"],
+            vec!["--json", "worker", "start"],
         ]
         .into_iter()
         .enumerate()

@@ -10,7 +10,7 @@ use std::{
 
 use azami_client::{
     AbandonDeliveryInputRequest, ApplySeatingPlanRequest, AssignmentCancellation,
-    CancelAssignmentError, CancelAssignmentRequest, Client, ClientError, CloseAssignmentRequest,
+    CancelAssignmentRequest, CancelTaskError, Client, ClientError, CloseAssignmentRequest,
     CreateAssignmentRequest, Credential, DeliveryAbandonmentNotice, DeliveryAbandonmentReason,
     DeliveryDeferralNotice, DeliveryDeferralReason, DeliveryNativeRoute,
     DeliveryNonSubmissionReason, DeliveryPendingNotice, DeliveryReceipt, EndRunRequest,
@@ -194,7 +194,7 @@ fn render_run_message(
 }
 
 fn status_command(run: &str) -> String {
-    format!("azami status --run={}", quote_shell_word(run))
+    format!("azami run status --run={}", quote_shell_word(run))
 }
 
 /// Read and render the current state of one authorized Run.
@@ -308,7 +308,7 @@ const PAYLOAD_SIZE_GUIDANCE: &str = "cli-delivery-payload-size-guidance";
 #[derive(Serialize)]
 struct DeliveryNoticeOutput<'a> {
     delivery_id: &'a str,
-    assignment_id: &'a str,
+    task_id: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<i32>,
     reason_code: &'static str,
@@ -328,7 +328,7 @@ impl<'a> From<&'a DeliveryPendingNotice> for DeliveryNoticeOutput<'a> {
     fn from(notice: &'a DeliveryPendingNotice) -> Self {
         Self {
             delivery_id: &notice.delivery_id,
-            assignment_id: &notice.assignment_id,
+            task_id: &notice.assignment_id,
             reason: None,
             reason_code: "handoff_outcome_unknown",
             guidance: render_run_message(Language::English, PENDING_DELIVERY_GUIDANCE, &[]),
@@ -375,7 +375,7 @@ impl<'a> From<&'a DeliveryDeferralNotice> for DeliveryNoticeOutput<'a> {
             });
         Self {
             delivery_id: &notice.delivery_id,
-            assignment_id: &notice.assignment_id,
+            task_id: &notice.assignment_id,
             reason: Some(notice.reason.to_i32()),
             reason_code,
             guidance: if reason_code == "payload_too_large" {
@@ -387,7 +387,7 @@ impl<'a> From<&'a DeliveryDeferralNotice> for DeliveryNoticeOutput<'a> {
                 Some(
                     DeliveryDeferralReason::NoEligibleNativeRoute
                     | DeliveryDeferralReason::ObservationUnavailable,
-                ) => Some(["azami run panes --json"]),
+                ) => Some(["azami pane list --json"]),
                 Some(DeliveryDeferralReason::PayloadTooLarge) => Some(["azami inbox --help"]),
                 _ => None,
             },
@@ -402,7 +402,7 @@ impl<'a> From<&'a DeliveryAbandonmentNotice> for DeliveryNoticeOutput<'a> {
     fn from(notice: &'a DeliveryAbandonmentNotice) -> Self {
         Self {
             delivery_id: &notice.delivery_id,
-            assignment_id: &notice.assignment_id,
+            task_id: &notice.assignment_id,
             reason: Some(notice.reason.to_i32()),
             reason_code: match notice.reason.as_known() {
                 Some(DeliveryAbandonmentReason::OperatorReportedUnknownOutcome) => {
@@ -427,7 +427,7 @@ impl DeliveryNoticeOutput<'_> {
             .map(|detail| escape_terminal_text(detail, false));
         let values = [
             ("delivery", MessageValue::Text(self.delivery_id)),
-            ("assignment", MessageValue::Text(self.assignment_id)),
+            ("assignment", MessageValue::Text(self.task_id)),
             ("reason", MessageValue::Text(self.reason_code)),
             (
                 "detail",
@@ -473,14 +473,14 @@ impl DeliveryNoticeOutput<'_> {
 
 #[derive(Serialize)]
 struct CancellationOutput<'a> {
-    assignment_id: &'a str,
+    task_id: &'a str,
     reason: &'a str,
 }
 
 impl<'a> From<&'a AssignmentCancellation> for CancellationOutput<'a> {
     fn from(notice: &'a AssignmentCancellation) -> Self {
         Self {
-            assignment_id: &notice.assignment_id,
+            task_id: &notice.assignment_id,
             reason: &notice.reason,
         }
     }
@@ -488,14 +488,14 @@ impl<'a> From<&'a AssignmentCancellation> for CancellationOutput<'a> {
 
 impl CancellationOutput<'_> {
     fn write(&self, mut output: impl Write, language: Language) -> Result<(), Failure> {
-        let assignment = escape_terminal_text(self.assignment_id, false);
+        let assignment = escape_terminal_text(self.task_id, false);
         let reason = escape_terminal_text(self.reason, false);
         let values = [
             ("id", MessageValue::Text(&assignment)),
             ("reason", MessageValue::Text(&reason)),
         ];
-        let message = render_run_message(language, "cli-assignment-cancellation", &values)
-            .unwrap_or_else(|| format!("Assignment {assignment} canceled. Reason: {reason}"));
+        let message = render_run_message(language, "cli-task-cancellation", &values)
+            .unwrap_or_else(|| format!("Task {assignment} canceled. Reason: {reason}"));
         writeln!(output, "{message}").map_err(Failure::OutputFailed)
     }
 }
@@ -514,9 +514,9 @@ async fn write_status(
         formation_id: String,
         ended: bool,
         seated_roles: u64,
-        open_assignments: u64,
-        canceled_assignments: u64,
-        latest_assignment_cancellation: Option<CancellationOutput<'a>>,
+        open_tasks: u64,
+        canceled_tasks: u64,
+        latest_task_cancellation: Option<CancellationOutput<'a>>,
         ledger_sequence: u64,
         pending_deliveries: u64,
         latest_pending_delivery: Option<DeliveryNoticeOutput<'a>>,
@@ -538,9 +538,9 @@ async fn write_status(
         formation_id: result.formation_id,
         ended: result.ended,
         seated_roles: result.seated_roles,
-        open_assignments: result.open_assignments,
-        canceled_assignments: result.canceled_assignments,
-        latest_assignment_cancellation: result
+        open_tasks: result.open_assignments,
+        canceled_tasks: result.canceled_assignments,
+        latest_task_cancellation: result
             .latest_assignment_cancellation
             .as_option()
             .map(CancellationOutput::from),
@@ -571,7 +571,7 @@ async fn write_status(
             .map_err(Failure::OutputFailed);
     }
     let seats = status.seated_roles.to_string();
-    let assignments = status.open_assignments.to_string();
+    let assignments = status.open_tasks.to_string();
     let sequence = status.ledger_sequence.to_string();
     let values = [
         ("run", MessageValue::Text(&status.run_id)),
@@ -594,7 +594,7 @@ async fn write_status(
     {
         notice.write(&mut output, language)?;
     }
-    if let Some(cancellation) = &status.latest_assignment_cancellation {
+    if let Some(cancellation) = &status.latest_task_cancellation {
         cancellation.write(&mut output, language)?;
     }
     for receipt in &status.delivery_receipts {
@@ -626,12 +626,12 @@ impl MemberArgs {
 
 #[derive(Args)]
 // clap leaves a generated group empty when it contains flattened arguments.
-// List its members so an optional AssignArgs can detect creation flags.
+// Keep the flattened actor fields represented in the argument group.
 #[group(args = ["run", "as_member", "member", "summary", "touching", "acceptance", "command_id"])]
-pub struct AssignArgs {
+pub struct CreateTaskArgs {
     #[command(flatten)]
     pub actor: MemberArgs,
-    /// Select the Member who will receive the Assignment.
+    /// Select the Member who will receive the Task.
     #[arg(long)]
     member: String,
     /// Describe the work the receiving Member should do.
@@ -648,14 +648,14 @@ pub struct AssignArgs {
     command_id: Option<String>,
 }
 
-impl AssignArgs {
+impl CreateTaskArgs {
     pub(crate) fn validate_command_id(&self) -> Result<(), Failure> {
         if self
             .command_id
             .as_deref()
             .is_some_and(|id| !CreateAssignmentRequest::accepts_command_id(id))
         {
-            return Err(Failure::InvalidAssignmentCommandId);
+            return Err(Failure::InvalidTaskCommandId);
         }
         Ok(())
     }
@@ -670,7 +670,7 @@ impl AssignArgs {
         let id = self.command_id.unwrap_or_else(|| new_command_id("assign"));
         let next = self.actor.status_command();
         let result = client
-            .create_assignment(CreateAssignmentRequest {
+            .create_task(CreateAssignmentRequest {
                 command_id: id.clone(),
                 run_id: self.actor.run,
                 member_id: self.member,
@@ -688,7 +688,7 @@ impl AssignArgs {
             })?;
         write_recorded_command_result(
             output,
-            ("assignment_id", "cli-assigned"),
+            ("task_id", "cli-assigned"),
             result.assignment_id,
             id,
             json,
@@ -707,9 +707,9 @@ enum ReportType {
 pub struct ReportArgs {
     #[command(flatten)]
     pub actor: MemberArgs,
-    /// Select the Assignment by its ID.
+    /// Select the Task by its ID.
     #[arg(long)]
-    assignment: String,
+    task: String,
     /// Select progress or result. The report text is read from standard input.
     #[arg(long)]
     kind: ReportType,
@@ -765,7 +765,7 @@ impl ReportArgs {
         };
         let result = submit(SubmitReportRequest {
             command_id: id.clone(),
-            assignment_id: self.assignment.clone(),
+            assignment_id: self.task.clone(),
             kind: kind.into(),
             body,
             ..Default::default()
@@ -779,10 +779,10 @@ impl ReportArgs {
             ) if !id.trim().is_empty() => Failure::ReportRetry {
                 error,
                 retry_command: format!(
-                    "azami report --run={} --as-member={} --assignment={} --kind={kind_arg} --command-id={}",
+                    "azami report --run={} --as-member={} --task={} --kind={kind_arg} --command-id={}",
                     quote_shell_word(&self.actor.run),
                     quote_shell_word(&self.actor.as_member),
-                    quote_shell_word(&self.assignment),
+                    quote_shell_word(&self.task),
                     quote_shell_word(&id)
                 ),
             },
@@ -810,9 +810,9 @@ impl ReportArgs {
 pub struct CloseArgs {
     #[command(flatten)]
     pub actor: MemberArgs,
-    /// Select the Assignment by its ID.
-    #[arg(value_name = "ASSIGNMENT")]
-    assignment: String,
+    /// Select the Task by its ID.
+    #[arg(value_name = "TASK")]
+    task: String,
     /// Use a caller-chosen command ID. Use the original ID to repeat the same closure.
     #[arg(
         long = "command-id",
@@ -823,7 +823,7 @@ pub struct CloseArgs {
 }
 
 impl CloseArgs {
-    /// Record one closure and render the Assignment and command IDs.
+    /// Record one closure and render the Task and command IDs.
     ///
     /// # Errors
     /// Returns the shared CLI failure for a rejected or uncertain closure, or an output failure.
@@ -837,10 +837,10 @@ impl CloseArgs {
         let id = self.command_id.unwrap_or_else(|| new_command_id("close"));
         let inspect = self.actor.status_command();
         let result = client
-            .close_assignment(CloseAssignmentRequest {
+            .close_task(CloseAssignmentRequest {
                 command_id: id.clone(),
                 run_id: self.actor.run,
-                assignment_id: self.assignment,
+                assignment_id: self.task,
                 ..Default::default()
             })
             .await
@@ -852,7 +852,7 @@ impl CloseArgs {
             })?;
         write_recorded_command_result(
             output,
-            ("assignment_id", "cli-assignment-closed"),
+            ("task_id", "cli-task-closed"),
             result.assignment_id,
             id,
             json,
@@ -864,16 +864,16 @@ impl CloseArgs {
 /// Cancel open work as its Operator or current coordinator.
 #[derive(Args)]
 pub struct CancelArgs {
-    /// Select the Assignment by its ID.
-    #[arg(value_name = "ASSIGNMENT")]
-    assignment: String,
+    /// Select the Task by its ID.
+    #[arg(value_name = "TASK")]
+    task: String,
     /// Select the Run by its ID.
     #[arg(long)]
     run: String,
     /// Act through the verified coordinator seat.
     #[arg(long)]
     as_member: Option<String>,
-    /// Record why the Assignment is canceled.
+    /// Record why the Task is canceled.
     #[arg(long = "reason", id = "cancel_reason", value_parser = nonblank_reason)]
     reason: String,
     /// Use a caller-chosen command ID. Reuse it for the same cancellation.
@@ -906,22 +906,22 @@ impl CancelArgs {
             .map_or_else(|| status_command(&self.run), |actor| actor.status_command());
         let id = self.command_id.unwrap_or_else(|| new_command_id("cancel"));
         let result = client
-            .cancel_assignment(CancelAssignmentRequest {
+            .cancel_task(CancelAssignmentRequest {
                 command_id: id.clone(),
                 run_id: self.run,
-                assignment_id: self.assignment,
+                assignment_id: self.task,
                 reason: self.reason,
                 ..Default::default()
             })
             .await
             .map_err(|error| match error {
-                CancelAssignmentError::UnresolvedInput { delivery_id } => {
+                CancelTaskError::UnresolvedInput { delivery_id } => {
                     Failure::CancellationInputUnresolved {
                         delivery_id,
                         inspect_command: inspect,
                     }
                 }
-                CancelAssignmentError::Client(error) => Failure::RunWrite {
+                CancelTaskError::Client(error) => Failure::RunWrite {
                     error,
                     subcommand: "cancel",
                     command_id: Some(id.clone()),
@@ -930,7 +930,7 @@ impl CancelArgs {
             })?;
         write_recorded_command_result(
             output,
-            ("assignment_id", "cli-assignment-canceled"),
+            ("task_id", "cli-task-canceled"),
             result.assignment_id,
             id,
             json,
@@ -939,14 +939,14 @@ impl CancelArgs {
     }
 }
 
-/// Read the reports on an Assignment visible to the current Member.
+/// Read the reports on a Task visible to the current Member.
 #[derive(Args)]
-pub struct AssignmentReportsArgs {
+pub struct TaskReportsArgs {
     #[command(flatten)]
     pub actor: MemberArgs,
-    /// Select the Assignment by its ID.
-    #[arg(value_name = "ASSIGNMENT")]
-    assignment: String,
+    /// Select the Task by its ID.
+    #[arg(value_name = "TASK")]
+    task: String,
     /// Continue with a token returned by the previous page.
     #[arg(long, default_value = "")]
     page_token: String,
@@ -955,8 +955,8 @@ pub struct AssignmentReportsArgs {
     page_size: u32,
 }
 
-impl AssignmentReportsArgs {
-    /// Render a page of the authorized Assignment's recorded reports.
+impl TaskReportsArgs {
+    /// Render a page of the authorized Task's recorded reports.
     ///
     /// # Errors
     ///
@@ -969,28 +969,28 @@ impl AssignmentReportsArgs {
         language: Language,
     ) -> Result<(), Failure> {
         let command = format!(
-            "azami assign reports {} --run={} --as-member={} --page-size={} --page-token={}",
-            quote_shell_word(&self.assignment),
+            "azami task reports {} --run={} --as-member={} --page-size={} --page-token={}",
+            quote_shell_word(&self.task),
             quote_shell_word(&self.actor.run),
             quote_shell_word(&self.actor.as_member),
             self.page_size,
             quote_shell_word(&self.page_token),
         );
         let page = client
-            .list_assignment_reports(ListAssignmentReportsRequest {
-                assignment_id: self.assignment,
+            .list_task_reports(ListAssignmentReportsRequest {
+                assignment_id: self.task,
                 run_id: self.actor.run,
                 page_token: self.page_token,
                 page_size: self.page_size,
                 ..Default::default()
             })
             .await
-            .map_err(|error| Failure::AssignmentReportsRead { error, command })?;
-        write_assignment_reports(output, page, json, language)
+            .map_err(|error| Failure::TaskReportsRead { error, command })?;
+        write_task_reports(output, page, json, language)
     }
 }
 
-fn write_assignment_reports(
+fn write_task_reports(
     mut output: impl Write,
     page: ListAssignmentReportsResponse,
     json: bool,
@@ -1003,7 +1003,7 @@ fn write_assignment_reports(
             .iter()
             .map(|report| {
                 serde_json::json!({
-                    "assignment_id": report.assignment_id,
+                    "task_id": report.assignment_id,
                     "report_id": report.report_id,
                     "member_id": report.member_id,
                     "kind": report_kind_name(report.kind.as_known()),
@@ -1020,13 +1020,13 @@ fn write_assignment_reports(
         }).map_err(Failure::OutputFailed);
     }
     if page.reports.is_empty() {
-        let message = render_run_message(language, "cli-assignment-reports-empty", &[])
+        let message = render_run_message(language, "cli-task-reports-empty", &[])
             .unwrap_or_else(|| "No reports recorded.".to_owned());
         writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
     }
     for report in page.reports {
         let kind = report_kind_name(report.kind.as_known());
-        let key = format!("cli-assignment-report-kind-{kind}");
+        let key = format!("cli-task-report-kind-{kind}");
         let label = render_run_message(language, &key, &[]).unwrap_or_else(|| kind.to_owned());
         writeln!(
             output,
@@ -1044,7 +1044,7 @@ fn write_assignment_reports(
                 }
             }
             None => {
-                let message = render_run_message(language, "cli-assignment-report-no-body", &[])
+                let message = render_run_message(language, "cli-task-report-no-body", &[])
                     .unwrap_or_else(|| "Report body is unavailable.".to_owned());
                 writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
             }
@@ -1054,7 +1054,7 @@ fn write_assignment_reports(
         let token = quote_shell_word(&token);
         let message = render_run_message(
             language,
-            "cli-assignment-reports-more",
+            "cli-task-reports-more",
             &[("token", MessageValue::Text(&token))],
         )
         .unwrap_or_else(|| format!("--page-token={token}"));
@@ -1161,7 +1161,7 @@ impl InboxArgs {
                     .collect::<Vec<_>>();
                 serde_json::json!({
                     "sequence": entry.sequence,
-                    "assignment_id": entry.assignment_id,
+                    "task_id": entry.assignment_id,
                     "kind": entry.kind.to_i32(),
                     "command_id": entry.command_id,
                     "summary": entry.summary,
@@ -1171,7 +1171,7 @@ impl InboxArgs {
                     "delivery_deferral": entry.delivery_deferral.as_option().map(DeliveryNoticeOutput::from),
                     "pending_delivery": entry.pending_delivery.as_option().map(DeliveryNoticeOutput::from),
                     "delivery_abandonment": entry.delivery_abandonment.as_option().map(DeliveryNoticeOutput::from),
-                    "assignment_cancellation": entry.assignment_cancellation.as_option().map(CancellationOutput::from),
+                    "task_cancellation": entry.assignment_cancellation.as_option().map(CancellationOutput::from),
                 })
             }).collect::<Vec<_>>();
             return write_json(output, &SuccessReport {
@@ -1389,8 +1389,15 @@ impl ReseatSelection {
 
 #[derive(Debug, Subcommand)]
 pub enum RunSubcommand {
-    /// List observed panes available for starting or seating a Run.
-    Panes,
+    /// Inspect the current state of a Run.
+    Status {
+        /// Select the Run by its ID.
+        #[arg(long)]
+        run: String,
+        /// Select a Member context verified by the local Worker.
+        #[arg(long)]
+        as_member: Option<String>,
+    },
     /// Start a Run with its initial seating.
     Start {
         /// Read the Formation definition from this TOML file.
@@ -1451,6 +1458,24 @@ pub enum RunSubcommand {
     },
 }
 
+/// Read pane evidence through the existing Operator-authorized picker API.
+pub async fn list_panes(
+    client: &Client,
+    output: impl Write,
+    json: bool,
+    language: Language,
+) -> Result<(), Failure> {
+    let view = client
+        .read_picker_view(ReadPickerViewRequest::default())
+        .await
+        .map_err(|error| Failure::Client {
+            error,
+            retry_command: Some(pane_list_command(json, false)),
+            inspect_command: Some(pane_list_command(false, true)),
+        })?;
+    write_observed_panes(output, &view, json, language)
+}
+
 impl RunSubcommand {
     /// Execute one lifecycle intent through the Operator's shared client.
     pub async fn execute(
@@ -1461,17 +1486,15 @@ impl RunSubcommand {
         language: Language,
     ) -> Result<(), Failure> {
         let (run, command_id, message_key) = match self {
-            Self::Panes => {
-                let view = client
-                    .read_picker_view(ReadPickerViewRequest::default())
-                    .await
-                    .map_err(|error| Failure::Client {
-                        error,
-                        retry_command: Some(pane_list_command(json, false)),
-                        inspect_command: Some(pane_list_command(false, true)),
-                    })?;
-                return write_observed_panes(output, &view, json, language);
+            Self::Status {
+                run,
+                as_member: None,
+            } => {
+                return write_run_status(client, run, output, json, language).await;
             }
+            Self::Status {
+                as_member: Some(_), ..
+            } => return Err(Failure::InvalidArguments),
             Self::Start {
                 formation,
                 seats,
@@ -1646,6 +1669,8 @@ async fn start_run(
     formation_toml: String,
     seats: Vec<SeatSelection>,
 ) -> Result<String, Failure> {
+    azami_formation::FormationDefinition::from_toml(&formation_toml)
+        .map_err(Failure::InvalidFormation)?;
     let subcommand = "start";
     let view = picker_view(client, subcommand, None).await?;
     let initial_seats = seats
@@ -1814,7 +1839,7 @@ mod tests {
     fn status_guidance_quotes_the_whole_run_id() {
         assert_eq!(
             status_command("-run's\nname"),
-            "azami status --run='-run'\\''s\nname'",
+            "azami run status --run='-run'\\''s\nname'",
         );
     }
 
@@ -1865,12 +1890,12 @@ mod tests {
             (
                 "start",
                 start_id.as_str(),
-                "azami status --run='run:start-fixture'",
+                "azami run status --run='run:start-fixture'",
             ),
             (
                 "seat",
                 "existing'run",
-                "azami status --run='existing'\\''run'",
+                "azami run status --run='existing'\\''run'",
             ),
         ] {
             for error in [
@@ -1951,6 +1976,41 @@ mod tests {
     }
 
     #[test]
+    fn task_json_names_do_not_rewrite_old_ids_bodies_or_wire_numbers() {
+        let opaque = "Assignment assignment_id assignment_not_found --assignment";
+        let id = "assignment:old-id";
+        let page = ListAssignmentReportsResponse {
+            reports: vec![azami_client::AssignmentReport {
+                assignment_id: id.into(),
+                report_id: "report:old-id".into(),
+                kind: 987.into(),
+                sequence: 42,
+                body: Some(opaque.into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut output = Vec::new();
+        write_task_reports(&mut output, page, true, Language::English).unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+        let report = &value["result"]["reports"][0];
+        assert_eq!(report["task_id"], id);
+        assert!(report.get("assignment_id").is_none());
+        assert_eq!(report["body"], opaque);
+        assert_eq!(report["sequence"], 42);
+        assert_eq!(report["kind"], "unknown");
+        let cancellation = AssignmentCancellation {
+            assignment_id: id.into(),
+            reason: opaque.into(),
+            ..Default::default()
+        };
+        let value = serde_json::to_value(CancellationOutput::from(&cancellation)).unwrap();
+        assert_eq!(value["task_id"], id);
+        assert_eq!(value["reason"], opaque);
+        assert!(value.get("assignment_id").is_none());
+    }
+
+    #[test]
     fn report_display_escapes_controls_and_keeps_json_text() {
         use azami_client::AssignmentReport;
 
@@ -1967,14 +2027,14 @@ mod tests {
             ..Default::default()
         };
         let mut output = Vec::new();
-        write_assignment_reports(&mut output, page.clone(), true, Language::English).unwrap();
+        write_task_reports(&mut output, page.clone(), true, Language::English).unwrap();
         let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
         assert_eq!(json["result"]["reports"][0]["report_id"], report_id);
         assert_eq!(json["result"]["reports"][0]["member_id"], member_id);
         assert_eq!(json["result"]["reports"][0]["body"], body);
 
         output.clear();
-        write_assignment_reports(&mut output, page, false, Language::English).unwrap();
+        write_task_reports(&mut output, page, false, Language::English).unwrap();
         let text = String::from_utf8(output).unwrap();
         assert!(text.contains("report\\r1 member\\u{7}"), "{text:?}");
         assert!(

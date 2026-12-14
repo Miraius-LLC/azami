@@ -74,9 +74,18 @@ language or renderer. Bundled plugins follow the
 
 ### Installation and updates
 
-In v0.0.2, `azami install hooks` and `azami uninstall hooks` manage
+In v0.0.2, `azami install hooks` and `azami uninstall hooks` managed
+Delivery Receipt hooks. From the v0.0.3 cutover, `azami hooks install` and
+`azami hooks uninstall` manage
 [Delivery Receipt hooks](../architecture/agent-and-shell-integration.md#delivery-receipt-hooks).
 The plugin manager and its lifecycle below are planned.
+
+Azami-owned role skills use the concrete `azami skills install/status/uninstall/show`
+flow described in the [agent integration guide](../architecture/agent-and-shell-integration.md#bundled-role-skills).
+`skills install` explicitly updates unchanged owned files to the bundled revision;
+starting a new binary does not automatically modify skills. This specific flow
+supersedes the generic planned update/reconciliation policy below for Azami-owned
+skills. Third-party plugin lifecycle remains planned.
 
 `azami install <target>` installs a target, `azami uninstall <target>`
 removes it, and `azami update <target>` updates one target. A target can

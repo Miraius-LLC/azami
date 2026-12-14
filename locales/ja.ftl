@@ -1,7 +1,7 @@
 cli-about = コーディングエージェントのフォーメーションを調整します。
 worker-member-guidance = { $role } ロールの指示に従ってください。
-worker-assignment-delivery =
-    Run: { $run } | メンバー: { $member } | 割り当て: { $assignment }
+worker-task-delivery =
+    Run: { $run } | メンバー: { $member } | Azami の Task: { $task }
     報告（標準入力）: { $command }
     作業範囲と受け入れ条件: { $inbox }
 
@@ -18,47 +18,46 @@ cli-command-migrate = サーバーのデータベース設定を使い、未適�
 cli-command-install = ローカルのエージェント連携をインストールします。
 cli-command-uninstall = ローカルのエージェント連携をアンインストールします。
 cli-command-uninstall-hooks = Claude Code と Codex から Azami の受領フックを削除します。
-cli-command-hooks = Claude Code と Codex に Delivery の Receipt を記録するフックをインストールします。
+cli-command-hooks = ローカルのエージェント受領フックを管理します。
 cli-command-help = コマンドのヘルプを表示します。
 cli-option-lang = 表示言語を指定します。このオプションは azami の直後に置いてください。
 cli-option-config = この TOML ファイルからサーバー設定を読み込みます。
 cli-option-worker-config = この TOML ファイルから Worker のデプロイ設定を読み込みます。
 cli-option-listen = 設定済みの API 待ち受けアドレスを上書きします。
 cli-option-bind-address = 設定済みのポートを維持したまま API のバインドアドレスを上書きします。
-cli-option-check-ready = ループバックの準備状態を確認して終了します。
 cli-option-help = ヘルプを表示します。
 cli-option-version = バージョンを表示します。
 cli-option-subcommand = ヘルプを表示するコマンド。
-cli-command-assign = Member に作業を割り当て、Report を読み、Assignment を閉じます。取り消しもできます。
-cli-command-report = Assignment の進捗または結果を記録します。
-cli-command-close = 結果を受理して Assignment を閉じます。
-cli-command-cancel = 開いている Assignment を理由付きで取り消します。
-cli-command-reports = Assignment の報告を 1 ページ読み取ります。
+cli-command-task = Member に作業を割り当て、Report を読み、Task を閉じます。取り消しもできます。
+cli-command-report = Task の進捗または結果を記録します。
+cli-command-close = 結果を受理して Task を閉じます。
+cli-command-cancel = 開いている Task を理由付きで取り消します。
+cli-command-reports = Task の報告を 1 ページ読み取ります。
 cli-option-page-token = 前のページが返したトークンで続きを読み取ります。
 cli-option-page-size = 1 ページの報告の上限を指定します。0 はサーバーの既定値です。
-cli-assignment-reports-empty = 報告は記録されていません。
-cli-assignment-report-kind-progress = 進捗
-cli-assignment-report-kind-result = 結果
-cli-assignment-report-kind-unknown = 不明な種類
-cli-assignment-report-no-body = 報告本文を取得できません。
-cli-assignment-reports-more = 続きは --page-token={ $token } を指定してください。
+cli-task-reports-empty = 報告は記録されていません。
+cli-task-report-kind-progress = 進捗
+cli-task-report-kind-result = 結果
+cli-task-report-kind-unknown = 不明な種類
+cli-task-report-no-body = 報告本文を取得できません。
+cli-task-reports-more = 続きは --page-token={ $token } を指定してください。
 cli-option-close-command-id = コマンド ID を指定します。例は --command-id close-review-1 です。{ -cli-command-id-recovery }
-cli-assignment-closed = Assignment { $id } を閉じました（command { $command }）。
+cli-task-closed = Task { $id } を閉じました（command { $command }）。
 cli-option-cancel-command-id = コマンド ID を指定します。{ -cli-command-id-recovery }
-cli-option-cancel-reason = Assignment を取り消す理由を記録します。
-cli-assignment-cancellation = Assignment { $id } は取り消されました。理由は「{ $reason }」です。
-cli-assignment-canceled = Assignment { $id } を取り消しました（command { $command }）。
+cli-option-cancel-reason = Task を取り消す理由を記録します。
+cli-task-cancellation = Task { $id } は取り消されました。理由は「{ $reason }」です。
+cli-task-canceled = Task { $id } を取り消しました（command { $command }）。
 cli-error-ledger-contains-secret = 台帳へ書き込む前に入力から認証情報を取り除いてください。
-cli-error-assignment-already-closed = この Assignment はすでに閉じられています。
-cli-error-assignment-not-found = 選択した Run にこの Assignment が見つかりません。
-cli-error-assignment-result-required = coordinator がこの Assignment を閉じるには、担当 Member が結果を記録する必要があります。
-cli-command-inbox = 届いた Assignment の通知を1ページ読み取ります。
+cli-error-task-already-closed = この Task はすでに閉じられています。
+cli-error-task-not-found = 選択した Run にこの Task が見つかりません。
+cli-error-task-result-required = coordinator がこの Task を閉じるには、担当 Member が結果を記録する必要があります。
+cli-command-inbox = 届いた Task の通知を1ページ読み取ります。
 cli-option-as-member = ローカルの Worker が検証する Member を指定します。
-cli-option-member = Assignment を受け取る Member を指定します。
+cli-option-member = Task を受け取る Member を指定します。
 cli-option-summary = 依頼を受け取る Member が行う作業を説明します。
 cli-option-touching = 編集を許可するリポジトリ相対パスです。複数回指定できます。
 cli-option-acceptance = 結果を受け入れるための条件を示します。条件ごとに --acceptance を指定します。
-cli-option-assignment = Assignment を ID で指定します。
+cli-option-task = Task を ID で指定します。
 cli-option-kind = 進捗または結果を選びます。本文は標準入力から読み取ります。
 cli-option-after = 前のページが返したシーケンスの次から読み取ります。
 cli-error-hook-install-failed = Claude Code または Codex のフック設定を安全に更新できませんでした。
@@ -69,7 +68,7 @@ cli-error-hook-settings-conflict = フックの設定が変更されたか、別
 cli-error-hook-settings-conflict-partial = Claude Code の設定は更新済みです。Codex の設定が変更されたか、別の処理が更新中です。更新が終わってからやり直してください。
 cli-warning-unverified-legacy-receipt-hook = { $path } にある、出所を確認できない旧形式の受領フックを保持しました。Azami のフックであれば、元の Azami の実行ファイルでこのコマンドを実行するか、設定を確認してから手動で削除してください。
 cli-error-report-input = 空でない UTF-8 の報告本文を標準入力に渡してください。
-cli-assigned = Assignment { $id } を記録しました（command { $command }）。
+cli-assigned = Task { $id } を記録しました（command { $command }）。
 cli-reported = Report { $id } を記録しました（command { $command }）。
 cli-inbox-more = 続きは --after={ $after } を指定してください。
 cli-inbox-allowed-paths = 作業可能なパス:
@@ -118,18 +117,18 @@ cli-delivery-non-submission-reason = { $reason ->
     [unavailable] 経路を利用できませんでした
    *[other] 理由は不明です
     }
-cli-delivery-pending = Assignment { $assignment } の Delivery { $delivery } は、{ cli-delivery-reason }。
+cli-delivery-pending = Task { $assignment } の Delivery { $delivery } は、{ cli-delivery-reason }。
 cli-delivery-pending-guidance =
     対象が Claude Code のペインなら、保留中に元のメッセージ1件だけを承認してください。メッセージが見当たらなければ、承認ダイアログの期限（既定は5分）が切れた可能性があります。
     この Delivery の Receipt を確認してください。応答がないことだけを根拠に再送しないでください。
     結果が未解決なら、入力リースと猶予期間の満了後に Operator が azami run abandon-input で理由を記録できます。
-    作業がまだ必要なら、Assignee は azami inbox で同じ Assignment を読み、手動で進めて azami report で報告できます。
-cli-delivery-deferred = Assignment { $assignment } の Delivery { $delivery } は延期されました。{ cli-delivery-reason }。
+    作業がまだ必要なら、Assignee は azami inbox で同じ Task を読み、手動で進めて azami report で報告できます。
+cli-delivery-deferred = Task { $assignment } の Delivery { $delivery } は延期されました。{ cli-delivery-reason }。
 cli-delivery-check-native-route = { $command } で対象ペインと binding を確認し、Worker ログで経路が使えなかった理由を確認してください。
 cli-delivery-check-observation = { $command } で Worker の観測状況と対象ペインを確認してください。観測がないか古い場合は、Worker と Herdr の接続を確認してください。
-cli-delivery-payload-size-guidance = 担当 Member は inbox で元の Assignment を読めます。次回の配送では本文を短くしてください。
+cli-delivery-payload-size-guidance = 担当 Member は inbox で元の Task を読めます。次回の配送では本文を短くしてください。
 cli-delivery-payload-size-inbox = inbox の使い方は { $command } で確認できます。
-cli-delivery-abandoned = Assignment { $assignment } の Delivery { $delivery } の入力は放棄されました。{ cli-delivery-reason }。記録理由は「{ $detail }」です。
+cli-delivery-abandoned = Task { $assignment } の Delivery { $delivery } の入力は放棄されました。{ cli-delivery-reason }。記録理由は「{ $detail }」です。
 cli-delivery-non-submission = { cli-delivery-route } 経由の入力は送信されませんでした。{ cli-delivery-non-submission-reason }。
 cli-command-run = Run を操作します。
 cli-command-panes = 配席を決める前に、観測済みのペインを一覧表示します。
@@ -148,21 +147,26 @@ cli-heading-commands = コマンド
 cli-heading-arguments = 引数
 cli-heading-options = オプション
 cli-example =
+    初めて使うとき（必要な設定と引数は各 help で確認できます）:
+      azami server start --help
+      azami worker pairing --help
+      azami worker join --help
+      azami worker start --help
+      azami pane list --help
+      azami run start --help
+      azami task create --help
+    Herdr と hooks の準備は docs/getting-started.md を参照してください。
+cli-example-task-create =
     使用例:
-      azami --lang en server --help
-      azami --lang ja server migrate --help
-      azami assign reports --help
-cli-example-assign =
-    使用例:
-      azami assign --run run-1 --as-member lead --member reviewer \
+      azami task create --run run-1 --as-member lead --member reviewer \
         --summary "パッチをレビューする" --acceptance "変更した全ファイルを確認する" \
         --acceptance "指摘事項を報告する" --command-id assign-review-1
-      azami assign reports --help
+      azami task reports --help
 cli-example-status =
     Member として確認する場合は --as-member が必要です。検証済みの自分の Member ID を指定してください。
 
     使用例:
-      azami status --run run-1 --as-member lead
+      azami run status --run run-1 --as-member lead
 
 picker-new-run = { $formation }を開始
 picker-active-run = { $formation } · { $time }
@@ -171,8 +175,7 @@ picker-controls = ↑ ↓ ペインを選ぶ   ← → Role を選ぶ   Enter �
 
 cli-option-json = コマンドの結果と診断を JSON で出力します。
 cli-error-invalid-arguments = コマンドライン引数が無効です。
-cli-error-invalid-assignment-command-id = Assignment のコマンド ID には空白以外の文字が必要です。改行などの制御文字は使えません。
-cli-error-invalid-migrate-arguments = migrate と --check-ready は同時に指定できません。
+cli-error-invalid-task-command-id = Task のコマンド ID には空白以外の文字が必要です。改行などの制御文字は使えません。
 cli-error-server-failed = サーバーコマンドが失敗しました。ログを確認し、次のコマンドにも同じサーバー設定を使ってください。
 -cli-server-repeat-environment = 元の作業ディレクトリとサーバー環境で実行してください。AZAMI_DATABASE_URL を設定していた場合は元の値が必要です。
 -cli-ledger-deployment-source = --config または AZAMI_CONFIG で選んだサーバーの配置設定ファイルの database_url と、サーバー環境で上書きする AZAMI_DATABASE_URL を確認してください。
@@ -221,12 +224,12 @@ cli-error-client-worker-pairing-revoked = Worker のペアリング入力は失�
 cli-error-client-worker-pairing-scope-mismatch = Worker 用に発行されたペアリング入力を使ってください。
 cli-error-client-protocol-incompatible = サーバーとクライアントが互換性のあるプロトコルを選べませんでした。両方のバージョンを確認し、元の導入経路で更新してください。Homebrew の formula を更新するか、配布アーカイブを入れ替えるか、互換性のあるソースのタグから再ビルドしてください。
 cli-error-client-server-error-unknown = サーバーが未認識のエラーを返しました。
-cli-error-client-member-credential-rejected = サーバーが Member token を拒否しました。Worker でセッションの結び付きを検証し、復旧してください。
+cli-error-client-member-credential-rejected = Member の席を確認できませんでした。Worker の接続とセッションの結び付きを確認し、azami member current で再確認してください。
 
 cli-run-status = Run { $run }（{ $formation }）は { $ended ->
     [true] 終了済み
    *[false] 実行中
-    }です。配席済みの Role は { $seats } 件、未完了の Assignment は { $assignments } 件、台帳の連番は { $sequence } です。
+    }です。配席済みの Role は { $seats } 件、未完了の Task は { $assignments } 件、台帳の連番は { $sequence } です。
 cli-run-started = Run { $run } を開始しました（コマンド { $command }）。
 cli-run-seated = Run { $run } の配席を更新しました（コマンド { $command }）。
 cli-error-formation-file = Formation の TOML ファイルを読み込めませんでした。
@@ -237,7 +240,7 @@ cli-error-run-end-outcome-unknown = サーバーが Run を終了した可能性
 cli-error-run-not-found = Run が見つかりません。Run ID とサーバーの接続先を確認してください。
 cli-error-run-actor-required = この Run の操作を許可された資格情報を使用してください。
 cli-error-run-ended = この Run はすでに終了しています。
-cli-error-run-has-open-assignments = Run を終了する前に、未完了の Assignment に対処してください。
+cli-error-run-has-open-tasks = Run を終了する前に、未完了の Task に対処してください。
 cli-error-delivery-input-unresolved = 続行する前に、結果が未確定の Delivery の入力を解決してください。
 cli-error-delivery-input-lease-active = Delivery の入力を放棄するには、入力許可の有効期間が過ぎるまで待ってください。
 cli-error-delivery-input-already-admitted = この Delivery には入力許可がすでに発行されています。
@@ -250,15 +253,15 @@ cli-error-seat-identity-pending = エージェントのセッションがまだ�
 cli-error-target-session-ineligible = 有効なセッションがある対象を選び、配席案を確認してください。
 cli-error-role-occupant-changed = Role に配席された Member が変わりました。配席案を更新して確認してください。
 cli-error-seating-plan-conflict = 配席の変更が互いに競合しています。配席案を修正して確認してください。
-cli-error-member-has-open-assignments = 席を空ける前に、Member の未完了の Assignment に対処してください。
-cli-error-handover-set-changed = 引き継ぐ Assignment が変わりました。配席案を更新して確認してください。
+cli-error-member-has-open-tasks = 席を空ける前に、Member の未完了の Task に対処してください。
+cli-error-handover-set-changed = 引き継ぐ Task が変わりました。配席案を更新して確認してください。
 cli-error-coordinator-role-required = 配席案では Coordinator Role に担当者を置いてください。
 
 cli-error-service-manager-unavailable = ログイン用のサービス管理機能を利用できません。macOS にログインした本人のセッションで実行してください。
 
 cli-error-service-configuration-invalid = サービスの設定が正しくありません。実行ファイル、設定、実行時ファイルの絶対パスを確認してください。
 
-cli-error-service-definition-conflict = サービスのファイルまたは登録内容が所有記録と一致しません。変更する前に確認してください。
+cli-error-service-definition-conflict = サービスのファイルまたは登録内容が所有記録と一致しません。変更する前に確認してください。 worker start への切り替え前に登録した場合は、以前の binary で azami worker uninstall を実行し、今の binary で azami worker install を実行してください。この確認を避けるために登録ファイルを編集しないでください。
 
 cli-error-service-start-failed = サービスが起動しませんでした。再実行する前に状態と保存されたログを確認してください。
 
@@ -345,6 +348,55 @@ cli-error-worker-input-failed = Worker の非表示入力、または端末設�
 
 cli-error-worker-enrollment-interrupted = Worker の登録待ちを中断しました。サーバーでは登録が完了した可能性があります。新しい資格情報は保存していません。以前の資格情報があれば azami worker recover SERVER で確認できますが、今回の登録結果の確認にはなりません。解決しない場合は Operator に、ペアリング出力の Node を azami worker revoke SERVER NODE で取り消してから新しいペアリング入力を発行するよう依頼してください。
 
+cli-heading-advanced = 詳細設定
+cli-command-pane = 観測されたペインを確認します。
+cli-command-list = 配席を決める前に、観測済みのペインを一覧表示します。
+cli-command-server-start = 中央サーバーを起動します。
+cli-command-worker-start = 登録済みの Node Worker を起動します。
+cli-command-check-ready = ループバックの readiness を確認して終了します。
+cli-command-install-hooks = Claude Code と Codex に Delivery の Receipt を記録するフックをインストールします。
+
+cli-command-create = Member に範囲を決めた Task を割り当てます。
+
+cli-command-member = 自分の現在のMember席を確認します。
+cli-command-current = 現在のローカルペインの有効な席を調べます。
+cli-member-current-empty = 有効な席がありません。Operatorまたは司令塔にこのagentの配席を依頼し、azami member current で再確認してください。Operatorのtokenを取得しないでください。
+cli-member-current-one = 有効な席が1つあります。表示されたstatusコマンドで確認してください。後続の操作では席を再検証します。
+cli-member-current-many = 有効な席が複数あります。次の操作ではRunとMemberを明示して選んでください。席は自動選択していません。
 cli-error-service-recovery-required = ファイルを { $path } に残しました。安全な削除または復元を完了できませんでした。残したファイルと元の場所を確認してからやり直してください。
 
 cli-service-retained = 退避して残したファイル
+cli-error-task-wait-timeout = 制限時間までに条件に合う報告を確認できませんでした。
+cli-error-task-wait-interrupted = Task の報告待機を中断しました。
+cli-task-wait-progress = 進捗（完了ではありません）
+cli-task-wait-result = 結果
+cli-command-skills = agent 用 skills を管理します（Advanced）。
+cli-command-skills-install = 両方の役割の skill を導入・更新します。
+cli-command-skills-status = skill の所有状態と版を確認します。
+cli-command-skills-uninstall = 変更されていない所有 skill を削除します。
+cli-command-skills-show = 同梱の役割別ガイドをオフラインで読みます。
+cli-option-agent = codex または claude を選びます。両方の役割を含みます。
+
+cli-skills-agent-required = 対応 agent が見つかりません。--agent codex または --agent claude を指定してください。
+cli-skills-home = HOME に既存の絶対ディレクトリを指定してください。
+cli-skills-layout = 対応していない skills の配置です: { $path }。独立した標準フォルダーか azami skills show を使ってください。配置は変更していません。
+cli-skills-linked = skills の親がシンボリックリンクです: { $path }。リンク先は変更していません。独立した標準フォルダーか azami skills show を使ってください。
+cli-skills-recovery = 中断した操作または変更されたファイルを保持しました: { $path }。azami skills install を再実行してください。再び拒否された場合は、示されたファイルを保存して退避してから再実行してください。
+cli-skills-duplicate = 同じ名前の skill が重複しています: { $path }。変更していません。標準フォルダーを分けるか azami skills show を使ってください。
+cli-skills-conflict = 手元の変更・外部ファイル・リンクを保持しました: { $path }。更新する場合は先に保存して退避してください。
+cli-skills-busy = 別の skills 操作が実行中です: { $path }。
+cli-skills-io = 操作を完了できませんでした: { $path }。先の対象は完了している可能性があります。skills status で確認し、skills install を再実行してください。
+cli-skills-choose-role = 司令塔は coordinator、受け手は member を選んでください。
+cli-skills-scope = 標準の個人フォルダーと現在の workspace を確認しました。将来の workspace は対象外です。
+cli-skills-next = 更新: azami skills install。会話の本文を切り替えるには新しい session で役割を明示して呼び出してください。
+cli-skills-target = インストール先
+cli-skills-state-current = 最新
+cli-skills-state-outdated = 更新あり
+cli-skills-state-modified = 手元の変更あり
+cli-skills-state-foreign = 管理対象外
+cli-skills-state-absent = 未導入
+cli-skills-state-incomplete = 前回の操作が未完了
+
+cli-skills-retained = 保持したファイル（スキルとして読み込まれません。手動で削除する前に確認してください）:
+
+cli-skills-cross-device = スキルの配置先は HOME の退避先とは別のファイルシステムです: { $path }。この配置への導入は非対応です。ファイルは保持しています。azami skills show で読んでください。

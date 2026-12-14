@@ -355,7 +355,7 @@ fn arguments(_paths: &Paths, plan: &Plan) -> Result<Vec<String>, Error> {
         string(&_paths.state)?
     ));
     args.push(string(&plan.executable)?);
-    args.push("worker".into());
+    args.extend(["worker".into(), "start".into()]);
     if let Some(config) = &plan.config {
         args.extend(["--config".into(), string(config)?]);
     }
