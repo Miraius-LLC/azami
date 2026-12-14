@@ -31,16 +31,34 @@ pub struct ReceiptClaim {
 
 impl ReceiptClaim {
     /// Submit this exact payload with its existing command ID on every retry.
+    pub fn attempt(&self) -> u64 {
+        self.attempt
+    }
+
     pub fn request(&self) -> &RecordDeliveryReceiptRequest {
         &self.request
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ReceiptSettlement {
     Accepted,
     Rejected,
     Retained,
+}
+
+impl ReceiptSettlement {
+    /// Classify the RPC response in the authenticated delivery child.
+    pub fn from_submission(result: Result<(), ClientError>) -> Self {
+        match classify_receipt_submission(result) {
+            Ok(ReceiptSubmission::Accepted) => Self::Accepted,
+            Ok(ReceiptSubmission::Rejected(error)) => {
+                eprintln!("Hook receipt rejected: {error}");
+                Self::Rejected
+            }
+            Ok(ReceiptSubmission::Retry) | Err(_) => Self::Retained,
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -78,6 +96,21 @@ pub struct ReceiptHost {
 }
 
 impl ReceiptHost {
+    /// Check that the selected Node still has a writable queue before handoff.
+    ///
+    /// # Errors
+    /// The queue is full, has no selected Node, or its directory is unwritable.
+    pub fn check_intake(&self) -> Result<(), ReceiptHostError> {
+        let queue = self.queue.lock().expect("receipt host queue");
+        if queue.pending.len() >= MAX_PENDING_RECEIPTS {
+            return Err(ReceiptHostError::Full);
+        }
+        queue
+            .store
+            .check_writable()
+            .map_err(ReceiptHostError::Store)
+    }
+
     /// Open an already enrolled store. Receipt intake needs its durable Node
     /// association even when no delivery child is connected.
     ///
@@ -104,7 +137,8 @@ impl ReceiptHost {
         let mut queue = self.queue.lock().expect("receipt host queue");
         let (origin, node) = queue.store.scope();
         if child.origin != origin
-            || node != Some(child.node.as_str())
+            || node.is_some_and(|node| node != child.node)
+            || child.node.is_empty()
             || child.instance.is_empty()
             || child.generation.is_empty()
         {
@@ -112,6 +146,13 @@ impl ReceiptHost {
         }
         if queue.child.as_ref().is_some_and(|active| active != &child) {
             return Err(ReceiptHostError::StaleChild);
+        }
+        if queue.store.scope().1.is_none() {
+            queue
+                .store
+                .select_node(&child.node)
+                .map_err(ReceiptHostError::Store)?;
+            queue.pending = queue.store.load().map_err(ReceiptHostError::Store)?;
         }
         queue.child = Some(child);
         Ok(())
@@ -201,6 +242,15 @@ impl ReceiptHost {
         claim: &ReceiptClaim,
         result: Result<(), ClientError>,
     ) -> Result<ReceiptSettlement, ReceiptHostError> {
+        self.confirm_classified(claim, ReceiptSettlement::from_submission(result))
+    }
+
+    /// Accept only a result tied to this authenticated child's in-flight claim.
+    pub fn confirm_classified(
+        &self,
+        claim: &ReceiptClaim,
+        settlement: ReceiptSettlement,
+    ) -> Result<ReceiptSettlement, ReceiptHostError> {
         let mut queue = self.queue.lock().expect("receipt host queue");
         if queue.child.as_ref() != Some(&claim.child)
             || !queue.claim.as_ref().is_some_and(|active| {
@@ -210,11 +260,6 @@ impl ReceiptHost {
         {
             return Err(ReceiptHostError::StaleClaim);
         }
-        let settlement = match classify_receipt_submission(result) {
-            Ok(ReceiptSubmission::Accepted) => ReceiptSettlement::Accepted,
-            Ok(ReceiptSubmission::Rejected(_)) => ReceiptSettlement::Rejected,
-            Ok(ReceiptSubmission::Retry) | Err(_) => ReceiptSettlement::Retained,
-        };
         if settlement != ReceiptSettlement::Retained {
             let id = &claim.request.command_id;
             queue

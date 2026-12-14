@@ -509,13 +509,43 @@ fn owned(paths: &Paths, manager: &impl Manager) -> Result<(Option<Manifest>, Opt
     Ok((manifest, job))
 }
 
-fn receipt_running(plan: &Plan) -> Result<bool, Error> {
-    let socket = if let Some(runtime) = plan.environment.get("XDG_RUNTIME_DIR") {
-        PathBuf::from(runtime).join("azami-hooks/receipt.sock")
-    } else {
-        azami_worker::hook_receipts::socket_path().map_err(|_| Error::ConfigurationInvalid)?
+pub(crate) fn managed_plan() -> Result<Option<crate::managed_worker::HostPlan>, Error> {
+    let Some(state) = std::env::var_os("AZAMI_WORKER_SERVICE_STATE") else {
+        return Ok(None);
     };
-    azami_worker::hook_receipts::worker_running(&socket).map_err(|_| Error::DefinitionConflict)
+    let home = std::env::var_os("HOME").ok_or(Error::ConfigurationInvalid)?;
+    let paths = Paths::new(
+        home.into(),
+        nix::unistd::Uid::effective().as_raw(),
+        LABEL.into(),
+    );
+    if paths.state != state {
+        return Err(Error::ConfigurationInvalid);
+    }
+    systemd::validate_managed_start(&paths)?;
+    let manifest =
+        read_private(&paths.manifest(), paths.uid)?.ok_or(Error::ConfigurationInvalid)?;
+    let manifest: Manifest =
+        serde_json::from_slice(&manifest).map_err(|_| Error::DefinitionConflict)?;
+    Ok(Some(crate::managed_worker::HostPlan {
+        executable: manifest.plan.executable,
+        config: manifest.plan.config,
+        state: paths.state,
+        working_directory: manifest.plan.working_directory,
+        environment: manifest.plan.environment,
+    }))
+}
+
+fn saved_receipt_socket(plan: &Plan) -> Result<PathBuf, Error> {
+    azami_worker::hook_receipts::socket_path_for_runtime(
+        plan.environment.get("XDG_RUNTIME_DIR").map(Path::new),
+    )
+    .map_err(|_| Error::ConfigurationInvalid)
+}
+
+fn receipt_running(plan: &Plan) -> Result<bool, Error> {
+    azami_worker::hook_receipts::worker_running(&saved_receipt_socket(plan)?)
+        .map_err(|_| Error::DefinitionConflict)
 }
 
 fn prepare_logs(paths: &Paths) -> Result<(), Error> {
@@ -953,6 +983,8 @@ struct Status {
     executable_entry: Option<PathBuf>,
     selected_build: Option<String>,
     running_build: Option<Build>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    managed: Option<crate::managed_worker::Status>,
     startup_mode: &'static str,
     boot_start: Option<bool>,
     login_required: Option<bool>,
@@ -1009,6 +1041,13 @@ async fn describe_registration(
     } else {
         "unavailable"
     };
+    let managed = match (manifest.as_ref(), job.as_ref().and_then(|job| job.pid)) {
+        (Some(manifest), Some(pid)) => {
+            let socket = saved_receipt_socket(&manifest.plan)?;
+            crate::managed_worker::status(&socket, pid).await
+        }
+        _ => None,
+    };
     Ok(Status {
         component: "worker",
         manager: if paths.platform == Platform::Linux {
@@ -1030,6 +1069,7 @@ async fn describe_registration(
             .as_ref()
             .and_then(|job| job.pid)
             .and_then(|pid| running_build(paths, pid)),
+        managed,
         startup_mode: "login",
         boot_start: if paths.platform == Platform::Linux {
             linger.map(|linger| linger && manifest.is_some() && enabled == Some(true))
@@ -1350,6 +1390,20 @@ async fn apply_action(
                 prepare_files(paths, &plan).map_err(Failure::Service)?;
                 start(paths, manager).await.map_err(Failure::Service)?;
             } else {
+                if let Some(pid) = job.and_then(|job| job.pid) {
+                    let socket = saved_receipt_socket(&plan).map_err(Failure::Service)?;
+                    crate::managed_worker::install(&socket, pid, &plan.executable)
+                        .await
+                        .map_err(|error| {
+                            Failure::Service(match error {
+                                crate::managed_worker::Error::Busy => Error::ActivationBusy,
+                                crate::managed_worker::Error::TargetChanged => {
+                                    Error::ActivationTargetChanged
+                                }
+                                _ => Error::ActivationUncertain,
+                            })
+                        })?;
+                }
                 return describe_registration(paths, manager, false)
                     .await
                     .map_err(Failure::Service);
@@ -1451,6 +1505,22 @@ fn render_status(result: &Status, json: bool, language: Language) -> std::io::Re
             "login"
         })
     )?;
+    if let Some(managed) = &result.managed {
+        writeln!(
+            output,
+            "{}: {}",
+            message("delivery-child"),
+            managed
+                .delivery_pid
+                .map_or_else(|| "-".to_owned(), |pid| pid.to_string()),
+        )?;
+        if managed.recovery_pending {
+            writeln!(output, "{}", message("activation-pending"))?;
+        }
+        if managed.receipt_intake_fault {
+            writeln!(output, "{}", message("receipt-intake-fault"))?;
+        }
+    }
     if result.provider_availability == "unavailable" {
         writeln!(output, "{}", message("provider-wait"))?;
     }

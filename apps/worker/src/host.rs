@@ -137,6 +137,29 @@ impl ObservationReports {
         }
     }
 
+    pub(crate) async fn initialize(&mut self, worker: &ConnectedWorker) -> Result<(), ClientError> {
+        let report = self
+            .next_report()
+            .await
+            .map_err(|_| ClientError::Unavailable)?;
+        let ObservationPayload::Snapshot(panes) = report.payload else {
+            return Err(ClientError::Unavailable);
+        };
+        match worker
+            .report_observations(
+                report.sequence,
+                WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
+                    panes,
+                    ..Default::default()
+                })),
+            )
+            .await?
+        {
+            WorkerObservationOutcome::Accepted => Ok(()),
+            WorkerObservationOutcome::SnapshotRequired => Err(ClientError::Unavailable),
+        }
+    }
+
     pub(crate) async fn send_until_disconnected(
         &mut self,
         worker: &ConnectedWorker,

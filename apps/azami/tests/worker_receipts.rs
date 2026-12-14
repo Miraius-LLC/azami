@@ -1446,6 +1446,272 @@ async fn receipt_host_keeps_one_receipt_and_one_input_after_lost_reply_and_child
     stop_server(server).await;
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[allow(
+    dead_code,
+    reason = "The fixture runs the supervisor from the binary module, not its CLI and child entry points."
+)]
+#[path = "../src/managed_worker.rs"]
+mod managed_worker;
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_receipt_socket() {
+    use serde_json::{Value, json};
+    use sha2::{Digest as _, Sha256};
+    use std::{
+        collections::BTreeMap,
+        fs,
+        os::unix::fs::{MetadataExt as _, PermissionsExt as _},
+    };
+    use tokio::{
+        io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
+        net::{UnixListener, UnixStream},
+    };
+
+    let directory = tempfile::tempdir_in("/tmp").unwrap();
+    let root = fs::canonicalize(directory.path()).unwrap();
+    let home = root.join("home");
+    let config_home = root.join("config");
+    let data = root.join("data");
+    let runtime = root.join("run");
+    for path in [&home, &config_home, &data, &runtime] {
+        fs::create_dir(path).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    let release_replacement = Arc::new(tokio::sync::Notify::new());
+    let reached_replacement = Arc::new(tokio::sync::Notify::new());
+    let provider = runtime.join("herdr.sock");
+    let provider_socket = UnixListener::bind(&provider).unwrap();
+    let provider_task = {
+        let release = Arc::clone(&release_replacement);
+        let reached = Arc::clone(&reached_replacement);
+        tokio::spawn(async move {
+            let mut subscriptions = Vec::new();
+            let mut snapshots = 0;
+
+            loop {
+                let (peer, _) = provider_socket.accept().await.unwrap();
+                let mut peer = BufReader::new(peer);
+                let mut line = String::new();
+                if peer.read_line(&mut line).await.unwrap() == 0 {
+                    continue;
+                }
+                let request: Value = serde_json::from_str(&line).unwrap();
+                let method = request["method"].as_str().unwrap();
+                let result = match method {
+                    "events.subscribe" => json!({"type":"subscription_started"}),
+                    "session.snapshot" => {
+                        snapshots += 1;
+                        if snapshots == 2 {
+                            reached.notify_one();
+                            release.notified().await;
+                        }
+                        json!({"type":"session_snapshot","snapshot":{"panes":[]}})
+                    }
+                    other => panic!("unexpected provider method: {other}"),
+                };
+                let reply = format!("{}\n", json!({"id":request["id"], "result":result}));
+                peer.get_mut().write_all(reply.as_bytes()).await.unwrap();
+                if method == "events.subscribe" {
+                    subscriptions.push(peer);
+                }
+            }
+        })
+    };
+
+    let listeners = ServerListeners::reserve();
+    let origin = format!("http://{}", listeners.api_address());
+    let url = format!("sqlite://{}?mode=rwc", root.join("ledger.db").display());
+    let server_config_path = server_config(root.join("server.toml"), &url, &listeners);
+    let server = listeners.start(&server_config_path).await;
+    let operator = Client::new(
+        &origin,
+        RPC_DEADLINE_MS,
+        Credential::Client("test-operator".into()),
+    )
+    .unwrap();
+    let pairing = operator.grant_worker_pairing().await.unwrap();
+    let enrollment = Client::enroll_worker(&origin, RPC_DEADLINE_MS, pairing.pairing_input)
+        .await
+        .unwrap();
+    let target = CredentialTarget::new(&origin, CredentialScope::Worker).unwrap();
+    CredentialStore::new(Some(data.join("azami/credentials")), OsKeyring)
+        .save_enrollment(&target, Ok(enrollment.credential))
+        .unwrap();
+    azami_config::save_worker_origin(&config_home.join("azami/worker-origin"), &origin).unwrap();
+
+    let executable = root.join("azami");
+    let candidate = root.join("candidate");
+    fs::copy(receipt_server_binary(), &executable).unwrap();
+    fs::copy(receipt_server_binary(), &candidate).unwrap();
+    #[cfg(target_os = "macos")]
+    {
+        let output = tokio::process::Command::new("/usr/bin/codesign")
+            .args([
+                "--force",
+                "--sign",
+                "-",
+                "--identifier",
+                "org.azami.fixture.replacement",
+            ])
+            .arg(&candidate)
+            .env_clear()
+            .env("HOME", &home)
+            .output()
+            .await
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::io::Write as _;
+        let mut file = fs::OpenOptions::new()
+            .append(true)
+            .open(&candidate)
+            .unwrap();
+        file.write_all(b"azami replacement fixture\n").unwrap();
+    }
+    let hash = |path: &Path| {
+        Sha256::digest(fs::read(path).unwrap())
+            .iter()
+            .map(|n| format!("{n:02x}"))
+            .collect::<String>()
+    };
+    let previous = hash(&executable);
+    let selected = hash(&candidate);
+    assert_ne!(previous, selected);
+
+    let environment = BTreeMap::from([
+        (
+            "AZAMI_WORKER_PROVIDER_SOCKET".into(),
+            provider.display().to_string(),
+        ),
+        ("HOME".into(), home.display().to_string()),
+        ("PATH".into(), "/usr/bin:/bin".into()),
+        ("XDG_CONFIG_HOME".into(), config_home.display().to_string()),
+        ("XDG_DATA_HOME".into(), data.display().to_string()),
+        ("XDG_RUNTIME_DIR".into(), runtime.display().to_string()),
+    ]);
+    let state = root.join("service-state");
+    fs::create_dir(&state).unwrap();
+    let plan = managed_worker::HostPlan {
+        executable: executable.clone(),
+        config: None,
+        state: state.clone(),
+        environment,
+        working_directory: home,
+    };
+    let receipt = runtime.join("azami-hooks/receipt.sock");
+    let install = receipt.with_file_name("install.sock");
+    let listener = azami_worker::hook_receipts::Listener::bind(&receipt).unwrap();
+    let store = azami_worker::hook_receipts::ReceiptStore::open(&data, &origin).unwrap();
+    let (stop_host, stop) = oneshot::channel::<()>();
+    let host = {
+        let receipt = receipt.clone();
+        let origin = origin.clone();
+        tokio::spawn(async move {
+            managed_worker::run_host(plan, &receipt, listener, store, &origin, None, async {
+                let _ = stop.await;
+            })
+            .await
+        })
+    };
+    let pid = std::process::id();
+    let request = |fingerprint: &str| {
+        serde_json::to_vec(&json!({
+            "version": 1, "host_pid": pid, "target": fingerprint
+        }))
+        .unwrap()
+    };
+    async fn send_install(socket: &Path, bytes: &[u8]) -> std::io::Result<UnixStream> {
+        let mut stream = UnixStream::connect(socket).await?;
+        stream.write_u32(bytes.len().try_into().unwrap()).await?;
+        stream.write_all(bytes).await?;
+        Ok(stream)
+    }
+    async fn response(mut stream: UnixStream) -> Value {
+        let size = stream.read_u32().await.unwrap();
+        let mut data = vec![0; size as usize];
+        stream.read_exact(&mut data).await.unwrap();
+        serde_json::from_slice(&data).unwrap()
+    }
+
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            assert!(!host.is_finished(), "host exited before readiness");
+            if let Ok(stream) = send_install(&install, &request(&previous)).await
+                && response(stream).await == "unchanged"
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let inode = fs::symlink_metadata(&receipt).unwrap().ino();
+    fs::rename(&candidate, &executable).unwrap();
+    let mut installer = send_install(&install, &request(&selected)).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(45), async {
+        tokio::select! {
+            () = reached_replacement.notified() => {},
+            result = installer.read_u32() => {
+                let mut body = vec![0; result.unwrap() as usize];
+                installer.read_exact(&mut body).await.unwrap();
+                panic!("activation ended before replacement startup: {}", String::from_utf8_lossy(&body));
+            }
+        }
+    })
+    .await
+    .unwrap();
+    // Lose the installer after the host commits, while the new child is
+    // waiting on its first snapshot and cannot yet open admission.
+    drop(installer);
+    assert_eq!(fs::symlink_metadata(&receipt).unwrap().ino(), inode);
+    assert_eq!(
+        fs::read_dir(&state)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.path().is_dir())
+            .count(),
+        1
+    );
+    release_replacement.notify_one();
+
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            assert!(!host.is_finished(), "host exited while replacing its child");
+            assert_eq!(fs::symlink_metadata(&receipt).unwrap().ino(), inode);
+            if let Ok(bytes) = fs::read(state.join("activation.json")) {
+                let record: Value = serde_json::from_slice(&bytes).unwrap();
+                if record["phase"] == "complete" {
+                    assert_eq!(record["target"], selected);
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(
+        response(send_install(&install, &request(&selected)).await.unwrap()).await,
+        "unchanged"
+    );
+    stop_host.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(12), host)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(!receipt.exists());
+    provider_task.abort();
+    stop_server(server).await;
+}
+
 async fn verify_receipt_recovery(recovery: Recovery) {
     let root = tempfile::tempdir().unwrap();
     let listeners = ServerListeners::reserve();

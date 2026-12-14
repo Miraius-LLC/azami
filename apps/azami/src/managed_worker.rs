@@ -1,0 +1,1159 @@
+//! Managed Worker process replacement. The supervisor keeps the receipt socket.
+
+use std::{
+    collections::BTreeMap,
+    future::Future,
+    io::{self, Read as _},
+    os::unix::fs::{FileTypeExt as _, MetadataExt as _, PermissionsExt as _},
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+use azami_client::{Client, ClientError};
+use azami_config::WorkerTiming;
+use azami_plugin::WorkerHost;
+use azami_worker::{
+    hook_receipts::{Listener, ReceiptPayload, ReceiptStore},
+    managed_connection::{GenerationReady, ManagedConnection, Retirement},
+    receipt_host::{ReceiptChild, ReceiptHost, ReceiptHostError, ReceiptSettlement},
+};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use sha2::{Digest as _, Sha256};
+use tokio::{
+    io::{AsyncReadExt as _, AsyncWriteExt as _},
+    net::{UnixListener, UnixStream, unix::OwnedWriteHalf},
+    process::{Child, Command},
+    sync::{mpsc, oneshot, watch},
+    time::{Instant, timeout},
+};
+
+pub(crate) const CHILD_TOKEN: &str = "AZAMI_MANAGED_WORKER_CHILD_TOKEN";
+const CHILD_SOCKET: &str = "AZAMI_MANAGED_WORKER_CHILD_SOCKET";
+const VERSION: u32 = 1;
+const PROBE: &str = "__azami-managed-worker-protocol";
+
+pub(crate) fn probe_invocation() -> bool {
+    let mut args = std::env::args_os().skip(1);
+    if !args.next().is_some_and(|arg| arg == PROBE) || args.next().is_some() {
+        return false;
+    }
+    println!("azami-managed-worker:{VERSION}");
+    true
+}
+const FRAME_LIMIT: usize = 32 * 1024;
+const START_BUDGET: Duration = Duration::from_secs(12);
+const DRAIN_BUDGET: Duration = Duration::from_secs(26);
+const EXIT_BUDGET: Duration = Duration::from_secs(8);
+const ACTIVATE_BUDGET: Duration = Duration::from_secs(60);
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum Error {
+    #[error("managed Worker I/O failed")]
+    Io(#[from] io::Error),
+    #[error("managed Worker control protocol rejected the message")]
+    Protocol,
+    #[error("managed Worker phase timed out")]
+    Timeout,
+    #[error("managed Worker replacement was refused")]
+    Refused,
+    #[error("delivery child is busy or lacks a safe reservation fence")]
+    Busy,
+    #[error("selected executable changed during activation")]
+    TargetChanged,
+    #[error("managed Worker receipt handling failed")]
+    Receipt(#[from] ReceiptHostError),
+    #[error("managed Worker connection failed")]
+    Transport(#[from] ClientError),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Hello {
+    version: u32,
+    token: String,
+    fingerprint: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum ToChild {
+    Open {
+        generation: String,
+    },
+    Prepare {
+        transition: String,
+        generation: String,
+    },
+    Commit {
+        transition: String,
+    },
+    Receipt {
+        attempt: u64,
+        generation: String,
+        receipt: ReceiptPayload,
+    },
+    Stop,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum FromChild {
+    Ready {
+        origin: String,
+        node: String,
+        generation: String,
+        retirement_ready: bool,
+    },
+    Opened {
+        generation: String,
+    },
+    Prepared {
+        transition: String,
+        ok: bool,
+    },
+    Retired {
+        transition: String,
+        outcome: RetirementOutcome,
+    },
+    Receipt {
+        attempt: u64,
+        generation: String,
+        command: String,
+        settlement: ReceiptSettlement,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum RetirementOutcome {
+    Retired,
+    Released,
+    Unknown,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Install {
+    version: u32,
+    host_pid: u32,
+    target: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    inspect: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Status {
+    pub delivery_pid: Option<u32>,
+    pub running_fingerprint: Option<String>,
+    pub delivery_ready: bool,
+    pub recovery_pending: bool,
+    pub receipt_intake_fault: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum InstallResult {
+    Unchanged,
+    Activated,
+    Busy,
+    TargetChanged,
+    ChildUnavailable,
+}
+
+async fn recv<T: DeserializeOwned>(
+    stream: &mut (impl tokio::io::AsyncRead + Unpin),
+) -> io::Result<T> {
+    let size = stream.read_u32().await? as usize;
+    if size == 0 || size > FRAME_LIMIT {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut bytes = vec![0; size];
+    stream.read_exact(&mut bytes).await?;
+    serde_json::from_slice(&bytes).map_err(io::Error::other)
+}
+
+async fn send<T: Serialize>(
+    stream: &mut (impl tokio::io::AsyncWrite + Unpin),
+    value: &T,
+) -> io::Result<()> {
+    let bytes = serde_json::to_vec(value).map_err(io::Error::other)?;
+    if bytes.len() > FRAME_LIMIT {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    stream
+        .write_u32(u32::try_from(bytes.len()).map_err(io::Error::other)?)
+        .await?;
+    stream.write_all(&bytes).await
+}
+
+struct Link<In> {
+    writer: OwnedWriteHalf,
+    incoming: mpsc::Receiver<In>,
+    closed: watch::Receiver<bool>,
+    reader: tokio::task::JoinHandle<()>,
+}
+
+impl<In: DeserializeOwned + Send + 'static> Link<In> {
+    fn new(stream: UnixStream) -> Self {
+        let (mut reader, writer) = stream.into_split();
+        let (queue, incoming) = mpsc::channel(4);
+        let (close, closed) = watch::channel(false);
+        let reader = tokio::spawn(async move {
+            while let Ok(message) = recv(&mut reader).await {
+                if queue.send(message).await.is_err() {
+                    break;
+                }
+            }
+            close.send_replace(true);
+        });
+        Self {
+            writer,
+            incoming,
+            closed,
+            reader,
+        }
+    }
+
+    async fn send(&mut self, value: &impl Serialize) -> Result<(), Error> {
+        timeout(Duration::from_secs(2), send(&mut self.writer, value))
+            .await
+            .map_err(|_| Error::Timeout)??;
+        Ok(())
+    }
+
+    async fn next(&mut self, limit: Duration) -> Result<In, Error> {
+        timeout(limit, self.incoming.recv())
+            .await
+            .map_err(|_| Error::Timeout)?
+            .ok_or(Error::Protocol)
+    }
+}
+
+impl<In> Drop for Link<In> {
+    fn drop(&mut self) {
+        self.reader.abort();
+    }
+}
+
+pub(crate) fn fingerprint(path: &Path) -> io::Result<String> {
+    let mut file = std::fs::File::open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut digest = Sha256::new();
+    let mut buffer = [0_u8; 8192];
+    loop {
+        let count = file.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        digest.update(&buffer[..count]);
+    }
+    Ok(digest
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
+}
+
+fn nonce() -> io::Result<String> {
+    let mut bytes = [0_u8; 24];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    use std::fmt::Write as _;
+    Ok(bytes.iter().fold(String::new(), |mut text, byte| {
+        let _ = write!(text, "{byte:02x}");
+        text
+    }))
+}
+
+fn same_user(stream: &UnixStream) -> bool {
+    stream
+        .peer_cred()
+        .is_ok_and(|peer| peer.uid() == nix::unistd::Uid::effective().as_raw())
+}
+
+struct Socket {
+    listener: UnixListener,
+    path: PathBuf,
+}
+
+impl Socket {
+    // The legacy receipt socket lock already excludes a competing host.
+    fn bind(path: PathBuf) -> Result<Self, Error> {
+        match path.symlink_metadata() {
+            Ok(meta)
+                if meta.file_type().is_socket()
+                    && meta.uid() == nix::unistd::Uid::effective().as_raw() =>
+            {
+                std::fs::remove_file(&path)?;
+            }
+            Ok(_) => return Err(Error::Protocol),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        let listener = UnixListener::bind(&path)?;
+        let result = Self { listener, path };
+        std::fs::set_permissions(&result.path, std::fs::Permissions::from_mode(0o600))?;
+        Ok(result)
+    }
+
+    async fn accept(&self) -> Result<UnixStream, Error> {
+        let (stream, _) = self.listener.accept().await?;
+        if !same_user(&stream) {
+            return Err(Error::Protocol);
+        }
+        Ok(stream)
+    }
+}
+
+impl Drop for Socket {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+pub(crate) fn installer_socket(receipt: &Path) -> PathBuf {
+    receipt.with_file_name("install.sock")
+}
+
+/// The caller has already verified the managed service definition and PID.
+pub(crate) async fn install(
+    receipt: &Path,
+    host_pid: u32,
+    executable: &Path,
+) -> Result<bool, Error> {
+    let socket = installer_socket(receipt);
+    let target = fingerprint(executable)?;
+    let mut stream = match UnixStream::connect(socket).await {
+        Ok(stream) => stream,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    if !same_user(&stream) {
+        return Err(Error::Protocol);
+    }
+    let request = Install {
+        version: VERSION,
+        host_pid,
+        target,
+        inspect: false,
+    };
+    timeout(ACTIVATE_BUDGET, async {
+        send(&mut stream, &request).await?;
+        let result: InstallResult = recv(&mut stream).await?;
+        match result {
+            InstallResult::Unchanged | InstallResult::Activated => Ok(true),
+            InstallResult::Busy => Err(Error::Busy),
+            InstallResult::TargetChanged => Err(Error::TargetChanged),
+            InstallResult::ChildUnavailable => Err(Error::Refused),
+        }
+    })
+    .await
+    .map_err(|_| Error::Timeout)?
+}
+
+pub(crate) async fn status(receipt: &Path, host_pid: u32) -> Option<Status> {
+    timeout(Duration::from_millis(500), async {
+        let mut stream = UnixStream::connect(installer_socket(receipt)).await.ok()?;
+        if !same_user(&stream) {
+            return None;
+        }
+        send(
+            &mut stream,
+            &Install {
+                version: VERSION,
+                host_pid,
+                target: String::new(),
+                inspect: true,
+            },
+        )
+        .await
+        .ok()?;
+        recv(&mut stream).await.ok()
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+pub(crate) struct HostPlan {
+    pub executable: PathBuf,
+    pub config: Option<PathBuf>,
+    pub state: PathBuf,
+    pub environment: BTreeMap<String, String>,
+    pub working_directory: PathBuf,
+}
+
+struct DeliveryChild {
+    process: Child,
+    // The selected executable can be replaced by its package manager. The
+    // verified copy pins the exact content for the life of this child.
+    _image: tempfile::TempDir,
+    link: Link<FromChild>,
+    identity: Option<ReceiptChild>,
+    opened: bool,
+    instance: String,
+    fingerprint: String,
+    committing: Option<Recovery>,
+}
+
+struct PinnedImage {
+    directory: tempfile::TempDir,
+    executable: PathBuf,
+}
+
+async fn pin_image(plan: &HostPlan, selected: &str) -> Result<PinnedImage, Error> {
+    let directory = tempfile::tempdir_in(&plan.state)?;
+    let executable = directory.path().join("azami");
+    std::fs::copy(&plan.executable, &executable)?;
+    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o500))?;
+    if fingerprint(&executable)? != selected {
+        return Err(Error::TargetChanged);
+    }
+    let mut probe = Command::new(&executable);
+    probe
+        .arg(PROBE)
+        .env_clear()
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true);
+    let mut probe = probe.spawn()?;
+    let mut output = Vec::new();
+    let stdout = probe.stdout.take().ok_or(Error::Protocol)?;
+    let passed = timeout(Duration::from_secs(3), async {
+        stdout.take(128).read_to_end(&mut output).await?;
+        probe.wait().await
+    })
+    .await
+    .map_err(|_| Error::Timeout)??;
+    if !passed.success() || output != format!("azami-managed-worker:{VERSION}\n").as_bytes() {
+        return Err(Error::Protocol);
+    }
+    Ok(PinnedImage {
+        directory,
+        executable,
+    })
+}
+
+async fn spawn_child(
+    plan: &HostPlan,
+    control: &Socket,
+    selected: &str,
+    image: PinnedImage,
+) -> Result<DeliveryChild, Error> {
+    let token = nonce()?;
+    let mut command = Command::new(&image.executable);
+    command
+        .args(["worker", "start"])
+        .env_clear()
+        .envs(&plan.environment)
+        .current_dir(&plan.working_directory)
+        .env(CHILD_TOKEN, &token)
+        .env(CHILD_SOCKET, &control.path)
+        .stdin(Stdio::null());
+    if let Some(config) = &plan.config {
+        command.arg("--config").arg(config);
+    }
+    let mut process = command.spawn()?;
+    let greeting = timeout(START_BUDGET, async {
+        let mut stream = control.accept().await?;
+        let hello: Hello = recv(&mut stream).await?;
+        if hello.version != VERSION || hello.token != token || hello.fingerprint != selected {
+            return Err(Error::Protocol);
+        }
+        Ok(stream)
+    })
+    .await;
+    let stream = match greeting {
+        Ok(Ok(stream)) => stream,
+        result => {
+            // No Open was sent. This child could not have submitted input.
+            let _ = process.kill().await;
+            return match result {
+                Ok(Err(error)) => Err(error),
+                _ => Err(Error::Timeout),
+            };
+        }
+    };
+    Ok(DeliveryChild {
+        process,
+        _image: image.directory,
+        link: Link::new(stream),
+        identity: None,
+        opened: false,
+        instance: token,
+        fingerprint: selected.to_owned(),
+        committing: None,
+    })
+}
+
+impl DeliveryChild {
+    async fn ready(
+        &mut self,
+        receipts: &ReceiptHost,
+        origin: &str,
+        message: FromChild,
+        replacing: bool,
+    ) -> Result<(), Error> {
+        let FromChild::Ready {
+            origin: peer_origin,
+            node,
+            generation,
+            retirement_ready,
+        } = message
+        else {
+            return Err(Error::Protocol);
+        };
+        if peer_origin != origin || (replacing && !retirement_ready) {
+            return Err(Error::Refused);
+        }
+        self.detach(receipts);
+        let identity = ReceiptChild {
+            origin: origin.to_owned(),
+            node,
+            instance: self.instance.clone(),
+            generation: generation.clone(),
+        };
+        receipts.attach(identity.clone())?;
+        self.identity = Some(identity);
+        self.link
+            .send(&ToChild::Open {
+                generation: generation.clone(),
+            })
+            .await?;
+        timeout(START_BUDGET, async {
+            loop {
+                match self.link.incoming.recv().await {
+                    Some(FromChild::Opened {
+                        generation: verified,
+                    }) if verified == generation => break Ok(()),
+                    // A reply for the retired forwarding epoch can have been
+                    // queued ahead of the open acknowledgement.
+                    Some(FromChild::Receipt {
+                        generation: stale, ..
+                    }) if stale != generation => {}
+                    _ => break Err(Error::Protocol),
+                }
+            }
+        })
+        .await
+        .map_err(|_| Error::Timeout)??;
+        self.opened = true;
+        Ok(())
+    }
+
+    fn detach(&mut self, receipts: &ReceiptHost) {
+        self.opened = false;
+        if let Some(identity) = self.identity.take() {
+            receipts.detach(&identity);
+        }
+    }
+
+    async fn stop(&mut self) {
+        let _ = self.link.send(&ToChild::Stop).await;
+        let _ = timeout(EXIT_BUDGET, self.process.wait()).await;
+    }
+}
+
+fn record(plan: &HostPlan, value: &impl Serialize) -> io::Result<()> {
+    use std::io::Write as _;
+    let mut pending = tempfile::NamedTempFile::new_in(&plan.state)?;
+    serde_json::to_writer(&mut pending, value).map_err(io::Error::other)?;
+    pending.flush()?;
+    pending.as_file().sync_all()?;
+    pending.persist(plan.state.join("activation.json"))?;
+    std::fs::File::open(&plan.state)?.sync_all()
+}
+
+async fn forward_one(
+    child: &mut DeliveryChild,
+    receipts: &ReceiptHost,
+    origin: &str,
+    replacing: bool,
+) -> Result<bool, Error> {
+    let Some(identity) = child.identity.as_ref() else {
+        return Ok(false);
+    };
+    let Some(claim) = receipts.claim(identity)? else {
+        return Ok(false);
+    };
+    let generation = identity.generation.clone();
+    let attempt = claim.attempt();
+    child
+        .link
+        .send(&ToChild::Receipt {
+            attempt,
+            generation: generation.clone(),
+            receipt: ReceiptPayload::from_request(claim.request())?,
+        })
+        .await?;
+    let outcome = timeout(Duration::from_secs(5), async {
+        loop {
+            match child.link.incoming.recv().await {
+                Some(FromChild::Receipt {
+                    attempt: reply,
+                    generation: epoch,
+                    command,
+                    settlement,
+                }) if reply == attempt
+                    && epoch == generation
+                    && command == claim.request().command_id =>
+                {
+                    receipts.confirm_classified(&claim, settlement)?;
+                    return Ok(true);
+                }
+                Some(FromChild::Receipt { .. }) => {
+                    // A prior attempt timed out. A delayed result cannot
+                    // settle this claim even when the command ID matches.
+                }
+                Some(ready @ FromChild::Ready { .. }) => {
+                    child.ready(receipts, origin, ready, replacing).await?;
+                    return Ok(false);
+                }
+                _ => return Err(Error::Protocol),
+            }
+        }
+    })
+    .await;
+    match outcome {
+        Ok(result) => result,
+        Err(_) => {
+            // No definitive result reached the host. Leave the exact command
+            // pending rather than detaching a healthy forwarding generation.
+            receipts.confirm_classified(&claim, ReceiptSettlement::Retained)?;
+            Ok(false)
+        }
+    }
+}
+
+struct Recovery {
+    transition: String,
+    target: String,
+    old: ReceiptChild,
+}
+
+impl Recovery {
+    fn save(&self, plan: &HostPlan, phase: &str) -> io::Result<()> {
+        record(
+            plan,
+            &serde_json::json!({
+                "version": VERSION, "host": std::process::id(), "transition": self.transition,
+                "phase": phase, "target": self.target, "origin": self.old.origin,
+                "node": self.old.node, "child": self.old.instance, "generation": self.old.generation
+            }),
+        )
+    }
+}
+
+async fn replace_child(
+    child: &mut Option<DeliveryChild>,
+    recovery: &mut Option<Recovery>,
+    plan: &HostPlan,
+    socket: &Socket,
+    receipts: &ReceiptHost,
+    origin: &str,
+    image: Option<PinnedImage>,
+) -> Result<InstallResult, Error> {
+    let committed = recovery.as_ref().ok_or(Error::Refused)?;
+    if fingerprint(&plan.executable)? != committed.target {
+        return Ok(InstallResult::TargetChanged);
+    }
+    committed.save(plan, "dispatching")?;
+    let image = match image {
+        Some(image) => image,
+        None => pin_image(plan, &committed.target).await?,
+    };
+    let next = spawn_child(plan, socket, &committed.target, image).await?;
+    // Record the handle before opening admission or awaiting readiness.
+    let next = child.insert(next);
+    let message = next.link.next(START_BUDGET).await?;
+    next.ready(receipts, origin, message, true).await?;
+    committed.save(plan, "complete")?;
+    *recovery = None;
+    Ok(InstallResult::Activated)
+}
+
+struct Activation<'a> {
+    plan: &'a HostPlan,
+    child_socket: &'a Socket,
+    receipts: &'a ReceiptHost,
+    origin: &'a str,
+    intake_fault: &'a AtomicBool,
+}
+
+async fn finish_retirement(
+    transition: &str,
+    outcome: RetirementOutcome,
+    child: &mut Option<DeliveryChild>,
+    recovery: &mut Option<Recovery>,
+    context: &Activation<'_>,
+    image: Option<PinnedImage>,
+) -> Result<InstallResult, Error> {
+    let current = child.as_mut().ok_or(Error::Protocol)?;
+    if !current
+        .committing
+        .as_ref()
+        .is_some_and(|pending| pending.transition == transition)
+    {
+        return Err(Error::Protocol);
+    }
+    match outcome {
+        RetirementOutcome::Unknown => return Err(Error::Refused),
+        RetirementOutcome::Released => {
+            current.committing = None;
+            current.opened = true;
+            return Ok(InstallResult::Busy);
+        }
+        RetirementOutcome::Retired => {}
+    }
+    let exit = timeout(EXIT_BUDGET, current.process.wait())
+        .await
+        .map_err(|_| Error::Timeout)??;
+    if !exit.success() {
+        return Err(Error::Refused);
+    }
+    current.detach(context.receipts);
+    *recovery = current.committing.take();
+    *child = None;
+    replace_child(
+        child,
+        recovery,
+        context.plan,
+        context.child_socket,
+        context.receipts,
+        context.origin,
+        image,
+    )
+    .await
+}
+
+async fn activate(
+    request: Install,
+    child: &mut Option<DeliveryChild>,
+    recovery: &mut Option<Recovery>,
+    context: &Activation<'_>,
+) -> Result<InstallResult, Error> {
+    let Activation {
+        plan,
+        child_socket,
+        receipts,
+        origin,
+        intake_fault,
+    } = *context;
+    if request.version != VERSION || request.host_pid != std::process::id() {
+        return Err(Error::Protocol);
+    }
+    let Some(current) = child.as_mut() else {
+        if recovery
+            .as_ref()
+            .is_some_and(|pending| pending.target == request.target)
+            && !intake_fault.load(Ordering::Acquire)
+            && receipts.check_intake().is_ok()
+            && fingerprint(&plan.executable)? == request.target
+        {
+            return replace_child(child, recovery, plan, child_socket, receipts, origin, None)
+                .await;
+        }
+        return Ok(InstallResult::ChildUnavailable);
+    };
+    if current.committing.is_some() {
+        return Ok(InstallResult::ChildUnavailable);
+    }
+    if request.target == current.fingerprint {
+        return Ok(if current.opened {
+            InstallResult::Unchanged
+        } else {
+            InstallResult::ChildUnavailable
+        });
+    }
+    if intake_fault.load(Ordering::Acquire) || receipts.check_intake().is_err() {
+        return Ok(InstallResult::Busy);
+    }
+    if fingerprint(&plan.executable)? != request.target {
+        return Ok(InstallResult::TargetChanged);
+    }
+    let Some(identity) = current.identity.clone() else {
+        return Ok(InstallResult::ChildUnavailable);
+    };
+    let image = match pin_image(plan, &request.target).await {
+        Ok(image) => image,
+        Err(Error::TargetChanged) => return Ok(InstallResult::TargetChanged),
+        Err(error) => {
+            eprintln!("Managed Worker replacement image could not be verified: {error}");
+            return Ok(InstallResult::ChildUnavailable);
+        }
+    };
+    let transition = nonce()?;
+    current
+        .link
+        .send(&ToChild::Prepare {
+            transition: transition.clone(),
+            generation: identity.generation.clone(),
+        })
+        .await?;
+    if !matches!(current.link.next(DRAIN_BUDGET).await?,
+        FromChild::Prepared { transition: ref id, ok: true } if id == &transition)
+    {
+        return Ok(InstallResult::Busy);
+    }
+    if intake_fault.load(Ordering::Acquire) || fingerprint(&plan.executable)? != request.target {
+        // The controlled preparation expires without Commit.
+        return Ok(InstallResult::TargetChanged);
+    }
+    let committed = Recovery {
+        transition: transition.clone(),
+        target: request.target,
+        old: identity,
+    };
+    // A small bounded flush gives the last accepted delivery a chance to
+    // settle before the server proves its reservation fence.
+    let _ = forward_one(current, receipts, origin, false).await?;
+    if current.identity.as_ref() != Some(&committed.old)
+        || intake_fault.load(Ordering::Acquire)
+        || receipts.check_intake().is_err()
+    {
+        return Ok(InstallResult::Busy);
+    }
+    committed.save(plan, "committed")?;
+    current.committing = Some(committed);
+    current.opened = false;
+    current
+        .link
+        .send(&ToChild::Commit {
+            transition: transition.clone(),
+        })
+        .await?;
+    let FromChild::Retired {
+        transition: id,
+        outcome,
+    } = current.link.next(EXIT_BUDGET).await?
+    else {
+        return Err(Error::Protocol);
+    };
+    finish_retirement(&id, outcome, child, recovery, context, Some(image)).await
+}
+
+pub(crate) async fn run_host(
+    plan: HostPlan,
+    receipt_path: &Path,
+    listener: Listener,
+    store: ReceiptStore,
+    origin: &str,
+    provider: Option<Arc<dyn WorkerHost>>,
+    shutdown: impl Future<Output = ()>,
+) -> Result<(), Error> {
+    let installer = Socket::bind(installer_socket(receipt_path))?;
+    let child_socket = Socket::bind(receipt_path.with_file_name("child.sock"))?;
+    let receipts = Arc::new(ReceiptHost::new(store)?);
+    let intake_fault = Arc::new(AtomicBool::new(false));
+    let receipt_task = {
+        let receipts = Arc::clone(&receipts);
+        let fault = Arc::clone(&intake_fault);
+        tokio::spawn(async move {
+            loop {
+                match receipts
+                    .receive(&listener, provider.as_deref(), Duration::from_millis(600))
+                    .await
+                {
+                    Ok(()) => fault.store(false, Ordering::Release),
+                    Err(ReceiptHostError::Validation(_)) => {}
+                    Err(_) => {
+                        fault.store(true, Ordering::Release);
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                }
+            }
+        })
+    };
+    let host = supervise_host(
+        &plan,
+        &installer,
+        &child_socket,
+        &receipts,
+        origin,
+        &intake_fault,
+        shutdown,
+    )
+    .await;
+    receipt_task.abort();
+    let _ = timeout(Duration::from_millis(250), receipt_task).await;
+    host
+}
+
+async fn supervise_host(
+    plan: &HostPlan,
+    installer: &Socket,
+    child_socket: &Socket,
+    receipts: &ReceiptHost,
+    origin: &str,
+    intake_fault: &AtomicBool,
+    shutdown: impl Future<Output = ()>,
+) -> Result<(), Error> {
+    tokio::pin!(shutdown);
+    let selected = fingerprint(&plan.executable)?;
+    let mut child = tokio::select! {
+        biased;
+        () = &mut shutdown => return Ok(()),
+        result = async {
+            let image = pin_image(plan, &selected).await?;
+            spawn_child(plan, child_socket, &selected, image).await
+        } => Some(result?),
+    };
+    let mut recovery = None;
+    let activation = Activation {
+        plan,
+        child_socket,
+        receipts,
+        origin,
+        intake_fault,
+    };
+    let mut tick = tokio::time::interval(Duration::from_millis(150));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            biased;
+            () = &mut shutdown => break,
+            connection = installer.accept() => {
+                let Ok(mut connection) = connection else { continue; };
+                let Ok(Ok(request)) = timeout(Duration::from_secs(2), recv::<Install>(&mut connection)).await else { continue; };
+                if request.inspect {
+                    if request.version == VERSION && request.host_pid == std::process::id() {
+                        let status = Status {
+                            delivery_pid: child.as_ref().and_then(|child| child.process.id()),
+                            running_fingerprint: child.as_ref().filter(|child| child.opened)
+                                .map(|child| child.fingerprint.clone()),
+                            delivery_ready: child.as_ref().is_some_and(|child| child.opened),
+                            recovery_pending: recovery.is_some() || child.as_ref().is_some_and(|child| child.committing.is_some()),
+                            receipt_intake_fault: intake_fault.load(Ordering::Acquire),
+                        };
+                        let _ = timeout(Duration::from_millis(250), send(&mut connection, &status)).await;
+                    }
+                    continue;
+                }
+                let result = tokio::select! {
+                    biased;
+                    () = &mut shutdown => break,
+                    result = activate(request, &mut child, &mut recovery, &activation) => match result {
+                        Ok(result) => result,
+                        Err(error) => {
+                            eprintln!("Managed Worker activation could not be verified: {error}");
+                            InstallResult::ChildUnavailable
+                        }
+                    },
+                };
+                let _ = timeout(Duration::from_millis(250), send(&mut connection, &result)).await;
+            }
+            message = async {
+                match child.as_mut() {
+                    Some(child) => child.link.incoming.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                if let Some(current) = child.as_mut() {
+                    match message {
+                        Some(FromChild::Retired { transition, outcome }) => {
+                            if let Err(error) = finish_retirement(&transition, outcome, &mut child, &mut recovery, &activation, None).await {
+                                eprintln!("Managed Worker retirement could not be verified: {error}");
+                            }
+                        }
+                        Some(message @ FromChild::Ready { .. }) if current.committing.is_none() => {
+                            if current.ready(receipts, origin, message, recovery.is_some()).await.is_ok()
+                                && let Some(pending) = recovery.take()
+                            {
+                                pending.save(plan, "complete")?;
+                            }
+                        }
+                        Some(_) => {}
+                        None => {
+                            current.detach(receipts);
+                            // No replacement authority follows an unexpected child exit.
+                            if current.process.try_wait()?.is_some() && current.committing.is_none() {
+                                child = None;
+                            } else {
+                                tokio::time::sleep(Duration::from_millis(50)).await;
+                            }
+                        }
+                    }
+                }
+            }
+            _ = tick.tick() => {
+                if let Some(current) = child.as_mut()
+                    && forward_one(current, receipts, origin, recovery.is_some()).await.is_err()
+                {
+                    current.detach(receipts);
+                }
+            }
+        }
+    }
+    if let Some(child) = child.as_mut() {
+        child.stop().await;
+    }
+    Ok(())
+}
+
+pub(crate) async fn run_child(
+    token: String,
+    client: &Client,
+    timing: WorkerTiming,
+    provider: Arc<dyn WorkerHost>,
+    (shutdown, observe): (
+        impl Future<Output = ()>,
+        impl Fn(azami_worker::WorkerLifecycle),
+    ),
+    deliver: impl AsyncFnMut(
+        &azami_client::ConnectedWorker,
+        &azami_worker::DeliveryInputGate,
+        azami_client::Delivery,
+    ) -> Result<(), ClientError>,
+) -> Result<(), Error> {
+    let path = std::env::var_os(CHILD_SOCKET).ok_or(Error::Protocol)?;
+    let mut stream = UnixStream::connect(path).await?;
+    if !same_user(&stream) {
+        return Err(Error::Protocol);
+    }
+    send(
+        &mut stream,
+        &Hello {
+            version: VERSION,
+            token,
+            fingerprint: fingerprint(&std::env::current_exe()?)?,
+        },
+    )
+    .await?;
+    let link = Link::new(stream);
+    let mut closed = link.closed.clone();
+    let (ready, ready_receiver) = mpsc::channel(1);
+    let (retire, retirements) = mpsc::channel(1);
+    let (stop, stopped) = oneshot::channel::<()>();
+    let connection = azami_worker::run_managed_connection(
+        client,
+        timing,
+        Box::new(provider),
+        (
+            async {
+                tokio::select! {
+                    () = shutdown => {},
+                    _ = stopped => {},
+                    _ = closed.wait_for(|closed| *closed) => {},
+                }
+            },
+            observe,
+        ),
+        deliver,
+        ManagedConnection { ready, retirements },
+    );
+    let bridge = async {
+        let _stop_on_exit = stop;
+        child_bridge(link, ready_receiver, retire, client.origin().to_string()).await
+    };
+    let (connection, bridge) = tokio::join!(connection, bridge);
+    bridge?;
+    connection?;
+    Ok(())
+}
+
+async fn child_bridge(
+    mut link: Link<ToChild>,
+    mut ready: mpsc::Receiver<GenerationReady>,
+    retirements: mpsc::Sender<Retirement>,
+    origin: String,
+) -> Result<(), Error> {
+    let mut worker: Option<azami_client::ConnectedWorker> = None;
+    let mut pending_commit = None;
+    let mut pending_open = None;
+    loop {
+        tokio::select! {
+            biased;
+            next = ready.recv() => {
+                let Some(GenerationReady { worker: connection, open, opened }) = next else { return Ok(()); };
+                let generation = connection.generation().to_owned();
+                let retirement_ready = connection.retire_delivery_generation(
+                    "readiness", azami_client::WorkerRetirementAction::Check,
+                ).await.is_ok();
+                let origin = azami_config::canonical_worker_origin(&origin).ok_or(Error::Protocol)?;
+                link.send(&FromChild::Ready { origin, node: connection.node_id().into(), generation: generation.clone(), retirement_ready }).await?;
+                worker = None;
+                pending_open = Some((connection, open, opened));
+            }
+            command = link.incoming.recv() => match command {
+                Some(ToChild::Receipt { attempt, generation, receipt }) => {
+                    let request = receipt.into_request();
+                    let command = request.command_id.clone();
+                    let settlement = if let Some(connection) = worker.as_ref().filter(|c| c.generation() == generation) {
+                        ReceiptSettlement::from_submission(connection.record_delivery_receipt(request).await.map(|_| ()))
+                    } else {
+                        ReceiptSettlement::Retained
+                    };
+                    link.send(&FromChild::Receipt { attempt, generation, command, settlement }).await?;
+                }
+                Some(ToChild::Prepare { transition, generation }) => {
+                    let (prepared, wait_prepared) = oneshot::channel();
+                    let (commit, wait_commit) = oneshot::channel();
+                    let (retired, wait_retired) = oneshot::channel();
+                    let expires = Instant::now() + DRAIN_BUDGET;
+                    let committed = Arc::new(AtomicBool::new(false));
+                    let request = Retirement { transition: transition.clone(), generation, expires,
+                        prepared, commit: wait_commit, committed: Arc::clone(&committed), retired };
+                    // Dropping a previous sender aborts an uncommitted preparation.
+                    drop(pending_commit.take());
+                    let ok = if retirements.try_send(request).is_ok() {
+                        match tokio::time::timeout_at(expires, wait_prepared).await {
+                            Ok(Ok(Ok(()))) => true,
+                            Ok(Ok(Err(error))) => {
+                                eprintln!("Managed Worker delivery pause was refused: {error}");
+                                false
+                            }
+                            _ => false,
+                        }
+                    } else {
+                        false
+                    };
+                    if ok {
+                        pending_commit = Some((transition.clone(), commit, wait_retired, committed));
+                    }
+                    link.send(&FromChild::Prepared { transition, ok }).await?;
+                }
+                Some(ToChild::Commit { transition }) => {
+                    let outcome = if let Some((expected, commit, retired, committed)) = pending_commit.take()
+                        && expected == transition
+                    {
+                        committed.store(true, Ordering::Release);
+                        let _ = commit.send(());
+                        match timeout(EXIT_BUDGET, retired).await {
+                            Ok(Ok(Ok(()))) => RetirementOutcome::Retired,
+                            Ok(Ok(Err(error))) => {
+                                eprintln!("Managed Worker delivery retirement was refused: {error}");
+                                RetirementOutcome::Released
+                            }
+                            _ => RetirementOutcome::Unknown,
+                        }
+                    } else {
+                        RetirementOutcome::Unknown
+                    };
+                    let exited = matches!(outcome, RetirementOutcome::Retired);
+                    link.send(&FromChild::Retired { transition, outcome }).await?;
+                    if exited {
+                        return Ok(());
+                    }
+                }
+                Some(ToChild::Stop) | None => return Ok(()),
+                Some(ToChild::Open { generation }) => {
+                    let Some((connection, open, opened)) = pending_open.take() else { return Err(Error::Protocol); };
+                    if connection.generation() != generation || open.send(()).is_err() {
+                        return Err(Error::Protocol);
+                    }
+                    timeout(START_BUDGET, opened).await.map_err(|_| Error::Timeout)?.map_err(|_| Error::Protocol)?;
+                    link.send(&FromChild::Opened { generation }).await?;
+                    worker = Some(connection);
+                }
+
+            }
+        }
+    }
+}

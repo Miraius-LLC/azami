@@ -3046,6 +3046,11 @@ pub mod hook_receipts {
         socket_path_for(runtime.as_deref().map(Path::new), local_uid)
     }
 
+    /// Resolve the hook address from the service's saved runtime directory.
+    pub fn socket_path_for_runtime(runtime: Option<&Path>) -> io::Result<PathBuf> {
+        socket_path_for(runtime, local_uid)
+    }
+
     fn socket_path_for(
         runtime: Option<&Path>,
         user_id: impl FnOnce() -> io::Result<u32>,
@@ -3350,7 +3355,7 @@ pub mod hook_receipts {
 
     #[derive(Deserialize, Serialize)]
     #[serde(deny_unknown_fields)]
-    struct SavedReceipt {
+    pub struct ReceiptPayload {
         command_id: String,
         delivery_id: String,
         native_session: String,
@@ -3363,11 +3368,11 @@ pub mod hook_receipts {
     struct ReceiptRecord {
         version: u8,
         sha256: [u8; 32],
-        receipt: SavedReceipt,
+        receipt: ReceiptPayload,
     }
 
-    impl SavedReceipt {
-        fn from_request(request: &RecordDeliveryReceiptRequest) -> io::Result<Self> {
+    impl ReceiptPayload {
+        pub fn from_request(request: &RecordDeliveryReceiptRequest) -> io::Result<Self> {
             let receipt = request
                 .receipt
                 .as_option()
@@ -3396,7 +3401,7 @@ pub mod hook_receipts {
             })
         }
 
-        fn into_request(self) -> RecordDeliveryReceiptRequest {
+        pub fn into_request(self) -> RecordDeliveryReceiptRequest {
             let mut receipt = DeliveryReceipt {
                 delivery_id: self.delivery_id,
                 stage: ReceiptStage::TurnStarted.into(),
@@ -3558,6 +3563,12 @@ pub mod hook_receipts {
             Ok(path)
         }
 
+        pub(crate) fn check_writable(&self) -> io::Result<()> {
+            let file = tempfile::NamedTempFile::new_in(self.node_directory()?)?;
+            file.as_file().sync_all()?;
+            file.close()
+        }
+
         pub(crate) fn load(&self) -> io::Result<Vec<RecordDeliveryReceiptRequest>> {
             if self.node.is_none() {
                 return Ok(Vec::new());
@@ -3600,12 +3611,12 @@ pub mod hook_receipts {
                 return Err(io::ErrorKind::InvalidData.into());
             }
             let request = record.receipt.into_request();
-            SavedReceipt::from_request(&request)?;
+            ReceiptPayload::from_request(&request)?;
             Ok(request)
         }
 
         pub(crate) fn save(&self, request: &RecordDeliveryReceiptRequest) -> io::Result<()> {
-            let receipt = SavedReceipt::from_request(request)?;
+            let receipt = ReceiptPayload::from_request(request)?;
             let directory = self.node_directory()?;
             let path = directory
                 .join(hashed_path(&receipt.command_id))

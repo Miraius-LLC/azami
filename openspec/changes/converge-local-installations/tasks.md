@@ -26,22 +26,23 @@ The two stages have separate release criteria. Tasks are tracked separately for 
 
 ### Implementation progress
 
-The reservation audit and negotiated retirement control are implemented as
-prerequisites. The audit checks the committed reservation under the ledger
-writer fence. The retirement RPC is additive and leaves the v0.0.2 heartbeat
-contract intact. Receipt storage and settlement can be owned independently
-of the delivery connection. The isolated receipt-host integration exercises a
-real receipt RPC and Ledger with a counting provider fixture, including lost
-response, unchanged command replay and a stale claim.
+Managed startup separates the local receipt listener from the delivery
+process. Repeat installation uses the saved registration and asks the live
+host to switch a compatible child. The host keeps a verified copy of the
+selected executable for that child. The old child pauses new offers after
+local delivery work drains, and the server checks reserved deliveries under
+the ledger writer fence. The additive retirement RPC preserves the v0.0.2
+heartbeat declaration. The next child checks its generation, fenced offer
+support, and the initial provider snapshot before opening admission.
 
-The managed service still uses its existing single-process entry point.
-Process supervision, host-to-child control, startup readiness and installer
-reconciliation must be integrated before these tasks or the activation
-acceptance gate can close. In particular the server-side reservation controls
-do not by themselves prove that a child has drained its local input work.
+The isolated receipt-host integration covers a committed receipt response
+lost during replacement, stale confirmation, and retry with the original
+command ID. It measures provider inputs and ledger Receipts separately.
+The process fixture covers a real delivery child, installer disconnect, and
+the same receipt socket across the handoff without a live service manager.
 
-The prerequisite patch passed the isolated `mise run check` (exit 0, 837
-passed, 38 skipped) and OpenSpec strict validation (50 passed). Earlier checks
-caught an existing heartbeat declaration change and a test lint. The patch
-now uses a separate RPC and preserves the old declaration. PostgreSQL and
-the managed-process and exact-artifact activation suites were not run.
+The acceptance items remain open for exact published artifact combinations,
+real service managers on both platforms, and unattended update eligibility.
+An old single-process Worker requires an explicit restart to introduce the
+managed host. A live upgrade only retries a verified transition-owned exit
+within the same host. A lost host or an ambiguous exit requires inspection.

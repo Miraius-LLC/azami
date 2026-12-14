@@ -312,6 +312,7 @@ message WorkerRetirement {
     ACTION_PAUSE = 1;
     ACTION_RELEASE = 2;
     ACTION_SEAL = 3;
+    ACTION_CHECK = 4;
   }
   Action action = 1;
   string transition_id = 2;

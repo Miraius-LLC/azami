@@ -65,10 +65,9 @@ The LaunchAgent is `~/Library/LaunchAgents/org.azami.worker.plist`.
 It starts once now and once at each GUI login. It does not start before
 login, start Herdr, install hooks, or automatically restart after a crash.
 Repeating install for an owned registration uses its saved executable entry,
-configuration, working directory, Herdr socket, and environment. It reports
-the current process state without starting or restarting the Worker or probing
-Herdr. Use `azami worker restart` to start a stopped registration or switch to
-a new build at the saved entry. If the executable at that entry is missing
+configuration, working directory, Herdr socket, and environment. It keeps a
+stopped registration stopped and leaves a running child of the same build in
+place. Use `azami worker restart` to start a stopped registration. If the executable at that entry is missing
 or unusable, restore it at the same path and repeat install. Conflicting
 explicit inputs require uninstall then install. An interrupted install retains its ownership record for repair. Unknown, edited or symlinked service files are conflicts;
 Azami never adopts them automatically.
@@ -80,25 +79,39 @@ For a compatible update at the same stable executable entry:
 ```sh
 azami worker status
 # Build or install the compatible replacement at the same entry.
-azami worker restart
+azami worker install
 azami worker status
 ```
+
+The managed host stays up and keeps the hook receipt socket open while it
+pauses new delivery and drains the old delivery child. The server must
+confirm that unresolved reservations can safely be offered again before the
+host commits the switch. A receipt saved during the gap is forwarded by the
+next ready child. The installer can disconnect after sending its request and
+the host can still finish. A child exit without a verified transition does
+not authorize another launch. Status reports the managed host and delivery
+child separately when the control connection is available.
+
+An older single-process registration needs an explicit `azami worker restart`
+once to enter this mode. This restart stops the receipt listener. A live
+upgrade from an older artifact without managed control still requires the
+coordinated upgrade procedure. Keep old hook executables available as long
+as the installed hook configuration invokes them.
 
 Restart checks the executable, sends SIGTERM to the owned job, waits up to
 30 seconds for exit, then starts it once. The launchctl startup request has a
 20-second limit, allowing for launchd's default ten-second spawn throttle. A timeout leaves the registration
 and files intact and starts no replacement. There is no force-kill option.
 Status separates the selected executable's `--version` from the current
-Worker's small `running-build.json` startup record. Log retention does not
-remove this record. After replacing a file, the old process keeps
-its old version until restart. Missing or invalid startup evidence is
+host's small `running-build.json` startup record. Log retention does not
+remove this record. The host keeps its startup build during a child switch.
+Missing or invalid startup evidence is
 `unknown`; it is never replaced with the selected executable's version.
 
 Process state, Herdr availability, and server connection are separate.
-This first version has no local server-connection probe, so readiness and
-server connection remain `unknown`. A running process or available Herdr is
-not proof of a server connection. Use the existing Worker diagnostics and
-your normal Formation workflow to confirm end-to-end operation.
+Managed delivery readiness reflects the last verified control handshake.
+Use the existing Worker diagnostics and your normal Formation workflow to
+confirm ongoing end-to-end operation.
 
 ## Logs and removal
 

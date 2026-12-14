@@ -347,6 +347,9 @@ impl Failure {
             Self::TaskWaitInterrupted => {
                 ("task_wait_interrupted", true, "azami task wait --help", 130)
             }
+            Self::Service(ServiceFailure::ActivationBusy) => {
+                ("service_activation_busy", true, "azami worker install", 5)
+            }
             Self::Service(error) => (error.code(), false, "azami worker status", 5),
             Self::MemberAddRoleUnavailable => (
                 "member_add_role_unavailable",
@@ -1100,6 +1103,12 @@ pub enum ServiceFailure {
     StartFailed,
     #[error("service stop timed out")]
     StopTimeout,
+    #[error("Worker is not ready to retire")]
+    ActivationBusy,
+    #[error("Worker executable changed during activation")]
+    ActivationTargetChanged,
+    #[error("Worker activation could not be confirmed")]
+    ActivationUncertain,
     #[error("service operation failed")]
     OperationFailed,
     #[error("a foreground Worker is already running")]
@@ -1118,6 +1127,9 @@ impl ServiceFailure {
             Self::ExecutableUnavailable { .. } => "service_executable_unavailable",
             Self::StartFailed => "service_start_failed",
             Self::StopTimeout => "service_stop_timeout",
+            Self::ActivationBusy => "service_activation_busy",
+            Self::ActivationTargetChanged => "service_activation_target_changed",
+            Self::ActivationUncertain => "service_activation_uncertain",
             Self::OperationFailed => "service_operation_failed",
             Self::ForegroundWorker => "service_foreground_worker",
             Self::ProviderUnavailable => "service_provider_unavailable",

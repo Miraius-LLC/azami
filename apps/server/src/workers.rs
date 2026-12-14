@@ -703,7 +703,20 @@ impl WorkerService for WorkerTransport {
         {
             return Err(ConnectError::invalid_argument("invalid_arguments"));
         }
-        if action == Action::Seal {
+        if action == Action::Check {
+            self.connections
+                .require_retirement_capability(&node, generation)?;
+            if !self
+                .storage
+                .delivery_reoffer_event_active()
+                .await
+                .map_err(|_| ConnectError::unavailable("worker_retirement_audit_failed"))?
+            {
+                return Err(ConnectError::failed_precondition(
+                    "worker_retirement_unsupported",
+                ));
+            }
+        } else if action == Action::Seal {
             self.connections
                 .check_retirement_pause(&node, generation, transition)
                 .map_err(|_| ConnectError::failed_precondition("worker_retirement_stale"))?;

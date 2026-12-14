@@ -31,9 +31,15 @@ use azami_server::{
 use secrecy::{ExposeSecret as _, SecretString};
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+mod managed_worker;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod worker_service;
 
 fn main() -> ExitCode {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    if managed_worker::probe_invocation() {
+        return ExitCode::SUCCESS;
+    }
     if let Some(_hook) = azami_cli::hook_receipt_invocation() {
         #[cfg(unix)]
         run_hook_receipt(_hook);
@@ -1516,6 +1522,46 @@ async fn run_worker(
             let delivery_budget =
                 std::time::Duration::from_millis(settings.delivery_deadline_ms.value.get());
             let client = client.with_delivery_offers();
+            let deliver = async |connected: &azami_client::ConnectedWorker,
+                                 gate: &azami_worker::DeliveryInputGate,
+                                 delivery| {
+                #[cfg(unix)]
+                if let Some(host) = host.as_deref() {
+                    return azami_worker::native_input::handle_offer(
+                        host,
+                        &runtime_catalog,
+                        connected,
+                        gate,
+                        delivery,
+                        delivery_budget,
+                    )
+                    .await;
+                }
+                #[cfg(not(unix))]
+                let _ = gate;
+                azami_worker::defer_unroutable_offer(connected, delivery).await
+            };
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            if let Ok(token) = std::env::var(managed_worker::CHILD_TOKEN) {
+                let provider = host
+                    .clone()
+                    .ok_or_else(|| worker_failure(ClientError::InvalidConfiguration))?;
+                let notices = worker_notices::WorkerNotices::new(json, language);
+                return notices
+                    .run(managed_worker::run_child(
+                        token,
+                        &client,
+                        timing,
+                        provider,
+                        (shutdown, |event| notices.observe(event)),
+                        deliver,
+                    ))
+                    .await
+                    .map_err(|error| {
+                        eprintln!("Managed delivery child failed: {error}");
+                        Failure::Service(azami_cli::ServiceFailure::OperationFailed)
+                    });
+            }
             #[cfg(unix)]
             let (hook_listener, hook_deadline) = {
                 let listener = azami_worker::hook_receipts::Listener::bind(&receipt_socket)
@@ -1552,6 +1598,24 @@ async fn run_worker(
                     worker_failure(ClientError::InvalidConfiguration)
                 })?
             };
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            if let Some(plan) = worker_service::managed_plan().map_err(Failure::Service)? {
+                build_identity::log("worker");
+                return managed_worker::run_host(
+                    plan,
+                    &receipt_socket,
+                    hook_listener,
+                    receipt_store,
+                    origin.value.as_str(),
+                    host.clone(),
+                    shutdown,
+                )
+                .await
+                .map_err(|error| {
+                    eprintln!("Managed Worker host failed: {error}");
+                    Failure::Service(azami_cli::ServiceFailure::OperationFailed)
+                });
+            }
             let receive_receipt = async || {
                 #[cfg(unix)]
                 loop {
@@ -1599,21 +1663,7 @@ async fn run_worker(
                     timing,
                     observation_host,
                     (shutdown, |event| notices.observe(event)),
-                    async |connected, _gate, delivery| {
-                        #[cfg(unix)]
-                        if let Some(host) = host.as_deref() {
-                            return azami_worker::native_input::handle_offer(
-                                host,
-                                &runtime_catalog,
-                                connected,
-                                _gate,
-                                delivery,
-                                delivery_budget,
-                            )
-                            .await;
-                        }
-                        azami_worker::defer_unroutable_offer(connected, delivery).await
-                    },
+                    deliver,
                     receive_receipt,
                 ))
                 .await;

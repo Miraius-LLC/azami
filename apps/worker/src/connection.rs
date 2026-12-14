@@ -16,6 +16,7 @@ use crate::hook_receipts::{MAX_PENDING_RECEIPTS, ReceiptStore};
 use crate::{
     delivery::{DeliveryInputGate, defer_capacity_offer, defer_unroutable_offer, delivery_refused},
     host::ObservationReports,
+    managed_connection::{self, ManagedConnection},
 };
 use azami_agent_runtime::AgentCatalog;
 use azami_client::{
@@ -229,6 +230,27 @@ pub async fn run_connection_with_persistent_receipts_observed(
     .await
 }
 
+/// Run the managed delivery child. Its host owns durable receipt intake.
+pub async fn run_managed_connection(
+    client: &Client,
+    timing: WorkerTiming,
+    host: Box<dyn WorkerHost>,
+    (shutdown, observe): (impl Future<Output = ()>, impl Fn(WorkerLifecycle)),
+    deliver: impl AsyncFnMut(&ConnectedWorker, &DeliveryInputGate, Delivery) -> Result<(), ClientError>,
+    control: ManagedConnection,
+) -> Result<(), ClientError> {
+    run_connections(
+        client,
+        timing,
+        Some(host),
+        shutdown,
+        (|_| {}, observe),
+        deliver,
+        (true, &HookReceiptQueue::default(), Some(control)),
+    )
+    .await
+}
+
 async fn run_connection_inner(
     client: &Client,
     timing: WorkerTiming,
@@ -261,7 +283,7 @@ async fn run_connection_inner(
     let result = tokio::select! {
         biased;
         result = run_connections(
-            client, timing, host, shutdown, (on_connected, &observe), deliver, (input_gate_enabled, &receipts),
+            client, timing, host, shutdown, (on_connected, &observe), deliver, (input_gate_enabled, &receipts, None),
         ) => result,
         result = intake => result,
     };
@@ -323,7 +345,11 @@ async fn run_connections(
         &DeliveryInputGate,
         Delivery,
     ) -> Result<(), ClientError>,
-    (input_gate_enabled, receipts): (bool, &HookReceiptQueue),
+    (input_gate_enabled, receipts, mut control): (
+        bool,
+        &HookReceiptQueue,
+        Option<ManagedConnection>,
+    ),
 ) -> Result<(), ClientError> {
     tokio::pin!(shutdown);
     let mut connected_once = false;
@@ -370,7 +396,7 @@ async fn run_connections(
             Ok((worker, subscription)) => {
                 #[cfg(unix)]
                 receipts.select_node(worker.node_id())?;
-                let observation_reports = if worker.supports_observations() {
+                let mut observation_reports = if worker.supports_observations() {
                     if let Some(host) = host.take() {
                         let catalog = AgentCatalog::bundled()
                             .map_err(|_| ClientError::InvalidConfiguration)?;
@@ -387,6 +413,33 @@ async fn run_connections(
                 } else {
                     None
                 };
+                if let Some(control) = &control {
+                    let initialize = async {
+                        let reports = observation_reports
+                            .as_deref_mut()
+                            .ok_or(ClientError::ProtocolIncompatible)?;
+                        tokio::time::timeout(Duration::from_secs(5), reports.initialize(&worker))
+                            .await
+                            .map_err(|_| ClientError::DeadlineExceeded)??;
+                        control.allow_input(&worker).await
+                    };
+                    let ready = tokio::select! {
+                        biased;
+                        () = &mut shutdown => return Ok(()),
+                        result = initialize => result,
+                    };
+                    if let Err(error) = ready {
+                        if !should_reconnect(error) {
+                            return Err(error);
+                        }
+                        drop(subscription);
+                        tokio::select! {
+                            biased;
+                            () = &mut shutdown => return Ok(()),
+                            () = sleep(delay) => continue,
+                        }
+                    }
+                }
                 if let Some(outage) = outage.take() {
                     log_connection_event(ConnectionEvent::Recovered {
                         disconnected_ms: outage.started_at.elapsed().as_millis(),
@@ -406,7 +459,7 @@ async fn run_connections(
                     timing,
                     shutdown.as_mut(),
                     &mut renewed,
-                    (&mut deliver, receipts),
+                    (&mut deliver, receipts, control.as_mut()),
                     observation_reports,
                 )
                 .await;
@@ -468,9 +521,10 @@ async fn serve_connection(
     timing: WorkerTiming,
     mut shutdown: Pin<&mut impl Future<Output = ()>>,
     renewed: &mut bool,
-    (deliver, receipt_slot): (
+    (deliver, receipt_slot, mut control): (
         &mut impl AsyncFnMut(&ConnectedWorker, &DeliveryInputGate, Delivery) -> Result<(), ClientError>,
         &HookReceiptQueue,
+        Option<&mut ManagedConnection>,
     ),
     reports: Option<&mut ObservationReports>,
 ) -> ConnectionEnd {
@@ -518,6 +572,24 @@ async fn serve_connection(
             error = &mut renew => break Err(error),
             error = &mut report => break Err(error),
             result = &mut receipts => break result,
+            request = ManagedConnection::next(control.as_deref_mut(), queued.is_some()) => {
+                let committed = Arc::clone(&request.committed);
+                let retired = tokio::select! {
+                    biased;
+                    () = &mut shutdown => break Ok(()),
+                    error = &mut renew => Err(error),
+                    error = &mut report => Err(error),
+                    result = managed_connection::retire(worker, request) => result,
+                };
+                match retired {
+                    Ok(true) => return ConnectionEnd::Stopped(Ok(())),
+                    Ok(false) => continue,
+                    Err(error) if committed.load(std::sync::atomic::Ordering::Acquire) => {
+                        return ConnectionEnd::Stopped(Err(error));
+                    }
+                    Err(error) => break Err(error),
+                }
+            }
             offer = async {
                 match queued.take() {
                     Some(offer) => Ok(Some(offer)),

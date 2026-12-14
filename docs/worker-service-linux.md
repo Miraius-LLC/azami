@@ -27,9 +27,9 @@ azami worker status
 Use your recorded socket, not the illustrative path. Install previews and
 verifies that endpoint before saving it. Default selection is unchanged:
 explicit Worker socket environment, deployment configuration, HERDR_SOCKET_PATH,
-then the documented default. Repeating an identical loaded installation
-reports its state without restarting, including when it is stopped or Herdr
-is unavailable. Use restart deliberately to start it again.
+then the documented default. A repeat install keeps a stopped registration
+stopped and leaves a running child of the same build in place. Use restart
+deliberately to start a stopped registration.
 
 The unit is stored in `$XDG_CONFIG_HOME/systemd/user` (default
 `~/.config/systemd/user`). Private ownership, lock, recovery and running-build
@@ -51,7 +51,7 @@ There is no crash respawn; inspect the failure and explicitly restart.
 ```sh
 azami worker status
 # Replace the executable at the same entry with a compatible build.
-azami worker restart
+azami worker install
 azami worker status
 ```
 
@@ -59,10 +59,13 @@ azami worker status
 entry or a development build. `--working-directory` and the existing
 `azami worker --config /absolute/worker.toml install` placement are supported.
 Selected version comes from the file's `--version`; running version comes
-from a separate startup record validated against the actual PID and process
-start time. A binary replacement does not change the running version until
-restart. Unknown evidence remains unknown. Process state and Herdr
-availability do not prove server connectivity; that field remains unknown.
+from the host startup record validated against the actual PID and process
+start time. Status also reports the delivery child when the managed control
+connection is available. The same host supervises the delivery child and
+keeps the receipt socket open during a supported application replacement.
+A legacy single-process Worker needs an explicit `azami worker restart`
+once to enter this mode. See the [managed replacement contract](worker-service.md#replace-a-daily-development-build)
+for admission and receipt behavior.
 
 Restart checks ownership and requests a non-blocking systemd stop. After
 that request returns, it polls for an inactive process with a 30-second

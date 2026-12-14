@@ -283,6 +283,9 @@ cli-error-service-start-failed = The service did not start. Inspect its status a
 cli-error-service-stop-timeout = The Worker has not stopped within 30 seconds. No replacement was started and no force kill was sent.
 
 cli-error-service-operation-failed = The service operation failed. Inspect its status and retained files before retrying.
+cli-error-service-activation-busy = The Worker could not reach a safe point. Retry azami worker install when it is ready.
+cli-error-service-activation-target-changed = The installed Worker executable changed during activation. Check worker status before retrying.
+cli-error-service-activation-uncertain = The Worker replacement could not be confirmed. Inspect worker status before taking another action.
 
 cli-error-service-foreground-worker = A foreground Worker is running. Stop it yourself with Ctrl+C, then install or restart the login service.
 
@@ -607,3 +610,7 @@ cli-details-pane = Targets and authority: list uses authorized panes across your
 cli-details-skills = Targets and authority: show accepts a role and works offline. Installation, status and removal apply to local skill files; see azami help setup.
 cli-error-hook-ownership-conflict = Azami could not verify the existing receipt hook in { $path }. Review the entries there. Remove a stale entry only after confirming its purpose, then run azami hooks install again.
 cli-error-service-executable-unavailable = The saved Worker executable is unavailable at { $path }. Restore an executable at that exact path, then retry azami worker install. The registration and process were left as found.
+
+cli-service-delivery-child = Delivery child PID
+cli-service-activation-pending = A committed Worker activation is pending.
+cli-service-receipt-intake-fault = The Worker host could not save a hook receipt.

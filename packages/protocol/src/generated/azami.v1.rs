@@ -4762,6 +4762,7 @@ pub mod worker_retirement {
         ACTION_PAUSE = 1i32,
         ACTION_RELEASE = 2i32,
         ACTION_SEAL = 3i32,
+        ACTION_CHECK = 4i32,
     }
     impl Action {
         ///Idiomatic alias for [`Self::ACTION_UNSPECIFIED`]; `Debug` prints the variant name.
@@ -4776,6 +4777,9 @@ pub mod worker_retirement {
         ///Idiomatic alias for [`Self::ACTION_SEAL`]; `Debug` prints the variant name.
         #[allow(non_upper_case_globals)]
         pub const Seal: Self = Self::ACTION_SEAL;
+        ///Idiomatic alias for [`Self::ACTION_CHECK`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const Check: Self = Self::ACTION_CHECK;
     }
     impl ::core::default::Default for Action {
         fn default() -> Self {
@@ -4789,6 +4793,7 @@ pub mod worker_retirement {
                 1i32 => ::core::option::Option::Some(Self::ACTION_PAUSE),
                 2i32 => ::core::option::Option::Some(Self::ACTION_RELEASE),
                 3i32 => ::core::option::Option::Some(Self::ACTION_SEAL),
+                4i32 => ::core::option::Option::Some(Self::ACTION_CHECK),
                 _ => ::core::option::Option::None,
             }
         }
@@ -4801,6 +4806,7 @@ pub mod worker_retirement {
                 Self::ACTION_PAUSE => "ACTION_PAUSE",
                 Self::ACTION_RELEASE => "ACTION_RELEASE",
                 Self::ACTION_SEAL => "ACTION_SEAL",
+                Self::ACTION_CHECK => "ACTION_CHECK",
             }
         }
         fn from_proto_name(name: &str) -> ::core::option::Option<Self> {
@@ -4811,6 +4817,7 @@ pub mod worker_retirement {
                 "ACTION_PAUSE" => ::core::option::Option::Some(Self::ACTION_PAUSE),
                 "ACTION_RELEASE" => ::core::option::Option::Some(Self::ACTION_RELEASE),
                 "ACTION_SEAL" => ::core::option::Option::Some(Self::ACTION_SEAL),
+                "ACTION_CHECK" => ::core::option::Option::Some(Self::ACTION_CHECK),
                 _ => ::core::option::Option::None,
             }
         }
@@ -4820,6 +4827,7 @@ pub mod worker_retirement {
                 Self::ACTION_PAUSE,
                 Self::ACTION_RELEASE,
                 Self::ACTION_SEAL,
+                Self::ACTION_CHECK,
             ]
         }
     }

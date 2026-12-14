@@ -124,6 +124,26 @@ struct Connection {
     retirement: Option<RetirementPause>,
 }
 
+fn require_retirement_capability(connection: &Connection) -> Result<(), ConnectError> {
+    if [
+        azami_protocol::WORKER_RETIREMENT_CAPABILITY,
+        WORKER_DELIVERY_REOFFER_CAPABILITY,
+    ]
+    .iter()
+    .all(|capability| {
+        connection
+            .capabilities
+            .iter()
+            .any(|offered| offered == capability)
+    }) {
+        Ok(())
+    } else {
+        Err(ConnectError::failed_precondition(
+            "worker_retirement_unsupported",
+        ))
+    }
+}
+
 impl WorkerConnections {
     pub(crate) fn new(lease_timeout: Duration) -> Self {
         Self {
@@ -190,6 +210,16 @@ impl WorkerConnections {
         Ok(())
     }
 
+    pub(super) fn require_retirement_capability(
+        &self,
+        node: &str,
+        generation: &str,
+    ) -> Result<(), ConnectError> {
+        let mut nodes = self.nodes();
+        let connection = current(&mut nodes, node, generation)?;
+        require_retirement_capability(connection)
+    }
+
     pub(super) fn update_retirement(
         &self,
         node: &str,
@@ -200,21 +230,7 @@ impl WorkerConnections {
         use azami_protocol::azami::v1::worker_retirement::Action;
         let mut nodes = self.nodes();
         let connection = current(&mut nodes, node, generation)?;
-        if ![
-            azami_protocol::WORKER_RETIREMENT_CAPABILITY,
-            WORKER_DELIVERY_REOFFER_CAPABILITY,
-        ]
-        .iter()
-        .all(|capability| {
-            connection
-                .capabilities
-                .iter()
-                .any(|offered| offered == capability)
-        }) {
-            return Err(ConnectError::failed_precondition(
-                "worker_retirement_unsupported",
-            ));
-        }
+        require_retirement_capability(connection)?;
         let now = Instant::now();
         if connection
             .retirement

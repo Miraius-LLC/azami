@@ -4,6 +4,7 @@ mod catalog;
 mod connection;
 mod delivery;
 mod host;
+pub mod managed_connection;
 mod member_credentials;
 mod observations;
 #[cfg(unix)]
@@ -13,7 +14,7 @@ pub use catalog::product_catalog;
 pub use connection::{
     WorkerLifecycle, run_connection, run_connection_with_host, run_connection_with_input_gate,
     run_connection_with_input_gate_and_receipts, run_connection_with_worker_and_receipts,
-    run_connection_with_worker_and_receipts_observed,
+    run_connection_with_worker_and_receipts_observed, run_managed_connection,
 };
 pub use delivery::{
     DeferralReason, DeliveryDisposition, DeliveryInputGate, NativeDelivery, OfferDeferralReason,

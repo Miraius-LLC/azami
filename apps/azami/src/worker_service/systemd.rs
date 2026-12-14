@@ -359,8 +359,7 @@ pub(super) fn journal_command(paths: &Paths) -> String {
 
 // Startup identity needs verified files, not another user-bus connection.
 // Status independently obtains the actual manager PID before trusting the record.
-#[cfg(any(test, target_os = "linux"))]
-fn validate_managed_start(paths: &Paths) -> Result<(), Error> {
+pub(super) fn validate_managed_start(paths: &Paths) -> Result<(), Error> {
     struct FilesOnly;
     impl Manager for FilesOnly {
         fn inspect(&self, _: &Paths) -> Result<Option<Job>, Error> {

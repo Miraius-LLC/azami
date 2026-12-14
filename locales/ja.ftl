@@ -283,6 +283,9 @@ cli-error-service-start-failed = サービスが起動しませんでした。�
 cli-error-service-stop-timeout = Worker が 30 秒以内に停止しませんでした。代わりの起動も強制終了も行っていません。
 
 cli-error-service-operation-failed = サービスの操作に失敗しました。再実行する前に状態と残ったファイルを確認してください。
+cli-error-service-activation-busy = Worker が安全に切り替えられる状態になりませんでした。準備ができてから azami worker install を再実行してください。
+cli-error-service-activation-target-changed = 切り替え中に Worker の実行ファイルが変わりました。再実行する前に worker status を確認してください。
+cli-error-service-activation-uncertain = Worker の切り替えを確認できませんでした。次の操作を行う前に worker status を確認してください。
 
 cli-error-service-foreground-worker = 手動で起動した Worker が動いています。その端末で Ctrl+C を押して停止してから、登録または再起動してください。
 
@@ -607,3 +610,7 @@ cli-details-pane = 対象と権限: list は自分の席から閲覧できる窓
 cli-details-skills = 対象と権限: show は役割を指定してオフラインで読めます。導入、状態確認、削除は手元のファイルを対象にします。azami help setup を参照してください。
 cli-error-hook-ownership-conflict = { $path } にある既存の受領フックを Azami が確認できませんでした。設定を確認し、不要と確かめた項目だけを取り除いてから azami hooks install を再実行してください。
 cli-error-service-executable-unavailable = 保存済みの Worker 実行ファイルを { $path } で利用できません。同じ場所に実行可能なファイルを戻してから azami worker install を再実行してください。登録とプロセスはそのままです。
+
+cli-service-delivery-child = 配送プロセスの PID
+cli-service-activation-pending = 確定した Worker の切り替えが完了していません。
+cli-service-receipt-intake-fault = Worker ホストが hook の受け取り記録を保存できませんでした。
