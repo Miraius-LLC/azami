@@ -2,6 +2,201 @@ mod support;
 
 use std::process::Command;
 
+#[cfg(unix)]
+#[test]
+fn skills_install_skips_disabled_legacy_role_from_linked_codex_config() {
+    use std::{fs, os::unix::fs::symlink};
+
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let codex_home = temp.path().join("codex");
+    let dotfiles = temp.path().join("dotfiles");
+    let workspace = temp.path().join("workspace");
+    for directory in [&home.join(".claude"), &codex_home, &dotfiles, &workspace] {
+        fs::create_dir_all(directory).unwrap();
+    }
+    let settings = "[[skills.config]]\nname = 'azami-member'\nenabled = false\n";
+    let source = dotfiles.join("codex.toml");
+    fs::write(&source, settings).unwrap();
+    let config = codex_home.join("config.toml");
+    symlink("../dotfiles/codex.toml", &config).unwrap();
+    let azami = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_azami"));
+        command
+            .env_clear()
+            .env("HOME", &home)
+            .env("CODEX_HOME", &codex_home)
+            .current_dir(&workspace)
+            .args(["--lang", "en", "--json", "skills"]);
+        command
+    };
+    let status = azami().arg("status").output().unwrap();
+    assert!(status.status.success(), "{status:?}");
+    let status: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert!(status["result"].as_array().unwrap().iter().any(|entry| {
+        entry["agent"] == "codex"
+            && entry["skill"] == "azami-member"
+            && entry["disabled_by_codex"] == true
+    }));
+
+    let legacy = codex_home.join("skills/azami-member");
+    fs::create_dir_all(&legacy).unwrap();
+    let previous = legacy.join("SKILL.md");
+    fs::write(&previous, "legacy member skill").unwrap();
+    let output = azami().arg("install").output().unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("Skipping") && stderr.contains("azami-member"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("config.toml\":3"), "{stderr}");
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let entries = result["result"].as_array().unwrap();
+    assert_eq!(entries.len(), 3);
+    assert!(entries.iter().all(|entry| entry["state"] == "current"));
+    for path in [
+        ".agents/skills/azami-coordinator/SKILL.md",
+        ".claude/skills/azami-coordinator/SKILL.md",
+        ".claude/skills/azami-member/SKILL.md",
+    ] {
+        assert!(home.join(path).is_file(), "{path}");
+    }
+    assert!(!home.join(".agents/skills/azami-member").exists());
+    assert_eq!(fs::read_to_string(previous).unwrap(), "legacy member skill");
+    assert_eq!(
+        fs::read_link(config).unwrap(),
+        std::path::Path::new("../dotfiles/codex.toml")
+    );
+    assert_eq!(fs::read_to_string(source).unwrap(), settings);
+}
+
+#[test]
+fn skills_install_skips_disabled_legacy_role_when_codex_home_is_in_workspace() {
+    assert_install_skips_disabled_legacy_role_in_workspace(|workspace| workspace.join(".codex"));
+}
+
+#[cfg(unix)]
+#[test]
+fn skills_install_skips_disabled_legacy_role_when_workspace_links_to_codex_home() {
+    assert_install_skips_disabled_legacy_role_in_workspace(|workspace| {
+        let codex_home = workspace.with_file_name("codex");
+        std::fs::create_dir(&codex_home).unwrap();
+        std::os::unix::fs::symlink("../codex", workspace.join(".codex")).unwrap();
+        codex_home
+    });
+}
+
+fn assert_install_skips_disabled_legacy_role_in_workspace(
+    configure_codex_home: impl FnOnce(&std::path::Path) -> std::path::PathBuf,
+) {
+    use std::fs;
+
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let workspace = temp.path().join("workspace");
+    fs::create_dir(&workspace).unwrap();
+    let codex_home = configure_codex_home(&workspace);
+    let legacy = codex_home.join("skills/azami-member");
+    fs::create_dir_all(home.join(".claude")).unwrap();
+    fs::create_dir_all(&legacy).unwrap();
+    let config = codex_home.join("config.toml");
+    let settings = "[[skills.config]]\nname = 'azami-member'\nenabled = false\n";
+    fs::write(&config, settings).unwrap();
+    let previous = legacy.join("SKILL.md");
+    fs::write(&previous, "legacy member skill").unwrap();
+
+    let install = || {
+        Command::new(env!("CARGO_BIN_EXE_azami"))
+            .env_clear()
+            .env("HOME", &home)
+            .env("CODEX_HOME", &codex_home)
+            .current_dir(&workspace)
+            .args(["--lang", "en", "--json", "skills", "install"])
+            .output()
+            .unwrap()
+    };
+    let output = install();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("Skipping") && stderr.contains("azami-member"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("config.toml\":3"), "{stderr}");
+    for path in [
+        ".agents/skills/azami-coordinator/SKILL.md",
+        ".claude/skills/azami-coordinator/SKILL.md",
+        ".claude/skills/azami-member/SKILL.md",
+    ] {
+        assert!(home.join(path).is_file(), "{path}");
+    }
+    assert!(!home.join(".agents/skills/azami-member").exists());
+    assert_eq!(fs::read_to_string(previous).unwrap(), "legacy member skill");
+    assert_eq!(fs::read_to_string(config).unwrap(), settings);
+
+    let duplicate = workspace.join(".claude/skills/azami-member");
+    fs::create_dir_all(duplicate).unwrap();
+    let output = install();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(error["code"], "skills_duplicate");
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains(".claude/skills/azami-member")
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn skills_install_rejects_linked_workspace_duplicates_for_disabled_codex_role() {
+    use std::{fs, os::unix::fs::symlink};
+
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let workspace = temp.path().join("workspace");
+    let codex_home = temp.path().join("codex");
+    let codex_skills = codex_home.join("skills");
+    let legacy = codex_skills.join("azami-member");
+    fs::create_dir_all(home.join(".claude")).unwrap();
+    fs::create_dir_all(&legacy).unwrap();
+    fs::write(
+        codex_home.join("config.toml"),
+        "[[skills.config]]\nname = 'azami-member'\nenabled = false\n",
+    )
+    .unwrap();
+    fs::write(legacy.join("SKILL.md"), "legacy member skill").unwrap();
+
+    for root in [".claude", ".agents"] {
+        let workspace_root = workspace.join(root);
+        fs::create_dir_all(&workspace_root).unwrap();
+        let link = workspace_root.join("skills");
+        symlink(&codex_skills, &link).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_azami"))
+            .env_clear()
+            .env("HOME", &home)
+            .env("CODEX_HOME", &codex_home)
+            .current_dir(&workspace)
+            .args(["--lang", "en", "--json", "skills", "install"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{root}: {output:?}");
+        let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(error["code"], "skills_duplicate");
+        assert!(
+            error["message"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("{root}/skills/azami-member"))
+        );
+        fs::remove_file(link).unwrap();
+    }
+    assert!(!home.join(".claude/skills").exists());
+    assert!(!home.join(".agents/skills").exists());
+}
+
 #[test]
 fn invalid_stage_one_targets_stop_before_credentials() {
     let fixture = ServerConfigFixture::new("stage-one-targets");
