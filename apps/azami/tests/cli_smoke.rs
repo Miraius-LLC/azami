@@ -2940,6 +2940,15 @@ mod worker_connection {
         let invoke = |pane: &str, args: &[&str], body: Option<&'static str>| {
             invoke_with_format(pane, &["--json"], args, body)
         };
+        let invoke_seated = |pane: &str, args: &[&str]| {
+            let mut command = fixture.directory.azami();
+            command
+                .env("HERDR_PANE_ID", pane)
+                .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
+                .arg("--json")
+                .args(args);
+            tokio::task::spawn_blocking(move || command.output().unwrap())
+        };
         let start = invoke(
             "lead-pane",
             &[
@@ -2977,6 +2986,23 @@ mod worker_connection {
             assert!(empty.contains(field), "{empty}");
         }
 
+        for (pane, member) in [("lead-pane", "leader"), ("review-pane", "reviewer")] {
+            let output =
+                invoke_seated(pane, &["pane", "list", "--run", run, "--as-member", member])
+                    .await
+                    .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            let text = String::from_utf8(output.stdout).unwrap();
+            assert!(
+                !text.contains("session_id")
+                    && !text.contains("binding_revision")
+                    && !text.contains("lead-session"),
+                "{text}"
+            );
+            let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(value["result"]["panes"].as_array().unwrap().len(), 2);
+            assert_eq!(value["actor"]["member_id"], member);
+        }
         let member_status = ["run", "status", "--run", run, "--as-member", "leader"];
         // An explicit origin wins even when the saved enrollment points elsewhere.
         fixture
@@ -4337,6 +4363,85 @@ mod worker_connection {
         );
         let status = operator_status().await;
         assert!(status.contains(r#""open_tasks":0"#), "{status}");
+
+        let follow_on = [
+            "run",
+            "start",
+            "--formation",
+            "formation.toml",
+            "--run",
+            run,
+            "--as-member",
+            "leader",
+            "--seat",
+            "lead=leader@lead",
+            "--command-id",
+            "seated-follow-on",
+        ];
+        let mut denied_start = follow_on;
+        denied_start[7] = "reviewer";
+        let denied = invoke_seated("review-pane", &denied_start).await.unwrap();
+        assert!(
+            !denied.status.success() && denied.stdout.is_empty(),
+            "{denied:?}"
+        );
+        let before_follow_on = operator_status().await;
+        let started = invoke_seated("lead-pane", &follow_on).await.unwrap();
+        assert!(started.status.success(), "{started:?}");
+        let value: serde_json::Value = serde_json::from_slice(&started.stdout).unwrap();
+        let follow_run = value["result"]["run_id"].as_str().unwrap();
+        assert_eq!(value["source_run_id"], run);
+        assert_eq!(value["actor"]["member_id"], "leader");
+        let replay = invoke_seated("lead-pane", &follow_on).await.unwrap();
+        assert!(replay.status.success(), "{replay:?}");
+        assert_eq!(replay.stdout, started.stdout);
+        assert_eq!(before_follow_on, operator_status().await);
+        let ambiguous = invoke_seated("lead-pane", &["inbox"]).await.unwrap();
+        assert!(!ambiguous.status.success() && ambiguous.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&ambiguous.stderr).contains("member_selection_ambiguous"));
+        let narrowed = invoke_seated("lead-pane", &["inbox", "--run", follow_run])
+            .await
+            .unwrap();
+        assert!(narrowed.status.success(), "{narrowed:?}");
+        let denied_end = invoke_seated(
+            "review-pane",
+            &["run", "end", "--run", run, "--as-member", "reviewer"],
+        )
+        .await
+        .unwrap();
+        assert!(!denied_end.status.success() && denied_end.stdout.is_empty());
+        let seated = invoke_seated(
+            "lead-pane",
+            &[
+                "run",
+                "seat",
+                "--run",
+                follow_run,
+                "--as-member",
+                "leader",
+                "--seat",
+                "review=reviewer@review",
+                "--command-id",
+                "seated-add-review",
+            ],
+        )
+        .await
+        .unwrap();
+        assert!(seated.status.success(), "{seated:?}");
+        let ended_follow = invoke_seated(
+            "lead-pane",
+            &["run", "end", "--run", follow_run, "--as-member", "leader"],
+        )
+        .await
+        .unwrap();
+        assert!(ended_follow.status.success(), "{ended_follow:?}");
+        let ended_panes = invoke_seated(
+            "lead-pane",
+            &["pane", "list", "--run", follow_run, "--as-member", "leader"],
+        )
+        .await
+        .unwrap();
+        assert!(!ended_panes.status.success() && ended_panes.stdout.is_empty());
 
         let ended = invoke("lead-pane", &["run", "end", "--run", run], None)
             .await

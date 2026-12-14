@@ -1408,6 +1408,12 @@ pub enum RunSubcommand {
     },
     /// Start a Run with its initial seating.
     Start {
+        /// Select the source Run for an explicit Member follow-on.
+        #[arg(long, requires = "as_member")]
+        run: Option<String>,
+        /// Act as a verified Member; omit the value to discover the seat.
+        #[arg(long, num_args = 0..=1, default_missing_value = "")]
+        as_member: Option<String>,
         /// Read the Formation definition from this TOML file.
         #[arg(long, value_name = "FILE")]
         formation: PathBuf,
@@ -1421,8 +1427,11 @@ pub enum RunSubcommand {
     /// Apply one confirmed seating plan to a Run.
     Seat {
         /// Select the Run by its ID.
-        #[arg(long)]
-        run: String,
+        #[arg(long, required_unless_present = "as_member")]
+        run: Option<String>,
+        /// Act as a verified Member; omit the value to discover the seat.
+        #[arg(long, num_args = 0..=1, default_missing_value = "")]
+        as_member: Option<String>,
         /// Seat a Member in a Role at a unique current pane label. Repeat for each addition.
         #[arg(
             long = "seat",
@@ -1458,8 +1467,11 @@ pub enum RunSubcommand {
     /// End a Run that satisfies the lifecycle's closure conditions.
     End {
         /// Select the Run by its ID.
-        #[arg(long)]
-        run: String,
+        #[arg(long, required_unless_present = "as_member")]
+        run: Option<String>,
+        /// Act as a verified Member; omit the value to discover the seat.
+        #[arg(long, num_args = 0..=1, default_missing_value = "")]
+        as_member: Option<String>,
         /// Reuse the original command ID when retrying the same operation.
         #[arg(long)]
         command_id: Option<String>,
@@ -1484,7 +1496,115 @@ pub async fn list_panes(
     write_observed_panes(output, &view, json, language)
 }
 
+/// Read only the capability-gated Member inventory, never the full picker.
+pub async fn list_member_panes(
+    client: &Client,
+    actor: &MemberArgs,
+    mut output: impl Write,
+    json: bool,
+    language: Language,
+) -> Result<(), Failure> {
+    let view = client
+        .list_member_panes(azami_client::ListMemberPanesRequest {
+            run_id: actor.run.clone(),
+            ..Default::default()
+        })
+        .await
+        .map_err(Failure::MemberConnection)?;
+    #[derive(Serialize)]
+    struct Pane<'a> {
+        node_id: &'a str,
+        pane_id: &'a str,
+        label: Option<&'a str>,
+        freshness: &'static str,
+        eligible: bool,
+        seating: Seating,
+    }
+    let panes: Vec<_> = view
+        .panes
+        .iter()
+        .map(|pane| {
+            let mut seating =
+                Seating::from_member(pane, if json { Language::English } else { language });
+            if !seating.next_commands.is_empty() {
+                seating.next_commands = vec![format!(
+                    "azami pane list --run {} --as-member {}",
+                    quote_shell_word(&actor.run),
+                    quote_shell_word(&actor.as_member)
+                )];
+            }
+            Pane {
+                node_id: &pane.node_id,
+                pane_id: &pane.pane_id,
+                label: pane.label.as_deref(),
+                eligible: pane.eligible,
+                freshness: match pane.freshness.as_known() {
+                    Some(ObservationFreshness::Current) => "current",
+                    Some(ObservationFreshness::Stale) => "stale",
+                    _ => "unavailable",
+                },
+                seating,
+            }
+        })
+        .collect();
+    if json {
+        return write_json(
+            output,
+            &SuccessReport {
+                result: serde_json::json!({"panes": panes}),
+            },
+        )
+        .map_err(Failure::OutputFailed);
+    }
+    writeln!(
+        output,
+        "node_id\tpane_id\tlabel\tfreshness\tseating\tguidance\tnext_commands"
+    )
+    .map_err(Failure::OutputFailed)?;
+    for pane in panes {
+        writeln!(
+            output,
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            pane.node_id.escape_debug(),
+            pane.pane_id.escape_debug(),
+            pane.label.unwrap_or_default().escape_debug(),
+            pane.freshness,
+            pane.seating.status.code(),
+            pane.seating.guidance.as_deref().unwrap_or_default(),
+            pane.seating.next_commands.join("; ")
+        )
+        .map_err(Failure::OutputFailed)?;
+    }
+    Ok(())
+}
+
 impl RunSubcommand {
+    /// Resolve actor intent before looking up any credentials.
+    pub fn member_actor(&self) -> Option<MemberArgs> {
+        match self {
+            Self::Status { run, as_member }
+            | Self::Start { run, as_member, .. }
+            | Self::Seat { run, as_member, .. }
+            | Self::End { run, as_member, .. } => as_member.as_ref().map(|member| MemberArgs {
+                run: run.clone().unwrap_or_default(),
+                as_member: member.clone(),
+            }),
+            Self::AbandonInput { .. } => None,
+        }
+    }
+    /// Store verified omitted selectors, keeping the selected mode unchanged.
+    pub fn set_member_actor(&mut self, actor: &MemberArgs) {
+        match self {
+            Self::Status { run, as_member }
+            | Self::Start { run, as_member, .. }
+            | Self::Seat { run, as_member, .. }
+            | Self::End { run, as_member, .. } => {
+                *run = Some(actor.run.clone());
+                *as_member = Some(actor.as_member.clone());
+            }
+            Self::AbandonInput { .. } => {}
+        }
+    }
     /// Execute one lifecycle intent through the Operator's shared client.
     pub async fn execute(
         self,
@@ -1511,6 +1631,8 @@ impl RunSubcommand {
                 as_member: Some(_), ..
             } => return Err(Failure::InvalidArguments),
             Self::Start {
+                run,
+                as_member: _,
                 formation,
                 seats,
                 command_id,
@@ -1518,13 +1640,14 @@ impl RunSubcommand {
                 let id = command_id.unwrap_or_else(|| new_command_id("start"));
                 let toml = std::fs::read_to_string(formation).map_err(Failure::FormationFile)?;
                 (
-                    start_run(client, &id, toml, seats).await?,
+                    start_run(client, &id, toml, seats, run).await?,
                     id,
                     "cli-run-started",
                 )
             }
             Self::Seat {
                 run,
+                as_member: _,
                 seats,
                 vacate,
                 reseat,
@@ -1533,7 +1656,16 @@ impl RunSubcommand {
                 let replay_lookup = command_id.is_some();
                 let id = command_id.unwrap_or_else(|| new_command_id("seat"));
                 (
-                    seat_run(client, &id, run, seats, vacate, reseat, replay_lookup).await?,
+                    seat_run(
+                        client,
+                        &id,
+                        run.ok_or(Failure::InvalidArguments)?,
+                        seats,
+                        vacate,
+                        reseat,
+                        replay_lookup,
+                    )
+                    .await?,
                     id,
                     "cli-run-seated",
                 )
@@ -1570,9 +1702,17 @@ impl RunSubcommand {
                     language,
                 );
             }
-            Self::End { run, command_id } => {
+            Self::End {
+                run,
+                command_id,
+                as_member: _,
+            } => {
                 let id = command_id.unwrap_or_else(|| new_command_id("end"));
-                (end_run(client, run, &id).await?, id, "cli-run-ended")
+                (
+                    end_run(client, run.ok_or(Failure::InvalidArguments)?, &id).await?,
+                    id,
+                    "cli-run-ended",
+                )
             }
         };
         write_run_result(output, &run, &command_id, json, language, message_key)
@@ -1683,11 +1823,12 @@ async fn start_run(
     command_id: &str,
     formation_toml: String,
     seats: Vec<SeatSelection>,
+    source_run_id: Option<String>,
 ) -> Result<String, Failure> {
     azami_formation::FormationDefinition::from_toml(&formation_toml)
         .map_err(Failure::InvalidFormation)?;
     let subcommand = "start";
-    let view = picker_view(client, subcommand, None).await?;
+    let view = picker_view(client, subcommand, source_run_id.clone()).await?;
     let initial_seats = seats
         .into_iter()
         .map(|seat| seat.resolve(&view, subcommand))
@@ -1696,6 +1837,7 @@ async fn start_run(
         .start_run(StartRunRequest {
             command_id: command_id.into(),
             formation_toml,
+            source_run_id,
             initial_seats,
             ..Default::default()
         })

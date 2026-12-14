@@ -33,8 +33,8 @@ pub use diagnostics::{Diagnostic, DiagnosticReason, ParseDiagnostic};
 pub use failure::{Failure, FailureReport, ServiceFailure};
 pub use formation::{
     CancelArgs, CloseArgs, CreateTaskArgs, InboxArgs, MemberArgs, ReportArgs, RunSubcommand,
-    TaskReportsArgs, end_run, list_panes, member_client, operator_client, write_member_status,
-    write_run_end_result, write_run_status,
+    TaskReportsArgs, end_run, list_member_panes, list_panes, member_client, operator_client,
+    write_member_status, write_run_end_result, write_run_status,
 };
 pub use hook_settings::HookSettingsResult;
 pub use output::{SuccessReport, service_message, write_json};
@@ -160,7 +160,14 @@ pub enum HooksCommand {
 #[derive(Subcommand)]
 pub enum PaneCommand {
     /// List observed panes before choosing seats.
-    List,
+    List {
+        /// Select the Run used for Member authority.
+        #[arg(long, requires = "as_member")]
+        run: Option<String>,
+        /// Act as a verified Member; omit the value to discover the seat.
+        #[arg(long, num_args = 0..=1, default_missing_value = "")]
+        as_member: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -346,6 +353,52 @@ fn validate_command(command: Command) -> Result<Command, Failure> {
 mod tests {
     use super::*;
     use clap::{Args, CommandFactory};
+
+    #[test]
+    fn seated_run_modes_require_explicit_member_intent() {
+        for args in [
+            vec!["azami", "pane", "list", "--as-member"],
+            vec!["azami", "run", "status", "--as-member"],
+            vec!["azami", "run", "end", "--as-member"],
+            vec![
+                "azami",
+                "run",
+                "start",
+                "--as-member",
+                "--formation",
+                "team.toml",
+                "--seat",
+                "lead=lead@pane",
+            ],
+            vec![
+                "azami",
+                "run",
+                "seat",
+                "--as-member",
+                "--seat",
+                "review=member@pane",
+            ],
+        ] {
+            assert!(Cli::try_parse_from(args).is_ok());
+        }
+        for args in [
+            vec!["azami", "pane", "list", "--run", "run:x"],
+            vec!["azami", "run", "end"],
+            vec![
+                "azami",
+                "run",
+                "start",
+                "--run",
+                "run:x",
+                "--formation",
+                "team.toml",
+                "--seat",
+                "lead=lead@pane",
+            ],
+        ] {
+            assert!(Cli::try_parse_from(args).is_err());
+        }
+    }
 
     #[test]
     fn worker_service_actions_are_platform_scoped_and_keep_enrollment_separate() {

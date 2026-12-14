@@ -229,8 +229,15 @@ async fn run(
         None
     };
     match &mut command {
-        Command::Run {
-            action: azami_cli::RunSubcommand::Status { run, as_member },
+        Command::Run { action } => {
+            if let Some(mut actor) = action.member_actor() {
+                resolve_member_selection(&mut actor).await?;
+                action.set_member_actor(&actor);
+                selected = Some(actor);
+            }
+        }
+        Command::Pane {
+            action: azami_cli::PaneCommand::List { run, as_member },
         } => {
             if let Some(member) = as_member {
                 let mut actor = MemberArgs {
@@ -241,8 +248,6 @@ async fn run(
                 *run = Some(actor.run.clone());
                 *member = actor.as_member.clone();
                 selected = Some(actor);
-            } else if run.is_none() {
-                return Err(Failure::InvalidArguments);
             }
         }
         Command::Task(TaskCommand::Cancel(args)) => {
@@ -256,10 +261,29 @@ async fn run(
         }
         _ => {}
     }
+    let operator_mode = selected.is_none()
+        && matches!(
+            &command,
+            Command::Run { .. } | Command::Pane { .. } | Command::Task(TaskCommand::Cancel(_))
+        );
+    let source_run = match &command {
+        Command::Run {
+            action: azami_cli::RunSubcommand::Start { run, .. },
+        } => run.clone(),
+        _ => None,
+    };
+    let mode = if selected.is_some() {
+        Some("member")
+    } else if operator_mode {
+        Some("operator")
+    } else {
+        None
+    };
     let mut output = Vec::new();
     let result = run_command(command, &mut output, json, language, language_option).await;
-    if let Some(actor) = selected {
-        result.map_err(|error| Failure::SelectedMember {
+    if let Some(mode) = mode {
+        result.map_err(|error| Failure::SelectedActor {
+            mode,
             error: Box::new(error),
         })?;
         if json {
@@ -276,17 +300,37 @@ async fn run(
             stdout
                 .write_all(b",\"actor\":")
                 .map_err(Failure::OutputFailed)?;
-            serde_json::to_writer(&mut stdout, &serde_json::json!({"mode":"member", "run_id":actor.run, "member_id":actor.as_member}))
+            let actor = selected.as_ref().map_or_else(|| serde_json::json!({"mode":mode}), |actor| serde_json::json!({"mode":mode, "run_id":actor.run, "member_id":actor.as_member}));
+            serde_json::to_writer(&mut stdout, &actor)
                 .map_err(|error| Failure::OutputFailed(io::Error::other(error)))?;
+            if let Some(source) = source_run {
+                stdout
+                    .write_all(b",\"source_run_id\":")
+                    .map_err(Failure::OutputFailed)?;
+                serde_json::to_writer(&mut stdout, &source)
+                    .map_err(|error| Failure::OutputFailed(io::Error::other(error)))?;
+            }
             writeln!(stdout, "}}").map_err(Failure::OutputFailed)
         } else {
-            writeln!(
-                io::stdout().lock(),
-                "Member: {} | Run: {}",
-                actor.as_member.escape_debug(),
-                actor.run.escape_debug()
-            )
-            .map_err(Failure::OutputFailed)?;
+            if let Some(actor) = selected {
+                writeln!(
+                    io::stdout().lock(),
+                    "Member: {} | Run: {}",
+                    actor.as_member.escape_debug(),
+                    actor.run.escape_debug()
+                )
+                .map_err(Failure::OutputFailed)?;
+            } else {
+                writeln!(io::stdout().lock(), "Operator").map_err(Failure::OutputFailed)?;
+            }
+            if let Some(source) = source_run {
+                writeln!(
+                    io::stdout().lock(),
+                    "source_run_id: {}",
+                    source.escape_debug()
+                )
+                .map_err(Failure::OutputFailed)?;
+            }
             io::stdout()
                 .lock()
                 .write_all(&output)
@@ -407,13 +451,26 @@ async fn run_command(
             .await
         }
         Command::Pane {
-            action: azami_cli::PaneCommand::List,
+            action: azami_cli::PaneCommand::List { run, as_member },
         } => {
-            let client = configured_operator_client()?;
-            azami_cli::list_panes(&client, &mut *output, json, language).await
+            if let Some(as_member) = as_member {
+                let actor = MemberArgs {
+                    run: run.ok_or(Failure::InvalidArguments)?,
+                    as_member,
+                };
+                let client = configured_member_client(&actor).await?;
+                azami_cli::list_member_panes(&client, &actor, &mut *output, json, language).await
+            } else {
+                let client = configured_operator_client()?;
+                azami_cli::list_panes(&client, &mut *output, json, language).await
+            }
         }
         Command::Run { action } => {
-            let client = configured_operator_client()?;
+            let client = if let Some(actor) = action.member_actor() {
+                configured_member_client(&actor).await?
+            } else {
+                configured_operator_client()?
+            };
             action.execute(&client, &mut *output, json, language).await
         }
         Command::Task(TaskCommand::Create(args)) => {

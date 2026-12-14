@@ -13,7 +13,8 @@ use crate::output::product_message;
 #[error("{}", self.report().message)]
 pub enum Failure {
     MemberSelection(#[from] crate::member_selection::SelectionError),
-    SelectedMember {
+    SelectedActor {
+        mode: &'static str,
         error: Box<Failure>,
     },
     Service(ServiceFailure),
@@ -199,9 +200,9 @@ impl Failure {
 
     /// Localize terminal prose without changing the machine-readable classification.
     pub fn terminal_report(&self, language: Language) -> FailureReport<'_> {
-        if let Self::SelectedMember { error } = self {
+        if let Self::SelectedActor { mode, error } = self {
             let mut report = error.terminal_report(language);
-            report.actor = Some(serde_json::json!({"mode": "member"}));
+            report.actor = Some(serde_json::json!({"mode": mode}));
             return report;
         }
         if let Self::TaskWaitContext {
@@ -217,7 +218,7 @@ impl Failure {
         }
         let (code, retry_safe, next_command, exit_code) = match self {
             Self::MemberSelection(error) => (error.code(), false, "azami member current", 2),
-            Self::TaskWaitContext { .. } | Self::SelectedMember { .. } => unreachable!(),
+            Self::TaskWaitContext { .. } | Self::SelectedActor { .. } => unreachable!(),
             Self::TaskWaitTimeout { command } => ("task_wait_timeout", true, command.as_str(), 7),
             Self::TaskWaitInterrupted => {
                 ("task_wait_interrupted", true, "azami task wait --help", 130)
@@ -765,7 +766,15 @@ impl fmt::Display for FailureReport<'_> {
             self.code, self.message, self.retry_safe
         )?;
         if self.actor.is_some() {
-            write!(formatter, "\nActor: Member")?;
+            write!(
+                formatter,
+                "\nActor: {}",
+                if self.actor.as_ref().unwrap()["mode"] == "operator" {
+                    "Operator"
+                } else {
+                    "Member"
+                }
+            )?;
         }
         for command in &self.next_commands {
             write!(formatter, "\nnext: {command}")?;
