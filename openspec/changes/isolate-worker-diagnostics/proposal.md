@@ -8,7 +8,7 @@ the transport and provider, with diagnostics available as best-effort evidence.
 
 - Isolate active Worker diagnostics from terminal, pipe, file, and stderr lock waits.
 - Bound buffered diagnostics, keep more useful records under pressure, and
-  bound diagnostic draining at shutdown.
+  bound shutdown output behind one deadline, including the final JSON result.
 - Preserve ordinary diagnostic records, destinations, and emission order.
   Leave foreground notices, the CLI, configuration and managed log locations
   as they are.

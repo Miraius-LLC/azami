@@ -34,8 +34,9 @@ SHALL be discarded whole. Retained records SHALL preserve relative order.
 
 - **WHEN** incoming diagnostics exceed the bounded queue capacity
 - **THEN** routine records yield to connection transitions and actionable failures
-- **AND** a newer priority record can replace the oldest waiting priority record if only priority records remain
-- **AND** a count of omitted records is reported best effort when output progresses again
+- **AND** the first queued causal record stays protected until taken by the writer
+- **AND** a newer priority record can evict older unprotected priority records after routine records are exhausted
+- **AND** omission counts for routine and priority records are reported best effort when output progresses again
 
 #### Scenario: Normal output and foreground notices
 
@@ -43,22 +44,27 @@ SHALL be discarded whole. Retained records SHALL preserve relative order.
 - **THEN** the original diagnostic content and order are preserved with no omission notice
 - **AND** the existing localized foreground notices, JSON behavior, and stdout output rules continue to apply
 
-### Requirement: Bounded diagnostic drain at Worker exit
+### Requirement: Bounded Worker output at exit
 
-After operational cleanup, the Worker SHALL allow at most 500 milliseconds
-of additional waiting for diagnostic output across all its writers.
-Undelivered diagnostics SHALL NOT delay exit past that budget.
-Delivery outcomes and Receipt persistence SHALL remain independent of
-diagnostic loss.
+From transport cleanup completion, the stopping notice, diagnostic drain,
+final stdout or stderr result, and managed log drain SHALL share one 500
+millisecond deadline. Output SHALL NOT delay exit past that budget. Final
+reports SHALL have reserved bounded capacity. The operational exit code
+SHALL survive output loss. Pre-operational startup output remains outside
+this guarantee.
 
 #### Scenario: Termination while a write stays blocked
 
 - **WHEN** a Worker receives a supported shutdown signal while a diagnostic write is blocked
-- **THEN** it performs its existing transport and Receipt cleanup
-- **AND** it exits without waiting for the sink or writer after the shared diagnostic budget expires
+- **THEN** it performs its existing Delivery and Receipt cleanup
+- **AND** it exits without waiting for the sink or writer after the shared deadline expires
+
+#### Scenario: Successful JSON result shares a blocked pipe with stderr
+
+- **WHEN** a Worker completes successfully in JSON mode with stdout and stderr on the same full pipe
+- **THEN** it offers the normal JSON result for bounded output and exits successfully by the shared deadline even if the result cannot be written
 
 #### Scenario: Failure after the operational loop starts
 
-- **WHEN** the Worker exits on an operational failure
-- **THEN** it offers the existing terminal failure report to the same bounded diagnostic path
-- **AND** it returns the established exit code even if the report cannot be written
+- **WHEN** the Worker exits on an operational failure with an overloaded or blocked sink
+- **THEN** it offers the failure report using reserved capacity and returns its established failure code even if the report cannot be written

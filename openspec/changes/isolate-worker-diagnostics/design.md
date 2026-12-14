@@ -12,7 +12,7 @@ Protect operational progress from diagnostic writes using one queue per
 Worker invocation. Keep existing startup validation, foreground notices,
 managed destinations and retention, and Receipt persistence in their
 owning paths. This change covers diagnostic I/O from entry into the
-operational loop through the final failure report.
+operational loop through the final success or failure report.
 
 ## Decisions
 
@@ -21,11 +21,13 @@ operational loop through the final failure report.
 The executable owns the queue lifetime around Worker operation and supplies
 an internal producer to Worker code, including the observation and Receipt
 paths. Serialize each existing diagnostic into one owned record at the
-emission point, including its existing timestamp. Send the existing final
-operational error rendering through the queue as well. This avoids a
-synchronous stderr fallback after transport returns. Use one dedicated
-standard thread to write records to the existing destination. Only that
-thread touches stderr for these diagnostics.
+emission point, including its existing timestamp. Use one dedicated standard
+thread to write records to the existing destinations. Route the final
+operational failure report to stderr and the successful JSON result to stdout
+through that writer as well. Bypass the generic synchronous result printing
+for this Worker invocation once it enters the operational loop. A shared
+stdout/stderr pipe can block either write. The process exit code is computed
+from the operational outcome independently of both writes.
 
 Protect the FIFO with a short in-memory lock. The consumer removes a record
 and releases the lock before taking the stderr lock or doing I/O. The
@@ -39,37 +41,60 @@ regular file stalls.
 
 ### Retain useful complete records
 
-Cap pending records at 128 and 128 KiB with at most one additional bounded
-record in flight. Drop a record exceeding the byte budget as a whole.
-Retry attempts and repeated deferral or rejection details are routine.
-Connection loss and recovery, Receipt rejection due to persistence failure,
-unconfirmed Receipt warnings, and the terminal failure report are priority.
-When full, drop an incoming routine record. For a priority record, evict
-the oldest waiting routine records first and then the oldest waiting
-priority records until it fits. Append to the tail after eviction. An
-in-flight write is outside eviction. These are internal defaults.
+Cap the diagnostic queue at 128 records and 128 KiB. Allow one additional
+bounded in-flight record. Drop an oversized record whole. Retry attempts
+and repeated deferral or rejection details are routine. Connection loss and
+recovery, Receipt persistence failures, and unconfirmed Receipt warnings
+are priority. Among priority records, connection loss, Receipt persistence
+failures, and unconfirmed Receipt warnings are causal records.
 
-Keep a saturating omission count separate from the queue. Emit a
-single-line JSON diagnostic with a fixed event name
-`worker_diagnostics_omitted` and numeric `count` before the next retained
-record after a loss, or on an idle drain or shutdown if possible. Include
-no record contents. Stop attempting writes after an unrecoverable sink
-error, clear pending records, and discard later ones. Writer setup failure
-also degrades to discarding. Avoid reporting either failure synchronously
-to stderr. Downstream sinks can still lose bytes during partial I/O or
-existing managed log overflow. Receipt persistence and delivery state
-remain the source of truth.
+Protect the oldest queued causal record from eviction until the writer takes
+it. A causal record already in flight stays outside eviction as well.
+Routine arrivals are dropped when full. Priority arrivals evict the oldest
+routine records first, then the oldest unprotected priority records until
+they fit. If only protected or in-flight evidence remains and the arrival
+cannot fit, drop the arrival. Append retained arrivals in FIFO order.
+Once a causal record has been taken, the next oldest queued causal record
+receives protection. This preserves the first still-unwritten cause across
+a sequence of retries and recovery messages.
+
+Reserve one slot of at most 16 KiB for the final result or failure report,
+separate from the ordinary queue limits. This makes terminal output immune
+to queue pressure, without jumping ahead of retained diagnostics. Preserve
+the existing output for normal reports. If an exceptional failure would
+exceed the slot, render a compact report in the same output mode with the
+same error code and exit status and a fixed omission message in place of
+oversized detail. Never truncate a JSON record mid-document.
+
+Count drops separately for routine and priority records. A best-effort
+single-line JSON diagnostic, `worker_diagnostics_omitted`, carries numeric
+`count`, `routine_count`, and `priority_count` fields, all saturating.
+Emit it before the next retained record after a loss, or on an idle drain
+or shutdown if possible. Exclude record contents. Stop writing to a
+destination after its first unrecoverable error and discard subsequent
+records for it. Writer setup failure also degrades to discarding. No
+synchronous fallback is needed. Downstream sinks may still lose bytes during
+partial I/O or managed log overflow.
 
 ### Share the exit budget
 
-After existing transport cleanup and final failure enqueue, close producer
-admission and wait for a completion notification for at most 500 ms, using
-a single absolute deadline for the diagnostic thread and the macOS managed
-log drain. Once the diagnostic writer finishes, managed shutdown closes
-its pipe writers as usual and drains for the remaining budget. If the
-diagnostic writer is still blocked at the deadline, skip redirection and
-drain waits and let process exit release its descriptors. Never join a
-blocked writer. Preserve the exit code independently of output.
+Capture one absolute deadline at the instant the operational transport
+future returns, after its existing Delivery and Receipt cleanup. The
+foreground notice wrapper receives this deadline before handling its
+pending stopping notice. Keep its existing short cap, limited further to
+the remaining shared time. Final result enqueue, writer completion, and
+managed log draining all use the same deadline, 500 ms after transport
+completion. If transport never started, existing startup error handling
+and log teardown still apply.
+
+Close producer admission after offering the final record. Wait for writer
+completion only within the shared deadline. Once it finishes, the macOS
+log guard can close its pipe writers as usual and drain for the remaining
+time. Its operational Drop path must never create a second deadline. If
+a writer is still active at expiry, skip redirection and log waits and let
+process exit release descriptors. Never join a blocked writer. Exit with
+the existing success or operational failure code even if neither final
+stream can accept bytes.
 
 ## Risks / Trade-offs
 
