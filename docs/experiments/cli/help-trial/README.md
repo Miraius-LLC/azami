@@ -50,17 +50,63 @@ python3 isolate.py packet --socket "$docker_socket" --image "$image_id" \
   --prompt "$packet/prompt.txt" > "$evidence/packet.json"
 ```
 
-The ephemeral container reads exactly the three staged files. It runs as
-an unprivileged user with read-only root and input, an empty temporary
-working directory, no network, dropped capabilities and bounded resources.
-It receives no host home, repository, settings, sockets or credentials.
-Both modes verify that all three allowed files are readable, that the input
-mount is read-only, that an adjacent host canary cannot be opened and that
-only loopback is available and the synthetic host listener cannot be reached.
-Require exit 0 and retain the verification output. A missing or unusable
-engine is an unexecuted preflight. The packet JSON is data for a future
-trusted relay, which separately verifies the no-tool, no-history provider
-request. Neither container mode exposes an interactive command runner.
+The host hands the sandbox exactly three documents through its read-only
+input mount. Image files, including the Python runtime, remain visible.
+The sandbox has an empty temporary working directory, an unprivileged
+user, a read-only root, dropped capabilities and bounded resources.
+Host repositories, home directories, configuration, sockets and
+credentials are outside the mounts.
+
+Both modes read all three approved documents, reject access to an adjacent
+host canary, verify that the input mount is read-only, and require loopback
+to be the only interface. In `verify` mode, a synthetic peer on a temporary
+internal Docker bridge serves a random token without publishing a port.
+A control container on that bridge must retrieve the token before and after
+the sandbox tries the **same address and port** under `--network=none`.
+Require all three checks to pass and retain their output. A peer that is
+unreachable from the control does not demonstrate isolation.
+`packet` mode exports the isolated JSON without creating the bridge.
+
+The packet JSON is data for a future trusted relay. Verify separately at
+the relay that the request includes only the approved packet and response
+settings, with no model tools or previous conversation. Container preflight
+does not check the relay or open a provider session.
+
+### Disposable Colima on macOS
+
+Colima on the mini is started manually. Start this fixture only outside
+the quiet window (22:30–22:55 local time on the mini) and stop it as soon
+as the preflight is finished. Use a fresh temporary home and state plus a
+separate profile. Do not activate a Docker context or use a daily profile.
+
+```sh
+scratch=$(mktemp -d /private/tmp/azami-help-vm.XXXXXXXX)
+mkdir -p "$scratch"/{home,config,data,state,cache,tmp}
+fixture_env() {
+  env -i PATH="$PATH" HOME="$scratch/home" XDG_CONFIG_HOME="$scratch/config" \
+    XDG_DATA_HOME="$scratch/data" XDG_STATE_HOME="$scratch/state" \
+    XDG_CACHE_HOME="$scratch/cache" TMPDIR="$scratch/tmp" LIMA_HOME="$scratch/lima" \
+    "$@"
+}
+fixture_env colima start help-probe --runtime docker --vm-type vz \
+  --cpus 2 --memory 2 --disk 12 --root-disk 12 --mount "$scratch/tmp" \
+  --activate=false --ssh-config=false --binfmt=false --port-forwarder none
+docker_socket="$scratch/config/colima/help-probe/docker.sock"
+```
+
+If the reviewed image was not loaded during fixture setup, load it into
+this engine using `fixture_env docker -H "unix://$docker_socket" load`
+or pull a reviewed immutable image reference there. Resolve its local
+image ID using the same explicit socket and use it for the preflight.
+Run each Python command above via `fixture_env` so its scratch directory
+is under the only host mount.
+
+After preserving the preflight output and image ID, run
+`fixture_env colima stop help-probe` and verify it is stopped with
+`fixture_env colima status help-probe`. Delete only this disposable profile
+with `fixture_env colima delete --force help-probe`, then discard its
+temporary directory. If start or verification fails, still check and
+clean up the fixture profile.
 
 ## Score reviewed answers
 
@@ -136,3 +182,16 @@ creation, verification, tamper detection and symlink rejection. The
 isolation command refused a missing local engine socket. Container
 filesystem and network denial checks remain unexecuted on this host.
 Run the real isolation probe on the fixture engine before any model trial.
+
+### Disposable engine follow-up — 14 Dec 2026
+
+Ran `verify` and `packet` on an isolated arm64 Colima 0.10.3 Docker profile.
+The reviewed Python fixture image ID was
+`sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7`.
+Both bridge controls retrieved the synthetic token at the same IP and port
+that the network-disabled sandbox could not reach. The sandbox had only
+loopback, could read the three approved documents, and could not open the
+adjacent host canary or write to the input mount. The standalone export
+preserved the three document contents, including CRLF. Both commands exited
+0. No trial containers or networks remained. The fixture profile was stopped
+and deleted. No provider sessions were opened.
