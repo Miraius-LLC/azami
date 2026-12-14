@@ -371,7 +371,7 @@ fn executable_localizes_nested_assignment_close_help() {
         } else {
             "Record why the Task is canceled"
         };
-        for item in ["azami task cancel", "<ASSIGNMENT>", "--reason", reason_help] {
+        for item in ["azami task cancel", "<TASK>", "--reason", reason_help] {
             assert!(cancel.contains(item), "{cancel}");
         }
 
@@ -384,7 +384,7 @@ fn executable_localizes_nested_assignment_close_help() {
         for item in [
             close,
             "azami task close",
-            "<ASSIGNMENT>",
+            "<TASK>",
             "--run",
             "--as-member",
             "--command-id <COMMAND_ID>",
