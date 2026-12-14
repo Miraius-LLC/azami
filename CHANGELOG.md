@@ -11,6 +11,7 @@
 - **Identify development builds**: Use `0.0.3-dev`, show the build commit and build-input state in `azami --version`, and retain timestamped server/Worker startup identity on stderr. Git-free builds report unknown metadata; stable version output is unchanged.
 - **Reject development publication**: Validate stable tags and committed Cargo versions before the release workflow can create a Release, rejecting development/RC tags and mismatched or missing workspace lock entries.
 - **Wait for Task reports**: Add bounded `task wait` with optional progress wake-up and resumable per-Task observation, without completing work. Ships with the Task CLI cutover.
+- **Preserve old agent skills**: Updates and uninstall retain whole directories in timestamped backups, report their locations, and leave interrupted staging untouched. Edited or foreign skills and unsupported linked roots remain protected.
 
 ## 2026-12
 

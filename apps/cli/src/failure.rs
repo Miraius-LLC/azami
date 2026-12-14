@@ -25,6 +25,7 @@ pub enum Failure {
         observed_progress: Vec<crate::task_wait::TaskProgress>,
         next_cursor: String,
     },
+    Skills(#[from] crate::skills::SkillsError),
     InvalidArguments,
     ParseArguments(Box<crate::ParseDiagnostic>),
     MissingOperatorCredential,
@@ -296,6 +297,7 @@ impl Failure {
                 retry_command.as_deref().unwrap_or("azami server --help"),
                 124,
             ),
+            Self::Skills(error) => error.classification(),
             Self::HookInstallFailed | Self::CodexHookInstallFailedAfterClaude => (
                 "hook_install_failed",
                 false,
@@ -629,6 +631,9 @@ impl Failure {
     fn message(&self, code: &str, language: Language) -> String {
         if let Self::ParseArguments(detail) = self {
             return detail.message(language);
+        }
+        if let Self::Skills(error) = self {
+            return error.message(language);
         }
         if let Some((key, values)) = self.contextual_message() {
             let render = |language| cached_product_catalog(language)?.render(key, &values).ok();

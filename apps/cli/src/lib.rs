@@ -12,6 +12,7 @@ mod output;
 mod pane_readiness;
 mod presentation;
 mod seating_target;
+pub mod skills;
 pub mod task_wait;
 mod worker_pairing;
 mod worker_running;
@@ -75,6 +76,11 @@ pub enum Command {
     /// Observe Task reports without changing work state.
     #[command(subcommand)]
     Task(task_wait::TaskCommand),
+    /// Install, inspect, remove, or read bundled agent skills.
+    Skills {
+        #[command(subcommand)]
+        action: skills::SkillsCommand,
+    },
     /// Give a Member work, read its reports, or close an Assignment.
     #[command(subcommand_negates_reqs = true)]
     Assign(AssignmentCommand),

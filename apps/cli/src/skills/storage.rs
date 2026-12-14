@@ -1,0 +1,562 @@
+use super::*;
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    fs::{self, OpenOptions},
+    path::{Component, Path},
+};
+
+const MANIFEST: &str = ".azami-owned.json";
+#[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Manifest {
+    schema: u32,
+    agent: Agent,
+    skill: String,
+    destination: PathBuf,
+    version: String,
+    revision: String,
+    files: BTreeMap<String, String>,
+}
+#[derive(Serialize)]
+pub(super) struct Entry {
+    pub agent: Agent,
+    pub skill: String,
+    pub path: PathBuf,
+    pub state: String,
+    pub installed_version: Option<String>,
+    pub installed_revision: Option<String>,
+    pub bundled_revision: String,
+    pub retained_paths: Vec<PathBuf>,
+    pub bundled_version: &'static str,
+}
+pub(super) struct Context {
+    pub home: PathBuf,
+    pub cwd: PathBuf,
+    pub detected: Vec<Agent>,
+    pub overrides: Vec<PathBuf>,
+}
+impl Context {
+    pub fn environment() -> Result<Self, SkillsError> {
+        let home = env::var_os("HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute() && p.is_dir())
+            .ok_or(SkillsError::Home)?;
+        let home = fs::canonicalize(&home).map_err(|e| io_error(&home, e))?;
+        let cwd = env::current_dir()
+            .and_then(fs::canonicalize)
+            .map_err(|e| io_error(&home, e))?;
+        let mut detected = Vec::new();
+        for agent in [Agent::Codex, Agent::Claude] {
+            let config = home.join(if agent == Agent::Codex {
+                ".codex"
+            } else {
+                ".claude"
+            });
+            let executable = env::var_os("PATH").is_some_and(|paths| {
+                env::split_paths(&paths).any(|p| {
+                    let p = p.join(agent.name());
+                    fs::metadata(p).is_ok_and(|m| {
+                        #[cfg(unix)]
+                        {
+                            use std::os::unix::fs::PermissionsExt;
+                            m.is_file() && m.permissions().mode() & 0o111 != 0
+                        }
+                        #[cfg(not(unix))]
+                        {
+                            m.is_file()
+                        }
+                    })
+                })
+            });
+            if config.is_dir() || executable {
+                detected.push(agent);
+            }
+        }
+        let overrides = ["CODEX_HOME", "CLAUDE_CONFIG_DIR"]
+            .into_iter()
+            .filter(|key| env::var_os(key).is_some())
+            .map(PathBuf::from)
+            .collect();
+        Ok(Self {
+            home,
+            cwd,
+            detected,
+            overrides,
+        })
+    }
+    fn root(&self, agent: Agent) -> PathBuf {
+        self.home.join(agent.root()).join("skills")
+    }
+    fn path(&self, agent: Agent, bundle: &Bundle) -> PathBuf {
+        self.root(agent).join(bundle.name)
+    }
+    fn validate_path(&self, path: &Path) -> Result<(), SkillsError> {
+        let relative = path
+            .strip_prefix(&self.home)
+            .map_err(|_| SkillsError::Layout(path.into()))?;
+        let mut current = self.home.clone();
+        for part in relative.components() {
+            if !matches!(part, Component::Normal(_)) {
+                return Err(SkillsError::Layout(path.into()));
+            }
+            current.push(part);
+            match fs::symlink_metadata(&current) {
+                Ok(m) if m.file_type().is_symlink() => return Err(SkillsError::Linked(current)),
+                Ok(m) if m.is_dir() => (),
+                Ok(_) => return Err(SkillsError::Layout(current)),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                Err(e) => return Err(io_error(&current, e)),
+            }
+        }
+        Ok(())
+    }
+    fn preflight(&self) -> Result<(), SkillsError> {
+        if let Some(path) = self.overrides.first() {
+            return Err(SkillsError::Layout(path.clone()));
+        }
+        for agent in [Agent::Codex, Agent::Claude] {
+            self.validate_path(&self.root(agent))?;
+        }
+        self.validate_path(&self.home.join(".codex"))?;
+        // Provider discovery overrides are unsupported, even if the override currently
+        // points at a standard folder. Never load credentials or echo config bodies.
+        for (path, key) in [
+            (self.home.join(".codex/config.toml"), "skills"),
+            (self.home.join(".claude/settings.json"), "skills"),
+        ] {
+            if let Some(bytes) = read_regular_optional(&path)? {
+                let custom = if path.extension().is_some_and(|e| e == "toml") {
+                    let parsed: toml::Table = toml::from_str(
+                        std::str::from_utf8(&bytes)
+                            .map_err(|_| SkillsError::Layout(path.clone()))?,
+                    )
+                    .map_err(|_| SkillsError::Layout(path.clone()))?;
+                    parsed.contains_key(key)
+                } else {
+                    let parsed: serde_json::Value = serde_json::from_slice(&bytes)
+                        .map_err(|_| SkillsError::Layout(path.clone()))?;
+                    parsed.get(key).is_some()
+                };
+                if custom {
+                    return Err(SkillsError::Layout(path));
+                }
+            }
+        }
+        for bundle in &BUNDLES {
+            let legacy = self.home.join(".codex/skills").join(bundle.name);
+            if exists(&legacy)? {
+                return Err(SkillsError::Duplicate(legacy));
+            }
+            // Inspect the current directory and ancestors up to the repository root.
+            // Do not inspect unrelated repositories or follow linked skill entries.
+            for dir in self.cwd.ancestors() {
+                for root in [".agents/skills", ".claude/skills", ".codex/skills"] {
+                    let path = dir.join(root).join(bundle.name);
+                    if dir != self.home && exists(&path)? {
+                        return Err(SkillsError::Duplicate(path));
+                    }
+                }
+                if exists(&dir.join(".git"))? {
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+    pub fn run(
+        &self,
+        command: SkillsCommand,
+        mut preview: impl FnMut(Agent, &Path, bool),
+    ) -> Result<Vec<Entry>, SkillsError> {
+        self.preflight()?;
+        let status = matches!(command, SkillsCommand::Status);
+        let uninstall = matches!(command, SkillsCommand::Uninstall { .. });
+        let selected = match command {
+            SkillsCommand::Install { agent: Some(agent) }
+            | SkillsCommand::Uninstall { agent: Some(agent) } => vec![agent],
+            SkillsCommand::Install { agent: None } => {
+                if self.detected.is_empty() {
+                    return Err(SkillsError::NoAgent);
+                }
+                self.detected.clone()
+            }
+            SkillsCommand::Uninstall { agent: None } => [Agent::Codex, Agent::Claude]
+                .into_iter()
+                .filter(|agent| BUNDLES.iter().any(|b| self.recorded(*agent, b)))
+                .collect(),
+            _ => vec![Agent::Codex, Agent::Claude],
+        };
+        if status {
+            return self.entries(&selected);
+        }
+        // Validate *all* targets before creating roots or acquiring locks.
+        for agent in &selected {
+            for b in &BUNDLES {
+                self.check_destination(*agent, b)?;
+            }
+        }
+        for agent in &selected {
+            for b in &BUNDLES {
+                let dest = self.path(*agent, b);
+                if !uninstall {
+                    preview(*agent, &dest, false);
+                }
+            }
+        }
+        let mut locks = Vec::new();
+        for agent in &selected {
+            let root = self.root(*agent);
+            if uninstall && !exists(&root)? {
+                continue;
+            }
+            self.validate_path(&root)?;
+            fs::create_dir_all(&root).map_err(|e| io_error(&root, e))?;
+            self.validate_path(&root)?;
+            let lock = root.join(".azami-skills.lock");
+            if exists(&lock)? {
+                regular(&lock)?;
+            }
+            let file = OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(&lock)
+                .map_err(|e| io_error(&lock, e))?;
+            file.try_lock().map_err(|_| SkillsError::Busy(lock))?;
+            locks.push(file);
+        }
+        self.preflight()?;
+        for agent in &selected {
+            for b in &BUNDLES {
+                self.check_destination(*agent, b)?;
+            }
+        }
+        for agent in &selected {
+            for b in &BUNDLES {
+                for retained in self.retained(*agent, b)? {
+                    preview(*agent, &retained, true);
+                }
+                self.change(*agent, b, !uninstall, &mut preview)?;
+            }
+        }
+        let entries = self.entries(&selected)?;
+        drop(locks);
+        Ok(entries)
+    }
+    fn recorded(&self, agent: Agent, b: &Bundle) -> bool {
+        let dest = self.path(agent, b);
+        read_regular_optional(&dest.join(MANIFEST))
+            .ok()
+            .flatten()
+            .and_then(|bytes| serde_json::from_slice::<Manifest>(&bytes).ok())
+            .is_some_and(|m| m.agent == agent && m.skill == b.name && m.destination == dest)
+    }
+    fn check_destination(&self, agent: Agent, b: &Bundle) -> Result<(), SkillsError> {
+        let dest = self.path(agent, b);
+        if exists(&dest)? {
+            owned(&dest, &dest, agent, b)?;
+        }
+        for legacy in [
+            side(&dest, "stage"),
+            side(&dest, "backup"),
+            side(&dest, "operation"),
+        ] {
+            if exists(&legacy)? {
+                return Err(SkillsError::Recovery(legacy));
+            }
+        }
+        Ok(())
+    }
+    fn entries(&self, agents: &[Agent]) -> Result<Vec<Entry>, SkillsError> {
+        let mut out = Vec::new();
+        for agent in agents {
+            for b in &BUNDLES {
+                let path = self.path(*agent, b);
+                let present = exists(&path)?;
+                let found = if present {
+                    owned(&path, &path, *agent, b)
+                } else {
+                    Err(SkillsError::Conflict(path.clone()))
+                };
+                if let Err(SkillsError::Io { .. }) = found {
+                    return Err(found.err().expect("I/O error"));
+                }
+                let mut state = if !present {
+                    "absent"
+                } else {
+                    match &found {
+                        Ok(m) if m.revision == b.revision() => "current",
+                        Ok(_) => "outdated",
+                        Err(_) if exists(&path.join(MANIFEST))? => "modified",
+                        Err(_) => "foreign",
+                    }
+                };
+                if exists(&side(&path, "operation"))?
+                    || exists(&side(&path, "stage"))?
+                    || exists(&side(&path, "backup"))?
+                {
+                    state = "incomplete";
+                }
+                let m = found.ok();
+                out.push(Entry {
+                    agent: *agent,
+                    skill: b.name.into(),
+                    path,
+                    state: state.into(),
+                    installed_version: m.as_ref().map(|m| m.version.clone()),
+                    installed_revision: m.map(|m| m.revision),
+                    bundled_revision: b.revision(),
+                    retained_paths: self.retained(*agent, b)?,
+                    bundled_version: env!("CARGO_PKG_VERSION"),
+                });
+            }
+        }
+        Ok(out)
+    }
+    fn retained(&self, agent: Agent, b: &Bundle) -> Result<Vec<PathBuf>, SkillsError> {
+        let root = self.home.join(".azami-skill-backups");
+        self.validate_path(&root)?;
+        if !exists(&root)? {
+            return Ok(Vec::new());
+        }
+        let prefix = format!("{}-{}-", agent.name(), b.name);
+        let mut paths = Vec::new();
+        for entry in fs::read_dir(&root).map_err(|e| io_error(&root, e))? {
+            let entry = entry.map_err(|e| io_error(&root, e))?;
+            if entry.file_name().to_string_lossy().starts_with(&prefix) {
+                paths.push(entry.path());
+            }
+        }
+        paths.sort();
+        Ok(paths)
+    }
+    fn change(
+        &self,
+        agent: Agent,
+        b: &Bundle,
+        install: bool,
+        notice: &mut impl FnMut(Agent, &Path, bool),
+    ) -> Result<(), SkillsError> {
+        let dest = self.path(agent, b);
+        let old = if exists(&dest)? {
+            Some(owned(&dest, &dest, agent, b)?)
+        } else {
+            None
+        };
+        if install && old.as_ref().is_some_and(|m| m.revision == b.revision())
+            || !install && old.is_none()
+        {
+            return Ok(());
+        }
+        let root = self.home.join(".azami-skill-backups");
+        self.validate_path(&root)?;
+        fs::create_dir_all(&root).map_err(|e| io_error(&root, e))?;
+        let guard = ParentGuard::capture(self, &self.root(agent))?;
+        let backup_guard = ParentGuard::capture(self, &root)?;
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| SkillsError::Recovery(root.clone()))?
+            .as_millis();
+        // Keep immediately: neither errors nor normal return delete staged files.
+        let work = tempfile::Builder::new()
+            .prefix(&format!("{}-{}-unix-ms-{stamp}-", agent.name(), b.name))
+            .tempdir_in(&root)
+            .map_err(|e| io_error(&root, e))?
+            .keep();
+        notice(agent, &work, true);
+        checkpoint("work-created", &work)?;
+        let new = work.join("new");
+        if install {
+            fs::create_dir(&new).map_err(|e| io_error(&new, e))?;
+            checkpoint("new-created", &work)?;
+            for (name, content) in b.files() {
+                let path = new.join(name);
+                fs::create_dir_all(path.parent().expect("asset parent"))
+                    .map_err(|e| io_error(&path, e))?;
+                write_new(&path, content.as_bytes())?;
+                checkpoint(name, &work)?;
+            }
+            let manifest = Manifest {
+                schema: 1,
+                agent,
+                skill: b.name.into(),
+                destination: dest.clone(),
+                version: env!("CARGO_PKG_VERSION").into(),
+                revision: b.revision(),
+                files: b
+                    .files()
+                    .into_iter()
+                    .map(|(p, c)| (p.into(), hash(c.as_bytes())))
+                    .collect(),
+            };
+            write_new(
+                &new.join(MANIFEST),
+                &serde_json::to_vec(&manifest).expect("manifest serializes"),
+            )?;
+            checkpoint("manifest-written", &work)?;
+        }
+        if old.is_some() {
+            owned(&dest, &dest, agent, b)?;
+            checkpoint("before-retain", &work)?;
+            guard.check(self)?;
+            backup_guard.check(self)?;
+            fs::rename(&dest, work.join("previous")).map_err(|e| io_error(&work, e))?;
+            checkpoint("retained", &work)?;
+        }
+        if install {
+            guard.check(self)?;
+            backup_guard.check(self)?;
+            if exists(&dest)? {
+                return Err(SkillsError::Conflict(dest));
+            }
+            fs::rename(&new, &dest).map_err(|e| io_error(&work, e))?;
+            checkpoint("published", &work)?;
+        }
+        Ok(())
+    }
+}
+fn side(dest: &Path, kind: &str) -> PathBuf {
+    dest.with_file_name(format!(
+        ".{}.azami-{kind}",
+        dest.file_name().expect("skill name").to_string_lossy()
+    ))
+}
+fn exists(path: &Path) -> Result<bool, SkillsError> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(io_error(path, e)),
+    }
+}
+fn regular(path: &Path) -> Result<(), SkillsError> {
+    let m = fs::symlink_metadata(path).map_err(|e| io_error(path, e))?;
+    if !m.is_file() || m.file_type().is_symlink() {
+        return Err(SkillsError::Conflict(path.into()));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if m.nlink() != 1 {
+            return Err(SkillsError::Conflict(path.into()));
+        }
+    }
+    Ok(())
+}
+fn read_regular_optional(path: &Path) -> Result<Option<Vec<u8>>, SkillsError> {
+    if !exists(path)? {
+        return Ok(None);
+    }
+    regular(path)?;
+    fs::read(path).map(Some).map_err(|e| io_error(path, e))
+}
+fn write_new(path: &Path, bytes: &[u8]) -> Result<(), SkillsError> {
+    let mut f = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|e| io_error(path, e))?;
+    f.write_all(bytes).map_err(|e| io_error(path, e))?;
+    f.sync_all().map_err(|e| io_error(path, e))
+}
+fn owned(path: &Path, dest: &Path, agent: Agent, b: &Bundle) -> Result<Manifest, SkillsError> {
+    let conflict = || SkillsError::Conflict(path.into());
+    let meta = fs::symlink_metadata(path).map_err(|e| io_error(path, e))?;
+    if !meta.is_dir() || meta.file_type().is_symlink() {
+        return Err(conflict());
+    }
+    let bytes = read_regular_optional(&path.join(MANIFEST))?.ok_or_else(conflict)?;
+    let m: Manifest = serde_json::from_slice(&bytes).map_err(|_| conflict())?;
+    if m.schema != 1
+        || m.agent != agent
+        || m.skill != b.name
+        || m.destination != dest
+        || m.files.len() != 2
+        || !m.files.contains_key("SKILL.md")
+        || !m.files.contains_key("agents/openai.yaml")
+    {
+        return Err(conflict());
+    }
+    let expected = ["SKILL.md", "agents", MANIFEST];
+    for entry in fs::read_dir(path).map_err(|e| io_error(path, e))? {
+        let entry = entry.map_err(|e| io_error(path, e))?;
+        if !expected.iter().any(|n| entry.file_name() == *n) {
+            return Err(conflict());
+        }
+    }
+    let agents = path.join("agents");
+    let metadata = fs::symlink_metadata(&agents).map_err(|e| io_error(&agents, e))?;
+    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        return Err(conflict());
+    }
+    let children = fs::read_dir(&agents)
+        .map_err(|e| io_error(&agents, e))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| io_error(&agents, e))?;
+    if children.len() != 1 || children[0].file_name() != "openai.yaml" {
+        return Err(conflict());
+    }
+    for (file, digest) in &m.files {
+        let file = path.join(file);
+        regular(&file)?;
+        if hash(&fs::read(&file).map_err(|e| io_error(&file, e))?) != *digest {
+            return Err(conflict());
+        }
+    }
+    Ok(m)
+}
+// Pin each existing parent directory. Recheck before mutation; a replacement
+// must not redirect recovery to a different provider tree.
+struct ParentGuard {
+    paths: Vec<(PathBuf, std::fs::Metadata)>,
+}
+impl ParentGuard {
+    fn capture(context: &Context, root: &Path) -> Result<Self, SkillsError> {
+        context.validate_path(root)?;
+        let mut paths = Vec::new();
+        for path in root
+            .ancestors()
+            .take_while(|p| p.starts_with(&context.home))
+        {
+            paths.push((
+                path.into(),
+                fs::symlink_metadata(path).map_err(|e| io_error(path, e))?,
+            ));
+        }
+        Ok(Self { paths })
+    }
+    fn check(&self, context: &Context) -> Result<(), SkillsError> {
+        for (path, before) in &self.paths {
+            context.validate_path(path)?;
+            let now = fs::symlink_metadata(path).map_err(|e| io_error(path, e))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                if (before.dev(), before.ino()) != (now.dev(), now.ino()) {
+                    return Err(SkillsError::Recovery(path.clone()));
+                }
+            }
+            #[cfg(not(unix))]
+            if before.created().ok() != now.created().ok() {
+                return Err(SkillsError::Recovery(path.clone()));
+            }
+        }
+        Ok(())
+    }
+}
+#[cfg(not(test))]
+fn checkpoint(_: &str, _: &Path) -> Result<(), SkillsError> {
+    Ok(())
+}
+#[cfg(test)]
+type Checkpoint = Box<dyn FnMut(&str, &Path) -> Result<(), SkillsError>>;
+#[cfg(test)]
+thread_local! { pub(super) static CHECKPOINT: std::cell::RefCell<Option<Checkpoint>> = std::cell::RefCell::new(None); }
+#[cfg(test)]
+fn checkpoint(name: &str, path: &Path) -> Result<(), SkillsError> {
+    CHECKPOINT.with(|hook| match hook.borrow_mut().as_mut() {
+        Some(hook) => hook(name, path),
+        None => Ok(()),
+    })
+}

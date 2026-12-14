@@ -1,0 +1,480 @@
+use super::*;
+use std::fs;
+use storage::Context;
+fn fixture() -> (tempfile::TempDir, Context) {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let cwd = temp.path().join("repo");
+    fs::create_dir(&home).unwrap();
+    fs::create_dir(&cwd).unwrap();
+    fs::create_dir(cwd.join(".git")).unwrap();
+    let c = Context {
+        home,
+        cwd,
+        detected: vec![Agent::Codex, Agent::Claude],
+        overrides: vec![],
+    };
+    (temp, c)
+}
+fn install(c: &Context) -> Result<Vec<storage::Entry>, SkillsError> {
+    c.run(SkillsCommand::Install { agent: None }, |_, _, _| {})
+}
+#[test]
+fn canonical_metadata_and_budgets() {
+    for b in &BUNDLES {
+        let front = b
+            .markdown
+            .strip_prefix("---\n")
+            .unwrap()
+            .split_once("\n---\n")
+            .unwrap();
+        let value: serde_json::Value = serde_saphyr::from_str(front.0).unwrap();
+        assert_eq!(value["name"].as_str(), Some(b.name));
+        assert!(value["description"].as_str().is_some());
+        assert_eq!(value["disable-model-invocation"].as_bool(), Some(true));
+        let policy: serde_json::Value = serde_saphyr::from_str(b.policy).unwrap();
+        assert_eq!(
+            policy["policy"]["allow_implicit_invocation"].as_bool(),
+            Some(false)
+        );
+        assert!(
+            (350..=550).contains(&front.1.split_whitespace().count()),
+            "{} {}",
+            b.name,
+            front.1.split_whitespace().count()
+        );
+        assert!(b.markdown.lines().count() <= 90);
+    }
+    assert!(
+        serde_saphyr::from_str::<serde_json::Value>(
+            "name: demo\ndescription: scope: work\ndisable-model-invocation: true"
+        )
+        .is_err()
+    );
+}
+#[test]
+fn install_repeat_status_uninstall_preserves_other_skills() {
+    let (_t, c) = fixture();
+    let entries = install(&c).unwrap();
+    assert_eq!(entries.len(), 4);
+    assert!(entries.iter().all(|e| e.state == "current"));
+    let p = c.home.join(".agents/skills/azami-member/SKILL.md");
+    assert_eq!(fs::read_to_string(&p).unwrap(), BUNDLES[1].markdown);
+    let before = fs::metadata(&p).unwrap().modified().unwrap();
+    install(&c).unwrap();
+    assert_eq!(fs::metadata(&p).unwrap().modified().unwrap(), before);
+    fs::create_dir(c.home.join(".agents/skills/foreign")).unwrap();
+    c.run(SkillsCommand::Uninstall { agent: None }, |_, _, _| {})
+        .unwrap();
+    assert!(!p.exists());
+    assert!(c.home.join(".agents/skills/foreign").exists());
+}
+#[test]
+fn foreign_or_modified_targets_block_all_mutation() {
+    let (_t, c) = fixture();
+    let p = c.home.join(".claude/skills/azami-member");
+    fs::create_dir_all(&p).unwrap();
+    fs::write(p.join("SKILL.md"), "foreign").unwrap();
+    assert!(install(&c).is_err());
+    assert!(!c.home.join(".agents").exists());
+    fs::remove_dir_all(&p).unwrap();
+    install(&c).unwrap();
+    fs::write(p.join("extra"), "keep").unwrap();
+    assert!(install(&c).is_err());
+    assert!(
+        c.run(SkillsCommand::Uninstall { agent: None }, |_, _, _| {})
+            .is_err()
+    );
+    assert!(p.join("extra").exists());
+    let e = c.run(SkillsCommand::Status, |_, _, _| {}).unwrap();
+    assert!(e.iter().any(|e| e.state == "modified"));
+}
+#[test]
+fn none_detected_explicit_selection_and_overrides() {
+    let (_t, mut c) = fixture();
+    c.detected.clear();
+    assert!(matches!(install(&c), Err(SkillsError::NoAgent)));
+    c.run(
+        SkillsCommand::Install {
+            agent: Some(Agent::Codex),
+        },
+        |_, _, _| {},
+    )
+    .unwrap();
+    assert!(!c.home.join(".claude").exists());
+    c.overrides.push("CODEX_HOME".into());
+    assert!(install(&c).is_err());
+}
+#[test]
+fn repository_and_legacy_duplicates_are_rejected() {
+    for root in ["legacy", "repository"] {
+        let (_t, c) = fixture();
+        let p = if root == "legacy" {
+            c.home.join(".codex/skills/azami-member")
+        } else {
+            c.cwd.join(".agents/skills/azami-member")
+        };
+        fs::create_dir_all(&p).unwrap();
+        assert!(install(&c).is_err());
+        assert!(!c.home.join(".claude").exists());
+    }
+}
+#[cfg(unix)]
+#[test]
+fn links_and_hardlinks_are_never_modified() {
+    use std::os::unix::fs::symlink;
+    let (_t, c) = fixture();
+    fs::create_dir(c.home.join(".agents")).unwrap();
+    symlink(c.home.join(".agents"), c.home.join(".claude")).unwrap();
+    assert!(install(&c).is_err());
+    assert!(!c.home.join(".agents/skills").exists());
+    fs::remove_file(c.home.join(".claude")).unwrap();
+    install(&c).unwrap();
+    let p = c.home.join(".agents/skills/azami-member/SKILL.md");
+    fs::hard_link(&p, c.home.join("saved")).unwrap();
+    assert!(install(&c).is_err());
+    assert!(c.home.join("saved").exists());
+}
+#[test]
+fn same_version_content_revision_updates() {
+    let (_t, c) = fixture();
+    install(&c).unwrap();
+    let dest = c.home.join(".agents/skills/azami-member");
+    let p = dest.join(".azami-owned.json");
+    let mut manifest: serde_json::Value = serde_json::from_slice(&fs::read(&p).unwrap()).unwrap();
+    fs::write(dest.join("SKILL.md"), "old revision").unwrap();
+    manifest["files"]["SKILL.md"] = hash(b"old revision").into();
+    manifest["revision"] = "previous".into();
+    fs::write(&p, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    assert!(
+        c.run(SkillsCommand::Status, |_, _, _| {})
+            .unwrap()
+            .iter()
+            .any(|e| e.state == "outdated")
+    );
+    install(&c).unwrap();
+    assert_eq!(
+        fs::read_to_string(dest.join("SKILL.md")).unwrap(),
+        BUNDLES[1].markdown
+    );
+}
+
+#[test]
+fn held_lock_prevents_another_mutation_and_status_is_read_only() {
+    let (_t, c) = fixture();
+    install(&c).unwrap();
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(c.home.join(".agents/skills/.azami-skills.lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    assert!(matches!(install(&c), Err(SkillsError::Busy(_))));
+    assert!(c.run(SkillsCommand::Status, |_, _, _| {}).is_ok());
+}
+#[cfg(unix)]
+#[test]
+fn changed_layout_after_preview_is_rejected() {
+    use std::os::unix::fs::symlink;
+    let (_t, c) = fixture();
+    install(&c).unwrap();
+    let outside = c.home.join("outside");
+    fs::create_dir(&outside).unwrap();
+    let mut changed = false;
+    let result = c.run(
+        SkillsCommand::Install {
+            agent: Some(Agent::Codex),
+        },
+        |_, _, _| {
+            if !changed {
+                let root = c.home.join(".agents/skills");
+                fs::rename(&root, c.home.join("saved-root")).unwrap();
+                symlink(&outside, &root).unwrap();
+                changed = true;
+            }
+        },
+    );
+    assert!(result.is_err());
+    assert!(fs::read_dir(&outside).unwrap().next().is_none());
+}
+
+fn make_outdated(c: &Context) {
+    let path = c
+        .home
+        .join(".agents/skills/azami-coordinator/.azami-owned.json");
+    let mut m: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    m["revision"] = "old".into();
+    fs::write(path, serde_json::to_vec(&m).unwrap()).unwrap();
+}
+
+#[test]
+fn interrupted_staging_is_preserved_and_install_starts_fresh() {
+    for operation in ["install", "update", "uninstall"] {
+        for boundary in [
+            "work-created",
+            "new-created",
+            "SKILL.md",
+            "agents/openai.yaml",
+            "manifest-written",
+            "before-retain",
+            "retained",
+            "published",
+        ] {
+            if operation == "install" && ["before-retain", "retained"].contains(&boundary)
+                || operation == "uninstall"
+                    && !["work-created", "before-retain", "retained"].contains(&boundary)
+            {
+                continue;
+            }
+            let (_temp, c) = fixture();
+            if operation != "install" {
+                install(&c).unwrap();
+                make_outdated(&c);
+            }
+            storage::CHECKPOINT.with(|h| {
+                *h.borrow_mut() = Some(Box::new(move |name, path| {
+                    if name == boundary {
+                        Err(SkillsError::Recovery(path.into()))
+                    } else {
+                        Ok(())
+                    }
+                }))
+            });
+            let command = if operation == "uninstall" {
+                SkillsCommand::Uninstall {
+                    agent: Some(Agent::Codex),
+                }
+            } else {
+                SkillsCommand::Install {
+                    agent: Some(Agent::Codex),
+                }
+            };
+            let result = c.run(command, |_, _, _| {});
+            storage::CHECKPOINT.with(|h| *h.borrow_mut() = None);
+            assert!(result.is_err(), "{operation}/{boundary}");
+            let root = c.home.join(".azami-skill-backups");
+            let before = snapshot(&root);
+            install(&c).unwrap();
+            let after = snapshot(&root);
+            for (path, content) in before {
+                assert_eq!(
+                    after.get(&path),
+                    Some(&content),
+                    "{operation}/{boundary}: {path:?}"
+                );
+            }
+            assert!(
+                c.run(SkillsCommand::Status, |_, _, _| {})
+                    .unwrap()
+                    .iter()
+                    .all(|e| e.state == "current")
+            );
+        }
+    }
+}
+fn snapshot(root: &std::path::Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut out = std::collections::BTreeMap::new();
+    for e in fs::read_dir(root).unwrap() {
+        let path = e.unwrap().path();
+        if path.is_dir() {
+            out.insert(path.clone(), vec![]);
+            out.extend(snapshot(&path));
+        } else {
+            out.insert(path.clone(), fs::read(path).unwrap());
+        }
+    }
+    out
+}
+#[test]
+fn edits_after_last_check_are_retained_without_deletion() {
+    for boundary in ["before-retain", "retained"] {
+        let (_temp, c) = fixture();
+        install(&c).unwrap();
+        let dest = c.home.join(".agents/skills/azami-coordinator");
+        storage::CHECKPOINT.with(|h| {
+            *h.borrow_mut() = Some(Box::new(move |name, work| {
+                if name == boundary
+                    && work
+                        .file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .contains("azami-coordinator")
+                {
+                    let path = if name == "retained" {
+                        work.join("previous")
+                    } else {
+                        dest.clone()
+                    };
+                    fs::write(path.join("SKILL.md"), "late edit").unwrap();
+                }
+                Ok(())
+            }))
+        });
+        let result = c.run(
+            SkillsCommand::Uninstall {
+                agent: Some(Agent::Codex),
+            },
+            |_, _, _| {},
+        );
+        storage::CHECKPOINT.with(|h| *h.borrow_mut() = None);
+        let entries = result.unwrap();
+        assert!(entries[0].retained_paths.iter().any(|p| {
+            fs::read_to_string(p.join("previous/SKILL.md"))
+                .ok()
+                .as_deref()
+                == Some("late edit")
+        }));
+    }
+}
+#[cfg(unix)]
+#[test]
+fn replaced_parent_before_retention_is_rejected() {
+    let (_temp, c) = fixture();
+    install(&c).unwrap();
+    let root = c.home.join(".agents/skills");
+    let saved = c.home.join("saved");
+    let original = root.clone();
+    storage::CHECKPOINT.with(|h| {
+        *h.borrow_mut() = Some(Box::new(move |name, _| {
+            if name == "before-retain" {
+                fs::rename(&root, &saved).unwrap();
+                fs::create_dir(&root).unwrap();
+            }
+            Ok(())
+        }))
+    });
+    let result = c.run(
+        SkillsCommand::Uninstall {
+            agent: Some(Agent::Codex),
+        },
+        |_, _, _| {},
+    );
+    storage::CHECKPOINT.with(|h| *h.borrow_mut() = None);
+    assert!(result.is_err());
+    assert!(c.home.join("saved/azami-coordinator/SKILL.md").exists());
+    assert!(fs::read_dir(original).unwrap().next().is_none());
+}
+
+// These commands deliberately await the coordinated noun/Task/identity cutover.
+// Remove entries as their real parser becomes available; do not add aliases here.
+const UNAVAILABLE_SKILL_COMMANDS: &[&str] = &[
+    "member current",
+    "run status",
+    "task create",
+    "task reports",
+    "task close",
+    "report --task",
+];
+fn bundled_commands() -> Vec<Vec<String>> {
+    let mut commands = Vec::new();
+    for bundle in &BUNDLES {
+        for line in bundle.markdown.lines() {
+            let examples: Vec<&str> = if line.starts_with("azami ") {
+                vec![line.split(" <<").next().unwrap()]
+            } else {
+                line.split('`')
+                    .enumerate()
+                    .filter_map(|(i, text)| {
+                        (i % 2 == 1 && text.starts_with("azami ")).then_some(text)
+                    })
+                    .collect()
+            };
+            for example in examples {
+                // The bundled examples use single quotes, with no shell expansion.
+                let mut args = Vec::new();
+                let mut word = String::new();
+                let mut quoted = false;
+                for c in example.chars() {
+                    if c == '\'' {
+                        quoted = !quoted;
+                    } else if c.is_whitespace() && !quoted {
+                        if !word.is_empty() {
+                            args.push(std::mem::take(&mut word));
+                        }
+                    } else {
+                        word.push(c);
+                    }
+                }
+                assert!(!quoted, "unbalanced example: {example}");
+                if !word.is_empty() {
+                    args.push(word);
+                }
+                // Inline command names are shorthand; supply required contextual inputs.
+                if example == "azami task reports" {
+                    args.push("task:example".into());
+                }
+                if ["azami task reports", "azami run status"].contains(&example) {
+                    args.extend(
+                        ["--run", "run:example", "--as-member", "member-2"].map(String::from),
+                    );
+                }
+                commands.push(args);
+            }
+        }
+    }
+    commands
+}
+fn parse_skill_command(args: &[String]) -> bool {
+    use clap::Parser;
+    match crate::Cli::try_parse_from(args) {
+        Ok(_) => true,
+        Err(e) => e.kind() == clap::error::ErrorKind::DisplayHelp,
+    }
+}
+#[test]
+fn bundled_command_inventory_matches_current_parser() {
+    let mut unavailable = std::collections::BTreeSet::new();
+    for args in bundled_commands() {
+        if parse_skill_command(&args) {
+            continue;
+        }
+        let words = args
+            .iter()
+            .filter(|s| s.as_str() != "--json")
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        let key = if words[1] == "report" && words.contains(&"--task") {
+            "report --task".to_owned()
+        } else {
+            words[1..3].join(" ")
+        };
+        assert!(
+            UNAVAILABLE_SKILL_COMMANDS.contains(&key.as_str()),
+            "unexpected parser rejection: {args:?}"
+        );
+        unavailable.insert(key);
+    }
+    assert_eq!(
+        unavailable,
+        UNAVAILABLE_SKILL_COMMANDS
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect()
+    );
+}
+#[test]
+#[ignore = "Run explicitly at the noun/Task/identity cutover; current missing commands are listed in UNAVAILABLE_SKILL_COMMANDS"]
+fn all_bundled_commands_parse_after_task_cutover() {
+    for args in bundled_commands() {
+        assert!(
+            parse_skill_command(&args),
+            "bundled command rejected: {args:?}"
+        );
+    }
+}
+#[test]
+fn cross_device_error_explains_supported_alternative() {
+    let error = io_error(
+        std::path::Path::new("/disposable/skills"),
+        io::ErrorKind::CrossesDevices.into(),
+    );
+    assert_eq!(
+        error.classification(),
+        ("skills_layout_unsupported", false, "azami skills show", 2)
+    );
+    assert!(
+        error
+            .message(Language::English)
+            .contains("different filesystem")
+    );
+}

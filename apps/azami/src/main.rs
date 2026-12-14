@@ -122,6 +122,7 @@ async fn run_invocation(invocation: azami_cli::ParsedInvocation) -> ExitCode {
                 | Command::Task(_)
                 | Command::Report(_)
                 | Command::Inbox(_)
+                | Command::Skills { .. }
                 | Command::Install { .. }
                 | Command::Uninstall { .. }
                 | Command::HookReceipt
@@ -174,6 +175,7 @@ async fn run(
         Command::Task(azami_cli::task_wait::TaskCommand::Wait(args)) => {
             run_task_wait(args, json, language).await
         }
+        Command::Skills { action } => azami_cli::skills::execute(action, json, language),
         Command::Server {
             config,
             listen,

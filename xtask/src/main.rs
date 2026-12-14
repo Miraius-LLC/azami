@@ -239,6 +239,10 @@ const POSTGRES_TEST_ARGS: &[&str] = &[
 ];
 // Every other ignored case must be accounted for by its exact nextest identity.
 const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
+    (
+        "azami-cli",
+        "skills::tests::all_bundled_commands_parse_after_task_cutover",
+    ),
     ("azami-storage", POSTGRES_PREFLIGHT),
     (
         "azami::cli_smoke",
