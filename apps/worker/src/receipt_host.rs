@@ -1,0 +1,233 @@
+//! Receipt ownership that survives replacement of a delivery process.
+
+use std::{io, sync::Mutex, time::Duration};
+
+use azami_client::{ClientError, RecordDeliveryReceiptRequest};
+use azami_plugin::WorkerHost;
+use tokio::io::AsyncWriteExt as _;
+
+use crate::{
+    connection::{ReceiptSubmission, classify_receipt_submission},
+    hook_receipts::{DURABLE_ACK, Listener, MAX_PENDING_RECEIPTS, ReceiptStore},
+    native_input::{HookReceiptValidationError, validate_hook_receipt_with_budget},
+};
+
+/// Credentials and identity supplied by the authenticated child control channel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReceiptChild {
+    pub origin: String,
+    pub node: String,
+    pub instance: String,
+    pub generation: String,
+}
+
+/// An opaque claim tied to the host's active child and one submission attempt.
+#[derive(Clone)]
+pub struct ReceiptClaim {
+    child: ReceiptChild,
+    attempt: u64,
+    request: RecordDeliveryReceiptRequest,
+}
+
+impl ReceiptClaim {
+    /// Submit this exact payload with its existing command ID on every retry.
+    pub fn request(&self) -> &RecordDeliveryReceiptRequest {
+        &self.request
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ReceiptSettlement {
+    Accepted,
+    Rejected,
+    Retained,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ReceiptHostError {
+    #[error("receipt belongs to a different or inactive delivery child")]
+    StaleChild,
+    #[error("receipt submission claim is no longer current")]
+    StaleClaim,
+    #[error("receipt submission attempt counter is exhausted")]
+    AttemptsExhausted,
+    #[error("receipt store has reached its pending record limit")]
+    Full,
+    #[error("receipt store is unavailable")]
+    Store(#[source] io::Error),
+    #[error("receipt listener is unavailable")]
+    Listener(#[source] io::Error),
+    #[error("receipt provider verification failed")]
+    Validation(#[from] HookReceiptValidationError),
+}
+
+struct Queue {
+    store: ReceiptStore,
+    pending: Vec<RecordDeliveryReceiptRequest>,
+    child: Option<ReceiptChild>,
+    next_attempt: u64,
+    claim: Option<ReceiptClaim>,
+}
+
+/// Owns the validated durable intake independently of the forwarding child.
+///
+/// The service host keeps this object and the existing listener alive across
+/// child exits. Queue operations run on the owner's storage thread.
+pub struct ReceiptHost {
+    queue: Mutex<Queue>,
+}
+
+impl ReceiptHost {
+    /// Open an already enrolled store. Receipt intake needs its durable Node
+    /// association even when no delivery child is connected.
+    ///
+    /// # Errors
+    /// Returns an error if the pending evidence cannot be loaded.
+    pub fn new(store: ReceiptStore) -> Result<Self, ReceiptHostError> {
+        let pending = store.load().map_err(ReceiptHostError::Store)?;
+        Ok(Self {
+            queue: Mutex::new(Queue {
+                store,
+                pending,
+                child: None,
+                next_attempt: 0,
+                claim: None,
+            }),
+        })
+    }
+
+    /// Set the forwarding identity after the local control boundary verifies it.
+    ///
+    /// # Errors
+    /// Rejects attempts to reuse the store for a different origin or Node.
+    pub fn attach(&self, child: ReceiptChild) -> Result<(), ReceiptHostError> {
+        let mut queue = self.queue.lock().expect("receipt host queue");
+        let (origin, node) = queue.store.scope();
+        if child.origin != origin
+            || node != Some(child.node.as_str())
+            || child.instance.is_empty()
+            || child.generation.is_empty()
+        {
+            return Err(ReceiptHostError::StaleChild);
+        }
+        if queue.child.as_ref().is_some_and(|active| active != &child) {
+            return Err(ReceiptHostError::StaleChild);
+        }
+        queue.child = Some(child);
+        Ok(())
+    }
+
+    /// Invalidate outstanding claims without discarding persisted evidence.
+    pub fn detach(&self, child: &ReceiptChild) {
+        let mut queue = self.queue.lock().expect("receipt host queue");
+        if queue.child.as_ref() == Some(child) {
+            queue.child = None;
+            queue.claim = None;
+        }
+    }
+
+    /// Receive a legacy hook report, verify its native session and save it
+    /// before returning the legacy durable acknowledgement.
+    ///
+    /// # Errors
+    /// An invalid observation, full store or storage error leaves the peer
+    /// unacknowledged. A lost acknowledgement leaves the saved record intact.
+    pub async fn receive(
+        &self,
+        listener: &Listener,
+        provider: Option<&dyn WorkerHost>,
+        budget: Duration,
+    ) -> Result<(), ReceiptHostError> {
+        let (request, mut peer) = listener
+            .receive_for_ack(budget)
+            .await
+            .map_err(ReceiptHostError::Listener)?;
+        let request = validate_hook_receipt_with_budget(provider, request, budget).await?;
+        self.save(request)?;
+        let _ = tokio::time::timeout(Duration::from_millis(25), peer.write_all(DURABLE_ACK)).await;
+        Ok(())
+    }
+
+    fn save(&self, request: RecordDeliveryReceiptRequest) -> Result<(), ReceiptHostError> {
+        let mut queue = self.queue.lock().expect("receipt host queue");
+        let duplicate = queue.pending.contains(&request);
+        if !duplicate && queue.pending.len() >= MAX_PENDING_RECEIPTS {
+            return Err(ReceiptHostError::Full);
+        }
+        queue
+            .store
+            .save(&request)
+            .map_err(ReceiptHostError::Store)?;
+        if !duplicate {
+            queue.pending.push(request);
+        }
+        Ok(())
+    }
+
+    /// Claim one pending receipt. The child may have at most one outstanding claim.
+    ///
+    /// # Errors
+    /// Fails for an inactive child or exhausted attempt counter.
+    pub fn claim(&self, child: &ReceiptChild) -> Result<Option<ReceiptClaim>, ReceiptHostError> {
+        let mut queue = self.queue.lock().expect("receipt host queue");
+        if queue.child.as_ref() != Some(child) {
+            return Err(ReceiptHostError::StaleChild);
+        }
+        if queue.claim.is_some() {
+            return Ok(None);
+        }
+        let Some(request) = queue.pending.first().cloned() else {
+            return Ok(None);
+        };
+        queue.next_attempt = queue
+            .next_attempt
+            .checked_add(1)
+            .ok_or(ReceiptHostError::AttemptsExhausted)?;
+        let claim = ReceiptClaim {
+            child: child.clone(),
+            attempt: queue.next_attempt,
+            request,
+        };
+        queue.claim = Some(claim.clone());
+        Ok(Some(claim))
+    }
+
+    /// Settle only the active claim and only from the typed RPC result.
+    ///
+    /// # Errors
+    /// Stale confirmations and storage errors leave pending evidence intact.
+    pub fn confirm(
+        &self,
+        claim: &ReceiptClaim,
+        result: Result<(), ClientError>,
+    ) -> Result<ReceiptSettlement, ReceiptHostError> {
+        let mut queue = self.queue.lock().expect("receipt host queue");
+        if queue.child.as_ref() != Some(&claim.child)
+            || !queue.claim.as_ref().is_some_and(|active| {
+                active.attempt == claim.attempt
+                    && active.request.command_id == claim.request.command_id
+            })
+        {
+            return Err(ReceiptHostError::StaleClaim);
+        }
+        let settlement = match classify_receipt_submission(result) {
+            Ok(ReceiptSubmission::Accepted) => ReceiptSettlement::Accepted,
+            Ok(ReceiptSubmission::Rejected(_)) => ReceiptSettlement::Rejected,
+            Ok(ReceiptSubmission::Retry) | Err(_) => ReceiptSettlement::Retained,
+        };
+        if settlement != ReceiptSettlement::Retained {
+            let id = &claim.request.command_id;
+            queue
+                .store
+                .settle(id, settlement == ReceiptSettlement::Rejected)
+                .map_err(ReceiptHostError::Store)?;
+            queue.pending.retain(|request| request.command_id != *id);
+        } else {
+            // Another pending receipt can proceed while the failed submission
+            // waits for reconnection or its existing backoff.
+            queue.pending.rotate_left(1);
+        }
+        queue.claim = None;
+        Ok(settlement)
+    }
+}

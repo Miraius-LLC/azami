@@ -468,6 +468,7 @@ fn worker_peer(
         capabilities.push(WORKER_DELIVERY_OFFERS_CAPABILITY.to_owned());
         capabilities.push(WORKER_DELIVERY_INPUT_CAPABILITY.to_owned());
         capabilities.push(WORKER_DELIVERY_REOFFER_CAPABILITY.to_owned());
+        capabilities.push(azami_protocol::WORKER_RETIREMENT_CAPABILITY.to_owned());
         capabilities.push(azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY.to_owned());
         capabilities.push(azami_protocol::WORKER_CANCELLATION_NOTICE_CAPABILITY.to_owned());
         capabilities.push(WORKER_DELIVERY_PAYLOAD_SIZE_CAPABILITY.to_owned());
@@ -667,6 +668,76 @@ impl WorkerService for WorkerTransport {
         self.connections
             .renew(&node, &request.to_owned_message().connection_generation)?;
         Response::ok(WorkerHeartbeatResponse::default())
+    }
+
+    async fn retire_worker_generation<'a>(
+        &'a self,
+        ctx: RequestContext,
+        request: ServiceRequest<'_, azami_protocol::azami::v1::RetireWorkerGenerationRequest>,
+    ) -> ServiceResult<
+        impl Encodable<azami_protocol::azami::v1::RetireWorkerGenerationResponse> + Send + use<'a>,
+    > {
+        use azami_protocol::azami::v1::{
+            RetireWorkerGenerationResponse, worker_retirement::Action,
+        };
+        let request = request.to_owned_message();
+        let generation = &request.connection_generation;
+        let retirement = request
+            .retirement
+            .into_option()
+            .ok_or_else(|| ConnectError::invalid_argument("invalid_arguments"))?;
+        // A reservation audit takes the ledger writer fence. Do not hold
+        // the shared Worker admission lock across that work.
+        let node = self.authenticate(&ctx).await?;
+        let transition = &retirement.transition_id;
+        let action = retirement
+            .action
+            .as_known()
+            .ok_or_else(|| ConnectError::invalid_argument("invalid_arguments"))?;
+        if transition.is_empty()
+            || transition.len() > 128
+            || !transition
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+            || action == Action::Unspecified
+        {
+            return Err(ConnectError::invalid_argument("invalid_arguments"));
+        }
+        if action == Action::Seal {
+            self.connections
+                .check_retirement_pause(&node, generation, transition)
+                .map_err(|_| ConnectError::failed_precondition("worker_retirement_stale"))?;
+            let ready = self
+                .storage
+                .delivery_retirement_ready(&node, generation, || {
+                    self.connections
+                        .update_retirement(&node, generation, transition, Action::Seal)
+                        .map_err(|_| LedgerError::WorkerDeliveryConnectionExpired)
+                })
+                .await
+                .map_err(|error| match error {
+                    LedgerError::EventKindUnavailable => {
+                        ConnectError::failed_precondition("worker_retirement_unsupported")
+                    }
+                    LedgerError::WorkerDeliveryConnectionExpired => {
+                        ConnectError::failed_precondition("worker_retirement_stale")
+                    }
+                    _ => ConnectError::unavailable("worker_retirement_audit_failed"),
+                })?;
+            if !ready {
+                return Err(ConnectError::failed_precondition(
+                    "worker_retirement_pending",
+                ));
+            }
+        } else {
+            self.connections
+                .update_retirement(&node, generation, transition, action)?;
+        }
+        self.connections.renew(&node, generation)?;
+        Response::ok(RetireWorkerGenerationResponse {
+            retirement: retirement.into(),
+            ..Default::default()
+        })
     }
 
     async fn discover_member_seats<'a>(

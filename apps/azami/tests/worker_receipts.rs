@@ -1187,6 +1187,265 @@ async fn native_hook_receipt_matches_the_canonical_id_and_preserves_the_ledger_b
     stop_server(server).await;
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn receipt_host_keeps_one_receipt_and_one_input_after_lost_reply_and_child_replacement() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use azami_client::{BindDeliverySessionRequest, WorkerRetirementAction};
+    use azami_message::DeliveryFrame;
+    use azami_plugin::{
+        HostFuture, HostUnavailable, ObservationSubscription, SessionId, Submission,
+        SubmissionOutcome, TargetId, WorkerHost, worker::NativeSessionIdentity,
+    };
+    use azami_worker::{
+        hook_receipts::{Listener, ReceiptStore, try_forward_until},
+        native_input::HookReceiptValidationError,
+        receipt_host::{ReceiptChild, ReceiptHost, ReceiptHostError, ReceiptSettlement},
+    };
+    use sha2::{Digest as _, Sha256};
+
+    const NATIVE_SESSION: &str = "host-native-session";
+    struct Provider {
+        inputs: AtomicUsize,
+    }
+    impl WorkerHost for Provider {
+        fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
+            Box::pin(std::future::ready(Err(HostUnavailable)))
+        }
+
+        fn native_sessions(
+            &self,
+        ) -> HostFuture<'_, Result<Vec<NativeSessionIdentity>, HostUnavailable>> {
+            Box::pin(std::future::ready(Ok(vec![NativeSessionIdentity {
+                target: TargetId("pane".into()),
+                binding: SessionId(SESSION.into()),
+                agent_label: "codex".into(),
+                id: NATIVE_SESSION.into(),
+            }])))
+        }
+
+        fn submit<'a>(&'a self, request: Submission<'a>) -> HostFuture<'a, SubmissionOutcome> {
+            assert_eq!(request.expected_session.0, SESSION);
+            assert_eq!(request.target.0, "pane");
+            self.inputs.fetch_add(1, Ordering::SeqCst);
+            Box::pin(std::future::ready(SubmissionOutcome::ConfirmedHandoff(
+                azami_plugin::worker::HandoffEvidence {
+                    receipt_id: None,
+                    observed_at: None,
+                },
+            )))
+        }
+    }
+
+    let root = tempfile::tempdir_in("/tmp").unwrap();
+    let listeners = ServerListeners::reserve();
+    let origin = format!("http://{}", listeners.api_address());
+    let database_url = format!(
+        "sqlite://{}?mode=rwc",
+        root.path().join("ledger.db").display()
+    );
+    let config = server_config(root.path().join("server.toml"), &database_url, &listeners);
+    let server = listeners.start(&config).await;
+    let operator = Client::new(
+        &origin,
+        RPC_DEADLINE_MS,
+        Credential::Client("test-operator".into()),
+    )
+    .unwrap();
+    let pairing = operator.grant_worker_pairing().await.unwrap();
+    let enrollment = Client::enroll_worker(&origin, RPC_DEADLINE_MS, pairing.pairing_input)
+        .await
+        .unwrap();
+    let run = RunId("managed-hook-replacement".into());
+    seed_delivery(&database_url, &run, &enrollment.node_id).await;
+    let client = Client::new(
+        &origin,
+        RPC_DEADLINE_MS,
+        Credential::Worker(enrollment.credential),
+    )
+    .unwrap()
+    .with_delivery_offers();
+    let worker = client
+        .connect_input_worker(handshake(), false)
+        .await
+        .unwrap();
+    let subscription = worker.subscribe_deliveries().await.unwrap();
+    let identity = |worker: &ConnectedWorker, instance: &str| ReceiptChild {
+        origin: origin.clone(),
+        node: worker.node_id().into(),
+        instance: instance.into(),
+        generation: worker.generation().into(),
+    };
+    let original = identity(&worker, "first-child");
+    let token = "b".repeat(64);
+    let storage = Storage::connect(&database_url).await.unwrap();
+    storage
+        .append_run_event(&NewLedgerEvent {
+            event_id: "managed-test-offer".into(),
+            occurred_at: 4,
+            source_at: None,
+            actor: LedgerActor::default(),
+            node_id: Some(original.node.clone()),
+            command_id: Some("managed-test-offer".into()),
+            causation_id: None,
+            event: RunEvent {
+                run: run.clone(),
+                transition: RunTransition::ReserveFencedDeliveryOffer {
+                    delivery: DeliveryId(DELIVERY.into()),
+                    generation: original.generation.clone(),
+                    previous_generation: None,
+                },
+            },
+        })
+        .await
+        .unwrap();
+    let bind = worker
+        .bind_delivery_session(BindDeliverySessionRequest {
+            command_id: "managed-test-bind".into(),
+            delivery_id: DELIVERY.into(),
+            session_id: SESSION.into(),
+            native_session_id: Some(NATIVE_SESSION.into()),
+            token_digest: Sha256::digest(token.as_bytes()).to_vec(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    let provider = Provider {
+        inputs: AtomicUsize::new(0),
+    };
+    let budget = Duration::from_millis(300);
+    let frame = DeliveryFrame::new(DELIVERY, &token)
+        .unwrap()
+        .append_to("fixture input");
+    let permit = worker
+        .begin_delivery_input(DELIVERY, SESSION, &bind)
+        .await
+        .unwrap();
+    let input = provider
+        .submit(Submission {
+            target: &TargetId("pane".into()),
+            expected_session: &SessionId(SESSION.into()),
+            text: &frame,
+            deadline: permit
+                .into_deadline(DELIVERY, SESSION, &original.generation)
+                .unwrap(),
+        })
+        .await;
+    assert!(matches!(input, SubmissionOutcome::ConfirmedHandoff(_)));
+
+    worker
+        .retire_delivery_generation("activation", WorkerRetirementAction::Pause)
+        .await
+        .unwrap();
+    assert!(
+        worker
+            .retire_delivery_generation("activation", WorkerRetirementAction::Seal)
+            .await
+            .is_err(),
+        "unresolved admitted input must prevent retirement"
+    );
+
+    let socket = root.path().join("hooks/receipt.sock");
+    let listener = Listener::bind(&socket).unwrap();
+    let mut store = ReceiptStore::open(root.path(), &origin).unwrap();
+    store.select_node(&original.node).unwrap();
+    let host = ReceiptHost::new(store).unwrap();
+
+    // There is no forwarding child attached while the listener validates and ACKs.
+    for (session, observer, expected) in [
+        (
+            "different-session",
+            Some(&provider as &dyn WorkerHost),
+            Some(HookReceiptValidationError::SessionMismatch),
+        ),
+        (
+            NATIVE_SESSION,
+            None,
+            Some(HookReceiptValidationError::ObservationUnavailable),
+        ),
+        (NATIVE_SESSION, Some(&provider as &dyn WorkerHost), None),
+    ] {
+        let (received, acknowledged) = tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::join!(
+                host.receive(&listener, observer, budget),
+                try_forward_until(
+                    &socket,
+                    session,
+                    &frame,
+                    tokio::time::Instant::now() + budget
+                )
+            )
+        })
+        .await
+        .unwrap();
+        match expected {
+            Some(expected) => {
+                assert!(
+                    matches!(received, Err(ReceiptHostError::Validation(actual)) if std::mem::discriminant(&actual) == std::mem::discriminant(&expected))
+                );
+                assert!(acknowledged.is_err());
+            }
+            None => {
+                received.unwrap();
+                acknowledged.unwrap();
+            }
+        }
+    }
+    host.attach(original.clone()).unwrap();
+    let claim = host.claim(&original).unwrap().unwrap();
+    let committed = worker
+        .record_delivery_receipt(claim.request().clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        receipt_events(&database_url, &run).await,
+        std::slice::from_ref(&committed)
+    );
+
+    // The server committed, but the queue owner gets no reply. Retire the
+    // original forwarding generation without settling its claim.
+    worker
+        .retire_delivery_generation("activation", WorkerRetirementAction::Seal)
+        .await
+        .unwrap();
+    assert!(
+        worker
+            .retire_delivery_generation("activation", WorkerRetirementAction::Release)
+            .await
+            .is_err()
+    );
+    host.detach(&original);
+    drop(subscription);
+    wait_for_disconnect(&worker).await;
+    let next = client.connect_worker(handshake()).await.unwrap();
+    let replacement_subscription = next.subscribe_deliveries().await.unwrap();
+    let replacement = identity(&next, "second-child");
+    assert_ne!(replacement.generation, original.generation);
+    host.attach(replacement.clone()).unwrap();
+    let retry = host.claim(&replacement).unwrap().unwrap();
+    assert_eq!(retry.request(), claim.request());
+    assert!(matches!(
+        host.confirm(&claim, Ok(())),
+        Err(ReceiptHostError::StaleClaim)
+    ));
+    let received = next
+        .record_delivery_receipt(retry.request().clone())
+        .await
+        .unwrap();
+    assert_eq!(received, committed);
+    assert_eq!(
+        host.confirm(&retry, Ok(())).unwrap(),
+        ReceiptSettlement::Accepted
+    );
+    assert!(host.claim(&replacement).unwrap().is_none());
+    assert_eq!(receipt_events(&database_url, &run).await, [committed]);
+    assert_eq!(provider.inputs.load(Ordering::SeqCst), 1);
+    drop(replacement_subscription);
+    stop_server(server).await;
+}
+
 async fn verify_receipt_recovery(recovery: Recovery) {
     let root = tempfile::tempdir().unwrap();
     let listeners = ServerListeners::reserve();

@@ -1,6 +1,6 @@
 use azami_formation::{
-    FormationDefinition, MemberId, Report, ReportId, ReportKind, RoleId, RunEvent, RunId, RunStart,
-    RunTransition, SeatBinding, SeatingActor, SeatingChange, Task, TaskId,
+    DeliveryId, FormationDefinition, MemberId, Report, ReportId, ReportKind, RoleId, RunEvent,
+    RunId, RunStart, RunTransition, SeatBinding, SeatingActor, SeatingChange, Task, TaskId,
 };
 use azami_storage::{LedgerActor, LedgerError, MigrationMode, NewLedgerEvent, Storage};
 use sqlx::{Connection, PgConnection, SqliteConnection};
@@ -2288,4 +2288,84 @@ async fn cancellation_notice_reader_gate_rolls_back_the_whole_command() {
         Err(LedgerError::EventKindUnavailable)
     );
     assert_eq!(f.storage.read_run_events(&f.run).await.unwrap(), before);
+}
+
+#[tokio::test]
+async fn worker_retirement_rejects_unfenced_reservations_even_after_event_activation() {
+    let f = Fixture::with_reader_support(Some(&[("delivery_capacity_deferred", 1)])).await;
+    let node = &f.worker_binding.node_id;
+    // The connection requests fencing but the writer falls back to a legacy reservation.
+    let first = f
+        .storage
+        .append_task_fenced_delivery(&f.create_task(), &f.lead_binding, |_, _| {
+            Ok(("retiring".into(), true))
+        })
+        .await
+        .unwrap();
+    assert!(
+        first
+            .projection
+            .delivery_is_pending(&DeliveryId("delivery:assign".into()))
+    );
+    assert_eq!(
+        f.storage
+            .delivery_retirement_ready(node, "retiring", || Ok(()))
+            .await,
+        Err(LedgerError::EventKindUnavailable)
+    );
+
+    let mut connection = SqliteConnection::connect(&format!(
+        "sqlite://{}",
+        f._directory.path().join("ledger.sqlite").display()
+    ))
+    .await
+    .unwrap();
+    sqlx::query("UPDATE azami_ledger_readers SET expires_at = 0 WHERE id = 'old-reader'")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    let _reader = f.storage.register_ledger_reader().await.unwrap();
+
+    assert!(
+        !f.storage
+            .delivery_retirement_ready(node, "retiring", || Ok(()))
+            .await
+            .unwrap()
+    );
+    let mut next = f.create_task();
+    next.command_id = Some("next".into());
+    next.event_id = "next".into();
+    if let RunTransition::IssueTask { task, .. } = &mut next.event.transition {
+        task.id = TaskId("task:next".into());
+    }
+    let second = f
+        .storage
+        .append_task_fenced_delivery(&next, &f.lead_binding, |_, _| Ok(("fenced".into(), true)))
+        .await
+        .unwrap();
+    assert!(
+        second
+            .projection
+            .delivery_is_pending(&DeliveryId("delivery:next".into()))
+    );
+    assert!(
+        f.storage
+            .delivery_retirement_ready(node, "fenced", || Ok(()))
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        f.storage
+            .delivery_retirement_ready(node, "fenced", || Err(
+                LedgerError::WorkerDeliveryConnectionExpired
+            ))
+            .await,
+        Err(LedgerError::WorkerDeliveryConnectionExpired)
+    );
+    assert!(
+        !f.storage
+            .delivery_retirement_ready(node, "retiring", || Ok(()))
+            .await
+            .unwrap()
+    );
 }

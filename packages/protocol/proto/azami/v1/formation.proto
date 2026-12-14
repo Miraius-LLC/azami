@@ -40,6 +40,9 @@ service WorkerService {
   // Renew the lease for the current authenticated Worker connection.
   rpc WorkerHeartbeat(WorkerHeartbeatRequest) returns (WorkerHeartbeatResponse);
 
+  // Control reservations for an authenticated retiring generation.
+  rpc RetireWorkerGeneration(RetireWorkerGenerationRequest) returns (RetireWorkerGenerationResponse);
+
   // Read the current revision for a Member binding before verifying it locally.
   // This does not replace the authenticated Worker's current connection.
   rpc PrepareMemberCredential(MemberCredentialBinding) returns (MemberCredentialRevision);
@@ -296,6 +299,28 @@ message WorkerHeartbeatRequest {
 }
 
 message WorkerHeartbeatResponse {}
+
+// Requires worker.retirement.
+message RetireWorkerGenerationRequest {
+  string connection_generation = 1;
+  WorkerRetirement retirement = 2;
+}
+
+message WorkerRetirement {
+  enum Action {
+    ACTION_UNSPECIFIED = 0;
+    ACTION_PAUSE = 1;
+    ACTION_RELEASE = 2;
+    ACTION_SEAL = 3;
+  }
+  Action action = 1;
+  string transition_id = 2;
+}
+
+message RetireWorkerGenerationResponse {
+  // Echoed only after the requested retirement operation succeeds.
+  WorkerRetirement retirement = 1;
+}
 
 // An ordered report for the current authenticated Worker generation.
 // The server derives the Node from the Worker credential.

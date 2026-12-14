@@ -102,6 +102,18 @@ impl Node {
     }
 }
 
+struct RetirementPause {
+    transition: String,
+    expires: Instant,
+    sealed: bool,
+}
+
+impl RetirementPause {
+    fn active(&self, now: Instant) -> bool {
+        self.sealed || now < self.expires
+    }
+}
+
 struct Connection {
     generation: String,
     deadline: watch::Sender<Instant>,
@@ -109,6 +121,7 @@ struct Connection {
     resources: WorkerResources,
     capabilities: Vec<String>,
     deliveries: Option<mpsc::Sender<Delivery>>,
+    retirement: Option<RetirementPause>,
 }
 
 impl WorkerConnections {
@@ -157,16 +170,97 @@ impl WorkerConnections {
             resources,
             capabilities,
             deliveries: None,
+            retirement: None,
         });
     }
 
     pub(crate) fn renew(&self, node_id: &str, generation: &str) -> Result<(), ConnectError> {
         let mut nodes = self.nodes();
         let connection = current(&mut nodes, node_id, generation)?;
-        connection
-            .deadline
-            .send_replace(Instant::now() + self.lease_timeout);
+        let now = Instant::now();
+        if connection
+            .retirement
+            .as_ref()
+            .is_some_and(|pause| !pause.active(now))
+        {
+            connection.retirement = None;
+            connection.observations_changed.send_replace(());
+        }
+        connection.deadline.send_replace(now + self.lease_timeout);
         Ok(())
+    }
+
+    pub(super) fn update_retirement(
+        &self,
+        node: &str,
+        generation: &str,
+        transition: &str,
+        action: azami_protocol::azami::v1::worker_retirement::Action,
+    ) -> Result<(), ConnectError> {
+        use azami_protocol::azami::v1::worker_retirement::Action;
+        let mut nodes = self.nodes();
+        let connection = current(&mut nodes, node, generation)?;
+        if ![
+            azami_protocol::WORKER_RETIREMENT_CAPABILITY,
+            WORKER_DELIVERY_REOFFER_CAPABILITY,
+        ]
+        .iter()
+        .all(|capability| {
+            connection
+                .capabilities
+                .iter()
+                .any(|offered| offered == capability)
+        }) {
+            return Err(ConnectError::failed_precondition(
+                "worker_retirement_unsupported",
+            ));
+        }
+        let now = Instant::now();
+        if connection
+            .retirement
+            .as_ref()
+            .is_some_and(|pause| !pause.active(now))
+        {
+            connection.retirement = None;
+        }
+        match (action, &mut connection.retirement) {
+            (Action::Pause, slot @ None) => {
+                *slot = Some(RetirementPause {
+                    transition: transition.to_owned(),
+                    expires: now + Duration::from_secs(30),
+                    sealed: false,
+                });
+            }
+            (Action::Pause, Some(pause)) if pause.transition == transition && !pause.sealed => {}
+            (Action::Release, slot @ Some(_))
+                if slot
+                    .as_ref()
+                    .is_some_and(|pause| pause.transition == transition && !pause.sealed) =>
+            {
+                *slot = None;
+            }
+            (Action::Release, None) => {}
+            (Action::Seal, Some(pause)) if pause.transition == transition => {
+                pause.sealed = true;
+            }
+            _ => return Err(ConnectError::failed_precondition("worker_retirement_stale")),
+        }
+        connection.observations_changed.send_replace(());
+        Ok(())
+    }
+
+    pub(super) fn check_retirement_pause(
+        &self,
+        node: &str,
+        generation: &str,
+        transition: &str,
+    ) -> Result<(), LedgerError> {
+        current(&mut self.nodes(), node, generation)
+            .ok()
+            .and_then(|connection| connection.retirement.as_ref())
+            .filter(|pause| pause.transition == transition && pause.active(Instant::now()))
+            .map(|_| ())
+            .ok_or(LedgerError::WorkerDeliveryConnectionExpired)
     }
 
     pub(crate) fn subscribe(
@@ -259,7 +353,14 @@ impl WorkerConnections {
 
     fn recovery_ready(&self, node: &str, generation: &str) -> Option<bool> {
         let mut nodes = self.nodes();
-        current(&mut nodes, node, generation).ok()?;
+        let connection = current(&mut nodes, node, generation).ok()?;
+        if connection
+            .retirement
+            .as_ref()
+            .is_some_and(|pause| pause.active(Instant::now()))
+        {
+            return Some(false);
+        }
         Some(nodes.get(node)?.projection.is_current())
     }
 
@@ -269,7 +370,14 @@ impl WorkerConnections {
         generation: &str,
     ) -> Option<BindingRevision> {
         let mut nodes = self.nodes();
-        current(&mut nodes, &destination.node_id, generation).ok()?;
+        let connection = current(&mut nodes, &destination.node_id, generation).ok()?;
+        if connection
+            .retirement
+            .as_ref()
+            .is_some_and(|pause| pause.active(Instant::now()))
+        {
+            return None;
+        }
         let projection = &nodes.get(&destination.node_id)?.projection;
         projection
             .current_binding_revision(
@@ -316,6 +424,14 @@ impl WorkerConnections {
             .any(|id| id == WORKER_DELIVERY_INPUT_CAPABILITY)
         {
             return Err(DeliveryDeferralReason::NoEligibleNativeRoute);
+        }
+        if connection
+            .retirement
+            .as_ref()
+            .is_some_and(|pause| pause.active(now))
+        {
+            // A concurrent issue still records the ordinary explicit deferral.
+            return Err(DeliveryDeferralReason::WorkerUnavailable);
         }
         let fenced = connection
             .capabilities
@@ -674,9 +790,13 @@ impl WorkerConnections {
         let connection = current(&mut nodes, node, generation)
             .map_err(|_| LedgerError::WorkerDeliveryConnectionExpired)?;
         if connection
-            .deliveries
+            .retirement
             .as_ref()
-            .is_none_or(mpsc::Sender::is_closed)
+            .is_some_and(|pause| pause.sealed)
+            || connection
+                .deliveries
+                .as_ref()
+                .is_none_or(mpsc::Sender::is_closed)
         {
             return Err(LedgerError::WorkerDeliveryConnectionExpired);
         }
@@ -1186,6 +1306,75 @@ mod tests {
             ),
             Err(DeliveryDeferralReason::NoEligibleNativeRoute)
         ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retirement_pause_is_scoped_to_transition_and_generation() {
+        use azami_protocol::{WORKER_RETIREMENT_CAPABILITY, azami::v1::worker_retirement::Action};
+        let connections = WorkerConnections::new(Duration::from_secs(120));
+        let capabilities = vec![
+            WORKER_RETIREMENT_CAPABILITY.into(),
+            WORKER_DELIVERY_REOFFER_CAPABILITY.into(),
+        ];
+        connections.connect(
+            "node",
+            "first",
+            WorkerResources::default(),
+            capabilities.clone(),
+        );
+        assert!(
+            connections
+                .update_retirement("node", "first", "first-switch", Action::Pause)
+                .is_ok()
+        );
+        assert!(
+            connections
+                .update_retirement("node", "first", "other-switch", Action::Seal)
+                .is_err()
+        );
+        tokio::time::advance(Duration::from_secs(30)).await;
+        assert!(
+            connections
+                .update_retirement("node", "first", "first-switch", Action::Seal)
+                .is_err()
+        );
+        assert!(
+            connections
+                .update_retirement("node", "first", "second-switch", Action::Pause)
+                .is_ok()
+        );
+        assert!(
+            connections
+                .update_retirement("node", "first", "second-switch", Action::Seal)
+                .is_ok()
+        );
+        assert!(
+            connections
+                .update_retirement("node", "first", "second-switch", Action::Release)
+                .is_err()
+        );
+        tokio::time::advance(Duration::from_secs(30)).await;
+        assert!(
+            connections
+                .check_retirement_pause("node", "first", "second-switch")
+                .is_ok()
+        );
+        connections.connect(
+            "node",
+            "replacement",
+            WorkerResources::default(),
+            capabilities,
+        );
+        assert!(
+            connections
+                .check_retirement_pause("node", "first", "second-switch")
+                .is_err()
+        );
+        assert!(
+            connections
+                .check_retirement_pause("node", "replacement", "second-switch")
+                .is_err()
+        );
     }
 
     #[test]

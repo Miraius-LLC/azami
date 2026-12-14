@@ -23,3 +23,25 @@ The two stages have separate release criteria. Tasks are tracked separately for 
 - [ ] 3.2 Test activation with a deterministic interval without a delivery child while the receipt listener remains live. Run retained v0.0.2 and candidate executables and stable paths changed by package replacement. Assert validated durable acknowledgement before startup, eventual receipt delivery, one ledger Receipt and one provider input as separate counts after a lost response, and refusal before stopping when continuity is unproven. Compare absent-socket behavior separately.
 - [ ] 3.3 Verify the stage 2 release evidence covers admission pause, interrupted recovery, intentional stops, and receipt continuity together. Run strict OpenSpec and workspace checks after implementation. Record each failed or unavailable test.
 - [ ] 3.4 Require both acceptance suites for automatic-update eligibility. Verify a failed command, blocked hook transition, or missing required coverage makes the affected pair ineligible.
+
+### Implementation progress
+
+The reservation audit and negotiated retirement control are implemented as
+prerequisites. The audit checks the committed reservation under the ledger
+writer fence. The retirement RPC is additive and leaves the v0.0.2 heartbeat
+contract intact. Receipt storage and settlement can be owned independently
+of the delivery connection. The isolated receipt-host integration exercises a
+real receipt RPC and Ledger with a counting provider fixture, including lost
+response, unchanged command replay and a stale claim.
+
+The managed service still uses its existing single-process entry point.
+Process supervision, host-to-child control, startup readiness and installer
+reconciliation must be integrated before these tasks or the activation
+acceptance gate can close. In particular the server-side reservation controls
+do not by themselves prove that a child has drained its local input work.
+
+The prerequisite patch passed the isolated `mise run check` (exit 0, 837
+passed, 38 skipped) and OpenSpec strict validation (50 passed). Earlier checks
+caught an existing heartbeat declaration change and a test lint. The patch
+now uses a separate RPC and preserves the old declaration. PostgreSQL and
+the managed-process and exact-artifact activation suites were not run.

@@ -4491,6 +4491,456 @@ impl ::buffa::ExtensionSet for WorkerHeartbeatResponse {
         &mut self.__buffa_unknown_fields
     }
 }
+/// Requires worker.retirement.
+#[derive(Clone, PartialEq, Default)]
+pub struct RetireWorkerGenerationRequest {
+    /// Field 1: `connection_generation`
+    pub connection_generation: ::buffa::alloc::string::String,
+    /// Field 2: `retirement`
+    pub retirement: ::buffa::MessageField<
+        WorkerRetirement,
+        ::buffa::Inline<WorkerRetirement>,
+    >,
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for RetireWorkerGenerationRequest {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("RetireWorkerGenerationRequest")
+            .field("connection_generation", &self.connection_generation)
+            .field("retirement", &self.retirement)
+            .finish()
+    }
+}
+impl RetireWorkerGenerationRequest {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.RetireWorkerGenerationRequest";
+}
+::buffa::impl_default_instance!(RetireWorkerGenerationRequest);
+impl ::buffa::MessageName for RetireWorkerGenerationRequest {
+    const PACKAGE: &'static str = "azami.v1";
+    const NAME: &'static str = "RetireWorkerGenerationRequest";
+    const FULL_NAME: &'static str = "azami.v1.RetireWorkerGenerationRequest";
+    const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.RetireWorkerGenerationRequest";
+}
+impl ::buffa::Message for RetireWorkerGenerationRequest {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, __cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        if !self.connection_generation.is_empty() {
+            size
+                += 1u64
+                    + ::buffa::types::string_encoded_len(&self.connection_generation)
+                        as u64;
+        }
+        if self.retirement.is_set() {
+            let __slot = __cache.reserve();
+            let inner_size = self.retirement.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        __cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        if !self.connection_generation.is_empty() {
+            ::buffa::types::put_string_field(1u32, &self.connection_generation, buf);
+        }
+        if self.retirement.is_set() {
+            ::buffa::types::put_len_delimited_header(
+                2u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            self.retirement.write_to(__cache, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.connection_generation, buf)?;
+            }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::Message::merge_length_delimited(
+                    self.retirement.get_or_insert_default(),
+                    buf,
+                    ctx,
+                )?;
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.connection_generation.clear();
+        self.retirement = ::buffa::MessageField::none();
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for RetireWorkerGenerationRequest {
+    const PROTO_FQN: &'static str = "azami.v1.RetireWorkerGenerationRequest";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+#[derive(Clone, PartialEq, Default)]
+pub struct WorkerRetirement {
+    /// Field 1: `action`
+    pub action: ::buffa::EnumValue<worker_retirement::Action>,
+    /// Field 2: `transition_id`
+    pub transition_id: ::buffa::alloc::string::String,
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for WorkerRetirement {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("WorkerRetirement")
+            .field("action", &self.action)
+            .field("transition_id", &self.transition_id)
+            .finish()
+    }
+}
+impl WorkerRetirement {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.WorkerRetirement";
+}
+::buffa::impl_default_instance!(WorkerRetirement);
+impl ::buffa::MessageName for WorkerRetirement {
+    const PACKAGE: &'static str = "azami.v1";
+    const NAME: &'static str = "WorkerRetirement";
+    const FULL_NAME: &'static str = "azami.v1.WorkerRetirement";
+    const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.WorkerRetirement";
+}
+impl ::buffa::Message for WorkerRetirement {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        {
+            let val = self.action.to_i32();
+            if val != 0 {
+                size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+            }
+        }
+        if !self.transition_id.is_empty() {
+            size
+                += 1u64 + ::buffa::types::string_encoded_len(&self.transition_id) as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        _cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        {
+            let val = self.action.to_i32();
+            if val != 0 {
+                ::buffa::types::put_int32_field(1u32, val, buf);
+            }
+        }
+        if !self.transition_id.is_empty() {
+            ::buffa::types::put_string_field(2u32, &self.transition_id, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.action = ::buffa::EnumValue::from(
+                    ::buffa::types::decode_int32(buf)?,
+                );
+            }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.transition_id, buf)?;
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.action = ::buffa::EnumValue::from(0);
+        self.transition_id.clear();
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for WorkerRetirement {
+    const PROTO_FQN: &'static str = "azami.v1.WorkerRetirement";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+pub mod worker_retirement {
+    #[allow(unused_imports)]
+    use super::*;
+    #[allow(non_camel_case_types)]
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    #[repr(i32)]
+    pub enum Action {
+        ACTION_UNSPECIFIED = 0i32,
+        ACTION_PAUSE = 1i32,
+        ACTION_RELEASE = 2i32,
+        ACTION_SEAL = 3i32,
+    }
+    impl Action {
+        ///Idiomatic alias for [`Self::ACTION_UNSPECIFIED`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const Unspecified: Self = Self::ACTION_UNSPECIFIED;
+        ///Idiomatic alias for [`Self::ACTION_PAUSE`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const Pause: Self = Self::ACTION_PAUSE;
+        ///Idiomatic alias for [`Self::ACTION_RELEASE`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const Release: Self = Self::ACTION_RELEASE;
+        ///Idiomatic alias for [`Self::ACTION_SEAL`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const Seal: Self = Self::ACTION_SEAL;
+    }
+    impl ::core::default::Default for Action {
+        fn default() -> Self {
+            Self::ACTION_UNSPECIFIED
+        }
+    }
+    impl ::buffa::Enumeration for Action {
+        fn from_i32(value: i32) -> ::core::option::Option<Self> {
+            match value {
+                0i32 => ::core::option::Option::Some(Self::ACTION_UNSPECIFIED),
+                1i32 => ::core::option::Option::Some(Self::ACTION_PAUSE),
+                2i32 => ::core::option::Option::Some(Self::ACTION_RELEASE),
+                3i32 => ::core::option::Option::Some(Self::ACTION_SEAL),
+                _ => ::core::option::Option::None,
+            }
+        }
+        fn to_i32(&self) -> i32 {
+            *self as i32
+        }
+        fn proto_name(&self) -> &'static str {
+            match self {
+                Self::ACTION_UNSPECIFIED => "ACTION_UNSPECIFIED",
+                Self::ACTION_PAUSE => "ACTION_PAUSE",
+                Self::ACTION_RELEASE => "ACTION_RELEASE",
+                Self::ACTION_SEAL => "ACTION_SEAL",
+            }
+        }
+        fn from_proto_name(name: &str) -> ::core::option::Option<Self> {
+            match name {
+                "ACTION_UNSPECIFIED" => {
+                    ::core::option::Option::Some(Self::ACTION_UNSPECIFIED)
+                }
+                "ACTION_PAUSE" => ::core::option::Option::Some(Self::ACTION_PAUSE),
+                "ACTION_RELEASE" => ::core::option::Option::Some(Self::ACTION_RELEASE),
+                "ACTION_SEAL" => ::core::option::Option::Some(Self::ACTION_SEAL),
+                _ => ::core::option::Option::None,
+            }
+        }
+        fn values() -> &'static [Self] {
+            &[
+                Self::ACTION_UNSPECIFIED,
+                Self::ACTION_PAUSE,
+                Self::ACTION_RELEASE,
+                Self::ACTION_SEAL,
+            ]
+        }
+    }
+}
+#[derive(Clone, PartialEq, Default)]
+pub struct RetireWorkerGenerationResponse {
+    /// Echoed only after the requested retirement operation succeeds.
+    ///
+    /// Field 1: `retirement`
+    pub retirement: ::buffa::MessageField<
+        WorkerRetirement,
+        ::buffa::Inline<WorkerRetirement>,
+    >,
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for RetireWorkerGenerationResponse {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("RetireWorkerGenerationResponse")
+            .field("retirement", &self.retirement)
+            .finish()
+    }
+}
+impl RetireWorkerGenerationResponse {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.RetireWorkerGenerationResponse";
+}
+::buffa::impl_default_instance!(RetireWorkerGenerationResponse);
+impl ::buffa::MessageName for RetireWorkerGenerationResponse {
+    const PACKAGE: &'static str = "azami.v1";
+    const NAME: &'static str = "RetireWorkerGenerationResponse";
+    const FULL_NAME: &'static str = "azami.v1.RetireWorkerGenerationResponse";
+    const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.RetireWorkerGenerationResponse";
+}
+impl ::buffa::Message for RetireWorkerGenerationResponse {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, __cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        if self.retirement.is_set() {
+            let __slot = __cache.reserve();
+            let inner_size = self.retirement.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        __cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        if self.retirement.is_set() {
+            ::buffa::types::put_len_delimited_header(
+                1u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            self.retirement.write_to(__cache, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::Message::merge_length_delimited(
+                    self.retirement.get_or_insert_default(),
+                    buf,
+                    ctx,
+                )?;
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.retirement = ::buffa::MessageField::none();
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for RetireWorkerGenerationResponse {
+    const PROTO_FQN: &'static str = "azami.v1.RetireWorkerGenerationResponse";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
 /// An ordered report for the current authenticated Worker generation.
 /// The server derives the Node from the Worker credential.
 #[derive(Clone, PartialEq, Default)]
@@ -24045,6 +24495,883 @@ pub mod __buffa {
         impl ::buffa::HasMessageView for super::super::WorkerHeartbeatResponse {
             type View<'a> = WorkerHeartbeatResponseView<'a>;
             type ViewHandle = WorkerHeartbeatResponseOwnedView;
+        }
+        /// Requires worker.retirement.
+        #[derive(Clone, Debug, Default)]
+        pub struct RetireWorkerGenerationRequestView<'a> {
+            /// Field 1: `connection_generation`
+            pub connection_generation: &'a str,
+            /// Field 2: `retirement`
+            pub retirement: ::buffa::MessageFieldView<
+                super::super::__buffa::view::WorkerRetirementView<'a>,
+            >,
+            pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
+        }
+        impl<'a> ::buffa::MessageView<'a> for RetireWorkerGenerationRequestView<'a> {
+            type Owned = super::super::RetireWorkerGenerationRequest;
+            fn decode_view(
+                buf: &'a [u8],
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                let __limit = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_UNKNOWN_FIELD_LIMIT,
+                );
+                let __elem = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_ELEMENT_MEMORY_LIMIT,
+                );
+                <Self as ::buffa::MessageView>::decode_view_ctx(
+                    buf,
+                    ::buffa::DecodeContext::new(::buffa::RECURSION_LIMIT, &__limit)
+                        .with_element_memory(&__elem),
+                )
+            }
+            fn decode_view_with_ctx(
+                buf: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                <Self as ::buffa::MessageView>::decode_view_ctx(buf, ctx)
+            }
+            #[inline]
+            fn merge_view_field(
+                &mut self,
+                tag: ::buffa::encoding::Tag,
+                cur: &'a [u8],
+                before_tag: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<&'a [u8], ::buffa::DecodeError> {
+                let _ = ctx;
+                #[allow(unused_variables)]
+                let view = self;
+                let mut cur = cur;
+                match tag.field_number() {
+                    1u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.connection_generation = ::buffa::types::borrow_str(
+                            &mut cur,
+                        )?;
+                    }
+                    2u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __sub_ctx = ctx.descend()?;
+                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                        match view.retirement.as_mut() {
+                            Some(existing) => {
+                                ::buffa::MessageView::merge_into_view(
+                                    existing,
+                                    sub,
+                                    __sub_ctx,
+                                )?
+                            }
+                            None => {
+                                view.retirement = ::buffa::MessageFieldView::set(
+                                    <super::super::__buffa::view::WorkerRetirementView as ::buffa::MessageView>::decode_view_ctx(
+                                        sub,
+                                        __sub_ctx,
+                                    )?,
+                                );
+                            }
+                        }
+                    }
+                    _ => {
+                        ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
+                        let span_len = before_tag.len() - cur.len();
+                        view.__buffa_unknown_fields
+                            .push_record(before_tag, span_len, ctx)?;
+                    }
+                }
+                ::core::result::Result::Ok(cur)
+            }
+            fn to_owned_message(
+                &self,
+            ) -> ::core::result::Result<
+                super::super::RetireWorkerGenerationRequest,
+                ::buffa::DecodeError,
+            > {
+                self.to_owned_from_source(None)
+            }
+            #[allow(clippy::useless_conversion, clippy::needless_update)]
+            fn to_owned_from_source(
+                &self,
+                __buffa_src: ::core::option::Option<&::buffa::bytes::Bytes>,
+            ) -> ::core::result::Result<
+                super::super::RetireWorkerGenerationRequest,
+                ::buffa::DecodeError,
+            > {
+                #[allow(unused_imports)]
+                use ::buffa::alloc::string::ToString as _;
+                let _ = __buffa_src;
+                ::core::result::Result::Ok(super::super::RetireWorkerGenerationRequest {
+                    connection_generation: self.connection_generation.to_string(),
+                    retirement: match self.retirement.as_option() {
+                        Some(v) => {
+                            ::buffa::MessageField::<
+                                super::super::WorkerRetirement,
+                                ::buffa::Inline<super::super::WorkerRetirement>,
+                            >::some(v.to_owned_from_source(__buffa_src)?)
+                        }
+                        None => ::buffa::MessageField::none(),
+                    },
+                    __buffa_unknown_fields: self
+                        .__buffa_unknown_fields
+                        .to_owned()?
+                        .into(),
+                    ..::core::default::Default::default()
+                })
+            }
+        }
+        impl<'a> ::buffa::ViewEncode<'a> for RetireWorkerGenerationRequestView<'a> {
+            #[allow(clippy::needless_borrow, clippy::let_and_return)]
+            fn compute_size(&self, __cache: &mut ::buffa::SizeCache) -> u32 {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                let mut size = 0u64;
+                if !self.connection_generation.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(
+                                &self.connection_generation,
+                            ) as u64;
+                }
+                if self.retirement.is_set() {
+                    let __slot = __cache.reserve();
+                    let inner_size = self.retirement.compute_size(__cache);
+                    __cache.set(__slot, inner_size);
+                    size
+                        += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                            + inner_size as u64;
+                }
+                size += self.__buffa_unknown_fields.encoded_len() as u64;
+                ::buffa::saturate_size(size)
+            }
+            #[allow(clippy::needless_borrow)]
+            fn write_to(
+                &self,
+                __cache: &mut ::buffa::SizeCache,
+                buf: &mut impl ::buffa::EncodeSink,
+            ) {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                if !self.connection_generation.is_empty() {
+                    ::buffa::types::put_string_field(
+                        1u32,
+                        &self.connection_generation,
+                        buf,
+                    );
+                }
+                if self.retirement.is_set() {
+                    ::buffa::types::put_len_delimited_header(
+                        2u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    self.retirement.write_to(__cache, buf);
+                }
+                self.__buffa_unknown_fields.write_to(buf);
+            }
+        }
+        impl<'a> ::buffa::MessageName for RetireWorkerGenerationRequestView<'a> {
+            const PACKAGE: &'static str = "azami.v1";
+            const NAME: &'static str = "RetireWorkerGenerationRequest";
+            const FULL_NAME: &'static str = "azami.v1.RetireWorkerGenerationRequest";
+            const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.RetireWorkerGenerationRequest";
+        }
+        ::buffa::impl_default_view_instance!(RetireWorkerGenerationRequestView);
+        ::buffa::impl_view_reborrow!(RetireWorkerGenerationRequestView);
+        /** Self-contained, `'static` owned view of a `RetireWorkerGenerationRequest` message.
+
+ Wraps [`::buffa::OwnedView`]`<`[`RetireWorkerGenerationRequestView`]`<'static>>`: the decoded view and the [`::buffa::bytes::Bytes`] buffer it borrows from travel together, so the handle is `'static` and `Send + Sync` — suitable for async handlers, spawned tasks, and anywhere a `'static` bound is required.
+
+ Field accessors return borrows tied to `&self`. Use [`Self::view`] to get the full [`RetireWorkerGenerationRequestView`] when you need struct patterns, iteration helpers, or to pass the view to lifetime-parameterised code.*/
+        #[derive(Clone, Debug)]
+        pub struct RetireWorkerGenerationRequestOwnedView(
+            ::buffa::OwnedView<RetireWorkerGenerationRequestView<'static>>,
+        );
+        impl RetireWorkerGenerationRequestOwnedView {
+            /// Decode an owned view from a [`::buffa::bytes::Bytes`] buffer.
+            ///
+            /// The view borrows directly from the buffer's data; the buffer is
+            /// retained inside the returned handle.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer contains invalid
+            /// protobuf data.
+            pub fn decode(
+                bytes: ::buffa::bytes::Bytes,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    RetireWorkerGenerationRequestOwnedView(
+                        ::buffa::OwnedView::decode(bytes)?,
+                    ),
+                )
+            }
+            /// Decode with custom [`::buffa::DecodeOptions`] (recursion limit,
+            /// max message size).
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer is invalid or
+            /// exceeds the configured limits.
+            pub fn decode_with_options(
+                bytes: ::buffa::bytes::Bytes,
+                opts: &::buffa::DecodeOptions,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    RetireWorkerGenerationRequestOwnedView(
+                        ::buffa::OwnedView::decode_with_options(bytes, opts)?,
+                    ),
+                )
+            }
+            /// Build from an owned message via an encode → decode round-trip.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError::MessageTooLarge`] if the
+            /// message's encoded size exceeds the 2 GiB protobuf limit, or
+            /// another [`::buffa::DecodeError`] if the re-encoded bytes are
+            /// somehow invalid (should not happen for well-formed messages).
+            pub fn from_owned(
+                msg: &super::super::RetireWorkerGenerationRequest,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    RetireWorkerGenerationRequestOwnedView(
+                        ::buffa::OwnedView::from_owned(msg)?,
+                    ),
+                )
+            }
+            /// Borrow the full [`RetireWorkerGenerationRequestView`] with its lifetime tied to `&self`.
+            #[must_use]
+            pub fn view(&self) -> &RetireWorkerGenerationRequestView<'_> {
+                self.0.reborrow()
+            }
+            /// Convert to the owned message type.
+            ///
+            /// Infallible: this type's constructors wire-decode their
+            /// buffer, and a view produced by wire decoding always
+            /// converts. Delegates to [`::buffa::OwnedView::to_owned_message`],
+            /// whose contract also governs handles converted from a raw
+            /// [`::buffa::OwnedView`].
+            #[must_use]
+            pub fn to_owned_message(
+                &self,
+            ) -> super::super::RetireWorkerGenerationRequest {
+                self.0.to_owned_message()
+            }
+            /// The underlying bytes buffer.
+            #[must_use]
+            pub fn bytes(&self) -> &::buffa::bytes::Bytes {
+                self.0.bytes()
+            }
+            /// Consume the handle, returning the underlying bytes buffer.
+            #[must_use]
+            pub fn into_bytes(self) -> ::buffa::bytes::Bytes {
+                self.0.into_bytes()
+            }
+            /// Field 1: `connection_generation`
+            #[must_use]
+            pub fn connection_generation(&self) -> &'_ str {
+                self.0.reborrow().connection_generation
+            }
+            /// Field 2: `retirement`
+            #[must_use]
+            pub fn retirement(
+                &self,
+            ) -> &::buffa::MessageFieldView<
+                super::super::__buffa::view::WorkerRetirementView<'_>,
+            > {
+                &self.0.reborrow().retirement
+            }
+        }
+        impl ::core::convert::From<
+            ::buffa::OwnedView<RetireWorkerGenerationRequestView<'static>>,
+        > for RetireWorkerGenerationRequestOwnedView {
+            fn from(
+                inner: ::buffa::OwnedView<RetireWorkerGenerationRequestView<'static>>,
+            ) -> Self {
+                RetireWorkerGenerationRequestOwnedView(inner)
+            }
+        }
+        impl ::core::convert::From<RetireWorkerGenerationRequestOwnedView>
+        for ::buffa::OwnedView<RetireWorkerGenerationRequestView<'static>> {
+            fn from(wrapper: RetireWorkerGenerationRequestOwnedView) -> Self {
+                wrapper.0
+            }
+        }
+        impl ::core::convert::AsRef<
+            ::buffa::OwnedView<RetireWorkerGenerationRequestView<'static>>,
+        > for RetireWorkerGenerationRequestOwnedView {
+            fn as_ref(
+                &self,
+            ) -> &::buffa::OwnedView<RetireWorkerGenerationRequestView<'static>> {
+                &self.0
+            }
+        }
+        impl ::buffa::HasMessageView for super::super::RetireWorkerGenerationRequest {
+            type View<'a> = RetireWorkerGenerationRequestView<'a>;
+            type ViewHandle = RetireWorkerGenerationRequestOwnedView;
+        }
+        #[derive(Clone, Debug, Default)]
+        pub struct WorkerRetirementView<'a> {
+            /// Field 1: `action`
+            pub action: ::buffa::EnumValue<super::super::worker_retirement::Action>,
+            /// Field 2: `transition_id`
+            pub transition_id: &'a str,
+            pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
+        }
+        impl<'a> ::buffa::MessageView<'a> for WorkerRetirementView<'a> {
+            type Owned = super::super::WorkerRetirement;
+            fn decode_view(
+                buf: &'a [u8],
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                let __limit = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_UNKNOWN_FIELD_LIMIT,
+                );
+                let __elem = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_ELEMENT_MEMORY_LIMIT,
+                );
+                <Self as ::buffa::MessageView>::decode_view_ctx(
+                    buf,
+                    ::buffa::DecodeContext::new(::buffa::RECURSION_LIMIT, &__limit)
+                        .with_element_memory(&__elem),
+                )
+            }
+            fn decode_view_with_ctx(
+                buf: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                <Self as ::buffa::MessageView>::decode_view_ctx(buf, ctx)
+            }
+            #[inline]
+            fn merge_view_field(
+                &mut self,
+                tag: ::buffa::encoding::Tag,
+                cur: &'a [u8],
+                before_tag: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<&'a [u8], ::buffa::DecodeError> {
+                let _ = ctx;
+                #[allow(unused_variables)]
+                let view = self;
+                let mut cur = cur;
+                match tag.field_number() {
+                    1u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.action = ::buffa::EnumValue::from(
+                            ::buffa::types::decode_int32(&mut cur)?,
+                        );
+                    }
+                    2u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.transition_id = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    _ => {
+                        ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
+                        let span_len = before_tag.len() - cur.len();
+                        view.__buffa_unknown_fields
+                            .push_record(before_tag, span_len, ctx)?;
+                    }
+                }
+                ::core::result::Result::Ok(cur)
+            }
+            fn to_owned_message(
+                &self,
+            ) -> ::core::result::Result<
+                super::super::WorkerRetirement,
+                ::buffa::DecodeError,
+            > {
+                self.to_owned_from_source(None)
+            }
+            #[allow(clippy::useless_conversion, clippy::needless_update)]
+            fn to_owned_from_source(
+                &self,
+                __buffa_src: ::core::option::Option<&::buffa::bytes::Bytes>,
+            ) -> ::core::result::Result<
+                super::super::WorkerRetirement,
+                ::buffa::DecodeError,
+            > {
+                #[allow(unused_imports)]
+                use ::buffa::alloc::string::ToString as _;
+                let _ = __buffa_src;
+                ::core::result::Result::Ok(super::super::WorkerRetirement {
+                    action: self.action,
+                    transition_id: self.transition_id.to_string(),
+                    __buffa_unknown_fields: self
+                        .__buffa_unknown_fields
+                        .to_owned()?
+                        .into(),
+                    ..::core::default::Default::default()
+                })
+            }
+        }
+        impl<'a> ::buffa::ViewEncode<'a> for WorkerRetirementView<'a> {
+            #[allow(clippy::needless_borrow, clippy::let_and_return)]
+            fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                let mut size = 0u64;
+                {
+                    let val = self.action.to_i32();
+                    if val != 0 {
+                        size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+                    }
+                }
+                if !self.transition_id.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(&self.transition_id)
+                                as u64;
+                }
+                size += self.__buffa_unknown_fields.encoded_len() as u64;
+                ::buffa::saturate_size(size)
+            }
+            #[allow(clippy::needless_borrow)]
+            fn write_to(
+                &self,
+                _cache: &mut ::buffa::SizeCache,
+                buf: &mut impl ::buffa::EncodeSink,
+            ) {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                {
+                    let val = self.action.to_i32();
+                    if val != 0 {
+                        ::buffa::types::put_int32_field(1u32, val, buf);
+                    }
+                }
+                if !self.transition_id.is_empty() {
+                    ::buffa::types::put_string_field(2u32, &self.transition_id, buf);
+                }
+                self.__buffa_unknown_fields.write_to(buf);
+            }
+        }
+        impl<'a> ::buffa::MessageName for WorkerRetirementView<'a> {
+            const PACKAGE: &'static str = "azami.v1";
+            const NAME: &'static str = "WorkerRetirement";
+            const FULL_NAME: &'static str = "azami.v1.WorkerRetirement";
+            const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.WorkerRetirement";
+        }
+        ::buffa::impl_default_view_instance!(WorkerRetirementView);
+        ::buffa::impl_view_reborrow!(WorkerRetirementView);
+        /** Self-contained, `'static` owned view of a `WorkerRetirement` message.
+
+ Wraps [`::buffa::OwnedView`]`<`[`WorkerRetirementView`]`<'static>>`: the decoded view and the [`::buffa::bytes::Bytes`] buffer it borrows from travel together, so the handle is `'static` and `Send + Sync` — suitable for async handlers, spawned tasks, and anywhere a `'static` bound is required.
+
+ Field accessors return borrows tied to `&self`. Use [`Self::view`] to get the full [`WorkerRetirementView`] when you need struct patterns, iteration helpers, or to pass the view to lifetime-parameterised code.*/
+        #[derive(Clone, Debug)]
+        pub struct WorkerRetirementOwnedView(
+            ::buffa::OwnedView<WorkerRetirementView<'static>>,
+        );
+        impl WorkerRetirementOwnedView {
+            /// Decode an owned view from a [`::buffa::bytes::Bytes`] buffer.
+            ///
+            /// The view borrows directly from the buffer's data; the buffer is
+            /// retained inside the returned handle.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer contains invalid
+            /// protobuf data.
+            pub fn decode(
+                bytes: ::buffa::bytes::Bytes,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    WorkerRetirementOwnedView(::buffa::OwnedView::decode(bytes)?),
+                )
+            }
+            /// Decode with custom [`::buffa::DecodeOptions`] (recursion limit,
+            /// max message size).
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer is invalid or
+            /// exceeds the configured limits.
+            pub fn decode_with_options(
+                bytes: ::buffa::bytes::Bytes,
+                opts: &::buffa::DecodeOptions,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    WorkerRetirementOwnedView(
+                        ::buffa::OwnedView::decode_with_options(bytes, opts)?,
+                    ),
+                )
+            }
+            /// Build from an owned message via an encode → decode round-trip.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError::MessageTooLarge`] if the
+            /// message's encoded size exceeds the 2 GiB protobuf limit, or
+            /// another [`::buffa::DecodeError`] if the re-encoded bytes are
+            /// somehow invalid (should not happen for well-formed messages).
+            pub fn from_owned(
+                msg: &super::super::WorkerRetirement,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    WorkerRetirementOwnedView(::buffa::OwnedView::from_owned(msg)?),
+                )
+            }
+            /// Borrow the full [`WorkerRetirementView`] with its lifetime tied to `&self`.
+            #[must_use]
+            pub fn view(&self) -> &WorkerRetirementView<'_> {
+                self.0.reborrow()
+            }
+            /// Convert to the owned message type.
+            ///
+            /// Infallible: this type's constructors wire-decode their
+            /// buffer, and a view produced by wire decoding always
+            /// converts. Delegates to [`::buffa::OwnedView::to_owned_message`],
+            /// whose contract also governs handles converted from a raw
+            /// [`::buffa::OwnedView`].
+            #[must_use]
+            pub fn to_owned_message(&self) -> super::super::WorkerRetirement {
+                self.0.to_owned_message()
+            }
+            /// The underlying bytes buffer.
+            #[must_use]
+            pub fn bytes(&self) -> &::buffa::bytes::Bytes {
+                self.0.bytes()
+            }
+            /// Consume the handle, returning the underlying bytes buffer.
+            #[must_use]
+            pub fn into_bytes(self) -> ::buffa::bytes::Bytes {
+                self.0.into_bytes()
+            }
+            /// Field 1: `action`
+            #[must_use]
+            pub fn action(
+                &self,
+            ) -> ::buffa::EnumValue<super::super::worker_retirement::Action> {
+                self.0.reborrow().action
+            }
+            /// Field 2: `transition_id`
+            #[must_use]
+            pub fn transition_id(&self) -> &'_ str {
+                self.0.reborrow().transition_id
+            }
+        }
+        impl ::core::convert::From<::buffa::OwnedView<WorkerRetirementView<'static>>>
+        for WorkerRetirementOwnedView {
+            fn from(inner: ::buffa::OwnedView<WorkerRetirementView<'static>>) -> Self {
+                WorkerRetirementOwnedView(inner)
+            }
+        }
+        impl ::core::convert::From<WorkerRetirementOwnedView>
+        for ::buffa::OwnedView<WorkerRetirementView<'static>> {
+            fn from(wrapper: WorkerRetirementOwnedView) -> Self {
+                wrapper.0
+            }
+        }
+        impl ::core::convert::AsRef<::buffa::OwnedView<WorkerRetirementView<'static>>>
+        for WorkerRetirementOwnedView {
+            fn as_ref(&self) -> &::buffa::OwnedView<WorkerRetirementView<'static>> {
+                &self.0
+            }
+        }
+        impl ::buffa::HasMessageView for super::super::WorkerRetirement {
+            type View<'a> = WorkerRetirementView<'a>;
+            type ViewHandle = WorkerRetirementOwnedView;
+        }
+        #[derive(Clone, Debug, Default)]
+        pub struct RetireWorkerGenerationResponseView<'a> {
+            /// Echoed only after the requested retirement operation succeeds.
+            ///
+            /// Field 1: `retirement`
+            pub retirement: ::buffa::MessageFieldView<
+                super::super::__buffa::view::WorkerRetirementView<'a>,
+            >,
+            pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
+        }
+        impl<'a> ::buffa::MessageView<'a> for RetireWorkerGenerationResponseView<'a> {
+            type Owned = super::super::RetireWorkerGenerationResponse;
+            fn decode_view(
+                buf: &'a [u8],
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                let __limit = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_UNKNOWN_FIELD_LIMIT,
+                );
+                let __elem = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_ELEMENT_MEMORY_LIMIT,
+                );
+                <Self as ::buffa::MessageView>::decode_view_ctx(
+                    buf,
+                    ::buffa::DecodeContext::new(::buffa::RECURSION_LIMIT, &__limit)
+                        .with_element_memory(&__elem),
+                )
+            }
+            fn decode_view_with_ctx(
+                buf: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                <Self as ::buffa::MessageView>::decode_view_ctx(buf, ctx)
+            }
+            #[inline]
+            fn merge_view_field(
+                &mut self,
+                tag: ::buffa::encoding::Tag,
+                cur: &'a [u8],
+                before_tag: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<&'a [u8], ::buffa::DecodeError> {
+                let _ = ctx;
+                #[allow(unused_variables)]
+                let view = self;
+                let mut cur = cur;
+                match tag.field_number() {
+                    1u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __sub_ctx = ctx.descend()?;
+                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                        match view.retirement.as_mut() {
+                            Some(existing) => {
+                                ::buffa::MessageView::merge_into_view(
+                                    existing,
+                                    sub,
+                                    __sub_ctx,
+                                )?
+                            }
+                            None => {
+                                view.retirement = ::buffa::MessageFieldView::set(
+                                    <super::super::__buffa::view::WorkerRetirementView as ::buffa::MessageView>::decode_view_ctx(
+                                        sub,
+                                        __sub_ctx,
+                                    )?,
+                                );
+                            }
+                        }
+                    }
+                    _ => {
+                        ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
+                        let span_len = before_tag.len() - cur.len();
+                        view.__buffa_unknown_fields
+                            .push_record(before_tag, span_len, ctx)?;
+                    }
+                }
+                ::core::result::Result::Ok(cur)
+            }
+            fn to_owned_message(
+                &self,
+            ) -> ::core::result::Result<
+                super::super::RetireWorkerGenerationResponse,
+                ::buffa::DecodeError,
+            > {
+                self.to_owned_from_source(None)
+            }
+            #[allow(clippy::useless_conversion, clippy::needless_update)]
+            fn to_owned_from_source(
+                &self,
+                __buffa_src: ::core::option::Option<&::buffa::bytes::Bytes>,
+            ) -> ::core::result::Result<
+                super::super::RetireWorkerGenerationResponse,
+                ::buffa::DecodeError,
+            > {
+                #[allow(unused_imports)]
+                use ::buffa::alloc::string::ToString as _;
+                let _ = __buffa_src;
+                ::core::result::Result::Ok(super::super::RetireWorkerGenerationResponse {
+                    retirement: match self.retirement.as_option() {
+                        Some(v) => {
+                            ::buffa::MessageField::<
+                                super::super::WorkerRetirement,
+                                ::buffa::Inline<super::super::WorkerRetirement>,
+                            >::some(v.to_owned_from_source(__buffa_src)?)
+                        }
+                        None => ::buffa::MessageField::none(),
+                    },
+                    __buffa_unknown_fields: self
+                        .__buffa_unknown_fields
+                        .to_owned()?
+                        .into(),
+                    ..::core::default::Default::default()
+                })
+            }
+        }
+        impl<'a> ::buffa::ViewEncode<'a> for RetireWorkerGenerationResponseView<'a> {
+            #[allow(clippy::needless_borrow, clippy::let_and_return)]
+            fn compute_size(&self, __cache: &mut ::buffa::SizeCache) -> u32 {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                let mut size = 0u64;
+                if self.retirement.is_set() {
+                    let __slot = __cache.reserve();
+                    let inner_size = self.retirement.compute_size(__cache);
+                    __cache.set(__slot, inner_size);
+                    size
+                        += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                            + inner_size as u64;
+                }
+                size += self.__buffa_unknown_fields.encoded_len() as u64;
+                ::buffa::saturate_size(size)
+            }
+            #[allow(clippy::needless_borrow)]
+            fn write_to(
+                &self,
+                __cache: &mut ::buffa::SizeCache,
+                buf: &mut impl ::buffa::EncodeSink,
+            ) {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                if self.retirement.is_set() {
+                    ::buffa::types::put_len_delimited_header(
+                        1u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    self.retirement.write_to(__cache, buf);
+                }
+                self.__buffa_unknown_fields.write_to(buf);
+            }
+        }
+        impl<'a> ::buffa::MessageName for RetireWorkerGenerationResponseView<'a> {
+            const PACKAGE: &'static str = "azami.v1";
+            const NAME: &'static str = "RetireWorkerGenerationResponse";
+            const FULL_NAME: &'static str = "azami.v1.RetireWorkerGenerationResponse";
+            const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.RetireWorkerGenerationResponse";
+        }
+        ::buffa::impl_default_view_instance!(RetireWorkerGenerationResponseView);
+        ::buffa::impl_view_reborrow!(RetireWorkerGenerationResponseView);
+        /** Self-contained, `'static` owned view of a `RetireWorkerGenerationResponse` message.
+
+ Wraps [`::buffa::OwnedView`]`<`[`RetireWorkerGenerationResponseView`]`<'static>>`: the decoded view and the [`::buffa::bytes::Bytes`] buffer it borrows from travel together, so the handle is `'static` and `Send + Sync` — suitable for async handlers, spawned tasks, and anywhere a `'static` bound is required.
+
+ Field accessors return borrows tied to `&self`. Use [`Self::view`] to get the full [`RetireWorkerGenerationResponseView`] when you need struct patterns, iteration helpers, or to pass the view to lifetime-parameterised code.*/
+        #[derive(Clone, Debug)]
+        pub struct RetireWorkerGenerationResponseOwnedView(
+            ::buffa::OwnedView<RetireWorkerGenerationResponseView<'static>>,
+        );
+        impl RetireWorkerGenerationResponseOwnedView {
+            /// Decode an owned view from a [`::buffa::bytes::Bytes`] buffer.
+            ///
+            /// The view borrows directly from the buffer's data; the buffer is
+            /// retained inside the returned handle.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer contains invalid
+            /// protobuf data.
+            pub fn decode(
+                bytes: ::buffa::bytes::Bytes,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    RetireWorkerGenerationResponseOwnedView(
+                        ::buffa::OwnedView::decode(bytes)?,
+                    ),
+                )
+            }
+            /// Decode with custom [`::buffa::DecodeOptions`] (recursion limit,
+            /// max message size).
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer is invalid or
+            /// exceeds the configured limits.
+            pub fn decode_with_options(
+                bytes: ::buffa::bytes::Bytes,
+                opts: &::buffa::DecodeOptions,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    RetireWorkerGenerationResponseOwnedView(
+                        ::buffa::OwnedView::decode_with_options(bytes, opts)?,
+                    ),
+                )
+            }
+            /// Build from an owned message via an encode → decode round-trip.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError::MessageTooLarge`] if the
+            /// message's encoded size exceeds the 2 GiB protobuf limit, or
+            /// another [`::buffa::DecodeError`] if the re-encoded bytes are
+            /// somehow invalid (should not happen for well-formed messages).
+            pub fn from_owned(
+                msg: &super::super::RetireWorkerGenerationResponse,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    RetireWorkerGenerationResponseOwnedView(
+                        ::buffa::OwnedView::from_owned(msg)?,
+                    ),
+                )
+            }
+            /// Borrow the full [`RetireWorkerGenerationResponseView`] with its lifetime tied to `&self`.
+            #[must_use]
+            pub fn view(&self) -> &RetireWorkerGenerationResponseView<'_> {
+                self.0.reborrow()
+            }
+            /// Convert to the owned message type.
+            ///
+            /// Infallible: this type's constructors wire-decode their
+            /// buffer, and a view produced by wire decoding always
+            /// converts. Delegates to [`::buffa::OwnedView::to_owned_message`],
+            /// whose contract also governs handles converted from a raw
+            /// [`::buffa::OwnedView`].
+            #[must_use]
+            pub fn to_owned_message(
+                &self,
+            ) -> super::super::RetireWorkerGenerationResponse {
+                self.0.to_owned_message()
+            }
+            /// The underlying bytes buffer.
+            #[must_use]
+            pub fn bytes(&self) -> &::buffa::bytes::Bytes {
+                self.0.bytes()
+            }
+            /// Consume the handle, returning the underlying bytes buffer.
+            #[must_use]
+            pub fn into_bytes(self) -> ::buffa::bytes::Bytes {
+                self.0.into_bytes()
+            }
+            /// Echoed only after the requested retirement operation succeeds.
+            ///
+            /// Field 1: `retirement`
+            #[must_use]
+            pub fn retirement(
+                &self,
+            ) -> &::buffa::MessageFieldView<
+                super::super::__buffa::view::WorkerRetirementView<'_>,
+            > {
+                &self.0.reborrow().retirement
+            }
+        }
+        impl ::core::convert::From<
+            ::buffa::OwnedView<RetireWorkerGenerationResponseView<'static>>,
+        > for RetireWorkerGenerationResponseOwnedView {
+            fn from(
+                inner: ::buffa::OwnedView<RetireWorkerGenerationResponseView<'static>>,
+            ) -> Self {
+                RetireWorkerGenerationResponseOwnedView(inner)
+            }
+        }
+        impl ::core::convert::From<RetireWorkerGenerationResponseOwnedView>
+        for ::buffa::OwnedView<RetireWorkerGenerationResponseView<'static>> {
+            fn from(wrapper: RetireWorkerGenerationResponseOwnedView) -> Self {
+                wrapper.0
+            }
+        }
+        impl ::core::convert::AsRef<
+            ::buffa::OwnedView<RetireWorkerGenerationResponseView<'static>>,
+        > for RetireWorkerGenerationResponseOwnedView {
+            fn as_ref(
+                &self,
+            ) -> &::buffa::OwnedView<RetireWorkerGenerationResponseView<'static>> {
+                &self.0
+            }
+        }
+        impl ::buffa::HasMessageView for super::super::RetireWorkerGenerationResponse {
+            type View<'a> = RetireWorkerGenerationResponseView<'a>;
+            type ViewHandle = RetireWorkerGenerationResponseOwnedView;
         }
         /// An ordered report for the current authenticated Worker generation.
         /// The server derives the Node from the Worker credential.
@@ -51502,6 +52829,18 @@ pub use self::__buffa::view::WorkerHeartbeatResponseView;
 #[doc(inline)]
 pub use self::__buffa::view::WorkerHeartbeatResponseOwnedView;
 #[doc(inline)]
+pub use self::__buffa::view::RetireWorkerGenerationRequestView;
+#[doc(inline)]
+pub use self::__buffa::view::RetireWorkerGenerationRequestOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::WorkerRetirementView;
+#[doc(inline)]
+pub use self::__buffa::view::WorkerRetirementOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::RetireWorkerGenerationResponseView;
+#[doc(inline)]
+pub use self::__buffa::view::RetireWorkerGenerationResponseOwnedView;
+#[doc(inline)]
 pub use self::__buffa::view::ReportObservationsRequestView;
 #[doc(inline)]
 pub use self::__buffa::view::ReportObservationsRequestOwnedView;
@@ -51854,6 +53193,14 @@ pub type OwnedWorkerHeartbeatRequestView = ::buffa::view::OwnedView<
 pub type OwnedWorkerHeartbeatResponseView = ::buffa::view::OwnedView<
     __buffa::view::WorkerHeartbeatResponseView<'static>,
 >;
+///Shorthand for `OwnedView<RetireWorkerGenerationRequestView<'static>>`.
+pub type OwnedRetireWorkerGenerationRequestView = ::buffa::view::OwnedView<
+    __buffa::view::RetireWorkerGenerationRequestView<'static>,
+>;
+///Shorthand for `OwnedView<RetireWorkerGenerationResponseView<'static>>`.
+pub type OwnedRetireWorkerGenerationResponseView = ::buffa::view::OwnedView<
+    __buffa::view::RetireWorkerGenerationResponseView<'static>,
+>;
 ///Shorthand for `OwnedView<MemberCredentialBindingView<'static>>`.
 pub type OwnedMemberCredentialBindingView = ::buffa::view::OwnedView<
     __buffa::view::MemberCredentialBindingView<'static>,
@@ -52143,6 +53490,40 @@ for __buffa::view::WorkerHeartbeatResponseView<'_> {
 }
 impl ::connectrpc::Encodable<WorkerHeartbeatResponse>
 for ::buffa::view::OwnedView<__buffa::view::WorkerHeartbeatResponseView<'static>> {
+    fn encode(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::buffa::bytes::Bytes, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body(self.reborrow(), codec)
+    }
+    /// An `OwnedView` still holds the buffer it was decoded from, so
+    /// its large fields can be handed to the response body by
+    /// reference count instead of copied. The bare view impl above
+    /// cannot do this: it has borrows but no buffer to name.
+    fn encode_segments(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::connectrpc::EncodedBody, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body_segments(
+            self.reborrow(),
+            self.bytes(),
+            codec,
+        )
+    }
+}
+impl ::connectrpc::Encodable<RetireWorkerGenerationResponse>
+for __buffa::view::RetireWorkerGenerationResponseView<'_> {
+    fn encode(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::buffa::bytes::Bytes, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body(self, codec)
+    }
+}
+impl ::connectrpc::Encodable<RetireWorkerGenerationResponse>
+for ::buffa::view::OwnedView<
+    __buffa::view::RetireWorkerGenerationResponseView<'static>,
+> {
     fn encode(
         &self,
         codec: ::connectrpc::CodecFormat,
@@ -53699,6 +55080,12 @@ pub const WORKER_SERVICE_WORKER_HEARTBEAT_SPEC: ::connectrpc::Spec = ::connectrp
         ::connectrpc::StreamType::Unary,
     )
     .with_idempotency_level(::connectrpc::IdempotencyLevel::Unknown);
+/// Static [`Spec`](::connectrpc::Spec) for the `RetireWorkerGeneration` RPC, as seen by the server; the generated client passes it with [`origin`](::connectrpc::Spec::origin) `Client` (compare across sides with [`Spec::same_method`](::connectrpc::Spec::same_method)).
+pub const WORKER_SERVICE_RETIRE_WORKER_GENERATION_SPEC: ::connectrpc::Spec = ::connectrpc::Spec::server(
+        "/azami.v1.WorkerService/RetireWorkerGeneration",
+        ::connectrpc::StreamType::Unary,
+    )
+    .with_idempotency_level(::connectrpc::IdempotencyLevel::Unknown);
 /// Static [`Spec`](::connectrpc::Spec) for the `PrepareMemberCredential` RPC, as seen by the server; the generated client passes it with [`origin`](::connectrpc::Spec::origin) `Client` (compare across sides with [`Spec::same_method`](::connectrpc::Spec::same_method)).
 pub const WORKER_SERVICE_PREPARE_MEMBER_CREDENTIAL_SPEC: ::connectrpc::Spec = ::connectrpc::Spec::server(
         "/azami.v1.WorkerService/PrepareMemberCredential",
@@ -53838,6 +55225,26 @@ pub trait WorkerService: Send + Sync + 'static {
     ) -> impl ::std::future::Future<
         Output = ::connectrpc::ServiceResult<
             impl ::connectrpc::Encodable<WorkerHeartbeatResponse> + Send + use<'a, Self>,
+        >,
+    > + Send;
+    /// Control reservations for an authenticated retiring generation.
+    ///
+    /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
+    ///
+    /// `request` is borrowed from the request body and is valid for the
+    /// duration of the call; message fields are read directly on it
+    /// (zero-copy). The response cannot borrow from `request` — use
+    /// `.to_owned_message()` (or copy the specific fields) for anything
+    /// returned, stored, or moved into `tokio::spawn`.
+    fn retire_worker_generation<'a>(
+        &'a self,
+        ctx: ::connectrpc::RequestContext,
+        request: ::connectrpc::ServiceRequest<'_, RetireWorkerGenerationRequest>,
+    ) -> impl ::std::future::Future<
+        Output = ::connectrpc::ServiceResult<
+            impl ::connectrpc::Encodable<
+                RetireWorkerGenerationResponse,
+            > + Send + use<'a, Self>,
         >,
     > + Send;
     /// Read the current revision for a Member binding before verifying it locally.
@@ -54106,6 +55513,31 @@ impl<S: WorkerService> WorkerServiceExt for S {
                 },
             )
             .with_spec(WORKER_SERVICE_WORKER_HEARTBEAT_SPEC)
+            .route_view(
+                WORKER_SERVICE_SERVICE_NAME,
+                "RetireWorkerGeneration",
+                {
+                    let svc = ::std::sync::Arc::clone(&self);
+                    ::connectrpc::view_handler_fn(move |
+                        ctx,
+                        req: ::buffa::view::OwnedView<
+                            __buffa::view::RetireWorkerGenerationRequestView<'static>,
+                        >,
+                        format|
+                    {
+                        let svc = ::std::sync::Arc::clone(&svc);
+                        async move {
+                            let sreq = ::connectrpc::ServiceRequest::<
+                                RetireWorkerGenerationRequest,
+                            >::from_parts(req.reborrow(), req.bytes());
+                            svc.retire_worker_generation(ctx, sreq)
+                                .await?
+                                .encode::<RetireWorkerGenerationResponse>(format)
+                        }
+                    })
+                },
+            )
+            .with_spec(WORKER_SERVICE_RETIRE_WORKER_GENERATION_SPEC)
             .route_view(
                 WORKER_SERVICE_SERVICE_NAME,
                 "PrepareMemberCredential",
@@ -54397,6 +55829,12 @@ impl<T: WorkerService> ::connectrpc::Dispatcher for WorkerServiceServer<T> {
                         .with_spec(WORKER_SERVICE_WORKER_HEARTBEAT_SPEC),
                 )
             }
+            "RetireWorkerGeneration" => {
+                Some(
+                    ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
+                        .with_spec(WORKER_SERVICE_RETIRE_WORKER_GENERATION_SPEC),
+                )
+            }
             "PrepareMemberCredential" => {
                 Some(
                     ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
@@ -54482,6 +55920,24 @@ impl<T: WorkerService> ::connectrpc::Dispatcher for WorkerServiceServer<T> {
                     svc.worker_heartbeat(ctx, req)
                         .await?
                         .encode::<WorkerHeartbeatResponse>(format)
+                })
+            }
+            "RetireWorkerGeneration" => {
+                let svc = ::std::sync::Arc::clone(&self.inner);
+                Box::pin(async move {
+                    let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
+                        RetireWorkerGenerationRequest,
+                    >(request.encoded()?, format)?;
+                    let req: __buffa::view::RetireWorkerGenerationRequestView<'_> = ::connectrpc::dispatcher::codegen::decode_borrowed_request_view(
+                        &body,
+                        ctx.decode_options(),
+                    )?;
+                    let req = ::connectrpc::ServiceRequest::<
+                        RetireWorkerGenerationRequest,
+                    >::from_parts(&req, &body);
+                    svc.retire_worker_generation(ctx, req)
+                        .await?
+                        .encode::<RetireWorkerGenerationResponse>(format)
                 })
             }
             "PrepareMemberCredential" => {
@@ -54868,6 +56324,47 @@ where
                 &self.transport,
                 &self.config,
                 WORKER_SERVICE_WORKER_HEARTBEAT_SPEC
+                    .with_origin(::connectrpc::SpecOrigin::Client),
+                request,
+                options,
+            )
+            .await
+    }
+    /// Call the RetireWorkerGeneration RPC. Sends a request to /azami.v1.WorkerService/RetireWorkerGeneration.
+    pub async fn retire_worker_generation(
+        &self,
+        request: RetireWorkerGenerationRequest,
+    ) -> Result<
+        ::connectrpc::client::UnaryResponse<
+            ::buffa::view::OwnedView<
+                __buffa::view::RetireWorkerGenerationResponseView<'static>,
+            >,
+        >,
+        ::connectrpc::ConnectError,
+    > {
+        self.retire_worker_generation_with_options(
+                request,
+                ::connectrpc::client::CallOptions::default(),
+            )
+            .await
+    }
+    /// Call the RetireWorkerGeneration RPC with explicit per-call options. Options override [`ClientConfig`](::connectrpc::client::ClientConfig) defaults.
+    pub async fn retire_worker_generation_with_options(
+        &self,
+        request: RetireWorkerGenerationRequest,
+        options: ::connectrpc::client::CallOptions,
+    ) -> Result<
+        ::connectrpc::client::UnaryResponse<
+            ::buffa::view::OwnedView<
+                __buffa::view::RetireWorkerGenerationResponseView<'static>,
+            >,
+        >,
+        ::connectrpc::ConnectError,
+    > {
+        ::connectrpc::client::call_unary(
+                &self.transport,
+                &self.config,
+                WORKER_SERVICE_RETIRE_WORKER_GENERATION_SPEC
                     .with_origin(::connectrpc::SpecOrigin::Client),
                 request,
                 options,

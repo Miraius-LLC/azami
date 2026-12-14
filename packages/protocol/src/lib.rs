@@ -56,6 +56,9 @@ pub const WORKER_DELIVERY_OFFERS_CAPABILITY: &str = "worker.delivery-offers";
 pub const WORKER_DELIVERY_INPUT_CAPABILITY: &str = "worker.delivery-input";
 /// A Worker can bind a new token after a fenced offer changes generation.
 pub const WORKER_DELIVERY_REOFFER_CAPABILITY: &str = "worker.delivery-reoffer";
+
+/// Capability for pausing and sealing reservations on a retiring generation.
+pub const WORKER_RETIREMENT_CAPABILITY: &str = "worker.retirement";
 /// Worker and server can report an oversized native payload before input.
 pub const WORKER_DELIVERY_PAYLOAD_SIZE_CAPABILITY: &str = "worker.delivery-payload-size";
 

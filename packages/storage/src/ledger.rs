@@ -1396,6 +1396,63 @@ impl Storage {
         transaction.finish(result).await
     }
 
+    /// Audit a paused generation against committed reservations under the
+    /// ledger writer fence. Callers must prevent new reservations before
+    /// entering and keep that pause through the retirement decision.
+    ///
+    /// # Errors
+    /// Returns an error on an inactive required Event kind, loss of the
+    /// caller's pause, or a ledger read/replay failure.
+    pub async fn delivery_retirement_ready(
+        &self,
+        node: &str,
+        generation: &str,
+        confirm_paused: impl FnOnce() -> Result<(), LedgerError> + Send,
+    ) -> Result<bool, LedgerError> {
+        let mut transaction = self.begin_ledger_write().await?;
+        let result = async {
+            require_active(
+                &mut transaction,
+                GatedEventKind::DeliveryFencedOfferReserved.name(),
+                FENCED_OFFER_VERSION,
+            )
+            .await?;
+            const RUNS: &str = "SELECT DISTINCT run_id FROM azami_ledger_events
+                WHERE node_id = $1 AND event_type IN ($2, $3)";
+            let unfenced = GatedEventKind::DeliveryOfferReserved.name();
+            let fenced = GatedEventKind::DeliveryFencedOfferReserved.name();
+            let runs = match transaction.connection() {
+                LedgerConnection::Sqlite(connection) => {
+                    sqlx::query_scalar::<_, String>(RUNS)
+                        .bind(node)
+                        .bind(unfenced)
+                        .bind(fenced)
+                        .fetch_all(connection)
+                        .await
+                }
+                LedgerConnection::Postgres(connection) => {
+                    sqlx::query_scalar::<_, String>(RUNS)
+                        .bind(node)
+                        .bind(unfenced)
+                        .bind(fenced)
+                        .fetch_all(connection)
+                        .await
+                }
+            }
+            .map_err(|_| LedgerError::Read)?;
+            for id in runs {
+                let projection = load_reoffer_run(&mut transaction, &RunId(id)).await?;
+                if !projection.delivery_retirement_ready(node, generation) {
+                    return Ok(false);
+                }
+            }
+            confirm_paused()?;
+            Ok(true)
+        }
+        .await;
+        transaction.finish(result).await
+    }
+
     /// Check the replacement Event gate without taking the ledger writer lock.
     ///
     /// # Errors

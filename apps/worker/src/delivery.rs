@@ -3344,6 +3344,7 @@ pub mod hook_receipts {
         root: PathBuf,
         uid: u32,
         node: Option<String>,
+        origin: String,
         _lock: File,
     }
 
@@ -3523,8 +3524,13 @@ pub mod hook_receipts {
                 root,
                 uid,
                 node,
+                origin,
                 _lock: lock,
             })
+        }
+
+        pub(crate) fn scope(&self) -> (&str, Option<&str>) {
+            (&self.origin, self.node.as_deref())
         }
 
         /// Select the Node authenticated by the current Worker connection.

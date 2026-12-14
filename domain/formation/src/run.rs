@@ -831,6 +831,20 @@ impl Run {
         })
     }
 
+    /// Decide whether the current ledger permits retiring a paused Worker
+    /// generation. Terminal deliveries need no replay. Live offers must be
+    /// eligible for fenced recovery, regardless of negotiated capabilities.
+    #[must_use]
+    pub fn delivery_retirement_ready(&self, node: &str, generation: &str) -> bool {
+        self.ended
+            || self.deliveries.iter().all(|(delivery, state)| {
+                state.destination.node_id != node
+                    || state.offered_generation.as_deref() != Some(generation)
+                    || !self.delivery_is_pending(delivery)
+                    || self.delivery_reoffer_target(delivery).is_some()
+            })
+    }
+
     /// Returns the current generation of an offer governed by the input fence.
     pub fn fenced_delivery_generation(&self, delivery: &DeliveryId) -> Option<&str> {
         let state = self.deliveries.get(delivery)?;

@@ -6,6 +6,8 @@ mod delivery;
 mod host;
 mod member_credentials;
 mod observations;
+#[cfg(unix)]
+pub mod receipt_host;
 
 pub use catalog::product_catalog;
 pub use connection::{

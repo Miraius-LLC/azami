@@ -828,6 +828,38 @@ fn receipt_store_error(error: std::io::Error) -> ClientError {
     ClientError::InvalidConfiguration
 }
 
+pub(crate) enum ReceiptSubmission {
+    Accepted,
+    Rejected(ClientError),
+    Retry,
+}
+
+/// What a definitive receipt RPC response permits the queue owner to do.
+/// A transport or other unknown failure never settles evidence.
+pub(crate) fn classify_receipt_submission(
+    outcome: Result<(), ClientError>,
+) -> Result<ReceiptSubmission, ClientError> {
+    match outcome {
+        Ok(()) => Ok(ReceiptSubmission::Accepted),
+        Err(error @ ClientError::RunRejected(_))
+            if error.code() == "ledger_event_kind_unavailable" =>
+        {
+            Ok(ReceiptSubmission::Retry)
+        }
+        Err(error)
+            if delivery_refused(&error)
+                || (matches!(error, ClientError::RunRejected(_))
+                    && matches!(
+                        error.code(),
+                        "delivery_receipt_evidence_invalid" | "ledger_command_conflict"
+                    )) =>
+        {
+            Ok(ReceiptSubmission::Rejected(error))
+        }
+        Err(error) => Err(error),
+    }
+}
+
 async fn forward_receipts(
     stop: &Notify,
     receipts: &HookReceiptQueue,
@@ -874,28 +906,16 @@ async fn forward_receipts(
         #[cfg(unix)]
         let command_id = request.command_id.clone();
         let outcome = submit(request).await;
-        let rejected = match outcome {
-            Err(error @ ClientError::RunRejected(_))
-                if error.code() == "ledger_event_kind_unavailable" =>
-            {
+        let rejected = match classify_receipt_submission(outcome)? {
+            ReceiptSubmission::Retry => {
                 receipts.pending.lock().expect("hook Receipt queue")[index].defer(Instant::now());
                 continue;
             }
-            Err(error)
-                if delivery_refused(&error)
-                    || (matches!(error, ClientError::RunRejected(_))
-                        && matches!(
-                            error.code(),
-                            "delivery_receipt_evidence_invalid" | "ledger_command_conflict"
-                        )) =>
-            {
+            ReceiptSubmission::Rejected(error) => {
                 eprintln!("Hook receipt rejected: {error}");
                 true
             }
-            result => {
-                result?;
-                false
-            }
+            ReceiptSubmission::Accepted => false,
         };
         #[cfg(unix)]
         if let Some(store) = receipts.store.lock().expect("hook Receipt store").as_ref() {

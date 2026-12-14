@@ -36,13 +36,15 @@ pub use azami_protocol::azami::v1::{
     SeatingRecoveryAction, StartRunRequest, StartRunResponse, SubmitReportRequest,
     SubmitReportResponse, WorkerHandshake, WorkerResources,
     report_observations_request::Report as WorkerObservationReport, seating_change,
+    worker_retirement::Action as WorkerRetirementAction,
 };
 use azami_protocol::azami::v1::{
     BeginDeliveryInputRequest, EnrollRequest, EnrollmentScope, EnrollmentServiceClient,
     ExchangeMemberCredentialRequest, FormationServiceClient, HandshakeRequest, HandshakeResponse,
     HandshakeServiceClient, PeerCompatibility, ReportObservationsRequest,
-    SubscribeDeliveriesRequest, WorkerHeartbeatRequest, WorkerServiceClient, enroll_response,
-    handshake_response::Outcome, report_observations_response,
+    RetireWorkerGenerationRequest, SubscribeDeliveriesRequest, WorkerHeartbeatRequest,
+    WorkerRetirement, WorkerServiceClient, enroll_response, handshake_response::Outcome,
+    report_observations_response,
 };
 pub use azami_protocol::azami::v1::{
     MemberStatusObservation, MemberStatusSeat, OpenTaskStatus, RunMemberOverview, RunMemberStatus,
@@ -56,6 +58,7 @@ use azami_protocol::{
     WORKER_DELIVERY_INPUT_CAPABILITY, WORKER_DELIVERY_OFFERS_CAPABILITY,
     WORKER_DELIVERY_PAYLOAD_SIZE_CAPABILITY, WORKER_DELIVERY_RECEIPTS_CAPABILITY,
     WORKER_DELIVERY_REOFFER_CAPABILITY, WORKER_OBSERVATIONS_CAPABILITY,
+    WORKER_RETIREMENT_CAPABILITY,
 };
 use base64::{
     Engine as _,
@@ -544,6 +547,7 @@ pub struct ConnectedWorker {
     delivery_offers_supported: bool,
     delivery_payload_size_supported: bool,
     delivery_recovery_supported: bool,
+    retirement_supported: bool,
     client: WorkerServiceClient<OriginTransport>,
     delivery_transport: OriginTransport,
     bearer: HeaderValue,
@@ -703,6 +707,46 @@ impl ConnectedWorker {
         .await
         .map_err(|_| ClientError::DeadlineExceeded)?
         .map_err(worker_rpc_error)?;
+        Ok(())
+    }
+
+    /// Negotiate reservation quiescence on this authenticated generation.
+    ///
+    /// # Errors
+    /// Refuses peers that cannot acknowledge the exact requested action.
+    pub async fn retire_delivery_generation(
+        &self,
+        transition_id: &str,
+        action: WorkerRetirementAction,
+    ) -> Result<(), ClientError> {
+        if !self.retirement_supported {
+            return Err(ClientError::ProtocolIncompatible);
+        }
+        let retirement = WorkerRetirement {
+            action: action.into(),
+            transition_id: transition_id.to_owned(),
+            ..Default::default()
+        };
+        let deadline = deadline_after(self.unary_budget)?;
+        let options = call_options(&self.bearer, deadline)?;
+        let response = timeout_at(
+            deadline,
+            self.client.retire_worker_generation_with_options(
+                RetireWorkerGenerationRequest {
+                    connection_generation: self.generation.clone(),
+                    retirement: retirement.clone().into(),
+                    ..Default::default()
+                },
+                options,
+            ),
+        )
+        .await
+        .map_err(|_| ClientError::DeadlineExceeded)?
+        .map_err(worker_rpc_error)?
+        .into_owned();
+        if response.retirement.as_option() != Some(&retirement) {
+            return Err(ClientError::ProtocolIncompatible);
+        }
         Ok(())
     }
 
@@ -1305,6 +1349,7 @@ impl Client {
         if self.delivery_offers && suspend_aware_now().is_some() {
             optional.push(WORKER_DELIVERY_INPUT_CAPABILITY);
             optional.push(WORKER_DELIVERY_REOFFER_CAPABILITY);
+            optional.push(WORKER_RETIREMENT_CAPABILITY);
             optional.push(azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY);
             optional.push(azami_protocol::WORKER_CANCELLATION_NOTICE_CAPABILITY);
             optional.push(WORKER_DELIVERY_PAYLOAD_SIZE_CAPABILITY);
@@ -1367,6 +1412,12 @@ impl Client {
                     .capabilities
                     .iter()
                     .any(|capability| capability == WORKER_DELIVERY_OFFERS_CAPABILITY),
+            retirement_supported: optional_capabilities.contains(&WORKER_RETIREMENT_CAPABILITY)
+                && response
+                    .peer
+                    .capabilities
+                    .iter()
+                    .any(|cap| cap == WORKER_RETIREMENT_CAPABILITY),
             delivery_recovery_supported: optional_capabilities
                 .contains(&azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY)
                 && response.peer.capabilities.iter().any(|capability| {
