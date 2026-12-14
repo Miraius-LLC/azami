@@ -75,10 +75,20 @@ work and confirm that the shipping workflow works in practice.
   display-only guide can ship independently without advertising unavailable
   commands; representative fresh Codex/Claude Code checks cover actual
   results rather than example text, blockers, and unavailable reporting.
-- [ ] Show that a foreground Worker is running. Close when `azami worker`
+- [ ] Show that a foreground Worker is running: [show-worker-running](openspec/changes/show-worker-running/proposal.md).
+  Close when `azami worker`
   reports on a terminal that it is connected and must stay open, reports
   a lost and restored connection, and keeps its diagnostic log events
   unchanged.
+- [ ] Isolate Worker diagnostic writes from transport progress. Synchronous stderr
+  writes can stall Delivery, heartbeat, reconnect, and shutdown when a terminal
+  or pipe stops draining, a filesystem stalls, or another writer holds stderr's
+  lock. A local service log file avoids reader backpressure but not stalled I/O.
+  Close when a bounded diagnostic path defines overflow and failure behavior,
+  preserves diagnostic content/schema and ordering under normal operation, and
+  disposable blocked-sink tests prove transport progress and bounded shutdown
+  without waiting indefinitely for the writer. Keep optional foreground notices
+  separate from this follow-up.
 - [ ] Start the Worker automatically on Linux and macOS. Close when a user
   can install, check, and remove a per-user systemd unit or launchd agent
   with Azami, the Worker reconnects after a login or restart without

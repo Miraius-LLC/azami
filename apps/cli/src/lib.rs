@@ -10,6 +10,7 @@ mod hook_settings;
 mod output;
 mod presentation;
 mod seating_target;
+mod worker_running;
 
 use std::{
     ffi::{OsStr, OsString},
@@ -29,6 +30,9 @@ pub use formation::{
 };
 pub use hook_settings::HookSettingsResult;
 pub use output::{SuccessReport, write_json};
+pub use worker_running::{
+    WorkerDisplay, WorkerDisplayEvent, WorkerNotice, worker_notices_enabled, write_worker_notice,
+};
 
 const JSON_OPTION: &str = "json";
 const HOOK_RECEIPT_COMMAND: &str = "hook-receipt";

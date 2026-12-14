@@ -253,3 +253,10 @@ cli-error-seating-plan-conflict = The seating changes conflict. Revise and confi
 cli-error-member-has-open-assignments = Resolve the Member's open Assignments before vacating the seat.
 cli-error-handover-set-changed = The Assignments to hand over changed. Refresh and confirm the seating plan.
 cli-error-coordinator-role-required = Keep the Coordinator Role occupied in the seating plan.
+
+cli-worker-connected = Worker connected and running.
+cli-worker-waiting = Worker is not connected yet. Retrying automatically.
+cli-worker-interrupted = Worker connection interrupted. Waiting for a stable connection.
+cli-worker-restored = Worker connection restored and running.
+cli-worker-stopping = Stopping Worker...
+cli-worker-keep-open = { " " }Keep this terminal open. Press Ctrl+C to stop.

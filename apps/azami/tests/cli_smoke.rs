@@ -1985,6 +1985,8 @@ async fn report_retry_diagnostic_requires_the_original_stdin() {
 }
 
 mod worker_connection {
+    #[cfg(unix)]
+    mod running;
 
     use std::{net::TcpListener, path::PathBuf, time::Duration};
 

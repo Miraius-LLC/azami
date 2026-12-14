@@ -29,6 +29,24 @@ use tokio::{
     time::{Instant, MissedTickBehavior, interval_at, sleep, sleep_until},
 };
 
+/// Value-free transitions for optional foreground presentation.
+///
+/// Observers run synchronously and must return promptly; they must not alter
+/// transport work or propagate optional output errors. Initialized transitions
+/// follow subscription opening AND local receipt/observation initialization.
+/// InitialWaiting occurs at most once; Interrupted/Restored describe actual
+/// connections, not retry attempts. Stopping precedes draining; there is no
+/// stopped-completion event. Failed is terminal, including intake/drain errors.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WorkerLifecycle {
+    InitialWaiting,
+    Connected,
+    Interrupted,
+    Restored,
+    Stopping,
+    Failed,
+}
+
 /// Connect and reconnect the same enrolled Worker until shutdown or a terminal failure.
 ///
 /// The delivery handler owns one admitted delivery. On shutdown or disconnect
@@ -57,7 +75,7 @@ pub async fn run_connection_with_host(
         timing,
         host,
         shutdown,
-        on_connected,
+        (on_connected, |_| {}),
         async |_, _, offer| deliver(offer).await,
         (
             false,
@@ -105,7 +123,7 @@ pub async fn run_connection_with_input_gate_and_receipts(
         timing,
         host,
         shutdown,
-        on_connected,
+        (on_connected, |_| {}),
         async |_, gate, offer| deliver(gate, offer).await,
         (
             true,
@@ -124,6 +142,26 @@ pub async fn run_connection_with_worker_and_receipts(
     host: Option<Box<dyn WorkerHost>>,
     shutdown: impl Future<Output = ()>,
     deliver: impl AsyncFnMut(&ConnectedWorker, &DeliveryInputGate, Delivery) -> Result<(), ClientError>,
+    receive_receipt: impl AsyncFnMut() -> Result<RecordDeliveryReceiptRequest, ClientError>,
+) -> Result<(), ClientError> {
+    run_connection_with_worker_and_receipts_observed(
+        client,
+        timing,
+        host,
+        (shutdown, |_| {}),
+        deliver,
+        receive_receipt,
+    )
+    .await
+}
+
+/// Observe lifecycle transitions while supervising in-memory hook Receipts.
+pub async fn run_connection_with_worker_and_receipts_observed(
+    client: &Client,
+    timing: WorkerTiming,
+    host: Option<Box<dyn WorkerHost>>,
+    (shutdown, observe): (impl Future<Output = ()>, impl Fn(WorkerLifecycle)),
+    deliver: impl AsyncFnMut(&ConnectedWorker, &DeliveryInputGate, Delivery) -> Result<(), ClientError>,
     mut receive_receipt: impl AsyncFnMut() -> Result<RecordDeliveryReceiptRequest, ClientError>,
 ) -> Result<(), ClientError> {
     run_connection_inner(
@@ -131,7 +169,7 @@ pub async fn run_connection_with_worker_and_receipts(
         timing,
         host,
         shutdown,
-        |_| {},
+        (|_| {}, observe),
         deliver,
         (
             true,
@@ -154,13 +192,37 @@ pub async fn run_connection_with_persistent_receipts(
     deliver: impl AsyncFnMut(&ConnectedWorker, &DeliveryInputGate, Delivery) -> Result<(), ClientError>,
     receive_receipt: impl AsyncFnMut() -> Result<ReceiptIntake, ClientError>,
 ) -> Result<(), ClientError> {
-    let receipts = HookReceiptQueue::from_store(store)?;
+    run_connection_with_persistent_receipts_observed(
+        client,
+        store,
+        timing,
+        host,
+        (shutdown, |_| {}),
+        deliver,
+        receive_receipt,
+    )
+    .await
+}
+
+/// Observe lifecycle transitions on the persistent-receipt production path.
+#[cfg(unix)]
+pub async fn run_connection_with_persistent_receipts_observed(
+    client: &Client,
+    store: ReceiptStore,
+    timing: WorkerTiming,
+    host: Option<Box<dyn WorkerHost>>,
+    (shutdown, observe): (impl Future<Output = ()>, impl Fn(WorkerLifecycle)),
+    deliver: impl AsyncFnMut(&ConnectedWorker, &DeliveryInputGate, Delivery) -> Result<(), ClientError>,
+    receive_receipt: impl AsyncFnMut() -> Result<ReceiptIntake, ClientError>,
+) -> Result<(), ClientError> {
+    let receipts =
+        HookReceiptQueue::from_store(store).inspect_err(|_| observe(WorkerLifecycle::Failed))?;
     run_connection_inner(
         client,
         timing,
         host,
         shutdown,
-        |_| {},
+        (|_| {}, observe),
         deliver,
         (true, receive_receipt, log_shutdown_diagnostic, receipts),
     )
@@ -172,7 +234,7 @@ async fn run_connection_inner(
     timing: WorkerTiming,
     host: Option<Box<dyn WorkerHost>>,
     shutdown: impl Future<Output = ()>,
-    on_connected: impl FnMut(&ConnectedWorker),
+    (on_connected, observe): (impl FnMut(&ConnectedWorker), impl Fn(WorkerLifecycle)),
     deliver: impl AsyncFnMut(&ConnectedWorker, &DeliveryInputGate, Delivery) -> Result<(), ClientError>,
     (input_gate_enabled, receive_receipt, report_shutdown, receipts): (
         bool,
@@ -186,6 +248,7 @@ async fn run_connection_inner(
     let shutdown = async {
         shutdown.await;
         stopping = true;
+        observe(WorkerLifecycle::Stopping);
         stop_intake.notify_one();
     };
     let intake = async {
@@ -198,12 +261,15 @@ async fn run_connection_inner(
     let result = tokio::select! {
         biased;
         result = run_connections(
-            client, timing, host, shutdown, on_connected, deliver, (input_gate_enabled, &receipts),
+            client, timing, host, shutdown, (on_connected, &observe), deliver, (input_gate_enabled, &receipts),
         ) => result,
         result = intake => result,
     };
     if stopping && let Some(diagnostic) = receipts.shutdown_diagnostic() {
         report_shutdown(diagnostic);
+    }
+    if result.is_err() {
+        observe(WorkerLifecycle::Failed);
     }
     result
 }
@@ -251,7 +317,7 @@ async fn run_connections(
     timing: WorkerTiming,
     mut host: Option<Box<dyn WorkerHost>>,
     shutdown: impl Future<Output = ()>,
-    mut on_connected: impl FnMut(&ConnectedWorker),
+    (mut on_connected, observe): (impl FnMut(&ConnectedWorker), impl Fn(WorkerLifecycle)),
     mut deliver: impl AsyncFnMut(
         &ConnectedWorker,
         &DeliveryInputGate,
@@ -260,6 +326,8 @@ async fn run_connections(
     (input_gate_enabled, receipts): (bool, &HookReceiptQueue),
 ) -> Result<(), ClientError> {
     tokio::pin!(shutdown);
+    let mut connected_once = false;
+    let mut initial_wait_notified = false;
     let mut reports: Option<ObservationReports> = None;
     let mut delay = timing.reconnect_initial_delay;
     let mut outage: Option<Outage> = None;
@@ -278,6 +346,7 @@ async fn run_connections(
     };
 
     loop {
+        let mut lifecycle_loss = false;
         let attempt = async {
             let reports_observations = host.is_some() || reports.is_some();
             let worker = if input_gate_enabled {
@@ -323,6 +392,12 @@ async fn run_connections(
                         disconnected_ms: outage.started_at.elapsed().as_millis(),
                     });
                 }
+                observe(if connected_once {
+                    WorkerLifecycle::Restored
+                } else {
+                    WorkerLifecycle::Connected
+                });
+                connected_once = true;
                 on_connected(&worker);
                 let mut renewed = false;
                 let result = serve_connection(
@@ -341,6 +416,7 @@ async fn run_connections(
                 match result {
                     ConnectionEnd::Stopped(result) => return result,
                     ConnectionEnd::Disconnected(failure) => {
+                        lifecycle_loss = true;
                         outage = Some(Outage {
                             started_at: Instant::now(),
                             attempts: 0,
@@ -356,6 +432,16 @@ async fn run_connections(
         };
         if !should_reconnect(failure) {
             return Err(failure);
+        }
+        if outage.is_some() {
+            // Only a just-lost initialized connection creates an interruption.
+            // Later failed attempts retain the same outage without new notices.
+            if lifecycle_loss {
+                observe(WorkerLifecycle::Interrupted);
+            }
+        } else if !initial_wait_notified {
+            observe(WorkerLifecycle::InitialWaiting);
+            initial_wait_notified = true;
         }
         let backoff = reconnect_wait(delay, timing.reconnect_max_delay);
         tokio::select! {

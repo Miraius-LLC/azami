@@ -253,3 +253,10 @@ cli-error-seating-plan-conflict = 配席の変更が互いに競合していま�
 cli-error-member-has-open-assignments = 席を空ける前に、Member の未完了の Assignment に対処してください。
 cli-error-handover-set-changed = 引き継ぐ Assignment が変わりました。配席案を更新して確認してください。
 cli-error-coordinator-role-required = 配席案では Coordinator Role に担当者を置いてください。
+
+cli-worker-connected = Worker が接続し、稼働しています。
+cli-worker-waiting = Worker はまだ接続できていません。自動で再試行します。
+cli-worker-interrupted = Worker の接続が途切れました。安定した接続を待っています。
+cli-worker-restored = Worker の接続が復旧しました。稼働中です。
+cli-worker-stopping = Worker を停止しています…
+cli-worker-keep-open = この端末を開いたままにしてください。停止するには Ctrl+C を押してください。

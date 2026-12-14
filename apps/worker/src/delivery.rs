@@ -3081,7 +3081,10 @@ pub mod hook_receipts {
     pub(crate) const MAX_PENDING_RECEIPTS: usize = 64;
 
     pub(crate) const DURABLE_ACK: &[u8] = b"saved\n";
-    pub use crate::connection::{ReceiptIntake, run_connection_with_persistent_receipts};
+    pub use crate::connection::{
+        ReceiptIntake, run_connection_with_persistent_receipts,
+        run_connection_with_persistent_receipts_observed,
+    };
 
     /// The private, persistent queue for one Worker server origin.
     pub struct ReceiptStore {
