@@ -42,9 +42,10 @@ This is planned after v0.0.2. See the
 [quota notice decision](../experiments/decisions/worker-message-delivery.md#quota-notices-after-v002)
 for scope and evidence rules.
 
-The planned notice would expose the Member's blocked state through status
-or inbox. When a provider supplies a resume time, the design retains
-the original display text and an absolute timestamp when resolvable.
+The planned notice would expose the Member's blocked state through
+`azami team show` or `azami task list`. When a provider supplies a resume time,
+the design retains the original display text and an absolute timestamp when
+resolvable.
 
 ## CLI, skills, and MCP
 
@@ -132,10 +133,10 @@ Delivery in the pane or choose a different inbound policy for that
 Claude Code session.
 [Claude Code inbound messaging controls](https://code.claude.com/docs/en/cross-session-messaging#control-inbound-messages)
 
-| Inbound policy for a bypass pane | Claude Code pane | Azami status, inbox, and Receipts |
+| Inbound policy for a bypass pane | Claude Code pane | `azami team show`, `azami task list`, and Receipts |
 | --- | --- | --- |
 | Default, with approval for each Delivery | An approval dialog holds the original message. Approve it once while it is visible. Claude Code drops it when the dialog expires, after five minutes by default. | The Delivery can stay pending with approval guidance while no Receipt is available. Approval can produce a matching `turn_started` Receipt. A message discarded before it reaches Claude produces no such Receipt. |
-| User-selected `crossSessionInbound: accept` | An eligible inbound message reaches Claude without the approval dialog. | A Delivery can still appear pending until its Receipt arrives. For a test Delivery, check the pane for the absence of an approval dialog, then check status or inbox for one matching `turn_started` Receipt and for the pending guidance to clear. |
+| User-selected `crossSessionInbound: accept` | An eligible inbound message reaches Claude without the approval dialog. | A Delivery can still appear pending until its Receipt arrives. For a test Delivery, check the pane for the absence of an approval dialog, then use `azami team show` or `azami task list` to verify a matching `turn_started` Receipt and that the pending guidance cleared. |
 
 Check `azami team show` or the coordinator's `azami task list` for Receipts
 for that Delivery. A socket write leaves the handoff outcome unknown
@@ -294,14 +295,16 @@ Use `azami team show --team <team> --json` or the corresponding
 `azami task list --team <team> --json` to inspect `delivery_recovery`.
 Waiting, retrying, recovered, blocked and uncertain are distinct. The original
 `deferred_deliveries` count is historical; current recovery counts are separate.
-A recorded handoff does not imply a turn-start Receipt. Inbox preserves the
-original deferrals and later state changes. Follow its pagination cursor for
-all notices; status indicates when recovery details exceed its summary limit.
+A recorded handoff does not imply a turn-start Receipt. The Task list preserves
+the original deferrals and later state changes. Follow its pagination cursor for
+all notices. Team status JSON sets `recovery_details_in_task_list` when recovery
+details exceed its summary limit.
 
 A payload that is too large, an invalid original frame or a changed conversation
-blocks automatic recovery. Inspect the cause and use the existing Task in inbox
-when appropriate; report progress promptly if continuing manually so recovery
-stops before another input admission. Already admitted input cannot be recalled.
+blocks automatic recovery. Inspect the cause and use the existing Task in
+`azami task list` when appropriate. Report progress promptly if continuing
+manually so recovery stops before another input admission. Already admitted
+input cannot be recalled.
 An unknown input outcome remains unconfirmed: do not resend or switch routes
 because a Receipt is absent. Existing approval/reconciliation guidance applies.
 
