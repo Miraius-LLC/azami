@@ -26,9 +26,9 @@ Herdr pane on the same machine.
 
 ## One Formation across many machines
 
-Seat agents on several machines in one Formation Run. A coordinator can
+Seat agents on several machines in one Formation Team. A coordinator can
 assign work to Members on other machines and read their Reports from the
-same Run. A single central Azami server keeps the Run Ledger. To add a
+same Team. A single central Azami server keeps the Team Ledger. To add a
 machine, enroll and connect a Worker. Each Worker delivers Messages to
 agent panes on its own machine.
 
@@ -39,7 +39,7 @@ In a [live Formation across two machines](docs/experiments/formation/live-format
 a coordinator assigned work to two Members, including Codex on the other
 machine, and read both Reports after replacing the server. Readiness
 returned 9.00 seconds after the stop request, including backup. All
-18 Events and 29 Ledger rows compared for the Run matched across the
+18 Events and 29 Ledger rows compared for the Team matched across the
 switch. Both Workers reconnected without intervention in that trial and
 in a [separate VM reboot trial](docs/release/v0-0-2.md#live-vm-acceptance).
 
@@ -52,7 +52,7 @@ or production environments, or divide a large project across machines.
 
 ## How a Formation works
 
-A Run is one execution of a Formation. Its coordinator is a Member seated
+A Team is one execution of a Formation. Its coordinator is a Member seated
 in the Role that assigns work and receives reports.
 
 On each machine, the Worker observes the agent sessions in Herdr panes.
@@ -64,7 +64,7 @@ for live Receipt and recovery evidence.
 <img src="./docs/assets/readme/worker-machine-light.svg#gh-light-mode-only" alt="A Worker observes Herdr panes containing Claude Code and Codex Members and delivers Messages to eligible sessions. Agent hooks return turn-start evidence to the Worker." width="840">
 <img src="./docs/assets/readme/worker-machine-dark.svg#gh-dark-mode-only" alt="A Worker observes Herdr panes containing Claude Code and Codex Members and delivers Messages to eligible sessions. Agent hooks return turn-start evidence to the Worker." width="840">
 
-The server replays recorded Run Events to recover the Run's history after
+The server replays recorded Team Events to recover the Team's history after
 a restart. CI exercises both Ledger backends. See the
 [v0.0.2 release record](docs/release/v0-0-2.md#second-machine-acceptance-status)
 for direct TLS acceptance by database and placement.
@@ -93,15 +93,17 @@ id = "lead"
 
 ## Quick start
 
-These instructions use the v0.0.3 command forms, which replace the old
-forms without aliases. For an installed v0.0.2 release, follow the
+These instructions target the Stage 1 Team CLI cutover, integrated with its
+matching executable. Earlier `0.0.3-dev` builds also use different commands;
+check the embedded commit and `azami team create --help` before proceeding.
+Follow the [upgrade guide](docs/operations/upgrade-v0-0-3.md) for an existing deployment. For an installed v0.0.2 release, follow the
 [v0.0.2 guide](https://github.com/Miraius-LLC/azami/blob/v0.0.2/docs/getting-started.md).
 
 1. [Check the prerequisites](docs/getting-started.md#before-you-start),
    then [install Azami](docs/getting-started.md#install-azami) from a release
    archive or build it from source.
 2. [Start a local server and connect a Worker](docs/getting-started.md#start-a-local-server).
-   Then [start a Formation Run](docs/getting-started.md#start-a-formation-run)
+   Then [create a Team](docs/getting-started.md#create-a-team)
    with an agent in a Herdr pane.
    Claude Code panes in bypass permissions mode require approval for each Delivery by default. See [Claude Code Delivery options](docs/architecture/agent-and-shell-integration.md#claude-code-native-delivery-approval).
 3. Set up [Worker automatic startup](docs/getting-started.md#start-the-worker-automatically),

@@ -1,6 +1,6 @@
 title = "Shared Ledger, local Workers"
-description = "A central Azami server keeps the Run Ledger. A coordinator pane and multiple Member panes sit on separate machines, with a Worker delivering to local panes on each machine."
-caption = "Each Worker delivers to its local panes. Members report through the shared Run."
+description = "A central Azami server keeps the Team Ledger. A coordinator pane and multiple Member panes sit on separate machines, with a Worker delivering to local panes on each machine."
+caption = "Each Worker delivers to its local panes. Members report through the shared Team."
 
 [diagram]
 kind = "hub"

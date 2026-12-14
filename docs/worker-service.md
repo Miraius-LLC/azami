@@ -1,5 +1,10 @@
 # Start a Worker at macOS login
 
+The Stage 1 Team CLI leaves these setup commands unchanged. Find human
+operations with `azami help setup`. For a coordinated CLI/Worker/server update
+from an earlier development build, use the [upgrade procedure](operations/upgrade-v0-0-3.md);
+finish unresolved writes with the original CLI before replacing it.
+
 The unreleased macOS Worker commands manage one LaunchAgent for your user.
 Enroll the Worker and start Herdr first, following
 [getting started](getting-started.md#enroll-and-start-a-worker). For Linux, see [the systemd Worker guide](worker-service-linux.md). Server

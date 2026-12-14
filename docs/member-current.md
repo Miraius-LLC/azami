@@ -1,54 +1,48 @@
-# Discover your Member seat
+# Discover your Member seats
 
-From a seated agent pane, run `azami member current` without Run or Member
-arguments. The command verifies the selected local pane through the enrolled
-Worker and returns active seats sorted by Run ID and Member ID. It does not
-need an Operator token, create credentials, or change seating.
-
-- No seats: ask the Operator or coordinator to seat this agent, then retry
-  `azami member current`. A verified empty result succeeds with exit 0.
-- One seat: use the printed `azami run status --run … --as-member …` command.
-- Multiple seats: choose the intended Run and Member explicitly. No seat is
-  selected automatically.
-
-After selecting a seat, ordinary Members can read their inbox:
+From an agent pane, run `azami member show`. The local Worker verifies that
+pane and returns its active seats, sorted by Team and Member ID. No Operator
+token is needed. Zero seats is a successful empty list with seating guidance;
+multiple seats are shown separately, never silently selected. Verification
+failure is a typed failure, not an empty successful result.
 
 ```sh
-azami inbox --run '[RUN ID]' --as-member '[MEMBER ID]'
+azami member show
+azami --json member show
+azami team show --team 'run:example'
+azami task list --team 'run:example'
 ```
 
-Replace the placeholders with the selected seat's IDs. Coordinators can
-continue with `azami task --help` to choose the appropriate Task operation;
-use that same Run and Member when the operation requires selectors.
+Replace example IDs with the returned immutable IDs. Existing `run:` values
+remain Team IDs. Ended Teams and raw sessions are not included in discovery.
+Public JSON uses `team_id`, not the frozen wire/storage spelling. Do not treat
+an ID prefix as a command name or rewrite it.
 
-Use `azami --json member current` for `result.seats`. Each seat has `run_id`,
-`member_id`, `role`, and `next_commands`. Empty results have English `guidance`
-and a result-level recheck command; nonempty results have null guidance and
-an empty result-level command list. Terminal guidance follows `--lang`.
+Member authority is the default. `--team` narrows verified own seats; `--member`
+selects a target person, never the caller's authority. For example,
+`azami member show coordinator --team 'run:example'` reads the own-Team
+coordinator's metadata. It does not send a message. Ordinary Members cannot
+inspect another Member's private work or another Team's roster.
 
-A failed verification returns the existing typed connection failure, never
-an empty successful list. Follow its recovery guidance; do not seek or copy
-Operator tokens. An older server without discovery support returns
-`client_protocol_incompatible` and `azami --version` guidance.
+Writes need exactly one verified acting seat. With several seats, use `--team`
+to select the intended Team before writing. Reads that support multiple own
+contexts label each result or scoped failure; they do not claim completeness
+when a context fails. Continue a paginated read with an explicit Team and its
+own cursor. `team list` and `pane list` reject `--team`; their scope is the
+union of authorized contexts, optionally filtered by immutable `--machine` ID.
 
-Member-mode inbox, report and task create/close/reports/wait may omit both
-selectors when exactly one active seat is verified. A partial `--run` or
-`--as-member` is filled only when it matches exactly one verified seat. For
-example, a coordinator in two Runs can use `azami inbox --run '[RUN ID]'`
-when that Run identifies one seat. Otherwise use `member current` and supply
-both selectors. No matching seat or multiple matches stop before dispatch.
+Only `task write` and `task read` can infer a Task: it must be the one open Task
+currently assigned to the actor in one unambiguous context. Coordinator-authored
+Tasks assigned to colleagues do not count. `task wait`, `task close` and
+`task cancel` require explicit Task IDs; `team close` requires a Team ID.
+Use explicit IDs for continuing work because the set of active seats can change.
 
-Dual-authority `run status` and `task cancel` keep the Operator default.
-Use `--as-member` without a value to explicitly request seat discovery, or
-provide its Member ID. Missing or rejected Operator credentials never select
-a Member instead. Success JSON includes `actor.mode`, `actor.run_id` and
-`actor.member_id`; terminal output names the selected Member and Run. Failure
-JSON includes the selected IDs and `actor.selection: "selected"`; selection does
-not imply write authorization. Before selection succeeds, only the mode is shown.
-A rejected operation does not claim that its requested seat was authorized.
+Operator-capable operations require explicit `--operator` to use Operator
+credentials. There is no fallback between Member and Operator modes. The
+Operator has no own seat and must supply scoped targets. Selection is not
+write permission: the server rechecks authority at the write boundary.
 
-This is a point-in-time read. Later commands verify their own authority. Discovery trusts the existing Worker/OS-user
-boundary; selecting another real pane of the same trusted OS user is not
-process isolation. Ended Runs and raw session IDs are not displayed.
-
-If you have seats in two Runs and one ends, a write with all selectors omitted targets the remaining Run; use `--run` for continuing work.
+Discovery trusts the Worker/OS-user boundary; it is not process isolation.
+If verification fails, follow the Worker/binding guidance rather than asking
+for an Operator token. No discovery operation creates credentials or changes
+seating. See [seated Team operations](seated-run-commands.md).

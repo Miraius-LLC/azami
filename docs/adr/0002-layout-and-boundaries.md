@@ -92,13 +92,13 @@ decisions and durable Formation state.
 
 ### CLI and picker
 
-The CLI command handlers use the server's projections and Run commands
+The CLI command handlers use the server's projections and Team commands
 through the shared client. The planned picker uses the same boundary. Command handlers own arguments and
 terminal output. The picker owns its editable draft, keyboard input, and
 confirmation. The design provides a CLI entry point for the picker. Each
 uses shared client operations directly, without importing the other's
 handlers or view resolution. The server decides whether a submitted
-command can update a Run.
+command can update a Team.
 
 ### Configuration consumers
 
@@ -106,7 +106,7 @@ The resolver checks settings against their schema and applies precedence
 and locks. It returns values with their origins. The consuming operation
 decides whether those values and the current facts allow work to proceed.
 For example, verification decides whether a required full-suite entry
-point is available from the repository. Run commands own authorization
+point is available from the repository. Team commands own authorization
 and use the application and domain to apply state transitions.
 
 ### Workspace dependency rules

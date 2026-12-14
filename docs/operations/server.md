@@ -1,10 +1,15 @@
 # Server deployment
 
+The Stage 1 Team CLI leaves these setup commands unchanged. Find human
+operations with `azami help setup`. For a coordinated CLI/Worker/server update
+from an earlier development build, use the [upgrade procedure](upgrade-v0-0-3.md);
+finish unresolved writes with the original CLI before replacing it.
+
 Command examples use v0.0.3. For a v0.0.2 executable or container image,
 use the [v0.0.2 operations guide](https://github.com/Miraius-LLC/azami/blob/v0.0.2/docs/operations/server.md).
 Use deployment files from the same version as the executable.
 
-For a first Run with SQLite, follow [Getting started](../getting-started.md).
+For a first Team with SQLite, follow [Getting started](../getting-started.md).
 Use this guide to start the server with PostgreSQL, connect a Worker over
 HTTPS, or deploy a container on a Linux host.
 
@@ -540,7 +545,7 @@ docker exec "$container_name" azami server check-ready
 3. Check container readiness and authenticated Operator access, then
    [check Worker recovery](#replace-the-server) with existing Worker
    state. See the [live replacement evidence](../experiments/formation/live-formation-with-server-replacement.md#server-replacement)
-   for an example of checking Run recovery.
+   for an example of checking Team recovery.
 4. If the replacement fails, capture its logs and stop it. Before
    restarting the previous binary, verify that it can read the current
    Ledger's schema and stored events. For a return to v0.0.1, follow the
@@ -603,5 +608,5 @@ the running binary even if the executable on disk is later replaced.
 Another invocation of `azami --version`, including inside the container,
 describes that newly invoked executable, not an already running process.
 If the matching startup record is absent, the running build is **unknown**;
-no restart or remote lookup is implied. This does not change Run status,
+no restart or remote lookup is implied. This does not change Team status,
 wire versions, or Ledger compatibility.

@@ -1,7 +1,8 @@
-# Upgrade from v0.0.2 to the v0.0.3 command set
+# Upgrade to the Stage 1 Team CLI
 
-This is the coordinated cutover for the Task rename and noun-based CLI,
-including a develop build after those changes land. Update server, Workers,
+This is the coordinated cutover from v0.0.2 or a pre-cutover 0.0.3-dev
+build to the Stage 1 Team CLI. Package version alone does not distinguish
+these development builds; verify the approved full commit and command help. Update server, Workers,
 and CLI together. A client build does not replace a remote server.
 The client machine below hosts the CLI, Worker and agent panes; repeat
 client steps on every such machine. On a single host, keep the same order.
@@ -30,7 +31,10 @@ candidate='[absolute path to staged azami]'
 "$candidate" --version
 "$candidate" server start --help
 "$candidate" worker start --help
-"$candidate" task create --help
+"$candidate" team create --help
+"$candidate" task write --help
+"$candidate" member add --help
+"$candidate" help setup
 ```
 
 Check the full commit and clean source state against the approved candidate
@@ -39,23 +43,35 @@ checksum/provenance instead. `0.0.3-dev` alone is insufficient. Do not continue
 if the candidate lacks these commands. Keep the old executable outside the
 installation path so replacing it cannot overwrite the rollback copy.
 
-## 2. Resolve unknown creations on the client machines
+## 2. Resolve old operations before changing the CLI
 
-Pause new work. Before upgrading, use the original v0.0.2 toolchain:
+Pause new writes. Use the **old executable** and its existing credential flow
+for these pre-upgrade inspections, not the new Stage 1 candidate:
 
-```sh
-azami status --run 'RUN_ID'
-azami assign reports 'ASSIGNMENT_ID' --run 'RUN_ID' --as-member 'COORDINATOR_ID'
-```
+| Installed old generation | Read commands in that old CLI |
+| --- | --- |
+| v0.0.2 | `azami status --run RUN_ID`; `azami assign reports TASK_ID --run RUN_ID --as-member MEMBER_ID` |
+| Pre-cutover 0.0.3-dev | `azami run status --run RUN_ID`; `azami task reports TASK_ID --run RUN_ID --as-member MEMBER_ID`; `azami member current` |
 
-Replace these ID placeholders with the original recorded IDs. Empty reports
-do not prove creation failed. Resolve every unknown Run or Task creation
-using the original command ID, original input and original toolchain, following
-its failure guidance. Never mint another command ID or recreate work to
-bypass uncertainty. If the original identity cannot be recovered, stop and
-investigate. **Do not edit the Formation file until these outcomes are resolved.**
-Changing its raw bytes changes Run-start intent even when its meaning looks
-unchanged. Closing every Task is not a prerequisite for storage compatibility.
+Use that binary's help and recorded failure guidance if its development commit
+predates one of these operations. These old spellings are only for finishing
+old work; the Stage 1 CLI does not accept or redirect them.
+
+Resolve every uncertain creation, report or membership operation with the
+original CLI, command ID, actor, input and ordered selections **before** replacing
+it. New syntax uses a new intent version and cannot replay an old CLI command ID.
+Empty reports do not prove creation failed. Never create a new ID to bypass an
+unknown outcome. Retain the old executable until all such outcomes are resolved;
+if resolution is blocked, stop the cutover.
+
+Audit active Member IDs named `self` or `coordinator`: these are reserved selector
+words in Stage 1. Resolve affected active work and seating through the old CLI;
+do not rewrite stored IDs. Keep exact Team/Task IDs, including `run:` and
+`assignment:` prefixes. Complete this audit before updating Formation files,
+scripts, installed skills or displayed instructions. Changing Formation bytes
+changes creation intent even if its meaning appears equivalent. Other open work
+can continue after a compatible coordinated upgrade; completing every Task is
+not a storage requirement.
 
 ## 3. Stop clients, then back up the server
 
@@ -74,11 +90,11 @@ exit, then do the same in the server terminal. For managed services, stop
 through the existing service manager and suspend automatic restart for the
 replacement. Confirm exit before backing up. Do not kill an unrelated process.
 
-### Existing 0.0.3-dev login service only
+### Existing 0.0.3-dev Worker service
 
-v0.0.2 has no Worker service installer. If you already use the macOS login
+v0.0.2 has no Worker service installer. If you already use a macOS or Linux
 service from a 0.0.3-dev build, follow the
-[Worker service guide](../worker-service.md) and use that original executable
+[macOS](../worker-service.md) or [Linux service guide](../worker-service-linux.md) and use that original executable
 before replacing it:
 
 ```sh
@@ -181,7 +197,9 @@ reopen shells or refresh their command cache as needed, then:
 azami --version
 azami server start --help
 azami worker start --help
-azami task create --help
+azami team create --help
+azami task write --help
+azami help setup
 ```
 
 Match the identity checked in step 1. Do not pair an already enrolled Worker
@@ -197,21 +215,42 @@ the Formation file replace `[assignment_defaults]` with `[task_defaults]`.
 Keep `version = 1`, IDs, roles and coordinator unchanged. Files without the
 defaults table need no edit; keep the original file for rollback.
 
-Update client scripts from `assign` to `task create/close/cancel/reports`,
-`status` to `run status`, `run panes` to `pane list`, and hook installation
-commands to `hooks install/uninstall`. Change report's `--assignment` to
-`--task`. Update JSON readers and registered error-code consumers to Task
-names (`task_id`, `task_ids`, Task-shaped nested fields, and codes such as
-`member_has_open_tasks`); no legacy aliases are provided. Numeric exit codes
-and retry classifications stay unchanged, as do stored Event payloads,
-database columns and protocol names. New Task IDs use `task:`.
-Preserve exact stored IDs, command IDs, report bodies and reasons;
-old `assignment:` IDs remain valid. Never rewrite stored Events.
+Update scripts and agent instructions using the new forms:
 
-Before resuming agents, correct already displayed report instructions from
-`--assignment` to `--task`, retaining the original ID and all other options.
-Restarting a Worker does not rewrite those prompts. Do not resend Deliveries
-or create replacement Tasks merely to change their displayed text.
+| Earlier command | Stage 1 replacement |
+| --- | --- |
+| run start/status/end | team create/show/close |
+| run seat --add | member add ROLE@LABEL |
+| run seat --vacate / --reseat | member delete MEMBER / member move ROLE=MEMBER |
+| member current | member show |
+| report | task write |
+| inbox | task list |
+| task reports (or v0.0.2 assign reports) | task read |
+| v0.0.2 assign create/close/cancel | task create/close/cancel |
+
+There is no replacement for a mixed remove/add plan in one invocation. Delete
+uses Member IDs, not the former Role input. Member mode is now the default;
+remove actor selectors and use `--team` to narrow verified own seats. `--member`
+selects a recipient/target only. Operator-capable actions require `--operator`
+explicitly, and scoped Operator reads/writes require explicit targets. Replace
+`--run` with `--team`, and v0.0.2 `--assignment` with `--task`.
+
+Update public JSON consumers from `run_id`/`source_run_id` to
+`team_id`/`source_team_id` and public Run-shaped error names to Team names.
+For v0.0.2 also apply Task-shaped fields/codes (`task_id`, `task_ids`,
+`member_has_open_tasks`). Numeric exits and retry classifications remain.
+Stored Event names, payload fields, database columns, wire contracts and opaque
+cursor contents are not migration targets. Existing `assignment:` and `run:`
+IDs stay usable; new Task IDs use `task:` and new Team IDs still use `run:`.
+
+Refresh bundled skills with `azami skills install` and `azami skills status` on
+each client after binary replacement; preserve edited skills using the printed
+conflict/backup guidance. Reinvoke the updated role skill in each agent.
+Correct already delivered report instructions to `task write --team … --task …
+--kind …` and incoming-work reads to `task list --team …`, keeping the original
+work IDs and actual report body. This is for subsequent actions, never for
+translating an unresolved old command retry. Worker restart cannot rewrite old
+prompts. Do not resend deliveries or recreate Tasks to replace their wording.
 
 ## 5. Start the server, then clients
 
@@ -234,7 +273,7 @@ and JSON suppress these notices. Verify the actual running build through its
 startup `build_identity` record, not a new `--version` invocation. See
 [running build identity](server.md#identify-a-running-server-or-worker).
 
-For an existing 0.0.3-dev macOS login service, use the saved socket and
+For an existing 0.0.3-dev Worker service, use the saved socket and
 installation settings instead of starting a foreground Worker. With the
 upgraded executable selected, for example:
 
@@ -254,42 +293,43 @@ check the pane observations below. On install or verification failure, stop
 here, use `worker uninstall` and `worker status` to confirm the job stopped,
 and resolve any timeout/conflict before retrying. Never start a second Worker.
 
-In the configured Operator terminal, use the same Run ID as before:
+In the configured Operator terminal, use the same Team ID as before:
 
 ```sh
-azami --json pane list
-azami run status --run 'RUN_ID'
+azami --json pane list --operator
+azami team show --operator --team 'TEAM_ID'
 ```
 
 Confirm the intended panes and seats. A pane's `seating.status` explains the
 current observation: for `identity_pending`, complete a first turn in that
 agent pane before refreshing; for `stale` or `unknown`, inspect the Worker and
 pane first. `ready` does not guarantee a later seating write. Existing seats
-and Tasks should remain; do not start a replacement Run to check the upgrade.
+and Tasks should remain; do not start a replacement Team to check the upgrade.
 
-In the original coordinator pane, retaining its original Run and Member IDs:
+In the original coordinator pane, retaining its original Team and Member IDs:
 
 ```sh
-azami member current
-azami task reports 'TASK_ID' --run 'RUN_ID' --as-member 'COORDINATOR_ID'
-azami inbox --run 'RUN_ID' --as-member 'COORDINATOR_ID'
+azami member show
+azami task read 'TASK_ID' --team 'TEAM_ID'
+azami task list --team 'TEAM_ID'
 ```
 
 Use an existing ID unchanged, even when it starts with `assignment:`. Verify
-reports and outstanding work, then resume agents with corrected `--task`
+reports and outstanding work, then resume agents with the corrected Stage 1
 instructions. Do not send a synthetic report just to test the deployment.
-A missing Operator credential in an agent pane is not repaired by a Member
-seat: run Operator commands in the configured Operator terminal. Values that
+Use Member mode in agent panes. Run Operator-only operations in the configured
+Operator terminal with explicit --operator; a rejection never switches authority. Values that
 start with `-` use equals syntax, such as `--acceptance='--example'`; diagnostics
-never echo submitted values. Compare `member current` with the original
-Run and Member before continuing. With multiple seats, select the intended
+never echo submitted values. Compare `member show` with the original
+Team and Member before continuing. With multiple seats, select the intended
 one explicitly; with none, ask for seating rather than obtaining Operator
-credentials. Later commands still require explicit selectors. See
+credentials. Writes require one verified acting seat; use --team to narrow it. Wait, close
+and cancel require their explicit targets even when only one exists. See
 [Member discovery](../member-current.md).
 
 ## Roll back deliberately
 
-Before rollback, inspect work with the new `run status` and `task reports`
+Before rollback, inspect work with the new `team show` and `task read`
 commands and resolve unknown creations under the newer toolchain with
 unchanged original inputs. Stop agent commands and Workers, then the server.
 For a managed 0.0.3-dev Worker, record its status/settings, uninstall with the
@@ -317,25 +357,9 @@ install a login service. See [return to a foreground Worker](../worker-service.m
 
 Tasks created by the newer version remain readable by the older version,
 with their stored `task:` IDs unchanged. Readability does not imply that
-creation retries work across rollback: repeating the creation with the same
+creation retries work across rollback or syntax generations: repeating the creation with the same
 command ID and input on the older version returns `ledger_command_conflict`.
 If this happens, do not create a new command ID or submit replacement work.
-Inspect the recorded Run state and Task history with that version's read
+Inspect the recorded Team state and Task history with that version's read
 commands to confirm whether the Task already exists before taking further
 action.
-
-## Planned Team-command cutover: finish old retries first
-
-The Stage 1 Team CLI is a planned subsequent syntax cutover, governed by
-[the authoritative command table](../../openspec/changes/rename-run-to-team/design.md#stage-1-authoritative-command-table).
-Before adopting that implementation, finish every in-progress retry with the old
-CLI, original command ID and original content. New command spellings use a new
-intent version; they do not translate or replay old CLI command IDs. Do not create
-a new ID to retry an operation whose outcome is unknown. Retain access to the old
-CLI until those outcomes are resolved. Stored receipts and historical data remain
-readable, but readability is not new-CLI replay compatibility.
-
-Audit existing Member IDs self and coordinator before cutover; these become reserved
-selector words. Resolve affected active work using the old CLI rather than rewriting
-stored IDs. Follow the implementation's release notes for the actual availability
-of the new commands; this planning note does not make them available today.

@@ -9,38 +9,40 @@ The terms under **Avoid** can have other meanings in their own contexts.
   to work together.
 
   **Avoid** team instance, swarm, or crew as names for a Formation.
-- **Run** is one execution of a Formation. It tracks the Members and
+- **Team** is one execution of a Formation. It tracks the Members and
   Tasks involved in that execution.
 
-  **Avoid** Formation instance, session, or job as names for a Run.
-- **Operator** is the person who owns a Run. The Operator acts in a
+  **Avoid** Run, Formation instance, session, or job as public names for a Team.
+  Frozen storage/protocol contracts retain Run names and existing IDs. Stage 1
+  also creates `run:` IDs; treat them as opaque. Public fields use `team_id`.
+- **Operator** is the person who owns a Team. The Operator acts in a
   capacity separate from any Member seat and uses their own client
   credentials in the CLI or [picker](docs/adr/0002-layout-and-boundaries.md#application-surfaces-and-packages).
-  The Operator can start a first Run. The current coordinator Member can
-  start a follow-on Run of the same Formation for the same Operator.
-  Either can change seating or end a Run they control. Events record
-  the authenticated actor separately from Run ownership.
+  The Operator can start a first Team. The current coordinator Member can
+  start a follow-on Team of the same Formation for the same Operator.
+  Either can change seating or end a Team they control. Events record
+  the authenticated actor separately from Team ownership.
 - **Role** defines a responsibility in a Formation. A coordinator is a Role
   that assigns work and receives reports.
 
   **Avoid** commander for the coordinator Role, and lane or slot for a Role.
-- **Member** is a participant seated in a Role within a Run. An agent
+- **Member** is a participant seated in a Role within a Team. An agent
   session or an automated service can occupy a Role. A different
-  participant can take over the Role during the same Run.
+  participant can take over the Role during the same Team.
 
   **Avoid** member lane, pane, or worker as names for a Member.
 - **Seating plan** is a set of Role occupancy changes applied together to
-  an existing Run. The picker edits a draft before confirmation. A submitted
+  an existing Team. The picker edits a draft before confirmation. A submitted
   plan carries the expected seating-plan revision and the affected
   pane-to-session binding revisions. The **seating-plan revision** changes
   when seating changes or the set of open Tasks for an affected
   Member changes.
-- **Reseat** moves the same Member to another Role within a Run. **Role
+- **Reseat** moves the same Member to another Role within a Team. **Role
   transfer** gives the same Role to a new Member. **Task handover**
   moves an open Task to the successor while preserving its identity
   and history. A Role transfer records a handover for each affected open
   Task.
-- **Task** is a bounded unit of work given to a Member in a Run. Its
+- **Task** is a bounded unit of work given to a Member in a Team. Its
   scope limits the work, and its acceptance criteria define what counts as
   complete.
 
@@ -50,10 +52,12 @@ The terms under **Avoid** can have other meanings in their own contexts.
   from Codex or Claude Code runtime tasks. Legacy assignment names remain
   only in frozen storage/protocol contracts and historical content; existing
   IDs retain their values, while new Task IDs use `task:`.
-- **Message** is a unit of communication sent to a recipient in a Run.
+- **Message** is a unit of communication sent to a recipient in a Team.
 
   **Avoid** payload, prompt, or delivery as names for a Message.
-- **Node** is a computer that runs an Azami Worker.
+- **Node** is a registered Worker identity on a machine. A machine may have
+  multiple registrations. Stage 1 `--machine` selects its immutable Node ID;
+  readable machine names are deferred.
 
   **Avoid** host, runner, or worker as names for a registered Node.
 - **Worker** is the process on a Node that observes agent sessions, delivers
@@ -69,7 +73,7 @@ The terms under **Avoid** can have other meanings in their own contexts.
 - **Client credential** authenticates a caller enrolled as a client.
   A **Member token** is a short-lived credential issued by the server
   after the Worker verifies the Member's live pane-to-session binding
-  locally. The token is scoped to the paired Node, Run, Member, and session.
+  locally. The token is scoped to the paired Node, Team, Member, and session.
 - **Pane-to-session binding** is the observed association between a pane
   and its agent session. Its **binding revision** identifies the binding
   used as a precondition for a command.
@@ -78,7 +82,8 @@ The terms under **Avoid** can have other meanings in their own contexts.
   The server serves a revisioned **observation projection** to clients.
 - **Command ID** identifies a command across retries. Matching retries
   preserve the original actor and intent and can retrieve a committed result.
-  See [recovery after replacement](docs/adr/0004-delivery-and-state.md#updates-and-leases).
+  Stage 1 CLI intents are versioned separately: resolve old in-progress retries
+  with the old CLI before changing syntax. See [recovery after replacement](docs/adr/0004-delivery-and-state.md#updates-and-leases).
 
 ## Configuration and language
 
@@ -92,7 +97,7 @@ The terms under **Avoid** can have other meanings in their own contexts.
 - **Presentation language** is the viewer's language for human-readable
   interface text. Preferences are resolved by the client.
 - **Communication language** governs shared Formation communication.
-  The **Run communication tag** records that setting at Run start.
+  The **Team communication tag** records that setting at Team start.
 - **Member guidance** is Azami-authored text such as seating acknowledgments
   and Task instructions. The Worker renders the native Task
   header in its presentation language and preserves the submitted Task
@@ -135,7 +140,7 @@ The terms under **Avoid** can have other meanings in their own contexts.
   for work state.
 
   **Avoid** transcript or current-state table as names for the Ledger.
-- **Report** records progress or a result for a Task. The Run
+- **Report** records progress or a result for a Task. The Team
   retains its identity, kind, and author in the Ledger. Report text is
   stored separately. The
   [Ledger retention policy](docs/adr/0004-delivery-and-state.md#phase-1-ledger-data)

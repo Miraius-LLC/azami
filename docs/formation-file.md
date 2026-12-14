@@ -1,8 +1,8 @@
 # Formation file
 
-A Formation file defines the Roles available in a Run and names the
+A Formation file defines the Roles available in a Team and names the
 coordinator. A Member occupies a Role when seated. The definition can be
-read without starting a Run or seating Members.
+read without starting a Team or seating Members.
 
 ## File structure
 
@@ -20,7 +20,7 @@ and a correction in both human-readable and JSON CLI diagnostics.
 | `id` | String | Required Formation ID. Use a nonblank value. |
 | `coordinator` | String | Required ID of the Role that assigns work and receives reports. Match a Role ID exactly. |
 | `[[roles]]` | Array of tables | At least one Role. Give each Role a unique, nonblank string `id`. |
-| `[task_defaults]` | Table | Optional proposed defaults stored with the Run definition. |
+| `[task_defaults]` | Table | Optional proposed defaults stored with the Team definition. |
 | `task_defaults.touching` | Array of strings | Suggested repository-relative paths for the Task scope. |
 | `task_defaults.acceptance` | Array of strings | Suggested acceptance criteria for a Task. |
 

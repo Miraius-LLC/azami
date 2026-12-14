@@ -299,7 +299,7 @@ fn hub(svg: &mut String, server: &str, ledger: &str, connection: &str, machines:
     card(svg, (216, 75, 408, 127), 15, "emphasis");
     card(svg, (234, 93, 5, 44), 2, "accent");
     text(svg, 250, 109, "heading", server);
-    text(svg, 250, 135, "muted", "Decides and records Run state");
+    text(svg, 250, 135, "muted", "Decides and records Team state");
     card(svg, (234, 151, 372, 35), 8, "inset");
     text(svg, 249, 174, "", &format!("Ledger · {ledger}"));
 

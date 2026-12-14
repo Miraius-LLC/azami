@@ -1,7 +1,7 @@
 # Getting started
 
 Install Azami, start a local SQLite server, enroll a Worker, and seat a
-coordinator and another Member in a Formation Run.
+coordinator and another Member in a Formation Team.
 
 ## Before you start
 
@@ -17,7 +17,7 @@ coordinator and another Member in a Formation Run.
 
 ## Install Azami
 
-This guide uses the v0.0.3 command forms after the coordinated Task/CLI
+This guide uses the v0.0.3 command forms after the Stage 1 Team CLI
 cutover. The published v0.0.2 binary uses different commands: use the
 [v0.0.2 getting-started guide](https://github.com/Miraius-LLC/azami/blob/v0.0.2/docs/getting-started.md)
 with that binary. For an existing deployment, follow the
@@ -25,7 +25,9 @@ with that binary. For an existing deployment, follow the
 binaries or Formation files.
 
 To try these instructions before v0.0.3 is published, use a `develop`
-source build as described below; it reports `0.0.3-dev`. Installing the
+source build containing the Stage 1 cutover as described below.
+`0.0.3-dev` alone does not identify its syntax: check the embedded commit and
+`azami team create --help`, `azami task write --help`, and `azami help setup`. Installing the
 published archive or Homebrew formula does not select that source build.
 For published releases, use the [archive and checksum](release.md#release-assets),
 verify its checksum and provenance, place it on `PATH`, and confirm its
@@ -267,7 +269,7 @@ Real Linux service acceptance is pending; the current checks use mock managers.
 Require an installed, running Worker with the intended saved socket and
 running build. `azami worker status` distinguishes the selected executable
 from the running version and prints log commands. Server connection remains
-`unknown` in status: inspect those logs and `azami --json pane list` from the
+`unknown` in status: inspect those logs and `azami --json pane list --operator` from the
 configured Operator terminal to confirm observations. Neither platform
 respawns a crashed Worker automatically; inspect the cause before explicitly
 running `azami worker restart`.
@@ -354,7 +356,7 @@ role in a fresh agent conversation:
 
 Check that both roles appear in the intended provider's skill menu; status
 alone does not prove discovery in that workspace. Confirm the seat with
-`azami member current`. Reinvoke after compaction or lost context, or read
+`azami member show`. Reinvoke after compaction or lost context, or read
 `azami skills show` again. Do not use either role as an unseated bootstrap agent.
 
 After updating Azami, run `azami skills install` again, followed by
@@ -374,7 +376,9 @@ Removal retains backups and does not erase guidance already loaded in a
 conversation; start a fresh conversation. See
 [skill installation and recovery](architecture/agent-and-shell-integration.md#bundled-role-skills).
 
-## Start a Formation Run
+<a id="start-a-formation-run"></a>
+
+## Create a Team
 
 In the Operator terminal, provide the Client token and the server origin.
 Use the same working directory as the server example.
@@ -382,7 +386,7 @@ Use the same working directory as the server example.
 ```sh
 export AZAMI_SERVER_URL=http://127.0.0.1:7420
 export AZAMI_TOKEN="$(cat azami-preview/operator-token)"
-azami --json pane list
+azami --json pane list --operator
 ```
 
 Find both `review-pane` and `work-pane` on the enrolled Node. Each row now includes `seating`
@@ -416,42 +420,46 @@ id = "lead"
 [[roles]]
 id = "worker"
 TOML
-azami --json run start --formation azami-preview/formation.toml \
+azami --json team create --operator --formation azami-preview/formation.toml \
   --seat 'lead=member-lead@review-pane' \
-  --seat 'worker=assignee@work-pane'
+  --seat 'worker=assignee@work-pane' --command-id create-example-team-1
 ```
 
-If start reports `seat_identity_pending`, complete one turn in the
-agent pane, refresh `azami --json pane list`, and retry once a binding
+If create reports `seat_identity_pending`, complete one turn in the
+agent pane, refresh `azami --json pane list --operator`, and retry once a binding
 revision appears.
 
-The result contains `result.run_id`. Keep it for status and subsequent
-commands. From your Operator terminal, run `azami run status --run RUN_ID`.
-In English output, confirm the new Run shows `active` and
+The result contains `result.team_id`. Keep it for status and subsequent
+commands. From your Operator terminal, run `azami team show --operator --team TEAM_ID`.
+In English output, confirm the new Team shows `active` and
 `seated Roles 2`.
 
-## Create, report, and close a Task
+## Create, write, read, and close a Task
 
 Run Member commands from the named agent's verified Herdr pane, not the
 Operator terminal. Both agent sessions must use the same source-build PATH
-and server origin as above. Give each session the returned Run ID and set
-`run_id` to that exact value there; the placeholder below must be replaced.
+and server origin as above. Use fresh command IDs for a new exercise; retain
+the original IDs only when retrying the same intent. Give each session the returned Team ID and set
+`team_id` to that exact value there; the placeholder below must be replaced.
 No Operator token is needed in either agent session.
 
 In `review-pane` (Member `member-lead`):
 
 ```sh
 export AZAMI_SERVER_URL=http://127.0.0.1:7420
-run_id='[REPLACE with result.run_id from run start]'
-azami --json task create --run "$run_id" --as-member member-lead \
+team_id='[REPLACE with result.team_id from team create]'
+azami --json task create --team "$team_id" \
   --member assignee --summary 'Calculate 2 + 2 and report the result. Do not edit files.' \
-  --acceptance 'The Result states the correct sum and no files were changed.'
+  --acceptance 'The Result states the correct sum and no files were changed.' \
+  --command-id calculate-example-1 <<'AZAMI_TASK'
+Calculate 2 + 2. Do not edit files. Report the sum and how you checked it.
+AZAMI_TASK
 ```
 
 Keep the returned `result.task_id` exactly as printed. Do not create a
 second Task to retrieve a lost result; follow uncertain-outcome recovery.
 The Task is delivered to `work-pane` (Member `assignee`). In that pane, run
-`azami member current` to verify the received Run and Member. If no seat is
+`azami member show` to verify the received Team and Member. If no seat is
 found, ask the coordinator to seat the agent; if several appear, select the
 matching seat explicitly. See [Member discovery](member-current.md). Then replace
 both ID placeholders with the received IDs, read the scope, do the work,
@@ -460,10 +468,10 @@ replace the bracketed body with the actual result and checks.
 
 ```sh
 export AZAMI_SERVER_URL=http://127.0.0.1:7420
-run_id='[REPLACE with the received Run ID]'
+team_id='[REPLACE with the received Team ID]'
 task_id='[REPLACE with the received Task ID]'
-azami inbox --run "$run_id" --as-member assignee
-azami report --run "$run_id" --as-member assignee --task "$task_id" --kind result <<'AZAMI_REPORT'
+azami task list --team "$team_id"
+azami task write --team "$team_id" --task "$task_id" --kind result --command-id result-example-1 <<'AZAMI_REPORT'
 [REPLACE with your actual result, checks, and remaining issues]
 AZAMI_REPORT
 ```
@@ -474,13 +482,13 @@ read again, and if it does not meet acceptance, request progress or correction.
 
 ```sh
 task_id='[REPLACE with result.task_id from task create]'
-azami task reports "$task_id" --run "$run_id" --as-member member-lead
+azami task read "$task_id" --team "$team_id"
 ```
 
 Only after accepting the actual Result:
 
 ```sh
-azami task close "$task_id" --run "$run_id" --as-member member-lead
+azami task close "$task_id" --team "$team_id" --command-id accept-example-1
 ```
 
 See [Report body availability](conventions/cli.md#report-body-availability)
@@ -488,15 +496,15 @@ for retained report bodies. Historical v0.0.2 experiment records remain
 unchanged and are not required to complete this exercise.
 
 Each delivery is labeled `Azami Task` (`Azami の Task` in Japanese) and
-starts with its Run, recipient Member, and
+starts with its Team, recipient Member, and
 Task IDs, a result Report command that reads its body from standard
-input, and an inbox command. Use the inbox command to read the recorded
+input, and a `task list` command. Use `task list` to read the recorded
 allowed paths and acceptance criteria for that Task. Follow the
-continuation shown by inbox if the Task is on a later page.
+continuation shown by `task list` if the Task is on a later page.
 
 If work no longer needs a Result Report, the Operator can run
-`azami task cancel TASK_ID --run RUN_ID --reason "Work is no longer needed"`.
-The current coordinator can add `--as-member MEMBER_ID` from its verified pane.
+`azami task cancel TASK_ID --operator --team TEAM_ID --reason "Work is no longer needed" --command-id cancel-example-1`.
+The current coordinator uses the same command without `--operator` from its verified pane.
 See [Delivery input recovery](conventions/cli.md#failure-codes-and-recovery) if an
 unresolved Delivery blocks cancellation.
 
@@ -505,8 +513,8 @@ For script, JSON and Formation changes, follow the
 [coordinated upgrade](operations/upgrade-v0-0-3.md#4-install-the-coordinated-candidate).
 
 When all Tasks are closed or canceled, return to the Operator terminal
-and use the Run ID returned by run start to end the Run with
-`azami run end --run RUN_ID`. Stop the Worker and then the server with
+and use the Team ID returned by team create to end the Team with
+`azami team close --operator --team TEAM_ID --command-id close-example-1`. Stop the Worker and then the server with
 Ctrl+C in their terminals if using foreground mode. For a managed Worker,
 use `azami worker uninstall` to stop it and disable automatic startup. Unset `AZAMI_TOKEN` in the Operator shell when
 you finish. The SQLite Ledger stays in `azami-preview/`.
@@ -525,11 +533,11 @@ For a persistent database deployment, see
 3. Run `azami worker status`, confirm the running build and saved socket,
    and inspect its log command if the process is stopped or disconnected.
    If you chose foreground mode, start that Worker instead of a service.
-4. In the configured Operator terminal, run `azami --json pane list` and
-   `azami run status --run RUN_ID` with the existing ID. A new agent session
-   may need a first turn and explicit seating; do not recreate the Run or work.
+4. In the configured Operator terminal, run `azami --json pane list --operator` and
+   `azami team show --operator --team TEAM_ID` with the existing ID. A new agent session
+   may need a first turn and explicit seating; do not recreate the Team or work.
 5. Run `azami skills status`, select the role in each agent conversation,
-   then use `azami member current` and inbox to verify the seat and resume.
+   then use `azami member show` and `task list` to verify the seat and resume.
 
 ### Switch to automatic Worker startup
 

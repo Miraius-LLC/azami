@@ -19,7 +19,7 @@ for implementation scope.
 
 ### Domain boundaries
 
-Formation owns Roles, Members, Runs, Tasks, reports, and the acceptance
+Formation owns Roles, Members, Teams, Tasks, reports, and the acceptance
 or rejection of a Candidate. The coordinator talks with people, directs
 implementation, monitors progress, and manages Members.
 
