@@ -16,7 +16,7 @@ is needed so parser, help and contact designs do not promise conflicting syntax.
 - Put the complete Stage 1 table at the start of design.md as the sole authority.
   Align root help and help setup, expose --version, and hide unshipped commands.
 - Preserve frozen storage/wire contracts and IDs behind Team terminology.
-- Defer names, rename, titles, message send/list and cross-Team contact to Stage 2.
+- Defer names, rename, titles, message write/read and cross-Team contact to Stage 2.
   member coordinator is lookup only. Retain future design constraints separately.
 
 ## Capabilities

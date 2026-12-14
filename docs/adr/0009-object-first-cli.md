@@ -77,7 +77,7 @@ policy must be decided before implementation, independently of directory access.
   its incoming work spans Tasks; reports belong to Task. Member inspection uses show, preserving the same object-and-verb shape.
 
 Message is a separate object for questions, replies and peer communication.
-Its send/list verbs ship in a later stage; coordinator lookup never sends.
+Its write/read verbs ship in a later stage; coordinator lookup never sends.
 The owning design table defines stage boundaries and mandatory-input exceptions.
 
 ## Consequences

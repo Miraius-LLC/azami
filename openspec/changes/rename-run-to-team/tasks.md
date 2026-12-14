@@ -2,7 +2,7 @@
 
 ## 1. Stage 1 contract and adapters
 
-- [ ] 1.1 Reconcile help/contact/shared-status proposals against the sole design table; verify no competing Stage 1 command or default remains, and message send/list and naming are explicitly deferred.
+- [ ] 1.1 Reconcile help/contact/shared-status proposals against the sole design table; verify no competing Stage 1 command or default remains, and message write/read and naming are explicitly deferred.
 - [ ] 1.2 Inventory public JSON/error mappings and rename live Run/domain vocabulary behind frozen DTOs; verify historical SQLite replay, IDs, Formation snapshots and original command receipts including creation after end.
 - [ ] 1.3 Specify literal Member-ID handling for self/coordinator collisions before enabling symbols; verify no stored identity silently redirects.
 
@@ -23,6 +23,6 @@
 ## Stage 2 follow-up (not Stage 1 implementation tasks)
 
 - Prepare separate reviewed naming/machine rename/title migrations and compatibility gates using the retained design constraints.
-- Move all questions/replies/cross-Team communication to message send/list; coordinator remains lookup-only.
+- Move all questions/replies/cross-Team communication to message write/read; coordinator remains lookup-only.
 - Require explicit team rename targets and use positional team start input only for the new Team name.
 - Add Stage 2 help only alongside its working implementation and tests.

@@ -47,8 +47,15 @@ objects above plus the existing setup objects constitute the Stage 1 tree.
 | team rename | Explicit target mandatory, --name and --command-id; current coordinator/owning Operator only |
 | Machine names | worker join --name/short-hostname default, worker rename, name-or-ID N |
 | Task titles | task create --title, authorized list/status display; Herdr window labels remain future integration |
-| Messages | Independent message send and message list; questions, replies and cross-Team coordinator contact belong here |
+| Messages | Independent message write and message read; questions, replies and cross-Team coordinator contact belong here |
 | Cross-Team discovery/contact | Same-Operator boundary; coordinator lookup never sends; no implicit stdin write and no --send mode on member coordinator |
+
+Stage 2 message destinations follow the common selectors: `message write
+coordinator` is shorthand for `message write --member coordinator`;
+`message write --team ai-lab` selects the destination Team, and --member selects
+the recipient under the eventual message policy. These are planned examples,
+not Stage 1 executable commands. Detailed recipient defaults/authorization belong
+to the Stage 2 message design; no new addressing flag is introduced.
 
 A Stage 2 command is absent from Stage 1 help/completion/next_commands, not a
 visible stub. Each Stage 2 feature needs reviewed artifacts before implementation.
@@ -181,12 +188,12 @@ not a competing Advanced command hierarchy. Retain ordinary --help discoverabili
 Task Results/progress use task write --kind result/progress. task wait defaults to
 Results; --progress includes progress, and task read reads bodies. Missing-work
 navigation is member inbox → member show → team status. Do not describe general
-peer questions as task writes: independent message send/list is Stage 2. Worker
+peer questions as task writes: independent message write/read is Stage 2. Worker
 Task delivery may still instruct reporting bounded Task progress through task write.
 
 Help and contact designs must consume this table. In particular contact-team-
 coordinators at 67b65d0 must replace coordinator stdin/--send proposals with Stage 2
-message send/list. Its naming rules remain owned here. The help design must remove
+message write/read. Its naming rules remain owned here. The help design must remove
 member self, task report/reports and any unshipped message/name/rename/title examples.
 Synchronize parser, help, completion, skills, Worker delivery and recovery commands
 in one Stage 1 candidate; leave immutable historical messages unchanged.
@@ -216,7 +223,7 @@ Naming/title events and indexes need explicit storage compatibility policies,
 versioned intent and reader gates. Stage 1 does not activate these migrations.
 Old readers cannot be promised rollback after new Stage 2 events. Contact shares
 immutable resolvers; it does not own another naming allocator. Message transport,
-permissions and message send/list details belong to the Stage 2 proposal.
+permissions and message write/read details belong to the Stage 2 proposal.
 
 ## Verification and rollout
 
