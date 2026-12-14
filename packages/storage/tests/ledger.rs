@@ -2461,7 +2461,12 @@ async fn worker_retirement_rejects_unfenced_reservations_even_after_event_activa
 
 #[tokio::test]
 async fn worker_retirement_ignores_closed_task_reservations() {
-    verify_closed_task_retirement(Fixture::new().await).await;
+    verify_closed_task_retirement(Fixture::new().await, false).await;
+}
+
+#[tokio::test]
+async fn worker_retirement_ignores_closed_task_fenced_reservations() {
+    verify_closed_task_retirement(Fixture::new().await, true).await;
 }
 
 #[tokio::test]
@@ -2482,6 +2487,7 @@ async fn postgres_worker_retirement_ignores_closed_task_reservations() {
     storage.migrate(MigrationMode::Explicit).await.unwrap();
     verify_closed_task_retirement(
         Fixture::with_storage(tempfile::tempdir().unwrap(), storage).await,
+        false,
     )
     .await;
     sqlx::query("DROP SCHEMA azami_closed_task_retirement CASCADE")
@@ -2490,29 +2496,28 @@ async fn postgres_worker_retirement_ignores_closed_task_reservations() {
         .unwrap();
 }
 
-async fn verify_closed_task_retirement(f: Fixture) {
+async fn verify_closed_task_retirement(f: Fixture, fenced: bool) {
     let node = &f.worker_binding.node_id;
     let delivery = DeliveryId("delivery:assign".into());
     let task = TaskId("assignment".into());
     let assigned = f
         .storage
         .append_task_fenced_delivery(&f.create_task(), &f.lead_binding, |_, _| {
-            Ok(("retiring".into(), false))
+            Ok(("retiring".into(), fenced))
         })
         .await
         .unwrap();
     assert!(assigned.projection.delivery_is_pending(&delivery));
-    assert!(
-        assigned
-            .projection
-            .fenced_delivery_generation(&delivery)
-            .is_none()
+    assert_eq!(
+        assigned.projection.fenced_delivery_generation(&delivery),
+        fenced.then_some("retiring")
     );
-    assert!(
-        !f.storage
-            .delivery_retirement_ready(node, "retiring", || unreachable!())
+    assert_eq!(
+        f.storage
+            .delivery_retirement_ready(node, "retiring", || Ok(()))
             .await
-            .unwrap()
+            .unwrap(),
+        fenced
     );
 
     let report = f.event(
