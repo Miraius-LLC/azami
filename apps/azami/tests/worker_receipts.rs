@@ -1608,7 +1608,7 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
     let listener = azami_worker::hook_receipts::Listener::bind(&receipt).unwrap();
     let store = azami_worker::hook_receipts::ReceiptStore::open(&data, &origin).unwrap();
     let (stop_host, stop) = oneshot::channel::<()>();
-    let host = {
+    let mut host = {
         let receipt = receipt.clone();
         let origin = origin.clone();
         tokio::spawn(async move {
@@ -1701,7 +1701,32 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
         response(send_install(&install, &request(&selected)).await.unwrap()).await,
         "unchanged"
     );
+    use rustix::process::{Pid, Signal, kill_process};
+    struct ResumeChild(Pid);
+    impl Drop for ResumeChild {
+        fn drop(&mut self) {
+            let _ = kill_process(self.0, Signal::CONT);
+        }
+    }
+    let delivery_pid = managed_worker::status(&receipt, pid)
+        .await
+        .unwrap()
+        .delivery_pid
+        .unwrap();
+    let delivery_pid = Pid::from_raw(delivery_pid.try_into().unwrap()).unwrap();
+    // Suspend only this test's delivery child so shutdown must outlive the
+    // host's eight-second wait budget. The receipt listener stays reachable.
+    kill_process(delivery_pid, Signal::STOP).unwrap();
+    let resume = ResumeChild(delivery_pid);
     stop_host.send(()).unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(9), &mut host)
+            .await
+            .is_err()
+    );
+    assert_eq!(fs::symlink_metadata(&receipt).unwrap().ino(), inode);
+    assert!(UnixStream::connect(&receipt).await.is_ok());
+    drop(resume);
     tokio::time::timeout(Duration::from_secs(12), host)
         .await
         .unwrap()

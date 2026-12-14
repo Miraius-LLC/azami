@@ -36,7 +36,7 @@ rustix = { version = "1", features = ["pipe", "stdio"] }
 nix = { version = "0.29", features = ["user"] }
 sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["fs", "termios"] }
+rustix = { version = "1", features = ["fs", "net", "termios"] }
 
 [target.'cfg(unix)'.dev-dependencies]
 rustix = { version = "1", features = ["pipe", "pty", "process"] }

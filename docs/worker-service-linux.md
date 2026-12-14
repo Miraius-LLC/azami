@@ -77,6 +77,8 @@ CLI polling window. The unit sets `SendSIGKILL=no`.
 A timeout preserves files and starts no replacement. Explicit restart resets
 only this unit's failed state before starting it; there is no automatic retry
 loop or invocation of `systemctl restart` that could bypass the CLI checks.
+The managed host keeps its receipt listener open until its delivery child
+exits, including when a service stop request times out.
 A manually running Worker is not stopped or duplicated.
 
 ## Failures and logs

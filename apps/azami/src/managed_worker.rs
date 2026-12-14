@@ -32,6 +32,10 @@ use tokio::{
     time::{Instant, timeout},
 };
 
+#[cfg(test)]
+#[path = "managed_worker/tests.rs"]
+mod tests;
+
 pub(crate) const CHILD_TOKEN: &str = "AZAMI_MANAGED_WORKER_CHILD_TOKEN";
 const CHILD_SOCKET: &str = "AZAMI_MANAGED_WORKER_CHILD_SOCKET";
 const VERSION: u32 = 1;
@@ -65,6 +69,10 @@ pub(crate) enum Error {
     Busy,
     #[error("selected executable changed during activation")]
     TargetChanged,
+    #[error("installer disconnected before activation committed")]
+    InstallerDisconnected,
+    #[error("managed Worker is stopping")]
+    Stopping,
     #[error("managed Worker receipt handling failed")]
     Receipt(#[from] ReceiptHostError),
     #[error("managed Worker connection failed")]
@@ -496,11 +504,14 @@ async fn spawn_child(
 impl DeliveryChild {
     async fn ready(
         &mut self,
-        receipts: &ReceiptHost,
-        origin: &str,
+        context: &Activation<'_>,
         message: FromChild,
         replacing: bool,
     ) -> Result<(), Error> {
+        if self.committing.is_some() || *context.stop.borrow() {
+            return Err(Error::Refused);
+        }
+        let (receipts, origin) = (context.receipts, context.origin);
         let FromChild::Ready {
             origin: peer_origin,
             node,
@@ -555,28 +566,33 @@ impl DeliveryChild {
         }
     }
 
-    async fn stop(&mut self) {
+    async fn stop(&mut self, wait_budget: Duration) {
         let _ = self.link.send(&ToChild::Stop).await;
-        let _ = timeout(EXIT_BUDGET, self.process.wait()).await;
+        if !matches!(timeout(wait_budget, self.process.wait()).await, Ok(Ok(_))) {
+            eprintln!("Managed Worker is still waiting for its delivery child to stop");
+        }
+        // Keep the host and its receipt listener alive after the wait
+        // budget expires. Only a reaped child permits cleanup.
+        while self.process.wait().await.is_err() {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
     }
 }
 
-fn record(plan: &HostPlan, value: &impl Serialize) -> io::Result<()> {
-    use std::io::Write as _;
-    let mut pending = tempfile::NamedTempFile::new_in(&plan.state)?;
-    serde_json::to_writer(&mut pending, value).map_err(io::Error::other)?;
-    pending.flush()?;
-    pending.as_file().sync_all()?;
+fn publish_record(plan: &HostPlan, pending: tempfile::NamedTempFile) -> io::Result<()> {
     pending.persist(plan.state.join("activation.json"))?;
     std::fs::File::open(&plan.state)?.sync_all()
 }
 
 async fn forward_one(
     child: &mut DeliveryChild,
-    receipts: &ReceiptHost,
-    origin: &str,
+    context: &Activation<'_>,
     replacing: bool,
 ) -> Result<bool, Error> {
+    if !child.opened || child.committing.is_some() || *context.stop.borrow() {
+        return Ok(false);
+    }
+    let receipts = context.receipts;
     let Some(identity) = child.identity.as_ref() else {
         return Ok(false);
     };
@@ -613,7 +629,7 @@ async fn forward_one(
                     // settle this claim even when the command ID matches.
                 }
                 Some(ready @ FromChild::Ready { .. }) => {
-                    child.ready(receipts, origin, ready, replacing).await?;
+                    child.ready(context, ready, replacing).await?;
                     return Ok(false);
                 }
                 _ => return Err(Error::Protocol),
@@ -640,26 +656,34 @@ struct Recovery {
 
 impl Recovery {
     fn save(&self, plan: &HostPlan, phase: &str) -> io::Result<()> {
-        record(
-            plan,
+        publish_record(plan, self.stage(plan, phase)?)
+    }
+
+    fn stage(&self, plan: &HostPlan, phase: &str) -> io::Result<tempfile::NamedTempFile> {
+        use std::io::Write as _;
+        let mut pending = tempfile::NamedTempFile::new_in(&plan.state)?;
+        serde_json::to_writer(
+            &mut pending,
             &serde_json::json!({
                 "version": VERSION, "host": std::process::id(), "transition": self.transition,
                 "phase": phase, "target": self.target, "origin": self.old.origin,
                 "node": self.old.node, "child": self.old.instance, "generation": self.old.generation
             }),
         )
+        .map_err(io::Error::other)?;
+        pending.flush()?;
+        pending.as_file().sync_all()?;
+        Ok(pending)
     }
 }
 
 async fn replace_child(
     child: &mut Option<DeliveryChild>,
     recovery: &mut Option<Recovery>,
-    plan: &HostPlan,
-    socket: &Socket,
-    receipts: &ReceiptHost,
-    origin: &str,
+    context: &Activation<'_>,
     image: Option<PinnedImage>,
 ) -> Result<InstallResult, Error> {
+    let plan = context.plan;
     let committed = recovery.as_ref().ok_or(Error::Refused)?;
     if fingerprint(&plan.executable)? != committed.target {
         return Ok(InstallResult::TargetChanged);
@@ -669,11 +693,18 @@ async fn replace_child(
         Some(image) => image,
         None => pin_image(plan, &committed.target).await?,
     };
-    let next = spawn_child(plan, socket, &committed.target, image).await?;
+    if *context.stop.borrow() {
+        return Err(Error::Stopping);
+    }
+    let next = spawn_child(plan, context.child_socket, &committed.target, image).await?;
     // Record the handle before opening admission or awaiting readiness.
     let next = child.insert(next);
-    let message = next.link.next(START_BUDGET).await?;
-    next.ready(receipts, origin, message, true).await?;
+    let message = tokio::select! {
+        biased;
+        () = stopping(&context.stop) => return Err(Error::Stopping),
+        message = next.link.next(START_BUDGET) => message?,
+    };
+    next.ready(context, message, true).await?;
     committed.save(plan, "complete")?;
     *recovery = None;
     Ok(InstallResult::Activated)
@@ -685,6 +716,7 @@ struct Activation<'a> {
     receipts: &'a ReceiptHost,
     origin: &'a str,
     intake_fault: &'a AtomicBool,
+    stop: watch::Receiver<bool>,
 }
 
 async fn finish_retirement(
@@ -721,30 +753,46 @@ async fn finish_retirement(
     current.detach(context.receipts);
     *recovery = current.committing.take();
     *child = None;
-    replace_child(
-        child,
-        recovery,
-        context.plan,
-        context.child_socket,
-        context.receipts,
-        context.origin,
-        image,
+    replace_child(child, recovery, context, image).await
+}
+
+fn installer_present(installer: &UnixStream) -> bool {
+    use rustix::net::{RecvFlags, recv};
+
+    let mut byte = [0];
+    // The installer sends exactly one frame and then waits for a reply.
+    // Peek at the socket itself even if the reactor has yet to report EOF.
+    matches!(
+        recv(installer, &mut byte, RecvFlags::PEEK | RecvFlags::DONTWAIT),
+        Err(rustix::io::Errno::AGAIN)
     )
-    .await
+}
+
+async fn installer_gone(installer: &UnixStream) {
+    let mut byte = [0];
+    while installer.readable().await.is_ok()
+        && matches!(installer.try_read(&mut byte), Err(error) if error.kind() == io::ErrorKind::WouldBlock)
+    {
+    }
+}
+
+async fn stopping(stop: &watch::Receiver<bool>) {
+    let mut stop = stop.clone();
+    let _ = stop.wait_for(|stopping| *stopping).await;
 }
 
 async fn activate(
     request: Install,
+    installer: &UnixStream,
     child: &mut Option<DeliveryChild>,
     recovery: &mut Option<Recovery>,
     context: &Activation<'_>,
 ) -> Result<InstallResult, Error> {
     let Activation {
         plan,
-        child_socket,
         receipts,
-        origin,
         intake_fault,
+        ..
     } = *context;
     if request.version != VERSION || request.host_pid != std::process::id() {
         return Err(Error::Protocol);
@@ -757,8 +805,7 @@ async fn activate(
             && receipts.check_intake().is_ok()
             && fingerprint(&plan.executable)? == request.target
         {
-            return replace_child(child, recovery, plan, child_socket, receipts, origin, None)
-                .await;
+            return replace_child(child, recovery, context, None).await;
         }
         return Ok(InstallResult::ChildUnavailable);
     };
@@ -781,7 +828,12 @@ async fn activate(
     let Some(identity) = current.identity.clone() else {
         return Ok(InstallResult::ChildUnavailable);
     };
-    let image = match pin_image(plan, &request.target).await {
+    let image = match tokio::select! {
+        biased;
+        () = stopping(&context.stop) => return Err(Error::Stopping),
+        () = installer_gone(installer) => return Err(Error::InstallerDisconnected),
+        image = pin_image(plan, &request.target) => image,
+    } {
         Ok(image) => image,
         Err(Error::TargetChanged) => return Ok(InstallResult::TargetChanged),
         Err(error) => {
@@ -797,9 +849,13 @@ async fn activate(
             generation: identity.generation.clone(),
         })
         .await?;
-    if !matches!(current.link.next(DRAIN_BUDGET).await?,
-        FromChild::Prepared { transition: ref id, ok: true } if id == &transition)
-    {
+    let prepared = tokio::select! {
+        biased;
+        () = stopping(&context.stop) => return Err(Error::Stopping),
+        () = installer_gone(installer) => return Err(Error::InstallerDisconnected),
+        result = wait_prepared(current, &transition) => result?,
+    };
+    if !prepared {
         return Ok(InstallResult::Busy);
     }
     if intake_fault.load(Ordering::Acquire) || fingerprint(&plan.executable)? != request.target {
@@ -813,14 +869,23 @@ async fn activate(
     };
     // A small bounded flush gives the last accepted delivery a chance to
     // settle before the server proves its reservation fence.
-    let _ = forward_one(current, receipts, origin, false).await?;
+    let _ = forward_one(current, context, false).await?;
     if current.identity.as_ref() != Some(&committed.old)
         || intake_fault.load(Ordering::Acquire)
         || receipts.check_intake().is_err()
     {
         return Ok(InstallResult::Busy);
     }
-    committed.save(plan, "committed")?;
+    let record = committed.stage(plan, "committed")?;
+    if *context.stop.borrow() {
+        return Err(Error::Stopping);
+    }
+    if !installer_present(installer) {
+        return Err(Error::InstallerDisconnected);
+    }
+    // Publish the staged commit immediately after verifying the installer.
+    // From this point the host owns observing the result of the transition.
+    publish_record(plan, record)?;
     current.committing = Some(committed);
     current.opened = false;
     current
@@ -837,6 +902,23 @@ async fn activate(
         return Err(Error::Protocol);
     };
     finish_retirement(&id, outcome, child, recovery, context, Some(image)).await
+}
+
+async fn wait_prepared(child: &mut DeliveryChild, transition: &str) -> Result<bool, Error> {
+    timeout(DRAIN_BUDGET, async {
+        loop {
+            match child.link.incoming.recv().await {
+                Some(FromChild::Prepared { transition: id, ok }) if id == transition => {
+                    return Ok(ok);
+                }
+                // A cancelled installation can still have a Prepared reply in flight.
+                Some(FromChild::Prepared { .. } | FromChild::Receipt { .. }) => {}
+                _ => return Err(Error::Protocol),
+            }
+        }
+    })
+    .await
+    .map_err(|_| Error::Timeout)?
 }
 
 pub(crate) async fn run_host(
@@ -871,6 +953,7 @@ pub(crate) async fn run_host(
             }
         })
     };
+    let (stop_signal, stop) = watch::channel(false);
     let host = supervise_host(
         &plan,
         &installer,
@@ -878,9 +961,17 @@ pub(crate) async fn run_host(
         &receipts,
         origin,
         &intake_fault,
-        shutdown,
-    )
-    .await;
+        stop,
+    );
+    tokio::pin!(host);
+    let host = tokio::select! {
+        biased;
+        () = shutdown => {
+            stop_signal.send_replace(true);
+            host.await
+        }
+        result = &mut host => result,
+    };
     receipt_task.abort();
     let _ = timeout(Duration::from_millis(250), receipt_task).await;
     host
@@ -893,32 +984,44 @@ async fn supervise_host(
     receipts: &ReceiptHost,
     origin: &str,
     intake_fault: &AtomicBool,
-    shutdown: impl Future<Output = ()>,
+    stop: watch::Receiver<bool>,
 ) -> Result<(), Error> {
-    tokio::pin!(shutdown);
     let selected = fingerprint(&plan.executable)?;
-    let mut child = tokio::select! {
+    let image = tokio::select! {
         biased;
-        () = &mut shutdown => return Ok(()),
-        result = async {
-            let image = pin_image(plan, &selected).await?;
-            spawn_child(plan, child_socket, &selected, image).await
-        } => Some(result?),
+        () = stopping(&stop) => return Ok(()),
+        image = pin_image(plan, &selected) => image?,
     };
-    let mut recovery = None;
+    // Once spawned, keep ownership of the child through the handshake, even
+    // when a stop request races startup.
+    let mut child = Some(spawn_child(plan, child_socket, &selected, image).await?);
     let activation = Activation {
         plan,
         child_socket,
         receipts,
         origin,
         intake_fault,
+        stop,
     };
+    let outcome = serve_host(installer, &mut child, &activation).await;
+    if let Some(mut child) = child {
+        child.stop(EXIT_BUDGET).await;
+    }
+    outcome
+}
+
+async fn serve_host(
+    installer: &Socket,
+    child: &mut Option<DeliveryChild>,
+    activation: &Activation<'_>,
+) -> Result<(), Error> {
+    let mut recovery = None;
     let mut tick = tokio::time::interval(Duration::from_millis(150));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
             biased;
-            () = &mut shutdown => break,
+            () = stopping(&activation.stop) => break,
             connection = installer.accept() => {
                 let Ok(mut connection) = connection else { continue; };
                 let Ok(Ok(request)) = timeout(Duration::from_secs(2), recv::<Install>(&mut connection)).await else { continue; };
@@ -930,22 +1033,20 @@ async fn supervise_host(
                                 .map(|child| child.fingerprint.clone()),
                             delivery_ready: child.as_ref().is_some_and(|child| child.opened),
                             recovery_pending: recovery.is_some() || child.as_ref().is_some_and(|child| child.committing.is_some()),
-                            receipt_intake_fault: intake_fault.load(Ordering::Acquire),
+                            receipt_intake_fault: activation.intake_fault.load(Ordering::Acquire),
                         };
                         let _ = timeout(Duration::from_millis(250), send(&mut connection, &status)).await;
                     }
                     continue;
                 }
-                let result = tokio::select! {
-                    biased;
-                    () = &mut shutdown => break,
-                    result = activate(request, &mut child, &mut recovery, &activation) => match result {
-                        Ok(result) => result,
-                        Err(error) => {
-                            eprintln!("Managed Worker activation could not be verified: {error}");
-                            InstallResult::ChildUnavailable
-                        }
-                    },
+                let result = match activate(request, &connection, child, &mut recovery, activation).await {
+                    Ok(result) => result,
+                    Err(Error::Stopping) => break,
+                    Err(Error::InstallerDisconnected) => continue,
+                    Err(error) => {
+                        eprintln!("Managed Worker activation could not be verified: {error}");
+                        InstallResult::ChildUnavailable
+                    }
                 };
                 let _ = timeout(Duration::from_millis(250), send(&mut connection, &result)).await;
             }
@@ -958,23 +1059,23 @@ async fn supervise_host(
                 if let Some(current) = child.as_mut() {
                     match message {
                         Some(FromChild::Retired { transition, outcome }) => {
-                            if let Err(error) = finish_retirement(&transition, outcome, &mut child, &mut recovery, &activation, None).await {
+                            if let Err(error) = finish_retirement(&transition, outcome, child, &mut recovery, activation, None).await {
                                 eprintln!("Managed Worker retirement could not be verified: {error}");
                             }
                         }
                         Some(message @ FromChild::Ready { .. }) if current.committing.is_none() => {
-                            if current.ready(receipts, origin, message, recovery.is_some()).await.is_ok()
+                            if current.ready(activation, message, recovery.is_some()).await.is_ok()
                                 && let Some(pending) = recovery.take()
                             {
-                                pending.save(plan, "complete")?;
+                                pending.save(activation.plan, "complete")?;
                             }
                         }
                         Some(_) => {}
                         None => {
-                            current.detach(receipts);
+                            current.detach(activation.receipts);
                             // No replacement authority follows an unexpected child exit.
                             if current.process.try_wait()?.is_some() && current.committing.is_none() {
-                                child = None;
+                                *child = None;
                             } else {
                                 tokio::time::sleep(Duration::from_millis(50)).await;
                             }
@@ -984,15 +1085,12 @@ async fn supervise_host(
             }
             _ = tick.tick() => {
                 if let Some(current) = child.as_mut()
-                    && forward_one(current, receipts, origin, recovery.is_some()).await.is_err()
+                    && forward_one(current, activation, recovery.is_some()).await.is_err()
                 {
-                    current.detach(receipts);
+                    current.detach(activation.receipts);
                 }
             }
         }
-    }
-    if let Some(child) = child.as_mut() {
-        child.stop().await;
     }
     Ok(())
 }

@@ -609,18 +609,18 @@ async fn stop_process(
         manager.action(&["kill".into(), "SIGTERM".into(), paths.target()])?;
         let deadline = Instant::now() + budget;
         loop {
-            match owned(paths, manager)?.1 {
-                None => break,
-                Some(job) if job.pid.is_none() => {
-                    if job.state != "stopped" {
-                        return Err(Error::ManagerUnavailable);
-                    }
-                    break;
-                }
-                Some(_) => {}
+            let observed = owned(paths, manager)?.1;
+            if observed
+                .as_ref()
+                .is_some_and(|job| job.pid.is_none() && job.state != "stopped")
+            {
+                return Err(Error::ManagerUnavailable);
             }
             if Instant::now() >= deadline {
                 return Err(Error::StopTimeout);
+            }
+            if observed.is_none_or(|job| job.pid.is_none()) {
+                break;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }

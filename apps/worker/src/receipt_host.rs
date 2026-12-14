@@ -5,9 +5,10 @@ use std::{io, sync::Mutex, time::Duration};
 use azami_client::{ClientError, RecordDeliveryReceiptRequest};
 use azami_plugin::WorkerHost;
 use tokio::io::AsyncWriteExt as _;
+use tokio::time::Instant;
 
 use crate::{
-    connection::{ReceiptSubmission, classify_receipt_submission},
+    connection::{PendingHookReceipt, ReceiptSubmission, classify_receipt_submission},
     hook_receipts::{DURABLE_ACK, Listener, MAX_PENDING_RECEIPTS, ReceiptStore},
     native_input::{HookReceiptValidationError, validate_hook_receipt_with_budget},
 };
@@ -81,7 +82,7 @@ pub enum ReceiptHostError {
 
 struct Queue {
     store: ReceiptStore,
-    pending: Vec<RecordDeliveryReceiptRequest>,
+    pending: Vec<PendingHookReceipt>,
     child: Option<ReceiptChild>,
     next_attempt: u64,
     claim: Option<ReceiptClaim>,
@@ -117,7 +118,7 @@ impl ReceiptHost {
     /// # Errors
     /// Returns an error if the pending evidence cannot be loaded.
     pub fn new(store: ReceiptStore) -> Result<Self, ReceiptHostError> {
-        let pending = store.load().map_err(ReceiptHostError::Store)?;
+        let pending = load_pending(&store)?;
         Ok(Self {
             queue: Mutex::new(Queue {
                 store,
@@ -152,7 +153,7 @@ impl ReceiptHost {
                 .store
                 .select_node(&child.node)
                 .map_err(ReceiptHostError::Store)?;
-            queue.pending = queue.store.load().map_err(ReceiptHostError::Store)?;
+            queue.pending = load_pending(&queue.store)?;
         }
         queue.child = Some(child);
         Ok(())
@@ -191,7 +192,7 @@ impl ReceiptHost {
 
     fn save(&self, request: RecordDeliveryReceiptRequest) -> Result<(), ReceiptHostError> {
         let mut queue = self.queue.lock().expect("receipt host queue");
-        let duplicate = queue.pending.contains(&request);
+        let duplicate = queue.pending.iter().any(|item| item.request == request);
         if !duplicate && queue.pending.len() >= MAX_PENDING_RECEIPTS {
             return Err(ReceiptHostError::Full);
         }
@@ -200,7 +201,7 @@ impl ReceiptHost {
             .save(&request)
             .map_err(ReceiptHostError::Store)?;
         if !duplicate {
-            queue.pending.push(request);
+            queue.pending.push(PendingHookReceipt::new(request));
         }
         Ok(())
     }
@@ -217,7 +218,13 @@ impl ReceiptHost {
         if queue.claim.is_some() {
             return Ok(None);
         }
-        let Some(request) = queue.pending.first().cloned() else {
+        let now = Instant::now();
+        let Some(request) = queue
+            .pending
+            .iter()
+            .find(|item| item.retry_at <= now)
+            .map(|item| item.request.clone())
+        else {
             return Ok(None);
         };
         queue.next_attempt = queue
@@ -266,13 +273,79 @@ impl ReceiptHost {
                 .store
                 .settle(id, settlement == ReceiptSettlement::Rejected)
                 .map_err(ReceiptHostError::Store)?;
-            queue.pending.retain(|request| request.command_id != *id);
+            queue.pending.retain(|item| item.request.command_id != *id);
         } else {
-            // Another pending receipt can proceed while the failed submission
-            // waits for reconnection or its existing backoff.
-            queue.pending.rotate_left(1);
+            let index = queue
+                .pending
+                .iter()
+                .position(|item| item.request.command_id == claim.request.command_id)
+                .ok_or(ReceiptHostError::StaleClaim)?;
+            let mut item = queue.pending.remove(index);
+            item.defer(Instant::now());
+            queue.pending.push(item);
         }
         queue.claim = None;
         Ok(settlement)
+    }
+}
+
+fn load_pending(store: &ReceiptStore) -> Result<Vec<PendingHookReceipt>, ReceiptHostError> {
+    Ok(store
+        .load()
+        .map_err(ReceiptHostError::Store)?
+        .into_iter()
+        .map(PendingHookReceipt::new)
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hook_receipts::ReceiptPayload;
+
+    #[tokio::test(start_paused = true)]
+    async fn retained_receipt_backs_off_without_blocking_later_receipts() {
+        let root = tempfile::tempdir().unwrap();
+        let child = ReceiptChild {
+            origin: "http://127.0.0.1:1234".into(),
+            node: "test-node".into(),
+            instance: "test-child".into(),
+            generation: "test-generation".into(),
+        };
+        let host =
+            ReceiptHost::new(ReceiptStore::open(root.path(), &child.origin).unwrap()).unwrap();
+        host.attach(child.clone()).unwrap();
+        let request = |delivery: &str| {
+            serde_json::from_value::<ReceiptPayload>(serde_json::json!({
+                "command_id": format!("hook-turn-started:{delivery}"),
+                "delivery_id": delivery,
+                "native_session": "test-session",
+                "token_digest": vec![1; 32],
+            }))
+            .unwrap()
+            .into_request()
+        };
+        let first = request("first");
+        let later = request("later");
+        host.save(first.clone()).unwrap();
+        host.save(later.clone()).unwrap();
+
+        let original = host.claim(&child).unwrap().unwrap();
+        assert_eq!(original.request(), &first);
+        host.confirm(&original, Err(ClientError::Unavailable))
+            .unwrap();
+        let next = host.claim(&child).unwrap().unwrap();
+        assert_eq!(next.request(), &later);
+        host.confirm(&next, Ok(())).unwrap();
+
+        for delay in [250, 500] {
+            tokio::time::advance(Duration::from_millis(delay - 1)).await;
+            assert!(host.claim(&child).unwrap().is_none());
+            tokio::time::advance(Duration::from_millis(1)).await;
+            let retry = host.claim(&child).unwrap().unwrap();
+            assert_eq!(retry.request(), original.request());
+            assert_ne!(retry.attempt(), original.attempt());
+            host.confirm(&retry, Err(ClientError::Unavailable)).unwrap();
+        }
     }
 }

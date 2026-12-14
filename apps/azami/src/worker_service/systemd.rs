@@ -265,14 +265,12 @@ async fn stop(paths: &Paths, manager: &impl Manager) -> Result<(), Error> {
     manager.action(&["stop".into(), "--no-block".into(), paths.label.clone()])?;
     let deadline = tokio::time::Instant::now() + STOP_BUDGET;
     loop {
-        if owned(paths, manager)?
-            .1
-            .is_none_or(|job| job.pid.is_none() && job.state == "stopped")
-        {
-            return Ok(());
-        }
+        let observed = owned(paths, manager)?.1;
         if tokio::time::Instant::now() >= deadline {
             return Err(Error::StopTimeout);
+        }
+        if observed.is_none_or(|job| job.pid.is_none() && job.state == "stopped") {
+            return Ok(());
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }

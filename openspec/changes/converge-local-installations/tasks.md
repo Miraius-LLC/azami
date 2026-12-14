@@ -40,6 +40,10 @@ lost during replacement, stale confirmation, and retry with the original
 command ID. It measures provider inputs and ledger Receipts separately.
 The process fixture covers a real delivery child, installer disconnect, and
 the same receipt socket across the handoff without a live service manager.
+The control regressions exercise installer loss before commit, a reconnecting
+old child while commit is unresolved and a receipt is pending, and a stop
+whose delivery child outlives the wait budget. Retained receipt tests verify
+increasing retry delays while other receipts proceed.
 
 The acceptance items remain open for exact published artifact combinations,
 real service managers on both platforms, and unattended update eligibility.

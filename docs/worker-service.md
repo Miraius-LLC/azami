@@ -102,6 +102,8 @@ Restart checks the executable, sends SIGTERM to the owned job, waits up to
 30 seconds for exit, then starts it once. The launchctl startup request has a
 20-second limit, allowing for launchd's default ten-second spawn throttle. A timeout leaves the registration
 and files intact and starts no replacement. There is no force-kill option.
+The managed host keeps its receipt listener open until its delivery child
+exits, including when a service stop request times out.
 Status separates the selected executable's `--version` from the current
 host's small `running-build.json` startup record. Log retention does not
 remove this record. The host keeps its startup build during a child switch.

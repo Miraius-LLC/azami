@@ -715,14 +715,14 @@ const MAX_PENDING_RECEIPTS: usize = 64;
 const READER_GATE_INITIAL_DELAY: Duration = Duration::from_millis(250);
 const READER_GATE_MAX_DELAY: Duration = Duration::from_secs(5);
 
-struct PendingHookReceipt {
-    request: RecordDeliveryReceiptRequest,
-    retry_at: Instant,
+pub(crate) struct PendingHookReceipt {
+    pub(crate) request: RecordDeliveryReceiptRequest,
+    pub(crate) retry_at: Instant,
     retry_delay: Duration,
 }
 
 impl PendingHookReceipt {
-    fn new(request: RecordDeliveryReceiptRequest) -> Self {
+    pub(crate) fn new(request: RecordDeliveryReceiptRequest) -> Self {
         Self {
             request,
             retry_at: Instant::now(),
@@ -730,7 +730,7 @@ impl PendingHookReceipt {
         }
     }
 
-    fn defer(&mut self, now: Instant) {
+    pub(crate) fn defer(&mut self, now: Instant) {
         self.retry_at = now + self.retry_delay;
         self.retry_delay = next_retry_delay(self.retry_delay, READER_GATE_MAX_DELAY);
     }
