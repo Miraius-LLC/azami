@@ -74,6 +74,28 @@ exit, then do the same in the server terminal. For managed services, stop
 through the existing service manager and suspend automatic restart for the
 replacement. Confirm exit before backing up. Do not kill an unrelated process.
 
+### Existing 0.0.3-dev login service only
+
+v0.0.2 has no Worker service installer. If you already use the macOS login
+service from a 0.0.3-dev build, follow the
+[Worker service guide](../worker-service.md) and use that original executable
+before replacing it:
+
+```sh
+azami worker status
+# Record the selected executable, config, working directory and saved Herdr socket.
+azami worker uninstall
+azami worker status
+```
+
+Keep the same HOME and XDG context. Require `Installed: false`,
+`Worker status: not_loaded` and `pid: -` (JSON: `installed: false`,
+`loaded: false`, `pid: null`) before proceeding. On timeout or conflict,
+stop the upgrade and resolve it with that version; do not launch another
+Worker or replace the binary while the old job may still run.
+
+### Back up the Ledger for every upgrade
+
 For a direct SQLite deployment, in the server's working directory, set
 `ledger_file` to the file selected by the existing database configuration.
 Use a new backup directory; `mkdir` failing means choose another name before
@@ -101,13 +123,22 @@ mkdir azami-cutover-backup &&
 
 Here PostgreSQL must already use the deployment's normal authenticated host
 and user configuration. Create a new disposable database on the restore-test
-server, then restore the dump. Use its existing PostgreSQL connection setup;
-these commands require permission to create databases:
+server, then restore the dump. Replace the deliberately non-routable example
+host with the isolated restore-test server, and select its port and dedicated
+restore-only role. Both commands explicitly use that same destination;
+`createdb` also selects its maintenance database instead of inheriting the
+production `PGDATABASE` above. These commands require permission to create
+databases on the test server:
 
 ```sh
-restore_db='[new disposable restore database name]'
-createdb "$restore_db" &&
-  pg_restore --exit-on-error --dbname="$restore_db" azami-cutover-backup/ledger.dump
+restore_host='restore-test-only.invalid'
+restore_port='65432'
+restore_user='azami_restore_test_only'
+restore_db='azami_disposable_restore_test_only'
+createdb --host="$restore_host" --port="$restore_port" --username="$restore_user" \
+  --maintenance-db=postgres "$restore_db" &&
+  pg_restore --host="$restore_host" --port="$restore_port" --username="$restore_user" \
+    --exit-on-error --dbname="$restore_db" azami-cutover-backup/ledger.dump
 ```
 
 Never name the production database as the restore-test target. Require both
@@ -123,6 +154,9 @@ and configuration. Update launchers to `server start` and `worker start`,
 and readiness probes to `server check-ready`. Container ENTRYPOINT remains
 `["azami", "server"]`; startup CMD becomes `["start", "--bind-address", "0.0.0.0"]`.
 Startup CMD overrides must include `start`; `server migrate` remains a separate action.
+For an existing 0.0.3-dev login service, leave it uninstalled during replacement;
+reinstall it in step 5 after server readiness, rather than editing its saved
+LaunchAgent or using restart across incompatible service definitions.
 
 For an unmanaged direct binary installation, on each host set the existing
 installation directory. It must be writable by the installing user; retain
@@ -167,7 +201,11 @@ Update client scripts from `assign` to `task create/close/cancel/reports`,
 `status` to `run status`, `run panes` to `pane list`, and hook installation
 commands to `hooks install/uninstall`. Change report's `--assignment` to
 `--task`. Update JSON readers and registered error-code consumers to Task
-names. Preserve exact stored IDs, command IDs, report bodies and reasons;
+names (`task_id`, `task_ids`, Task-shaped nested fields, and codes such as
+`member_has_open_tasks`); no legacy aliases are provided. Numeric exit codes
+and retry classifications stay unchanged, as do stored Event payloads,
+database columns and protocol names. New Task IDs use `task:`.
+Preserve exact stored IDs, command IDs, report bodies and reasons;
 old `assignment:` IDs remain valid. Never rewrite stored Events.
 
 Before resuming agents, correct already displayed report instructions from
@@ -187,13 +225,34 @@ azami server check-ready --config server.toml
 
 Use the deployment's actual configuration path. For containers follow the
 linked container procedure instead of launching a second server. After
-readiness succeeds, start each client machine's Worker with its existing
+readiness succeeds, choose exactly one Worker startup path. For foreground
+use, start each client machine's Worker with its existing
 configuration, for example `azami worker start --config worker.toml`.
 Keep the foreground Worker terminal open. In terminal mode it announces a
 ready connection and retries interruptions automatically; redirected output
 and JSON suppress these notices. Verify the actual running build through its
 startup `build_identity` record, not a new `--version` invocation. See
 [running build identity](server.md#identify-a-running-server-or-worker).
+
+For an existing 0.0.3-dev macOS login service, use the saved socket and
+installation settings instead of starting a foreground Worker. With the
+upgraded executable selected, for example:
+
+```sh
+saved_herdr_socket='[absolute Herdr socket recorded before uninstall]'
+AZAMI_WORKER_PROVIDER_SOCKET="$saved_herdr_socket" azami worker install
+azami worker status
+```
+
+If previously selected, also pass the same `--config` before `install`, and
+`--working-directory` and `--executable` after it, as described in the
+[service installation guide](../worker-service.md#install-and-inspect).
+Require a running process and the expected **running** build, not just the
+selected executable's version. Status currently leaves server connection
+`unknown`: follow its log command to inspect connection diagnostics, then
+check the pane observations below. On install or verification failure, stop
+here, use `worker uninstall` and `worker status` to confirm the job stopped,
+and resolve any timeout/conflict before retrying. Never start a second Worker.
 
 In the configured Operator terminal, use the same Run ID as before:
 
@@ -229,6 +288,10 @@ steps use explicit identities and do not depend on its availability.
 Before rollback, inspect work with the new `run status` and `task reports`
 commands and resolve unknown creations under the newer toolchain with
 unchanged original inputs. Stop agent commands and Workers, then the server.
+For a managed 0.0.3-dev Worker, record its status/settings, uninstall with the
+currently installed version and confirm `installed: false`, `loaded: false`,
+`pid: null` before replacing any executable. A failure stops rollback; do not
+start a second Worker.
 
 On the server machine, verify the old binary's Ledger/schema/Event
 compatibility. The rename alone requires no restore when the old reader
@@ -240,5 +303,12 @@ that backup; do not automatically replay or merge them.
 Restore old server artifacts/configuration and matching old client
 Worker/CLI binaries, launchers, scripts, Formation files and prompt commands.
 Start the old server, check readiness with that version's commands, start
-Workers, then resume agents. New `task:` IDs remain stored identities;
+Workers, then resume agents. When returning to a service-capable 0.0.3-dev
+build, reinstall with that old executable, the recorded socket and original
+installation settings, using the install/status sequence above. Verify the
+old running build and connection diagnostics before resuming. When returning
+to v0.0.2, leave the service uninstalled and start only its foreground Worker
+with the saved socket/config (`azami worker`, without `start`); v0.0.2 cannot
+install a login service. See [return to a foreground Worker](../worker-service.md#return-to-a-foreground-worker).
+New `task:` IDs remain stored identities;
 old create retries cannot be assumed to recover new-prefix results.

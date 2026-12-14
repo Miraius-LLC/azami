@@ -1,7 +1,7 @@
 # Getting started
 
 Install Azami, start a local SQLite server, enroll a Worker, and seat a
-coordinator and a worker in a Formation Run.
+coordinator and another Member in a Formation Run.
 
 ## Before you start
 
@@ -210,23 +210,10 @@ herdr_socket=$(herdr status server --json | jq -er 'select(.running) | .socket')
   AZAMI_WORKER_PROVIDER_SOCKET="$herdr_socket" azami worker start
 ```
 
-When stdout and stderr are both terminals and JSON mode is off, the Worker
-prints `Worker connected and running. Keep this terminal open. Press Ctrl+C
-to stop.` after its connection and local initialization succeed. Keep that
-terminal open while the Worker is needed. If it cannot connect initially,
-it says `Worker is not connected yet. Retrying automatically.` and gives the
-same keep-open guidance once.
-
-After a connection interruption, the Worker retries automatically. It prints
-`Worker connection interrupted. Waiting for a stable connection.` once,
-then `Worker connection restored and running.` after the latest initialized
-connection remains up for two seconds. Diagnostic logs still show the
-individual transport events. Press Ctrl+C to stop; `Stopping Worker...`
-means shutdown has begun and pending work may still be draining. The process
-exit and existing diagnostics indicate the outcome. These notices use your
-selected English or Japanese display language. Redirecting either output
-stream or using `--json` suppresses the notices without changing diagnostics.
-No service is installed automatically.
+Keep this terminal open while the Worker is needed. It announces its initial
+connection and retries interruptions automatically. Press Ctrl+C to stop.
+See [Worker connection notices](operations/server.md#worker-connection-notices)
+for display conditions, reconnection messages and shutdown behavior.
 
 If no socket is found, check that Herdr is running and that you selected
 the intended session. Confirm the server logs a Worker connection for
@@ -356,15 +343,9 @@ The current coordinator can add `--as-member MEMBER_ID` from its verified pane.
 See [Delivery input recovery](conventions/cli.md#failure-codes-and-recovery) if an
 unresolved Delivery blocks cancellation.
 
-Starting with v0.0.3, new Task IDs start with `task:`. Use the ID returned
-by Azami unchanged: existing `assignment:` IDs remain valid, including
-when a retry returns an older Task. Pass it with `--task` when reporting.
-CLI JSON uses `task_id`, `task_ids`, and Task-shaped nested fields;
-registered CLI error codes also use Task names, such as
-`member_has_open_tasks`. Update scripts that read the old keys or codes;
-there are no legacy aliases. Numeric exit codes and retry classifications
-remain unchanged. Stored Event payloads, database columns, and protocol
-names retain their existing names.
+Use returned Task IDs unchanged, including existing `assignment:` IDs.
+For script, JSON and Formation changes, follow the
+[coordinated upgrade](operations/upgrade-v0-0-3.md#4-install-the-coordinated-candidate).
 
 When all Tasks are closed or canceled, return to the Operator terminal
 and use the Run ID returned by run start to end the Run with

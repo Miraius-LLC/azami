@@ -224,6 +224,26 @@ the one used for pairing, including its port, and check whether the
 pairing input expired or was already used. See
 [CLI failure codes and recovery](../conventions/cli.md#failure-codes-and-recovery).
 
+#### Worker connection notices
+
+When stdout and stderr are both terminals and JSON mode is off, the Worker
+prints `Worker connected and running. Keep this terminal open. Press Ctrl+C
+to stop.` after its connection and local initialization succeed. Keep that
+terminal open while the Worker is needed. If it cannot connect initially,
+it says `Worker is not connected yet. Retrying automatically.` and gives the
+same keep-open guidance once.
+
+After a connection interruption, the Worker retries automatically. It prints
+`Worker connection interrupted. Waiting for a stable connection.` once,
+then `Worker connection restored and running.` after the latest initialized
+connection remains up for two seconds. Diagnostic logs still show the
+individual transport events. Press Ctrl+C to stop; `Stopping Worker...`
+means shutdown has begun and pending work may still be draining. The process
+exit and existing diagnostics indicate the outcome. These notices use your
+selected English or Japanese display language. Redirecting either output
+stream or using `--json` suppresses the notices without changing diagnostics.
+No service is installed automatically.
+
 #### Read Worker logs
 
 The Worker writes connection diagnostics to standard error. A foreground
