@@ -174,3 +174,52 @@ Cleanup reported no remaining processes and confirmed removal of the private
 Herdr session. Existing services and user configuration were not used or
 modified. This demonstrates both merged xtask entry points with real local
 execution; no performance conclusion is drawn from the trial.
+
+## Git environment isolation correction
+
+A pre-push invocation exposed a separate correctness bug: inherited Git
+repository variables redirected fixture writes outside the temporary
+checkout. Reproduction here used only disposable decoy repositories, never
+an actual checkout as `GIT_DIR`. Before the fix, the new CLI subprocess
+regression exited 101 and changed the decoy branch ref, index, reflogs,
+objects, and linked-worktree metadata. The regression compares every decoy
+file, including configuration and HEAD, before and after the child exits.
+
+Pre-push now unsets the complete `git rev-parse --local-env-vars` list
+before either tag or workspace checks. Fixture Git and Cargo commands use
+a shared test helper that removes inherited `GIT_*` variables and disables
+system/global Git configuration. The fixture build script independently
+rejects leaked Git environment. Production identity and release Git commands
+also remove inherited `GIT_*` variables; dist generation and plugin
+compatibility subprocesses use the same isolation. The trial adapter already
+constructs a clean environment. Pre-commit formatting executes no fixtures;
+staged conflict/Gitleaks checks retain their intended hook index context.
+
+Three subprocess regressions cover CLI fixtures and production discovery,
+release-workflow fixtures and source snapshots, and release guards plus the
+pre-push script. Each runs with both `GIT_DIR`/`GIT_INDEX_FILE` and an expanded
+set including worktree/common/object directories, config-count injection,
+and config parameters. All destinations are disposable decoys. Existing
+fixtures still exercise commits, linked worktrees, and Cargo builds.
+The hook test verifies that every local Git variable is absent at the check
+boundary, and preserves existing tag acceptance/rejection and branch checks.
+No ignored tests were added.
+
+Verification on macOS with Rust/Cargo 1.100.1:
+
+- The initial targeted command selected `azami` instead of `azami-cli` and
+  exited 101 without running a test. Early snapshot-helper attempts also
+  exited 101: symlinks must be recorded without following them, and decoy
+  setup must disable automatic maintenance to avoid concurrent lock-file
+  changes. Both issues were corrected before the successful runs.
+- The pre-fix CLI regression reproduced writes to the decoy (exit 101).
+  After isolation, the targeted CLI and both xtask regressions passed.
+- `mise run check` exited 0: 618 tests passed, 32 skipped, with doc tests
+  passing. After adding the fixture build-environment assertion, the actual
+  pre-push script ran its real `mise run check:shared` path under decoy Git
+  variables and exited 0: 618 passed, 32 skipped. All decoy files were
+  unchanged. No `git push` was invoked.
+- PostgreSQL and other default-ignored tests were not run. Actual dist
+  generation/publication and a live trial were not rerun for this correction;
+  the workflow snapshot path was exercised with the unit-test generator.
+  No running server, Worker, Herdr, or user configuration was changed.

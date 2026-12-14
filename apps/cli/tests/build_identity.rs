@@ -1,10 +1,11 @@
 #[path = "../build_identity.rs"]
 mod identity;
 
-use std::{fs, path::Path, process::Command};
+use git_test_support::isolated_command;
+use std::{fs, path::Path};
 
 fn git(root: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
+    let output = isolated_command("git")
         .args([
             "-c",
             "core.hooksPath=/dev/null",
@@ -102,10 +103,23 @@ fn fixture(scenario: &str) {
         root.join("packages/identity/identity.rs"),
     )
     .unwrap();
-    fs::write(root.join("packages/identity/build.rs"), "mod identity; fn main(){identity::generate(std::path::PathBuf::from(std::env::var_os(\"CARGO_MANIFEST_DIR\").unwrap()).parent().unwrap().parent().unwrap(), &std::path::PathBuf::from(std::env::var_os(\"OUT_DIR\").unwrap()).join(\"identity.rs\"), env!(\"CARGO_PKG_VERSION\")).unwrap();}\n").unwrap();
+    fs::write(root.join("packages/identity/build.rs"), r#"
+mod identity;
+fn main() {
+    for (key, _) in std::env::vars_os() {
+        let key = key.to_string_lossy();
+        assert!(!key.starts_with("GIT_") || matches!(key.as_ref(), "GIT_CONFIG_GLOBAL" | "GIT_CONFIG_NOSYSTEM"), "fixture build inherited Git environment");
+    }
+    identity::generate(
+        std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap()).parent().unwrap().parent().unwrap(),
+        &std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("identity.rs"),
+        env!("CARGO_PKG_VERSION"),
+    ).unwrap();
+}
+"#).unwrap();
     git(root, &["init", "-q"]);
     let build = |dir: &Path| {
-        let output = Command::new(env!("CARGO"))
+        let output = isolated_command(env!("CARGO"))
             .args(["build", "--offline", "--message-format=json"])
             .current_dir(dir)
             .env("CARGO_TARGET_DIR", root.join("target"))
@@ -129,13 +143,13 @@ fn fixture(scenario: &str) {
             .unwrap()["fresh"]
             .as_bool()
             .unwrap();
-        let output = Command::new(root.join("target/debug/identity-fixture"))
+        let output = isolated_command(root.join("target/debug/identity-fixture"))
             .output()
             .unwrap();
         (fresh, String::from_utf8(output.stdout).unwrap())
     };
     assert!(
-        Command::new(env!("CARGO"))
+        isolated_command(env!("CARGO"))
             .args(["generate-lockfile", "--offline"])
             .current_dir(root)
             .status()
@@ -241,5 +255,27 @@ fn stable_display_has_no_metadata_suffix() {
         fs::read_to_string(output)
             .unwrap()
             .contains("pub const DISPLAY_VERSION: &str = \"0.0.3\";")
+    );
+}
+
+#[path = "../../../xtask/tests/support/git.rs"]
+mod git_test_support;
+
+#[test]
+fn inherited_git_environment_cannot_modify_another_repository() {
+    if git_test_support::in_decoy("inherited_git_environment_cannot_modify_another_repository") {
+        return;
+    }
+    fixture("ordinary");
+    git_free_and_nested_archives_are_unknown();
+    let root = tempfile::tempdir().unwrap();
+    git(root.path(), &["init", "-q"]);
+    git(
+        root.path(),
+        &["commit", "--allow-empty", "-qm", "Own identity"],
+    );
+    assert_eq!(
+        identity::discover(root.path()),
+        (git(root.path(), &["rev-parse", "HEAD"]), "clean".into())
     );
 }

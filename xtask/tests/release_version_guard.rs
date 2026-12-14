@@ -1,23 +1,17 @@
 #[cfg(unix)]
+#[path = "support/git.rs"]
+mod git_test_support;
+
+#[cfg(unix)]
 mod unix {
+    use super::git_test_support;
     use std::fs;
     use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
     use std::process::{Command, Output, Stdio};
 
-    fn isolated_command(program: &str) -> Command {
-        let mut command = Command::new(program);
-        for (key, _) in std::env::vars_os() {
-            if key.to_string_lossy().starts_with("GIT_") {
-                command.env_remove(key);
-            }
-        }
-        command
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1");
-        command
-    }
+    use git_test_support::isolated_command;
 
     fn git(root: &Path, args: &[&str]) -> String {
         let output = isolated_command("git")
@@ -73,7 +67,16 @@ mod unix {
         fs::write(&trace, "").unwrap();
         let mut path = vec![root.join("bin")];
         path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
-        let mut child = isolated_command("sh")
+        let mut shell = isolated_command("sh");
+        // Only the regression child supplies these, always pointing at its decoy.
+        if std::env::var_os("AZAMI_GIT_ISOLATION_CHILD").is_some() {
+            for (key, value) in std::env::vars_os() {
+                if key.to_string_lossy().starts_with("GIT_") {
+                    shell.env(key, value);
+                }
+            }
+        }
+        let mut child = shell
             .arg(concat!(
                 env!("CARGO_MANIFEST_DIR"),
                 "/../.config/lefthook/pre-push/check-release-version.sh"
@@ -120,7 +123,7 @@ mod unix {
         let mise = root.join("bin/mise");
         fs::write(
             &mise,
-            "#!/bin/sh\ncase \"$*\" in\n'run check:shared') printf 'shared\\n' >> \"$TRACE\" ;;\n'exec -- cargo run --quiet --locked --package xtask -- check-release-version '*) printf 'version\\n' >> \"$TRACE\"; shift 9; exec \"$XTASK\" \"$@\" ;;\n*) exit 99 ;;\nesac\n",
+            "#!/bin/sh\nfor name in $(git rev-parse --local-env-vars); do eval \"present=\\${$name+x}\"; [ -z \"$present\" ] || exit 98; done\ncase \"$*\" in\n'run check:shared') printf 'shared\\n' >> \"$TRACE\" ;;\n'exec -- cargo run --quiet --locked --package xtask -- check-release-version '*) printf 'version\\n' >> \"$TRACE\"; shift 9; exec \"$XTASK\" \"$@\" ;;\n*) exit 99 ;;\nesac\n",
         )
         .unwrap();
         fs::set_permissions(&mise, fs::Permissions::from_mode(0o755)).unwrap();
@@ -160,6 +163,27 @@ mod unix {
         let (branch_only, trace) = pre_push(root, &branch);
         assert!(branch_only.status.success(), "{branch_only:?}");
         assert_eq!(trace, "shared\n");
+    }
+
+    #[test]
+    fn inherited_git_environment_cannot_modify_another_repository() {
+        if git_test_support::in_decoy(
+            "unix::inherited_git_environment_cannot_modify_another_repository",
+        ) {
+            return;
+        }
+        pre_push_checks_release_tags_without_changing_branch_checks();
+        let root = tempfile::tempdir().unwrap();
+        init_checkout(root.path());
+        write_member(root.path());
+        let release = snapshot(root.path(), "0.0.1", "0.0.1");
+        // Exercise production Git discovery directly, without a sanitizing hook.
+        let output = Command::new(env!("CARGO_BIN_EXE_xtask"))
+            .args(["require-release-version", "v0.0.1", &release])
+            .current_dir(root.path())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
     }
 
     #[test]

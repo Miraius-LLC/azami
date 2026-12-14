@@ -63,6 +63,17 @@ After resolving a merge or cherry-pick conflict, stage the resolved files
 before continuing.
 For pushes that update a branch, the pre-push hook runs
 `mise run check:shared` once unless the push qualifies for the record-only skip.
+Before invoking checks, pre-push unsets every variable listed by
+`git rev-parse --local-env-vars`. Fixture Git and build commands also remove
+all inherited `GIT_*` variables and disable system/global Git configuration.
+Build identity and release helpers remove inherited `GIT_*` variables so
+Git discovers their intended working directory; ordinary on-disk Git
+configuration still applies to production commands. Regression tests point
+these variables only at disposable decoy repositories and compare all decoy
+files, including refs, index, objects, and configuration, before and after.
+Pre-commit's staged-file checks deliberately retain Git's index selection;
+they do not create repositories or run test fixtures. Formatting does not
+execute build scripts or tests.
 
 If Gitleaks flags a confirmed false positive, add a `gitleaks:allow` comment
 on the flagged line and stage the updated file before retrying the commit.
