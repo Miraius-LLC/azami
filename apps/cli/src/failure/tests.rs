@@ -317,6 +317,8 @@ fn catalogs_require_the_messages_used_by_cli_failures() {
         },
         Failure::WorkerInputCancelled,
         Failure::WorkerEnrollmentInterrupted,
+        Failure::WorkerReplacementRequired { previous: vec![] },
+        Failure::WorkerEnrollmentBusy,
         Failure::WorkerInputFailed,
         Failure::WorkerCredentialStore,
         Failure::HookInstallFailed,

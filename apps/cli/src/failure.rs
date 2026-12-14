@@ -231,6 +231,9 @@ pub struct FailureReport<'a> {
     /// Delivery blocking a Task cancellation.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unresolved_delivery_id: Option<&'a str>,
+    /// Existing Worker registrations that need explicit replacement approval.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous_enrollments: Option<&'a [crate::worker_pairing::EnrollmentImpact]>,
     #[serde(skip)]
     next_note: Option<String>,
     #[serde(skip)]
@@ -703,6 +706,9 @@ impl Failure {
             },
             retry_safe,
             next_commands: match self {
+                Self::WorkerReplacementRequired { .. } => {
+                    vec![next_command, "azami worker recover --help"]
+                }
                 Self::ParseArguments(detail) if detail.help != next_command => {
                     vec![detail.help.as_str(), next_command]
                 }
@@ -725,6 +731,10 @@ impl Failure {
             abandon_after_unix_ms,
             unresolved_delivery_id: match self {
                 Self::TaskInputUnresolved { delivery_id, .. } => Some(delivery_id),
+                _ => None,
+            },
+            previous_enrollments: match self {
+                Self::WorkerReplacementRequired { previous } => Some(previous),
                 _ => None,
             },
             next_note,

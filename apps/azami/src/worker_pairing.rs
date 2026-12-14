@@ -12,7 +12,6 @@ use azami_client::{Client, Credential};
 use azami_config::{
     CredentialScope, CredentialStore, CredentialTarget, load_worker_origin, save_worker_origin,
 };
-use secrecy::SecretString;
 
 const JOIN_HELP: &str = "azami worker join --help";
 

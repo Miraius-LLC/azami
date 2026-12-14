@@ -2769,6 +2769,14 @@ mod worker_connection {
         let diagnostic: serde_json::Value = serde_json::from_slice(&blocked.stderr).unwrap();
         assert_eq!(diagnostic["code"], "worker_replacement_required");
         assert_eq!(diagnostic["retry_safe"], false);
+        assert_eq!(
+            diagnostic["next_commands"],
+            serde_json::json!(["azami worker join --help", "azami worker recover --help"]),
+        );
+        assert_eq!(
+            diagnostic["previous_enrollments"],
+            serde_json::json!([{"origin":fixture.origin,"node_id":original.node_id,"team_seat_counts":{}}]),
+        );
         assert!(
             diagnostic["message"]
                 .as_str()
@@ -2849,6 +2857,9 @@ mod worker_connection {
         assert!(replaced.status.success(), "{replaced:?}");
         assert!(replaced.stderr.is_empty());
         let result: serde_json::Value = serde_json::from_slice(&replaced.stdout).unwrap();
+        assert_eq!(result["result"]["status"], "enrolled");
+        assert_eq!(result["result"]["node_id"], last.node_id);
+        assert_eq!(result["result"]["server_url"], fixture.origin);
         assert_eq!(
             result["result"]["previous_enrollments"][0]["node_id"],
             next.node_id
@@ -3142,6 +3153,10 @@ mod worker_connection {
             .unwrap();
         assert_eq!(blocked.status.code(), Some(78), "{blocked:?}");
         let diagnostic: serde_json::Value = serde_json::from_slice(&blocked.stderr).unwrap();
+        assert_eq!(
+            diagnostic["previous_enrollments"][0]["team_seat_counts"][run],
+            2
+        );
         let message = diagnostic["message"].as_str().unwrap();
         assert!(
             message.contains(&format!("Team {run}, seats on this Node: 2.")),

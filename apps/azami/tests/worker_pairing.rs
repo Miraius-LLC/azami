@@ -133,6 +133,18 @@ fn join_keeps_unverified_previous_origin_and_serializes_local_changes() {
         .unwrap();
     let diagnostic: serde_json::Value = serde_json::from_slice(&concurrent.stderr).unwrap();
     assert_eq!(diagnostic["code"], "worker_enrollment_busy");
+    assert_eq!(concurrent.status.code(), Some(75));
+    assert_eq!(diagnostic["retry_safe"], true);
+    let japanese = command(root.path(), "ja")
+        .args(["worker", "recover", saved_origin])
+        .output()
+        .unwrap();
+    assert_eq!(japanese.status.code(), Some(75));
+    assert!(
+        String::from_utf8(japanese.stderr)
+            .unwrap()
+            .contains("別の登録または復旧が進行中です。")
+    );
     terminal.send(b"\x04");
     assert_eq!(finish(child).status.code(), Some(78));
     terminal.assert_restored();
@@ -146,6 +158,10 @@ fn join_keeps_unverified_previous_origin_and_serializes_local_changes() {
     let blocked = finish(child);
     let diagnostic: serde_json::Value = serde_json::from_slice(&blocked.stderr).unwrap();
     assert_eq!(diagnostic["code"], "worker_replacement_required");
+    assert_eq!(
+        diagnostic["previous_enrollments"],
+        serde_json::json!([{"origin":saved_origin,"node_id":null,"team_seat_counts":{}}]),
+    );
     assert!(!diagnostic["message"].as_str().unwrap().contains("Type yes"));
     assert_eq!(
         azami_config::load_worker_origin(&origin_path).unwrap(),
