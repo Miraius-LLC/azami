@@ -1406,7 +1406,7 @@ async fn run_worker(
     let socket_environment = std::env::var_os(WORKER_PROVIDER_SOCKET_ENV);
     let invocation = Invocation {
         server_url: match &action {
-            WorkerCommand::Join { server }
+            WorkerCommand::Join { server, .. }
             | WorkerCommand::Recover { server }
             | WorkerCommand::Pairing { server }
             | WorkerCommand::Revoke { server, .. } => {
@@ -1458,27 +1458,33 @@ async fn run_worker(
         | WorkerCommand::Status
         | WorkerCommand::Restart
         | WorkerCommand::Uninstall => Err(Failure::InvalidArguments),
-        WorkerCommand::Join { .. } => {
+        WorkerCommand::Join { replace, .. } => {
             timing()?;
-            let origin = explicit_origin()?.origin().ascii_serialization();
-            let target = CredentialTarget::new(&origin, CredentialScope::Worker)
+            // Inspection also considers the previous configured origin. An
+            // invalid environment override cannot veto a valid explicit join.
+            let configured = resolve(local.inputs(), &environment, &Invocation::default())
+                .or_else(|_| {
+                    resolve(
+                        local.inputs(),
+                        &Environment::default(),
+                        &Invocation::default(),
+                    )
+                })
                 .map_err(worker_config_failure)?;
-            let issued = worker_pairing::enroll(&origin, unary_deadline_ms, json, language).await?;
-            CredentialStore::from_environment()
-                .save_enrollment(&target, Ok(issued.credential))
-                .map_err(|_| Failure::WorkerCredentialStore)?;
-            save_worker_origin(&origin_path, &origin).map_err(Failure::WorkerOriginSaveFailed)?;
-            azami_cli::WorkerRegistrationStatus::Enrolled
-                .write(
-                    io::stdout().lock(),
-                    json,
-                    language,
-                    &issued.node_id,
-                    &origin,
-                )
-                .map_err(Failure::OutputFailed)
+            worker_pairing::join(
+                &origin_path,
+                explicit_origin()?.origin().ascii_serialization(),
+                configured
+                    .server_url
+                    .as_ref()
+                    .map(|server| server.value.origin().ascii_serialization()),
+                unary_deadline_ms,
+                (replace, json, language),
+            )
+            .await
         }
         WorkerCommand::Recover { .. } => {
+            let _lock = worker_pairing::lock_enrollment(&origin_path)?;
             let origin = explicit_origin()?.origin().ascii_serialization();
             let client = enrolled_worker_client(&origin, unary_deadline_ms)?;
             // This authenticated handshake checks the saved credential
@@ -1527,7 +1533,7 @@ async fn run_worker(
             client.revoke_worker(&node).await.map_err(worker_failure)?;
             let origin = explicit_origin()?.origin().ascii_serialization();
             azami_cli::WorkerRegistrationStatus::Revoked
-                .write(io::stdout().lock(), json, language, &node, &origin)
+                .write(io::stdout().lock(), json, language, &node, &origin, &[])
                 .map_err(Failure::OutputFailed)
         }
         WorkerCommand::Start => {

@@ -141,6 +141,10 @@ pub enum Failure {
     WorkerInputCancelled,
     WorkerInputFailed,
     WorkerEnrollmentInterrupted,
+    WorkerReplacementRequired {
+        previous: Vec<crate::worker_pairing::EnrollmentImpact>,
+    },
+    WorkerEnrollmentBusy,
     WorkerCredentialStore,
     WorkerOriginSaveFailed(#[source] std::io::Error),
     WorkerReceiptSocketPathTooLong {
@@ -227,6 +231,9 @@ pub struct FailureReport<'a> {
     /// Delivery blocking a Task cancellation.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unresolved_delivery_id: Option<&'a str>,
+    /// Existing Worker registrations that need explicit replacement approval.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous_enrollments: Option<&'a [crate::worker_pairing::EnrollmentImpact]>,
     #[serde(skip)]
     next_note: Option<String>,
     #[serde(skip)]
@@ -533,6 +540,18 @@ impl Failure {
                 "azami worker recover --help",
                 130,
             ),
+            Self::WorkerReplacementRequired { .. } => (
+                "worker_replacement_required",
+                false,
+                "azami worker join --help",
+                78,
+            ),
+            Self::WorkerEnrollmentBusy => (
+                "worker_enrollment_busy",
+                true,
+                "azami worker join --help",
+                75,
+            ),
             Self::EmptyWorkerInput { next_command } => {
                 ("worker_input_empty", true, *next_command, 2)
             }
@@ -687,6 +706,9 @@ impl Failure {
             },
             retry_safe,
             next_commands: match self {
+                Self::WorkerReplacementRequired { .. } => {
+                    vec![next_command, "azami worker recover --help"]
+                }
                 Self::ParseArguments(detail) if detail.help != next_command => {
                     vec![detail.help.as_str(), next_command]
                 }
@@ -709,6 +731,10 @@ impl Failure {
             abandon_after_unix_ms,
             unresolved_delivery_id: match self {
                 Self::TaskInputUnresolved { delivery_id, .. } => Some(delivery_id),
+                _ => None,
+            },
+            previous_enrollments: match self {
+                Self::WorkerReplacementRequired { previous } => Some(previous),
                 _ => None,
             },
             next_note,
@@ -848,6 +874,9 @@ impl Failure {
     }
 
     fn message(&self, code: &str, language: Language) -> String {
+        if let Self::WorkerReplacementRequired { previous } = self {
+            return crate::worker_pairing::replacement_guidance(language, previous);
+        }
         if let Self::InvalidFormation(error) = self {
             return error.to_string();
         }

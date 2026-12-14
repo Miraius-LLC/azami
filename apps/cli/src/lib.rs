@@ -42,7 +42,10 @@ pub use formation::{
 };
 pub use hook_settings::HookSettingsResult;
 pub use output::{SuccessReport, service_message, write_json};
-pub use worker_pairing::{WorkerRegistrationStatus, worker_join_prompt, write_worker_pairing};
+pub use worker_pairing::{
+    EnrollmentImpact, WorkerRegistrationStatus, replacement_completed, replacement_prompt,
+    worker_join_prompt, write_worker_pairing,
+};
 pub use worker_running::{
     WorkerDisplay, WorkerDisplayEvent, WorkerNotice, worker_notices_enabled, write_worker_notice,
 };
@@ -238,7 +241,12 @@ pub enum WorkerCommand {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     Uninstall,
     /// Join a server using a one-time pairing input read from standard input.
-    Join { server: String },
+    Join {
+        server: String,
+        /// Explicitly replace an existing local Worker enrollment.
+        #[arg(long)]
+        replace: bool,
+    },
     /// Restore the server origin using the saved Worker credential.
     Recover { server: String },
     /// Issue a one-time pairing input as an Operator, authenticated via standard input.

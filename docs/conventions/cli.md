@@ -143,6 +143,8 @@ on temporary unavailability within the
 | `worker_input_cancelled` | 130 | Yes | Join was cancelled before enrollment. See `azami worker join --help`. |
 | `worker_input_failed` | 74 | Yes | Check the terminal before retrying; enrollment was not attempted. See `azami worker join --help`. |
 | `worker_enrollment_interrupted` | 130 | No | Enrollment may have completed remotely. Verify any prior saved credential with `azami worker recover SERVER`; unresolved enrollment needs Operator revocation of the pairing Node before a fresh pairing. |
+| `worker_replacement_required` | 78 | No | Inspect the previous enrollment and affected seats. See `azami worker recover --help` to keep the existing identity or `azami worker join --help` to explicitly replace it. |
+| `worker_enrollment_busy` | 75 | Yes | Wait for the concurrent local join or recovery to finish, then repeat the original operation. |
 | `output_failed` | 74 | No | Check the output destination and inspect the command's effects before retrying. See `azami --help`. |
 | `invalid_configuration` | 78 | No | Use `azami config explain` and correct the source named in the diagnostic. |
 | `worker_origin_save_failed` | 78 | No | Fix the Worker configuration directory and run `azami worker recover SERVER` with the original server origin. |
@@ -160,6 +162,11 @@ check SQLite file and directory permissions or the PostgreSQL role.
 For `invalid_configuration` and `unknown`, inspect the settings and
 database service before retrying. Diagnostic messages give the relevant
 check and keep connection credentials private.
+
+For `worker_replacement_required`, JSON includes `previous_enrollments`.
+Each entry has an `origin`, a `node_id`, and `team_seat_counts` keyed by
+Team ID. A null Node ID means the previous Node and its seat counts could
+not be verified.
 
 For membership writes, preserve the Team, command ID, ordered entries and verified
 actor when following retry guidance. Do not switch authority or silently resolve
@@ -395,6 +402,20 @@ Paste the pairing input and press Enter. Pipes and redirected files still
 supply only the first line without a prompt. With `--json`, terminal input
 remains hidden and the prose prompt is suppressed. Pairing and revoke keep
 their existing Operator-token input behavior.
+
+On an enrolled machine, join shows the previous server and, when it can
+verify them, the previous Node and its active Team seats. Settle any Tasks
+and arrange for an authorized user to vacate the affected seats first.
+Use `azami worker recover SERVER` to keep the existing identity. To
+intentionally replace it, confirm at the terminal or pass `--replace`.
+JSON and redirected input or diagnostics require the flag. Join stops
+before consuming the pairing input without approval, including when an
+older or unreachable server leaves the impact unknown.
+
+After a replacement, stop using the previous Worker and have the Operator
+revoke its registration with `azami worker revoke SERVER NODE` against the
+old server. The Operator supplies their token on standard input. Join does
+not revoke the old Node or move its seats.
 
 During hidden input, Ctrl+C, SIGTERM, SIGHUP and SIGQUIT cancel without an
 enrollment request. Terminal settings and file flags are restored while the

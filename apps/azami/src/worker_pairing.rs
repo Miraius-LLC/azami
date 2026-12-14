@@ -1,17 +1,149 @@
 //! Terminal input policy for Worker join. Operator input stays in main.
 
-use std::io::{self, IsTerminal as _, Write as _};
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{self, IsTerminal as _, Write as _},
+    os::unix::fs::OpenOptionsExt as _,
+    path::Path,
+};
 
-use azami_cli::{Failure, Language};
-use secrecy::SecretString;
+use azami_cli::{EnrollmentImpact, Failure, Language, WorkerRegistrationStatus};
+use azami_client::{Client, Credential};
+use azami_config::{
+    CredentialScope, CredentialStore, CredentialTarget, load_worker_origin, save_worker_origin,
+};
 
 const JOIN_HELP: &str = "azami worker join --help";
 
-pub(crate) async fn enroll(
+pub(crate) fn lock_enrollment(origin_path: &Path) -> Result<File, Failure> {
+    let directory = origin_path.parent().ok_or(Failure::WorkerCredentialStore)?;
+    fs::create_dir_all(directory).map_err(|_| Failure::WorkerCredentialStore)?;
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+        .open(directory.join("worker-enrollment.lock"))
+        .map_err(|_| Failure::WorkerCredentialStore)?;
+    if !file.metadata().is_ok_and(|metadata| metadata.is_file()) {
+        return Err(Failure::WorkerCredentialStore);
+    }
+    file.try_lock().map_err(|error| match error {
+        std::fs::TryLockError::WouldBlock => Failure::WorkerEnrollmentBusy,
+        std::fs::TryLockError::Error(_) => Failure::WorkerCredentialStore,
+    })?;
+    Ok(file)
+}
+
+pub(crate) async fn join(
+    origin_path: &Path,
+    origin: String,
+    configured_origin: Option<String>,
+    deadline_ms: u64,
+    (replace, json, language): (bool, bool, Language),
+) -> Result<(), Failure> {
+    let _lock = lock_enrollment(origin_path)?;
+    let saved_origin = match load_worker_origin(origin_path) {
+        Ok(origin) => Some(origin),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(super::worker_config_failure(error)),
+    };
+    let store = CredentialStore::from_environment();
+    let mut origins = [
+        saved_origin.clone(),
+        configured_origin,
+        Some(origin.clone()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
+    origins.sort();
+    origins.dedup();
+    let mut previous = Vec::new();
+    for old_origin in origins {
+        let target = CredentialTarget::new(&old_origin, CredentialScope::Worker)
+            .map_err(super::worker_config_failure)?;
+        let credential = store
+            .resolve(&target, None, None, false)
+            .map_err(|_| Failure::WorkerCredentialStore)?;
+        if credential.is_none() && saved_origin.as_ref() != Some(&old_origin) {
+            continue;
+        }
+        let inspection = match credential {
+            Some(credential) => Client::new(
+                &old_origin,
+                deadline_ms,
+                Credential::Worker(credential.secret),
+            )
+            .map_err(super::worker_failure)?
+            .inspect_worker_enrollment()
+            .await
+            .ok(),
+            None => None,
+        };
+        let mut impact = EnrollmentImpact {
+            origin: old_origin,
+            node_id: None,
+            team_seat_counts: Default::default(),
+        };
+        if let Some(inspection) = inspection {
+            impact.node_id = Some(inspection.node_id);
+            impact.team_seat_counts = inspection
+                .teams
+                .into_iter()
+                .map(|team| (team.run_id, team.seat_count))
+                .collect();
+        }
+        previous.push(impact);
+    }
+
+    let confirmation = !previous.is_empty() && !replace;
+    if confirmation && (json || !io::stdin().is_terminal() || !io::stderr().is_terminal()) {
+        return Err(Failure::WorkerReplacementRequired { previous });
+    }
+    let target = CredentialTarget::new(&origin, CredentialScope::Worker)
+        .map_err(super::worker_config_failure)?;
+    let issued = enroll(
+        &origin,
+        deadline_ms,
+        json,
+        language,
+        confirmation.then_some(previous.as_slice()),
+    )
+    .await?;
+    store
+        .save_enrollment(&target, Ok(issued.credential))
+        .map_err(|_| Failure::WorkerCredentialStore)?;
+    save_worker_origin(origin_path, &origin).map_err(Failure::WorkerOriginSaveFailed)?;
+    WorkerRegistrationStatus::Enrolled
+        .write(
+            io::stdout().lock(),
+            json,
+            language,
+            &issued.node_id,
+            &origin,
+            &previous,
+        )
+        .map_err(Failure::OutputFailed)?;
+    if !json && !previous.is_empty() {
+        writeln!(
+            io::stderr().lock(),
+            "{}",
+            azami_cli::replacement_completed(language, &previous)
+        )
+        .map_err(Failure::OutputFailed)?;
+    }
+    Ok(())
+}
+
+async fn enroll(
     origin: &str,
     deadline_ms: u64,
     json: bool,
     language: Language,
+    confirmation: Option<&[EnrollmentImpact]>,
 ) -> Result<azami_client::WorkerEnrollment, Failure> {
     if !io::stdin().is_terminal() {
         return azami_client::Client::enroll_worker(
@@ -27,7 +159,18 @@ pub(crate) async fn enroll(
         // Tokio signal handlers remain installed for the process lifetime.
         // Keep their receivers alive through input and the enrollment request.
         let mut cancellation = Cancellation::new()?;
-        let pairing = terminal_input(json, language, &mut cancellation).await?;
+        if let Some(previous) = confirmation {
+            let prompt = azami_cli::replacement_prompt(language, previous);
+            let answer = terminal_line(Some(&prompt), &mut cancellation).await?;
+            if answer.as_str() != "yes" {
+                return Err(Failure::WorkerReplacementRequired {
+                    previous: previous.to_vec(),
+                });
+            }
+        }
+        let prompt = (!json).then(|| azami_cli::worker_join_prompt(language));
+        let input = terminal_line(prompt.as_deref(), &mut cancellation).await?;
+        let pairing = super::validate_credential(input.as_str(), JOIN_HELP)?;
         tokio::select! {
             biased;
             () = cancellation.cancelled() => Err(Failure::WorkerEnrollmentInterrupted),
@@ -76,11 +219,10 @@ impl Cancellation {
 }
 
 #[cfg(unix)]
-async fn terminal_input(
-    json: bool,
-    language: Language,
+async fn terminal_line(
+    prompt: Option<&str>,
     cancellation: &mut Cancellation,
-) -> Result<SecretString, Failure> {
+) -> Result<zeroize::Zeroizing<String>, Failure> {
     use rustix::{
         fs::{OFlags, fcntl_getfl, fcntl_setfl},
         termios::{
@@ -138,10 +280,9 @@ async fn terminal_input(
     };
     tcsetattr(&stdin, OptionalActions::Now, &hidden).map_err(|_| Failure::WorkerInputFailed)?;
     fcntl_setfl(&stdin, flags | OFlags::NONBLOCK).map_err(|_| Failure::WorkerInputFailed)?;
-    if !json {
+    if let Some(prompt) = prompt {
         let mut stderr = io::stderr().lock();
-        writeln!(stderr, "{}", azami_cli::worker_join_prompt(language))
-            .map_err(|_| Failure::WorkerInputFailed)?;
+        writeln!(stderr, "{prompt}").map_err(|_| Failure::WorkerInputFailed)?;
         stderr.flush().map_err(|_| Failure::WorkerInputFailed)?;
     }
     let mut bytes = Zeroizing::new([0u8; 4_097]);
@@ -166,7 +307,9 @@ async fn terminal_input(
     restore.restore()?;
     let size = result?;
     let text = std::str::from_utf8(&bytes[..size]).map_err(|_| Failure::WorkerInputFailed)?;
-    super::validate_credential(text, JOIN_HELP)
+    Ok(Zeroizing::new(
+        text.trim_end_matches(['\r', '\n']).to_owned(),
+    ))
 }
 
 #[cfg(test)]
