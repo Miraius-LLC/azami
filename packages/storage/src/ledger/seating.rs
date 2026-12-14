@@ -2,7 +2,10 @@
 
 use serde::{Deserialize, Serialize};
 
-use azami_formation::{Run, RunEvent, RunTransition, SeatBinding, SeatingActor};
+use azami_formation::{
+    Run, RunEvent, RunTransition, SeatBinding, SeatingActor, SeatingChange, SeatingError,
+    SeatingPlanError,
+};
 
 use super::{LedgerError, LedgerEvent, LedgerWriteTx, NewLedgerEvent, read_run_events_through, v1};
 
@@ -42,6 +45,7 @@ pub(super) fn is_seating_event(transition: &RunTransition) -> bool {
     matches!(
         transition,
         RunTransition::StartWithSeating { .. }
+            | RunTransition::RolesAdded { .. }
             | RunTransition::SeatingPlanApplied { .. }
             | RunTransition::ChangeSeat(_)
             | RunTransition::SeatingHandover { .. }
@@ -98,6 +102,57 @@ pub(super) async fn validate_seating(
                 return Err(LedgerError::RunActorRequired);
             }
         }
+        RunTransition::RolesAdded {
+            roles,
+            actor_binding,
+            ..
+        } => {
+            super::require_current_role_actor(
+                transaction,
+                &entries[0].event.run,
+                preconditions.actor,
+                actor_binding.as_ref(),
+            )
+            .await?;
+            let run = Run::replay(history).map_err(|_| LedgerError::InvalidEvent)?;
+            let count = roles.len();
+            let [_, header, seats @ ..] = entries else {
+                return Err(LedgerError::InvalidCommand);
+            };
+            if count == 0
+                || seats.len() != count
+                || !matches!(header.event.transition, RunTransition::SeatingPlanApplied { entries } if entries == count)
+            {
+                return Err(LedgerError::InvalidCommand);
+            }
+            let mut panes = std::collections::HashSet::new();
+            let mut changes = Vec::with_capacity(count);
+            for (index, (id, seat)) in roles.iter().zip(seats).enumerate() {
+                let RunTransition::ChangeSeat(change @ SeatingChange::Add { role, binding, .. }) =
+                    &seat.event.transition
+                else {
+                    return Err(LedgerError::InvalidCommand);
+                };
+                if role != id {
+                    return Err(LedgerError::InvalidCommand);
+                }
+                if run.effective_roles().any(|existing| existing.id == *id)
+                    || !panes.insert((&binding.node_id, &binding.pane_id))
+                {
+                    return Err(LedgerError::InvalidSeatingPlan(SeatingPlanError {
+                        entry: Some(index),
+                        role: Some(id.clone()),
+                        task: None,
+                        reason: SeatingError::Conflict,
+                    }));
+                }
+                changes.push(change.clone());
+            }
+            let current_revision = run.seating_revision(&changes);
+            if preconditions.expected_revision != Some(current_revision.as_slice()) {
+                return Err(LedgerError::SeatingPlanStale { current_revision });
+            }
+        }
         RunTransition::SeatingPlanApplied { entries: count }
             if count.checked_add(1) == Some(entries.len()) =>
         {
@@ -150,6 +205,21 @@ pub(super) fn same_seating_actor(
 pub(super) fn validate_seating_envelopes(events: &[LedgerEvent]) -> Result<(), LedgerError> {
     let mut remaining = events;
     while let Some((first, rest)) = remaining.split_first() {
+        if let RunTransition::RolesAdded { roles, .. } = &first.entry.event.transition {
+            let (header, rest) = rest.split_first().ok_or(LedgerError::InvalidEvent)?;
+            let count = roles.len();
+            let Some(batch) = rest.get(..count) else {
+                return Err(LedgerError::InvalidEvent);
+            };
+            if first.entry.command_id.is_none()
+                || !matches!(header.entry.event.transition, RunTransition::SeatingPlanApplied { entries } if entries == count)
+                || std::iter::once(header).chain(batch).any(|row| row.entry.command_id != first.entry.command_id || row.seating_actor != first.seating_actor)
+                || roles.iter().zip(batch).any(|(id, row)| !matches!(&row.entry.event.transition, RunTransition::ChangeSeat(azami_formation::SeatingChange::Add { role, .. }) if id == role)) {
+                return Err(LedgerError::InvalidEvent);
+            }
+            remaining = &rest[count..];
+            continue;
+        }
         let count = match &first.entry.event.transition {
             RunTransition::StartWithSeating { seats, .. } => *seats,
             RunTransition::SeatingPlanApplied { entries } => *entries,
@@ -183,7 +253,7 @@ pub(super) fn in_formation_order<'a>(
     entries: &'a [NewLedgerEvent],
     run: &Run,
 ) -> Vec<&'a NewLedgerEvent> {
-    let roles = &run.start_facts().definition.roles;
+    let roles: Vec<_> = run.effective_roles().collect();
     let mut groups = Vec::new();
     let mut first = 1;
     while first < entries.len() {

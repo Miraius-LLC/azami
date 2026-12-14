@@ -20,6 +20,7 @@ pub(super) enum GatedEventKind {
     RunStartedWithCommunication,
     RunEnded,
     SeatingPlanApplied,
+    RunRolesAdded,
     MemberSeatedWithActor,
     MemberUnseated,
     MemberTransferred,
@@ -46,10 +47,11 @@ pub(super) enum GatedEventKind {
 }
 
 impl GatedEventKind {
-    const ALL: [Self; 23] = [
+    const ALL: [Self; 24] = [
         Self::RunStartedWithCommunication,
         Self::RunEnded,
         Self::SeatingPlanApplied,
+        Self::RunRolesAdded,
         Self::MemberSeatedWithActor,
         Self::MemberUnseated,
         Self::MemberTransferred,
@@ -76,6 +78,7 @@ impl GatedEventKind {
         match self {
             Self::RunStartedWithCommunication => "run_started_with_communication",
             Self::RunEnded => "run_ended",
+            Self::RunRolesAdded => "run_roles_added",
             Self::SeatingPlanApplied => "seating_plan_applied",
             Self::MemberSeatedWithActor => "member_seated_with_actor",
             Self::MemberUnseated => "member_unseated",
@@ -142,6 +145,39 @@ pub(super) async fn register_reader_without_payload_size_version(
         })
         .collect();
     advertise(storage, &readable, |_| {}).await.unwrap()
+}
+
+#[cfg(test)]
+pub(super) async fn register_reader_without_role_addition(
+    storage: &Storage,
+) -> Result<LedgerReaderLease, LedgerError> {
+    let readable: Vec<_> = gated_event_versions()
+        .filter(|(kind, _)| *kind != GatedEventKind::RunRolesAdded.name())
+        .collect();
+    advertise(storage, &readable, |_| {}).await
+}
+
+#[cfg(test)]
+pub(super) async fn expire_fixture_reader(reader: &LedgerReaderLease) {
+    let mut transaction = reader.storage.begin_ledger_write().await.unwrap();
+    const EXPIRE: &str = "UPDATE azami_ledger_readers SET expires_at = 0 WHERE id = $1";
+    match transaction.connection() {
+        LedgerConnection::Sqlite(connection) => {
+            sqlx::query(EXPIRE)
+                .bind(&reader.id)
+                .execute(connection)
+                .await
+                .unwrap();
+        }
+        LedgerConnection::Postgres(connection) => {
+            sqlx::query(EXPIRE)
+                .bind(&reader.id)
+                .execute(connection)
+                .await
+                .unwrap();
+        }
+    }
+    transaction.finish(Ok(())).await.unwrap();
 }
 
 pub(super) fn is_gated(kind: &str, version: i64) -> bool {

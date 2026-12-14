@@ -195,20 +195,15 @@ impl Run {
     /// Capture seating and open-work revisions for confirmation before the
     /// caller has selected a plan. Members appear in Formation Role order.
     pub fn seating_revision_snapshot(&self) -> (usize, impl Iterator<Item = (&MemberId, usize)>) {
-        let members = self
-            .start_facts()
-            .definition
-            .roles
-            .iter()
-            .filter_map(|role| {
-                let member = self.occupant(&role.id)?;
-                let revision = self
-                    .last_open_work_change
-                    .get(member)
-                    .copied()
-                    .unwrap_or_default();
-                Some((member, revision))
-            });
+        let members = self.effective_roles().filter_map(|role| {
+            let member = self.occupant(&role.id)?;
+            let revision = self
+                .last_open_work_change
+                .get(member)
+                .copied()
+                .unwrap_or_default();
+            Some((member, revision))
+        });
         (self.last_seating_change, members)
     }
 
@@ -335,10 +330,7 @@ impl Run {
             }
             if let Some((role, member, binding)) = change.placement() {
                 if !self
-                    .start
-                    .definition
-                    .roles
-                    .iter()
+                    .effective_roles()
                     .any(|candidate| candidate.id == *role)
                 {
                     return Err(reject(role, SeatingError::UnknownRole, None));
