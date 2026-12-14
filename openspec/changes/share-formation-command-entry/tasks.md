@@ -1,5 +1,11 @@
 # Tasks
 
+Shared entry covers the seven commands in the design. Seat operations
+(`member add`, `member move`, `member delete`, and related picker
+flows) retain their existing path. Their lower frequency does not
+justify expanding preparation. Revisit only with a defined position
+and authority for the picker read, preserving the authorized Command
+ID lookup before target resolution and seating revision selection.
 ## 1. Baseline and shared policy
 
 - [x] 1.1 Pin the baseline and fixtures from the PostgreSQL count record,

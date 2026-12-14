@@ -19,6 +19,16 @@ delivery state and legacy reading compatible. Batch wait reads remain
 a follow-on to shared entry. General projections, reusable tickets,
 and driver pipelining are outside this change.
 
+
+Shared entry covers `task create`, `task write`, `task read`,
+`task wait`, `task list`, `member show` and `team show`. Seat
+operations such as `member add`, `member move` and `member delete`
+keep their existing path. They run less often, and moving their
+authorized picker work into preparation would add disproportionate
+complexity. A later change must define where the authorized
+`ReadPickerView` lookup runs, what it may disclose and under which
+authority, and how to preserve Command ID reconciliation before
+resolving pane labels and the seating revision.
 ## Decisions
 
 ### 1. Prepare, then admit and dispatch
@@ -92,9 +102,9 @@ execution, such as a Report body. At exchange the Server recomputes it
 from the typed request and checks the resolved selectors separately.
 Use deterministic encoding with field presence and type boundaries.
 Exclude proof, expiry, live observation and trace metadata from the
-durable intent match.
-and replay codecs for durable replay. A wire intent version does not
-change stored intent or Event bytes.
+durable intent match. Keep the existing Ledger intent matching and
+replay codecs. A wire intent version does not change stored intent or
+Event bytes.
 
 | Situation | Source and behavior |
 | --- | --- |
