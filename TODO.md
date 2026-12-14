@@ -34,8 +34,6 @@ command table. Each goes through research, need reviews, design and reviews.
 - [ ] Archive the changes shipped since v0.0.2 (Stage 1, help, status rows,
   cancellation, recovery, reader shutdown, seats, discovery, skills). Close
   when each task list matches the code and real-agent checks are recorded.
-- [ ] Land Worker diagnostic isolation. Close when a blocked diagnostic sink cannot stall Delivery, heartbeat,
-  reconnect or shutdown.
 
 ### Updates without manual work
 
