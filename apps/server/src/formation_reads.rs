@@ -301,14 +301,24 @@ async fn read_inbox(
 ) -> ServiceResult<ReadInboxResponse> {
     let principal = principal_from_request_extensions(&ctx)?;
     let id = run_id(request.run_id)?;
-    let after = i64::try_from(request.after_sequence)
-        .map_err(|_| ConnectError::invalid_argument("Invalid ledger cursor"))?;
-    let page = lifecycle
-        .read_inbox(principal, &id, &MemberId(request.member_id), after)
+    if request.after_sequence != 0 {
+        return Err(ConnectError::invalid_argument("invalid_task_list_cursor"));
+    }
+    let mut page = lifecycle
+        .read_inbox(
+            principal,
+            &id,
+            &MemberId(request.member_id),
+            request.cursor.as_deref(),
+        )
         .await
-        .map_err(read_error)?;
-    let entries = page
-        .entries
+        .map_err(|error| match error {
+            ReadRunError::InvalidCursor => {
+                ConnectError::invalid_argument("invalid_task_list_cursor")
+            }
+            error => read_error(error),
+        })?;
+    let entries = std::mem::take(&mut page.entries)
         .into_iter()
         .map(|entry| {
             let kind = match entry.kind {
@@ -339,6 +349,7 @@ async fn read_inbox(
                     .map(|summary| wire_recovery(summary, &connections))
                     .collect(),
                 sequence: sequence(entry.sequence)?,
+                cursor: Some(page.cursor_after(entry.sequence)),
                 assignment_id: entry.task.0,
                 kind: kind.into(),
                 command_id: entry.command_id,
@@ -361,6 +372,8 @@ async fn read_inbox(
     Response::ok(ReadInboxResponse {
         entries,
         next_after: page.next_after.map(sequence).transpose()?,
+        next_cursor: page.next_cursor(),
+        scoped_cursors: true,
         ..ReadInboxResponse::default()
     })
 }

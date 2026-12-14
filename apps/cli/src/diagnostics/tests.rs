@@ -37,11 +37,18 @@ fn missing_and_unknown_arguments_have_safe_details() {
         ),
         (
             vec![
-                "azami", "task", "list", "--team", "fixture", "--after", "secret",
+                "azami",
+                "task",
+                "wait",
+                "task-1",
+                "--team",
+                "fixture",
+                "--timeout",
+                "secret",
             ],
             "invalid_value",
-            "azami task list --help",
-            vec!["--after"],
+            "azami task wait --help",
+            vec!["--timeout"],
         ),
     ] {
         let error = failure(&args);
@@ -197,10 +204,11 @@ fn complete_reports_use_specific_help_and_localized_text() {
 #[test]
 fn numbers_and_report_paging_keep_existing_acceptance() {
     for value in ["-1", "18446744073709551616", "private-number"] {
+        let timeout = format!("--timeout={value}");
         let error = failure(&[
-            "azami", "task", "list", "--team", "fixture", "--after", value,
+            "azami", "task", "wait", "task-1", "--team", "fixture", &timeout,
         ]);
-        assert!(error.report().message.contains("--after"));
+        assert!(error.report().message.contains("--timeout"));
         assert!(error.report().message.contains("18446744073709551615"));
     }
     let args = [
@@ -214,6 +222,38 @@ fn numbers_and_report_paging_keep_existing_acceptance() {
         "0",
         "--page-token",
         "unusable-fixture",
+    ];
+    assert!(
+        parse_invocation(args.into_iter().map(OsString::from).collect())
+            .command
+            .is_ok()
+    );
+}
+
+#[test]
+fn malformed_task_list_cursors_offer_a_first_page_without_dispatch() {
+    let scope = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    for cursor in [
+        "7".to_owned(),
+        "private-cursor".to_owned(),
+        format!("v2:{scope}:7"),
+        format!("v1:{scope}:0"),
+        format!("v1:{scope}:-1"),
+        format!("v1:{scope}:9223372036854775808"),
+    ] {
+        let error = failure(&[
+            "azami", "task", "list", "--team", "fixture", "--after", &cursor,
+        ]);
+        let report = error.report();
+        assert_eq!(report.code, "invalid_task_list_cursor");
+        assert_eq!(report.exit_code, 2);
+        assert!(!report.retry_safe);
+        assert_eq!(report.next_commands, ["azami task list --team='fixture'"]);
+        assert!(!report.message.contains("private-cursor"));
+    }
+    let cursor = format!("v1:{scope}:7");
+    let args = [
+        "azami", "task", "list", "--team", "fixture", "--after", &cursor,
     ];
     assert!(
         parse_invocation(args.into_iter().map(OsString::from).collect())
@@ -427,7 +467,15 @@ fn corrected_typed_values_parse_without_dispatch_or_mutation() {
         vec![
             "azami", "task", "write", "--team", "fixture", "--task", "fixture", "--kind", "result",
         ],
-        vec!["azami", "task", "list", "--team", "fixture", "--after", "0"],
+        vec![
+            "azami",
+            "task",
+            "list",
+            "--team",
+            "fixture",
+            "--after",
+            "v1:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef:1",
+        ],
     ] {
         for language in ["en", "ja"] {
             let mut localized = vec!["azami", "--lang", language, "--json"];

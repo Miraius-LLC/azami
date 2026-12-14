@@ -1452,12 +1452,51 @@ fn write_recorded_command_result(
 pub struct InboxArgs {
     #[command(flatten)]
     pub actor: MemberArgs,
-    /// Continue after the sequence returned by the previous page.
-    #[arg(long, default_value_t = 0)]
-    after: u64,
+    /// Continue with a cursor returned by the previous page for the same seat.
+    #[arg(long)]
+    after: Option<String>,
+}
+
+fn valid_task_list_cursor_format(cursor: &str) -> bool {
+    cursor
+        .strip_prefix("v1:")
+        .and_then(|cursor| cursor.split_once(':'))
+        .is_some_and(|(scope, sequence)| {
+            scope.len() == 64
+                && scope
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+                && sequence.len() <= 19
+                && sequence.bytes().all(|byte| byte.is_ascii_digit())
+                && sequence.parse::<i64>().is_ok_and(|sequence| sequence > 0)
+        })
 }
 
 impl InboxArgs {
+    fn start_command(&self) -> String {
+        if self.actor.run.is_empty() {
+            "azami task list".into()
+        } else {
+            format!(
+                "azami task list --team={}",
+                quote_shell_word(&self.actor.run)
+            )
+        }
+    }
+
+    /// Check the cursor format and Team selection before opening a connection.
+    /// The server checks whether the cursor belongs to the active seat.
+    pub fn validate_continuation(&self) -> Result<(), Failure> {
+        if let Some(cursor) = &self.after
+            && (self.actor.run.is_empty() || !valid_task_list_cursor_format(cursor))
+        {
+            return Err(Failure::InvalidTaskListCursor {
+                restart: self.start_command(),
+            });
+        }
+        Ok(())
+    }
+
     pub async fn execute(
         self,
         client: &Client,
@@ -1465,20 +1504,39 @@ impl InboxArgs {
         json: bool,
         language: Language,
     ) -> Result<(), Failure> {
-        let command = format!(
-            "azami task list --team={} --after={}",
-            quote_shell_word(&self.actor.run),
-            self.after
+        self.validate_continuation()?;
+        let restart = self.start_command();
+        let command = self.after.as_ref().map_or_else(
+            || restart.clone(),
+            |after| format!("{restart} --after={}", quote_shell_word(after)),
         );
+        let continuing = self.after.is_some();
         let page = client
             .read_inbox(ReadInboxRequest {
                 run_id: self.actor.run,
                 member_id: self.actor.as_member,
-                after_sequence: self.after,
+                cursor: self.after,
                 ..Default::default()
             })
             .await
-            .map_err(|error| Failure::InboxRead { error, command })?;
+            .map_err(|error| {
+                if error.code() == "invalid_task_list_cursor" {
+                    Failure::InvalidTaskListCursor {
+                        restart: restart.clone(),
+                    }
+                } else {
+                    Failure::InboxRead {
+                        error,
+                        command: command.clone(),
+                    }
+                }
+            })?;
+        if !page.scoped_cursors && (continuing || page.next_after.is_some()) {
+            return Err(Failure::InboxRead {
+                error: ClientError::ProtocolIncompatible,
+                command,
+            });
+        }
         if json {
             let entries = page.entries.iter().map(|entry| {
                 let receipts = entry
@@ -1488,6 +1546,7 @@ impl InboxArgs {
                     .collect::<Vec<_>>();
                 serde_json::json!({
                     "sequence": entry.sequence,
+                    "cursor": entry.cursor,
                     "task_id": entry.assignment_id,
                     "kind": entry.kind.to_i32(),
                     "command_id": entry.command_id,
@@ -1504,7 +1563,7 @@ impl InboxArgs {
                 })
             }).collect::<Vec<_>>();
             return write_json(output, &SuccessReport {
-                result: serde_json::json!({ "entries": entries, "next_after": page.next_after }),
+                result: serde_json::json!({ "entries": entries, "next_after": page.next_cursor }),
             }).map_err(Failure::OutputFailed);
         }
         for entry in page.entries {
@@ -1554,14 +1613,14 @@ impl InboxArgs {
                 ReceiptOutput::from(receipt).write(&mut output, language)?;
             }
         }
-        if let Some(after) = page.next_after {
-            let cursor = after.to_string();
+        if let Some(after) = page.next_cursor {
+            let command = format!("{restart} --after={}", quote_shell_word(&after));
             let message = render_run_message(
                 language,
                 "cli-inbox-more",
-                &[("after", MessageValue::Text(&cursor))],
+                &[("command", MessageValue::Text(&command))],
             )
-            .unwrap_or_else(|| format!("--after={after}"));
+            .unwrap_or(command);
             writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
         }
         Ok(())

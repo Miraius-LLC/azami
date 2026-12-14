@@ -188,6 +188,11 @@ WAL and file-backed databases that survive server restarts within a test.
 This keeps fixture commits off the disk used for builds. Local runs use the
 system temporary directory by default.
 
+To run the skills recovery test on a RAM-backed volume, set the test-only
+`AZAMI_TEST_SKILLS_SCRATCH` to an existing writable directory on that volume.
+The default check does not set it and uses the normal temporary directory. See
+the [slow test fixture trials](experiments/check/slow-test-fixture-trials.md#skills-scratch).
+
 For live Formation workflows, use the
 [acceptance protocol](experiments/formation/single-host-acceptance.md).
 For release criteria and recorded results on SQLite and PostgreSQL 19,

@@ -73,6 +73,9 @@ pub enum Failure {
     FormationFile(#[source] std::io::Error),
     InvalidFormation(#[source] azami_formation::FormationParseError),
     ReportInput,
+    InvalidTaskListCursor {
+        restart: String,
+    },
     InboxRead {
         error: ClientError,
         command: String,
@@ -392,6 +395,9 @@ impl Failure {
             Self::ReportInput => ("invalid_arguments", false, "azami task write --help", 2),
             Self::InvalidTaskCommandId => {
                 ("invalid_arguments", false, "azami task create --help", 2)
+            }
+            Self::InvalidTaskListCursor { restart } => {
+                ("invalid_task_list_cursor", false, restart.as_str(), 2)
             }
             Self::InboxRead { error, command } => {
                 client_classification(*error, Some(command), |action| {

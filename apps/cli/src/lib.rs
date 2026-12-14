@@ -533,6 +533,7 @@ fn validate_command(mut command: Command) -> Result<Command, Failure> {
         Command::Task(TaskCommand::Write(args)) => args.normalize_target()?,
         Command::Task(TaskCommand::Close(args)) => args.normalize_target()?,
         Command::Task(TaskCommand::Cancel(args)) => args.normalize_target()?,
+        Command::Task(TaskCommand::List(args)) => args.validate_continuation()?,
         Command::Task(TaskCommand::Reports(args)) => args.normalize_target()?,
         Command::Task(TaskCommand::Wait(args)) => {
             if !args.tasks.is_empty()
@@ -1006,7 +1007,14 @@ mod tests {
                 "--kind",
                 "result",
             ],
-            &["task", "list", "--team", "run-1", "--after", "7"],
+            &[
+                "task",
+                "list",
+                "--team",
+                "run-1",
+                "--after",
+                "v1:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef:7",
+            ],
             &["team", "show", "--team", "run-1"],
         ];
         for args in cases {
