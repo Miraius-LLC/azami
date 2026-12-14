@@ -15,7 +15,8 @@ specific Member without learning a second status model.
 - Add `azami member show --member MEMBER_ID` using the authorized single-Member projection
   owned by `show-run-member-status`.
 - Add `team list` as a directory of all active same-Operator Teams, with explicit
-  Operator/coordinator access and no ordinary-Member access.
+  Operator/coordinator access and no ordinary-Member access. Include all Nodes
+  on that server and the coordinator's readable Node name, not pane/session data.
 - **BREAKING**: replace root `report` with `task report` and root `inbox`
   with `member inbox`, without compatibility aliases.
 - Reserve `member coordinator [--team TEAM]` and `member list [--team TEAM]` for Team-scoped

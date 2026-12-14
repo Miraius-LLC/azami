@@ -37,7 +37,7 @@
 - [ ] 4.5 Update name-bearing JSON, help, directory/status display and upgrade/rollback instructions; parse the three-Team examples and verify each reports assigned name and immutable ID without publishing live environment details.
 
 - [ ] 4.6 Implement title validation, optional wire/storage data and authorized list/status projection; verify legacy nulls, changed-title replay conflict, unsupported servers and no body-derived labels. Document future Herdr display as unimplemented.
-- [ ] 4.7 Reconcile contact-team-coordinators using the design discrepancy table; verify one name allocator/contract, immutable reply targets, owner-scoped directory cursors and opaque foreign-target errors.
+- [ ] 4.7 Reconcile contact-team-coordinators using the design discrepancy table; verify one name allocator/contract, immutable reply targets, owner-scoped directory cursors and opaque foreign-target errors. Verify two same-owner Teams on different Nodes are listed with current coordinator Node display names, foreign-owner Teams stay hidden, null/disconnected/replaced coordinators are honest, and pane/session data is absent.
 
 ## 5. Integration
 

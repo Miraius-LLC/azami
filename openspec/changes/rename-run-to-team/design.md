@@ -366,7 +366,8 @@ An ended Team disappears from this directory but remains in its ledger.
 
 This grants Operators and coordinators knowledge of other same-owner Teams
 only; it does not grant access to their Members, Tasks, reports, pane identities,
-paths or configuration. Rows contain team_id, nullable team_name and the Formation's display name (null if absent). Treat these names as shared directory metadata and
+paths or configuration. Rows contain team_id, nullable team_name, the Formation's display name
+(null if absent), and nullable coordinator_node_name. Treat these names as shared directory metadata and
 document that boundary. Do not return owner identities, source files, definition
 bodies, counts of Tasks or reports, or recovery commands implying detail access.
 An ordinary Member denial must be independent of the number or names of Teams.
@@ -375,6 +376,22 @@ Use `member self` to discover that caller's own seats.
 No flags uses the caller's uniquely verified seat. --team narrows the calling
 seat context only; the result still includes every active same-owner Team. --operator
 selects Operator authority explicitly. There is no --as-member or --as-team.
+
+The directory spans every machine/Node connected to the same server under the
+same Operator, not only the caller's local Node or repository. Expose the readable
+Node name of the currently seated coordinator as coordinator_node_name. Resolve
+it from the authoritative coordinator seat's Node registration, never from the
+caller machine, an arbitrary Member or a pane label. Do not expose pane/window
+names, session identifiers, addresses, credential details or extra Node metadata.
+A disconnected Node does not remove the active Team; its registered display name
+is still shown and is not a promise of connectivity or readiness. If no coordinator
+is seated or a readable Node name is unavailable, return null and display a clear
+“not seated” or “name unavailable” label as appropriate without inventing a host.
+Readable Node names need not be unique and are labels, not selectors or authority.
+Coordinator replacement uses the newly committed seat's Node on the next read;
+each row must join one coherent seat/Node identity rather than mixing sessions.
+Cross-machine coordination uses the same server's immutable Team IDs and contact
+policy; no server federation or local-machine filtering is introduced.
 
 Filter by the authenticated Operator owner before pagination or projection.
 For coordinator calls use the owner of the verified source Team. Unknown owner
@@ -510,7 +527,7 @@ aligned here and is no longer an open policy conflict.
 | Section 1 / Non-Goals: no explicit naming or rename | Adopt start --name and authorized team rename --name --command-id; this change owns both. |
 | Section 1: names never reused after end | Names are unique only among active Teams and released on end or rename. Fresh name resolution can target a successor; ongoing work/replies/retries pin immutable IDs. |
 | Section 1: allocation always resolves collisions automatically | Only omitted names get suffixes. Explicit occupied names fail without disclosure. |
-| Section 2: directory has exactly team_id/team_name | This design also retains nullable Formation display name as authorized same-owner metadata. Align the row contract; never include Formation body/path or other-owner metadata. |
+| Section 2: directory has exactly team_id/team_name | This design also retains nullable Formation display name and coordinator_node_name as authorized same-owner metadata; list every Node on the same server, not only the caller machine. Align the row contract; never include Formation body/path or other-owner metadata. |
 | Section 3: reply example uses a peer name | Use the original immutable peer Team ID in executable reply guidance, as its Section 5 already requires. Names are display labels, not stable reply targets. |
 | Sections 2–3: four selectors, positional equivalence, self defaults, coordinator-only target | Consistent; preserve these rules and the zero/multiple-seat stop. Do not revive actor flags. |
 | Section 2: same-owner directory and coordinator discovery | Adopted here: server-side owner filtering, ordinary Member own-coordinator only, opaque unavailable for foreign targets. No cross-Team roster permission follows. |

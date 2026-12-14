@@ -66,7 +66,7 @@ The system SHALL provide team list for all started, non-ended Teams of the authe
 
 #### Scenario: Coordinator sees another same-owner Team
 - **WHEN** a current coordinator lists Teams and another Team with the same Operator owner is active
-- **THEN** that Team appears with its ID, Team name and Formation display name
+- **THEN** that Team appears with its ID, Team name, Formation display name and coordinator Node display name
 - **AND** its Member, Task, report and configuration details remain protected
 
 #### Scenario: Ordinary Member is denied
@@ -256,3 +256,19 @@ Task create SHALL accept an optional --title independent of summary and body. Au
 #### Scenario: Legacy and multiple Tasks
 - **WHEN** authorized status contains a legacy Task and multiple titled Tasks
 - **THEN** the legacy title is null and each titled Task retains its own ID and title without body-derived fallback
+
+### Requirement: Cross-machine directory labels
+The same-owner Team directory SHALL include Teams across all Nodes on the configured server. Each row SHALL expose nullable coordinator_node_name from the current coordinator's registered Node. It SHALL NOT expose window/pane names, session identifiers or extra Node metadata. Node display names SHALL NOT imply availability or act as identifiers.
+
+#### Scenario: Coordinator on another machine
+- **WHEN** a coordinator lists Teams and a same-owner active Team has its coordinator on another Node
+- **THEN** that Team appears with the other Node's readable name, without window or session data
+
+#### Scenario: Missing or disconnected coordinator Node
+- **WHEN** an active Team has no seated coordinator or no readable registered Node name
+- **THEN** coordinator_node_name is null with honest unavailable guidance
+- **AND** a disconnected but registered Node retains its readable name without claiming readiness
+
+#### Scenario: Coordinator moves
+- **WHEN** a committed coordinator replacement moves the seat to another Node
+- **THEN** subsequent directory rows use that coordinator's Node name without mixing old and new seat identities
