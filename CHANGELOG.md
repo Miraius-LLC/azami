@@ -16,6 +16,7 @@
 - **Diagnose missing Receipts**: Give hook intake failures cause priority in Worker diagnostics so they survive routine log pressure, and document closing a Task with a Result after the Operator records unknown input.
 - **Recover deferred Deliveries**: When evidence proves a deferred Delivery was never submitted, azami schedules a successor for the same Task and shows the recovery state in status.
 - **Clarify Delivery recovery**: Guidance points to `azami task list`, Team status JSON uses `recovery_details_in_task_list`, and `task close` reports the unresolved Delivery ID and how to proceed.
+- **Explain native route deferrals**: Record route selection deadlines and continue safe recovery after temporary foreground changes. Existing `binding_changed` records remain blocked because they do not identify the failed observation.
 - **Explain ledger reader shutdown**: The server log says why the server stopped when its ledger reader lease expired, and whether it recovered. Readiness reasons in `server check-ready` remain planned.
 - **Converge local installations**: Repeating `worker install` and `hooks install` brings them to the current build without losing saved settings; unverified hooks and missing Worker executables are rejected.
 - **Unblock managed Worker replacement**: An unused Delivery reservation for a closed Task no longer blocks switching the Worker build.
