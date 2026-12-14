@@ -3314,7 +3314,7 @@ mod worker_connection {
         let wait = [
             "task",
             "wait",
-            "assignment:assign-fixture",
+            "task:assign-fixture",
             "--run",
             run,
             "--as-member",
@@ -3631,7 +3631,7 @@ mod worker_connection {
         let wait_args = [
             "task",
             "wait",
-            "assignment:assign-fixture",
+            "task:assign-fixture",
             "task:unconfirmed",
             "--run",
             run,
@@ -3755,7 +3755,7 @@ mod worker_connection {
                 "--as-member",
                 "reviewer",
                 "--task",
-                "assignment:assign-input-fixture",
+                "task:assign-input-fixture",
                 "--kind",
                 "progress",
             ],
@@ -3844,7 +3844,7 @@ mod worker_connection {
             };
             for field in [
                 r#""delivery_id":"delivery:assign-input-fixture""#,
-                r#""task_id":"assignment:assign-input-fixture""#,
+                r#""task_id":"task:assign-input-fixture""#,
                 r#""reason_code":"handoff_outcome_unknown""#,
                 r#""guidance":"If the target is a Claude Code pane"#,
                 "approve the original message once",
@@ -3862,7 +3862,7 @@ mod worker_connection {
             &[
                 "task",
                 "cancel",
-                "assignment:assign-input-fixture",
+                "task:assign-input-fixture",
                 "--run",
                 run,
                 "--reason",
@@ -4007,7 +4007,7 @@ mod worker_connection {
             &[
                 "task",
                 "close",
-                "assignment:assign-input-fixture",
+                "task:assign-input-fixture",
                 "--run",
                 run,
                 "--as-member",
@@ -4027,7 +4027,7 @@ mod worker_connection {
             &[
                 "task",
                 "cancel",
-                "assignment:assign-input-fixture",
+                "task:assign-input-fixture",
                 "--run",
                 run,
                 "--as-member",
@@ -4068,7 +4068,7 @@ mod worker_connection {
 
         let status = operator_status().await;
         assert!(
-            status.contains(r#""latest_delivery_deferral":{"delivery_id":"delivery:assign-observation-fixture","task_id":"assignment:assign-observation-fixture","reason":4,"reason_code":"observation_unavailable","next_commands":["azami pane list --json"]}"#),
+            status.contains(r#""latest_delivery_deferral":{"delivery_id":"delivery:assign-observation-fixture","task_id":"task:assign-observation-fixture","reason":4,"reason_code":"observation_unavailable","next_commands":["azami pane list --json"]}"#),
             "{status}"
         );
         let inbox = invoke("lead-pane", &coordinator_inbox, None).await.unwrap();
@@ -4092,7 +4092,7 @@ mod worker_connection {
             assert!(output.contains("azami pane list --json"), "{output}");
         }
 
-        let observation_assignment = "assignment:assign-observation-fixture";
+        let observation_assignment = "task:assign-observation-fixture";
         let reported = invoke(
             "review-pane",
             &[
@@ -4135,7 +4135,7 @@ mod worker_connection {
         let cancel_args = [
             "task",
             "cancel",
-            "assignment:assign-cancel-fixture",
+            "task:assign-cancel-fixture",
             "--run",
             run,
             "--reason",
@@ -4166,7 +4166,8 @@ mod worker_connection {
         assert!(replay.status.success(), "{replay:?}");
         assert_eq!(replay.stdout, canceled.stdout);
         let status = operator_status().await;
-        let cancellation = r#"{"task_id":"assignment:assign-cancel-fixture","reason":"No further work is needed"}"#;
+        let cancellation =
+            r#"{"task_id":"task:assign-cancel-fixture","reason":"No further work is needed"}"#;
         assert!(status.contains(r#""canceled_tasks":2"#), "{status}");
         assert!(
             status.contains(&format!(r#""latest_task_cancellation":{cancellation}"#)),
@@ -4184,7 +4185,7 @@ mod worker_connection {
         let terminal_status = String::from_utf8(terminal_status.stdout).unwrap();
         assert!(
             terminal_status.contains(
-                "Task assignment:assign-cancel-fixture canceled. Reason: No further work is needed"
+                "Task task:assign-cancel-fixture canceled. Reason: No further work is needed"
             ),
             "{terminal_status}"
         );
@@ -4228,7 +4229,7 @@ mod worker_connection {
         let terminal = String::from_utf8(terminal.stdout).unwrap();
         assert!(
             terminal.lines().any(|line| line == format!(
-                "{cancellation_sequence} Task assignment:assign-cancel-fixture は取り消されました。理由は「No further work is needed」です。"
+                "{cancellation_sequence} Task task:assign-cancel-fixture は取り消されました。理由は「No further work is needed」です。"
             )),
             "{terminal}"
         );
@@ -4242,7 +4243,7 @@ mod worker_connection {
                 "--as-member",
                 "reviewer",
                 "--task",
-                "assignment:assign-cancel-fixture",
+                "task:assign-cancel-fixture",
                 "--kind",
                 "result",
             ],
