@@ -259,7 +259,7 @@ The plaintext token SHALL stay out of the ledger and diagnostics.
 
 ### Requirement: Correlate agent hook Receipts
 
-Azami SHALL provide `azami install hooks` for the Claude Code and Codex
+Azami SHALL provide `azami hooks install` for the Claude Code and Codex
 input-acceptance hooks. Each hook SHALL report only the Delivery ID,
 correlation token, and observed session ID through the Azami CLI to the
 local Worker's Unix socket. The Worker SHALL accept reports only from

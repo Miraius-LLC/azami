@@ -26,7 +26,7 @@ the server and its ledger across upgrades explicit.
   and clients reconnect after replacement.
 - Keep schema upgrades forward-only and preserve the previous version's
   ability to use the upgraded schema so an image rollback can reuse the ledger.
-- **BREAKING** Replace the current `azami serve` entry point with `azami server`
+- **BREAKING** Replace the current `azami serve` entry point with `azami server start`
   in the supported deployment instructions.
 
 ## Capabilities

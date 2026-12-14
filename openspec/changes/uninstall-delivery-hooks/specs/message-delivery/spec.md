@@ -2,7 +2,7 @@
 
 ### Requirement: Remove local delivery receipt hooks
 
-Azami SHALL provide `azami uninstall hooks` to remove its managed Claude
+Azami SHALL provide `azami hooks uninstall` to remove its managed Claude
 Code and Codex delivery receipt hooks. The command SHALL preserve every
 unrelated setting value and SHALL succeed without writing when no managed
 hook is installed. It SHALL prune hook containers emptied by the removal.
@@ -30,8 +30,8 @@ Each changed file SHALL be updated atomically.
 
 ### Requirement: Serialize local delivery receipt hook writes
 
-Azami SHALL use the same per-settings-file lock for `azami install hooks` and
-`azami uninstall hooks`. It SHALL hold the lock from final snapshot comparison
+Azami SHALL use the same per-settings-file lock for `azami hooks install` and
+`azami hooks uninstall`. It SHALL hold the lock from final snapshot comparison
 through atomic replacement. If Azami cannot acquire the lock because another
 writer holds it, or finds that the settings changed since it read them, it SHALL
 preserve that file and report `hook_settings_conflict`. If a preceding provider

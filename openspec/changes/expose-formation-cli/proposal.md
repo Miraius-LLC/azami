@@ -8,13 +8,18 @@ outcomes as the other Formation interfaces.
 
 ## What Changes
 
-- Expose `assign`, `report`, `status`, and `inbox` for authorized callers.
+- Expose `task create`, `report`, `run status`, and `inbox` for authorized callers.
 - Expose Run start, seating, and end under `run`, with distinct Operator
   and Member credentials and recorded actors.
 - Use the shared client and application operations. Generate help and
   completion from clap, and provide localized text and stable JSON output.
 - Recover recorded work through status and inbox even when a pushed
   notice is delayed or unavailable.
+
+The v0.0.3 follow-up explains which observed panes are not yet ready for
+seating and what the Operator can do next. It uses the existing picker
+view and adds JSON fields without changing existing fields. Member
+self-discovery and authentication recovery are outside this follow-up.
 
 ## Capabilities
 

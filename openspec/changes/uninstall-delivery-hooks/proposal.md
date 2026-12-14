@@ -6,7 +6,7 @@ other integrations and configuration.
 
 ## What Changes
 
-- Add `azami uninstall hooks` as the counterpart of `azami install hooks`.
+- Add `azami hooks uninstall` as the counterpart of `azami hooks install`.
 - Preserve unrelated settings during installation and removal.
 - Remove managed receipt hooks without contacting the Worker or a provider.
 

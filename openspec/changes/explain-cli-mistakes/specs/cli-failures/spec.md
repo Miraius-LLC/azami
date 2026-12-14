@@ -1,0 +1,102 @@
+## ADDED Requirements
+
+### Requirement: Identify invocation mistakes safely
+
+Argument failures SHALL identify missing canonical arguments, unknown input positions, or the canonical argument whose value has an invalid shape. They SHALL provide the nearest recognized command's help and safe canonical spelling suggestions supplied by clap. They SHALL NOT echo supplied values or unknown input text. Parsing failures SHALL remain invalid_arguments with exit 2 and retry_safe false.
+
+#### Scenario: Missing required option
+
+- **WHEN** `azami run status` lacks its required Run selection
+- **THEN** the diagnostic names `--run` and provides `azami run status --help`
+
+#### Scenario: Unknown option or command
+
+- **WHEN** an option or command is misspelled
+- **THEN** the diagnostic identifies its argument-vector position without printing the unknown text, offers safe canonical candidates supplied by clap, and provides help for the nearest recognized command
+- **AND** no independent suggestion search, automatic execution or legacy alias is introduced; absent safe clap candidates, help remains the next action
+
+#### Scenario: Invalid numeric shape
+
+- **WHEN** a known numeric option receives a value outside its accepted shape or range
+- **THEN** the diagnostic names that option and its expected shape or range without displaying the supplied value
+
+### Requirement: Explain hyphen-leading value syntax
+
+For a missing option value followed by an unexpected hyphen-leading argument, the diagnostic SHALL identify the value-taking option and explain equals syntax using a fixed example. It SHALL present this as a possible correction, not infer the caller's intent or include their value.
+
+#### Scenario: Acceptance text begins with a hyphen
+
+- **WHEN** `--acceptance` is followed by an unrecognized hyphen-leading token instead of an accepted value
+- **THEN** guidance includes the fixed example `--acceptance='--example'` and the relevant command help
+
+#### Scenario: Do not consume the next option as prose
+
+- **WHEN** `--acceptance` has no value and is followed by the known `--touching` option
+- **THEN** parsing rejects the missing value rather than accepting `--touching` as acceptance text
+- **AND** the parser does not dispatch a mutation
+
+#### Scenario: Accept explicit hyphen-leading prose
+
+- **WHEN** a free-text value is supplied as `--acceptance=-dev` followed by a valid `--touching` option and value
+- **THEN** the parser accepts the prose and keeps the following option separate
+- **AND** this change does not enable general separated hyphen-leading values
+
+### Requirement: Preserve identity concealment while offering recovery
+
+Definitive Member binding rejection SHALL offer `azami member current` once as a static next command. Missing Run and mismatched Member outcomes SHALL remain indistinguishable in messages and structured details. Rendering SHALL perform no additional IPC, network requests, discovery or actor-switch retries and SHALL preserve failure classification.
+
+#### Scenario: Missing Run or different Member
+
+- **WHEN** Member authority is rejected for a missing Run or a Member binding mismatch
+- **THEN** both outcomes give the same safe identity guidance with client_member_credential_rejected, exit 15 and unchanged retry safety
+- **AND** neither exposes Run existence, another Member's identity, nor supplied identifiers
+
+#### Scenario: Uncertain result
+
+- **WHEN** a request has an uncertain transport outcome rather than a definitive identity rejection
+- **THEN** it is not reclassified as a Member mismatch and no operation is retried
+
+### Requirement: Explain credential failure provenance
+
+The diagnostic SHALL distinguish credentials absent locally from credentials rejected by the server using only already established failure provenance. It SHALL retain existing codes, exit statuses and retry safety, disclose no credential values, and retain the static Operator identity hint supplied by member discovery.
+
+#### Scenario: No local Operator credential
+
+- **WHEN** an Operator invocation finds no configured local credential
+- **THEN** guidance states that a local credential is missing rather than claiming the server rejected it, and offers configuration help and `azami member current`
+- **AND** client_authentication_failed and exit 12 remain unchanged
+
+#### Scenario: Remote rejection
+
+- **WHEN** the server rejects a supplied credential
+- **THEN** guidance identifies remote rejection without displaying the credential or claiming it was absent locally
+- **AND** the existing failure code and exit status are retained
+
+### Requirement: Add equivalent structured repair details
+
+Scoped JSON diagnostics SHALL add only an optional diagnostic object: required string-enum reason, optional nonempty canonical-name string array arguments, or optional positive-integer input_position. The latter two SHALL be mutually exclusive and omitted when inapplicable. Unsupported failures SHALL omit diagnostic. Existing fields, types, codes, exits and retry safety SHALL remain unchanged. Terminal guidance SHALL be localized; JSON text SHALL remain English.
+
+#### Scenario: Same repair across output modes
+
+- **WHEN** the same failure is rendered in Japanese, English or JSON
+- **THEN** all modes identify the same cause and repair; JSON adds only cause and argument identification, with explanations and candidates in message and actions in next_commands
+- **AND** message text may become more specific without removing or renaming existing fields
+
+#### Scenario: Secret-like input
+
+- **WHEN** rejected input contains a credential, personal path, arbitrary identifier or terminal control characters
+- **THEN** neither terminal nor JSON diagnostics nor diagnostic logs repeat that input, including raw parser or remote error text
+
+### Requirement: Prioritize the actionable next command
+
+Parser failures SHALL put the nearest recognized command's help first in next_commands. Definitive Operator authentication/actor and Member binding rejections SHALL put azami member current first. Other existing commands SHALL follow in their original relative order without duplicates. Rendering SHALL NOT add communication or automatic retries.
+
+#### Scenario: Prefer specific help
+
+- **WHEN** a parser failure has command-specific help
+- **THEN** that help precedes generic help in terminal and JSON next commands
+
+#### Scenario: Prefer seat discovery
+
+- **WHEN** a definitive Operator authentication/actor or Member binding rejection is rendered
+- **THEN** azami member current appears first and only once, ahead of prior configuration or Worker help

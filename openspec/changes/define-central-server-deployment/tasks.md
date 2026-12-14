@@ -2,7 +2,7 @@
 
 ## 1. Shared server startup
 
-- [ ] 1.1 Expose `azami server` and document its options. Verify the command
+- [ ] 1.1 Expose `azami server start` and document its options. Verify the command
   starts from TOML with supported environment overrides and honors `PORT` in
   a container.
   - [x] Resolve the API port from `PORT` after loading TOML and verify the
@@ -30,7 +30,7 @@
 ## 2. Deployment packaging
 
 - [ ] 2.1 Configure `apps/azami/Dockerfile` and `deploy/compose.yaml` to run
-  `azami server` under an unprivileged identity. Document the read-only
+  `azami server start` under an unprivileged identity. Document the read-only
   configuration mount and external PostgreSQL. Keep database credentials in
   the deployment configuration. Document the setup
   path and verify the port override, `/readyz` probe, and log capture.

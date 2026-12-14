@@ -11,17 +11,17 @@ server while keeping its ledger durable.
 The project SHALL provide Docker as the primary deployment path through the
 `apps/azami/Dockerfile` and `deploy/compose.yaml`. It SHALL provide direct
 installation with a systemd unit as the secondary path. Both paths SHALL
-start the central server through `azami server` using one `azami` binary.
+start the central server through `azami server start` using one `azami` binary.
 The image build SHALL use the repository root as its build context.
 `deploy/compose.yaml` SHALL be the reference deployment template.
 
 #### Scenario: Start with Docker Compose
 - **WHEN** an operator starts the documented Docker Compose deployment
-- **THEN** Compose starts the server with `azami server` from the Azami image
+- **THEN** Compose starts the server with `azami server start` from the Azami image
 
 #### Scenario: Start as a system service
 - **WHEN** an operator starts the installed systemd unit
-- **THEN** the unit starts the server with `azami server` from the installed binary
+- **THEN** the unit starts the server with `azami server start` from the installed binary
 
 ### Requirement: Versioned server image delivery
 The reference Compose deployment SHALL consume a Linux amd64 image pinned

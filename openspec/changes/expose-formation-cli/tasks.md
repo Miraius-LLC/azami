@@ -40,6 +40,28 @@
 Controlled measurements from task 3.4 moved to
 [Formation CLI measurements](../measure-formation-workflow/tasks.md#4-measure-formation-cli-operations).
 
+## 4. Explain pane readiness in v0.0.3
+
+- [ ] 4.1 Extend `pane list` with the evidence-based seating statuses and
+  per-row guidance in the design. Reuse pending-identity detection and
+  the existing localized message from Worker connection task 2.3.1.
+  Keep the protocol, credentials, and seating preconditions unchanged.
+- [ ] 4.2 Add the `seating` JSON object without changing existing fields,
+  values, or nullability. Keep English JSON guidance independent of the
+  display language and localize terminal guidance.
+- [ ] 4.3 Verify current ready, current pending, stale (including retained
+  pending evidence), unavailable, unknown enum/action, missing revision,
+  inconsistent evidence, mixed rows, empty views, and pending-to-ready
+  refresh. Assert safe next actions, shared pending guidance, existing
+  JSON compatibility, and no agent input or seating mutation. Preserve
+  request-failure classification and test English/Japanese output.
+- [ ] 4.4 Update the public pane-inspection documentation, run strict
+  OpenSpec validation and the relevant CLI checks, and run the workspace
+  check before pushing the implementation. Record what ran and any skips.
+
+These tasks extend completed task 2.1.4. They do not reopen completed
+work or include Member self-discovery or authentication recovery.
+
 ## Deferred after v0.0.2
 
 - [ ] 2.1.2a (v0.0.3) Generate completion from the clap command tree.

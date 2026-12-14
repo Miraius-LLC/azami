@@ -24,7 +24,7 @@ and [the deployment spec](specs/central-server-deployment/spec.md).
 
 ### Run the same server command in both environments
 
-The image and systemd unit invoke `azami server` under an unprivileged service
+The image and systemd unit invoke `azami server start` under an unprivileged service
 identity. Service managers handle process supervision and collect stdout.
 Keep structured server logs on stdout so both routes use the same logging
 contract. Provision the persistent storage with access for the service user.
@@ -59,7 +59,7 @@ status. Liveness stays independent of the database. Readiness requires
 completed initialization, a live database connection, and a server that
 is accepting work. The health port defaults to `7421` and is configurable
 with `health_port` in TOML or `AZAMI_HEALTH_PORT`. Compose runs
-`azami server --check-ready` inside the container. The command resolves
+`azami server check-ready` inside the container. The command resolves
 the same health port as the server.
 
 Retain the pool that completed startup migrations. Once the server is
@@ -260,7 +260,7 @@ mechanism based on how the deployment and shipment workflows are used.
 1. Preserve the existing ledger and take a backup before upgrading its schema.
 2. Move the database connection settings into the deployment TOML or set
    them in the service environment, and update the launch configuration
-   to `azami server`.
+   to `azami server start`.
 3. For a verified pre-contract ledger, back it up, stop the old server,
    and run the separate migration command to initialize compatibility
    metadata. Run any other migrations that require the separate command

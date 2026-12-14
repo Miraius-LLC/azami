@@ -12,18 +12,69 @@ See the [v0.0.3 roadmap](docs/roadmap/v0-0-3.md) for deferred work, including
 [passcode pairing](docs/roadmap/v0-0-3.md#private-network-pairing), and
 [Codex native delivery](docs/roadmap/v0-0-3.md#codex-native-delivery).
 
-- [ ] Make pairing output and input self-explanatory. Close when
-  `azami worker pairing` labels the Node ID and the pairing input,
-  `azami worker join` prompts for hidden input on a terminal, and piped
-  input still works. Coordinate with the planned
-  [private-network pairing](docs/roadmap/v0-0-3.md#private-network-pairing).
-- [ ] Let a first-time user seat a newly started Codex pane without
-  guessing. Close when `azami run panes` shows which panes cannot be
-  seated yet and the next step for each one.
-- [ ] Let a seated agent find its own Run and Member. Close when an agent
-  in a verified pane can get its Run ID and Member ID without an Operator
-  token, and an Operator command rejected in that pane points to the
-  Member form of the command.
+Integrate the proposal items below in order. The internal preparation in
+the Task rename, stages A and B, can enter `develop` alongside the first
+two items. Its public switch, stages C and D, enters together with the CLI
+organization as one verified candidate, before dependent work. Before
+releasing v0.0.3, the maintainer must use builds from `develop` in daily
+work and confirm that the shipping workflow works in practice.
+
+- [ ] Complete [identify-prerelease-builds](openspec/changes/identify-prerelease-builds/proposal.md).
+  Close when `develop` reports `0.0.3-dev` with its commit and source
+  state, server and Worker startup logs identify the running build, and
+  the release workflow rejects a development version before publishing.
+  Release candidate support follows in its own change.
+- [ ] Add a `cargo xtask` command that tries an unreleased build. Close
+  when one invocation builds and checks the current checkout in an
+  environment separate from the user's own, and every way of stopping it
+  cleans up only the processes it started.
+- [ ] Complete [rename-assignment-to-task](openspec/changes/rename-assignment-to-task/proposal.md).
+  Close when Task terminology, `--task`, public JSON/error names, and new
+  Task IDs switch together while existing Ledger data, wire contracts,
+  IDs, and committed retries remain readable and valid under the stated
+  upgrade policy. Integrate C+D together with CLI organization below; keep
+  every intermediate `develop` build usable.
+- [ ] Complete [organize-cli-by-noun](openspec/changes/organize-cli-by-noun/proposal.md).
+  Close when the noun/action command tree and Advanced help are available,
+  removed forms fail normally, and launchers, container CMD, readiness
+  probes, workflows, and current instructions use the new forms in the
+  same integration candidate as the rename C+D.
+- [ ] Complete [clarify-worker-pairing](openspec/changes/clarify-worker-pairing/proposal.md)
+  (the original pairing item). Close when pairing labels the Node ID and
+  copyable pairing input, shows a secret-free join command, and join
+  prompts for hidden terminal input while piped input still works.
+  Keep private-network trust and short-code approval in their own proposal.
+- [ ] Complete the [pane-readiness follow-up in expose-formation-cli](openspec/changes/expose-formation-cli/tasks.md#4-explain-pane-readiness-in-v003)
+  from `explain-unseatable-panes` (the original first-time seating item).
+  Close when `azami pane list` distinguishes ready, pending, stale, and
+  unknown observations and gives safe next steps, including completing a
+  first agent turn when supported by the observed evidence.
+- [ ] Complete [discover-member-identity](openspec/changes/discover-member-identity/proposal.md)
+  (the original seated-agent identity item). Close when a seated agent can
+  run `azami member current` without arguments or an Operator token to
+  read its verified Run, Member, and Role, with explicit handling of zero
+  or multiple seats and useful guidance after definitive Operator rejection.
+- [ ] Complete the [required v0.0.3 selector-omission stage](openspec/changes/discover-member-identity/tasks.md#4-required-v003-second-stage-optional-member-selectors)
+  of `discover-member-identity` after explicit discovery. Close when
+  Member-mode commands can omit `--run` and/or `--as-member` for exactly
+  one verified active seat, preserve supplied matching selectors, and
+  stop safely on zero or multiple seats, mismatches, or failed verification.
+  Dual-authority commands must preserve explicit Member-mode intent;
+  missing Operator credentials must never switch actors.
+- [ ] Complete [wait-for-task-reports](openspec/changes/wait-for-task-reports/proposal.md).
+  Close when `azami task wait` uses explicit Run/Member selection, returns
+  the first observed Result and reporting Member within a finite deadline,
+  labels other targets unconfirmed, and preserves read failures without
+  closing or cancelling Tasks.
+- [ ] Complete [explain-cli-mistakes](openspec/changes/explain-cli-mistakes/proposal.md).
+  Close when parser and credential mistakes give safe, specific next
+  actions in Japanese, English, and JSON without echoing supplied values
+  or revealing Run/Member existence. Keep page-token classification deferred.
+- [ ] Complete [guide-seated-agents](openspec/changes/guide-seated-agents/proposal.md).
+  Close when concise Task delivery guidance, the help footer, and the local
+  display-only guide can ship independently without advertising unavailable
+  commands; representative fresh Codex/Claude Code checks cover actual
+  results rather than example text, blockers, and unavailable reporting.
 - [ ] Show that a foreground Worker is running. Close when `azami worker`
   reports on a terminal that it is connected and must stay open, reports
   a lost and restored connection, and keeps its diagnostic log events

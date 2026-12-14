@@ -19,8 +19,11 @@ are marked below. MCP tools are planned after v0.0.2.
 5. Keep the top-level command set near 15. Use the defined configuration layers
    and command-specific flags. Do not add a generic `-c key=value` override.
 
-Rank commands by how often agents use them. Put the short agent verbs first,
-followed by orchestration and then administration.
+Follow [ADR 0009](../adr/0009-object-first-cli.md) for command structure,
+help grouping, current-context reads, and the two short agent-operation
+exceptions. The [CLI organization change](../../openspec/changes/organize-cli-by-noun/proposal.md)
+defines the planned mapping and breaking-change upgrade instructions. Examples below
+continue to describe available commands until that migration ships.
 
 Users install one executable, `azami`. Run the central server with
 `azami server` and the Worker with `azami worker`. The central server
@@ -40,6 +43,8 @@ and listings only when requested through an explicit option. The existing
 
 To read Assignment reports before accepting a result, run
 `azami assign reports ASSIGNMENT --run RUN --as-member MEMBER`.
+The planned cutover replaces this with `azami task reports TASK --run RUN
+--as-member MEMBER`; that form is not available before implementation.
 The command uses the Member identity verified by the local Worker.
 Reports appear in ledger order. In JSON, a missing report body is
 `null`. Use the returned `next_page_token` as `--page-token` to read

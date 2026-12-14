@@ -250,7 +250,7 @@ enrollment credentials.
 
 | Code | Exit | Retry safe | Next command |
 | --- | ---: | --- | --- |
-| `client_member_credential_rejected` | 15 | No | `azami status` from the intended Member session after restoring its Worker binding |
+| `client_member_credential_rejected` | 15 | No | `azami run status` from the intended Member session after restoring its Worker binding |
 
 #### Scenario: Receive a rejected Member token without applicable automatic recovery
 
@@ -266,7 +266,7 @@ codes as follows.
 
 | Code | Exit | Retry safe | Next command |
 | --- | ---: | --- | --- |
-| `client_protocol_incompatible` | 13 | No | `azami update` |
+| `client_protocol_incompatible` | 13 | No | `azami --version` |
 | `client_server_error_unknown` | 14 | No | `azami --version` |
 
 #### Scenario: Report an unknown server code

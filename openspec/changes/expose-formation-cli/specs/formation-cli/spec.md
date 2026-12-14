@@ -9,8 +9,9 @@ recorded outcomes for people and agents.
 
 ### Requirement: Expose one Formation intent per invocation
 
-The CLI SHALL expose `assign`, `report`, `status`, and `inbox`, and SHALL
-group pane inspection, start, seating, and end under `run`. Each
+The CLI SHALL expose `task create`, `report`, `run status`, and `inbox`, and SHALL
+expose pane inspection as `pane list` and group start, seating, and end
+under `run`. Each
 invocation SHALL express one intent. The CLI SHALL obtain observable
 pane, session, and revision values from the system. Explicit selectors
 SHALL identify the intended logical work or seating selection. The CLI
@@ -48,16 +49,69 @@ check current authority. Secrets SHALL stay out of argv and output.
 
 ### Requirement: Inspect observed panes before starting a Run
 
-The CLI SHALL expose `run panes` to read the authorized picker view using
+The CLI SHALL expose `pane list` to read the authorized picker view using
 the Operator's shared Client without a Run ID. It SHALL display each
 observed pane's Node ID, pane ID, label, freshness, and binding revision
 when available. JSON output SHALL put the list under `result.panes`.
 
 #### Scenario: Inspect observations without changing a Run
 
-- **WHEN** an authenticated Operator invokes `azami run panes` before starting a Run
+- **WHEN** an authenticated Operator invokes `azami pane list` before starting a Run
 - **THEN** the CLI reads the server's picker view and displays the available observations
 - **AND** the command creates no Run or Ledger Event
+
+### Requirement: Explain observed pane seating readiness
+
+The CLI SHALL explain each pane's seating readiness using only the
+existing picker response. It SHALL preserve existing JSON fields and add
+`seating` with `status`, `guidance`, and `next_commands` to each
+`result.panes` row. Terminal guidance SHALL be localized and JSON guidance
+SHALL be English. Status and next commands SHALL be language-independent.
+
+#### Scenario: Keep pane guidance read-only
+
+- **WHEN** a successful pane read contains ready, unready, or unknown rows, or no rows
+- **THEN** the listing remains a successful read and an empty view remains an empty list
+- **AND** displaying guidance submits no agent input and changes no seating
+- **AND** a failed observation request retains the existing command-failure contract
+
+#### Scenario: Explain a pending native session before seating
+
+- **GIVEN** a current pane has no session and has the recognized `IdentityPending` reason with `InteractWithAgent` recovery action
+- **WHEN** the Operator runs `azami pane list`
+- **THEN** the row has seating status `identity_pending`
+- **AND** guidance reuses the existing `cli-error-seat-identity-pending` message to start the intended agent if needed, complete one turn there, and refresh seating
+- **AND** `next_commands` contains `azami pane list`
+
+#### Scenario: Do not present stale evidence as current readiness
+
+- **GIVEN** a pane's freshness is stale, including a row retaining a revision or a pending-identity issue
+- **WHEN** the Operator reads the pane list
+- **THEN** the row has seating status `stale` and says that current seating cannot be confirmed
+- **AND** guidance asks the Operator to inspect the intended pane and refresh with `azami pane list`, which is the sole next command
+- **AND** the row does not claim that completing a first turn will fix the stale observation
+
+#### Scenario: State uncertainty without guessing a cause
+
+- **GIVEN** a row has unavailable or unknown freshness, missing binding evidence without the recognized pending-identity pair, an unknown issue or recovery action, or inconsistent evidence
+- **WHEN** the row does not match the stale or recognized pending-identity cases
+- **THEN** its seating status is `unknown` and guidance explicitly says that readiness and its reason cannot be determined
+- **AND** guidance asks the Operator to inspect the intended pane and refresh with `azami pane list`, which is the sole next command
+- **AND** the CLI does not invent a session failure or suggest bypassing binding verification
+
+#### Scenario: Recognize a current binding after refresh
+
+- **GIVEN** a current pane has a nonempty session ID and binding revision and no seating issue
+- **WHEN** the Operator reads or refreshes the pane list
+- **THEN** its seating status is `ready`, its guidance is null, and its next commands are empty
+- **AND** readiness describes only the observed binding, leaving label selection and server seating preconditions unchanged
+
+#### Scenario: Preserve machine output while adding guidance
+
+- **WHEN** the same pane view is rendered as JSON with English and Japanese display preferences
+- **THEN** both outputs have identical seating status, English guidance, and next commands
+- **AND** existing `node_id`, `pane_id`, `label`, `freshness`, and `binding_revision` values and nullability are unchanged under `result.panes`
+- **AND** the protocol and existing authentication and command-failure classifications remain unchanged
 
 ### Requirement: Apply Run start seating and end through the lifecycle
 
@@ -118,7 +172,7 @@ Receipts, and Assignment closure.
 
 ### Requirement: Recover recorded state through status and inbox
 
-The CLI SHALL read authorized Run state through `status` and authorized
+The CLI SHALL read authorized Run state through `run status` and authorized
 recipient records through `inbox`. Inbox SHALL return bounded results
 with continuation where applicable. These Ledger-backed reads SHALL
 expose recorded work and notices independently of pushed notification
@@ -138,7 +192,7 @@ pending delivery, and a confirmed Receipt.
 
 ### Requirement: Read recorded Assignment reports
 
-The CLI SHALL expose `azami assign reports ASSIGNMENT --run RUN
+The CLI SHALL expose `azami task reports ASSIGNMENT --run RUN
 --as-member MEMBER` as an authorized read through the shared client.
 It SHALL show reports in ledger order with their author, kind, and retained
 body. It SHALL expose the server's page token when more reports are
@@ -173,7 +227,7 @@ caller to inspect recorded state.
 
 - **WHEN** the client cannot tell whether Run end committed
 - **THEN** the CLI preserves `client_outcome_unknown` and retry safety remains false
-- **AND** the next command reads the affected Run with `azami status`
+- **AND** the next command reads the affected Run with `azami run status`
 
 ### Requirement: Present actionable outcomes in text and JSON
 

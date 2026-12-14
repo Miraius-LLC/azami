@@ -189,7 +189,7 @@ tracks host support and evidence for that route.
 
 Record the route, typed reason and outcome of deferral or uncertainty
 in the existing ledger. When no route can hand off, record a durable
-notice for the coordinator. CLI `azami status` reads the Run projection
+notice for the coordinator. CLI `azami run status` reads the Run projection
 and `azami inbox` reads authorized notices and Messages in bounded
 pages. Those views render typed reasons using the viewer's display
 language. A pushed notification can supplement the durable notice.
@@ -312,7 +312,7 @@ versions and incompatible responses do not authorize a new submission. See the p
 
 ### Install hooks that can report input acceptance
 
-Provide `azami install hooks` to install the Claude Code and Codex
+Provide `azami hooks install` to install the Claude Code and Codex
 input-acceptance hooks while preserving unrelated hook configuration.
 When the agent accepts the input, the hook invokes the Azami CLI.
 The CLI forwards only the Delivery ID, the session ID from the hook

@@ -32,7 +32,7 @@ failure kind. Exit status 0 is reserved for successful outcomes.
 
 - **WHEN** the readiness probe receives HTTP 503 with `azami-readiness: starting`
 - **THEN** the executable reports `readiness_starting` as retry-safe and exits with status 16
-- **AND** the next command repeats `azami server --check-ready` and includes the effective deployment file as `--config` when supplied by flag or `AZAMI_CONFIG`
+- **AND** the next command repeats `azami server check-ready` and includes the effective deployment file as `--config` when supplied by flag or `AZAMI_CONFIG`
 
 #### Scenario: Reject a migration with a readiness flag
 

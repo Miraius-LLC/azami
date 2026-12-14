@@ -132,10 +132,10 @@ Worker credential, direct the caller to restore enrollment with
 `azami setup`. For a rejected Member token, direct the caller to the
 Worker to verify the intended pane and session locally. The server
 issues a fresh Member token after that verification. Once the binding
-is restored, `azami status` from that Member session
+is restored, `azami run status` from that Member session
 checks the current Run state. This recovery does not replay the failed
 command or switch actors. An incompatible protocol directs the caller
-to `azami update`. For retry-safe calls, offer the caller's retry
+to `azami --version`. For retry-safe calls, offer the caller's retry
 command only when it can reuse the original identity. For uncertain calls,
 offer an inspection command for the affected resource when available.
 Use caller-owned command templates for guidance. A handshake

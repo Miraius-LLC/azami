@@ -27,21 +27,21 @@ server. CLI operations use those same contracts.
 
 | Command | Intent |
 | --- | --- |
-| `azami assign` | Assign work with a summary, scope, and acceptance criteria. |
+| `azami task create` | Assign work with a summary, scope, and acceptance criteria. |
 | `azami report` | Record progress or a result for one Assignment. |
-| `azami assign reports` | Read recorded progress and results for one Assignment. |
-| `azami status` | Inspect the current state of a Run. |
+| `azami task reports` | Read recorded progress and results for one Assignment. |
+| `azami run status` | Inspect the current state of a Run. |
 | `azami inbox` | Read a bounded page of incoming notices and Messages. |
-| `azami run panes` | Inspect observed panes before choosing initial seating. |
+| `azami pane list` | Inspect observed panes before choosing initial seating. |
 | `azami run start` | Start a Run with its Formation and initial seating. |
 | `azami run seat` | Apply one seating plan to an existing Run. |
 | `azami run end` | End a Run subject to its lifecycle prerequisites. |
 
-`run panes` uses the Operator's shared Client to read the picker view
+`pane list` uses the Operator's shared Client to read the picker view
 without selecting or creating a Run. It displays the server's observation
 and binding evidence for the Operator to inspect before choosing seats.
 
-`assign reports` uses the invoking Member's Worker-verified identity and
+`task reports` uses the invoking Member's Worker-verified identity and
 the shared client's existing report query. It forwards the page token and
 leaves visibility and retention to the server.
 
@@ -52,9 +52,52 @@ server view. A change to an affected binding, seating, or an affected
 Member's open Assignments invalidates the plan without a partial write.
 Standalone commands can resolve a single authorized context from the
 system. If several contexts are eligible, require selection of the
-intended logical Run or Assignment. Keep the existing short verbs near
-the start of top-level help and nest lifecycle operations under `run`
-to keep the overall command count near 15.
+intended logical Run or Assignment. Follow the [CLI organization change](../organize-cli-by-noun/proposal.md)
+for object groups, short agent operations, and Advanced help presentation.
+
+### Explain pane readiness from existing observations
+
+The v0.0.3 follow-up extends `pane list` using the existing picker response.
+It adds no RPC, protocol field, credential path, or Ledger write. Reuse
+pending-identity detection and guidance from
+[Worker connection task 2.3.1](../connect-workers-to-server/tasks.md).
+
+Derive a per-pane seating status in this order:
+
+| Evidence in the existing response | Status | Guidance |
+| --- | --- | --- |
+| Stale freshness | `stale` | Explain that current seating cannot be confirmed; inspect the intended pane and rerun `azami pane list`. |
+| Current freshness, no session, and the recognized `IdentityPending` / `InteractWithAgent` pair | `identity_pending` | Reuse `cli-error-seat-identity-pending`: start the intended agent if needed, complete one turn, then refresh seating with `azami pane list`. |
+| Current freshness, a nonempty session ID and binding revision, and no seating issue | `ready` | No recovery action is needed for the observed binding. |
+| Any other combination, including missing or unknown evidence or an unrecognized issue | `unknown` | State that readiness and its reason cannot be determined; inspect the intended pane and rerun `azami pane list`. |
+
+Terminal output also prints the explicit refresh command `azami pane list` for each row that needs rechecking.
+The `unknown` status applies only to rows with a readable pane body; a missing pane body retains the existing protocol-incompatible failure.
+
+A stale row must not reuse an old pending-identity hint. A missing revision
+alone never establishes that the agent needs a first turn. Unknown evidence
+must not be interpreted as proof of readiness or as a specific runtime
+failure. The list remains a successful read when some or all rows are not
+ready; a failed observation request retains the existing failure contract.
+An empty response remains an empty list and does not imply an unknown pane.
+
+Keep the existing JSON fields `node_id`, `pane_id`, `label`, `freshness`,
+and `binding_revision`, including their nullability and meanings, under
+`result.panes`. Add a `seating` object to each row with `status` (one of
+`ready`, `identity_pending`, `stale`, `unknown`), `guidance` (English text,
+or null for ready), and `next_commands` (an array containing
+`azami pane list`, or an empty array for ready). These are CLI presentation
+fields, not new protocol enums. Render the same classification in terminal
+output with localized guidance; reuse the existing pending-identity catalog
+entry in both locales and its English version in JSON. The manual action
+in guidance precedes refreshing; the command alone does not resolve a
+missing native session. JSON is independent of the selected display language.
+
+Readiness describes only the observed pane binding. It does not guarantee
+that a label is unique, that a proposed Role is available, that a seating
+write will succeed, or that native Delivery is available. Existing selection
+and server precondition checks remain authoritative. This follow-up does
+not discover a Member's Run or change Operator authentication diagnostics.
 
 ### Authenticate the actual actor
 
