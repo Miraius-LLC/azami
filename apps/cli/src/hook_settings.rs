@@ -20,6 +20,8 @@ const COMMAND_TAIL: &str = " hook-receipt >/dev/null 2>&1 || :";
 const OWNERSHIP_MARKER: &str = " # azami-delivery-receipt:v1";
 
 struct ReleaseExecutable<'a> {
+    homebrew_prefix: &'a str,
+    version: &'a str,
     size: u64,
     sha256: &'a str,
 }
@@ -29,29 +31,47 @@ struct ReleaseExecutable<'a> {
 // attestation before extraction: https://github.com/Miraius-LLC/azami/releases/tag/v0.0.2
 const RELEASE_EXECUTABLES: &[ReleaseExecutable<'static>] = &[
     ReleaseExecutable {
+        homebrew_prefix: "/opt/homebrew",
+        version: "0.0.2",
         size: 19_548_528,
         sha256: "82bac67de8bd598869d2290e0b63366716eca6335e6095450aee0d7a0f55ef07",
     },
     ReleaseExecutable {
+        homebrew_prefix: "/home/linuxbrew/.linuxbrew",
+        version: "0.0.2",
         size: 23_793_216,
         sha256: "acca8b36e3de7ceaaf136e4e72c06896e95cece021a30f1338ca5930e146b656",
     },
 ];
 
-fn matches_release_executable(path: &Path, releases: &[ReleaseExecutable<'_>]) -> Option<()> {
-    let metadata = path.metadata().ok()?;
-    let size = metadata.len();
-    if !metadata.is_file() || !releases.iter().any(|release| release.size == size) {
+fn matches_homebrew_release(path: &Path, release: &ReleaseExecutable<'_>) -> Option<()> {
+    let prefix = Path::new(release.homebrew_prefix);
+    // Check the recorded path before resolving links. A user-managed alias
+    // can resolve to the same keg without being Homebrew's public entry.
+    if path.as_os_str() != prefix.join("bin/azami").as_os_str() {
         return None;
     }
-    let file = File::open(path).ok()?;
+    let keg_entry = prefix
+        .canonicalize()
+        .ok()?
+        .join("Cellar/azami")
+        .join(release.version)
+        .join("bin/azami");
+    if path.canonicalize().ok()? != keg_entry {
+        return None;
+    }
+    let metadata = keg_entry.symlink_metadata().ok()?;
+    if !metadata.is_file() || metadata.len() != release.size {
+        return None;
+    }
+    let file = File::open(keg_entry).ok()?;
     let metadata = file.metadata().ok()?;
-    if !metadata.is_file() || metadata.len() != size {
+    if !metadata.is_file() || metadata.len() != release.size {
         return None;
     }
     let mut hash = Sha256::new();
     // The extra byte detects a file that grew during the read.
-    let limit = size.checked_add(1)?;
+    let limit = release.size.checked_add(1)?;
     let mut reader = file.take(limit);
     let mut buffer = [0; 8192];
     loop {
@@ -61,13 +81,7 @@ fn matches_release_executable(path: &Path, releases: &[ReleaseExecutable<'_>]) -
         }
         hash.update(&buffer[..count]);
     }
-    if limit - reader.limit() != size {
-        return None;
-    }
-    let digest = digest_hex(&hash.finalize());
-    releases
-        .iter()
-        .any(|release| release.size == size && release.sha256 == digest)
+    (limit - reader.limit() == release.size && digest_hex(&hash.finalize()) == release.sha256)
         .then_some(())
 }
 
@@ -198,13 +212,16 @@ fn hook_ownership(
             let routed = format!("{quoted}{expected_tail}");
             let exact_generated_shape =
                 candidate == generic || (marked.is_some() && command == routed);
-            // Require an exact command before inspecting its target. A marked
-            // hook can also point at a byte-identical prior release anywhere
-            // on disk. Never run an executable named by the settings file.
+            // A prior release needs both its package-managed entry and its
+            // verified bytes. A copied binary or alias is not evidence of
+            // where Azami originally wrote the hook.
             if exact_generated_shape
                 && (path == entry
                     || executable == Some(path.as_path())
-                    || (marked.is_some() && matches_release_executable(&path, releases).is_some()))
+                    || (marked.is_some()
+                        && releases
+                            .iter()
+                            .any(|release| matches_homebrew_release(&path, release).is_some())))
             {
                 return Ok(HookOwnership::Managed);
             }
@@ -712,12 +729,11 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn retargets_v002_homebrew_hooks_only_when_the_release_and_command_match() {
+    fn retargets_v002_hooks_only_when_homebrew_entry_release_and_command_match() {
         let home = tempfile::tempdir().unwrap();
-        let old_keg = home
-            .path()
-            .join("opt/homebrew/Cellar/azami/0.0.2/bin/azami");
-        let old_entry = home.path().join("opt/homebrew/bin/azami");
+        let homebrew_prefix = home.path().join("opt/homebrew");
+        let old_keg = homebrew_prefix.join("Cellar/azami/0.0.2/bin/azami");
+        let old_entry = homebrew_prefix.join("bin/azami");
         let new_entry = home.path().join("home/example/.local/bin/azami");
         let prior_executable = b"fixture contents representing the published executable";
         std::fs::create_dir_all(old_keg.parent().unwrap()).unwrap();
@@ -726,6 +742,8 @@ mod tests {
         std::os::unix::fs::symlink("../Cellar/azami/0.0.2/bin/azami", &old_entry).unwrap();
         let digest = digest_hex(&Sha256::digest(prior_executable));
         let releases = [ReleaseExecutable {
+            homebrew_prefix: homebrew_prefix.to_str().unwrap(),
+            version: "0.0.2",
             size: prior_executable.len() as u64,
             sha256: &digest,
         }];
@@ -773,6 +791,44 @@ mod tests {
             ),
             Err(EditError::OwnershipConflict)
         ));
+
+        let pinned_copy = home.path().join("pinned-azami");
+        let pinned_link = home.path().join("pinned-azami-link");
+        std::fs::copy(&old_keg, &pinned_copy).unwrap();
+        std::os::unix::fs::symlink(&old_keg, &pinned_link).unwrap();
+        // All three paths have identical bytes. The two aliases and the
+        // version-specific keg path are not the entry the installer records.
+        for pinned in [&pinned_copy, &pinned_link, &old_keg] {
+            let pinned_command = routed.replacen(
+                &old_entry.display().to_string(),
+                &pinned.display().to_string(),
+                1,
+            );
+            assert!(matches!(
+                edit(
+                    settings(&pinned_command),
+                    Action::Install(&new_routed),
+                    None,
+                    &releases
+                ),
+                Err(EditError::OwnershipConflict)
+            ));
+        }
+
+        // Even the official entry must lead to the expected release keg.
+        std::fs::remove_file(&old_entry).unwrap();
+        std::os::unix::fs::symlink(&pinned_copy, &old_entry).unwrap();
+        assert!(matches!(
+            edit(
+                settings(&routed),
+                Action::Install(&new_routed),
+                None,
+                &releases
+            ),
+            Err(EditError::OwnershipConflict)
+        ));
+        std::fs::remove_file(&old_entry).unwrap();
+        std::os::unix::fs::symlink("../Cellar/azami/0.0.2/bin/azami", &old_entry).unwrap();
 
         let wrapper = home.path().join("wrapper");
         let mut wrapper_bytes = b"#!/bin/sh
