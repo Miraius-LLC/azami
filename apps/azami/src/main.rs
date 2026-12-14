@@ -2658,6 +2658,73 @@ mod task_wait_deadline_tests {
         );
     }
 
+    #[test]
+    fn late_progress_resets_idle_backoff_and_keeps_task_positions_independent() {
+        use azami_cli::task_wait::{TaskWaitArgs, TaskWaitState};
+        use azami_client::{AssignmentReport, ListAssignmentReportsResponse, ReportKind};
+
+        let mut state = TaskWaitState::new(TaskWaitArgs {
+            task_option: Vec::new(),
+            actor: azami_cli::MemberArgs {
+                run: "run:test".into(),
+                as_member: "lead".into(),
+            },
+            tasks: vec!["task:a".into(), "task:b".into()],
+            timeout: 30,
+            progress: false,
+            after: None,
+        })
+        .unwrap();
+        let mut polling = TaskWaitPolling::new(2);
+        let mut poll = |task: &str, token: &str, progress: Option<u64>, next: &str| {
+            let request = state.request();
+            assert_eq!(request.assignment_id, task);
+            assert_eq!(request.page_token, token);
+            let reports = progress
+                .map(|sequence| AssignmentReport {
+                    assignment_id: task.into(),
+                    report_id: format!("report:{sequence}"),
+                    sequence,
+                    kind: ReportKind::Progress.into(),
+                    ..Default::default()
+                })
+                .into_iter()
+                .collect();
+            let previous = state.cursor();
+            let matched = state
+                .consume(
+                    ListAssignmentReportsResponse {
+                        reports,
+                        next_page_token: next.into(),
+                        ..Default::default()
+                    },
+                    io::sink(),
+                    true,
+                    Language::English,
+                )
+                .unwrap();
+            assert!(matched.is_none(), "progress alone must not end the wait");
+            polling.delay(state.has_unread_pages() || state.cursor() != previous)
+        };
+
+        // Interleave two different histories throughout their initial traversal.
+        assert_eq!(poll("task:a", "", Some(3), "3"), Duration::ZERO);
+        assert_eq!(poll("task:b", "", Some(7), "7"), Duration::ZERO);
+        assert_eq!(poll("task:a", "3", Some(11), ""), Duration::ZERO);
+        assert_eq!(poll("task:b", "7", Some(27), ""), Duration::ZERO);
+        assert_eq!(poll("task:a", "11", None, ""), Duration::from_millis(250));
+        assert_eq!(poll("task:b", "27", None, ""), Duration::from_millis(500));
+
+        // New progress resets backoff without completing the wait. The other
+        // target keeps its old position until it observes its own new page.
+        assert_eq!(poll("task:a", "11", Some(31), ""), Duration::ZERO);
+        assert_eq!(poll("task:b", "27", None, ""), Duration::from_millis(250));
+        assert_eq!(poll("task:a", "31", None, ""), Duration::from_millis(500));
+        assert_eq!(poll("task:b", "27", Some(42), ""), Duration::ZERO);
+        assert_eq!(poll("task:a", "31", None, ""), Duration::from_millis(250));
+        assert_eq!(poll("task:b", "42", None, ""), Duration::from_millis(500));
+    }
+
     #[tokio::test(start_paused = true)]
     async fn transient_preparation_and_server_replacement_retry_within_deadline() {
         let attempts = Cell::new(0);
