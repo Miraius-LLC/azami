@@ -1501,7 +1501,13 @@ fn client_entries_preserve_local_config_failure_diagnostics() {
         );
         let (status, configured_pane) = run(&member, &[("HERDR_PANE_ID", "fixture-pane")]);
         assert_eq!(status, Some(78), "{configured_pane}");
-        assert_eq!(configured_pane, worker);
+        let mut member: serde_json::Value = serde_json::from_str(&configured_pane).unwrap();
+        assert_eq!(member["actor"]["mode"], "member");
+        member.as_object_mut().unwrap().remove("actor");
+        assert_eq!(
+            member,
+            serde_json::from_str::<serde_json::Value>(&worker).unwrap()
+        );
     }
 }
 
@@ -2744,7 +2750,7 @@ mod worker_connection {
     #[cfg(unix)]
     #[tokio::test]
     async fn coordinator_assigns_and_assignee_reads_and_reports_from_verified_panes() {
-        member_report_contract(ServerFixture::new("member-commands")).await;
+        member_report_contract(ServerFixture::new("member-commands"), false).await;
     }
 
     #[cfg(unix)]
@@ -2757,15 +2763,21 @@ mod worker_connection {
             azami_storage::Backend::from_url(&database_url).unwrap(),
             azami_storage::Backend::Postgres
         );
-        member_report_contract(ServerFixture::with_database_url(
-            "postgres-member-commands",
-            Some(&database_url),
-        ))
+        member_report_contract(
+            ServerFixture::with_database_url("postgres-member-commands", Some(&database_url)),
+            false,
+        )
         .await;
     }
 
     #[cfg(unix)]
-    async fn member_report_contract(fixture: ServerFixture) {
+    #[tokio::test]
+    async fn run_seat_add_replays_legacy_member_add_without_duplicate_members() {
+        member_report_contract(ServerFixture::new("legacy-member-add"), true).await;
+    }
+
+    #[cfg(unix)]
+    async fn member_report_contract(fixture: ServerFixture, legacy_add: bool) {
         use std::{
             collections::VecDeque,
             io::Write as _,
@@ -2795,7 +2807,7 @@ mod worker_connection {
         );
         fixture.directory.write(
             "formation.toml",
-            "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'review'\n",
+            "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'review'\n[[roles]]\nid = 'helper-1'\n[[roles]]\nid = 'helper-2'\n[[roles]]\nid = 'helper-3'\n[[roles]]\nid = 'helper-4'\n",
         );
         let server = fixture.start().await;
         let operator = Client::new(
@@ -2832,7 +2844,7 @@ mod worker_connection {
         .unwrap();
 
         let panes = || {
-            ["lead", "review"]
+            ["lead", "review", "work-a", "work-b", "work-c", "work-d"]
                 .into_iter()
                 .map(|name| ObservedPane {
                     pane_id: format!("{name}-pane"),
@@ -2860,16 +2872,23 @@ mod worker_connection {
         let socket = fixture.database_directory.join("herdr.sock");
         let listener = UnixListener::bind(&socket).unwrap();
         enum SnapshotReply {
+            Pause(
+                tokio::sync::oneshot::Sender<()>,
+                tokio::sync::oneshot::Receiver<()>,
+            ),
             Reply,
             Replaced,
             WaitForDisconnect,
         }
         let snapshot_replies = Arc::new(Mutex::new(VecDeque::<SnapshotReply>::new()));
         let fixture_replies = Arc::clone(&snapshot_replies);
+        let replacement_active = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let fixture_replacement = Arc::clone(&replacement_active);
         let herdr = tokio::spawn(async move {
             loop {
                 let (stream, _) = listener.accept().await.unwrap();
                 let snapshot_replies = Arc::clone(&fixture_replies);
+                let replacement_active = Arc::clone(&fixture_replacement);
                 tokio::spawn(async move {
                     let mut stream = BufReader::new(stream);
                     let mut request = String::new();
@@ -2879,6 +2898,13 @@ mod worker_connection {
                     } else {
                         assert!(request.contains("session.snapshot"), "{request}");
                         let reply = snapshot_replies.lock().unwrap().pop_front();
+                        let reply = if let Some(SnapshotReply::Pause(reached, resume)) = reply {
+                            reached.send(()).unwrap();
+                            resume.await.unwrap();
+                            Some(SnapshotReply::Replaced)
+                        } else {
+                            reply
+                        };
                         if matches!(reply, Some(SnapshotReply::WaitForDisconnect)) {
                             request.clear();
                             let _ = stream.read_line(&mut request).await;
@@ -2888,7 +2914,12 @@ mod worker_connection {
                             stream.get_mut().write_all(b"{\"id\":\"snapshot\",\"result\":{\"type\":\"session_snapshot\",\"snapshot\":{\"panes\":[{\"pane_id\":\"lead-pane\",\"agent_session\":{\"source\":\"fixture\",\"agent\":\"claude\",\"kind\":\"id\",\"value\":\"replacement-session\"}}]}}}\n").await.unwrap();
                             return;
                         }
-                        r#"{"id":"snapshot","result":{"type":"session_snapshot","snapshot":{"panes":[{"pane_id":"lead-pane","agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"lead-session"}},{"pane_id":"review-pane","agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"review-session"}}]}}}"#
+                        r#"{"id":"snapshot","result":{"type":"session_snapshot","snapshot":{"panes":[{"pane_id":"lead-pane","agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"lead-session"}},{"pane_id":"review-pane","agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"review-session"}},{"pane_id":"work-a-pane","agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"work-a-session"}},{"pane_id":"work-b-pane","agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"work-b-session"}},{"pane_id":"work-c-pane","agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"work-c-session"}},{"pane_id":"work-d-pane","agent_session":{"source":"fixture","agent":"claude","kind":"id","value":"work-d-session"}}]}}}"#
+                    };
+                    let response = if replacement_active.load(std::sync::atomic::Ordering::SeqCst) {
+                        response.replace("lead-session", "replacement-session")
+                    } else {
+                        response.to_string()
                     };
                     let response = format!("{response}\n");
                     if stream
@@ -2934,6 +2965,15 @@ mod worker_connection {
         let invoke = |pane: &str, args: &[&str], body: Option<&'static str>| {
             invoke_with_format(pane, &["--json"], args, body)
         };
+        let invoke_seated = |pane: &str, args: &[&str]| {
+            let mut command = fixture.directory.azami();
+            command
+                .env("HERDR_PANE_ID", pane)
+                .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
+                .arg("--json")
+                .args(args);
+            tokio::task::spawn_blocking(move || command.output().unwrap())
+        };
         let start = invoke(
             "lead-pane",
             &[
@@ -2971,6 +3011,72 @@ mod worker_connection {
             assert!(empty.contains(field), "{empty}");
         }
 
+        // Discovery verifies the old session. Before dispatch, move the same
+        // pane to a different session while retaining the selected Run/Member.
+        // The pending write must stop before credential preparation.
+        let (reached_tx, reached_rx) = tokio::sync::oneshot::channel();
+        let (resume_tx, resume_rx) = tokio::sync::oneshot::channel();
+        snapshot_replies.lock().unwrap().extend([
+            SnapshotReply::Reply,
+            SnapshotReply::Reply,
+            SnapshotReply::Reply,
+            SnapshotReply::Pause(reached_tx, resume_rx),
+        ]);
+        let mut pending_end = Some(invoke_seated(
+            "lead-pane",
+            &["run", "end", "--as-member", "--command-id", "must-not-end"],
+        ));
+        timeout(Duration::from_secs(3), reached_rx)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut resume_tx = Some(resume_tx);
+        for (revision, replacement) in [(2, true), (3, false)] {
+            let mut observed: Vec<ObservedPane> = panes();
+            if replacement {
+                observed[0].session.as_option_mut().unwrap().session_id =
+                    r#"["fixture","claude","replacement-session"]"#.into();
+            }
+            worker
+                .report_observations(
+                    revision,
+                    WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
+                        panes: observed,
+                        ..Default::default()
+                    })),
+                )
+                .await
+                .unwrap();
+            if replacement {
+                replacement_active.store(true, std::sync::atomic::Ordering::SeqCst);
+                resume_tx.take().unwrap().send(()).unwrap();
+                let rejected = pending_end.take().unwrap().await.unwrap();
+                assert_eq!(rejected.status.code(), Some(15), "{rejected:?}");
+                let error: serde_json::Value = serde_json::from_slice(&rejected.stderr).unwrap();
+                assert_eq!(error["actor"]["run_id"], run);
+                assert_eq!(error["actor"]["member_id"], "leader");
+                assert_eq!(error["actor"]["selection"], "selected");
+                replacement_active.store(false, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+
+        for (pane, member) in [("lead-pane", "leader"), ("review-pane", "reviewer")] {
+            let output =
+                invoke_seated(pane, &["pane", "list", "--run", run, "--as-member", member])
+                    .await
+                    .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            let text = String::from_utf8(output.stdout).unwrap();
+            assert!(
+                !text.contains("session_id")
+                    && !text.contains("binding_revision")
+                    && !text.contains("lead-session"),
+                "{text}"
+            );
+            let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(value["result"]["panes"].as_array().unwrap().len(), 6);
+            assert_eq!(value["actor"]["member_id"], member);
+        }
         let member_status = ["run", "status", "--run", run, "--as-member", "leader"];
         // An explicit origin wins even when the saved enrollment points elsewhere.
         fixture
@@ -3162,6 +3268,188 @@ mod worker_connection {
             "{expected_header}\n\nReview the change\n\n[azami-delivery:v1 delivery:assign-fixture {token}]"
         );
 
+        let add_args = [
+            "run",
+            "seat",
+            "--as-member",
+            "--add",
+            "helper-1@work-a",
+            "helper-2@work-b",
+            "helper-3@work-c",
+            "helper-4@work-d",
+            "--command-id",
+            "add-four",
+        ];
+        let denied_add = invoke_seated("review-pane", &add_args).await.unwrap();
+        assert!(
+            !denied_add.status.success() && denied_add.stdout.is_empty(),
+            "{denied_add:?}"
+        );
+        let before_add: serde_json::Value = serde_json::from_str(&operator_status().await).unwrap();
+        // Frozen pre-fold wire intent and IDs, deliberately not produced by
+        // the current adapter. Replay must work across public CLI spellings.
+        let legacy: serde_json::Value =
+            serde_json::from_str(include_str!("fixtures/member-add-recorded-intent.json")).unwrap();
+        let recorded_revision = if legacy_add {
+            let view = coordinator
+                .read_picker_view(azami_client::ReadPickerViewRequest {
+                    run_id: Some(run.into()),
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            let mut changes = Vec::new();
+            for (index, label) in ["work-a", "work-b", "work-c", "work-d"].iter().enumerate() {
+                let observation = view
+                    .panes
+                    .iter()
+                    .find(|row| row.pane.label.as_deref() == Some(label))
+                    .unwrap();
+                let pane = observation.pane.as_option().unwrap();
+                changes.push(azami_client::SeatingChange {
+                    action: azami_client::SeatAdd {
+                        role_id: format!("helper-{}", index + 1),
+                        member_id: legacy["member_ids"][index].as_str().unwrap().into(),
+                        target: azami_client::SeatTarget {
+                            node_id: observation.node_id.clone(),
+                            pane_id: pane.pane_id.clone(),
+                            session_id: pane.session.session_id.clone(),
+                            binding_revision: observation.binding_revision.clone().unwrap(),
+                            ..Default::default()
+                        }
+                        .into(),
+                        ..Default::default()
+                    }
+                    .into(),
+                    ..Default::default()
+                });
+            }
+            coordinator
+                .apply_seating_plan(azami_client::ApplySeatingPlanRequest {
+                    command_id: "add-four".into(),
+                    run_id: run.into(),
+                    changes,
+                    seating_plan_revision: view.seating.seating_plan_revision.clone(),
+                    seating_intent: Some(legacy["intent"].as_str().unwrap().as_bytes().to_vec()),
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            Some(
+                coordinator
+                    .read_picker_view(azami_client::ReadPickerViewRequest {
+                        run_id: Some(run.into()),
+                        ..Default::default()
+                    })
+                    .await
+                    .unwrap()
+                    .seating
+                    .seating_plan_revision
+                    .clone(),
+            )
+        } else {
+            None
+        };
+        let added = invoke_seated("lead-pane", &add_args).await.unwrap();
+        assert!(added.status.success(), "{added:?}");
+        let added_json: serde_json::Value = serde_json::from_slice(&added.stdout).unwrap();
+        assert_eq!(added_json["result"]["run_id"], run);
+        if let Some(revision) = recorded_revision {
+            let view = coordinator
+                .read_picker_view(azami_client::ReadPickerViewRequest {
+                    run_id: Some(run.into()),
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            assert_eq!(view.seating.seating_plan_revision, revision);
+            for (index, member) in added_json["result"]["added"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .enumerate()
+            {
+                assert_eq!(member["member_id"], legacy["member_ids"][index]);
+            }
+        }
+
+        assert_eq!(added_json["result"]["added"].as_array().unwrap().len(), 4);
+        let after_add: serde_json::Value = serde_json::from_str(&operator_status().await).unwrap();
+        assert_eq!(after_add["result"]["seated_roles"], 6);
+        for field in [
+            "open_tasks",
+            "pending_deliveries",
+            "latest_pending_delivery",
+            "delivery_receipts",
+        ] {
+            assert_eq!(
+                before_add["result"][field], after_add["result"][field],
+                "{field}"
+            );
+        }
+        // Committed intent returns historical identities before consulting renamed labels.
+        let mut renamed: Vec<ObservedPane> = panes();
+        for pane in &mut renamed {
+            if pane.pane_id.starts_with("work-") {
+                pane.label = Some(format!("renamed-{}", pane.pane_id));
+            }
+        }
+        worker
+            .report_observations(
+                4,
+                WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
+                    panes: renamed,
+                    ..Default::default()
+                })),
+            )
+            .await
+            .unwrap();
+        let replay_add = invoke_seated("lead-pane", &add_args).await.unwrap();
+        assert!(replay_add.status.success(), "{replay_add:?}");
+        assert_eq!(replay_add.stdout, added.stdout);
+        let mut changed_add = add_args;
+        changed_add[4] = "helper-1@other-label";
+        let changed = invoke_seated("lead-pane", &changed_add).await.unwrap();
+        assert!(!changed.status.success() && changed.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&changed.stderr).contains("ledger_command_conflict"));
+        let occupied = invoke_seated(
+            "lead-pane",
+            &[
+                "run",
+                "seat",
+                "--as-member",
+                "--add",
+                "helper-1@work-a",
+                "--command-id",
+                "occupied-role",
+            ],
+        )
+        .await
+        .unwrap();
+        assert!(!occupied.status.success() && occupied.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&occupied.stderr).contains("member_add_role_unavailable"));
+        worker
+            .report_observations(
+                5,
+                WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
+                    panes: panes(),
+                    ..Default::default()
+                })),
+            )
+            .await
+            .unwrap();
+        for (index, name) in ["work-a", "work-b", "work-c", "work-d"].iter().enumerate() {
+            let own = invoke_seated(&format!("{name}-pane"), &["inbox"])
+                .await
+                .unwrap();
+            assert!(own.status.success(), "{own:?}");
+            let own: serde_json::Value = serde_json::from_slice(&own.stdout).unwrap();
+            assert_eq!(
+                own["actor"]["member_id"],
+                added_json["result"]["added"][index]["member_id"]
+            );
+        }
+
         let pending = operator_status().await;
         let coordinator_inbox = ["inbox", "--run", run, "--as-member", "leader"];
         let pending_ja =
@@ -3218,6 +3506,24 @@ mod worker_connection {
             assert!(text.contains(hint), "{text}");
         }
 
+        for args in [
+            vec!["inbox"],
+            vec!["inbox", "--run", run],
+            vec!["inbox", "--as-member", "reviewer"],
+        ] {
+            let output = invoke("review-pane", &args, None).await.unwrap();
+            assert!(output.status.success(), "{output:?}");
+            let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(value["actor"]["run_id"], run);
+            assert_eq!(value["actor"]["member_id"], "reviewer");
+            assert!(String::from_utf8_lossy(&output.stdout).contains("Review the change"));
+        }
+        let mismatch = invoke("review-pane", &["inbox", "--as-member", "leader"], None)
+            .await
+            .unwrap();
+        assert!(!mismatch.status.success());
+        assert!(mismatch.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&mismatch.stderr).contains("member_selection_no_match"));
         let inbox_args = ["inbox", "--run", run, "--as-member", "reviewer"];
         let inbox = invoke_with_format("review-pane", &["--lang", "en"], &inbox_args, None)
             .await
@@ -4313,6 +4619,85 @@ mod worker_connection {
         );
         let status = operator_status().await;
         assert!(status.contains(r#""open_tasks":0"#), "{status}");
+
+        let follow_on = [
+            "run",
+            "start",
+            "--formation",
+            "formation.toml",
+            "--run",
+            run,
+            "--as-member",
+            "leader",
+            "--seat",
+            "lead=leader@lead",
+            "--command-id",
+            "seated-follow-on",
+        ];
+        let mut denied_start = follow_on;
+        denied_start[7] = "reviewer";
+        let denied = invoke_seated("review-pane", &denied_start).await.unwrap();
+        assert!(
+            !denied.status.success() && denied.stdout.is_empty(),
+            "{denied:?}"
+        );
+        let before_follow_on = operator_status().await;
+        let started = invoke_seated("lead-pane", &follow_on).await.unwrap();
+        assert!(started.status.success(), "{started:?}");
+        let value: serde_json::Value = serde_json::from_slice(&started.stdout).unwrap();
+        let follow_run = value["result"]["run_id"].as_str().unwrap();
+        assert_eq!(value["source_run_id"], run);
+        assert_eq!(value["actor"]["member_id"], "leader");
+        let replay = invoke_seated("lead-pane", &follow_on).await.unwrap();
+        assert!(replay.status.success(), "{replay:?}");
+        assert_eq!(replay.stdout, started.stdout);
+        assert_eq!(before_follow_on, operator_status().await);
+        let ambiguous = invoke_seated("lead-pane", &["inbox"]).await.unwrap();
+        assert!(!ambiguous.status.success() && ambiguous.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&ambiguous.stderr).contains("member_selection_ambiguous"));
+        let narrowed = invoke_seated("lead-pane", &["inbox", "--run", follow_run])
+            .await
+            .unwrap();
+        assert!(narrowed.status.success(), "{narrowed:?}");
+        let denied_end = invoke_seated(
+            "review-pane",
+            &["run", "end", "--run", run, "--as-member", "reviewer"],
+        )
+        .await
+        .unwrap();
+        assert!(!denied_end.status.success() && denied_end.stdout.is_empty());
+        let seated = invoke_seated(
+            "lead-pane",
+            &[
+                "run",
+                "seat",
+                "--run",
+                follow_run,
+                "--as-member",
+                "leader",
+                "--seat",
+                "review=reviewer@review",
+                "--command-id",
+                "seated-add-review",
+            ],
+        )
+        .await
+        .unwrap();
+        assert!(seated.status.success(), "{seated:?}");
+        let ended_follow = invoke_seated(
+            "lead-pane",
+            &["run", "end", "--run", follow_run, "--as-member", "leader"],
+        )
+        .await
+        .unwrap();
+        assert!(ended_follow.status.success(), "{ended_follow:?}");
+        let ended_panes = invoke_seated(
+            "lead-pane",
+            &["pane", "list", "--run", follow_run, "--as-member", "leader"],
+        )
+        .await
+        .unwrap();
+        assert!(!ended_panes.status.success() && ended_panes.stdout.is_empty());
 
         let ended = invoke("lead-pane", &["run", "end", "--run", run], None)
             .await

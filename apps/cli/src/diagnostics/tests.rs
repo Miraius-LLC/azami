@@ -18,10 +18,10 @@ fn missing_and_unknown_arguments_have_safe_details() {
             vec!["--run"],
         ),
         (
-            vec!["azami", "inbox", "--run", "fixture"],
+            vec!["azami", "report", "--kind", "result"],
             "missing_argument",
-            "azami inbox --help",
-            vec!["--as-member"],
+            "azami report --help",
+            vec!["--task"],
         ),
         (
             vec!["azami", "run", "status", "--rnu", "sentinel"],

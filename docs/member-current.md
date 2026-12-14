@@ -31,7 +31,24 @@ an empty successful list. Follow its recovery guidance; do not seek or copy
 Operator tokens. An older server without discovery support returns
 `client_protocol_incompatible` and `azami --version` guidance.
 
-This is a point-in-time read. Later commands still require explicit selectors
-and verify their own authority. Discovery trusts the existing Worker/OS-user
+Member-mode inbox, report and task create/close/reports/wait may omit both
+selectors when exactly one active seat is verified. A partial `--run` or
+`--as-member` is filled only when it matches exactly one verified seat. For
+example, a coordinator in two Runs can use `azami inbox --run '[RUN ID]'`
+when that Run identifies one seat. Otherwise use `member current` and supply
+both selectors. No matching seat or multiple matches stop before dispatch.
+
+Dual-authority `run status` and `task cancel` keep the Operator default.
+Use `--as-member` without a value to explicitly request seat discovery, or
+provide its Member ID. Missing or rejected Operator credentials never select
+a Member instead. Success JSON includes `actor.mode`, `actor.run_id` and
+`actor.member_id`; terminal output names the selected Member and Run. Failure
+JSON includes the selected IDs and `actor.selection: "selected"`; selection does
+not imply write authorization. Before selection succeeds, only the mode is shown.
+A rejected operation does not claim that its requested seat was authorized.
+
+This is a point-in-time read. Later commands verify their own authority. Discovery trusts the existing Worker/OS-user
 boundary; selecting another real pane of the same trusted OS user is not
 process isolation. Ended Runs and raw session IDs are not displayed.
+
+If you have seats in two Runs and one ends, a write with all selectors omitted targets the remaining Run; use `--run` for continuing work.

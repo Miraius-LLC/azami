@@ -2,10 +2,12 @@
 
 ## Why
 
-A coordinator seated in an agent pane cannot reach existing Member-authorized
-Run operations through the CLI, and ordinary Members cannot inspect new panes.
-Adding four colleagues should preserve the current Run and its active Tasks,
-without distributing an Operator token to agent panes.
+The pre-fold candidate exposed both `member add` and `run seat` for membership
+changes. Reported command reviews and an agent's hesitation motivate one
+seating entry point. Preserve the implemented add-only safety and coordinator
+authority while making add, replace and remove distinguishable in one help page.
+The reviewed Stage A fold is implemented as `run seat --add`; extended
+workflow acceptance and Stage B remain separately tracked.
 
 ## What Changes
 
@@ -16,9 +18,13 @@ without distributing an Operator token to agent panes.
   Run and seating mutations for the current coordinator or owning Operator.
 - Expose the existing same-Formation coordinator follow-on start contract using
   `source_run_id`; do not present a new Run as migration of current work.
-- Stage A: add `azami member add` as one atomic, coordinator-authorized command
+- Stage A: fold `azami member add` into `azami run seat --add ROLE@LABEL ...`
+  with explicit `--as-member` for coordinator authority, as one atomic command
   for filling existing vacant Roles. Preserve the current Run, Tasks and Delivery
   state; do not vacate occupied seats or move existing work.
+- Make `--add` mutually exclusive with explicit `--seat`, `--vacate` and
+  `--reseat`; preserve automatic IDs and historical add-only intent replay.
+  Remove the separate `member add` entry when implemented; keep `member current`.
 - Stage B follows Stage A: allow
   explicit additive non-coordinator Roles and their seats in the same active Run,
   with new versioned Ledger facts, capability-gated protocol support, and the

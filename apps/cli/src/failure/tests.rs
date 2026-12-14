@@ -521,3 +521,36 @@ fn preserved_service_file_reports_its_recovery_location_in_both_languages() {
         );
     }
 }
+
+#[test]
+fn seated_recovery_preserves_member_mode_and_original_command() {
+    let actor = crate::MemberArgs {
+        run: "run:a".into(),
+        as_member: "lead".into(),
+    };
+    let failure = Failure::RunEnd {
+        error: ClientError::Unavailable,
+        inspect_command: "azami run status --run='run:a'".into(),
+        retry_command: "azami run end --run='run:a' --command-id='original'".into(),
+    }
+    .for_member(&actor);
+    let report = failure.report();
+    assert!(
+        report
+            .next_commands
+            .iter()
+            .all(|command| command.contains("--as-member='lead'"))
+    );
+    assert!(report.next_commands[0].contains("original"));
+    let selected = report.actor.as_ref().unwrap();
+    assert_eq!(selected["mode"], "member");
+    assert_eq!(selected["run_id"], "run:a");
+    assert_eq!(selected["member_id"], "lead");
+    assert_eq!(selected["selection"], "selected");
+    for language in [Language::English, Language::Japanese] {
+        let text = failure.terminal_report(language).to_string();
+        assert!(text.contains("Selected Run: run:a"));
+        assert!(text.contains("Selected Member: lead"));
+        assert!(text.contains("does not imply write authorization"));
+    }
+}

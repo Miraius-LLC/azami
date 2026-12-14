@@ -28,19 +28,11 @@ work and acceptance checks are listed below.
   hint without communication, verify unchanged uncertain/Member failures, and
   exercise discovery followed by status from a verified pane, including Run
   end/replacement. Run the outstanding disposable PostgreSQL discovery checks.
-- [ ] Complete the [required v0.0.3 selector-omission stage](openspec/changes/discover-member-identity/tasks.md#4-required-v003-second-stage-optional-member-selectors)
-  of `discover-member-identity` after explicit discovery. Close when
-  Member-mode commands can omit `--run` and/or `--as-member` for exactly
-  one verified active seat, preserve supplied matching selectors, and
-  stop safely on zero or multiple seats, mismatches, or failed verification.
-  Dual-authority commands must preserve explicit Member-mode intent;
-  missing Operator credentials must never switch actors.
-- [ ] Complete Stage A of [seated-run-commands](openspec/changes/seated-run-commands/proposal.md).
-  Close when active Members can intentionally read minimal pane inventory,
-  the coordinator can use existing Member-authorized Run commands, and one
-  `azami member add` seats four ready panes in existing vacant Roles while
-  current Tasks and Deliveries remain unchanged. Reuse verified selector
-  omission and pane-readiness guidance; never fall back to Operator tokens.
+- [ ] Finish Stage A acceptance for [seated-run-commands](openspec/changes/seated-run-commands/tasks.md).
+  Shared selector omission, explicit seated Run commands, minimal pane inventory,
+  and atomic `run seat --add` for existing vacant Roles are implemented. Complete
+  the extended added-Member work loop and binding-rejection checks in task 2.4,
+  plus final integration acceptance in 3.1. Keep Stage B separate.
 - [ ] After Stage A, complete Stage B of
   [seated-run-commands](openspec/changes/seated-run-commands/design.md#stage-b-additive-roles-after-stage-a).
   Allow explicit non-coordinator Roles to be added atomically

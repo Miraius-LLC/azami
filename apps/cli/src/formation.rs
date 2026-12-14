@@ -604,13 +604,13 @@ async fn write_status(
 }
 
 /// Select the logical Member context that the Worker must verify.
-#[derive(Args, Clone)]
+#[derive(Args, Clone, Debug, Serialize)]
 pub struct MemberArgs {
     /// Select the Run by its ID.
-    #[arg(long)]
+    #[arg(long, default_value = "", hide_default_value = true)]
     pub run: String,
     /// Select a Member context verified by the local Worker.
-    #[arg(long)]
+    #[arg(long, default_value = "", hide_default_value = true)]
     pub as_member: String,
 }
 
@@ -868,10 +868,10 @@ pub struct CancelArgs {
     #[arg(value_name = "TASK")]
     task: String,
     /// Select the Run by its ID.
-    #[arg(long)]
+    #[arg(long, default_value = "", hide_default_value = true)]
     run: String,
     /// Act through the verified coordinator seat.
-    #[arg(long)]
+    #[arg(long, num_args = 0..=1, default_missing_value = "")]
     as_member: Option<String>,
     /// Record why the Task is canceled.
     #[arg(long = "reason", id = "cancel_reason", value_parser = nonblank_reason)]
@@ -882,6 +882,14 @@ pub struct CancelArgs {
 }
 
 impl CancelArgs {
+    pub fn set_member_actor(&mut self, actor: &MemberArgs) {
+        self.run = actor.run.clone();
+        self.as_member = Some(actor.as_member.clone());
+    }
+    pub fn has_run(&self) -> bool {
+        !self.run.is_empty()
+    }
+
     /// Return the verified Member actor requested for this operation, if any.
     pub fn member_actor(&self) -> Option<MemberArgs> {
         self.as_member.as_ref().map(|member| MemberArgs {
@@ -1263,6 +1271,225 @@ fn write_inbox_conditions(
     Ok(())
 }
 
+/// An add-only selection of an existing Role and an exact pane label.
+#[derive(Debug, Clone, Serialize)]
+pub struct MemberAddition {
+    role: String,
+    label: String,
+}
+
+impl FromStr for MemberAddition {
+    type Err = &'static str;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let (role, label) = value.split_once('@').ok_or("Expected ROLE@LABEL")?;
+        if role.trim().is_empty() || label.trim().is_empty() {
+            return Err("Expected nonempty ROLE@LABEL");
+        }
+        Ok(Self {
+            role: role.into(),
+            label: label.into(),
+        })
+    }
+}
+
+/// Internal adapter retaining the original add-only intent and ID contract.
+struct MemberAddArgs {
+    actor: MemberArgs,
+    operator: bool,
+    additions: Vec<MemberAddition>,
+    command_id: Option<String>,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+struct AddedMember {
+    role_id: String,
+    member_id: String,
+    node_id: String,
+    pane_id: String,
+}
+
+fn added_member_id(command: &str, index: usize, role: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let input = serde_json::json!(["member-add-v1", command, index, role]).to_string();
+    format!(
+        "member-{}",
+        Sha256::digest(input.as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    )
+}
+
+impl MemberAddArgs {
+    fn intent(&self) -> Result<Vec<u8>, Failure> {
+        let invalid = || Failure::InvalidSeatingSelection {
+            subcommand: "member-add",
+        };
+        if self.additions.is_empty() || self.actor.run.is_empty() {
+            return Err(invalid());
+        }
+        let mut roles = std::collections::BTreeSet::new();
+        let mut labels = std::collections::BTreeSet::new();
+        if self
+            .additions
+            .iter()
+            .any(|item| !roles.insert(&item.role) || !labels.insert(&item.label))
+        {
+            return Err(invalid());
+        }
+        // Version 1 is the existing opaque seating-intent envelope. Keep the
+        // adapter tag, actor scope and ordered selections stable across retries.
+        let intent = serde_json::json!([
+            1,
+            "member-add",
+            self.actor.run,
+            if self.operator { "operator" } else { "member" },
+            if self.operator {
+                ""
+            } else {
+                &self.actor.as_member
+            },
+            self.additions
+        ])
+        .to_string()
+        .into_bytes();
+        if intent.len() > 64 * 1024 {
+            return Err(invalid());
+        }
+        Ok(intent)
+    }
+
+    /// Execute one add-only batch, looking up historical intent before labels.
+    pub async fn execute(
+        self,
+        client: &Client,
+        mut output: impl Write,
+        json: bool,
+        language: Language,
+    ) -> Result<(), Failure> {
+        let intent = self.intent()?;
+        let id = self
+            .command_id
+            .clone()
+            .unwrap_or_else(|| new_command_id("seat"));
+        if id.trim().is_empty() || id.chars().any(char::is_control) {
+            return Err(Failure::InvalidArguments);
+        }
+        let failure = |error| run_write_failure(error, "member-add", &id, &self.actor.run);
+        let view = client
+            .read_picker_view(ReadPickerViewRequest {
+                run_id: Some(self.actor.run.clone()),
+                seating_command_id: Some(id.clone()),
+                seating_intent: Some(intent.clone()),
+                ..Default::default()
+            })
+            .await
+            .map_err(failure)?;
+        let seating = view
+            .seating
+            .as_option()
+            .ok_or(Failure::MemberConnection(ClientError::ProtocolIncompatible))?;
+        let mut added = Vec::with_capacity(self.additions.len());
+        if let Some(committed) = &view.committed_seating_run_id {
+            if committed != &self.actor.run {
+                return Err(Failure::MemberConnection(ClientError::ProtocolIncompatible));
+            }
+            for (index, item) in self.additions.iter().enumerate() {
+                let member_id = added_member_id(&id, index, &item.role);
+                let seat = seating
+                    .seats
+                    .iter()
+                    .find(|seat| seat.member_id == member_id && seat.role_id == item.role)
+                    .ok_or(Failure::MemberConnection(ClientError::ProtocolIncompatible))?;
+                added.push(AddedMember {
+                    role_id: item.role.clone(),
+                    member_id,
+                    node_id: seat.node_id.clone(),
+                    pane_id: seat.pane_id.clone(),
+                });
+            }
+        } else {
+            let mut changes = Vec::with_capacity(self.additions.len());
+            let mut targets = std::collections::BTreeSet::new();
+            for (index, item) in self.additions.iter().enumerate() {
+                if !seating.role_ids.contains(&item.role)
+                    || seating.seats.iter().any(|seat| seat.role_id == item.role)
+                {
+                    return Err(Failure::MemberAddRoleUnavailable);
+                }
+                let member_id = added_member_id(&id, index, &item.role);
+                let addition = SeatSelection {
+                    role: item.role.clone(),
+                    member: member_id.clone(),
+                    label: item.label.clone(),
+                }
+                .resolve(&view, "member-add")?;
+                let target = addition
+                    .target
+                    .as_option()
+                    .ok_or(Failure::MemberConnection(ClientError::ProtocolIncompatible))?;
+                if !targets.insert((target.node_id.clone(), target.pane_id.clone())) {
+                    return Err(Failure::InvalidSeatingSelection {
+                        subcommand: "member-add",
+                    });
+                }
+                added.push(AddedMember {
+                    role_id: item.role.clone(),
+                    member_id,
+                    node_id: target.node_id.clone(),
+                    pane_id: target.pane_id.clone(),
+                });
+                changes.push(SeatingChange {
+                    action: addition.into(),
+                    ..Default::default()
+                });
+            }
+            let result = client
+                .apply_seating_plan(ApplySeatingPlanRequest {
+                    command_id: id.clone(),
+                    run_id: self.actor.run.clone(),
+                    changes,
+                    seating_plan_revision: seating.seating_plan_revision.clone(),
+                    seating_intent: Some(intent),
+                    ..Default::default()
+                })
+                .await
+                .map_err(failure)?;
+            if result.run_id != self.actor.run {
+                return Err(Failure::MemberConnection(ClientError::ProtocolIncompatible));
+            }
+        }
+        if json {
+            return write_json(output, &SuccessReport { result: serde_json::json!({"run_id":self.actor.run,"command_id":id,"added":added}) }).map_err(Failure::OutputFailed);
+        }
+        let message = render_run_message(
+            language,
+            "cli-member-added",
+            &[("count", MessageValue::Text(&added.len().to_string()))],
+        )
+        .unwrap_or_else(|| format!("Added {} Members", added.len()));
+        writeln!(
+            output,
+            "{message}\nRun: {}\nCommand: {}\nrole_id\tmember_id\tnode_id\tpane_id",
+            self.actor.run.escape_debug(),
+            id.escape_debug()
+        )
+        .map_err(Failure::OutputFailed)?;
+        for seat in added {
+            writeln!(
+                output,
+                "{}\t{}\t{}\t{}",
+                seat.role_id.escape_debug(),
+                seat.member_id,
+                seat.node_id.escape_debug(),
+                seat.pane_id.escape_debug()
+            )
+            .map_err(Failure::OutputFailed)?;
+        }
+        Ok(())
+    }
+}
+
 /// A desired seat identified by a Role, Member, and exact observed pane label.
 #[derive(Debug, Clone)]
 pub struct SeatSelection {
@@ -1392,14 +1619,20 @@ pub enum RunSubcommand {
     /// Inspect the current state of a Run.
     Status {
         /// Select the Run by its ID.
-        #[arg(long)]
-        run: String,
+        #[arg(long, required_unless_present = "as_member")]
+        run: Option<String>,
         /// Select a Member context verified by the local Worker.
-        #[arg(long)]
+        #[arg(long, num_args = 0..=1, default_missing_value = "")]
         as_member: Option<String>,
     },
     /// Start a Run with its initial seating.
     Start {
+        /// Select the source Run for an explicit Member follow-on.
+        #[arg(long, requires = "as_member")]
+        run: Option<String>,
+        /// Act as a verified Member; omit the value to discover the seat.
+        #[arg(long, num_args = 0..=1, default_missing_value = "")]
+        as_member: Option<String>,
         /// Read the Formation definition from this TOML file.
         #[arg(long, value_name = "FILE")]
         formation: PathBuf,
@@ -1413,20 +1646,26 @@ pub enum RunSubcommand {
     /// Apply one confirmed seating plan to a Run.
     Seat {
         /// Select the Run by its ID.
-        #[arg(long)]
-        run: String,
+        #[arg(long, required_unless_present = "as_member")]
+        run: Option<String>,
+        /// Act as a verified Member; omit the value to discover the seat.
+        #[arg(long, num_args = 0..=1, default_missing_value = "")]
+        as_member: Option<String>,
         /// Seat a Member in a Role at a unique current pane label. Repeat for each addition.
         #[arg(
             long = "seat",
             value_name = "ROLE=MEMBER@LABEL",
-            required_unless_present_any = ["vacate", "reseat"]
+            required_unless_present_any = ["vacate", "reseat", "add"]
         )]
         seats: Vec<SeatSelection>,
+        /// Add ready panes to existing vacant Roles with automatic Member IDs.
+        #[arg(long, num_args = 1.., action = clap::ArgAction::Append, value_name = "ROLE@LABEL", conflicts_with_all = ["seats", "vacate", "reseat"])]
+        add: Vec<MemberAddition>,
         /// Vacate the current Member of this Role. Repeat for each removal.
-        #[arg(long, value_name = "ROLE", required_unless_present_any = ["seats", "reseat"])]
+        #[arg(long, value_name = "ROLE", required_unless_present_any = ["seats", "reseat", "add"])]
         vacate: Vec<String>,
         /// Move the current Member and session to another Role. Repeat within one plan to swap Roles.
-        #[arg(long, value_name = "SOURCE=DESTINATION", required_unless_present_any = ["seats", "vacate"])]
+        #[arg(long, value_name = "SOURCE=DESTINATION", required_unless_present_any = ["seats", "vacate", "add"])]
         reseat: Vec<ReseatSelection>,
         /// Use a caller-chosen command ID.
         #[arg(long)]
@@ -1450,8 +1689,11 @@ pub enum RunSubcommand {
     /// End a Run that satisfies the lifecycle's closure conditions.
     End {
         /// Select the Run by its ID.
-        #[arg(long)]
-        run: String,
+        #[arg(long, required_unless_present = "as_member")]
+        run: Option<String>,
+        /// Act as a verified Member; omit the value to discover the seat.
+        #[arg(long, num_args = 0..=1, default_missing_value = "")]
+        as_member: Option<String>,
         /// Reuse the original command ID when retrying the same operation.
         #[arg(long)]
         command_id: Option<String>,
@@ -1476,7 +1718,115 @@ pub async fn list_panes(
     write_observed_panes(output, &view, json, language)
 }
 
+/// Read only the capability-gated Member inventory, never the full picker.
+pub async fn list_member_panes(
+    client: &Client,
+    actor: &MemberArgs,
+    mut output: impl Write,
+    json: bool,
+    language: Language,
+) -> Result<(), Failure> {
+    let view = client
+        .list_member_panes(azami_client::ListMemberPanesRequest {
+            run_id: actor.run.clone(),
+            ..Default::default()
+        })
+        .await
+        .map_err(Failure::MemberConnection)?;
+    #[derive(Serialize)]
+    struct Pane<'a> {
+        node_id: &'a str,
+        pane_id: &'a str,
+        label: Option<&'a str>,
+        freshness: &'static str,
+        eligible: bool,
+        seating: Seating,
+    }
+    let panes: Vec<_> = view
+        .panes
+        .iter()
+        .map(|pane| {
+            let mut seating =
+                Seating::from_member(pane, if json { Language::English } else { language });
+            if !seating.next_commands.is_empty() {
+                seating.next_commands = vec![format!(
+                    "azami pane list --run {} --as-member {}",
+                    quote_shell_word(&actor.run),
+                    quote_shell_word(&actor.as_member)
+                )];
+            }
+            Pane {
+                node_id: &pane.node_id,
+                pane_id: &pane.pane_id,
+                label: pane.label.as_deref(),
+                eligible: pane.eligible,
+                freshness: match pane.freshness.as_known() {
+                    Some(ObservationFreshness::Current) => "current",
+                    Some(ObservationFreshness::Stale) => "stale",
+                    _ => "unavailable",
+                },
+                seating,
+            }
+        })
+        .collect();
+    if json {
+        return write_json(
+            output,
+            &SuccessReport {
+                result: serde_json::json!({"panes": panes}),
+            },
+        )
+        .map_err(Failure::OutputFailed);
+    }
+    writeln!(
+        output,
+        "node_id\tpane_id\tlabel\tfreshness\tseating\tguidance\tnext_commands"
+    )
+    .map_err(Failure::OutputFailed)?;
+    for pane in panes {
+        writeln!(
+            output,
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            pane.node_id.escape_debug(),
+            pane.pane_id.escape_debug(),
+            pane.label.unwrap_or_default().escape_debug(),
+            pane.freshness,
+            pane.seating.status.code(),
+            pane.seating.guidance.as_deref().unwrap_or_default(),
+            pane.seating.next_commands.join("; ")
+        )
+        .map_err(Failure::OutputFailed)?;
+    }
+    Ok(())
+}
+
 impl RunSubcommand {
+    /// Resolve actor intent before looking up any credentials.
+    pub fn member_actor(&self) -> Option<MemberArgs> {
+        match self {
+            Self::Status { run, as_member }
+            | Self::Start { run, as_member, .. }
+            | Self::Seat { run, as_member, .. }
+            | Self::End { run, as_member, .. } => as_member.as_ref().map(|member| MemberArgs {
+                run: run.clone().unwrap_or_default(),
+                as_member: member.clone(),
+            }),
+            Self::AbandonInput { .. } => None,
+        }
+    }
+    /// Store verified omitted selectors, keeping the selected mode unchanged.
+    pub fn set_member_actor(&mut self, actor: &MemberArgs) {
+        match self {
+            Self::Status { run, as_member }
+            | Self::Start { run, as_member, .. }
+            | Self::Seat { run, as_member, .. }
+            | Self::End { run, as_member, .. } => {
+                *run = Some(actor.run.clone());
+                *as_member = Some(actor.as_member.clone());
+            }
+            Self::AbandonInput { .. } => {}
+        }
+    }
     /// Execute one lifecycle intent through the Operator's shared client.
     pub async fn execute(
         self,
@@ -1490,12 +1840,21 @@ impl RunSubcommand {
                 run,
                 as_member: None,
             } => {
-                return write_run_status(client, run, output, json, language).await;
+                return write_run_status(
+                    client,
+                    run.ok_or(Failure::InvalidArguments)?,
+                    output,
+                    json,
+                    language,
+                )
+                .await;
             }
             Self::Status {
                 as_member: Some(_), ..
             } => return Err(Failure::InvalidArguments),
             Self::Start {
+                run,
+                as_member: _,
                 formation,
                 seats,
                 command_id,
@@ -1503,22 +1862,47 @@ impl RunSubcommand {
                 let id = command_id.unwrap_or_else(|| new_command_id("start"));
                 let toml = std::fs::read_to_string(formation).map_err(Failure::FormationFile)?;
                 (
-                    start_run(client, &id, toml, seats).await?,
+                    start_run(client, &id, toml, seats, run).await?,
                     id,
                     "cli-run-started",
                 )
             }
             Self::Seat {
                 run,
+                as_member,
+                add,
                 seats,
                 vacate,
                 reseat,
                 command_id,
             } => {
+                if !add.is_empty() {
+                    let operator = as_member.is_none();
+                    return MemberAddArgs {
+                        actor: MemberArgs {
+                            run: run.ok_or(Failure::InvalidArguments)?,
+                            as_member: as_member.unwrap_or_default(),
+                        },
+                        operator,
+                        additions: add,
+                        command_id,
+                    }
+                    .execute(client, output, json, language)
+                    .await;
+                }
                 let replay_lookup = command_id.is_some();
                 let id = command_id.unwrap_or_else(|| new_command_id("seat"));
                 (
-                    seat_run(client, &id, run, seats, vacate, reseat, replay_lookup).await?,
+                    seat_run(
+                        client,
+                        &id,
+                        run.ok_or(Failure::InvalidArguments)?,
+                        seats,
+                        vacate,
+                        reseat,
+                        replay_lookup,
+                    )
+                    .await?,
                     id,
                     "cli-run-seated",
                 )
@@ -1555,9 +1939,17 @@ impl RunSubcommand {
                     language,
                 );
             }
-            Self::End { run, command_id } => {
+            Self::End {
+                run,
+                command_id,
+                as_member: _,
+            } => {
                 let id = command_id.unwrap_or_else(|| new_command_id("end"));
-                (end_run(client, run, &id).await?, id, "cli-run-ended")
+                (
+                    end_run(client, run.ok_or(Failure::InvalidArguments)?, &id).await?,
+                    id,
+                    "cli-run-ended",
+                )
             }
         };
         write_run_result(output, &run, &command_id, json, language, message_key)
@@ -1668,11 +2060,12 @@ async fn start_run(
     command_id: &str,
     formation_toml: String,
     seats: Vec<SeatSelection>,
+    source_run_id: Option<String>,
 ) -> Result<String, Failure> {
     azami_formation::FormationDefinition::from_toml(&formation_toml)
         .map_err(Failure::InvalidFormation)?;
     let subcommand = "start";
-    let view = picker_view(client, subcommand, None).await?;
+    let view = picker_view(client, subcommand, source_run_id.clone()).await?;
     let initial_seats = seats
         .into_iter()
         .map(|seat| seat.resolve(&view, subcommand))
@@ -1681,6 +2074,7 @@ async fn start_run(
         .start_run(StartRunRequest {
             command_id: command_id.into(),
             formation_toml,
+            source_run_id,
             initial_seats,
             ..Default::default()
         })
@@ -1831,6 +2225,51 @@ fn run_write_failure(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn member_add_intent_is_ordered_scoped_and_add_only() {
+        let make = |items: &[&str]| super::MemberAddArgs {
+            actor: super::MemberArgs {
+                run: "run:a".into(),
+                as_member: "lead".into(),
+            },
+            operator: false,
+            additions: items.iter().map(|item| item.parse().unwrap()).collect(),
+            command_id: Some("batch".into()),
+        };
+        let original = make(&["one@pane-a", "two@pane-b"]);
+        assert_eq!(
+            original.intent().unwrap(),
+            make(&["one@pane-a", "two@pane-b"]).intent().unwrap()
+        );
+        assert_ne!(
+            original.intent().unwrap(),
+            make(&["two@pane-b", "one@pane-a"]).intent().unwrap()
+        );
+        let mut other = make(&["one@pane-a", "two@pane-b"]);
+        other.actor.run = "run:b".into();
+        assert_ne!(original.intent().unwrap(), other.intent().unwrap());
+        other = make(&["one@pane-a", "two@pane-b"]);
+        other.operator = true;
+        assert_ne!(original.intent().unwrap(), other.intent().unwrap());
+        for items in [
+            vec![],
+            vec!["one@pane", "one@another"],
+            vec!["one@pane", "two@pane"],
+        ] {
+            assert!(make(&items).intent().is_err());
+        }
+        let label: super::MemberAddition = "review@work@home".parse().unwrap();
+        assert_eq!(label.label, "work@home");
+        assert_eq!(
+            super::added_member_id("batch", 0, "one"),
+            super::added_member_id("batch", 0, "one")
+        );
+        assert_ne!(
+            super::added_member_id("batch", 0, "one"),
+            super::added_member_id("batch", 1, "one")
+        );
+    }
+
     use azami_config::{Environment, Invocation, ResolveInputs, SecretString, resolve};
 
     use super::*;

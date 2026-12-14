@@ -1,0 +1,9 @@
+{
+  "intent": "[1,\"member-add\",\"run:member-cli\",\"member\",\"leader\",[{\"label\":\"work-a\",\"role\":\"helper-1\"},{\"label\":\"work-b\",\"role\":\"helper-2\"},{\"label\":\"work-c\",\"role\":\"helper-3\"},{\"label\":\"work-d\",\"role\":\"helper-4\"}]]",
+  "member_ids": [
+    "member-2b31eecd206186460529a1c9373b1c6e63a2ec1f70aa9f06faebd0761ad53819",
+    "member-ac6c70c58332f454a5a379611d39da2da9f545922d1bc8da7cf83564e5c7fb25",
+    "member-ba726ccd9336455a61693efcfe3f19b612fc6d157d12b09c5d75b8411aaca434",
+    "member-f2477931bdd628a4e9b65a8e5455acb331db11dc3153770e871efaad79bfb309"
+  ]
+}

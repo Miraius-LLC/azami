@@ -358,7 +358,7 @@ cli-command-install-hooks = Claude Code と Codex に Delivery の Receipt を�
 
 cli-command-create = Member に範囲を決めた Task を割り当てます。
 
-cli-command-member = 自分の現在のMember席を確認します。
+cli-command-member = 現在の Member の席を確認します。
 cli-command-current = 現在のローカルペインの有効な席を調べます。
 cli-member-current-empty = 有効な席がありません。Operatorまたは司令塔にこのagentの配席を依頼し、azami member current で再確認してください。Operatorのtokenを取得しないでください。
 cli-member-current-one = 有効な席が1つあります。表示されたstatusコマンドで確認してください。後続の操作では席を再検証します。
@@ -404,6 +404,25 @@ cli-skills-state-incomplete = 前回の操作が未完了
 cli-skills-retained = 保持したファイル（スキルとして読み込まれません。手動で削除する前に確認してください）:
 
 cli-skills-cross-device = スキルの配置先は HOME の退避先とは別のファイルシステムです: { $path }。この配置への導入は非対応です。ファイルは保持しています。azami skills show で読んでください。
+
+cli-error-member-selection-no-match = 一致する有効な席がありません。azami member current で確認し、目的の席の --run と --as-member を指定してください。
+cli-error-member-selection-ambiguous = 一致する席が複数あります。azami member current で確認し、1 つの Run と Member を --run と --as-member で指定してください。
+
+cli-member-added = Member を { $count } 人追加しました。
+cli-error-member-add-role-unavailable = 既存の空いている Role だけに追加できます。選択した Run を確認し、空いている Role を選んでください。席の置き換えや別の Run の開始はしません。
+
+cli-example-run-seat =
+    追加: --add ROLE@LABEL ... は空いた Role だけに、自動生成した Member ID で追加します。Role の名前は Run を始めたときの Formation で確認してください。pane list は窓の label の一覧で、Role の一覧ではありません:
+      azami pane list --as-member
+    identity_pending なら、その窓で 1 回やり取りしてから一覧を見直します。例の名前を置き換えて実行してください:
+      azami run seat --as-member --add helper-1@work-a helper-2@work-b helper-3@work-c helper-4@work-d
+    入れ替え: 未完了の Task がある席は外せず、前の Member ID は使い直せません。Task の引継ぎや会話の復旧ではありません:
+      azami run seat --as-member --vacate review --seat review=new-reviewer@review-pane
+    外すだけ:
+      azami run seat --as-member --vacate review
+    --add は --seat、--vacate、--reseat と併用できません。--reseat は現在の Member と session を別の Role に移します。
+    --as-member を省くと Operator 用です。複数の Run に席がある場合は、各コマンドに --run '[RUN ID]' を付けてください。
+cli-option-add = 空いた Role だけに、自動生成した Member ID で追加します。ROLE@LABEL を複数指定できます。--seat、--vacate、--reseat とは併用できません。
 
 cli-service-codex = Codex の場所（保存済みの service 環境）
 cli-service-saved-path = 保存済みの PATH を使います。変更するには azami worker uninstall の後、使いたい端末で azami worker install を実行してください。

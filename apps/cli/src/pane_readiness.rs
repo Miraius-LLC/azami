@@ -84,7 +84,25 @@ pub(crate) struct Seating {
 
 impl Seating {
     pub(crate) fn from_observation(row: &PickerPaneObservation, language: Language) -> Self {
-        let status = SeatingStatus::classify(row);
+        Self::from_status(SeatingStatus::classify(row), language)
+    }
+
+    pub(crate) fn from_member(row: &azami_client::MemberPane, language: Language) -> Self {
+        let status = if row.freshness == ObservationFreshness::Stale {
+            SeatingStatus::Stale
+        } else if row.freshness != ObservationFreshness::Current {
+            SeatingStatus::Unknown
+        } else if row.eligible {
+            SeatingStatus::Ready
+        } else if row.seating_issue.as_option().is_some_and(identity_pending) {
+            SeatingStatus::IdentityPending
+        } else {
+            SeatingStatus::Unknown
+        };
+        Self::from_status(status, language)
+    }
+
+    fn from_status(status: SeatingStatus, language: Language) -> Self {
         let guidance = status.message_key().map(|key| {
             let render = |language| cached_product_catalog(language)?.render(key, &[]).ok();
             render(language)

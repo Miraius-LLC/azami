@@ -2,33 +2,27 @@
 
 ## Context and evidence
 
-This is a source-based proposal, not implemented CLI syntax. Examples use the
-planned noun/verb and Task terminology; current source still says Assignment.
+### Verified source baseline
 
-- `packages/application/src/authorization.rs:83` revalidates scope, current
-  occupant and binding. Lines 115–141 distinguish Member reads, coordinator
-  Task operations, and Operator/coordinator seating/end authority.
-- `authorization.rs:169` authorizes a current coordinator's same-Formation
-  follow-on. `formation.proto:579–590` already carries `source_run_id`.
-  `apps/server/src/run_commands.rs:183–196` checks source Run authority;
-  `packages/storage/src/ledger/seating.rs:75–97` repeats source ownership,
-  Formation identity and current coordinator checks inside the write transaction.
-- `apps/azami/src/main.rs` selects `configured_operator_client()` for Run
-  commands. `apps/cli/src/formation.rs:1655` sends StartRunRequest with default
-  source_run_id. The CLI cannot request the existing coordinator start path.
-- `apps/server/src/run_commands.rs:295–307` restricts the existing picker view
-  to seating authority for a specified Run, or Operator without a Run. It
-  returns deployment-wide observations. The seating portion includes raw
-  session identifiers (`:314–330`), so opening this whole RPC to ordinary
-  Members would expose more than a pane list needs.
-- `domain/formation/src/run/seating.rs:333–346` rejects unknown or occupied
-  Roles. Only start-time definition Roles exist today. `seating.rs:282–365`
-  checks per-Run placement conflicts; there is no basis here to promise that
-  starting another Run automatically transfers or retires old seats.
-- `apps/cli/src/formation.rs:1269–1324` resolves an exact label into current
-  Node/pane/session/binding revision. The pane-readiness follow-up owns pending,
-  stale and unknown guidance. `packages/application/src/run_commands.rs:627`
-  reserves input-abandonment to the Operator.
+At `cdc3d4a`, explicit seated Run commands and add-only `member add` are
+implemented. `apps/cli/src/formation.rs` contains `MemberAddArgs`, deterministic
+`added_member_id`, canonical intent lookup and one `apply_seating_plan` call.
+`RunSubcommand::Seat` separately accepts explicit `--seat ROLE=MEMBER@LABEL`,
+`--vacate ROLE`, and `--reseat SOURCE=DESTINATION`. `apps/azami/src/main.rs`
+retains explicit actor selection and pins inferred origin/pane/session through
+execution. These are inspected facts, not a new runtime verification.
+
+The coordinator reported two independent reviews choosing one seating entry
+point and an agent hesitating between `member add` and `run seat`. Those are
+reported observations, not trials rerun for this design. The reviewed revision uses
+`run seat --add`; the implementation retains the original add-only contract. Remote-only commits
+`f20efbb` and `6beb0aa` address Worker PATH/recovery and are not incorporated by
+this design-only revision. Branch-only seating work must not be mistaken for
+missing functionality based on the integration branch alone.
+
+The existing application/storage coordinator boundary, atomic seating revision
+checks, recorded intent replay and minimal Member pane inventory are retained.
+Stage B still requires new effective-Role facts and storage compatibility work.
 
 ## Goals / Non-Goals
 
@@ -49,21 +43,19 @@ O = owning Operator. Every Member permission below requires an active seat.
 Ended Runs keep existing exceptional late-receipt access; this proposal does
 not broaden it. Worker credentials alone do not grant these CLI permissions.
 
-| Planned command | Current server | Current CLI | Proposed authority and invocation |
-| --- | --- | --- | --- |
-| `pane list` | O without Run; C/O with Run through picker view; M denied | `run panes` uses Operator client, no Run selector | M/C with explicit Member mode and selected Run can read a minimal pane inventory; O retains deployment listing |
-| `run start` first independent Run | O only, no source Run | Operator only, source omitted | O unchanged; M denied |
-| `run start` follow-on | C of active source Run, same Formation ID; source owner inherited; O must use independent start without source | No Member path | C via `--as-member [MEMBER_ID]`, actor `--run` maps to source_run_id; no Task migration |
-| `run seat` | C/O; ordinary M denied | Operator only | C through explicit Member mode; O unchanged; M denied |
-| `member add` (new) | No command; existing seating add supports C/O into vacant defined Roles | Absent | C by default Member-mode intent; explicit `--operator` permits O; M denied. Add-only, no replacement |
-| `run end` | C/O; open work and unresolved Delivery rules still apply | Operator only | C through Member mode; O unchanged; M denied |
-| `run status` | Active M/C/O, with existing visibility differences | `status` supports explicit Member selectors | Preserve M/C/O and compose verified omission; no broader Delivery visibility |
-| `task create`, `task close` | C only | Explicit Member path in `assign` | Preserve C-only semantics; not expanded to O by this change |
-| `task cancel` | C/O | Member/Operator paths | Preserve C/O and explicit mode |
-| `task reports` | Assigned M, C or O | Existing report-read surface | Preserve existing scope; no cross-Run or unrelated-Member access |
-| `report`, `inbox` | Assigned M reports; recipient M reads its inbox | Explicit Member path | Preserve self-scoped access, compose omission |
-| `run abandon-input` | O only | Operator only | Remains O-only; this rare irreversible recovery is not general seating authority |
-| `worker pairing/revoke` | O only | Operator setup commands | Unchanged; this proposal does not grant enrollment administration |
+| Command after implementation | Authority and invocation |
+| --- | --- |
+| `pane list` | M/C with explicit `--as-member` and selected Run; O by default; minimal Member inventory only |
+| `run start` independent | O; no source Run |
+| `run start` follow-on | C of the active source Run with `--as-member`; same Formation, inherited owner, no Task migration |
+| `run seat --add ROLE@LABEL ...` | C with `--as-member`; O by default with `--run`; auto IDs, vacant Roles only, one atomic batch |
+| `run seat --seat ROLE=MEMBER@LABEL` | Existing C/O plan with explicit Member IDs; replacement requires an explicit vacate in the plan |
+| `run seat --vacate` / `--reseat` | Existing C/O removal / movement contract; never implied by `--add` |
+| `run end` | C with `--as-member` or O; existing lifecycle restrictions |
+| `run status` | M/C with `--as-member` or O; existing visibility |
+| `task create/close`, `report`, `inbox` | Existing Member-scoped permissions unchanged |
+| `task cancel/reports` | Existing Member/Operator permissions unchanged |
+| `run abandon-input`, Worker enrollment/revocation | Operator only |
 
 Allowing every Member to add/vacate seats would reduce coordinator bottlenecks,
 but permits conflicting topology edits, authority changes and unintended Task
@@ -80,17 +72,19 @@ an optional value supplies the Member ID. With no value, discovery may fill
 it. `--run` identifies the actor's Run; for follow-on start it is the source
 Run, not the newly created Run. Reject conflicting mode flags before I/O.
 
-`member add` inherently requests Member mode, so the common command needs no
-authority flag. It accepts optional `--run` and `--as-member MEMBER_ID` for
-explicit targeting, and an explicit mutually exclusive `--operator` for O.
-Its command name establishes intent before credential resolution; this is
-not fallback based on missing credentials. Reconcile this parsing contract
-with discover-member-identity's shared selector resolver rather than adding
-a second discovery path.
+`run seat --add` uses the same authority selection as every other `run seat`
+operation: `--as-member [MEMBER_ID]` explicitly selects the coordinator seat;
+without it the command uses Operator credentials and requires `--run`.
+`--add` does not implicitly change actor mode. Do not add an `--operator`
+flag or infer Member mode from missing credentials. Reuse the existing shared
+selector resolver and retain the discovered origin/pane/session until dispatch.
+Failure output preserves selected IDs without claiming write authorization.
+For continuing work, pin `--run`: if one of two Runs ends, fully omitted
+selectors would select the remaining active Run.
 
 Exactly one verified active seat may fill omitted selectors. When either
-selector is omitted, zero/multiple seats stop dispatch; a partial selector
-must not silently narrow multiple seats. Fully explicit Run and Member
+selector is omitted, apply any supplied selector and require exactly one
+matching verified seat. Zero or multiple matches stop dispatch. Fully explicit Run and Member
 selectors use normal binding and authority verification even when the caller
 has multiple seats. For example, a coordinator seated in two active Runs can
 explicitly select either Run and its Member to execute an authorized command.
@@ -123,15 +117,23 @@ incompatibility guidance; do not try an Operator request instead.
 Proposed short syntax:
 
 ```sh
-azami member add helper-1@work-a helper-2@work-b helper-3@work-c helper-4@work-d
+azami run seat --as-member --add helper-1@work-a helper-2@work-b helper-3@work-c helper-4@work-d
 ```
 
-Each positional entry is `ROLE@EXACT_PANE_LABEL`; split at the first `@`,
+Each `--add` entry is `ROLE@EXACT_PANE_LABEL`; split at the first `@`,
 with shell quoting for labels containing spaces. Generate Member IDs
 deterministically from the command ID and ordered Role selection; return the
 actual IDs. Reuse existing explicit `--seat ROLE=MEMBER@LABEL` syntax in
 `run seat` when the caller needs to choose Member IDs. No new Member-ID prefix
 policy is implied. Disallow duplicate Roles/targets and empty selections.
+
+`--add` accepts one or more entries and may repeat; flatten entries in their
+original order. It requires a nonempty selection and is mutually exclusive with
+`--seat`, `--vacate`, and `--reseat`. Reject mixtures and bare `ROLE@LABEL`
+positionals as ordinary argument errors before observation or credential I/O.
+Do not infer a mode from punctuation or extend `--seat` to accept auto-ID input.
+`--seat` retains its explicit-ID syntax and existing plan semantics. `--add`
+rejects an occupied Role even if another entry might appear to free it.
 
 This is an add-only adapter over one seating plan, not a loop of four RPCs.
 It cannot vacate or replace a seat. Read the recorded command intent before
@@ -150,12 +152,65 @@ Concurrent topology edits or a changed target binding reject the whole plan;
 none of the four additions commits partially. Ordinary Task activity on
 unaffected Members must not force closure or become a new global lock.
 
+### Help: add, replace, remove
+
+`run seat --help` will present three short sections in English and Japanese,
+followed by existing `--reseat` guidance. All agent examples explicitly select
+Member mode. Render the actual parser's help and parse every example in tests.
+
+| Intent | Example | Required explanation |
+| --- | --- | --- |
+| Add / 追加 | `azami run seat --as-member --add helper-1@work-a helper-2@work-b helper-3@work-c helper-4@work-d` | Existing vacant Roles named in the Formation captured at Run start; pane list lists window labels, not Roles; automatic Member IDs; all or none; cannot replace |
+| Replace / 入れ替え | `azami run seat --as-member --vacate review --seat review=new-reviewer@review-pane` | Explicitly remove and replace in one plan; seats with unfinished Tasks cannot be vacated, previous Member IDs cannot be reused; not Task handover or conversation recovery |
+| Remove / 外す | `azami run seat --as-member --vacate review` | Vacate only; do not end the Run or cancel Tasks implicitly |
+
+Before additions, list labels with `azami pane list --as-member`. Without
+`--as-member` both pane listing and seating use Operator credentials. For
+`identity_pending`, complete one interaction in that pane and list again;
+stale/unknown evidence requires its own existing recovery guidance. Replace
+example Role/label/Member names before running. In multiple Runs, add
+`--run '[RUN ID]'` to inventory and seating commands. Keep `--reseat
+SOURCE=DESTINATION` described as moving the current Member/session between
+Roles, not creating a new Member or rebinding a session.
+
+Keeping `member add` offers a shorter intrinsic-Member command and separates
+safe additions from explicit seating plans, but asks users to choose between
+two commands for the same Run membership goal and gives them different actor
+defaults. Consolidating under `run seat` puts add/replace/remove in one help
+page; the explicit `--add` boundary preserves safety. This is the selected
+trade-off, not a measured claim that the new spelling eliminates confusion.
+
+### Cutover and recorded-command compatibility
+
+Remove the public `member add` entry and its help/examples when the fold ships;
+keep `member current`. No hidden alias or special redirect is proposed. Update
+active guides, skills and recovery commands to the new form in the same
+implementation candidate; historical records remain unchanged.
+
+Retain the existing add-only output fields, error classification, exit codes,
+canonical intent version/tag (`member-add`) and deterministic ID domain
+(`member-add-v1`). These internal strings are recorded contracts, not public
+command names. Preserve actor scope and ordered Role/label entries byte-for-byte.
+A recorded Member-mode `member add` retry becomes `run seat --as-member ...
+--add ... --command-id ORIGINAL`; a recorded Operator-mode retry becomes
+`run seat --run ... --add ... --command-id ORIGINAL`. Supply the original
+Run/Member selectors explicitly. Look up historical intent before current
+labels, returning the original IDs without extra Events, even after labels
+change. Changing mode, Run, order or labels under the same ID still conflicts.
+Normal explicit-`--seat` intent remains distinct; never reinterpret one mode's
+recorded result as another. Preserve normal current-authority checks.
+
+No migration or protocol change is needed for Stage A. Rollback retains Ledger
+readability and the same add-only intent; users of a pre-fold binary must use
+its `member add` spelling, with the same ID, ordered inputs and actor mode.
+Do not generate a new command ID to recover an uncertain outcome.
+
 ### Compare ways to gain four seats
 
 | Path | Ledger and replay | Delivery and Task consequences | Size and recommendation |
 | --- | --- | --- | --- |
 | Fill four existing vacant Roles | Existing add-seat batch, actor and intent records | Existing work stays in place; new Members can receive later Tasks | Smallest, Stage A; no new Event kind |
-| Start a same-Formation follow-on Run | Existing StartRunRequest/source authority and new Run start facts; edited Formation can name more Roles | Old Tasks remain owned by the old Run. No automatic handover, shared inbox, credential retargeting or retirement. Multiple seats can make discovery ambiguous | Expose the legitimate command in A, but never use it secretly to implement member add |
+| Start a same-Formation follow-on Run | Existing StartRunRequest/source authority and new Run start facts; edited Formation can name more Roles | Old Tasks remain owned by the old Run. No automatic handover, shared inbox, credential retargeting or retirement. Multiple seats can make discovery ambiguous | Expose the legitimate command in A, but never use it secretly to implement `run seat --add` |
 | Migrate live Tasks into a follow-on | New cross-Run lineage, authority, report routing, retry/cancel reconciliation and migration transaction contract | Must resolve in-flight input, leases, reports, old/new destinations and duplicate delivery; task IDs cannot simply be rewritten | Larger and unnecessary for this goal; excluded |
 | Add non-coordinator Roles to this Run | New additive Role facts, effective-Role projection, compatibility policy and atomic Role+seat command | Existing Task/Delivery ownership and bindings stay untouched; no cross-Run migration | Stage B after Stage A, completing capacity expansion |
 
@@ -169,12 +224,13 @@ retrying. Stage A does not change existing start replay semantics.
 
 ### Stage B: additive Roles after Stage A
 
-Extend `member add` with repeated `--new-role ROLE` options. A new Role must
+Extend `run seat --add` with repeated `--new-role ROLE` options. This option
+is allowed only with `--add`, not mixed explicit seating/removal. A new Role must
 also appear in the same command's selections; no implicit Role creation from
 misspellings. For example, adding four Roles and seats is one invocation:
 
 ```sh
-azami member add helper-1@work-a helper-2@work-b helper-3@work-c helper-4@work-d --new-role helper-1 --new-role helper-2 --new-role helper-3 --new-role helper-4
+azami run seat --as-member --add helper-1@work-a helper-2@work-b helper-3@work-c helper-4@work-d --new-role helper-1 --new-role helper-2 --new-role helper-3 --new-role helper-4
 ```
 
 Each new Role has the existing Role shape (an ID); this does not create new
@@ -258,7 +314,7 @@ a distinct label in Herdr. The coordinator lists again; all four desired
 labels are unique and ready. Then:
 
 ```text
-$ azami member add helper-1@work-a helper-2@work-b helper-3@work-c helper-4@work-d
+$ azami run seat --as-member --add helper-1@work-a helper-2@work-b helper-3@work-c helper-4@work-d
 Run: run:work
 Command: seat:add-four-example
 Added 4 Members
@@ -292,7 +348,7 @@ fixture, the same Member's inbox/report must fail active-seat authorization;
 existing exceptional late-Receipt rules do not authorize normal work. These
 are Stage A acceptance tests, not a claim that runtime trials have run.
 
-If the four Roles do not exist in Stage A, member add instead rejects the
+If the four Roles do not exist in Stage A, `run seat --add` instead rejects the
 whole request, names the missing Roles in authorized output, and explains
 that it can only fill defined vacant Roles. It does not suggest stopping
 Tasks or silently start another Run. After Stage B is shipped,
@@ -328,7 +384,7 @@ records. Number 0010 is reserved for automatic Worker startup.
 ## Delivery order
 
 A1: explicit Member Run paths and minimal pane read after the noun/Task changes
-and member-identity resolver. A2: add-only member add plus the four-window
+and member-identity resolver. A2: add-only `run seat --add` plus the four-window
 vacant-Role exercise. Both preserve current Ledger formats. B: after Stage A, add effective-Role replay/protocol/storage
 support, then enable the explicit --new-role path with its acceptance exercise.
 Each intermediate develop build remains usable; no advertised command precedes

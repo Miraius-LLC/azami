@@ -12,6 +12,16 @@ use crate::output::product_message;
 #[derive(Debug, Error)]
 #[error("{}", self.report().message)]
 pub enum Failure {
+    MemberSelection(#[from] crate::member_selection::SelectionError),
+    SelectedMember {
+        run: String,
+        member: String,
+        error: Box<Failure>,
+    },
+    SelectedActor {
+        mode: &'static str,
+        error: Box<Failure>,
+    },
     Service(ServiceFailure),
     TaskWaitTimeout {
         command: String,
@@ -27,6 +37,7 @@ pub enum Failure {
         next_cursor: String,
     },
     Skills(#[from] crate::skills::SkillsError),
+    MemberAddRoleUnavailable,
     InvalidArguments,
     ParseArguments(Box<crate::ParseDiagnostic>),
     MissingOperatorCredential,
@@ -148,6 +159,8 @@ pub enum Failure {
 #[derive(Debug, Serialize)]
 pub struct FailureReport<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub actor: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub observed_progress: Option<&'a [crate::task_wait::TaskProgress]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<&'a str>,
@@ -186,6 +199,38 @@ impl FailureReport<'_> {
 }
 
 impl Failure {
+    /// Preserve the selected Member in inspection and exact-retry guidance.
+    pub fn for_member(mut self, actor: &crate::MemberArgs) -> Self {
+        let inspect = format!(
+            "azami run status --run={} --as-member={}",
+            crate::quote_shell_word(&actor.run),
+            crate::quote_shell_word(&actor.as_member)
+        );
+        match &mut self {
+            Self::RunWrite {
+                inspect_command: Some(command),
+                ..
+            } => *command = inspect,
+            Self::RunEnd {
+                inspect_command,
+                retry_command,
+                ..
+            } => {
+                *inspect_command = inspect;
+                retry_command.push_str(&format!(
+                    " --as-member={}",
+                    crate::quote_shell_word(&actor.as_member)
+                ));
+            }
+            _ => {}
+        }
+        Self::SelectedMember {
+            run: actor.run.clone(),
+            member: actor.as_member.clone(),
+            error: Box::new(self),
+        }
+    }
+
     /// Classify the failure with the canonical English diagnostic.
     pub fn report(&self) -> FailureReport<'_> {
         self.terminal_report(Language::English)
@@ -193,6 +238,18 @@ impl Failure {
 
     /// Localize terminal prose without changing the machine-readable classification.
     pub fn terminal_report(&self, language: Language) -> FailureReport<'_> {
+        if let Self::SelectedMember { run, member, error } = self {
+            let mut report = error.terminal_report(language);
+            report.actor = Some(
+                serde_json::json!({"mode":"member", "selection":"selected", "run_id":run, "member_id":member}),
+            );
+            return report;
+        }
+        if let Self::SelectedActor { mode, error } = self {
+            let mut report = error.terminal_report(language);
+            report.actor = Some(serde_json::json!({"mode": mode}));
+            return report;
+        }
         if let Self::TaskWaitContext {
             error,
             observed_progress,
@@ -205,12 +262,21 @@ impl Failure {
             return report;
         }
         let (code, retry_safe, next_command, exit_code) = match self {
-            Self::TaskWaitContext { .. } => unreachable!(),
+            Self::MemberSelection(error) => (error.code(), false, "azami member current", 2),
+            Self::TaskWaitContext { .. }
+            | Self::SelectedActor { .. }
+            | Self::SelectedMember { .. } => unreachable!(),
             Self::TaskWaitTimeout { command } => ("task_wait_timeout", true, command.as_str(), 7),
             Self::TaskWaitInterrupted => {
                 ("task_wait_interrupted", true, "azami task wait --help", 130)
             }
             Self::Service(error) => (error.code(), false, "azami worker status", 5),
+            Self::MemberAddRoleUnavailable => (
+                "member_add_role_unavailable",
+                false,
+                "azami run seat --help",
+                2,
+            ),
             Self::InvalidArguments | Self::ParseArguments(_) => {
                 ("invalid_arguments", false, "azami --help", 2)
             }
@@ -491,6 +557,7 @@ impl Failure {
             _ => code,
         };
         FailureReport {
+            actor: None,
             observed_progress: None,
             next_cursor: None,
             code,
@@ -703,6 +770,7 @@ fn task_code(code: &'static str) -> &'static str {
 
 fn formation_write_help(subcommand: &str) -> &'static str {
     match subcommand {
+        "member-add" => "azami run seat --help",
         "start" => "azami run start --help",
         "abandon-input" => "azami run abandon-input --help",
         "assign" => "azami task create --help",
@@ -751,6 +819,28 @@ impl fmt::Display for FailureReport<'_> {
             "{}: {}\nretry_safe: {}",
             self.code, self.message, self.retry_safe
         )?;
+        if let Some(actor) = &self.actor {
+            write!(
+                formatter,
+                "\nActor: {}",
+                if actor["mode"] == "operator" {
+                    "Operator"
+                } else {
+                    "Member"
+                }
+            )?;
+        }
+        if let Some(actor) = &self.actor
+            && let (Some(run), Some(member)) =
+                (actor["run_id"].as_str(), actor["member_id"].as_str())
+        {
+            write!(
+                formatter,
+                "\nSelected Run: {}\nSelected Member: {}\nSelection does not imply write authorization.",
+                run.escape_debug(),
+                member.escape_debug()
+            )?;
+        }
         for command in &self.next_commands {
             write!(formatter, "\nnext: {command}")?;
         }

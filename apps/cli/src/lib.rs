@@ -9,6 +9,7 @@ pub mod formation_picker;
 mod help;
 mod hook_settings;
 pub mod member_current;
+pub mod member_selection;
 mod output;
 mod pane_readiness;
 mod presentation;
@@ -32,8 +33,8 @@ pub use diagnostics::{Diagnostic, DiagnosticReason, ParseDiagnostic};
 pub use failure::{Failure, FailureReport, ServiceFailure};
 pub use formation::{
     CancelArgs, CloseArgs, CreateTaskArgs, InboxArgs, MemberArgs, ReportArgs, RunSubcommand,
-    TaskReportsArgs, end_run, list_panes, member_client, operator_client, write_member_status,
-    write_run_end_result, write_run_status,
+    TaskReportsArgs, end_run, list_member_panes, list_panes, member_client, operator_client,
+    write_member_status, write_run_end_result, write_run_status,
 };
 pub use hook_settings::HookSettingsResult;
 pub use output::{SuccessReport, service_message, write_json};
@@ -159,7 +160,14 @@ pub enum HooksCommand {
 #[derive(Subcommand)]
 pub enum PaneCommand {
     /// List observed panes before choosing seats.
-    List,
+    List {
+        /// Select the Run used for Member authority.
+        #[arg(long, requires = "as_member")]
+        run: Option<String>,
+        /// Act as a verified Member; omit the value to discover the seat.
+        #[arg(long, num_args = 0..=1, default_missing_value = "")]
+        as_member: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -347,6 +355,159 @@ mod tests {
     use clap::{Args, CommandFactory};
 
     #[test]
+    fn run_seat_add_requires_explicit_authority_and_rejects_mixed_plans() {
+        for args in [
+            vec![
+                "azami",
+                "run",
+                "seat",
+                "--as-member",
+                "--add",
+                "review@pane",
+            ],
+            vec![
+                "azami",
+                "run",
+                "seat",
+                "--run",
+                "run:a",
+                "--add",
+                "review@pane",
+            ],
+            vec![
+                "azami",
+                "run",
+                "seat",
+                "--as-member",
+                "--add",
+                "one@a",
+                "two@b",
+                "--add",
+                "three@c",
+            ],
+        ] {
+            assert!(Cli::try_parse_from(args).is_ok());
+        }
+        for extra in [
+            vec!["--seat", "review=new@pane"],
+            vec!["--vacate", "review"],
+            vec!["--reseat", "one=two"],
+            vec!["--new-role", "review"],
+        ] {
+            let prefix = [
+                "azami",
+                "run",
+                "seat",
+                "--as-member",
+                "--add",
+                "review@pane",
+            ];
+            assert!(Cli::try_parse_from(prefix.into_iter().chain(extra.iter().copied())).is_err());
+            assert!(
+                Cli::try_parse_from(
+                    ["azami", "run", "seat", "--as-member"]
+                        .into_iter()
+                        .chain(extra)
+                        .chain(["--add", "review@pane"])
+                )
+                .is_err()
+            );
+        }
+        for args in [
+            vec!["azami", "member", "add", "review@pane"],
+            vec!["azami", "run", "seat", "--add", "review@pane"],
+            vec!["azami", "run", "seat", "--as-member", "--add"],
+            vec![
+                "azami",
+                "run",
+                "seat",
+                "--as-member",
+                "--seat",
+                "review@pane",
+            ],
+            vec!["azami", "run", "seat", "--as-member", "review@pane"],
+        ] {
+            assert!(Cli::try_parse_from(args).is_err());
+        }
+    }
+
+    #[test]
+    fn repeated_add_groups_preserve_role_and_label_order() {
+        let parsed = Cli::try_parse_from([
+            "azami",
+            "run",
+            "seat",
+            "--as-member",
+            "--add",
+            "third@c",
+            "first@a",
+            "--add",
+            "fourth@d",
+            "second@b",
+        ])
+        .unwrap();
+        let Command::Run {
+            action: RunSubcommand::Seat { add, .. },
+        } = parsed.command
+        else {
+            panic!("expected run seat");
+        };
+        assert_eq!(
+            serde_json::to_value(add).unwrap(),
+            serde_json::json!([
+                {"role":"third", "label":"c"}, {"role":"first", "label":"a"},
+                {"role":"fourth", "label":"d"}, {"role":"second", "label":"b"},
+            ])
+        );
+    }
+
+    #[test]
+    fn seated_run_modes_require_explicit_member_intent() {
+        for args in [
+            vec!["azami", "pane", "list", "--as-member"],
+            vec!["azami", "run", "status", "--as-member"],
+            vec!["azami", "run", "end", "--as-member"],
+            vec![
+                "azami",
+                "run",
+                "start",
+                "--as-member",
+                "--formation",
+                "team.toml",
+                "--seat",
+                "lead=lead@pane",
+            ],
+            vec![
+                "azami",
+                "run",
+                "seat",
+                "--as-member",
+                "--seat",
+                "review=member@pane",
+            ],
+        ] {
+            assert!(Cli::try_parse_from(args).is_ok());
+        }
+        for args in [
+            vec!["azami", "pane", "list", "--run", "run:x"],
+            vec!["azami", "run", "end"],
+            vec![
+                "azami",
+                "run",
+                "start",
+                "--run",
+                "run:x",
+                "--formation",
+                "team.toml",
+                "--seat",
+                "lead=lead@pane",
+            ],
+        ] {
+            assert!(Cli::try_parse_from(args).is_err());
+        }
+    }
+
+    #[test]
     fn worker_service_actions_are_platform_scoped_and_keep_enrollment_separate() {
         assert!(
             Cli::try_parse_from([
@@ -371,7 +532,7 @@ mod tests {
     }
 
     #[test]
-    fn task_wait_requires_explicit_actor_and_rejects_invalid_timeout() {
+    fn task_wait_allows_selector_omission_and_rejects_invalid_timeout() {
         assert!(
             Cli::try_parse_from([
                 "azami",
@@ -388,7 +549,6 @@ mod tests {
         );
         for args in [
             vec!["azami", "task", "wait"],
-            vec!["azami", "task", "wait", "task:a"],
             vec![
                 "azami",
                 "task",
@@ -462,6 +622,50 @@ mod tests {
             assert!(Cli::try_parse_from(argv.clone()).is_ok(), "{args:?}");
             for option in ["--pane", "--session", "--binding-revision"] {
                 assert!(Cli::try_parse_from(argv.clone().chain([option, "raw"])).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn run_seat_help_explains_add_replace_remove_in_both_languages() {
+        for language in [Language::English, Language::Japanese] {
+            let error = help::command(language)
+                .try_get_matches_from(["azami", "run", "seat", "--help"])
+                .unwrap_err();
+            assert_eq!(error.kind(), clap::error::ErrorKind::DisplayHelp);
+            let text = error.to_string();
+            for required in [
+                "Formation",
+                "identity_pending",
+                "Operator",
+                "azami pane list --as-member",
+                "--run",
+                "helper-4@work-d",
+            ] {
+                assert!(text.contains(required), "{text}");
+            }
+            assert!(text.contains(if language == Language::Japanese {
+                "1 回やり取り"
+            } else {
+                "one interaction"
+            }));
+            let commands: Vec<_> = text
+                .lines()
+                .map(str::trim)
+                .filter(|line| line.starts_with("azami "))
+                .collect();
+            assert_eq!(commands.len(), 4);
+            for command in commands {
+                assert!(
+                    Cli::try_parse_from(command.split_whitespace()).is_ok(),
+                    "{command}"
+                );
+                assert!(
+                    Cli::try_parse_from(
+                        command.split_whitespace().chain(["--run", "run:selected"])
+                    )
+                    .is_ok()
+                );
             }
         }
     }

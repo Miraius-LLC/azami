@@ -165,7 +165,7 @@ fn parses_run_end_and_derives_its_help() {
     let invocation = FormationCli::try_parse_from(["azami run", "end", "--run", "run-1"]).unwrap();
     assert!(matches!(
         invocation.command,
-        RunSubcommand::End { run, command_id: None } if run == "run-1"
+        RunSubcommand::End { run, command_id: None, .. } if run.as_deref() == Some("run-1")
     ));
     let retry = FormationCli::try_parse_from([
         "azami run",
@@ -178,8 +178,8 @@ fn parses_run_end_and_derives_its_help() {
     .unwrap();
     assert!(matches!(
         retry.command,
-        RunSubcommand::End { run, command_id: Some(command_id) }
-            if run == "run-1" && command_id == "end-1"
+        RunSubcommand::End { run, command_id: Some(command_id), .. }
+            if run.as_deref() == Some("run-1") && command_id == "end-1"
     ));
     let help = FormationCli::try_parse_from(["azami run", "end", "--help"]).unwrap_err();
     assert_eq!(help.kind(), ErrorKind::DisplayHelp);
@@ -195,7 +195,10 @@ fn parses_panes_before_a_run_and_rejects_seating_options() {
         command: azami_cli::PaneCommand,
     }
     let invocation = PaneCli::try_parse_from(["azami pane", "list"]).unwrap();
-    assert!(matches!(invocation.command, azami_cli::PaneCommand::List));
+    assert!(matches!(
+        invocation.command,
+        azami_cli::PaneCommand::List { .. }
+    ));
     for option in ["--run", "--seat", "--command-id"] {
         assert!(PaneCli::try_parse_from(["azami pane", "list", option, "value"]).is_err());
     }
