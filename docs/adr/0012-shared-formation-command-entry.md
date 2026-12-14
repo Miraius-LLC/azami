@@ -2,105 +2,103 @@
 
 ## Status
 
-Proposed for
-[share-formation-command-entry](../../openspec/changes/share-formation-command-entry/proposal.md).
+Proposed for [share-formation-command-entry](../../openspec/changes/share-formation-command-entry/proposal.md).
+The write admission transaction boundary awaits maintainer selection.
 
 ## Context
 
-Formation calls repeatedly establish deployment, Worker and Member
-authority. A short-lived credential proves a previously verified
-binding. Registration, role, Team lifecycle and observation can change
-before execution, including changes with no new Team Event. Shared
-entry must preserve [seated authority](0011-seated-run-authority.md),
-[protocol trust](0003-protocol-transport-and-auth.md),
-[Delivery ordering](0004-delivery-and-state.md), and
-[storage compatibility](0005-storage-and-speed.md).
+Registration, seat placement, Team lifecycle and Worker observation
+can change between authentication and execution. A returning seat can
+have the same Member, Role and pane/session tuple. Worker generation
+and binding revision describe observation, while the Ledger describes
+the placement. Shared entry must preserve both sources of authority.
+[ADR 0003](0003-protocol-transport-and-auth.md),
+[ADR 0004](0004-delivery-and-state.md),
+[ADR 0005](0005-storage-and-speed.md),
+[ADR 0011](0011-seated-run-authority.md).
 
 ## Decision
 
-### Trusted inputs
+### Trusted inputs and revocation
 
-Use the configured Server origin and existing protected transport and
-credential storage. Authenticate the Worker against the durable
-registration for that origin. The registration determines the Node.
-The current admitted Worker's observation and local host-provider
-checks establish the pane/session, connection generation and binding
-revision. Caller-provided Team, Member, Task, role and observation
-fields are selectors or claims to verify. They do not grant authority.
-Use explicit Operator authority only with the existing Operator
-credential. Reject an unauthorized Member without falling back to an
-Operator or a different seat.
+Authenticate the Worker at the configured Server origin against the
+durable registration that determines its Node. The Server validates
+the current admitted Worker observation against the invocation's
+claims. The CLI separately runs its own host-provider checks before
+preparation and after receiving it. The Server's authority never
+depends on attestation of that client-side action. Team, Member and
+Task selectors express intent. Explicit Operator authority uses the
+existing Operator credential and has a distinct route policy.
 
-One preparation followed by proof-bearing command admission is the
-shared Member boundary. Verify the candidate set and live observation
-when preparing. Close the transaction before obtaining fresh local
-observation. The issuing Server then repeats the authoritative checks
-under the writer fence, checks the complete candidate set where
-necessary, and consumes proof once. Dispatch through typed command
-routes and scope policies. Command intent and, for mutations, the
-resolved actor, target and Command ID stay pinned. Reads authorize
-their view at the applicable current read point. Writes revalidate
-under the existing writer lock and retain their final live veto before
-durable effect.
+Derive each seat's placement identity from the committed Event that
+placed that Member in that Team. Bind it alongside the Worker identity,
+generation/revision and eligible context at preparation. Compare it
+at admission and at the read or write decision. On withdrawal the
+placement ends, even if the same tuple later returns. Unrelated
+Events leave it unchanged. Obtain the same identity from legacy
+Event replay and current writes without a storage format change.
 
-### Lifetime and revocation
+Read decisions, including existing wait readers, check current
+registration and seat authority in the snapshot that authorizes
+the data and check live observation before return. Writes check
+current authority after acquiring the existing writer fence and
+before deciding the operation. The final live veto remains before
+commit. A registration revocation from another Server can invalidate
+authority before a locally observed disconnect.
 
-Use opaque, unguessable proof stored only on the issuing Server, reusing
-the existing protected credential handling. Bind it to
-the deployment origin, issuer, Worker registration, pane/session,
-generation and binding revision, eligible actor context(s) and route
-scope, including the Command ID for a mutation. Handle it as a secret
-in transport, never in output, error details or diagnostic traces.
-Scope preparation to one invocation. The expiry is set on the
-issuer's monotonic clock and is at most the smaller of 30 seconds and
-the configured Member credential TTL. The client obeys its own
-existing deadline. It can stop earlier and cannot extend the proof's
-expiry. Evict expired preparations and bound outstanding state.
-Keep the existing issued-credential lifetime for the legacy path and
-the scoped report reader. Reader continuation rechecks current
-authority and the local binding, and renews for the same actor.
+### Lifetime and command identity
 
-Reject on expiry, reuse, issuer loss, Worker revocation or replacement,
-seat or session change, changed role, Team closure outside the allowed
-ended-coordinator status scope, or lost or outdated observation. Apply
-current checks on admission and at the operation's authority decision:
-expiry alone does not implement revocation. Maintain existing locks,
-Event activation and Delivery admission/cancellation order. Proof
-consumption grants no durable outcome. A lost response after possible
-dispatch requires fresh authority and the same Command ID and intent
-for reconciliation, with no new actor, target or ID selected.
+Issue opaque single-use proof scoped to the origin, issuer, Worker,
+placement, binding, normalized invocation and Command ID when
+applicable. Store it only on its issuer and treat it as a secret.
+Apply the [specification's expiry](../../openspec/changes/share-formation-command-entry/specs/formation-command-entry/spec.md#requirement-admit-only-current-single-use-proof)
+on the issuer's monotonic clock at consumption. Keep outstanding
+state bounded. Once consumed, the proof grants no durable outcome
+and does not extend current authority. Keep the scoped reader's
+separate lifetime and require current checks on every page.
+
+Pin the parsed, versioned command intent and resolved selectors before
+sending a mutation. On possible dispatch, reconcile with fresh
+authority and the original Command ID and intent. Use the retained
+invocation inputs, original explicit inputs, or an authorized matching
+committed range. If evidence cannot identify the original target or
+intent, return an unknown outcome without inferring another target.
+Normalization for the wire proof does not change the durable intent
+match or recorded representation.
 
 ### Mixed versions and rollback
 
-Version the entry capability independently of the Ledger. New Servers
-retain the existing routes. Negotiation for the actual issuing Server
-selects shared entry only when it supports the protocol and can verify
-the Worker's evidence. Use the legacy path only for a confirmed
-compatibility decision before dispatch. No downgrade on auth rejection,
-proof loss or uncertain mutation. An issuer-local challenge has no
-authority on another Server, including after restart. If the client
-needs fresh preparation, keep its original selection and Command ID
-when execution might have occurred.
+Version entry independently of Ledger schema and Events. Select the
+new path for the actual issuer after positive negotiation. Keep legacy
+routes for preceding compatible peers and allow fallback only on
+confirmed lack of support before dispatch. A refusal, missing proof or
+uncertain execution is distinct from capability absence. Issuer-local
+proof from a replaced process is unusable. Retry with fresh proof and
+the original intent where it is known.
 
-Roll out Server support first. Old clients and Workers continue to use
-supported legacy behavior. Rollback can discard the temporary proof
-state. Ledger schema, Event codecs, version gates and the Command ID
-record do not change. Keep legacy reads and retry behavior available
-through the preceding compatible release window.
+Land shared entry before the optional batched wait capability. The
+issuing Server advertises support and maximum visits in the shared
+prepare response. Existing peers retain singleton reads. Renegotiate
+for a new issuer and preserve the pinned scope and cursors.
+
+Retain the preceding compatible binary and a restorable configuration
+and Ledger backup. Drain or classify pending writes before retiring
+the new route and retain nonsecret reconciliation inputs. Use the
+preceding Server on the current compatible Ledger; an actual restore
+is a recovery operation. Keep Event codecs, activation, retention and
+Command ID resolution unchanged.
 
 ## Alternatives and consequences
 
-Keeping the separate paths preserves duplicate reads and spreads new
-entry rules across commands. A reusable ticket or a one-request proof
-would need equivalent evidence for revocation, process replacement
-and mixed versions. A large command-specific SQL statement or stored
-procedure moves policy across adapters and requires parallel changes
-for SQLite and PostgreSQL. The two-step entry shares the policy while
-keeping distinct lock, authority and commit decisions visible.
+Keep authority and commit decisions visible. The design compares
+[separate write admission and admission inside the write transaction](../../openspec/changes/share-formation-command-entry/design.md#3-decide-where-to-admit-writes).
+Separate admission gives an independent boundary and a third lock
+acquisition. Joint admission saves that acquisition but must keep
+admission, authoritative decisions and commit separately observable
+inside the existing write transaction. Both preserve a post-lock
+read and a veto before commit. Choose the transaction boundary before
+mutation implementation.
 
-Fresh entry still requires two protected checks. Representative
-query counts guide improvement and allow additional reads where
-needed for correctness or maintainability. Changes to pool behavior,
-read projections or Event activation are separate decisions. Verify
-authority, failure recovery and preceding-version parity before
-drawing performance conclusions.
+Representative SQL budgets and shared storage instrumentation guide
+reductions. Small reusable reads preserve parity across engines and
+make safe extra reads reviewable.

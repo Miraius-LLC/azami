@@ -2,175 +2,231 @@
 
 ## Context
 
-The study (`bc81bdd:docs/research/database-round-trip-floor.md`) and
-need reviews (`b2606fa:docs/reviews/database-round-trip-floor-need-3.md`
-and `8bc0837:docs/reviews/database-round-trip-floor-need-9.md`) use
-earlier revisions. The design baseline
-`f7d7ef8` includes batched discovery (`a8d65de`) and the wait cursor fix
-(`0679328`) but does not include the counted candidate `1b2b196`.
-Discovery already has one history query and can still scan all Teams
-under the writer fence. The historical 33 → 23 entry split is neither
-the current baseline nor a measure of that scan's cost.
-
-The existing [Worker entry](../../../apps/server/src/workers.rs#L771)
-brackets discovery with local and server observations and consumes a
-preparation after a fresh local observation. [ADR 0011](../../../docs/adr/0011-seated-run-authority.md)
-owns actor selection. The [protocol ADR](../../../docs/adr/0003-protocol-transport-and-auth.md),
-[Delivery ADR](../../../docs/adr/0004-delivery-and-state.md) and
-[storage ADR](../../../docs/adr/0005-storage-and-speed.md) continue to
-govern their boundaries.
+The [review at `7a2b86d`](../../../docs/reviews/share-formation-command-entry-review-9.md)
+identifies gaps in seat identity and recovery after an uncertain commit.
+The count baseline `f7d7ef8` includes batched discovery (`a8d65de`) and
+the wait cursor fix (`0679328`), and predates the counted candidate
+`1b2b196`. Discovery already uses one history query and can still scan
+all Teams under the writer fence. The historical 33 → 23 entry split is
+from a different comparison. Recount at the implementation revision.
 
 ## Goals / Non-Goals
 
-- Put common evidence, capability negotiation, and actor resolution in
-  one entry path. A new command declares its authority mode, intent and
-  selector rules, then uses the same admission. Its handler owns the
-  command's policy and retry behavior.
-- Reuse named storage reads and the existing transaction and replay
-  helpers on SQLite and PostgreSQL. Permit a safe reread or tail fallback.
-- Preserve CLI forms, output, visibility, errors and stored contracts.
-  Keep general projections, cross-invocation tickets, single-request
-  proof, wait batching, and driver pipelining outside this change.
+Share the evidence and authority modes across Formation routes, preserve
+actor selection and intent-specific authorization, and reuse named
+storage operations on both engines. Keep CLI outputs, stored Events,
+delivery state and legacy reading compatible. Batch wait reads remain
+a follow-on to shared entry. General projections, reusable tickets,
+and driver pipelining are outside this change.
 
 ## Decisions
 
 ### 1. Prepare, then admit and dispatch
 
-The CLI observes the local pane/session before preparing. It sends
-protocol capability support, requested intent and selectors, and a
-Command ID for mutations, with the configured Worker's credential.
-The Server derives the Node from the authenticated registration. Local
-observation comes from the existing host provider. The Server compares
-it to the current admitted Worker generation and binding revision.
+The CLI uses the existing local provider before preparation and again
+after the reply, before submitting proof. An observation failure stops
+the CLI before submission. The Server uses its own authoritative
+inputs: the configured origin, durable authenticated Worker
+registration, and current admitted Worker observation, including
+generation and binding revision. The client exchanges matching claims
+and the scoped preparation. The Server cannot observe or attest that
+a client ran its local provider check.
 
-1. **Prepare.** Use a protected view of Worker registration and the
-   complete matching seat set for the selector mode. Confirm the live
-   observation before and while the protected view is valid, and return
-   a scoped opaque preparation plus negotiated capabilities. Prepare
-   performs no domain mutation. Finish the DB transaction before
-   replying. The CLI observes again after the reply, which brackets
-   discovery and puts a fresh check between preparation and exchange.
-2. **Admit and dispatch.** On the issuing Server, read current
-   registration and eligible seat facts again under the writer fence.
-   Compare the whole eligible set for a scope that depends on omission
-   or enumerates contexts, including a newly added second match. Check
-   live generation and revision and atomically consume the preparation
-   against the exact intended invocation. Finish the entry transaction
-   before dispatch. Pass the verified context directly to the existing
-   handler in the proof-bearing request. No independent negotiation
-   or general-purpose reusable Member credential is needed for this
-   command. For wait, reuse current reader issuance and lifetime rules
-   at initial admission, scoped to report reads and the pinned seat.
+1. **Prepare.** Under the writer fence, read registration and the complete
+   matching seat set for the requested mode. Check the live observation
+   before and during the protected read. Resolve the actor and, for a
+   fresh implicit write, infer its Task using the current authorized
+   selection rule. Return the scoped proof, pinned selectors and
+   negotiated capabilities after finishing the transaction. There is no
+   domain mutation.
+2. **Admit.** On the issuer, check the durable registration, current
+   eligible seats and live observation under the writer fence. Compare
+   the entire eligible set when omission or enumeration depends on it.
+   Consume the proof once for the exact invocation. Finish entry before
+   dispatch in the separate-transaction variant. The joint write variant
+   instead admits at the start of the command's write transaction.
+3. **Decide.** Verify current authority at the point where the command
+   reads or writes. Read authority uses durable registration and
+   authoritative seat and Team facts from the same snapshot as the
+   authorized view. Verify current in-process Worker observation before
+   releasing that view. If retained bodies need a separate read, keep the
+   authority and retention check for what that read releases. This
+   catches revocation committed by a different Server before the read
+   snapshot, without a Team Event or local disconnect. The same boundary
+   applies to initialized wait pages.
 
-The modes are single-seat Member, scoped own-context inspection,
-initialized report reader and explicit Operator where supported.
-Selecting a target Member never selects the actor. Explicit Team
-selection narrows the candidate set. Operators use the existing
-in-memory authentication and enter the same dispatch contract without a
-Member preparation. An ended coordinator can use only the existing
-authorized status view. Wait retains current per-page provider checks,
-reader reauthorization, target/page order, early match and error
-precedence. Renewal requires proof for the same seat and keeps the
-existing cursors. The Server refuses commands or scopes it did not
-negotiate. It maps refusals through the owning typed errors without
-echoing credentials or submitted values.
+Member writes require a single actor. Explicit Team selection narrows
+the candidate set. Own-context reads may enumerate scoped seats.
+A target Member never supplies the actor. An ended coordinator can use
+only the existing status scope. Explicit Operator authority uses
+existing in-memory authentication and the same dispatch contract.
 
-### 2. Keep the authority and commit decisions visible
+**Placement identity.** Use the committed placement Event ID for each
+`(Team, Member)`, separate from the live Worker generation/revision.
+Derive it from authoritative, ordered Ledger replay. An initial seat
+uses the Event that places it. An applied add, move or transfer uses
+the individual Event that assigns the resulting binding. A withdrawal
+removes the identity until another placement commits. Apply these
+updates with successful seating batches, including additive Roles.
+Legacy binding-free seats remain ineligible. A move away and back
+therefore changes the identity even if the Role, pane and session
+match; Reports, Tasks, unrelated seating and other unrelated Events
+leave this placement identity unchanged. Full and suffix replay must
+produce the same identity, including on histories written by old
+Servers. No new stored field is needed. Bind the identity for every
+eligible context at preparation and compare it at admission, the
+read/write decision and reader continuation. Reprepare can supply
+fresh evidence for recovery under the existing authorized replay
+rules. It cannot revive the earlier proof.
 
-| Guard | Design and verification boundary |
+### 2. Normalize intent and reconcile an uncertain write
+
+Use one versioned, typed intent per route. The preparation binds the
+route, actor mode, resolved Team, actor and Role, resolved target IDs,
+and Command ID when applicable. Canonicalize aliases, omitted defaults
+and selector resolution to their typed equivalents. Preserve semantic
+list order, exact free text and report body bytes. Sort collections
+only where the owning intent defines them as unordered. Preparation sends
+a canonical digest for operation fields whose bytes travel only on
+execution, such as a Report body. At exchange the Server recomputes it
+from the typed request and checks the resolved selectors separately.
+Use deterministic encoding with field presence and type boundaries.
+Exclude proof, expiry, live observation and trace metadata from the
+durable intent match.
+and replay codecs for durable replay. A wire intent version does not
+change stored intent or Event bytes.
+
+| Situation | Source and behavior |
 | --- | --- |
-| Seat and credential recheck | Admission pins actor, scope and observation. It does not grant later execution on its own. Authorize read results against current state at the applicable read point. Under the command writer fence revalidate binding, current Worker registration, role, lifecycle and current generation/revision before effect. Preserve the final synchronous live check where present, including changes to observation or lease without a Team Event. Never replace a failed Member with another seat or Operator. |
-| Read after acquiring the lock | Retain the PostgreSQL `READ COMMITTED` writer transaction and the same transaction-scoped advisory lock shared with other writers and reader renewal. Use a distinct statement after acquiring the lock so it sees the preceding commit. SQLite keeps `BEGIN IMMEDIATE` before the equivalent protected read. Keep the current Event gate in the write transaction. |
-| Durable result and an unknown COMMIT | A preparation is single-use independently of durable Command ID replay. Pin the resolved actor, target and canonical intent before the write can be sent. For omitted Task selectors, resolve the authorized target as part of preparation with the existing selection rule; the writer checks the resolved command and target again. On uncertain outcome, obtain fresh proof for the original context and use the same Command ID and intent. Look up the recorded range and compare authorization and intent before considering a fresh append. Never infer a different open Task or allocate a new ID for an ambiguous retry. If the original target is unavailable and cannot be recovered from the authorized recorded command, report the unknown outcome and guide the caller to inspect the original Command ID or resubmit the original explicit inputs. A changed intent conflicts. Preserve legacy replay order, including matching historical reports before new-body validation. Return success only after confirmed commit or authorized reconciliation of an existing committed result. Finish after any Rust veto, including validation of returned values. |
-| Delivery and cancellation order | Create resolves the destination and reserves runtime Worker capacity under the existing writer fence. Commit Task, Delivery, reservation and command range together, then recheck generation/revision before dispatch. Worker input admission remains separate. Cancel-first blocks ordinary admission; admission-first retains the recorded evidence and existing resolution rules. Cancellation notices have independent eligibility and deduplication. Seat moves, notice withdrawal, deferral and uncertain input retain their current fences. Lost responses cannot authorize a second submission. |
-| Older versions and retained reports | Keep Event, schema and wire versions independent, existing reader activation gates, legacy command-range lookup and Event codecs. Keep the stored bytes, Report body retention and errors, including omission of expired content. The new path and the legacy path use the same body handlers and policies. |
+| First dispatch | A CLI-generated Command ID belongs to this fresh invocation. The preparation returns nonsecret resolved Team, actor and target IDs with that ID. The CLI retains these IDs and the exact normalized inputs in its invocation context before execution. It sends the pinned targets explicitly. |
+| Lost response, invocation context survives | Reprepare with the retained context and same ID, or use the original explicit inputs. After reauthorization, look up the command range before any new effect. Matching committed intent returns the recorded outcome. Absence proven under the writer fence permits execution of the same fully known intent. Changed intent conflicts. |
+| New CLI process, reused ID and omitted target | Use reconciliation-only preparation. Before any inference, look up the authorized committed range, including the legacy lookup path. It can supply the original target if the stored actor, route and other supplied intent fields match. A confirmed matching range returns its existing outcome; it does not rerun target selection. |
+| Original intent unavailable | Missing, inaccessible or incomplete evidence cannot identify a previously inferred Task. Return the existing unknown-outcome classification and no write, even after issuer replacement and even when the current open Task is unique. Surface safe guidance to reconcile the original ID or resubmit the originally resolved explicit inputs with that ID. |
 
-The adapter may return Worker registration, matching seat inputs and
-history positions as a set, with shared replay in Rust. Prefer bounded
-indexed inputs where available and keep the safe existing tail and
-replay paths. Separate Worker and seat queries if that keeps the
-storage contract readable or avoids loading unrelated facts under the
-lock. Use the same operation names and backend contract tests on both
-engines. A giant CTE or handwritten equivalent per command would make
-authority review and backend parity harder. Do not use a fixed budget
-as a reason to remove a protected read or a commit acknowledgement.
+A caller-supplied ID with an omitted write target and no retained
+preparation context is reconciliation-only. For a fresh write with a
+caller-supplied ID, supply the target explicitly. This distinguishes a
+possible retry from a genuinely new implicit write without durable
+preparations or a new local credential store. Do not treat a lost proof
+as a lost or successful commit. Compare committed intent before fresh
+input validation, including for historical reports. Require confirmed
+COMMIT or authorized verification of the original committed result.
 
-### 3. Count shared entry and command bodies separately
+### 3. Decide where to admit writes
 
-Use the [PostgreSQL round-trip experiment's fixture and attribution rules](../../../docs/experiments/storage/postgres-cli-round-trips.md).
-Count each awaited `BEGIN`, SQL statement (including advisory lock),
-and `COMMIT` once on the synchronous command path. Record rollbacks for
-failure cohorts separately. Attribute pool checkout/pings, prepare,
-TLS and protocol traffic, CLI RPCs, and background reader/Worker work
-separately. Use the real command and Server with disposable PostgreSQL.
-Refresh the baseline at the integration revision before comparing a
-candidate. Preserve outputs and committed effects against the same
-fixture.
+Fujii will select a variant before mutation implementation. Both retain
+a separate post-lock read on PostgreSQL at `READ COMMITTED`, the existing
+transaction-scoped advisory lock shared with other writers and reader
+renewal, and SQLite `BEGIN IMMEDIATE`. Both recheck the current Task
+and Event gate under the write lock and preserve the final synchronous
+Worker check before commit. A Task cancelled after proof arrives keeps
+its current intent-specific closed/cancelled behavior. Keep the lock
+acquisition and authoritative read as separate statements.
 
-These are planning budgets in **awaited SQL operations**, for warm first
-attempts. A fresh Member entry targets two protected checks with
-`BEGIN`, lock, one set read and `COMMIT` each. Its eight-operation
-goal assumes the necessary seat and registration facts can be obtained
-with one clear shared read per step. If extra readable operations are
-needed, record their reason. Keep the body counts distinct.
+| Write variant | Writer lock acquisitions | Representative SQL cost | Maintainability and failure boundary |
+| --- | ---: | --- | --- |
+| Separate admission and write | 3: prepare, admit, write | Entry 8. Create body 7–9, total 15–17. Report write body 6–8, total 14–16. | The shared handler boundary and commit decision stay visible. The write repeats authoritative checks to cover changes after admission. More lock traffic, with separately testable phases. |
+| Admit within the write transaction | 2: prepare, joint admit/write | Prepare 4. One extra named post-lock admission read within the existing write transaction gives create 8–10 more, total 12–14, and report write 7–9 more, total 11–13. Reusing an equivalent read could reduce that by one. | Fewer lock acquisitions and no unlocked gap before the write. Storage must expose the same narrow admission operation inside the existing outer transaction. Keep the one-use proof decision and write/commit outcome separately observable. No SQL-only policy or nested transaction. |
 
-| Fixture command and path | Shared entry | Body | Total |
+Check proof expiry at atomic consumption under the admission fence. A
+request that waited past expiry before that check fails. Expiry after
+consumption does not undo admission or a commit. Current registration,
+placement, observation, Task and deadline checks still apply at the
+operation decision. If a joint transaction fails after consumption,
+fresh proof is required; the same Command ID handles any uncertain
+outcome. Before either variant commits, finish every synchronous Rust
+veto even if the DB has returned generated values.
+
+Create still reserves Worker capacity for the protected destination,
+persists the Task, Delivery, reservation and Command range together,
+and checks Worker generation and binding again before dispatch.
+Worker input admission remains separate. Cancel-first blocks ordinary
+input admission; admission-first retains evidence and existing
+uncertainty handling. Cancellation notices retain independent
+eligibility and deduplication. No retry uses proof to bypass these
+decisions.
+
+### 4. Advertise wait capabilities and account for SQL at storage
+
+Land shared entry before the wait batching change. Put the optional
+batch capability and its positive maximum visits in the **shared
+prepare response** for the pinned report reader. Eight visits may be
+an initial Server setting. The client caps each group by the advertised
+limit, its own bounds and original wait deadline. Keep singleton
+reads if the feature or valid limit is absent. Pin negotiated values
+to the issuer and renegotiate on renewal or Server change, preserving
+cursors and target/page order. Authentication or binding failure
+cannot trigger a singleton fallback that bypasses the check.
+The batch proposal in `worktree-wait-batch-eval` should consume this
+contract instead of adding independent batch negotiation.
+
+Use the [registered fixture and attribution rules](../../../docs/experiments/storage/postgres-cli-round-trips.md).
+One shared counter at the storage execution boundary counts the real
+invocation across both RPCs and the body. Attribute each awaited SQL
+statement including lock, `BEGIN`, `COMMIT` or rollback once, tagging
+entry, decision and body. For the joint variant count the shared
+transaction boundaries once. Pool/ping, wire, preparation, TLS, CLI
+RPCs and asynchronous work have separate counters. Verify an added
+non-history read changes the end-to-end count. Keep both engines'
+contracts aligned and use disposable PostgreSQL for exchange budgets.
+
+These are representative warm SQL operation targets, subject to
+measurement. Each full entry check budgets begin, lock, one set read,
+and finish. Extra checks can be justified and recorded. Bodies are
+counted separately; see the write alternatives above.
+
+| Fixture and path | Entry | Additional work | Total |
 | --- | ---: | ---: | ---: |
-| `task create`, explicit Team and recipient, healthy fenced offer | 8 | 7–9 | 15–17 |
-| `task write`, explicit Task | 8 | 6–8 | 14–16 |
-| `task read`, explicit Task, nonempty page | 8 | 1–2 | 9–10 |
-| `task list`, authorized first page | 8 | 1–2 | 9–10 |
-| `member show`, one matching context | 8 | 1–2 | 9–10 |
-| `team show`, seated | 8 | 1–2 | 9–10 |
+| `task read`, explicit Task | 8 | 1–2 with a coherent authorized lookup | 9–10 |
+| `task list`, `member show`, seated `team show` | 8 | 1–2 with a coherent authorized view | 9–10 |
 | `team show --operator --team TEAM` | 0 | 1–2 | 1–2 |
-| `task wait`, first page for one Task | 8 | 1–2 | 9–10 |
-| `task wait`, page on the initialized reader | 1 | 1–2 | 2–3 |
+| `task wait`, first singleton page | 8 | 4 empty / 5 nonempty | 12 / 13 |
+| `task wait`, initialized reader, singleton page | 0 | 4 empty / 5 nonempty | 4 / 5 |
 
-The two listed wait budgets are for one page; an existing multi-Task
-sweep repeats the per-page work. The earlier research's one-read
-batched wait sweep is a separate candidate. Explicit Task fixtures do
-not count the optional lookup to infer and pin a Task. Include inferred
-targets, multiple contexts, one versus ten Teams, and eligible-set
-changes as additional cohorts. Count deferrals, receipts, conflicts,
-renewal, replay, and compatibility fallback separately. Report any
-remaining multi-Team scan in rows/bytes, replay work and lock occupancy,
-and check reader lease renewal under contention. A fixed query count
-does not guarantee bounded work. Derive regression budgets from the
-verified candidate paths and record deliberate changes with reasons.
-Run latency comparisons only after the isolated ai-lab environment is
-available and a shared-entry comparison is preregistered. The existing
-remote experiment's first A/B factor is Event activation batching.
+The wait estimate is `BEGIN` + one authority lookup (durable Node and
+seat) + one report selection read + an optional batched retained-body
+read + `COMMIT`. Use one coherent snapshot for the page and preserve
+the live Worker check. The two logic reads may share a query if that
+preserves the policy boundary. The referenced wait evaluation's
+baseline is 6 SQL operations per empty page and 9 per nonempty page,
+excluding setup. Count all visited pages up to the first match or
+error. Batch savings, retained-body optimizations, and reader renewal
+are separate cohorts.
+
+Report rows/bytes, replay work and writer occupancy for one versus
+many Teams. Exercise reader lease renewal under contention. Take
+baseline and candidate counts on the same pinned fixture. Start a
+shared-entry latency trial only after preregistration and availability
+of the isolated ai-lab environment.
 
 ## Risks / Trade-offs
 
-- Two protected checks still pay for locking. A broad scan could increase
-  writer occupancy despite fewer exchanges. Measure occupancy separately
-  and prefer reusing the smallest authoritative view or the existing
-  bounded replay path.
-- Issuer-local preparations can be lost on restart or routing changes.
-  Retry through fresh preparation for the pinned context; after possible
-  dispatch use durable Command ID reconciliation.
-- Combining discovery with admission can incidentally widen scope or
-  hide newly ambiguous selection. Test old and new entry against
-  identical inputs, including gained/lost matches and mid-command
-  revocation.
+Issuer-local proof may be lost on restart or routing change. Only
+durable Command ID matching establishes a committed outcome. A broad
+scan may hide lock occupancy even when statement counts fall. Prefer
+shared narrowly scoped storage reads, and accept another query if it
+keeps an authority or retention decision auditable on both engines.
 
 ## Migration Plan
 
-1. Introduce the shared entry and named storage operations alongside
-   legacy routes. Negotiate the version in the preparation response from
-   the issuing Server. A first-contact unsupported probe can use the
-   legacy handshake to confirm capability absence before any command
-   is sent. Count this compatibility probe outside the warm new path.
-   Deploy Server support first and use shared entry only when confirmed.
-2. During rolling replacement keep legacy clients, Worker connection
-   capabilities and the previous compatible Server operational.
-   Unsupported entry selects the existing Member flow only before
-   command dispatch, with the same actor mode. A rejection, unconfirmed
-   response, expired challenge or wrong issuer is not a signal to
-   downgrade authority or retry a mutation on a different route.
-3. Roll back the new entry without schema or Event migration. Drop
-   outstanding preparations with the issuing process. Reconcile
-   uncertain writes through existing compatible Command ID handling,
-   with pinned inputs and fresh authority. Preserve the legacy wire path
-   during the compatibility window.
+Deploy Server support first. Verify previous and new CLI, Server and
+Worker combinations on both engines. Enable shared entry only on
+positive capability negotiation with the actual issuer and supported
+Worker evidence. For an explicitly unsupported prepare route,
+confirm absence with the compatible legacy handshake before sending
+any command. Timeouts, authentication errors, a lost issuer or
+uncertain mutation never imply absence. If compatible legacy routes
+cannot recover a possibly dispatched implicit target, keep the result
+unknown until original inputs are available. Batch wait support and limits
+can differ between Servers and must be refreshed on renewal.
+
+Before rollout or rollback, retain the preceding compatible binary
+and a restorable deployment configuration and Ledger backup using the
+[existing Server procedure](../../../docs/operations/server.md).
+During rollback, stop new shared admissions, drain or classify
+in-flight writes, and retain their nonsecret Command IDs and resolved
+selectors for reconciliation. Restore the preceding Server against
+the current compatible Ledger. Use the backup only for actual Ledger
+recovery, preserving any commits after the backup. Discard outstanding
+proof on the old issuer. Keep both wire paths and the existing reader
+activation, codecs, retention and command-range contracts.

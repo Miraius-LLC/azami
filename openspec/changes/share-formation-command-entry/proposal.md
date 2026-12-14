@@ -11,8 +11,13 @@ into SQL.
 ## What Changes
 
 - Add a versioned, two-step Member command entry that prepares a scoped
-  challenge, then verifies fresh local evidence and admits the operation.
+  challenge with a pinned placement and normalized intent. The CLI checks
+  its local binding again. The Server verifies its own current evidence
+  and admits the operation.
   Carry the verified actor forward to the existing command handlers.
+- Reconcile retry outcomes from original resolved inputs or an authorized
+  committed range. A caller-supplied ID with an omitted target and no
+  retained invocation context is reconciliation-only.
 - Give commands shared entry modes for a single acting seat, scoped own
   contexts, an initialized report reader, and explicit Operator authority.
   Preserve target selection, permissions, errors, and output.
@@ -23,6 +28,8 @@ into SQL.
   the compatibility path. Keep the current Ledger schema and Event
   formats. Count representative command paths on disposable PostgreSQL
   before making latency claims.
+- Expose optional future batch wait support and its visit limit through
+  shared preparation, after this entry lands. Keep current singleton wait.
 
 ## Capabilities
 

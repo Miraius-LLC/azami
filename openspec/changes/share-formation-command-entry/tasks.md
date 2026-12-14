@@ -2,67 +2,84 @@
 
 ## 1. Baseline and shared policy
 
-- [ ] 1.1 Refresh the PostgreSQL baseline on the integration revision using
-  the registered one-Team fixture and the added ended-Team cohort. Verify
-  entry/body counts reconcile with the per-command totals and preserve the
-  raw count artifact and normalized outputs.
-- [ ] 1.2 Define explicit command entry modes and typed intent/selector
-  policies. Verify that the command matrix separates acting Member from
-  target and that unregistered or mismatched routes fail closed. Cover
-  no-seat, ambiguous-seat, multi-context inspection, ended-coordinator and
-  explicit Operator cases.
+- [ ] 1.1 Pin the baseline and fixtures from the PostgreSQL count record,
+  including one and ten Teams. Move counting to one storage execution
+  boundary shared by both entry RPCs and the command body. Verify that an
+  extra non-history awaited query changes the real CLI invocation count
+  and that phase totals reconcile without counting pooled background work.
+- [ ] 1.2 Define typed route modes, selectors and versioned normalization.
+  Verify aliases/defaults normalize consistently, changed intent conflicts,
+  and ordered inputs and exact Report bytes keep their semantics. Verify
+  target selectors never select the actor and no new route silently invokes
+  legacy negotiation.
 
-## 2. Storage and protocol
+## 2. Storage, proof and write boundary
 
-- [ ] 2.1 Implement named storage reads for verified Worker registration and
-  the complete eligible candidate set inside the established writer fence.
-  Verify SQLite and PostgreSQL against the same fixture, including a writer
-  committing before a waiting reader acquires the lock, and safe tail or
-  replay when the Event position advances.
-- [ ] 2.2 Add versioned preparation and admission in the new Member entry
-  route, sharing the existing evidence and typed errors. Regenerate
-  protocol bindings and run the generated-binding test. Exercise scope
-  substitution, expiry, concurrent reuse, wrong issuer, stale local
-  observation, newly ambiguous selection, seat movement and Worker
-  revocation with controllable state transitions.
-- [ ] 2.3 Wire legacy and new entry to the same authorized handlers. Verify
-  new client/new Server, old client/new Server, new client/old Server and
-  issuing Server replacement, including no downgrade after rejected or
-  uncertain execution.
+- [ ] 2.1 Derive placement identity from committed placement Events using
+  shared full and suffix replay rules. Verify on SQLite and PostgreSQL with
+  initial and additive seating, transfer, withdrawal, move-away-and-back
+  before admission and after it, unrelated Events, and history written by
+  the preceding compatible Server. Verify a post-lock read sees the
+  previous writer's commit.
+- [ ] 2.2 Add the versioned preparation and admission and regenerate bindings.
+  Verify rejection on changed scope, origin, issuer, generation, revocation
+  and gained/lost matches. Verify client-side re-observation prevents
+  submission. Exercise concurrent reuse, TTLs below and above 30 seconds,
+  expiry while waiting for the lock, and successful consumption before expiry
+  with current authority checked at decision.
+- [ ] 2.3 Record Fujii's selection of the separate or joint write variant
+  before wiring mutations. Verify the selected path's lock acquisitions,
+  single-use admission, current checks, pre-commit veto and independent
+  outcome attribution without nested transactions.
 
-## 3. Commands and concurrency
+## 3. Reads, writes and recovery
 
-- [ ] 3.1 Route reads, seat inspection and the initialized report reader
-  through shared entry. Compare output, visibility, retained/expired
-  bodies and read errors with legacy fixtures. Verify earlier wait
-  matches beat later failures, renewal preserves the same seat and
-  cursors, and a Result below the Progress cursor remains observable.
-- [ ] 3.2 Route mutations through shared entry without replacing
-  intent-specific checks and the final Worker check. On both databases,
-  inject a lost commit reply, expire a proof with an in-flight retry, and
-  move the original target or actor. Verify fresh proof with the same
-  Command ID reconciles the original intent, conflicting input fails,
-  and an inferred Task is never silently substituted. Include replay
-  of an existing historical report rejected by fresh-body validation.
-- [ ] 3.3 Exercise cancellation/admission in both writer orders, seat
-  move and notice withdrawal, Worker replacement after commit and crash
-  before dispatch or first notice reservation. Verify no extra offer or
-  input, retained uncertain-input evidence, and unchanged reader Event
-  activation behavior on both engines.
-- [ ] 3.4 Run the mixed-version matrix against persisted fixtures and
-  roll back to the preceding compatible Server with old clients and
-  Workers. Verify existing schema and Event bytes, reader version gates,
-  authorized replay, stable errors and Command ID outcomes.
+- [ ] 3.1 Compare new and legacy read output, caller visibility, retained
+  and expired bodies, and read errors. Commit Node revocation from another
+  Server between admission and a read, a write and an initialized reader
+  page, with no Team Event or local disconnect. Verify each rejects at
+  its authority decision.
+- [ ] 3.2 Return pinned resolved selectors before write dispatch and keep
+  typed intent for retry. On both engines, lose the COMMIT reply and restart
+  issuer and CLI. Cover a matching authorized range, a missing or
+  insufficient range, and recovery using original explicit inputs. Verify
+  unknown outcome without re-inference, no Report on a newly open Task,
+  conflicting input, and legacy Report replay before fresh-body validation.
+- [ ] 3.3 Commit Task cancellation after admission and before the write
+  decision for separate transactions. For joint admission, commit it while
+  the proof-bearing request waits for the same lock and verify the joint
+  decision sees it. Exercise both input-admission/cancellation orders,
+  notice withdrawal, Worker replacement and crash before dispatch or first
+  notice reservation. Verify no extra offer or input and unchanged
+  handling of uncertain input and Event activation.
+- [ ] 3.4 Land shared entry and its prepare-response capability contract
+  before batched wait. Verify singleton reader scope, renewal, Progress
+  positions and Result/error precedence. Check negotiation with no
+  optional batch support and changing advertised limits, including below
+  and above eight. Preserve singleton fallback and cursors.
 
-## 4. Count regression and integration verification
+## 4. Mixed versions, rollback and count verification
 
-- [ ] 4.1 Capture before/after entry and body counts by command on disposable
-  PostgreSQL. Verify the counter detects a deliberate extra awaited query.
-  Record observed budgets for representative successful paths and report
-  other paths separately, including fallback, initialized wait, many
-  Teams and revoked seats. Attribute row/byte volume, replay and writer
-  occupancy separately, and verify reader lease renewal under contention.
-- [ ] 4.2 Run the workspace check and
-  `mise exec -- .config/openspec-ci validate --all --strict`; record actual
-  passes and skips. Record that remote latency is pending until an isolated
-  ai-lab fixture is available and the shared-entry comparison is preregistered.
+- [ ] 4.1 Pin the preceding supported and candidate CLI, Server and Worker
+  builds and exercise their eight old/new combinations on both databases.
+  Verify successful paths' chosen route, capabilities, scope, output,
+  committed effects and authorization errors. Include two Servers with
+  different versions, an issuer change between prepare and proof, a legacy
+  writer changing a seat or revoking a Node, and unsupported versus
+  auth/transport failure. Only confirmed absence may choose legacy before
+  dispatch. An uncertain write keeps its original ID and inputs.
+- [ ] 4.2 Verify rolling replacement and rollback with those builds. Retain
+  the preceding binary, redacted reconciliation inputs, restorable
+  configuration and a consistent backup. Drain or classify in-flight
+  calls and reopen the current Ledger with the preceding Server. Check
+  stable Event bytes, reader activation, report retention, replay and
+  unknown outcomes. Verify backup recovery separately on a disposable DB.
+- [ ] 4.3 Capture before/after storage counts by command, separate from RPCs,
+  pings and asynchronous traffic. Verify per-page wait figures and separate
+  entry, inferred selection, replay and fallback counts. Record
+  representative budgets, retained extra operations, row/byte volume,
+  replay and lock occupancy. Verify reader renewal under contention.
+- [ ] 4.4 Run the workspace check and
+  `mise exec -- .config/openspec-ci validate --all --strict`; record results.
+  Remote latency remains pending until isolated ai-lab resources and a
+  preregistered shared-entry comparison are available.
