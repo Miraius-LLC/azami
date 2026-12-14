@@ -35,7 +35,15 @@ preparation. By default progress does not satisfy the wait; existing Results do.
 Optional --progress also returns on a progress report beyond the supplied
 --after cursor, with kind=progress and no completion claim.
 
-Use existing paginated Report reads and only returned opaque page tokens.
+Restarting a poll from the first page after draining history is an internal
+implementation defect. Continue with server-issued page tokens while paging.
+At the end of a Task's history, use the Report read API's existing decimal
+sequence position to poll after the last fully read page. Keep this position
+per Task and local to the invocation. Do not initialize it from the CLI's
+progress cursor, so an existing Result still matches after resuming. Once all
+initial pages are drained, empty polls retain idle backoff. No new OpenSpec
+change is needed for this correction because the CLI output, authorization,
+matching rules, and wire fields remain the same.
 Return immediately when a read reveals a Result, without finishing that
 history or waiting for other targets. This does not promise the globally
 earliest Report. A Result still counts if its body has expired.

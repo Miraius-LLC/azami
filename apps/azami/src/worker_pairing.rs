@@ -5,6 +5,8 @@ use std::io::{self, IsTerminal as _, Write as _};
 use azami_cli::{Failure, Language};
 use secrecy::SecretString;
 
+const JOIN_HELP: &str = "azami worker join --help";
+
 pub(crate) async fn enroll(
     origin: &str,
     deadline_ms: u64,
@@ -15,7 +17,7 @@ pub(crate) async fn enroll(
         return azami_client::Client::enroll_worker(
             origin,
             deadline_ms,
-            super::input_credential()?,
+            super::input_credential(JOIN_HELP)?,
         )
         .await
         .map_err(super::worker_failure);
@@ -164,13 +166,7 @@ async fn terminal_input(
     restore.restore()?;
     let size = result?;
     let text = std::str::from_utf8(&bytes[..size]).map_err(|_| Failure::WorkerInputFailed)?;
-    let text = text.trim_end_matches(['\r', '\n']);
-    if text.is_empty() || text.len() > 4_096 {
-        return Err(super::worker_failure(
-            azami_client::ClientError::AuthenticationFailed,
-        ));
-    }
-    Ok(SecretString::from(text))
+    super::validate_credential(text, JOIN_HELP)
 }
 
 #[cfg(test)]
@@ -186,7 +182,7 @@ mod tests {
             ("".to_owned(), None),
             ("\n".to_owned(), None),
             ("\r\n".to_owned(), None),
-            ("  \n".to_owned(), Some("  ".to_owned())),
+            ("  \n".to_owned(), None),
             (" first \nsecond\n".to_owned(), Some(" first ".to_owned())),
             ("x".repeat(4096), Some("x".repeat(4096))),
             (format!("{}\n", "x".repeat(4096)), Some("x".repeat(4096))),
@@ -195,7 +191,7 @@ mod tests {
             ("x".repeat(4097), None),
             (format!("{}\n", "x".repeat(4097)), None),
         ] {
-            let actual = crate::read_credential(std::io::Cursor::new(input));
+            let actual = crate::read_credential(std::io::Cursor::new(input), super::JOIN_HELP);
             assert_eq!(
                 actual.as_ref().ok().map(|v| v.expose_secret()),
                 expected.as_deref()

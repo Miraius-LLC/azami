@@ -44,11 +44,17 @@ pub struct TaskProgress {
     pub kind: &'static str,
 }
 
+#[derive(Clone, Default)]
+struct ReportPosition {
+    next_page: Option<String>,
+    last_sequence: u64,
+}
+
 /// State advances only through consumed records, never through unread pages.
 pub struct TaskWaitState {
     pub args: TaskWaitArgs,
     cursor: Cursor,
-    pages: Vec<Option<String>>,
+    pages: Vec<ReportPosition>,
     next: usize,
     observed: BTreeMap<String, TaskProgress>,
 }
@@ -90,7 +96,7 @@ impl TaskWaitState {
             },
         };
         let mut state = Self {
-            pages: vec![None; args.tasks.len()],
+            pages: vec![ReportPosition::default(); args.tasks.len()],
             args,
             cursor,
             next: 0,
@@ -104,10 +110,16 @@ impl TaskWaitState {
     }
 
     pub fn request(&self) -> ListAssignmentReportsRequest {
+        let position = &self.pages[self.next];
+        let page_token = match position.next_page.as_deref() {
+            Some(token) if !token.is_empty() => token.to_owned(),
+            _ if position.last_sequence != 0 => position.last_sequence.to_string(),
+            _ => String::new(),
+        };
         ListAssignmentReportsRequest {
             run_id: self.args.actor.run.clone(),
             assignment_id: self.args.tasks[self.next].clone(),
-            page_token: self.pages[self.next].clone().unwrap_or_default(),
+            page_token,
             page_size: 100,
             ..Default::default()
         }
@@ -115,9 +127,11 @@ impl TaskWaitState {
 
     /// Unvisited targets and unfinished pages must be drained before backing off.
     pub fn has_unread_pages(&self) -> bool {
-        self.pages
-            .iter()
-            .any(|page| page.as_ref().is_none_or(|token| !token.is_empty()))
+        self.pages.iter().any(|page| {
+            page.next_page
+                .as_ref()
+                .is_none_or(|token| !token.is_empty())
+        })
     }
 
     pub fn cursor(&self) -> String {
@@ -159,6 +173,7 @@ impl TaskWaitState {
         language: Language,
     ) -> Result<Option<TaskProgress>, Failure> {
         let task = &self.args.tasks[self.next];
+        let last_sequence = page.reports.last().map(|report| report.sequence);
         for report in page.reports {
             let previous = self.cursor.consumed.get(task).copied().unwrap_or(0);
             let fresh = report.sequence > previous;
@@ -200,7 +215,13 @@ impl TaskWaitState {
                 return Ok(Some(metadata));
             }
         }
-        self.pages[self.next] = Some(page.next_page_token);
+        // Advance the poll position only after consuming the entire page.
+        // The public progress cursor can stop at an earlier match.
+        let position = &mut self.pages[self.next];
+        if let Some(sequence) = last_sequence {
+            position.last_sequence = position.last_sequence.max(sequence);
+        }
+        position.next_page = Some(page.next_page_token);
         self.next = (self.next + 1) % self.args.tasks.len();
         Ok(None)
     }
@@ -478,6 +499,10 @@ mod tests {
             )
             .unwrap();
         assert_eq!(size, notices.len());
+        waiting
+            .consume(page(vec![], ""), &mut notices, false, Language::English)
+            .unwrap();
+        assert_eq!(waiting.request().page_token, "5");
     }
     #[test]
     fn later_page_result_and_malformed_cursors() {
