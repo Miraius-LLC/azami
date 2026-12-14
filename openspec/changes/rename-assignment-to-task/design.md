@@ -55,6 +55,73 @@ Formation package names, or agent-runtime task integration.
 | Existing OpenSpec change IDs, historical experiments/releases | Preserve paths and historical claims | Avoid breaking references or rewriting old evidence; reconcile active normative terminology and examples in the implementation candidate. |
 | Other v0.0.3 features and domain/formation package | Preserve ownership and behavior | Integrate C+D with organize-cli-by-noun in one candidate; this change owns task create/close/cancel/reports and the layout change owns other command rearrangements. Rebase discover-member-identity and wait-for-task-reports afterward; do not absorb their implementations. |
 
+### Stage B preparation (base `e6d8092`)
+
+The integration base is `e6d8092`; the previously pending implementations have
+landed. Member inventory/discovery, Worker connection reporting, and their
+server/client/storage tests are included in dependent-use searches. Their
+protocol DTOs, capability strings and public output remain unchanged. The following are compilation units within
+one mechanical B candidate, not independently scheduled parallel renames.
+
+| Boundary | B action and inventory | Names that must remain |
+| --- | --- | --- |
+| `domain/formation` | Rename `Assignment`, `AssignmentId`, `AssignmentDefaults`, `AssignmentState` to their `Task` equivalents. Rename `Issue/Handover/Acknowledge/Cancel/CloseAssignment`, `Invalid/Duplicate/UnknownAssignment`, `AssignmentClosed`, `RunHasOpenAssignments`, and seating `OpenAssignments`. Rename internal `assignment(s)`, `assignment_generation`, `issue_assignment`, `handover_assignment`, `open_assignment(_mut)`, `open_assignments_for`, and their callers. | Existing error messages/codes and ID bytes; the crate/package name stays unchanged. |
+| `packages/application` | Rename `AssignmentCancellation`, `AssignmentReportEntry/Page`, `InboxKind::AssignmentIssued/HandedOver/Canceled`; internal assignment/status/cancellation fields; `RunIntent::Assign/CloseAssignment/CancelAssignment`; `assign*`, `close_assignment`, `cancel_assignment`, `read_assignment_reports`. Use `create_task*` for `assign*`. | Explicit old transport/output mappings until D. Do not rename a same-spelled protocol type by accident. |
+| Ordinary adapter helpers | Rename storage `append_assignment_delivery/fenced_delivery/cancellation`, `assignment_delivery`; server `AssignmentOfferReservation`, reservation/dispatch and command helpers; domain references in server/Worker/client/tests. | Wire-facing methods may retain the protocol spelling at the explicit adapter. `TaskClosure` (formerly `AssignmentClosure`) and other compatibility classifications retain their old public codes. |
+| Permanent storage/wire boundary | Change only the domain side of conversions in `ledger/v1.rs`, report/seating codecs and transport adapters. | `Payload`/`Work`/`Definition` DTO names and fields, Event registry names, `EventRow` SQL mappings, SQL/migrations, proto/generated bindings, RPC specs, wire errors, snapshots and release fixtures. No fixture regeneration. |
+| Public surfaces deferred to D | Keep CLI command/argument structs and derive names, client JSON DTOs, locale keys/text, headers, help, current docs/glossary and Formation `RawFormation.assignment_defaults`. If a domain field becomes `task_defaults`, pin its serialized spelling with `serde(rename = "assignment_defaults")` and map the raw parser/storage DTO explicitly. | `assign`, `--assignment`, JSON `assignment_id(s)` and nested count/kind/cancellation names, errors including `member_has_open_assignments`, `[assignment_defaults]`, and new-ID `assignment:` policy until the C+D candidate. Opaque old IDs/bodies/markers remain even after D. |
+
+Use symbol-aware whole-identifier edits with an explicit mapping, never a
+repository-wide substring replacement. Inventory `Assignment`, `assignment`
+and `assign` occurrences in tracked Rust sources; classify each residual as a
+frozen adapter, deferred public name, or remaining internal use. Exclude string
+and comment tokens, generated files, fixtures, migrations and public text from
+automatic edits. Update internal comments/test names separately after reviewing
+the code diff. Do not add compatibility aliases to the domain just to compile.
+
+1. Rename the four domain types and all their dependent Rust references in one
+   unit; check `-p azami` to compile the application graph.
+2. Rename domain transitions/errors/fields/methods together with exhaustive
+   matches and storage conversions. Keep error strings and DTO spellings fixed;
+   run domain tests and Stage A SQLite fixtures before continuing.
+3. Rename application read/command/authorization symbols and dependent server,
+   Worker and client helpers together. Keep old output on the DTO side of every
+   mapping; compile the application graph again. Field shorthand must become
+   explicit where names differ (`assignment_id: task_id`, for example).
+4. Review residuals, run Stage A wire tests and generated-binding verification,
+   then the existing CLI/delivery/retry tests and B.2's full check once. Run
+   PostgreSQL only with a disposable service and report it separately. Recheck
+   after integration; these preparation results do not close B.1/B.2.
+
+Rehearsal: an ignored disposable archive of `9fe27ea`, with its own Cargo target,
+received token-only replacements for the four types (21 files). A second probe
+renamed the domain defaults field while preserving raw TOML and storage DTO
+names with explicit conversions and a serde rename. Both `cargo check --locked
+-p azami` passes succeeded. Domain tests passed 24 cases; Stage A SQLite passed
+2 and protocol fixtures passed 2. Release fixtures and protocol source/generated
+files were unchanged. The remaining transition/application/helper waves were
+not applied or compiled in this rehearsal. No full workspace check, PostgreSQL,
+generated-binding regeneration or live mixed-peer workflow ran. This is a
+correctness rehearsal, not a performance measurement.
+
+Compilation cannot protect serde/clap/SQLx-derived names, locale interpolation
+keys, emitted command suggestions, JSON nesting, or literal ID/retry prefixes.
+Inspect those boundaries explicitly and compare old/new help, JSON/errors,
+Formation parsing, native delivery text and recovered IDs. Stage A fixes
+representative encodings, not every public output or every mixed-peer behavior;
+its success alone is insufficient to merge B.
+
+Stage B implementation on `e6d8092` completed all four units. Remaining
+Assignment-shaped Rust identifiers are the frozen storage DTO/EventRow fields,
+protocol types and methods, deferred CLI/output types, and compatibility-test
+names describing the unchanged public workflow. Domain retains only the raw
+`assignment_defaults` parser boundary; application source has no Assignment
+identifiers. No internal compatibility aliases were added. Client methods now
+use `create_task`, `close_task`, `cancel_task` and `list_task_reports`, delegating
+to the unchanged generated RPC methods. The CLI only updates these calls and
+`CancelTaskError`; its arguments, dispatch shape and output remain unchanged.
+See tasks.md for the executed verification and the unexecuted PostgreSQL check.
+
 ### Preserve protocol v1 wholesale
 
 Recommendation: do not rename the proto schema in this cut. Map the old

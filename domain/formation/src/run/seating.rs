@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use thiserror::Error;
 
 use super::{ReplayError, Run, RunEvent, RunTransition, TransitionError};
-use crate::{AssignmentId, MemberId, RoleId};
+use crate::{MemberId, RoleId, TaskId};
 
 /// Authenticated principal captured before a seating command changes authority.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,7 +51,7 @@ pub enum SeatingChange {
         outgoing: MemberId,
         successor: MemberId,
         binding: SeatBinding,
-        assignments: Vec<AssignmentId>,
+        tasks: Vec<TaskId>,
     },
     Reseat {
         source: RoleId,
@@ -127,7 +127,7 @@ pub enum SeatingError {
     #[error("The seating plan repeats a Role, Member, or session.")]
     Conflict,
     #[error("The Member has open Assignments.")]
-    OpenAssignments,
+    OpenTasks,
     #[error("The transfer must name each open Assignment exactly once.")]
     HandoverSetChanged,
     #[error("The Assignment has an unresolved Delivery input permit.")]
@@ -145,7 +145,7 @@ impl SeatingError {
             Self::EmptyPlan | Self::UnknownRole => "invalid_arguments",
             Self::OccupantChanged | Self::OccupiedRole => "role_occupant_changed",
             Self::Conflict => "seating_plan_conflict",
-            Self::OpenAssignments => "member_has_open_assignments",
+            Self::OpenTasks => "member_has_open_assignments",
             Self::HandoverSetChanged => "handover_set_changed",
             Self::DeliveryInputUnresolved => "delivery_input_unresolved",
             Self::CoordinatorRequired => "coordinator_role_required",
@@ -159,7 +159,7 @@ impl SeatingError {
 pub struct SeatingPlanError {
     pub entry: Option<usize>,
     pub role: Option<RoleId>,
-    pub assignment: Option<AssignmentId>,
+    pub task: Option<TaskId>,
     pub reason: SeatingError,
 }
 
@@ -243,7 +243,7 @@ impl Run {
     /// Validate against one base and apply the final seating atomically.
     ///
     /// The caller supplies already-authorized, current observations. On
-    /// failure, the original seating and Assignments remain intact.
+    /// failure, the original seating and Tasks remain intact.
     pub fn apply_seating_plan(
         &mut self,
         changes: &[SeatingChange],
@@ -252,7 +252,7 @@ impl Run {
             return Err(SeatingPlanError {
                 entry: None,
                 role: None,
-                assignment: None,
+                task: None,
                 reason: SeatingError::RunEnded,
             });
         }
@@ -260,7 +260,7 @@ impl Run {
             return Err(SeatingPlanError {
                 entry: None,
                 role: None,
-                assignment: None,
+                task: None,
                 reason: SeatingError::EmptyPlan,
             });
         }
@@ -282,10 +282,10 @@ impl Run {
         let mut sessions = HashSet::new();
 
         for (index, change) in changes.iter().enumerate() {
-            let reject = |role: &RoleId, reason, assignment| SeatingPlanError {
+            let reject = |role: &RoleId, reason, task| SeatingPlanError {
                 entry: Some(index),
                 role: Some(role.clone()),
-                assignment,
+                task,
                 reason,
             };
             if let Some((role, member)) = change.withdrawal() {
@@ -295,33 +295,29 @@ impl Run {
                 if !withdrawn.insert(role) {
                     return Err(reject(role, SeatingError::Conflict, None));
                 }
-                let open = self.open_assignments_for(member);
-                if let SeatingChange::Transfer { assignments, .. } = change {
-                    let supplied: HashSet<_> = assignments.iter().collect();
+                let open = self.open_tasks_for(member);
+                if let SeatingChange::Transfer { tasks, .. } = change {
+                    let supplied: HashSet<_> = tasks.iter().collect();
                     let missing = open.iter().find(|id| !supplied.contains(*id));
-                    let extra = assignments.iter().find(|id| !open.contains(id));
-                    if supplied.len() != assignments.len() || missing.is_some() || extra.is_some() {
+                    let extra = tasks.iter().find(|id| !open.contains(id));
+                    if supplied.len() != tasks.len() || missing.is_some() || extra.is_some() {
                         return Err(reject(
                             role,
                             SeatingError::HandoverSetChanged,
                             missing.copied().or(extra).cloned(),
                         ));
                     }
-                    for assignment in open {
-                        if self.require_no_unresolved_input(Some(assignment)).is_err() {
+                    for task in open {
+                        if self.require_no_unresolved_input(Some(task)).is_err() {
                             return Err(reject(
                                 role,
                                 SeatingError::DeliveryInputUnresolved,
-                                Some(assignment.clone()),
+                                Some(task.clone()),
                             ));
                         }
                     }
-                } else if let Some(assignment) = open.first() {
-                    return Err(reject(
-                        role,
-                        SeatingError::OpenAssignments,
-                        Some((*assignment).clone()),
-                    ));
+                } else if let Some(task) = open.first() {
+                    return Err(reject(role, SeatingError::OpenTasks, Some((*task).clone())));
                 }
                 if role == coordinator
                     && !coordinator_placed
@@ -380,7 +376,7 @@ impl Run {
             return Err(SeatingPlanError {
                 entry,
                 role: Some(coordinator.clone()),
-                assignment: None,
+                task: None,
                 reason: SeatingError::CoordinatorRequired,
             });
         }
@@ -398,16 +394,11 @@ impl Run {
                 self.seat_bindings.insert(member.clone(), binding.clone());
             }
             if let SeatingChange::Transfer {
-                successor,
-                assignments,
-                ..
+                successor, tasks, ..
             } = change
             {
-                for id in assignments {
-                    let state = self
-                        .assignments
-                        .get_mut(id)
-                        .expect("validated open Assignment");
+                for id in tasks {
+                    let state = self.tasks.get_mut(id).expect("validated open Assignment");
                     state.reassign(successor);
                 }
             }
@@ -415,11 +406,11 @@ impl Run {
         Ok(())
     }
 
-    fn open_assignments_for(&self, member: &MemberId) -> Vec<&AssignmentId> {
+    fn open_tasks_for(&self, member: &MemberId) -> Vec<&TaskId> {
         let mut ids: Vec<_> = self
-            .assignments
+            .tasks
             .iter()
-            .filter(|(_, state)| state.assignment.member == *member && !state.closed)
+            .filter(|(_, state)| state.task.member == *member && !state.closed)
             .map(|(id, _)| id)
             .collect();
         ids.sort_unstable_by(|left, right| left.0.cmp(&right.0));
@@ -451,16 +442,14 @@ impl Run {
                     changes.push(change.clone());
                 }
                 RunTransition::SeatingHandover {
-                    assignment,
-                    successor,
-                    ..
+                    task, successor, ..
                 } if !initial => match changes.last_mut() {
                     Some(SeatingChange::Transfer {
                         successor: expected,
-                        assignments,
+                        tasks,
                         ..
                     }) if successor == expected => {
-                        assignments.push(assignment.clone());
+                        tasks.push(task.clone());
                     }
                     _ => return Err(invalid()),
                 },
@@ -478,10 +467,10 @@ impl Run {
             if let SeatingChange::Transfer {
                 outgoing,
                 successor,
-                assignments,
+                tasks,
                 ..
             } = change
-                && !assignments.is_empty()
+                && !tasks.is_empty()
             {
                 self.last_open_work_change.insert(outgoing, end - 1);
                 self.last_open_work_change.insert(successor, end - 1);
@@ -509,7 +498,7 @@ mod tests {
                 outgoing: MemberId("z-member".into()),
                 successor: MemberId("successor".into()),
                 binding: binding.clone(),
-                assignments: Vec::new(),
+                tasks: Vec::new(),
             },
             SeatingChange::Add {
                 role: role.clone(),

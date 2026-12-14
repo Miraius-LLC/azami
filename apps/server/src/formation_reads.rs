@@ -7,7 +7,7 @@ use azami_application::{
     DeliveryReadReceipt, LoadRunError, ReadRunError, RunAuthorizationError, RunLifecycle,
     RunPrincipal,
 };
-use azami_formation::{AssignmentId, DeliveryReceiptSource, DeliveryReceiptStage, MemberId, RunId};
+use azami_formation::{DeliveryReceiptSource, DeliveryReceiptStage, MemberId, RunId, TaskId};
 use azami_protocol::azami::v1::{
     AssignmentReport, DeliveryAbandonmentNotice, DeliveryAbandonmentReason, DeliveryDeferralNotice,
     DeliveryDeferralReason, DeliveryPendingNotice, DeliveryReceipt, FORMATION_SERVICE_SERVICE_NAME,
@@ -99,7 +99,7 @@ async fn read_status(
         formation_id: status.formation_id,
         ended: status.ended,
         seated_roles: status.seated_roles as u64,
-        open_assignments: status.open_assignments as u64,
+        open_assignments: status.open_tasks as u64,
         ledger_sequence: sequence(status.ledger_sequence)?,
         pending_deliveries: status.pending_deliveries as u64,
         latest_pending_delivery: status.latest_pending_delivery.map(wire_pending).into(),
@@ -110,9 +110,9 @@ async fn read_status(
             .latest_delivery_abandonment
             .map(wire_abandonment)
             .into(),
-        canceled_assignments: status.canceled_assignments as u64,
+        canceled_assignments: status.canceled_tasks as u64,
         latest_assignment_cancellation: status
-            .latest_assignment_cancellation
+            .latest_task_cancellation
             .map(wire_cancellation)
             .into(),
         delivery_receipts: status
@@ -162,7 +162,7 @@ fn timestamp_parts(millis: i64) -> (i64, i32) {
 fn wire_pending(notice: azami_application::DeliveryPendingNotice) -> DeliveryPendingNotice {
     DeliveryPendingNotice {
         delivery_id: notice.delivery.0,
-        assignment_id: notice.assignment.0,
+        assignment_id: notice.task.0,
         ..Default::default()
     }
 }
@@ -172,7 +172,7 @@ fn wire_abandonment(
 ) -> DeliveryAbandonmentNotice {
     DeliveryAbandonmentNotice {
         delivery_id: notice.delivery.0,
-        assignment_id: notice.assignment.0,
+        assignment_id: notice.task.0,
         reason: DeliveryAbandonmentReason::OperatorReportedUnknownOutcome.into(),
         detail: notice.detail,
         ..Default::default()
@@ -214,7 +214,7 @@ fn wire_deferral(notice: azami_application::DeliveryDeferralNotice) -> DeliveryD
     });
     DeliveryDeferralNotice {
         delivery_id: notice.delivery.0,
-        assignment_id: notice.assignment.0,
+        assignment_id: notice.task.0,
         reason: reason.into(),
         non_submission: non_submission.into(),
         ..Default::default()
@@ -222,10 +222,10 @@ fn wire_deferral(notice: azami_application::DeliveryDeferralNotice) -> DeliveryD
 }
 
 fn wire_cancellation(
-    notice: azami_application::AssignmentCancellation,
+    notice: azami_application::TaskCancellation,
 ) -> azami_protocol::azami::v1::AssignmentCancellation {
     azami_protocol::azami::v1::AssignmentCancellation {
-        assignment_id: notice.assignment.0,
+        assignment_id: notice.task.0,
         reason: notice.reason,
         ..Default::default()
     }
@@ -249,13 +249,11 @@ async fn read_inbox(
         .into_iter()
         .map(|entry| {
             let kind = match entry.kind {
-                azami_application::InboxKind::AssignmentIssued => InboxEntryKind::AssignmentIssued,
-                azami_application::InboxKind::AssignmentHandedOver => {
+                azami_application::InboxKind::TaskIssued => InboxEntryKind::AssignmentIssued,
+                azami_application::InboxKind::TaskHandedOver => {
                     InboxEntryKind::AssignmentHandedOver
                 }
-                azami_application::InboxKind::AssignmentCanceled => {
-                    InboxEntryKind::AssignmentCanceled
-                }
+                azami_application::InboxKind::TaskCanceled => InboxEntryKind::AssignmentCanceled,
                 azami_application::InboxKind::DeliveryDeferred => InboxEntryKind::DeliveryDeferred,
                 azami_application::InboxKind::DeliveryPending => InboxEntryKind::DeliveryPending,
                 azami_application::InboxKind::DeliveryAbandoned => {
@@ -264,7 +262,7 @@ async fn read_inbox(
             };
             Ok(InboxEntry {
                 sequence: sequence(entry.sequence)?,
-                assignment_id: entry.assignment.0,
+                assignment_id: entry.task.0,
                 kind: kind.into(),
                 command_id: entry.command_id,
                 summary: entry.summary,
@@ -273,10 +271,7 @@ async fn read_inbox(
                 delivery_deferral: entry.delivery_deferral.map(wire_deferral).into(),
                 pending_delivery: entry.pending_delivery.map(wire_pending).into(),
                 delivery_abandonment: entry.delivery_abandonment.map(wire_abandonment).into(),
-                assignment_cancellation: entry
-                    .assignment_cancellation
-                    .map(wire_cancellation)
-                    .into(),
+                assignment_cancellation: entry.task_cancellation.map(wire_cancellation).into(),
                 delivery_receipts: entry
                     .delivery_receipts
                     .into_iter()
@@ -300,7 +295,7 @@ async fn list_reports(
 ) -> ServiceResult<ListAssignmentReportsResponse> {
     let principal = principal_from_request_extensions(&ctx)?;
     let id = run_id(request.run_id)?;
-    let assignment = AssignmentId(request.assignment_id);
+    let task = TaskId(request.assignment_id);
     let after = if request.page_token.is_empty() {
         0
     } else {
@@ -310,7 +305,7 @@ async fn list_reports(
             .map_err(|_| ConnectError::invalid_argument("Invalid report page token"))?
     };
     let page = lifecycle
-        .read_assignment_reports(principal, &id, &assignment, after)
+        .read_task_reports(principal, &id, &task, after)
         .await
         .map_err(read_error)?;
     let limit = if request.page_size == 0 {
@@ -330,7 +325,7 @@ async fn list_reports(
             };
             let mut report = AssignmentReport {
                 report_id: entry.report.id.0,
-                assignment_id: assignment.0.clone(),
+                assignment_id: task.0.clone(),
                 member_id: entry.report.by.0,
                 kind: kind.into(),
                 body: entry.body,

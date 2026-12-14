@@ -2,7 +2,7 @@
 //!
 //! A Formation defines the Roles that organize a team. A Run is one execution
 //! of that Formation, with Members seated in Roles. The coordinator gives
-//! bounded Assignments to Members, receives their reports, and closes the work.
+//! bounded Tasks to Members, receives their reports, and closes the work.
 //! Persistence, transport, and terminal integration live in other crates.
 
 mod definition;
@@ -10,14 +10,14 @@ mod run;
 
 use serde::{Deserialize, Serialize};
 
-pub use definition::{AssignmentDefaults, FormationDefinition, FormationParseError, Role, RoleId};
+pub use definition::{FormationDefinition, FormationParseError, Role, RoleId, TaskDefaults};
 pub use run::{
-    AssignmentState, DeliveryDeferralReason, DeliveryHookEvidence, DeliveryId,
-    DeliveryInputAdmission, DeliveryInputBinding, DeliveryNativeRoute, DeliveryNonSubmission,
-    DeliveryNonSubmissionReason, DeliveryNonSubmissionReport, DeliveryReceiptRecord,
-    DeliveryReceiptSource, DeliveryReceiptStage, ReplayError, Report, ReportId, ReportKind, Run,
-    RunEvent, RunId, RunStart, RunTransition, SeatBinding, SeatingActor, SeatingChange,
-    SeatingError, SeatingPlanError, TransitionError,
+    DeliveryDeferralReason, DeliveryHookEvidence, DeliveryId, DeliveryInputAdmission,
+    DeliveryInputBinding, DeliveryNativeRoute, DeliveryNonSubmission, DeliveryNonSubmissionReason,
+    DeliveryNonSubmissionReport, DeliveryReceiptRecord, DeliveryReceiptSource,
+    DeliveryReceiptStage, ReplayError, Report, ReportId, ReportKind, Run, RunEvent, RunId,
+    RunStart, RunTransition, SeatBinding, SeatingActor, SeatingChange, SeatingError,
+    SeatingPlanError, TaskState, TransitionError,
 };
 
 /// Identifier of a formation.
@@ -30,21 +30,21 @@ pub struct MemberId(pub String);
 
 /// Identifier of an assignment.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct AssignmentId(pub String);
+pub struct TaskId(pub String);
 
 /// A bounded unit of work given to a Member.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Assignment {
-    pub id: AssignmentId,
+pub struct Task {
+    pub id: TaskId,
     pub member: MemberId,
     pub summary: String,
     /// Files the member may change. Empty means read-only work.
     pub touching: Vec<String>,
-    /// Conditions the coordinator checks before closing the Assignment.
+    /// Conditions the coordinator checks before closing the Task.
     pub acceptance: Vec<String>,
 }
 
-impl Assignment {
+impl Task {
     /// An assignment must say what done means.
     pub fn is_well_formed(&self) -> bool {
         !self.summary.trim().is_empty()
@@ -60,9 +60,9 @@ impl Assignment {
 mod tests {
     use super::*;
 
-    fn assignment(acceptance: Vec<String>) -> Assignment {
-        Assignment {
-            id: AssignmentId("asg_1".into()),
+    fn task(acceptance: Vec<String>) -> Task {
+        Task {
+            id: TaskId("asg_1".into()),
             member: MemberId("member_a".into()),
             summary: "Write the README".into(),
             touching: vec!["README.md".into()],
@@ -71,8 +71,8 @@ mod tests {
     }
 
     #[test]
-    fn assignment_without_acceptance_is_rejected() {
-        assert!(!assignment(vec![]).is_well_formed());
-        assert!(assignment(vec!["README renders".into()]).is_well_formed());
+    fn task_without_acceptance_is_rejected() {
+        assert!(!task(vec![]).is_well_formed());
+        assert!(task(vec!["README renders".into()]).is_well_formed());
     }
 }

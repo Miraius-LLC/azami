@@ -139,7 +139,7 @@ pub enum ClientError {
 
 /// Failure to cancel an Assignment, with the unresolved Delivery when supplied.
 #[derive(Debug, thiserror::Error)]
-pub enum CancelAssignmentError {
+pub enum CancelTaskError {
     #[error("Delivery {delivery_id} has unresolved input.")]
     UnresolvedInput { delivery_id: String },
     #[error(transparent)]
@@ -1404,7 +1404,7 @@ impl Client {
     }
 
     /// Record work for an assignee through the authenticated coordinator's session.
-    pub async fn create_assignment(
+    pub async fn create_task(
         &self,
         request: CreateAssignmentRequest,
     ) -> Result<CreateAssignmentResponse, ClientError> {
@@ -1423,10 +1423,10 @@ impl Client {
     }
 
     /// Cancel open work as its Run Operator or current coordinator.
-    pub async fn cancel_assignment(
+    pub async fn cancel_task(
         &self,
         request: CancelAssignmentRequest,
-    ) -> Result<CancelAssignmentResponse, CancelAssignmentError> {
+    ) -> Result<CancelAssignmentResponse, CancelTaskError> {
         self.formation_unary(
             ReplayPolicy::Mutation,
             None,
@@ -1437,9 +1437,7 @@ impl Client {
             {
                 Ok(response) => Ok(Ok(response.into_owned())),
                 Err(error) => match unresolved_delivery(&error) {
-                    Some(delivery_id) => {
-                        Ok(Err(CancelAssignmentError::UnresolvedInput { delivery_id }))
-                    }
+                    Some(delivery_id) => Ok(Err(CancelTaskError::UnresolvedInput { delivery_id })),
                     None => Err(error),
                 },
             },
@@ -1450,7 +1448,7 @@ impl Client {
     /// Accept a recorded result as the current coordinator.
     ///
     /// Recover an uncertain outcome with the original command ID and actor.
-    pub async fn close_assignment(
+    pub async fn close_task(
         &self,
         request: CloseAssignmentRequest,
     ) -> Result<CloseAssignmentResponse, ClientError> {
@@ -1659,7 +1657,7 @@ impl Client {
     }
 
     /// Read a page of Assignment reports through an authenticated connection.
-    pub async fn list_assignment_reports(
+    pub async fn list_task_reports(
         &self,
         request: ListAssignmentReportsRequest,
     ) -> Result<ListAssignmentReportsResponse, ClientError> {

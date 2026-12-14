@@ -16,13 +16,13 @@ pub struct Role {
     pub id: RoleId,
 }
 
-/// Default values for Assignments created in a Run.
+/// Default values for Tasks created in a Run.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct AssignmentDefaults {
+pub struct TaskDefaults {
     /// Files a Member may change. An empty list means read-only work.
     pub touching: Vec<String>,
-    /// Default acceptance criteria. An Assignment still needs criteria to close.
+    /// Default acceptance criteria. An Task still needs criteria to close.
     pub acceptance: Vec<String>,
 }
 
@@ -32,7 +32,8 @@ pub struct FormationDefinition {
     pub id: FormationId,
     pub coordinator: RoleId,
     pub roles: Vec<Role>,
-    pub assignment_defaults: AssignmentDefaults,
+    #[serde(rename = "assignment_defaults")]
+    pub task_defaults: TaskDefaults,
 }
 
 /// An invalid Formation definition and its one-based source location.
@@ -79,7 +80,7 @@ struct RawFormation {
     coordinator: Spanned<String>,
     roles: Vec<RawRole>,
     #[serde(default)]
-    assignment_defaults: AssignmentDefaults,
+    assignment_defaults: TaskDefaults,
 }
 
 #[derive(Deserialize)]
@@ -182,7 +183,7 @@ impl FormationDefinition {
                     id: RoleId(role.id.into_inner()),
                 })
                 .collect(),
-            assignment_defaults: raw.assignment_defaults,
+            task_defaults: raw.assignment_defaults,
         })
     }
 

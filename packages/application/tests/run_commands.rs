@@ -6,9 +6,9 @@ use azami_application::{
     SeatingCommand,
 };
 use azami_formation::{
-    Assignment, AssignmentId, DeliveryDeferralReason, DeliveryId, DeliveryInputBinding,
-    FormationDefinition, MemberId, ReportId, ReportKind, RoleId, RunEvent, RunId, RunStart,
-    RunTransition, SeatBinding, SeatingActor, SeatingChange, TransitionError,
+    DeliveryDeferralReason, DeliveryId, DeliveryInputBinding, FormationDefinition, MemberId,
+    ReportId, ReportKind, RoleId, RunEvent, RunId, RunStart, RunTransition, SeatBinding,
+    SeatingActor, SeatingChange, Task, TaskId, TransitionError,
 };
 use azami_storage::{LedgerActor, LedgerError, MigrationMode, NewLedgerEvent, Storage};
 
@@ -104,7 +104,7 @@ async fn fenced_assignment_retry_replaces_an_unadmitted_offer_once() {
         assert_eq!(status.pending_deliveries, 1);
         let pending = status.latest_pending_delivery.unwrap();
         assert_eq!(pending.delivery.0, "delivery:assign");
-        assert_eq!(pending.assignment.0, "task");
+        assert_eq!(pending.task.0, "task");
 
         let inbox = f
             .lifecycle
@@ -123,8 +123,8 @@ async fn fenced_assignment_retry_replaces_an_unadmitted_offer_once() {
     }
 
     let f = seated_run().await;
-    let assignment = Assignment {
-        id: AssignmentId("task".into()),
+    let task = Task {
+        id: TaskId("task".into()),
         member: MemberId("worker".into()),
         summary: "Check the fixture".into(),
         touching: vec![],
@@ -137,7 +137,7 @@ async fn fenced_assignment_retry_replaces_an_unadmitted_offer_once() {
     };
     let issued = f
         .lifecycle
-        .assign_with_fenced_delivery(&command, &f.leader, assignment.clone(), |_, old| {
+        .create_task_with_fenced_delivery(&command, &f.leader, task.clone(), |_, old| {
             assert_eq!(old, None);
             Ok(("old".into(), true))
         })
@@ -147,7 +147,7 @@ async fn fenced_assignment_retry_replaces_an_unadmitted_offer_once() {
 
     let replay = f
         .lifecycle
-        .assign_with_fenced_delivery(&command, &f.leader, assignment.clone(), |_, old| {
+        .create_task_with_fenced_delivery(&command, &f.leader, task.clone(), |_, old| {
             assert_eq!(old, Some("old"));
             Ok(("new".into(), true))
         })
@@ -157,7 +157,7 @@ async fn fenced_assignment_retry_replaces_an_unadmitted_offer_once() {
     assert_pending_notice(&f).await;
 
     f.lifecycle
-        .assign_with_fenced_delivery(&command, &f.leader, assignment, |_, old| {
+        .create_task_with_fenced_delivery(&command, &f.leader, task, |_, old| {
             assert_eq!(old, Some("new"));
             Err(DeliveryDeferralReason::WorkerUnavailable)
         })
@@ -188,18 +188,18 @@ async fn cancellation_reads_respect_assignment_ownership_and_inbox_cursors() {
         ("worker-task", "worker", "Work withdrawn"),
         ("lead-task", "leader", "Coordinator-only work withdrawn"),
     ] {
-        let assignment = AssignmentId(id.into());
+        let task = TaskId(id.into());
         let assigned = f
             .lifecycle
-            .assign_with_delivery(
+            .create_task_with_delivery(
                 &RunCommand {
                     run: &f.run,
                     command_id: id,
                     occurred_at: 2,
                 },
                 &f.leader,
-                Assignment {
-                    id: assignment.clone(),
+                Task {
+                    id: task.clone(),
                     member: MemberId(recipient.into()),
                     summary: "Check the fixture".into(),
                     touching: vec![],
@@ -210,14 +210,14 @@ async fn cancellation_reads_respect_assignment_ownership_and_inbox_cursors() {
             .await
             .unwrap();
         f.lifecycle
-            .cancel_assignment(
+            .cancel_task(
                 &RunCommand {
                     run: &f.run,
                     command_id: &format!("cancel-{id}"),
                     occurred_at: 3,
                 },
                 &f.leader,
-                assignment,
+                task,
                 reason.into(),
             )
             .await
@@ -232,14 +232,10 @@ async fn cancellation_reads_respect_assignment_ownership_and_inbox_cursors() {
             assert_eq!(page.entries.len(), 1);
             assert_eq!(
                 page.entries[0].kind,
-                azami_application::InboxKind::AssignmentCanceled
+                azami_application::InboxKind::TaskCanceled
             );
             assert_eq!(
-                page.entries[0]
-                    .assignment_cancellation
-                    .as_ref()
-                    .unwrap()
-                    .reason,
+                page.entries[0].task_cancellation.as_ref().unwrap().reason,
                 reason
             );
         }
@@ -251,11 +247,8 @@ async fn cancellation_reads_respect_assignment_ownership_and_inbox_cursors() {
         (&f.assignee, 1, "worker-task"),
     ] {
         let status = f.lifecycle.read_status(principal, &f.run).await.unwrap();
-        assert_eq!(status.canceled_assignments, count);
-        assert_eq!(
-            status.latest_assignment_cancellation.unwrap().assignment.0,
-            expected
-        );
+        assert_eq!(status.canceled_tasks, count);
+        assert_eq!(status.latest_task_cancellation.unwrap().task.0, expected);
     }
     let inbox = f
         .lifecycle
@@ -265,19 +258,15 @@ async fn cancellation_reads_respect_assignment_ownership_and_inbox_cursors() {
     assert_eq!(inbox.entries.len(), 2);
     assert_eq!(
         inbox.entries[0].kind,
-        azami_application::InboxKind::AssignmentIssued
+        azami_application::InboxKind::TaskIssued
     );
     assert_eq!(
-        inbox.entries[0]
-            .assignment_cancellation
-            .as_ref()
-            .unwrap()
-            .reason,
+        inbox.entries[0].task_cancellation.as_ref().unwrap().reason,
         "Work withdrawn"
     );
     assert_eq!(
         inbox.entries[1].kind,
-        azami_application::InboxKind::AssignmentCanceled
+        azami_application::InboxKind::TaskCanceled
     );
 
     let coordinator_inbox = f
@@ -288,10 +277,10 @@ async fn cancellation_reads_respect_assignment_ownership_and_inbox_cursors() {
     let cancellations: Vec<_> = coordinator_inbox
         .entries
         .iter()
-        .filter(|entry| entry.kind == azami_application::InboxKind::AssignmentCanceled)
+        .filter(|entry| entry.kind == azami_application::InboxKind::TaskCanceled)
         .map(|entry| {
-            let notice = entry.assignment_cancellation.as_ref().unwrap();
-            (notice.assignment.0.as_str(), notice.reason.as_str())
+            let notice = entry.task_cancellation.as_ref().unwrap();
+            (notice.task.0.as_str(), notice.reason.as_str())
         })
         .collect();
     assert_eq!(
@@ -306,7 +295,7 @@ async fn cancellation_reads_respect_assignment_ownership_and_inbox_cursors() {
 #[tokio::test]
 async fn cancellation_after_handover_is_visible_to_the_successor() {
     let f = seated_run().await;
-    let task = AssignmentId("transferred-task".into());
+    let task = TaskId("transferred-task".into());
     let recipient = MemberId("worker".into());
     let successor = MemberId("successor".into());
     let role = RoleId("contributor".into());
@@ -322,10 +311,10 @@ async fn cancellation_after_handover_is_visible_to_the_successor() {
     };
     let issued = f
         .lifecycle
-        .assign_with_delivery(
+        .create_task_with_delivery(
             &command("issue-transfer", 2),
             &f.leader,
-            Assignment {
+            Task {
                 id: task.clone(),
                 member: recipient.clone(),
                 summary: "Review the example".into(),
@@ -341,7 +330,7 @@ async fn cancellation_after_handover_is_visible_to_the_successor() {
         outgoing: recipient.clone(),
         successor: successor.clone(),
         binding: binding.clone(),
-        assignments: vec![task.clone()],
+        tasks: vec![task.clone()],
     }];
     let handed_over = f
         .lifecycle
@@ -357,7 +346,7 @@ async fn cancellation_after_handover_is_visible_to_the_successor() {
         .unwrap();
     let reason = "The example was withdrawn";
     f.lifecycle
-        .cancel_assignment(
+        .cancel_task(
             &command("cancel-transfer", 4),
             &f.leader,
             task.clone(),
@@ -379,15 +368,12 @@ async fn cancellation_after_handover_is_visible_to_the_successor() {
         .unwrap();
     assert_eq!(inbox.entries.len(), 2);
     for (entry, kind) in inbox.entries.iter().zip([
-        azami_application::InboxKind::AssignmentHandedOver,
-        azami_application::InboxKind::AssignmentCanceled,
+        azami_application::InboxKind::TaskHandedOver,
+        azami_application::InboxKind::TaskCanceled,
     ]) {
         assert_eq!(entry.kind, kind);
-        assert_eq!(entry.assignment, task);
-        assert_eq!(
-            entry.assignment_cancellation.as_ref().unwrap().reason,
-            reason
-        );
+        assert_eq!(entry.task, task);
+        assert_eq!(entry.task_cancellation.as_ref().unwrap().reason, reason);
     }
     let after = *handed_over.sequences.last().unwrap();
     let update = f
@@ -414,8 +400,8 @@ async fn cancellation_after_handover_is_visible_to_the_successor() {
 #[tokio::test]
 async fn legacy_reservation_replays_without_reoffering() {
     let f = seated_run().await;
-    let assignment = Assignment {
-        id: AssignmentId("task".into()),
+    let task = Task {
+        id: TaskId("task".into()),
         member: MemberId("worker".into()),
         summary: "Check the fixture".into(),
         touching: vec![],
@@ -428,17 +414,12 @@ async fn legacy_reservation_replays_without_reoffering() {
     };
     let original = f
         .lifecycle
-        .assign_with_delivery(
-            &command,
-            &f.leader,
-            assignment.clone(),
-            |_| Ok("old".into()),
-        )
+        .create_task_with_delivery(&command, &f.leader, task.clone(), |_| Ok("old".into()))
         .await
         .unwrap();
     let replay = f
         .lifecycle
-        .assign_with_fenced_delivery(&command, &f.leader, assignment, |_, _| {
+        .create_task_with_fenced_delivery(&command, &f.leader, task, |_, _| {
             panic!("a legacy reservation cannot prove that input was fenced")
         })
         .await
@@ -482,8 +463,8 @@ async fn fenced_reoffer_and_old_admission_are_serialized_in_both_orders() {
             directory.path().join("ledger.db").display()
         ))
         .await;
-        let assignment = Assignment {
-            id: AssignmentId("task".into()),
+        let task = Task {
+            id: TaskId("task".into()),
             member: MemberId("worker".into()),
             summary: "Check the fixture".into(),
             touching: vec![],
@@ -495,7 +476,7 @@ async fn fenced_reoffer_and_old_admission_are_serialized_in_both_orders() {
             occurred_at: 2,
         };
         f.lifecycle
-            .assign_with_fenced_delivery(&command, &f.leader, assignment, |_, previous| {
+            .create_task_with_fenced_delivery(&command, &f.leader, task, |_, previous| {
                 assert_eq!(previous, None);
                 Ok(("old".into(), true))
             })
@@ -563,7 +544,7 @@ async fn fenced_reoffer_and_old_admission_are_serialized_in_both_orders() {
                     .await
             });
             locked.await.unwrap();
-            let mut reoffer = Box::pin(f.storage.append_assignment_fenced_delivery(
+            let mut reoffer = Box::pin(f.storage.append_task_fenced_delivery(
                 &original,
                 caller,
                 |_, _| panic!("a committed admission must prevent reservation"),
@@ -577,7 +558,7 @@ async fn fenced_reoffer_and_old_admission_are_serialized_in_both_orders() {
             let mut entered = Some(entered);
             let reoffered = tokio::spawn(async move {
                 storage
-                    .append_assignment_fenced_delivery(&original, &caller, move |_, previous| {
+                    .append_task_fenced_delivery(&original, &caller, move |_, previous| {
                         assert_eq!(previous, Some("old"));
                         entered.take().unwrap().send(()).unwrap();
                         resume.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -719,8 +700,8 @@ async fn fenced_reoffer_and_old_admission_are_serialized_in_both_orders() {
 #[tokio::test]
 async fn assignment_dispatch_and_deferral_replay_as_one_command() {
     let fixture = seated_run().await;
-    let assignment = |id: &str| Assignment {
-        id: AssignmentId(id.into()),
+    let task = |id: &str| Task {
+        id: TaskId(id.into()),
         member: MemberId("worker".into()),
         summary: "Check the example".into(),
         touching: vec![],
@@ -733,21 +714,18 @@ async fn assignment_dispatch_and_deferral_replay_as_one_command() {
     };
     fixture
         .lifecycle
-        .assign(
+        .create_task(
             &command("offer-deferred:assign"),
             &fixture.leader,
-            assignment("prior"),
+            task("prior"),
         )
         .await
         .unwrap();
     let issued = fixture
         .lifecycle
-        .assign_with_delivery(
-            &command("assign"),
-            &fixture.leader,
-            assignment("task"),
-            |_| Err(DeliveryDeferralReason::WorkerUnavailable),
-        )
+        .create_task_with_delivery(&command("assign"), &fixture.leader, task("task"), |_| {
+            Err(DeliveryDeferralReason::WorkerUnavailable)
+        })
         .await
         .unwrap();
     assert_eq!(issued.sequences.len(), 3);
@@ -766,24 +744,21 @@ async fn assignment_dispatch_and_deferral_replay_as_one_command() {
 
     let replayed = fixture
         .lifecycle
-        .assign_with_delivery(
-            &command("assign"),
-            &fixture.leader,
-            assignment("task"),
-            |_| panic!("must not reserve again"),
-        )
+        .create_task_with_delivery(&command("assign"), &fixture.leader, task("task"), |_| {
+            panic!("must not reserve again")
+        })
         .await
         .unwrap();
     assert_eq!(replayed, issued);
 
-    let changed = Assignment {
+    let changed = Task {
         member: MemberId("absent".into()),
-        ..assignment("task")
+        ..task("task")
     };
     assert!(matches!(
         fixture
             .lifecycle
-            .assign_with_delivery(
+            .create_task_with_delivery(
                 &command("new"),
                 &fixture.leader,
                 changed.clone(),
@@ -797,7 +772,7 @@ async fn assignment_dispatch_and_deferral_replay_as_one_command() {
     assert!(matches!(
         fixture
             .lifecycle
-            .assign_with_delivery(&command("assign"), &fixture.leader, changed, |_| panic!(
+            .create_task_with_delivery(&command("assign"), &fixture.leader, changed, |_| panic!(
                 "must not reserve conflicting input"
             ),)
             .await,
@@ -808,21 +783,21 @@ async fn assignment_dispatch_and_deferral_replay_as_one_command() {
 #[tokio::test]
 async fn only_the_reserved_worker_generation_can_defer_an_offer() {
     let fixture = seated_run().await;
-    let assignment = Assignment {
-        id: AssignmentId("task".into()),
+    let task = Task {
+        id: TaskId("task".into()),
         member: MemberId("worker".into()),
         summary: "Check the example".into(),
         touching: vec![],
         acceptance: vec!["The example runs".into()],
     };
-    let assign = RunCommand {
+    let create_task = RunCommand {
         run: &fixture.run,
         command_id: "assign",
         occurred_at: 2,
     };
     fixture
         .lifecycle
-        .assign_with_delivery(&assign, &fixture.leader, assignment, |binding| {
+        .create_task_with_delivery(&create_task, &fixture.leader, task, |binding| {
             assert_eq!(binding.pane_id, "pane-worker");
             assert_eq!(binding.session_id, "session-worker");
             Ok("first-generation".into())
@@ -859,11 +834,11 @@ async fn only_the_reserved_worker_generation_can_defer_an_offer() {
     };
     fixture
         .lifecycle
-        .assign(
+        .create_task(
             &colliding_command,
             &fixture.leader,
-            Assignment {
-                id: AssignmentId("another-task".into()),
+            Task {
+                id: TaskId("another-task".into()),
                 member: MemberId("worker".into()),
                 summary: "Check the other example".into(),
                 touching: vec![],
@@ -952,13 +927,13 @@ async fn assigns_and_reports_only_for_the_authorized_current_member() {
     else {
         panic!("the assignee is a Member");
     };
-    let assign = RunCommand {
+    let create_task = RunCommand {
         run: &run,
         command_id: "assign",
         occurred_at: 2,
     };
-    let assignment = Assignment {
-        id: AssignmentId("task".into()),
+    let task = Task {
+        id: TaskId("task".into()),
         member: member.clone(),
         summary: "Check the example".into(),
         touching: vec![],
@@ -966,7 +941,9 @@ async fn assigns_and_reports_only_for_the_authorized_current_member() {
     };
     for caller in [&assignee, &stale_leader, &RunPrincipal::Worker] {
         assert!(matches!(
-            lifecycle.assign(&assign, caller, assignment.clone()).await,
+            lifecycle
+                .create_task(&create_task, caller, task.clone())
+                .await,
             Err(RunCommandError::Authorization(
                 RunAuthorizationError::Denied
             ))
@@ -978,12 +955,12 @@ async fn assigns_and_reports_only_for_the_authorized_current_member() {
     );
 
     let assigned = lifecycle
-        .assign(&assign, &leader, assignment.clone())
+        .create_task(&create_task, &leader, task.clone())
         .await
         .unwrap();
     assert_eq!(
         lifecycle
-            .assign(&assign, &leader, assignment.clone())
+            .create_task(&create_task, &leader, task.clone())
             .await
             .unwrap(),
         assigned,
@@ -997,9 +974,7 @@ async fn assigns_and_reports_only_for_the_authorized_current_member() {
     let operator = RunPrincipal::deployment_operator();
     for caller in [&assignee, &stale_leader, &operator, &RunPrincipal::Worker] {
         assert!(matches!(
-            lifecycle
-                .close_assignment(&close, caller, &assignment.id)
-                .await,
+            lifecycle.close_task(&close, caller, &task.id).await,
             Err(RunCommandError::Authorization(
                 RunAuthorizationError::Denied
             ))
@@ -1011,18 +986,14 @@ async fn assigns_and_reports_only_for_the_authorized_current_member() {
         ..close
     };
     assert!(matches!(
-        lifecycle
-            .close_assignment(&wrong_run, &leader, &assignment.id)
-            .await,
+        lifecycle.close_task(&wrong_run, &leader, &task.id).await,
         Err(RunCommandError::Authorization(
             RunAuthorizationError::Denied
         ))
     ));
     assert!(matches!(
-        lifecycle
-            .close_assignment(&close, &leader, &assignment.id)
-            .await,
-        Err(RunCommandError::Ledger(LedgerError::AssignmentClosure(
+        lifecycle.close_task(&close, &leader, &task.id).await,
+        Err(RunCommandError::Ledger(LedgerError::TaskClosure(
             azami_formation::TransitionError::ResultRequired
         )))
     ));
@@ -1034,17 +1005,15 @@ async fn assigns_and_reports_only_for_the_authorized_current_member() {
                 run: &run,
             },
             &assignee,
-            &assignment.id,
+            &task.id,
             ReportId("progress".into()),
             ReportKind::Progress,
         )
         .await
         .unwrap();
     assert!(matches!(
-        lifecycle
-            .close_assignment(&close, &leader, &assignment.id)
-            .await,
-        Err(RunCommandError::Ledger(LedgerError::AssignmentClosure(
+        lifecycle.close_task(&close, &leader, &task.id).await,
+        Err(RunCommandError::Ledger(LedgerError::TaskClosure(
             azami_formation::TransitionError::ResultRequired
         )))
     ));
@@ -1060,7 +1029,7 @@ async fn assigns_and_reports_only_for_the_authorized_current_member() {
             .report(
                 &report,
                 &leader,
-                &assignment.id,
+                &task.id,
                 report_id.clone(),
                 ReportKind::Result
             )
@@ -1073,7 +1042,7 @@ async fn assigns_and_reports_only_for_the_authorized_current_member() {
         .report(
             &report,
             &assignee,
-            &assignment.id,
+            &task.id,
             report_id.clone(),
             ReportKind::Result,
         )
@@ -1084,7 +1053,7 @@ async fn assigns_and_reports_only_for_the_authorized_current_member() {
             .report(
                 &report,
                 &assignee,
-                &assignment.id,
+                &task.id,
                 report_id.clone(),
                 ReportKind::Result
             )
@@ -1099,7 +1068,7 @@ async fn assigns_and_reports_only_for_the_authorized_current_member() {
     };
     assert!(matches!(
         lifecycle.end(&end, &leader).await,
-        Err(RunCommandError::Ledger(LedgerError::RunHasOpenAssignments))
+        Err(RunCommandError::Ledger(LedgerError::RunHasOpenTasks))
     ));
     let events = storage.read_run_events(&run).await.unwrap();
     assert_eq!(events.len(), initial_event_count + 3);
@@ -1111,38 +1080,30 @@ async fn assigns_and_reports_only_for_the_authorized_current_member() {
     );
 
     let settled = lifecycle
-        .close_assignment(&close, &leader, &assignment.id)
+        .close_task(&close, &leader, &task.id)
         .await
         .unwrap();
-    assert!(
-        settled
-            .projection
-            .assignment(&assignment.id)
-            .unwrap()
-            .is_closed()
-    );
+    assert!(settled.projection.task(&task.id).unwrap().is_closed());
     let retry = RunCommand {
         occurred_at: 6,
         ..close
     };
     assert_eq!(
         lifecycle
-            .close_assignment(&retry, &leader, &assignment.id)
+            .close_task(&retry, &leader, &task.id)
             .await
             .unwrap(),
         settled
     );
     assert!(matches!(
-        lifecycle
-            .close_assignment(&retry, &assignee, &assignment.id)
-            .await,
+        lifecycle.close_task(&retry, &assignee, &task.id).await,
         Err(RunCommandError::Authorization(
             RunAuthorizationError::Denied
         ))
     ));
     assert!(matches!(
         lifecycle
-            .close_assignment(&retry, &leader, &AssignmentId("different".into()))
+            .close_task(&retry, &leader, &TaskId("different".into()))
             .await,
         Err(RunCommandError::Ledger(LedgerError::CommandConflict))
     ));
@@ -1150,14 +1111,12 @@ async fn assigns_and_reports_only_for_the_authorized_current_member() {
         command_id: "new-close",
         ..retry
     };
-    let rejected = lifecycle
-        .close_assignment(&new_close, &leader, &assignment.id)
-        .await;
+    let rejected = lifecycle.close_task(&new_close, &leader, &task.id).await;
     assert!(
         matches!(
             rejected,
-            Err(RunCommandError::Ledger(LedgerError::AssignmentClosure(
-                TransitionError::AssignmentClosed
+            Err(RunCommandError::Ledger(LedgerError::TaskClosure(
+                TransitionError::TaskClosed
             )))
         ),
         "expected the already-closed rejection after a command ID conflict, got {rejected:?}"
@@ -1181,21 +1140,21 @@ async fn assigns_and_reports_only_for_the_authorized_current_member() {
     lifecycle.end(&end, &leader).await.unwrap();
     for command in [&retry, &new_close] {
         assert!(matches!(
-            lifecycle
-                .close_assignment(command, &leader, &assignment.id)
-                .await,
+            lifecycle.close_task(command, &leader, &task.id).await,
             Err(RunCommandError::Authorization(
                 RunAuthorizationError::RunEnded
             ))
         ));
     }
     let ended_history = storage.read_run_events(&run).await.unwrap();
-    let assign_retry = lifecycle.assign(&assign, &leader, assignment.clone()).await;
+    let assign_retry = lifecycle
+        .create_task(&create_task, &leader, task.clone())
+        .await;
     let report_retry = lifecycle
         .report(
             &report,
             &assignee,
-            &assignment.id,
+            &task.id,
             report_id.clone(),
             ReportKind::Result,
         )
@@ -1213,7 +1172,7 @@ async fn assigns_and_reports_only_for_the_authorized_current_member() {
         .report(
             &report,
             &assignee,
-            &assignment.id,
+            &task.id,
             ReportId("different-result".into()),
             ReportKind::Result,
         )
@@ -1224,10 +1183,10 @@ async fn assigns_and_reports_only_for_the_authorized_current_member() {
     ));
     let new_assign = RunCommand {
         command_id: "new-assign",
-        ..assign
+        ..create_task
     };
     assert!(matches!(
-        lifecycle.assign(&new_assign, &leader, assignment).await,
+        lifecycle.create_task(&new_assign, &leader, task).await,
         Err(RunCommandError::Authorization(
             RunAuthorizationError::RunEnded
         ))
@@ -1354,22 +1313,22 @@ async fn receipts_replay_once_and_keep_hook_proof_separate_from_pane_handoff() {
     else {
         panic!("the assignee is a Member");
     };
-    let assignment = Assignment {
-        id: AssignmentId("task".into()),
+    let task = Task {
+        id: TaskId("task".into()),
         member: member.clone(),
         summary: "Check the example".into(),
         touching: vec![],
         acceptance: vec!["The example runs".into()],
     };
     f.lifecycle
-        .assign(
+        .create_task(
             &RunCommand {
                 run: &f.run,
                 command_id: "assign",
                 occurred_at: 2,
             },
             &f.leader,
-            assignment.clone(),
+            task.clone(),
         )
         .await
         .unwrap();
@@ -1387,7 +1346,7 @@ async fn receipts_replay_once_and_keep_hook_proof_separate_from_pane_handoff() {
                 run: f.run.clone(),
                 transition: RunTransition::RegisterDelivery {
                     delivery: delivery.clone(),
-                    assignment: assignment.id,
+                    task: task.id,
                     destination: binding.clone(),
                 },
             },
@@ -1511,10 +1470,10 @@ async fn receipts_replay_once_and_keep_hook_proof_separate_from_pane_handoff() {
     );
 }
 
-async fn reserved_delivery_with_result() -> (Fixture, AssignmentId, DeliveryId, String) {
+async fn reserved_delivery_with_result() -> (Fixture, TaskId, DeliveryId, String) {
     let f = seated_run().await;
-    let assignment = Assignment {
-        id: AssignmentId("input-task".into()),
+    let task = Task {
+        id: TaskId("input-task".into()),
         member: MemberId("worker".into()),
         summary: "Run the example".into(),
         touching: vec![],
@@ -1526,12 +1485,9 @@ async fn reserved_delivery_with_result() -> (Fixture, AssignmentId, DeliveryId, 
         occurred_at: 2,
     };
     f.lifecycle
-        .assign_with_delivery(
-            &command("issue-input"),
-            &f.leader,
-            assignment.clone(),
-            |_| Ok("generation".into()),
-        )
+        .create_task_with_delivery(&command("issue-input"), &f.leader, task.clone(), |_| {
+            Ok("generation".into())
+        })
         .await
         .unwrap();
     let delivery = DeliveryId("delivery:issue-input".into());
@@ -1556,25 +1512,25 @@ async fn reserved_delivery_with_result() -> (Fixture, AssignmentId, DeliveryId, 
         .report(
             &command("input-result"),
             &f.assignee,
-            &assignment.id,
+            &task.id,
             ReportId("result".into()),
             ReportKind::Result,
         )
         .await
         .unwrap();
-    (f, assignment.id, delivery, binding)
+    (f, task.id, delivery, binding)
 }
 
 #[tokio::test]
 async fn a_closed_assignment_cannot_admit_its_reserved_delivery() {
-    let (f, assignment, delivery, binding) = reserved_delivery_with_result().await;
+    let (f, task, delivery, binding) = reserved_delivery_with_result().await;
     let command = |command_id| RunCommand {
         run: &f.run,
         command_id,
         occurred_at: 3,
     };
     f.lifecycle
-        .close_assignment(&command("close-input"), &f.leader, &assignment)
+        .close_task(&command("close-input"), &f.leader, &task)
         .await
         .unwrap();
     assert!(matches!(
@@ -1591,15 +1547,13 @@ async fn a_closed_assignment_cannot_admit_its_reserved_delivery() {
                 || Ok(()),
             )
             .await,
-        Err(LedgerError::DeliveryTransition(
-            TransitionError::AssignmentClosed
-        ))
+        Err(LedgerError::DeliveryTransition(TransitionError::TaskClosed))
     ));
 }
 
 #[tokio::test]
 async fn one_admission_blocks_closure_and_end_until_receipt() {
-    let (f, assignment, delivery, bind) = reserved_delivery_with_result().await;
+    let (f, task, delivery, bind) = reserved_delivery_with_result().await;
     let command = |command_id| RunCommand {
         run: &f.run,
         command_id,
@@ -1650,7 +1604,7 @@ async fn one_admission_blocks_closure_and_end_until_receipt() {
     ));
     for error in [
         f.lifecycle
-            .close_assignment(&command("close"), &f.leader, &assignment)
+            .close_task(&command("close"), &f.leader, &task)
             .await
             .unwrap_err(),
         f.lifecycle
@@ -1693,7 +1647,7 @@ async fn one_admission_blocks_closure_and_end_until_receipt() {
         .await
         .unwrap();
     f.lifecycle
-        .close_assignment(&command("close"), &f.leader, &assignment)
+        .close_task(&command("close"), &f.leader, &task)
         .await
         .unwrap();
     f.lifecycle.end(&command("end"), &f.leader).await.unwrap();
@@ -1727,11 +1681,11 @@ async fn end_identifies_the_unresolved_delivery_even_when_a_newer_offer_is_pendi
         occurred_at: 4,
     };
     f.lifecycle
-        .assign_with_delivery(
+        .create_task_with_delivery(
             &command("later-offer"),
             &f.leader,
-            Assignment {
-                id: AssignmentId("later-assignment".into()),
+            Task {
+                id: TaskId("later-assignment".into()),
                 member: MemberId("worker".into()),
                 summary: "A later offer".into(),
                 touching: vec![],
@@ -1910,7 +1864,7 @@ async fn an_expired_offer_can_be_deferred_without_an_input_admission() {
 
 #[tokio::test]
 async fn verified_non_submission_defers_once_and_releases_closure() {
-    let (f, assignment, delivery, bind) = reserved_delivery_with_result().await;
+    let (f, task, delivery, bind) = reserved_delivery_with_result().await;
     let admission = f
         .storage
         .append_delivery_input_admission(
@@ -1982,7 +1936,7 @@ async fn verified_non_submission_defers_once_and_releases_closure() {
     }
     assert!(matches!(
         f.lifecycle
-            .close_assignment(&command("close"), &f.leader, &assignment)
+            .close_task(&command("close"), &f.leader, &task)
             .await,
         Err(RunCommandError::Ledger(LedgerError::DeliveryTransition(
             TransitionError::DeliveryInputUnresolved { .. }
@@ -2029,7 +1983,7 @@ async fn verified_non_submission_defers_once_and_releases_closure() {
     assert_eq!(notice.reason, reason);
     assert_eq!(notice.non_submission, Some(details));
     f.lifecycle
-        .close_assignment(&command("close"), &f.leader, &assignment)
+        .close_task(&command("close"), &f.leader, &task)
         .await
         .unwrap();
     f.lifecycle.end(&command("end"), &f.leader).await.unwrap();
@@ -2043,7 +1997,7 @@ async fn verified_non_submission_defers_once_and_releases_closure() {
 
 #[tokio::test]
 async fn late_evidence_is_read_only_and_does_not_change_command_replays() {
-    let (f, assignment, delivery, bind) = reserved_delivery_with_result().await;
+    let (f, task, delivery, bind) = reserved_delivery_with_result().await;
     let command = |command_id| RunCommand {
         run: &f.run,
         command_id,
@@ -2065,16 +2019,16 @@ async fn late_evidence_is_read_only_and_does_not_change_command_replays() {
         ))
     ));
     f.lifecycle
-        .close_assignment(&command("close"), &f.leader, &assignment)
+        .close_task(&command("close"), &f.leader, &task)
         .await
         .unwrap();
-    let canceled = AssignmentId("canceled-work".into());
+    let canceled = TaskId("canceled-work".into());
     let cancellation_reason = "The remaining work was withdrawn";
     f.lifecycle
-        .assign_with_delivery(
+        .create_task_with_delivery(
             &command("issue-canceled-work"),
             &f.leader,
-            Assignment {
+            Task {
                 id: canceled.clone(),
                 member: MemberId("worker".into()),
                 summary: "Review the remaining work".into(),
@@ -2086,7 +2040,7 @@ async fn late_evidence_is_read_only_and_does_not_change_command_replays() {
         .await
         .unwrap();
     f.lifecycle
-        .cancel_assignment(
+        .cancel_task(
             &command("cancel-work"),
             &f.leader,
             canceled.clone(),
@@ -2130,18 +2084,18 @@ async fn late_evidence_is_read_only_and_does_not_change_command_replays() {
         .report(
             &command("input-result"),
             &f.assignee,
-            &assignment,
+            &task,
             ReportId("result".into()),
             ReportKind::Result,
         )
         .await
         .unwrap();
     f.lifecycle
-        .assign_with_delivery(
+        .create_task_with_delivery(
             &command("issue-input"),
             &f.leader,
-            Assignment {
-                id: assignment.clone(),
+            Task {
+                id: task.clone(),
                 member: MemberId("worker".into()),
                 summary: "Run the example".into(),
                 touching: vec![],
@@ -2159,13 +2113,13 @@ async fn late_evidence_is_read_only_and_does_not_change_command_replays() {
         assert!(status.delivery_receipts[0].receipt.after_run_end);
     }
     let status = f.lifecycle.read_status(&operator, &f.run).await.unwrap();
-    assert_eq!(status.canceled_assignments, 1);
-    let notice = status.latest_assignment_cancellation.unwrap();
-    assert_eq!(notice.assignment, canceled);
+    assert_eq!(status.canceled_tasks, 1);
+    let notice = status.latest_task_cancellation.unwrap();
+    assert_eq!(notice.task, canceled);
     assert_eq!(notice.reason, cancellation_reason);
     let status = f.lifecycle.read_status(&f.leader, &f.run).await.unwrap();
-    assert_eq!(status.canceled_assignments, 0);
-    assert!(status.latest_assignment_cancellation.is_none());
+    assert_eq!(status.canceled_tasks, 0);
+    assert!(status.latest_task_cancellation.is_none());
 
     assert!(f.lifecycle.read_status(&f.assignee, &f.run).await.is_err());
     assert!(
