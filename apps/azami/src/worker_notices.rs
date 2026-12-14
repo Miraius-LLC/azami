@@ -83,25 +83,39 @@ impl<W: NoticeSink> WorkerNotices<W> {
 
     /// Transport always polls first. Output is a separate cancellable future;
     /// neither a blocked terminal nor shutdown requires joining a writer thread.
-    pub(crate) async fn run<T>(&self, work: impl Future<Output = T>) -> T {
-        if !self.enabled {
-            return work.await;
-        }
-        let result = tokio::select! {
-            biased;
-            result = work => result,
-            never = self.recoveries() => match never {},
-            never = self.output() => match never {},
+    #[cfg(test)]
+    async fn run<T>(&self, work: impl Future<Output = T>) -> T {
+        self.run_until_complete(work).await.0
+    }
+
+    pub(crate) async fn run_until_complete<T>(
+        &self,
+        work: impl Future<Output = T>,
+    ) -> (T, std::time::Instant) {
+        let result = if self.enabled {
+            tokio::select! {
+                biased;
+                result = work => result,
+                never = self.recoveries() => match never {},
+                never = self.output() => match never {},
+            }
+        } else {
+            work.await
         };
-        // Only the stopping notice may survive transport completion. No late
-        // connected/recovered output can escape this bounded shutdown phase.
+        let completed = std::time::Instant::now();
+        let deadline = completed + crate::worker_output::EXIT_BUDGET;
+        #[cfg(all(test, unix))]
+        crate::worker_output::process_tests::mark_at("transport-cleaned", completed);
+        // Only the stopping notice may survive transport completion.
         let pending = self.pending.take();
         if self.stopping.get()
             && let Some(notice) = pending
         {
-            let _ = tokio::time::timeout(STOP_NOTICE_BUDGET, self.write(notice)).await;
+            let budget = STOP_NOTICE_BUDGET
+                .min(deadline.saturating_duration_since(std::time::Instant::now()));
+            let _ = tokio::time::timeout(budget, self.write(notice)).await;
         }
-        result
+        (result, deadline)
     }
 
     async fn write(&self, notice: WorkerNotice) {

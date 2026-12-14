@@ -3,12 +3,13 @@
 use std::{
     ffi::OsString,
     fs::{File, OpenOptions, TryLockError},
-    io::{self, Write},
+    io::{self, Read as _, Write},
     path::{Path, PathBuf},
 };
 
 use azami_i18n::MessageValue;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::{
     Failure, HOOK_RECEIPT_COMMAND, Language, SuccessReport, catalog, quote_shell_word, write_json,
@@ -17,6 +18,76 @@ use crate::{
 const LEGACY_COMMAND: &str = "azami hook-receipt";
 const COMMAND_TAIL: &str = " hook-receipt >/dev/null 2>&1 || :";
 const OWNERSHIP_MARKER: &str = " # azami-delivery-receipt:v1";
+
+struct ReleaseExecutable<'a> {
+    homebrew_prefix: &'a str,
+    version: &'a str,
+    size: u64,
+    sha256: &'a str,
+}
+
+// Hashes of the extracted azami executable, not the archive. The v0.0.2
+// macOS and Linux archives were verified against the official release workflow
+// attestation before extraction: https://github.com/Miraius-LLC/azami/releases/tag/v0.0.2
+const RELEASE_EXECUTABLES: &[ReleaseExecutable<'static>] = &[
+    ReleaseExecutable {
+        homebrew_prefix: "/opt/homebrew",
+        version: "0.0.2",
+        size: 19_548_528,
+        sha256: "82bac67de8bd598869d2290e0b63366716eca6335e6095450aee0d7a0f55ef07",
+    },
+    ReleaseExecutable {
+        homebrew_prefix: "/home/linuxbrew/.linuxbrew",
+        version: "0.0.2",
+        size: 23_793_216,
+        sha256: "acca8b36e3de7ceaaf136e4e72c06896e95cece021a30f1338ca5930e146b656",
+    },
+];
+
+fn matches_homebrew_release(path: &Path, release: &ReleaseExecutable<'_>) -> Option<()> {
+    let prefix = Path::new(release.homebrew_prefix);
+    // Check the recorded path before resolving links. A user-managed alias
+    // can resolve to the same keg without being Homebrew's public entry.
+    if path.as_os_str() != prefix.join("bin/azami").as_os_str() {
+        return None;
+    }
+    let keg_entry = prefix
+        .canonicalize()
+        .ok()?
+        .join("Cellar/azami")
+        .join(release.version)
+        .join("bin/azami");
+    if path.canonicalize().ok()? != keg_entry {
+        return None;
+    }
+    let metadata = keg_entry.symlink_metadata().ok()?;
+    if !metadata.is_file() || metadata.len() != release.size {
+        return None;
+    }
+    let file = File::open(keg_entry).ok()?;
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || metadata.len() != release.size {
+        return None;
+    }
+    let mut hash = Sha256::new();
+    // The extra byte detects a file that grew during the read.
+    let limit = release.size.checked_add(1)?;
+    let mut reader = file.take(limit);
+    let mut buffer = [0; 8192];
+    loop {
+        let count = reader.read(&mut buffer).ok()?;
+        if count == 0 {
+            break;
+        }
+        hash.update(&buffer[..count]);
+    }
+    (limit - reader.limit() == release.size && digest_hex(&hash.finalize()) == release.sha256)
+        .then_some(())
+}
+
+fn digest_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
 
 pub(super) fn receipt_hook_command(executable: &Path) -> Result<String, Failure> {
     let executable = quote_path(executable)?;
@@ -124,6 +195,7 @@ fn hook_ownership(
     command: &str,
     expected: &str,
     executable: Option<&Path>,
+    releases: &[ReleaseExecutable<'_>],
 ) -> Result<HookOwnership, InvalidSettings> {
     if command == LEGACY_COMMAND || command == expected {
         return Ok(HookOwnership::Managed);
@@ -133,15 +205,24 @@ fn hook_ownership(
     if let Some((path, tail)) = read_quoted_path(candidate)
         && (tail == COMMAND_TAIL || is_codex_hook_command(candidate))
     {
-        // Reconstruct only forms made with a known entry for this executable.
-        // Other paths or routing arguments have no independent ownership proof.
         if let Some((entry, expected_tail)) = read_quoted_path(expected)
-            && (path == entry || executable == Some(path.as_path()))
             && let Ok(quoted) = quote_path(&path)
         {
             let generic = format!("{quoted}{COMMAND_TAIL}");
             let routed = format!("{quoted}{expected_tail}");
-            if candidate == generic || (marked.is_some() && command == routed) {
+            let exact_generated_shape =
+                candidate == generic || (marked.is_some() && command == routed);
+            // A prior release needs both its package-managed entry and its
+            // verified bytes. A copied binary or alias is not evidence of
+            // where Azami originally wrote the hook.
+            if exact_generated_shape
+                && (path == entry
+                    || executable == Some(path.as_path())
+                    || (marked.is_some()
+                        && releases
+                            .iter()
+                            .any(|release| matches_homebrew_release(&path, release).is_some())))
+            {
                 return Ok(HookOwnership::Managed);
             }
         }
@@ -206,6 +287,7 @@ fn edit(
     mut settings: Value,
     action: Action<'_>,
     executable: Option<&Path>,
+    releases: &[ReleaseExecutable<'_>],
 ) -> Result<SettingsEdit, EditError> {
     let settings_object = settings.as_object_mut().ok_or(InvalidSettings)?;
     if matches!(action, Action::Install(_)) {
@@ -263,7 +345,7 @@ fn edit(
                     .get("command")
                     .and_then(Value::as_str)
                     .ok_or(InvalidSettings)?;
-                let ownership = match hook_ownership(text, expected, executable) {
+                let ownership = match hook_ownership(text, expected, executable, releases) {
                     Err(_) if matches!(action, Action::Install(_)) => {
                         return Err(EditError::OwnershipConflict);
                     }
@@ -411,12 +493,13 @@ fn prepare(
         None if matches!(action, Action::Uninstall(_)) => return Ok(None),
         None => json!({}),
     };
-    let edit = edit(settings, action, executable).map_err(|error| match error {
-        EditError::Invalid(_) => failure(),
-        EditError::OwnershipConflict => Failure::HookOwnershipConflict {
-            path: format!("{path:?}"),
-        },
-    })?;
+    let edit =
+        edit(settings, action, executable, RELEASE_EXECUTABLES).map_err(|error| match error {
+            EditError::Invalid(_) => failure(),
+            EditError::OwnershipConflict => Failure::HookOwnershipConflict {
+                path: format!("{path:?}"),
+            },
+        })?;
     if edit.unverified_legacy {
         result.unverified_legacy.push(path.to_owned());
     }
@@ -617,6 +700,7 @@ mod tests {
             settings(&[legacy]),
             Action::Install(&command),
             Some(&canonical),
+            &[],
         )
         .unwrap();
         assert_eq!(installed.replacement, Some(settings(&[&command])));
@@ -627,7 +711,8 @@ mod tests {
             edit(
                 settings(&commands),
                 Action::Install(&command),
-                Some(&canonical)
+                Some(&canonical),
+                &[],
             ),
             Err(EditError::OwnershipConflict)
         ));
@@ -635,10 +720,147 @@ mod tests {
             settings(&commands),
             Action::Uninstall(&command),
             Some(&canonical),
+            &[],
         )
         .unwrap();
         assert!(uninstalled.unverified_legacy);
         assert_eq!(uninstalled.replacement, Some(settings(&unrelated)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn retargets_v002_hooks_only_when_homebrew_entry_release_and_command_match() {
+        let home = tempfile::tempdir().unwrap();
+        let homebrew_prefix = home.path().join("opt/homebrew");
+        let old_keg = homebrew_prefix.join("Cellar/azami/0.0.2/bin/azami");
+        let old_entry = homebrew_prefix.join("bin/azami");
+        let new_entry = home.path().join("home/example/.local/bin/azami");
+        let prior_executable = b"fixture contents representing the published executable";
+        std::fs::create_dir_all(old_keg.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(old_entry.parent().unwrap()).unwrap();
+        std::fs::write(&old_keg, prior_executable).unwrap();
+        std::os::unix::fs::symlink("../Cellar/azami/0.0.2/bin/azami", &old_entry).unwrap();
+        let digest = digest_hex(&Sha256::digest(prior_executable));
+        let releases = [ReleaseExecutable {
+            homebrew_prefix: homebrew_prefix.to_str().unwrap(),
+            version: "0.0.2",
+            size: prior_executable.len() as u64,
+            sha256: &digest,
+        }];
+        let generic = format!(
+            "'{}' hook-receipt >/dev/null 2>&1 || : # azami-delivery-receipt:v1",
+            old_entry.display()
+        );
+        let routed = format!(
+            "'{}' hook-receipt --worker-socket '/tmp/azami-123-hooks/receipt.sock' --codex-home '/home/example/.codex' >/dev/null 2>&1 || : # azami-delivery-receipt:v1",
+            old_entry.display()
+        );
+        let new_generic = receipt_hook_command(&new_entry).unwrap();
+        let new_routed = codex_hook_command(
+            &new_entry,
+            Path::new("/tmp/azami-123-hooks/receipt.sock"),
+            Path::new("/home/example/.codex"),
+        )
+        .unwrap();
+        let settings = |command: &str| {
+            json!({
+                "keep": true,
+                "hooks": {"UserPromptSubmit": [{"hooks": [
+                    {"type": "command", "command": command, "timeout": 1}
+                ]}]}
+            })
+        };
+        for (old_command, new_command) in [(generic.as_str(), &new_generic), (&routed, &new_routed)]
+        {
+            let result = edit(
+                settings(old_command),
+                Action::Install(new_command),
+                None,
+                &releases,
+            )
+            .unwrap();
+            assert_eq!(result.replacement, Some(settings(new_command)));
+        }
+        let changed_route = routed.replace("123-hooks", "456-hooks");
+        assert!(matches!(
+            edit(
+                settings(&changed_route),
+                Action::Install(&new_routed),
+                None,
+                &releases
+            ),
+            Err(EditError::OwnershipConflict)
+        ));
+
+        let pinned_copy = home.path().join("pinned-azami");
+        let pinned_link = home.path().join("pinned-azami-link");
+        std::fs::copy(&old_keg, &pinned_copy).unwrap();
+        std::os::unix::fs::symlink(&old_keg, &pinned_link).unwrap();
+        // All three paths have identical bytes. The two aliases and the
+        // version-specific keg path are not the entry the installer records.
+        for pinned in [&pinned_copy, &pinned_link, &old_keg] {
+            let pinned_command = routed.replacen(
+                &old_entry.display().to_string(),
+                &pinned.display().to_string(),
+                1,
+            );
+            assert!(matches!(
+                edit(
+                    settings(&pinned_command),
+                    Action::Install(&new_routed),
+                    None,
+                    &releases
+                ),
+                Err(EditError::OwnershipConflict)
+            ));
+        }
+
+        // Even the official entry must lead to the expected release keg.
+        std::fs::remove_file(&old_entry).unwrap();
+        std::os::unix::fs::symlink(&pinned_copy, &old_entry).unwrap();
+        assert!(matches!(
+            edit(
+                settings(&routed),
+                Action::Install(&new_routed),
+                None,
+                &releases
+            ),
+            Err(EditError::OwnershipConflict)
+        ));
+        std::fs::remove_file(&old_entry).unwrap();
+        std::os::unix::fs::symlink("../Cellar/azami/0.0.2/bin/azami", &old_entry).unwrap();
+
+        let wrapper = home.path().join("wrapper");
+        let mut wrapper_bytes = b"#!/bin/sh
+exit 0
+"
+        .to_vec();
+        wrapper_bytes.resize(prior_executable.len(), b' ');
+        std::fs::write(&wrapper, &wrapper_bytes).unwrap();
+        let wrapped = routed.replacen(
+            &old_entry.display().to_string(),
+            &wrapper.display().to_string(),
+            1,
+        );
+        assert!(matches!(
+            edit(
+                settings(&wrapped),
+                Action::Install(&new_routed),
+                None,
+                &releases
+            ),
+            Err(EditError::OwnershipConflict)
+        ));
+        std::fs::write(&old_keg, &wrapper_bytes).unwrap();
+        assert!(matches!(
+            edit(
+                settings(&routed),
+                Action::Install(&new_routed),
+                None,
+                &releases
+            ),
+            Err(EditError::OwnershipConflict)
+        ));
     }
 
     #[test]
@@ -651,7 +873,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            hook_ownership(&command, &command, None).unwrap(),
+            hook_ownership(&command, &command, None, &[]).unwrap(),
             HookOwnership::Managed
         );
         for edited in [
@@ -660,12 +882,12 @@ mod tests {
             command.replace("/opt/Azami", "/opt/wrapper"),
         ] {
             assert_eq!(
-                hook_ownership(&edited, &command, None).unwrap(),
+                hook_ownership(&edited, &command, None, &[]).unwrap(),
                 HookOwnership::UnverifiedLegacy
             );
         }
         let modified = command.replace(" >/dev/null", " --unexpected >/dev/null");
-        assert!(hook_ownership(&modified, &command, None).is_err());
+        assert!(hook_ownership(&modified, &command, None, &[]).is_err());
     }
 
     #[cfg(unix)]
@@ -692,14 +914,15 @@ mod tests {
         let command = receipt_hook_command(&launcher).unwrap();
         let legacy = command.strip_suffix(OWNERSHIP_MARKER).unwrap();
         assert_eq!(
-            hook_ownership(legacy, &command, Some(&first.canonicalize().unwrap())).unwrap(),
+            hook_ownership(legacy, &command, Some(&first.canonicalize().unwrap()), &[]).unwrap(),
             HookOwnership::Managed
         );
         assert_eq!(
             hook_ownership(
                 legacy,
                 &receipt_hook_command(&next).unwrap(),
-                Some(&next.canonicalize().unwrap())
+                Some(&next.canonicalize().unwrap()),
+                &[]
             )
             .unwrap(),
             HookOwnership::UnverifiedLegacy

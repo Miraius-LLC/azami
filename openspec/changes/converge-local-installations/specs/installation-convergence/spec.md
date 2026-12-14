@@ -43,6 +43,14 @@ In stage 1, `hooks install` SHALL point owned unedited hooks to the currently se
 - **THEN** repeated installation replaces those hook entries with the selected absolute executable path
 - **AND** a later move requires repeating `hooks install`
 
+#### Scenario: Prior release at its official Homebrew launcher
+- **WHEN** a marked hook has the exact generated command and matching route, and its recorded path is the official Homebrew launcher resolving to the verified release keg
+- **THEN** install can retarget the hook to the selected executable without running the prior target
+
+#### Scenario: Hook pins a copy or alternate link to a prior release
+- **WHEN** the hook names a user-selected copy or alternate link whose executable bytes match a verified prior release
+- **THEN** install reports an ownership conflict and preserves both provider settings files
+
 #### Scenario: User modifies a hook
 - **WHEN** a previously owned hook entry has been edited by the user
 - **THEN** installation reports the conflict and preserves the edited entry and unrelated settings
