@@ -80,3 +80,42 @@ validation: 42 passed. Conflict-marker and diff whitespace checks passed.
 Actual Linux compilation/systemd, daily-user login/reboot, live Formation,
 ignored LaunchAgent and PostgreSQL checks remain unexecuted. No live service,
 user setting, push or push dry-run was changed or invoked.
+
+## Working-directory syntax and verification revision
+
+Separated ExecStart argument quoting from WorkingDirectory path encoding.
+WorkingDirectory is now an unquoted absolute path with escaped percent
+specifiers; literal dollar signs, quotes and backslashes are preserved. A
+trailing space or backslash gets a /. suffix naming the same directory, to
+avoid line trimming/continuation. This follows systemd's
+[config_parse_working_directory](https://github.com/systemd/systemd/blob/main/src/core/load-fragment.c),
+which expands unit path specifiers without removing quotation marks.
+
+Added the Linux-only ordinary test
+`worker_service::systemd::tests::generated_units_pass_systemd_analyze_verify`.
+It verifies disposable units with spaces, percent, dollar, quote and backslash
+paths (also trailing spaces/backslashes), with generators disabled and no
+registration or service start. A missing systemd-analyze prints an explicit
+SKIP message, visible in the CI profile's final success output. No ignore
+annotation or NON_POSTGRES_IGNORED exception is needed. This Linux-only test
+was not executed on the macOS host; its CI outcome remains unverified.
+
+Kept the existing stop implementation and corrected its advertised timing:
+the 30-second polling window is checked between observations, after the stop
+request returns; each manager call separately permits 35 seconds. There is
+no whole-operation 30-second deadline. The unit's TimeoutStopSec is distinct.
+No new supervisor/deadline abstraction or macOS behavior change was added.
+
+Replaced the foreground-return placeholder with a runnable Python block that
+captures the installed plan, uninstalls, confirms stopped/absent status, and
+executes the saved binary with the saved socket/config/environment. Its syntax
+was parsed successfully; the block itself was not executed against a service.
+
+Focused systemd tests: 10 passed on macOS. Full workspace check results are
+recorded below. Linux compilation/runtime, offline Linux verifier, actual
+login/reboot/Formation, and ignored OS/PostgreSQL tests remain unexecuted.
+No live service, configuration, push or push dry-run was touched.
+
+Final `mise run check`: exit 0, 734 passed, 36 skipped; strict OpenSpec:
+42 passed. `git diff --check` passed. The Linux-only verifier is excluded by
+platform configuration on this host, not included in the 734 executed tests.

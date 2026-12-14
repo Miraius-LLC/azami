@@ -153,31 +153,42 @@ fn inspect(paths: &Paths, control: &impl Control) -> Result<Option<Job>, Error> 
     }))
 }
 
-fn quoted(value: &str, exec: bool) -> Result<String, Error> {
+fn exec_argument(value: &str) -> Result<String, Error> {
     if value.chars().any(char::is_control) {
         return Err(Error::ConfigurationInvalid);
     }
-    let value = value
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace('%', "%%");
     Ok(format!(
         "\"{}\"",
-        if exec {
-            value.replace('$', "$$")
-        } else {
-            value
-        }
+        value
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('%', "%%")
+            .replace('$', "$$")
     ))
+}
+
+fn directory_value(path: &Path) -> Result<String, Error> {
+    // config_parse_working_directory expands specifiers but does not unquote
+    // or C-unescape its value. Preserve literal quotes, dollars and backslashes.
+    let mut value = string(path)?.replace('%', "%%");
+    if !path.is_absolute() {
+        return Err(Error::ConfigurationInvalid);
+    }
+    // Avoid config-line trimming or continuation for a directory ending in a
+    // space or backslash. The suffix names the same directory.
+    if value.ends_with(' ') || value.ends_with('\\') {
+        value.push_str("/.");
+    }
+    Ok(value)
 }
 
 pub(super) fn unit(paths: &Paths, plan: &Plan) -> Result<Vec<u8>, Error> {
     let args = arguments(paths, plan)?
         .iter()
-        .map(|arg| quoted(arg, true))
+        .map(|arg| exec_argument(arg))
         .collect::<Result<Vec<_>, _>>()?
         .join(" ");
-    Ok(format!("[Unit]\nDescription=Azami Worker\n\n[Service]\nType=exec\nExecStart={args}\nWorkingDirectory={}\nUMask=0077\nRestart=no\nKillSignal=SIGTERM\nKillMode=control-group\nTimeoutStopSec=30\nSendSIGKILL=no\nStandardOutput=journal\nStandardError=journal\n\n[Install]\nWantedBy=default.target\n", quoted(&string(&plan.working_directory)?, false)?).into_bytes())
+    Ok(format!("[Unit]\nDescription=Azami Worker\n\n[Service]\nType=exec\nExecStart={args}\nWorkingDirectory={}\nUMask=0077\nRestart=no\nKillSignal=SIGTERM\nKillMode=control-group\nTimeoutStopSec=30\nSendSIGKILL=no\nStandardOutput=journal\nStandardError=journal\n\n[Install]\nWantedBy=default.target\n", directory_value(&plan.working_directory)?).into_bytes())
 }
 
 fn link(paths: &Paths) -> PathBuf {
@@ -247,7 +258,9 @@ pub(super) async fn start(paths: &Paths, manager: &impl Manager) -> Result<(), E
 }
 async fn stop(paths: &Paths, manager: &impl Manager) -> Result<(), Error> {
     owned(paths, manager)?;
-    // --no-block lets the CLI enforce its deadline without an unbounded stop job.
+    // --no-block avoids waiting for the stop job inside systemctl. The poll
+    // window is checked between observations; each manager call has its own
+    // 35-second bound, so this is not a 30-second whole-operation deadline.
     // SendSIGKILL=no in the verified unit also protects manager-driven stops.
     manager.action(&["stop".into(), "--no-block".into(), paths.label.clone()])?;
     let deadline = tokio::time::Instant::now() + STOP_BUDGET;
@@ -523,6 +536,72 @@ mod tests {
             validate_managed_start(&paths),
             Err(Error::DefinitionConflict)
         ));
+    }
+
+    #[test]
+    fn directory_fields_preserve_literal_path_characters() {
+        let path = Path::new("/tmp/a space/%n/$HOME/quoted\"back\\slash");
+        assert_eq!(
+            directory_value(path).unwrap(),
+            "/tmp/a space/%%n/$HOME/quoted\"back\\slash"
+        );
+        assert_eq!(
+            directory_value(Path::new("/tmp/end\\")).unwrap(),
+            "/tmp/end\\/."
+        );
+        assert_eq!(
+            directory_value(Path::new("/tmp/end ")).unwrap(),
+            "/tmp/end /."
+        );
+        assert!(directory_value(Path::new("relative")).is_err());
+        assert!(directory_value(Path::new("/tmp/line\nbreak")).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn generated_units_pass_systemd_analyze_verify() {
+        // Verification only: no user bus, registration or service start.
+        let version = match Command::new("systemd-analyze").arg("--version").output() {
+            Ok(output) => output,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                eprintln!(
+                    "SKIP generated_units_pass_systemd_analyze_verify: systemd-analyze is not installed"
+                );
+                return;
+            }
+            Err(error) => panic!("cannot invoke systemd-analyze: {error}"),
+        };
+        assert!(version.status.success(), "systemd-analyze --version failed");
+        let (_temp, paths, mut plan) = fixture();
+        for name in [
+            "space here",
+            "percent%n",
+            "dollar$HOME",
+            "quote\"here",
+            "back\\slash",
+            "trailing\\",
+            "trailing ",
+        ] {
+            let directory = paths.home.join(name);
+            fs::create_dir(&directory).unwrap();
+            plan.working_directory = directory.clone();
+            plan.executable = directory.join("worker binary");
+            fs::write(&plan.executable, b"#!/bin/sh\nexit 0\n").unwrap();
+            fs::set_permissions(&plan.executable, fs::Permissions::from_mode(0o700)).unwrap();
+            let unit_path = paths.home.join("azami-verify.service");
+            fs::write(&unit_path, unit(&paths, &plan).unwrap()).unwrap();
+            let output = Command::new("systemd-analyze")
+                .args(["verify", "--man=no", "--generators=no"])
+                .arg(&unit_path)
+                .env("LC_ALL", "C")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "verification failed for {name:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
     }
 
     #[test]

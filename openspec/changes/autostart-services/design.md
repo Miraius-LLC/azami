@@ -347,3 +347,15 @@ this stage uses mock systemd checks on macOS; real Linux compilation,
 user-manager lifecycle and provider delivery remain a separate unchecked task.
 References: [service semantics](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html)
 and [execution/stdio semantics](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html).
+
+Linux WorkingDirectory uses an unquoted absolute path with only percent
+specifier escaping; it is not an ExecStart argument. Literal quotes, dollars
+and backslashes remain path characters. A trailing space or backslash gets
+a /. suffix to avoid configuration-line trimming or continuation. Linux CI
+runs systemd-analyze verify on disposable units with these characters and
+explicitly reports a missing verifier. This is offline syntax verification.
+
+The Linux stop loop has a 30-second polling window checked between manager
+observations, after the stop request returns. Manager invocations each have
+a separate 35-second timeout. There is no end-to-end 30-second CLI deadline;
+documentation distinguishes this from the unit's own TimeoutStopSec=30.

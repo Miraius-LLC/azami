@@ -59,8 +59,13 @@ start time. A binary replacement does not change the running version until
 restart. Unknown evidence remains unknown. Process state and Herdr
 availability do not prove server connectivity; that field remains unknown.
 
-Restart checks ownership, requests a non-blocking systemd stop and waits up
-to 30 seconds for an inactive process. The unit sets `SendSIGKILL=no`.
+Restart checks ownership and requests a non-blocking systemd stop. After
+that request returns, it polls for an inactive process with a 30-second
+window checked between observations. Each manager command has a separate
+35-second timeout, including inspection and the stop request. The whole
+operation can therefore exceed 30 seconds; there is no single end-to-end
+30-second deadline. The unit's own `TimeoutStopSec=30` is independent of the
+CLI polling window. The unit sets `SendSIGKILL=no`.
 A timeout preserves files and starts no replacement. Explicit restart resets
 only this unit's failed state before starting it; there is no automatic retry
 loop or invocation of `systemctl restart` that could bypass the CLI checks.
@@ -118,26 +123,49 @@ enrollment, receipts and journal remain available.
 
 ## Return to a foreground Worker
 
-Record the saved socket and runtime/configuration context from status first:
+Run the following block **before uninstalling**, in the logged-in session
+where `azami worker status` works. It requires Python 3 and uses the saved
+executable, socket, environment, working directory and optional configuration
+file, so there are no example paths to replace. It stops on any CLI failure
+or uncertain stop state and starts no second Worker in that case.
 
 ```sh
-azami worker uninstall
-azami worker status
+python3 <<'PYTHON'
+import json
+import os
+import shutil
+import subprocess
+
+cli = shutil.which("azami")
+if cli is None:
+    raise SystemExit("azami is not on PATH")
+
+def status():
+    return json.loads(subprocess.check_output(
+        [cli, "--json", "worker", "status"], text=True))["result"]
+
+saved = status()
+plan = saved.get("plan")
+if not saved["installed"] or plan is None:
+    raise SystemExit("No installed Worker plan; leave the current state unchanged")
+subprocess.run([cli, "worker", "uninstall"], check=True)
+stopped = status()
+if stopped["installed"] or stopped["loaded"] or stopped["pid"] is not None:
+    raise SystemExit("Worker stop/removal is not confirmed; do not start another Worker")
+args = [plan["executable"], "worker", "start"]
+if plan["config"] is not None:
+    args.extend(["--config", plan["config"]])
+environment = dict(plan["environment"])
+environment["AZAMI_WORKER_PROVIDER_SOCKET"] = plan["provider_socket"]
+os.chdir(plan["working_directory"])
+os.execve(plan["executable"], args, environment)
+PYTHON
 ```
 
-Confirm `installed: false`, `loaded: false`, `pid: null` in JSON (or the
-corresponding human status). Resolve timeout/conflict before proceeding.
-Uninstall moves the unit, its enable symlink and ownership record into
-private recovery directories and reports the retained paths. It never
-inspects and then deletes the moved files, so late edits remain available.
-Enrollment, receipts, configuration, build evidence and journal are retained.
-
-```sh
-AZAMI_WORKER_PROVIDER_SOCKET=/absolute/saved/herdr.sock azami worker start
-```
-
-Keep that terminal open. Use the same HOME, XDG runtime and any deployment
-file as before. No re-enrollment is necessary.
+Keep that terminal open; Ctrl+C stops the foreground Worker. No re-enrollment
+is necessary. Uninstall prints the retained unit, enable-link and ownership
+record paths. Those files are never inspected and then deleted. Enrollment,
+receipts, configuration, build evidence and journal remain available.
 
 ## Remaining Linux acceptance
 
@@ -157,3 +185,15 @@ Use a disposable Linux account/session, never an existing daily Worker:
 Linux compilation, a real systemd session, logout/login and real Formation
 acceptance were not executed on the macOS development host. See the
 [verification record](reviews/worker-autostart-linux.md).
+
+The offline unit syntax test runs automatically with the Linux CI test suite:
+
+```sh
+cargo test -p azami --bin azami worker_service::systemd::tests::generated_units_pass_systemd_analyze_verify -- --exact --nocapture
+```
+
+It creates only temporary units and invokes `systemd-analyze verify`; it does
+not register or start them. Without systemd-analyze it prints an explicit
+`SKIP` line, also visible in the CI nextest profile's final success output.
+On macOS the test is not compiled. Syntax verification does not replace the
+real-session acceptance list above.

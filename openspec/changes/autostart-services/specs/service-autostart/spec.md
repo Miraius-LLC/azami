@@ -244,8 +244,9 @@ user-run command and report effective startup scope or unknown.
 
 #### Scenario: Graceful stop cannot finish
 
-- **WHEN** the owned Worker does not become inactive within 30 seconds
+- **WHEN** the owned Worker is still active when the 30-second polling window is checked between manager observations
 - **THEN** restart/uninstall preserves evidence, reports timeout and starts no replacement
+- **AND** each manager command has a separate 35-second timeout, so total elapsed time may exceed 30 seconds
 - **AND** neither the CLI nor the verified unit escalates to SIGKILL
 
 #### Scenario: Early failure and retained build evidence
