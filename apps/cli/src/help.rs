@@ -97,10 +97,10 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
         if let Ok(text) = catalog.render("cli-self-default", &[]) {
             command = command.before_help(text);
         }
-    } else if parent == Some("azami") {
-        if let Ok(text) = catalog.render("cli-agent-footer", &[]) {
-            command = command.after_help(text);
-        }
+    } else if parent == Some("azami")
+        && let Ok(text) = catalog.render("cli-agent-footer", &[])
+    {
+        command = command.after_help(text);
     }
     command = command.next_line_help(true);
     command.mut_args(|arg| {

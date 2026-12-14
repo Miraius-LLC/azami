@@ -44,3 +44,14 @@ the content-based replay requirement to make this test pass. Historical replay
 identity resolution needs a coordinated decision before implementation continues.
 The coordinator has been notified with a Progress report; no completion Result
 has been sent. The broader smoke tail and final workspace check are pending.
+
+## Resolution: require a current seat for Member replay
+
+Stage 1 rejects the attempted write when the source Team has ended and a
+current seat cannot authenticate the original actor. The CLI keeps the
+no-match classification and directs the caller to inspect the record, with
+explicit Operator syntax for the owning Operator. The message treats Team
+closure as conditional because a missing seat does not prove closure. The
+focused smoke test passed: the retry was refused, the original history was
+preserved, and explicit Operator inspection still worked in both languages.
+Historical actor verification is a separate TODO.

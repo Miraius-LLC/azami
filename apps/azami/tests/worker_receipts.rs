@@ -506,7 +506,7 @@ async fn verify_oversized_codex_payload(database_url: Option<&str>) {
         ] {
             let output = tokio::process::Command::new(receipt_server_binary())
                 .args(options)
-                .args(["run", "status", "--run", &run.0])
+                .args(["team", "show", "--operator", "--team", &run.0])
                 .env("AZAMI_SERVER_URL", &origin)
                 .env(azami_config::CLIENT_TOKEN_ENV, "test-operator")
                 .output()
@@ -515,7 +515,7 @@ async fn verify_oversized_codex_payload(database_url: Option<&str>) {
             assert!(output.status.success(), "{output:?}");
             let text = String::from_utf8(output.stdout).unwrap();
             assert!(text.contains(expected), "{text}");
-            assert!(text.contains("azami inbox --help"), "{text}");
+            assert!(text.contains("azami task list --help"), "{text}");
             // The deferral must guide users to inbox, not pane repair. The new
             // independent Member overview may offer pane inventory inspection.
             let deferral = if options.contains(&"--json") {

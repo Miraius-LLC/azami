@@ -1842,8 +1842,8 @@ pub mod native_input {
                 let catalog = crate::product_catalog(language).unwrap();
                 let text = render_delivery_text(&offer, &"a".repeat(64), &catalog).unwrap();
                 assert!(text.contains(reason));
-                assert!(text.contains("azami inbox"));
-                assert!(!text.contains("azami report"));
+                assert!(text.contains("azami task list"));
+                assert!(!text.contains("azami task write"));
                 assert!(!text.contains("--kind result"));
                 assert_eq!(
                     DeliveryFrame::parse(&text).unwrap().delivery_id(),
