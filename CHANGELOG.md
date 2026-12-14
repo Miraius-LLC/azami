@@ -4,6 +4,9 @@
 
 ## Unreleased
 
+- **Identify development builds**: Use `0.0.3-dev`, show the build commit and build-input state in `azami --version`, and retain timestamped server/Worker startup identity on stderr. Git-free builds report unknown metadata; stable version output is unchanged.
+- **Reject development publication**: Validate stable tags and committed Cargo versions before the release workflow can create a Release, rejecting development/RC tags and mismatched or missing workspace lock entries.
+
 ## 2026-12
 
 These December 6–7 development entries describe the

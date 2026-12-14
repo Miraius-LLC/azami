@@ -162,6 +162,80 @@ mod unix {
         assert_eq!(trace, "shared\n");
     }
 
+    #[test]
+    fn publication_guard_rejects_development_and_inconsistent_commits() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        init_checkout(root);
+        write_member(root);
+        let run = |tag: &str, commit: &str| {
+            isolated_command(env!("CARGO_BIN_EXE_xtask"))
+                .args(["require-release-version", tag, commit])
+                .current_dir(root)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        };
+        let dev = snapshot(root, "0.0.3-dev", "0.0.3-dev");
+        assert!(!run("v0.0.3-dev", &dev));
+        assert!(!run("v0.0.3", &dev));
+        let rc = snapshot(root, "0.0.3-rc.1", "0.0.3-rc.1");
+        assert!(!run("v0.0.3-rc.1", &rc));
+        let stable = snapshot(root, "0.0.3", "0.0.3");
+        assert!(run("v0.0.3", &stable));
+        assert!(!run("v0.0.4", &stable));
+        let stale = snapshot(root, "0.0.3", "0.0.2");
+        assert!(!run("v0.0.3", &stale));
+        for content in ["version = 4\npackage = []\n", "not valid TOML"] {
+            fs::write(root.join("Cargo.lock"), content).unwrap();
+            git(root, &["add", "Cargo.lock"]);
+            git(root, &["commit", "-qm", "Invalid lock fixture"]);
+            assert!(!run("v0.0.3", "HEAD"));
+        }
+        git(root, &["rm", "Cargo.toml"]);
+        git(root, &["commit", "-qm", "Missing manifest fixture"]);
+        assert!(!run("v0.0.3", "HEAD"));
+    }
+
+    #[test]
+    fn release_creation_is_gated_before_dist_host() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let workflow = fs::read_to_string(root.join(".github/workflows/release.yml")).unwrap();
+        let guard = fs::read_to_string(root.join("xtask/release/guard-step.yml")).unwrap();
+        let check = fs::read_to_string(root.join("xtask/release/check-step.yml")).unwrap();
+        let check_position = workflow.find(&check).unwrap();
+        assert!(workflow.find("      - name: Install dist\n").unwrap() < check_position);
+        assert!(check_position < workflow.find("host --steps=create").unwrap());
+        assert_eq!(workflow.matches(&check).count(), 1);
+        assert!(!check.contains("if:"));
+        assert!(!check.contains("continue-on-error"));
+        assert!(
+            check.contains("run: cargo run --quiet --locked --package xtask -- release-workflow\n")
+        );
+        let ci = fs::read_to_string(root.join(".github/workflows/ci.yml")).unwrap();
+        assert!(ci.contains(&check));
+        assert!(ci.contains("https://github.com/axodotdev/cargo-dist/releases/download/v0.33.0/cargo-dist-installer.sh"));
+        let position = workflow.find(&guard).unwrap();
+        assert!(position < workflow.find("host --steps=create").unwrap());
+        assert!(position < workflow.find("gh release create").unwrap());
+        assert!(guard.contains("if: github.event_name == 'push'"));
+        assert!(guard.contains("require-release-version"));
+        let manifest: toml::Value =
+            toml::from_str(&fs::read_to_string(root.join("Cargo.toml")).unwrap()).unwrap();
+        assert_eq!(
+            manifest["workspace"]["metadata"]["dist"]["allow-dirty"]
+                .as_array()
+                .unwrap(),
+            &vec![toml::Value::String("ci".into())]
+        );
+        assert_eq!(
+            manifest["workspace"]["metadata"]["dist"]["cargo-dist-version"].as_str(),
+            Some("0.33.0")
+        );
+        assert!(workflow.contains("needs.plan.result == 'success'"));
+    }
+
     fn workflow_step(name: &str) -> String {
         let workflow = include_str!("../../.github/workflows/homebrew-bump.yml");
         let (_, step) = workflow

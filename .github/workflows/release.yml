@@ -60,11 +60,19 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
+      - name: Validate stable publication before creating a release
+        if: github.event_name == 'push'
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_COMMIT: ${{ github.sha }}
+        run: cargo run --quiet --locked --package xtask -- require-release-version "$RELEASE_TAG" "$RELEASE_COMMIT"
       - name: Install dist
         # we specify bash to get pipefail; it guards against the `curl` command
         # failing. otherwise `sh` won't catch that `curl` returned non-0
         shell: bash
         run: "curl --proto '=https' --tlsv1.2 -LsSf https://github.com/axodotdev/cargo-dist/releases/download/v0.33.0/cargo-dist-installer.sh | sh"
+      - name: Verify complete release workflow
+        run: cargo run --quiet --locked --package xtask -- release-workflow
       - name: Cache dist
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:

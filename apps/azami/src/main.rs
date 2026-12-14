@@ -1,5 +1,7 @@
 //! Assemble the application libraries into the azami executable.
 
+mod build_identity;
+
 use std::{
     ffi::OsString,
     io::{self, BufRead as _, Read as _, Write},
@@ -212,6 +214,7 @@ async fn run(
                 };
             }
 
+            build_identity::log("server");
             let herdr = azami_plugin_herdr::HerdrPlugin;
             let hooks = azami_core::Hooks::with_plugins(&[&herdr]);
             azami_server::serve(config, &hooks)
@@ -789,6 +792,7 @@ async fn run_worker(
                 azami_worker::hook_receipts::run_connection_with_persistent_receipts;
             #[cfg(not(unix))]
             let run_connection = azami_worker::run_connection_with_worker_and_receipts;
+            build_identity::log("worker");
             let result = run_connection(
                 &client,
                 #[cfg(unix)]
