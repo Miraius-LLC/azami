@@ -19,8 +19,9 @@
 //! Match complete command tokens, not ordinary words or identifier substrings.
 //! Bare multiword forms require code/table context in Markdown; explicit azami
 //! invocations and removed flags are checked everywhere. FTL/Rust strings are
-//! already presentation contexts. Also inspect short and detailed help from a
-//! checkout-built executable with isolated configuration.
+//! already presentation contexts. Check bare `inbox` in displayed guidance,
+//! excluding Fluent variables and Rust documentation prose. Also inspect short
+//! and detailed help from a checkout-built executable with isolated configuration.
 use std::{collections::BTreeSet, fs, path::Path};
 use syn::visit::{self, Visit};
 
@@ -181,6 +182,16 @@ fn matches(text: &str, command_context: bool) -> BTreeSet<&'static str> {
     found
 }
 
+fn scan_presentation(text: &str, found: &mut BTreeSet<&'static str>) {
+    if !found.contains("azami inbox")
+        && words(text)
+            .iter()
+            .any(|&(start, _, token)| token == "inbox" && !text[..start].ends_with('$'))
+    {
+        found.insert("inbox");
+    }
+}
+
 fn scan_text(path: &str, text: &str) -> Vec<Finding> {
     let mut findings = Vec::new();
     let mut fenced = false;
@@ -230,10 +241,11 @@ fn scan_text(path: &str, text: &str) -> Vec<Finding> {
         }
         let context = !path.ends_with(".md") || fenced || line.trim_start().starts_with('|');
         let mut found = matches(line, context);
-        if (path.ends_with(".ftl") || path.starts_with("<rendered help "))
-            && words(line).iter().any(|token| token.2 == "Run")
-        {
-            found.insert("Run");
+        if path.ends_with(".ftl") || path.starts_with("<rendered help ") {
+            scan_presentation(line, &mut found);
+            if words(line).iter().any(|token| token.2 == "Run") {
+                found.insert("Run");
+            }
         }
         if !context {
             for span in line.split('`').skip(1).step_by(2) {
@@ -284,7 +296,7 @@ fn requires_test(meta: &syn::Meta) -> bool {
 }
 
 struct Strings {
-    values: Vec<(String, usize)>,
+    values: Vec<(String, usize, bool)>,
 }
 impl<'ast> Visit<'ast> for Strings {
     fn visit_item(&mut self, item: &'ast syn::Item) {
@@ -307,14 +319,24 @@ impl<'ast> Visit<'ast> for Strings {
         }
     }
     fn visit_lit_str(&mut self, value: &'ast syn::LitStr) {
-        self.values.push((value.value(), value.span().start().line));
+        self.values
+            .push((value.value(), value.span().start().line, true));
     }
     // format!/clap attributes contain token trees, not expression AST children.
     fn visit_macro(&mut self, value: &'ast syn::Macro) {
         self.tokens(value.tokens.clone());
     }
     fn visit_attribute(&mut self, value: &'ast syn::Attribute) {
-        if let syn::Meta::List(list) = &value.meta {
+        if value.path().is_ident("doc")
+            && let syn::Meta::NameValue(doc) = &value.meta
+            && let syn::Expr::Lit(syn::ExprLit {
+                lit: syn::Lit::Str(text),
+                ..
+            }) = &doc.value
+        {
+            self.values
+                .push((text.value(), text.span().start().line, false));
+        } else if let syn::Meta::List(list) = &value.meta {
             self.tokens(list.tokens.clone());
         } else {
             visit::visit_attribute(self, value);
@@ -328,7 +350,8 @@ impl Strings {
                 proc_macro2::TokenTree::Group(group) => self.tokens(group.stream()),
                 proc_macro2::TokenTree::Literal(lit) => {
                     if let Ok(value) = syn::parse_str::<syn::LitStr>(&lit.to_string()) {
-                        self.values.push((value.value(), lit.span().start().line));
+                        self.values
+                            .push((value.value(), lit.span().start().line, true));
                     }
                 }
                 _ => {}
@@ -345,8 +368,12 @@ fn scan_rust(path: &str, text: &str) -> Result<Vec<Finding>, Error> {
     let mut strings = Strings { values: Vec::new() };
     strings.visit_file(&parsed);
     let mut findings = BTreeSet::new();
-    for (value, line) in strings.values {
-        for form in matches(&value, true) {
+    for (value, line, displayed) in strings.values {
+        let mut forms = matches(&value, true);
+        if displayed {
+            scan_presentation(&value, &mut forms);
+        }
+        for form in forms {
             findings.insert(Finding {
                 path: path.into(),
                 line,
@@ -564,6 +591,37 @@ mod tests {
         for path in ["<rendered help en team --help>", "locales/ja.ftl"] {
             assert_eq!(scan_text(path, text).len(), 8);
         }
+    }
+
+    #[test]
+    fn presentation_catches_bare_inbox_without_matching_internal_names() {
+        let text = "cli-inbox-more = Check inbox for more.\ncli-task = inbox を確認してください。\ncli-delivery = { $inbox }\ncli-key = recovery_details_in_inbox\ncli-current = azami task list\n";
+        let findings = scan_text("locales/ja.ftl", text);
+        assert_eq!(
+            findings
+                .iter()
+                .map(|finding| (finding.line, finding.form))
+                .collect::<Vec<_>>(),
+            [(1, "inbox"), (2, "inbox")]
+        );
+        assert_eq!(
+            scan_text("<rendered help en>", "Check inbox.")[0].form,
+            "inbox"
+        );
+        let rust = r#"
+/// Read the Member's inbox.
+fn explain() { let _ = "See inbox for recovery details."; let _ = "azami task list"; }
+/// Example: azami inbox
+fn old_example() {}
+"#;
+        assert_eq!(
+            scan_rust("apps/cli/src/example.rs", rust)
+                .unwrap()
+                .iter()
+                .map(|finding| (finding.line, finding.form))
+                .collect::<Vec<_>>(),
+            [(3, "inbox"), (4, "azami inbox")]
+        );
     }
 
     #[test]

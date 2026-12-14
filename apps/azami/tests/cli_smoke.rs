@@ -4728,6 +4728,41 @@ mod worker_connection {
             assert!(json.contains(r#""delivery_receipts":[]"#), "{json}");
         }
 
+        let close_pending = ["task", "close", "task:assign-input-fixture", "--team", run];
+        let (close_json, close_en, close_ja) = tokio::join!(
+            invoke("lead-pane", &close_pending, None),
+            invoke_with_format("lead-pane", &["--lang", "en"], &close_pending, None),
+            invoke_with_format("lead-pane", &["--lang", "ja"], &close_pending, None),
+        );
+        let close_json = close_json.unwrap();
+        assert_eq!(close_json.status.code(), Some(5), "{close_json:?}");
+        assert!(close_json.stdout.is_empty());
+        let report: serde_json::Value = serde_json::from_slice(&close_json.stderr).unwrap();
+        assert_eq!(report["code"], "delivery_input_unresolved");
+        assert_eq!(report["unresolved_delivery_id"], delivery);
+        assert_eq!(report["retry_safe"], false);
+        assert_eq!(
+            report["next_commands"],
+            serde_json::json!([format!("azami team show --team='{run}'")])
+        );
+        for output in [close_en, close_ja] {
+            let output = output.unwrap();
+            assert_eq!(output.status.code(), Some(5), "{output:?}");
+            let diagnostic = String::from_utf8(output.stderr).unwrap();
+            for expected in [
+                delivery,
+                "Receipt",
+                "azami team abandon-input",
+                "azami team show",
+            ] {
+                assert!(diagnostic.contains(expected), "{diagnostic}");
+            }
+            assert!(
+                !diagnostic.contains("azami task close --help"),
+                "{diagnostic}"
+            );
+        }
+
         let blocked_cancel = invoke(
             "lead-pane",
             &[

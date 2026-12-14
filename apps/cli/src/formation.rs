@@ -10,15 +10,15 @@ use std::{
 
 use azami_client::{
     AbandonDeliveryInputRequest, ApplySeatingPlanRequest, AssignmentCancellation,
-    CancelAssignmentRequest, CancelTaskError, Client, ClientError, CloseAssignmentRequest,
-    CreateAssignmentRequest, Credential, DeliveryAbandonmentNotice, DeliveryAbandonmentReason,
-    DeliveryDeferralNotice, DeliveryDeferralReason, DeliveryNativeRoute,
-    DeliveryNonSubmissionReason, DeliveryPendingNotice, DeliveryReceipt, EndRunRequest,
-    InboxEntryKind, ListAssignmentReportsRequest, ListAssignmentReportsResponse,
-    ObservationFreshness, PickerSeat, ReadInboxRequest, ReadPickerViewRequest,
-    ReadPickerViewResponse, ReadRunStatusRequest, ReceiptSource, ReceiptStage, ReportKind, SeatAdd,
-    SeatReseat, SeatTarget, SeatVacate, SeatingChange, StartRunRequest, SubmitReportRequest,
-    SubmitReportResponse, start_run_id,
+    CancelAssignmentRequest, Client, ClientError, CloseAssignmentRequest, CreateAssignmentRequest,
+    Credential, DeliveryAbandonmentNotice, DeliveryAbandonmentReason, DeliveryDeferralNotice,
+    DeliveryDeferralReason, DeliveryNativeRoute, DeliveryNonSubmissionReason,
+    DeliveryPendingNotice, DeliveryReceipt, EndRunRequest, InboxEntryKind,
+    ListAssignmentReportsRequest, ListAssignmentReportsResponse, ObservationFreshness, PickerSeat,
+    ReadInboxRequest, ReadPickerViewRequest, ReadPickerViewResponse, ReadRunStatusRequest,
+    ReceiptSource, ReceiptStage, ReportKind, SeatAdd, SeatReseat, SeatTarget, SeatVacate,
+    SeatingChange, StartRunRequest, SubmitReportRequest, SubmitReportResponse, TaskCompletionError,
+    start_run_id,
 };
 use azami_config::{
     CredentialKeyring, CredentialScope, CredentialStore, CredentialTarget, ResolvedSettings,
@@ -481,7 +481,7 @@ impl DeliveryNoticeOutput<'_> {
             let values = [("command", MessageValue::Text(command))];
             let guidance = match self.reason_code {
                 "observation_unavailable" => "cli-delivery-check-observation",
-                "payload_too_large" => "cli-delivery-payload-size-inbox",
+                "payload_too_large" => "cli-delivery-payload-size-task-list",
                 _ => "cli-delivery-check-native-route",
             };
             let message = render_run_message(language, guidance, &values)
@@ -649,7 +649,7 @@ fn render_status(
         waiting_recoveries: u64,
         blocked_recoveries: u64,
         uncertain_recoveries: u64,
-        recovery_details_in_inbox: bool,
+        recovery_details_in_task_list: bool,
         #[serde(rename = "team_id")]
         run_id: String,
         formation_id: String,
@@ -689,7 +689,7 @@ fn render_status(
         waiting_recoveries: result.waiting_recoveries,
         blocked_recoveries: result.blocked_recoveries,
         uncertain_recoveries: result.uncertain_recoveries,
-        recovery_details_in_inbox: result.recovery_details_in_inbox,
+        recovery_details_in_task_list: result.recovery_details_in_inbox,
         run_id: result.run_id,
         formation_id: result.formation_id,
         ended: result.ended,
@@ -791,9 +791,14 @@ fn render_status(
     for recovery in &status.delivery_recovery {
         recovery.write(&mut output, language)?;
     }
-    if status.recovery_details_in_inbox {
-        let message = render_run_message(language, "cli-recovery-more-in-inbox", &[])
-            .unwrap_or_else(|| "See inbox for all recovery details.".into());
+    if status.recovery_details_in_task_list {
+        let command = format!("azami task list --team={}", quote_shell_word(context.run));
+        let message = render_run_message(
+            language,
+            "cli-recovery-more-in-task-list",
+            &[("command", MessageValue::Text(&command))],
+        )
+        .unwrap_or(command);
         writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
     }
     for receipt in &status.delivery_receipts {
@@ -1116,12 +1121,7 @@ impl CloseArgs {
                 ..Default::default()
             })
             .await
-            .map_err(|error| Failure::RunWrite {
-                error,
-                subcommand: "close",
-                command_id: Some(id.clone()),
-                inspect_command: Some(inspect),
-            })?;
+            .map_err(|error| task_completion_failure(error, "close", &id, inspect))?;
         write_recorded_command_result(
             output,
             ("task_id", "cli-task-closed"),
@@ -1130,6 +1130,26 @@ impl CloseArgs {
             json,
             language,
         )
+    }
+}
+
+fn task_completion_failure(
+    error: TaskCompletionError,
+    subcommand: &'static str,
+    command_id: &str,
+    inspect_command: String,
+) -> Failure {
+    match error {
+        TaskCompletionError::UnresolvedInput { delivery_id } => Failure::TaskInputUnresolved {
+            delivery_id,
+            inspect_command,
+        },
+        TaskCompletionError::Client(error) => Failure::RunWrite {
+            error,
+            subcommand,
+            command_id: Some(command_id.to_owned()),
+            inspect_command: Some(inspect_command),
+        },
     }
 }
 
@@ -1213,20 +1233,7 @@ impl CancelArgs {
                 ..Default::default()
             })
             .await
-            .map_err(|error| match error {
-                CancelTaskError::UnresolvedInput { delivery_id } => {
-                    Failure::CancellationInputUnresolved {
-                        delivery_id,
-                        inspect_command: inspect,
-                    }
-                }
-                CancelTaskError::Client(error) => Failure::RunWrite {
-                    error,
-                    subcommand: "cancel",
-                    command_id: Some(id.clone()),
-                    inspect_command: Some(inspect),
-                },
-            })?;
+            .map_err(|error| task_completion_failure(error, "cancel", &id, inspect))?;
         if json {
             return write_json(
                 output,
@@ -3393,6 +3400,7 @@ mod legacy_status_compatibility {
             "populated-delivery",
             "ended-receipt",
         ] {
+            let more_recovery_details = name == "populated-delivery";
             let mut response = azami_client::ReadRunStatusResponse {
                 run_id: "run:legacy".into(),
                 formation_id: "team".into(),
@@ -3400,6 +3408,7 @@ mod legacy_status_compatibility {
                 open_assignments: 5,
                 ledger_sequence: 42,
                 ended: matches!(name, "ended" | "ended-receipt"),
+                recovery_details_in_inbox: more_recovery_details,
                 ..Default::default()
             };
             if name == "cancellation" || name == "member" {
@@ -3482,6 +3491,18 @@ mod legacy_status_compatibility {
                 member: None,
                 origin: "http://127.0.0.1:9999",
             };
+            if more_recovery_details {
+                for language in [Language::English, Language::Japanese] {
+                    let mut terminal = Vec::new();
+                    render_status(response.clone(), &context, &mut terminal, false, language)
+                        .unwrap();
+                    let terminal = String::from_utf8(terminal).unwrap();
+                    assert!(
+                        terminal.contains("azami task list --team='run:legacy'"),
+                        "{terminal}"
+                    );
+                }
+            }
             render_status(response, &context, &mut output, true, Language::English).unwrap();
             let mut actual: serde_json::Value = serde_json::from_slice(&output).unwrap();
             assert!(
@@ -3499,7 +3520,10 @@ mod legacy_status_compatibility {
                 ("waiting_recoveries", serde_json::json!(0)),
                 ("blocked_recoveries", serde_json::json!(0)),
                 ("uncertain_recoveries", serde_json::json!(0)),
-                ("recovery_details_in_inbox", serde_json::json!(false)),
+                (
+                    "recovery_details_in_task_list",
+                    serde_json::json!(more_recovery_details),
+                ),
             ] {
                 assert_eq!(
                     actual["result"].as_object_mut().unwrap().remove(field),
@@ -3507,7 +3531,7 @@ mod legacy_status_compatibility {
                     "{name}: {field}"
                 );
             }
-            // Only the approved public schema key changes; preserve the frozen fixture.
+            // Keep the frozen fixture's original Team ID key for comparison.
             let result = actual["result"].as_object_mut().unwrap();
             assert!(!result.contains_key("run_id"));
             let team = result.remove("team_id").unwrap();

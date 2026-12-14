@@ -3,7 +3,7 @@ worker-member-guidance = Follow the instructions for your { $role } role.
 worker-task-delivery =
     Team: { $run } | Member: { $member } | Azami Task: { $task }
     Report (stdin): { $command }
-    Scope and acceptance: { $inbox }
+    Scope and acceptance: { $task_list }
 
 cli-command-config = Inspect shared configuration.
 cli-command-explain = Show effective public settings and their sources.
@@ -137,8 +137,8 @@ cli-delivery-pending-guidance =
 cli-delivery-deferred = Delivery { $delivery } for Task { $assignment } was deferred: { cli-delivery-reason }.
 cli-delivery-check-native-route = Use { $command } to check the target pane and its binding. Check the Worker log for the route rejection.
 cli-delivery-check-observation = Check the Worker observation and the target pane with { $command }. If the observation is missing or stale, check the Worker and Herdr connection.
-cli-delivery-payload-size-guidance = The assignee can read the original Task in inbox. Shorten the body for future handoffs.
-cli-delivery-payload-size-inbox = See { $command } for inbox usage.
+cli-delivery-payload-size-guidance = The assignee can read the original Task with azami task list. Shorten the body for future handoffs.
+cli-delivery-payload-size-task-list = See { $command } for Task list usage.
 cli-delivery-abandoned = Input for Delivery { $delivery } (Task { $assignment }) was abandoned: { cli-delivery-reason }. Recorded explanation: { $detail }
 cli-delivery-non-submission = Route: { cli-delivery-route }. Input was not submitted because { cli-delivery-non-submission-reason }.
 cli-command-run = Manage a Team.
@@ -256,7 +256,7 @@ cli-error-run-not-found = The Team does not exist. Verify the Team ID and server
 cli-error-run-actor-required = Use a credential authorized for this Team operation.
 cli-error-run-ended = The Team has already ended.
 cli-error-run-has-open-tasks = Resolve the Team's open Tasks before ending it.
-cli-error-delivery-input-unresolved = Resolve the outstanding Delivery input before continuing.
+cli-error-delivery-input-unresolved = The outcome of the Delivery is unresolved. Check Team status for a matching Receipt and retry once the input is resolved. If the outcome is still unknown after the input lease and grace period expire, ask the owning Operator to record it with azami team abandon-input --operator.
 cli-error-delivery-input-lease-active = Wait until the Delivery input lease expires before abandoning it.
 cli-error-delivery-input-already-admitted = An input permit has already been issued for this Delivery.
 cli-error-delivery-invalid-transition = The current Delivery state does not allow this operation.
@@ -470,19 +470,19 @@ cli-delivery-recovery = Task { $task }: Delivery { $delivery }, attempt { $attem
     [waiting] waiting for automatic recovery
     [retrying] retrying; handoff remains unconfirmed
     [recovered] handoff evidence recorded
-    [blocked] recovery blocked; inspect the reason and read the original Task in inbox
+    [blocked] recovery blocked; inspect the reason and read the original Task with azami task list
     [uncertain] input outcome unknown; inspect existing evidence without resending
    *[stopped] automatic recovery stopped
     }. Reason: { cli-delivery-reason } ({ $reason }). Next check (Unix ms; — means unscheduled): { $next }.
-cli-recovery-more-in-inbox = More recovery details are available in the paginated inbox.
+cli-recovery-more-in-task-list = See { $command } and follow its pagination cursor for more recovery details.
 
 worker-task-cancellation = Team: { $run } | Member: { $member } | Canceled Azami Task: { $task }
-    This Task is canceled. No further work or Report is requested for it. Authorized replacement work is unaffected. Read current work: { $inbox }
+    This Task is canceled. No further work or Report is requested for it. Authorized replacement work is unaffected. Read current work: { $task_list }
     This notice does not stop running tools or roll back their effects. Reason:
 
 cli-cancellation-notice = Cancellation notice { $delivery } for { $task }: { $state }. This does not confirm that prior work stopped.
 
-cli-cancellation-worker-unsupported = This Worker does not support cancellation notices. Update the Worker for future notices. This deferred notice will not be resent automatically; inspect inbox.
+cli-cancellation-worker-unsupported = This Worker does not support cancellation notices. Update the Worker for future notices. This deferred notice will not be resent automatically. Check azami task list.
 
 cli-error-task-selection-no-match = No open Task is assigned to this Member. Use azami task list and specify --task.
 cli-error-task-selection-ambiguous = Several open Tasks are assigned to this Member. Use azami task list and specify --task.

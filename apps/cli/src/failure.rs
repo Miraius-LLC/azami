@@ -77,7 +77,7 @@ pub enum Failure {
         error: ClientError,
         command: String,
     },
-    CancellationInputUnresolved {
+    TaskInputUnresolved {
         delivery_id: String,
         inspect_command: String,
     },
@@ -246,7 +246,7 @@ impl Failure {
                 ..
             }
             | Self::RunStatus { command, .. }
-            | Self::CancellationInputUnresolved {
+            | Self::TaskInputUnresolved {
                 inspect_command: command,
                 ..
             } => {
@@ -388,7 +388,7 @@ impl Failure {
                     run_guidance(*error, action, "azami task list --help")
                 })
             }
-            Self::CancellationInputUnresolved {
+            Self::TaskInputUnresolved {
                 inspect_command, ..
             } => (
                 "delivery_input_unresolved",
@@ -608,6 +608,7 @@ impl Failure {
                 error.code(),
                 "ledger_command_conflict"
                     | "delivery_input_lease_active"
+                    | "delivery_input_unresolved"
                     | "assignment_already_closed"
             ) =>
             {
@@ -701,7 +702,7 @@ impl Failure {
             exit_code,
             abandon_after_unix_ms,
             unresolved_delivery_id: match self {
-                Self::CancellationInputUnresolved { delivery_id, .. } => Some(delivery_id),
+                Self::TaskInputUnresolved { delivery_id, .. } => Some(delivery_id),
                 _ => None,
             },
             next_note,
