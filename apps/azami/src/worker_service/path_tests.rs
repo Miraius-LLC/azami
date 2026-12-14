@@ -34,26 +34,6 @@ fn fixture() -> (tempfile::TempDir, Paths, Plan) {
     (temp, paths, plan)
 }
 
-#[test]
-fn repeat_install_keeps_legacy_path_but_rejects_other_plan_changes() {
-    let (_temp, paths, saved) = fixture();
-    let mut proposed = saved.clone();
-    proposed
-        .environment
-        .insert("PATH".into(), "/different/bin".into());
-    keep_saved_path(&mut proposed, &saved).unwrap();
-    assert_eq!(proposed, saved);
-    assert_eq!(
-        plist(&paths, &proposed).unwrap(),
-        plist(&paths, &saved).unwrap()
-    );
-    proposed.provider_socket = paths.home.join("different.sock");
-    assert!(matches!(
-        keep_saved_path(&mut proposed, &saved),
-        Err(Error::DefinitionConflict)
-    ));
-}
-
 #[tokio::test]
 async fn native_codex_in_local_bin_uses_service_path_and_dependency_environment() {
     let (_temp, paths, mut plan) = fixture();
@@ -99,20 +79,118 @@ impl Manager for NoManager {
     }
 }
 
-#[test]
-fn minimal_path_registration_remains_owned_and_unchanged() {
-    let (_temp, paths, plan) = fixture();
-    let _lock = lock(&paths).unwrap();
-    prepare_files(&paths, &plan).unwrap();
-    let original = fs::read(paths.manifest()).unwrap();
-    let saved = owned(&paths, &NoManager).unwrap().0.unwrap().plan;
-    let mut proposed = saved.clone();
-    proposed
-        .environment
-        .insert("PATH".into(), "/different/bin".into());
-    keep_saved_path(&mut proposed, &saved).unwrap();
-    assert_eq!(proposed.environment["PATH"], MINIMAL_PATH);
-    assert_eq!(fs::read(paths.manifest()).unwrap(), original);
+#[tokio::test]
+async fn repeat_install_preserves_saved_registration_and_process_state() {
+    let (_temp, paths, mut plan) = fixture();
+    // These values differ from the invoking shell and do not have to be
+    // available for a repeated install.
+    plan.config = Some(paths.home.join("missing config.toml"));
+    plan.working_directory = paths.home.join("old working directory");
+    plan.provider_socket = paths.home.join("unavailable/herdr.sock");
+    plan.environment
+        .insert("PATH".into(), "/saved/cli path".into());
+    {
+        let _lock = lock(&paths).unwrap();
+        prepare_files(&paths, &plan).unwrap();
+    }
+    let original_manifest = fs::read(paths.manifest()).unwrap();
+    let original_definition = fs::read(&paths.plist).unwrap();
+    let command = WorkerCommand::Install {
+        executable: None,
+        working_directory: None,
+    };
+    let manager = NoManager;
+    let result = apply_action(&paths, &manager, None, &command, true, Language::English)
+        .await
+        .unwrap();
+    assert_eq!(result.plan, Some(plan.clone()));
+    assert_eq!(result.pid, None);
+    assert!(
+        result
+            .next_commands
+            .iter()
+            .any(|command| command == "azami worker restart")
+    );
+    assert!(matches!(
+        apply_action(
+            &paths,
+            &manager,
+            Some(Path::new("/different/config.toml")),
+            &command,
+            true,
+            Language::English
+        )
+        .await,
+        Err(Failure::Service(Error::DefinitionConflict))
+    ));
+    assert!(
+        check_install_overrides(
+            &plan,
+            plan.config.as_deref(),
+            Some(&plan.executable),
+            Some(&plan.working_directory)
+        )
+        .is_ok()
+    );
+    assert!(matches!(
+        check_install_overrides(
+            &plan,
+            None,
+            None,
+            Some(Path::new("/different/working-directory"))
+        ),
+        Err(Error::DefinitionConflict)
+    ));
+    assert_eq!(fs::read(paths.manifest()).unwrap(), original_manifest);
+    assert_eq!(fs::read(&paths.plist).unwrap(), original_definition);
+}
+
+#[tokio::test]
+async fn repeat_install_reports_a_missing_saved_executable_without_changing_registration() {
+    let (_temp, paths, mut plan) = fixture();
+    plan.executable = paths.home.join("missing/azami");
+    {
+        let _lock = lock(&paths).unwrap();
+        prepare_files(&paths, &plan).unwrap();
+    }
+    let definition = fs::read(&paths.plist).unwrap();
+    let manifest = fs::read(paths.manifest()).unwrap();
+    let action = WorkerCommand::Install {
+        executable: None,
+        working_directory: None,
+    };
+    let Err(failure) =
+        apply_action(&paths, &NoManager, None, &action, true, Language::English).await
+    else {
+        panic!("repeat install must fail while the saved executable is unavailable");
+    };
+    for language in [Language::English, Language::Japanese] {
+        let report = failure.terminal_report(language);
+        assert_eq!(report.code, "service_executable_unavailable");
+        assert_eq!(report.exit_code, 5);
+        assert!(
+            report
+                .message
+                .contains(&plan.executable.display().to_string())
+        );
+        assert!(report.message.contains("azami worker install"));
+        assert!(
+            !report
+                .next_commands
+                .iter()
+                .any(|command| command.contains("restart"))
+        );
+    }
+    let observed = status(&paths, &NoManager).await.unwrap();
+    assert_eq!(observed.plan.as_ref(), Some(&plan));
+    assert!(
+        !observed
+            .next_commands
+            .iter()
+            .any(|command| command.contains("restart"))
+    );
+    assert_eq!(fs::read(&paths.plist).unwrap(), definition);
+    assert_eq!(fs::read(paths.manifest()).unwrap(), manifest);
 }
 
 #[tokio::test]

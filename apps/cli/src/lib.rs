@@ -1143,7 +1143,7 @@ mod tests {
 pub fn install_agent_hooks(
     codex_socket: Option<&std::path::Path>,
 ) -> Result<HookSettingsResult, Failure> {
-    hook_settings::install_agent_hooks(codex_socket)
+    hook_settings::apply_agent_hooks(codex_socket, true)
 }
 
 /// Atomically replace the installed Codex hook's latest failure diagnostic.
@@ -1162,8 +1162,10 @@ pub fn record_codex_hook_failure(home: &std::path::Path, diagnostic: &str) -> st
 }
 
 /// Remove Azami-managed receipt handlers from both provider settings files.
-pub fn uninstall_agent_hooks() -> Result<HookSettingsResult, Failure> {
-    hook_settings::uninstall_agent_hooks()
+pub fn uninstall_agent_hooks(
+    codex_socket: Option<&std::path::Path>,
+) -> Result<HookSettingsResult, Failure> {
+    hook_settings::apply_agent_hooks(codex_socket, false)
 }
 
 #[cfg(test)]

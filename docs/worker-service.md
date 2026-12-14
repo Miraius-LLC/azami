@@ -64,10 +64,13 @@ shell-only server/credential overrides.
 The LaunchAgent is `~/Library/LaunchAgents/org.azami.worker.plist`.
 It starts once now and once at each GUI login. It does not start before
 login, start Herdr, install hooks, or automatically restart after a crash.
-A repeat install with identical inputs reports the existing state without
-restarting a loaded service. Changed installation inputs require uninstall
-then install. An interrupted install retains its ownership record for an
-explicit retry. Unknown, edited or symlinked service files are conflicts;
+Repeating install for an owned registration uses its saved executable entry,
+configuration, working directory, Herdr socket, and environment. It reports
+the current process state without starting or restarting the Worker or probing
+Herdr. Use `azami worker restart` to start a stopped registration or switch to
+a new build at the saved entry. If the executable at that entry is missing
+or unusable, restore it at the same path and repeat install. Conflicting
+explicit inputs require uninstall then install. An interrupted install retains its ownership record for repair. Unknown, edited or symlinked service files are conflicts;
 Azami never adopts them automatically.
 
 ## Replace a daily development build
@@ -264,7 +267,7 @@ Only the existing non-secret environment allowlist is persisted. This keeps
 Codex and dependencies such as node available to both LaunchAgent and systemd
 Workers without importing shell profiles or credential variables.
 
-An identical install from another terminal keeps the saved PATH and says so.
+A repeat install from another terminal keeps the saved PATH and says so.
 To change it, finish active work, run `azami worker uninstall`, then run
 `azami worker install` from the terminal whose PATH can run Codex, preserving
 the intended Herdr socket/configuration. Restart alone does not change PATH.

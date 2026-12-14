@@ -63,13 +63,34 @@ for the deferred tools.
 
 Run `azami hooks install` on the Worker node to register the prompt
 submission handler for Claude Code and Codex. Installation preserves
-existing user settings and other handlers. Running it again leaves a
-matching handler in place. Review and trust the new hook in Codex
-through its normal hook controls. When the Worker uses a custom
-`XDG_RUNTIME_DIR`, run the installer with that same value. The installed
-Codex handler uses the recorded socket from the installer even when its
-App Server starts without that environment. Reinstall and review the
-Codex hook after moving the Worker socket.
+existing user settings and other handlers. Run it with the current Azami
+after replacing or moving the executable. It updates verified Azami handlers
+to that executable and leaves matching settings files untouched. A verified
+Homebrew bin link or a verified absolute invocation path can remain stable
+across package changes. Homebrew continues to own its package files. If a
+previous installation points somewhere Azami cannot verify, or multiple
+receipt handlers are present, install reports the affected settings file
+without editing either provider. Review the entries and remove a stale hook
+only after confirming its purpose, then repeat install. A marker alone does
+not establish that the command still matches what Azami generated. Review
+and trust the new hook in Codex through its normal hook controls.
+
+Repeat `azami hooks install` in the environment used to install the original
+hook. Use the original `XDG_RUNTIME_DIR` (leave it unset if it was unset
+originally) and the same Codex home. If you set `CODEX_HOME` originally, use
+that value again. The default Codex home is `$HOME/.codex`. A different
+environment can produce a different socket or home and cause
+`hook_settings_conflict` even when the existing Codex hook is unedited.
+On that conflict, both provider settings files are preserved. The installed
+hook continues using its recorded socket when Codex App Server starts
+without the install environment.
+
+To move the Worker socket, run `azami hooks uninstall` with the original
+environment, then run `azami hooks install` with the new environment and
+review the Codex hook.
+
+Use `azami skills install` separately to refresh managed skills. It retains
+locally edited skills and reports conflicts.
 
 Run `azami hooks uninstall` to remove the Azami receipt handlers. Removal preserves
 other hooks and setting values, including edits made after installation.

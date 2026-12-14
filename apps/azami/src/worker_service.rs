@@ -714,6 +714,11 @@ fn absolute(path: &Path, cwd: &Path) -> Result<PathBuf, Error> {
     Ok(path)
 }
 
+fn executable_available(path: &Path) -> bool {
+    fs::metadata(path)
+        .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+}
+
 fn executable_entry(explicit: Option<&Path>, cwd: &Path) -> Result<PathBuf, Error> {
     let entry = explicit
         .map(Path::to_owned)
@@ -728,8 +733,7 @@ fn executable_entry(explicit: Option<&Path>, cwd: &Path) -> Result<PathBuf, Erro
         entry
     };
     let entry = absolute(&entry, cwd)?;
-    let metadata = fs::metadata(&entry).map_err(|_| Error::ConfigurationInvalid)?;
-    if !metadata.is_file() || metadata.permissions().mode() & 0o111 == 0 {
+    if !executable_available(&entry) {
         return Err(Error::ConfigurationInvalid);
     }
     if explicit.is_none() && entry.components().any(|part| part.as_os_str() == "Cellar") {
@@ -776,16 +780,38 @@ fn service_path(value: Option<&std::ffi::OsStr>) -> Result<String, Error> {
         .map_err(|_| Error::ConfigurationInvalid)
 }
 
-fn keep_saved_path(proposed: &mut Plan, saved: &Plan) -> Result<(), Error> {
-    match saved.environment.get("PATH") {
-        Some(path) => {
-            proposed.environment.insert("PATH".into(), path.clone());
-        }
-        None => {
-            proposed.environment.remove("PATH");
-        }
+fn check_install_overrides(
+    saved: &Plan,
+    config: Option<&Path>,
+    executable: Option<&Path>,
+    working_directory: Option<&Path>,
+) -> Result<(), Error> {
+    if config.is_none() && executable.is_none() && working_directory.is_none() {
+        return Ok(());
     }
-    if proposed != saved {
+    let cwd = std::env::current_dir().map_err(|_| Error::ConfigurationInvalid)?;
+    if config
+        .map(|path| absolute(path, &cwd))
+        .transpose()?
+        .as_ref()
+        .is_some_and(|path| Some(path) != saved.config.as_ref())
+        || executable
+            .map(|path| {
+                if path.components().count() == 1 && !path.is_absolute() {
+                    executable_entry(Some(path), &cwd)
+                } else {
+                    absolute(path, &cwd)
+                }
+            })
+            .transpose()?
+            .as_ref()
+            .is_some_and(|path| path != &saved.executable)
+        || working_directory
+            .map(|path| absolute(path, &cwd))
+            .transpose()?
+            .as_ref()
+            .is_some_and(|path| path != &saved.working_directory)
+    {
         return Err(Error::DefinitionConflict);
     }
     Ok(())
@@ -948,8 +974,16 @@ struct Status {
 }
 
 async fn status(paths: &Paths, manager: &impl Manager) -> Result<Status, Error> {
+    describe_registration(paths, manager, true).await
+}
+
+async fn describe_registration(
+    paths: &Paths,
+    manager: &impl Manager,
+    probe_provider: bool,
+) -> Result<Status, Error> {
     let (manifest, job) = owned(paths, manager)?;
-    let provider_availability = match manifest.as_ref() {
+    let provider_availability = match manifest.as_ref().filter(|_| probe_provider) {
         Some(manifest) if provider_available(&manifest.plan.provider_socket).await => "available",
         Some(_) => "unavailable",
         None => "unknown",
@@ -1049,8 +1083,12 @@ async fn status(paths: &Paths, manager: &impl Manager) -> Result<Status, Error> 
         retained_files: Vec::new(),
         linger_command: (paths.platform == Platform::Linux)
             .then(|| format!("loginctl enable-linger {}", paths.uid)),
-        next_commands: if manifest.is_some() {
-            vec!["azami worker status".into(), "azami worker restart".into()]
+        next_commands: if let Some(manifest) = &manifest {
+            let mut commands = vec!["azami worker status".into()];
+            if executable_available(&manifest.plan.executable) {
+                commands.push("azami worker restart".into());
+            }
+            commands
         } else {
             vec!["azami worker install".into()]
         },
@@ -1208,53 +1246,124 @@ pub(super) async fn run(
     }
     let paths = Paths::new(home, uid, LABEL.into());
     let manager = systemd::NativeManager(paths.platform);
-    let message = |key| azami_cli::service_message(language, key);
-    let result = async {
-        if matches!(action, WorkerCommand::Status) { return status(&paths, &manager).await.map_err(Failure::Service); }
-        let previous = owned(&paths, &manager).map_err(Failure::Service)?.0;
-        let mut proposed = if let WorkerCommand::Install { executable, working_directory } = action {
-            Some(plan(&paths, config, executable.as_deref(), working_directory.as_deref()).await?)
-        } else { None };
-        if let (Some(plan), Some(previous)) = (&mut proposed, &previous) {
-            keep_saved_path(plan, &previous.plan).map_err(Failure::Service)?;
-            if json { write_json(std::io::stderr().lock(), &serde_json::json!({"service_path_source": "saved", "path_change_commands": ["azami worker uninstall", "azami worker install"]})).map_err(Failure::OutputFailed)?; }
-            else { eprintln!("{}", message("saved-path")); }
-        }
-        // Preview is emitted before any managed file or manager mutation.
-        if let Some(plan) = &proposed {
-            if json { write_json(std::io::stderr().lock(), &serde_json::json!({"service_plan": plan})).map_err(Failure::OutputFailed)?; }
-            else {
-                eprintln!("{}", message("plan"));
-                eprintln!("  executable: {}\n  Herdr: {} ({})\n  working directory: {}\n  config: {}", plan.executable.display(), plan.provider_socket.display(), plan.provider_source, plan.working_directory.display(), plan.config.as_ref().map_or_else(|| "(default)".into(), |path| path.display().to_string()));
-            }
-        }
-        let _lock = lock(&paths).map_err(Failure::Service)?;
-        let (saved, job) = owned(&paths, &manager).map_err(Failure::Service)?;
-        let mut retained_files = Vec::new();
-        match action {
-            WorkerCommand::Install { .. } => {
-                let plan = proposed.ok_or(Failure::Service(Error::ConfigurationInvalid))?;
-                if saved.as_ref().is_some_and(|saved| saved.plan != plan) { return Err(Failure::Service(Error::DefinitionConflict)); }
-                if job.is_none() && receipt_running(&plan).map_err(Failure::Service)? { return Err(Failure::Service(Error::ForegroundWorker)); }
-                if saved.is_none() || !paths.plist.exists() {
-                    if !provider_available(&plan.provider_socket).await { return Err(Failure::Service(Error::ProviderUnavailable)); }
-                    if json { write_json(std::io::stderr().lock(), &serde_json::json!({"provider_verification": "available", "provider_source": plan.provider_source})).map_err(Failure::OutputFailed)?; }
-                    else { eprintln!("{} ({})", message("verified"), plan.provider_source); }
-                    prepare_files(&paths, &plan).map_err(Failure::Service)?;
-                }
-                if !(paths.platform == Platform::Linux && saved.is_some() && job.is_some()) {
-                    start(&paths, &manager).await.map_err(Failure::Service)?;
-                }
-            }
-            WorkerCommand::Restart => restart(&paths, &manager).await.map_err(Failure::Service)?,
-            WorkerCommand::Uninstall => retained_files = uninstall(&paths, &manager).await.map_err(Failure::Service)?,
-            _ => return Err(Failure::InvalidArguments),
-        }
-        let mut result = status(&paths, &manager).await.map_err(Failure::Service)?;
-        result.retained_files = retained_files;
-        Ok(result)
-    }.await?;
+    let result = apply_action(&paths, &manager, config, action, json, language).await?;
     render_status(&result, json, language).map_err(Failure::OutputFailed)
+}
+
+async fn apply_action(
+    paths: &Paths,
+    manager: &impl Manager,
+    config: Option<&Path>,
+    action: &WorkerCommand,
+    json: bool,
+    language: Language,
+) -> Result<Status, Failure> {
+    if matches!(action, WorkerCommand::Status) {
+        return status(paths, manager).await.map_err(Failure::Service);
+    }
+
+    let _lock = lock(paths).map_err(Failure::Service)?;
+    let mut retained_files = Vec::new();
+    match action {
+        WorkerCommand::Install {
+            executable,
+            working_directory,
+        } => {
+            let (saved, job) = owned(paths, manager).map_err(Failure::Service)?;
+            let plan = if let Some(saved) = &saved {
+                check_install_overrides(
+                    &saved.plan,
+                    config,
+                    executable.as_deref(),
+                    working_directory.as_deref(),
+                )
+                .map_err(Failure::Service)?;
+                if !executable_available(&saved.plan.executable) {
+                    return Err(Failure::Service(Error::ExecutableUnavailable {
+                        path: format!("{:?}", saved.plan.executable),
+                    }));
+                }
+                saved.plan.clone()
+            } else {
+                plan(
+                    paths,
+                    config,
+                    executable.as_deref(),
+                    working_directory.as_deref(),
+                )
+                .await?
+            };
+
+            let message = |key| azami_cli::service_message(language, key);
+            if json {
+                let mut output = std::io::stderr().lock();
+                if saved.is_some() {
+                    write_json(&mut output, &serde_json::json!({
+                        "service_path_source": "saved",
+                        "path_change_commands": ["azami worker uninstall", "azami worker install"]
+                    })).map_err(Failure::OutputFailed)?;
+                }
+                write_json(&mut output, &serde_json::json!({"service_plan": plan}))
+                    .map_err(Failure::OutputFailed)?;
+            } else {
+                if saved.is_some() {
+                    eprintln!("{}", message("saved-path"));
+                }
+                eprintln!("{}", message("plan"));
+                eprintln!(
+                    "  executable: {}
+  Herdr: {} ({})
+  working directory: {}
+  config: {}",
+                    plan.executable.display(),
+                    plan.provider_socket.display(),
+                    plan.provider_source,
+                    plan.working_directory.display(),
+                    plan.config
+                        .as_ref()
+                        .map_or_else(|| "(default)".into(), |path| path.display().to_string())
+                );
+            }
+
+            let has_definition = paths.plist.exists();
+            // A complete owned registration can be intentionally stopped or unloaded.
+            // Start only for initial or incomplete registration, never for convergence.
+            if saved.is_none() || !has_definition {
+                if job.is_none() && receipt_running(&plan).map_err(Failure::Service)? {
+                    return Err(Failure::Service(Error::ForegroundWorker));
+                }
+                if !provider_available(&plan.provider_socket).await {
+                    return Err(Failure::Service(Error::ProviderUnavailable));
+                }
+                if json {
+                    write_json(
+                        std::io::stderr().lock(),
+                        &serde_json::json!({
+                            "provider_verification": "available",
+                            "provider_source": plan.provider_source
+                        }),
+                    )
+                    .map_err(Failure::OutputFailed)?;
+                } else {
+                    eprintln!("{} ({})", message("verified"), plan.provider_source);
+                }
+                prepare_files(paths, &plan).map_err(Failure::Service)?;
+                start(paths, manager).await.map_err(Failure::Service)?;
+            } else {
+                return describe_registration(paths, manager, false)
+                    .await
+                    .map_err(Failure::Service);
+            }
+        }
+        WorkerCommand::Restart => restart(paths, manager).await.map_err(Failure::Service)?,
+        WorkerCommand::Uninstall => {
+            retained_files = uninstall(paths, manager).await.map_err(Failure::Service)?;
+        }
+        _ => return Err(Failure::InvalidArguments),
+    }
+    let mut result = status(paths, manager).await.map_err(Failure::Service)?;
+    result.retained_files = retained_files;
+    Ok(result)
 }
 
 fn render_status(result: &Status, json: bool, language: Language) -> std::io::Result<()> {

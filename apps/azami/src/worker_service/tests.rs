@@ -200,6 +200,43 @@ async fn loaded_stopped_install_is_noop_and_start_failure_preserves_files() {
 }
 
 #[tokio::test]
+async fn repeat_worker_install_keeps_running_pid_and_leaves_stopped_jobs_alone() {
+    let (_temp, paths, mut plan) = fixture();
+    plan.executable = "/bin/sh".into();
+    {
+        let _lock = lock(&paths).unwrap();
+        prepare_files(&paths, &plan).unwrap();
+    }
+    let manager = FakeManager::default();
+    let definition = fs::read(&paths.plist).unwrap();
+    let manifest = fs::read(paths.manifest()).unwrap();
+    register(&paths, &plan, &manager);
+    let running = manager.job.borrow().clone().unwrap();
+    let command = WorkerCommand::Install {
+        executable: None,
+        working_directory: None,
+    };
+    let stopped = Job {
+        pid: None,
+        state: "stopped".into(),
+        ..running.clone()
+    };
+    for job in [Some(running), Some(stopped), None] {
+        let pid = job.as_ref().and_then(|job| job.pid);
+        *manager.job.borrow_mut() = job;
+        let status = apply_action(&paths, &manager, None, &command, false, Language::English)
+            .await
+            .unwrap();
+        assert_eq!(status.pid, pid);
+        assert_eq!(status.plan.as_ref(), Some(&plan));
+        assert_eq!(status.provider_availability, "unknown");
+        assert!(manager.actions.borrow().is_empty());
+    }
+    assert_eq!(fs::read(&paths.plist).unwrap(), definition);
+    assert_eq!(fs::read(paths.manifest()).unwrap(), manifest);
+}
+
+#[tokio::test]
 async fn manual_worker_is_detected_without_provider_metadata_or_stopping_it() {
     let (_temp, paths, plan) = fixture();
     let _lock = lock(&paths).unwrap();

@@ -140,6 +140,9 @@ pub enum Failure {
     HookUninstallFailed,
     CodexHookUninstallFailedAfterClaude,
     HookInstallConflict,
+    HookOwnershipConflict {
+        path: String,
+    },
     CodexHookInstallConflictAfterClaude,
     HookUninstallConflict,
     CodexHookUninstallConflictAfterClaude,
@@ -447,6 +450,12 @@ impl Failure {
                 "hook_uninstall_failed",
                 false,
                 "azami hooks uninstall --help",
+                1,
+            ),
+            Self::HookOwnershipConflict { .. } => (
+                "hook_settings_conflict",
+                false,
+                "azami hooks install --help",
                 1,
             ),
             Self::HookInstallConflict | Self::CodexHookInstallConflictAfterClaude => {
@@ -768,6 +777,14 @@ impl Failure {
                 "cli-error-conflicting-target",
                 vec![("flag", MessageValue::Text(flag))],
             )),
+            Self::HookOwnershipConflict { path } => Some((
+                "cli-error-hook-ownership-conflict",
+                vec![("path", MessageValue::Text(path))],
+            )),
+            Self::Service(ServiceFailure::ExecutableUnavailable { path }) => Some((
+                "cli-error-service-executable-unavailable",
+                vec![("path", MessageValue::Text(path))],
+            )),
             Self::Service(ServiceFailure::RecoveryRequired { path }) => Some((
                 "cli-error-service-recovery-required",
                 vec![("path", MessageValue::Text(path))],
@@ -1075,6 +1092,8 @@ pub enum ServiceFailure {
     ManagerUnavailable,
     #[error("service configuration invalid")]
     ConfigurationInvalid,
+    #[error("saved service executable is unavailable at {path}")]
+    ExecutableUnavailable { path: String },
     #[error("service definition conflict")]
     DefinitionConflict,
     #[error("service start failed")]
@@ -1096,6 +1115,7 @@ impl ServiceFailure {
             Self::ManagerUnavailable => "service_manager_unavailable",
             Self::ConfigurationInvalid => "service_configuration_invalid",
             Self::DefinitionConflict => "service_definition_conflict",
+            Self::ExecutableUnavailable { .. } => "service_executable_unavailable",
             Self::StartFailed => "service_start_failed",
             Self::StopTimeout => "service_stop_timeout",
             Self::OperationFailed => "service_operation_failed",

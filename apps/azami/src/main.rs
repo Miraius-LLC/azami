@@ -765,7 +765,17 @@ async fn run_command(
         }
         Command::Hooks {
             action: azami_cli::HooksCommand::Uninstall,
-        } => write_hook_settings_result(azami_cli::uninstall_agent_hooks()?, json, language),
+        } => {
+            #[cfg(unix)]
+            let socket = azami_worker::hook_receipts::socket_path().ok();
+            #[cfg(not(unix))]
+            let socket: Option<PathBuf> = None;
+            write_hook_settings_result(
+                azami_cli::uninstall_agent_hooks(socket.as_deref())?,
+                json,
+                language,
+            )
+        }
         Command::HookReceipt => Ok(()),
     }
 }

@@ -42,6 +42,10 @@ fn isolated_cli_lifecycle_and_offline_display() {
     assert!(String::from_utf8_lossy(&japanese.stdout).contains("標準"));
     let p = root.join(".agents/skills/azami-member/SKILL.md");
     fs::write(&p, "local edit").unwrap();
+    let reinstall = run(root, &["--json", "skills", "install", "--agent", "codex"]);
+    assert_eq!(reinstall.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&reinstall.stderr).contains("skills_conflict"));
+    assert_eq!(fs::read_to_string(&p).unwrap(), "local edit");
     let refused = run(root, &["--json", "skills", "uninstall"]);
     assert_eq!(refused.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&refused.stderr).contains("skills_conflict"));
