@@ -1,5 +1,47 @@
 # Development
 
+## Identify a development build
+
+`cargo build --locked --package azami` embeds the source commit and the
+state of its build inputs. `azami --version` reports, for example,
+`azami 0.0.3-dev (commit <full-sha>; source dirty)`. Stable releases retain
+the plain `azami 0.0.3` output.
+
+`clean` and `dirty` cover `apps`, `packages`, `domain`, `plugins`, `locales`,
+`xtask`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.cargo`, and
+`.config/clippy.toml`. Nonignored untracked inputs count as dirty;
+documentation-only edits do not. This describes the build inputs observed
+at compilation, not the current working directory when the binary runs.
+Cargo watches existing build inputs, Git index/HEAD/reflog/ref paths, and
+linked worktree `.git` files. Git discovery uses `--no-optional-locks`, so
+it does not refresh the watched index itself. The build helper also records
+its compile-time `CARGO_MANIFEST_DIR`, which invalidates a cached library
+build script when switching source checkouts with a shared target. Ordinary
+Cargo builds need no wrapper; unchanged inputs remain fresh. Normal Cargo
+mtime limits apply; preserving old timestamps or editing concurrently is
+not supported.
+
+Git-free builds succeed with `commit unknown; source unknown`. Automation
+can supply `AZAMI_BUILD_COMMIT` (a full hexadecimal SHA) and
+`AZAMI_BUILD_SOURCE_STATE` (`clean`, `dirty`, or `unknown`) at build time.
+These are explicit provenance assertions, not an attestation. A commit-only
+override keeps that commit with unknown state; a state-only override yields
+unknown for both. Invalid values stop compilation without echoing the value.
+Do not use these variables to hide local changes.
+
+### Incremental identity verification
+
+The CLI integration test `build_identity` exercises unchanged builds,
+commit-only changes, edit/revert, untracked input addition/deletion,
+documentation-only edits, index-only removal/restoration, linked `.git`
+removal, Git-free builds, and A/B/A checkouts sharing a target. The fixture
+uses a library build script consumed by a binary, matching the application.
+A preliminary missing-sentinel fixture was rejected: its second and third
+builds recompiled the executable despite unchanged generated content. The
+concrete-path fixture kept unchanged and documentation-only builds fresh
+and detected deletion through directory watching. These are correctness
+observations, not build-speed measurements.
+
 ## Set up and check a checkout
 
 Install Git, mise, rustup, and a native linker. From the root of a fresh Azami
@@ -21,6 +63,17 @@ After resolving a merge or cherry-pick conflict, stage the resolved files
 before continuing.
 For pushes that update a branch, the pre-push hook runs
 `mise run check:shared` once unless the push qualifies for the record-only skip.
+Before invoking checks, pre-push unsets every variable listed by
+`git rev-parse --local-env-vars`. Fixture Git and build commands also remove
+all inherited `GIT_*` variables and disable system/global Git configuration.
+Build identity and release helpers remove inherited `GIT_*` variables so
+Git discovers their intended working directory; ordinary on-disk Git
+configuration still applies to production commands. Regression tests point
+these variables only at disposable decoy repositories and compare all decoy
+files, including refs, index, objects, and configuration, before and after.
+Pre-commit's staged-file checks deliberately retain Git's index selection;
+they do not create repositories or run test fixtures. Formatting does not
+execute build scripts or tests.
 
 If Gitleaks flags a confirmed false positive, add a `gitleaks:allow` comment
 on the flagged line and stage the updated file before retrying the commit.

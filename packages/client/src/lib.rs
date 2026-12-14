@@ -22,7 +22,8 @@ pub use azami_protocol::azami::v1::{
     DeliveryAbandonmentNotice, DeliveryAbandonmentReason, DeliveryAction, DeliveryDeferralNotice,
     DeliveryDeferralReason, DeliveryHookEvidence, DeliveryInputLeaseActive, DeliveryNativeRoute,
     DeliveryNonSubmission, DeliveryNonSubmissionReason, DeliveryPendingNotice, DeliveryReceipt,
-    EndRunRequest, EndRunResponse, InboxEntry, InboxEntryKind, ListAssignmentReportsRequest,
+    DiscoverMemberSeatsRequest, DiscoverMemberSeatsResponse, DiscoveredMemberSeat, EndRunRequest,
+    EndRunResponse, InboxEntry, InboxEntryKind, ListAssignmentReportsRequest,
     ListAssignmentReportsResponse, MemberCredentialBinding, MemberCredentialRevision,
     ObservationContinuityLost, ObservationContinuityReason, ObservationFreshness,
     ObservationSnapshot, ObservedPane, ObservedSession, PickerPaneObservation, PickerSeat,
@@ -44,8 +45,8 @@ use azami_protocol::azami::v1::{
 pub use azami_protocol::start_run_id;
 use azami_protocol::{
     ENROLLMENT_CAPABILITY, ENROLLMENT_CREDENTIAL_HEADER, MEMBER_CREDENTIAL_CAPABILITY,
-    MEMBER_CREDENTIAL_HEADER, MEMBER_PREPARATION_HEADER, PICKER_VIEW_CAPABILITY,
-    WORKER_CONNECTION_CAPABILITY, WORKER_DELIVERY_INPUT_CAPABILITY,
+    MEMBER_CREDENTIAL_HEADER, MEMBER_IDENTITY_CAPABILITY, MEMBER_PREPARATION_HEADER,
+    PICKER_VIEW_CAPABILITY, WORKER_CONNECTION_CAPABILITY, WORKER_DELIVERY_INPUT_CAPABILITY,
     WORKER_DELIVERY_OFFERS_CAPABILITY, WORKER_DELIVERY_PAYLOAD_SIZE_CAPABILITY,
     WORKER_DELIVERY_RECEIPTS_CAPABILITY, WORKER_DELIVERY_REOFFER_CAPABILITY,
     WORKER_OBSERVATIONS_CAPABILITY,
@@ -1128,9 +1129,47 @@ impl Client {
         }
     }
 
+    /// Discover all active seats without opening a Worker generation or minting a token.
+    /// The caller must verify the local binding before and after this read.
+    pub async fn discover_member_seats(
+        &self,
+        binding: DiscoverMemberSeatsRequest,
+    ) -> Result<DiscoverMemberSeatsResponse, ClientError> {
+        let deadline = deadline_after(self.unary_budget)?;
+        timeout_at(deadline, async {
+            let channel = self.member_channel(MEMBER_IDENTITY_CAPABILITY).await?;
+            let response = channel
+                .member_credential_unary(async |client, options| {
+                    client
+                        .discover_member_seats_with_options(binding, options)
+                        .await
+                })
+                .await?;
+            let (_, result, _) = response.into_owned_parts();
+            if result.connection_generation.is_empty()
+                || result.binding_revision.is_empty()
+                || result.seats.iter().any(|seat| {
+                    seat.run_id.is_empty() || seat.member_id.is_empty() || seat.role.is_empty()
+                })
+            {
+                return Err(ClientError::ProtocolIncompatible);
+            }
+            Ok(result)
+        })
+        .await
+        .map_err(|_| ClientError::DeadlineExceeded)?
+    }
+
     /// Negotiate Member credential exchange without opening a Worker generation.
     pub async fn member_credential_exchange(
         &self,
+    ) -> Result<MemberCredentialExchange, ClientError> {
+        self.member_channel(MEMBER_CREDENTIAL_CAPABILITY).await
+    }
+
+    async fn member_channel(
+        &self,
+        capability: &str,
     ) -> Result<MemberCredentialExchange, ClientError> {
         if !matches!(self.credential, Credential::Worker(_)) {
             return Err(ClientError::AuthenticationFailed);
@@ -1139,12 +1178,7 @@ impl Client {
         let (transport, config, bearer) = self.prepare()?;
         let handshake = HandshakeServiceClient::new(transport.clone(), config.clone());
         let negotiated = self
-            .handshake(
-                &handshake,
-                &bearer,
-                deadline,
-                Some(MEMBER_CREDENTIAL_CAPABILITY),
-            )
+            .handshake(&handshake, &bearer, deadline, Some(capability))
             .await;
         if negotiated == Err(ClientError::RemoteAuthenticationRejected) {
             // Older peers verify enrolled Workers only when opening a
@@ -1160,12 +1194,7 @@ impl Client {
                     &[],
                 )
                 .await?;
-            if !peer
-                .peer
-                .capabilities
-                .iter()
-                .any(|id| id == MEMBER_CREDENTIAL_CAPABILITY)
-            {
+            if !peer.peer.capabilities.iter().any(|id| id == capability) {
                 return Err(ClientError::ProtocolIncompatible);
             }
         }

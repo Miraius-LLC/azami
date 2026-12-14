@@ -1692,3 +1692,101 @@ async fn authentication_provenance_distinguishes_local_validation_from_remote_re
         assert_eq!(calls.load(Ordering::Relaxed), expected_calls);
     }
 }
+
+#[tokio::test]
+async fn discovery_rejects_old_peers_without_sending_the_read() {
+    let server = TestServer::start(
+        Router::new()
+            .route(
+                HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure,
+                post(|| async { handshake_response(1, 1, 1) }),
+            )
+            .fallback(|| async { panic!("unsupported discovery RPC sent") }),
+    )
+    .await;
+    let worker = Client::new(
+        &server.origin,
+        1_000,
+        Credential::Worker(SecretString::from("fixture-worker")),
+    )
+    .unwrap();
+    assert_eq!(
+        worker
+            .discover_member_seats(super::DiscoverMemberSeatsRequest {
+                pane_id: "pane".into(),
+                session_id: "session".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap_err(),
+        ClientError::ProtocolIncompatible
+    );
+}
+
+#[tokio::test]
+async fn discovery_reads_complete_results_and_rejects_missing_revision() {
+    use super::{DiscoverMemberSeatsRequest, DiscoverMemberSeatsResponse, DiscoveredMemberSeat};
+    for valid in [true, false] {
+        let router = Router::new()
+            .route(
+                HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure,
+                post(|| async {
+                    protobuf(&HandshakeResponse {
+                        peer: PeerCompatibility {
+                            version: 1,
+                            minimum_supported_version: 1,
+                            capabilities: vec![azami_protocol::MEMBER_IDENTITY_CAPABILITY.into()],
+                            ..Default::default()
+                        }
+                        .into(),
+                        outcome: Some(Outcome::NegotiatedVersion(1)),
+                        ..Default::default()
+                    })
+                }),
+            )
+            .route(
+                "/azami.v1.WorkerService/DiscoverMemberSeats",
+                post(move |body: Bytes| async move {
+                    let request = DiscoverMemberSeatsRequest::decode_from_slice(&body).unwrap();
+                    assert_eq!(request.pane_id, "pane");
+                    assert_eq!(request.session_id, "session");
+                    protobuf(&DiscoverMemberSeatsResponse {
+                        seats: (0..3)
+                            .map(|index| DiscoveredMemberSeat {
+                                run_id: format!("run-{index}"),
+                                member_id: "member".into(),
+                                role: "lead".into(),
+                                ..Default::default()
+                            })
+                            .collect(),
+                        connection_generation: "generation".into(),
+                        binding_revision: if valid {
+                            "revision".into()
+                        } else {
+                            String::new()
+                        },
+                        ..Default::default()
+                    })
+                }),
+            );
+        let server = TestServer::start(router).await;
+        let worker = Client::new(
+            &server.origin,
+            1_000,
+            Credential::Worker(SecretString::from("fixture-worker")),
+        )
+        .unwrap();
+        let result = worker
+            .discover_member_seats(DiscoverMemberSeatsRequest {
+                pane_id: "pane".into(),
+                session_id: "session".into(),
+                ..Default::default()
+            })
+            .await;
+        if valid {
+            assert_eq!(result.unwrap().seats.len(), 3);
+        } else {
+            assert_eq!(result.unwrap_err(), ClientError::ProtocolIncompatible);
+        }
+    }
+}

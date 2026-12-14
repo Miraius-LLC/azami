@@ -163,6 +163,9 @@ on temporary unavailability within the
 | `readiness_starting` | 16 | Yes | Wait for `Server listening`, then repeat `azami server --check-ready` with the same server settings. |
 | `hook_install_failed`, `hook_uninstall_failed` | 1 | No | Check the indicated provider settings and follow `azami install hooks --help` or `azami uninstall hooks --help`. |
 | `hook_settings_conflict` | 1 | No | Let the competing update finish before repeating the indicated hook command. A diagnostic may report that the other provider was already updated. |
+| `worker_input_cancelled` | 130 | Yes | Join was cancelled before enrollment. See `azami worker join --help`. |
+| `worker_input_failed` | 74 | Yes | Check the terminal before retrying; enrollment was not attempted. See `azami worker join --help`. |
+| `worker_enrollment_interrupted` | 130 | No | Enrollment may have completed remotely. Verify any prior saved credential with `azami worker recover SERVER`; unresolved enrollment needs Operator revocation of the pairing Node before a fresh pairing. |
 | `output_failed` | 74 | No | Check the output destination and inspect the command's effects before retrying. See `azami --help`. |
 | `invalid_configuration` | 78 | No | Use `azami config explain` and correct the source named in the diagnostic. |
 | `worker_origin_save_failed` | 78 | No | Fix the Worker configuration directory and run `azami worker recover SERVER` with the original server origin. |
@@ -353,10 +356,34 @@ Configure the server through its [configuration files](../operations/server.md#c
 and supplied options. Remote listeners require TLS and authentication.
 For a Worker, run `azami worker pairing SERVER` as an Operator to issue a
 one-time pairing input. Use the default output mode with standard output
-attached to a terminal. The first line is the Node ID, and the second
-line is the pairing input. Supply only the second line on standard input
-to `azami worker join SERVER`. The `pairing` and `revoke` commands read
+attached to a terminal. The result labels the Node ID and pairing input;
+the input appears alone immediately below `Pairing input:`. Supply only
+that value to `azami worker join SERVER`. Secret-free instructions and
+the join command for the canonical server origin appear on standard error. The `pairing` and `revoke` commands read
 the Operator's Client credential from standard input.
+
+On terminal stdin, join prompts on standard error and hides the input.
+Paste the pairing input and press Enter. Pipes and redirected files still
+supply only the first line without a prompt. With `--json`, terminal input
+remains hidden and the prose prompt is suppressed. Pairing and revoke keep
+their existing Operator-token input behavior.
+
+During hidden input, Ctrl+C, SIGTERM, SIGHUP and SIGQUIT cancel without an
+enrollment request. Terminal settings and file flags are restored while the
+terminal still exists. After Enter, these signals also interrupt the network
+wait, but the server may already have enrolled the Node. The
+`worker_enrollment_interrupted` failure never promises that enrollment was
+not attempted and is not safe to repeat blindly. No new credential is saved
+on this path. `azami worker recover SERVER` can verify an already saved
+credential, but does not prove the interrupted attempt succeeded. If the
+outcome remains unresolved, ask the Operator to revoke the Node identified
+in the original pairing output with `azami worker revoke SERVER NODE`, then
+issue fresh pairing input. Do not expose credentials in arguments.
+
+When the terminal disappears, restoration cannot be guaranteed or verified;
+the input error or SIGHUP is handled where possible. SIGKILL cannot be caught
+and cannot run restoration. Restore a surviving terminal's settings from its
+shell if needed. These limits do not justify falling back to visible input.
 
 If `azami worker join SERVER` reports `worker_origin_save_failed`, fix the
 configuration directory and run `azami worker recover SERVER` with the

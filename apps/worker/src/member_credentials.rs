@@ -55,6 +55,55 @@ pub async fn exchange_member_credential(
     .map_err(Into::into)
 }
 
+/// Discover a complete point-in-time seat set for a freshly observed local binding.
+/// This does not issue credentials or authorize a later Member command. One
+/// deadline bounds both local checks, negotiation and the remote read.
+pub async fn discover_member_seats(
+    host: &dyn WorkerHost,
+    worker_client: &Client,
+    pane: &TargetId,
+    session: &SessionId,
+    budget: Duration,
+) -> Result<Vec<azami_client::DiscoveredMemberSeat>, MemberCredentialExchangeError> {
+    verified_discovery(host, pane, session, budget, async {
+        worker_client
+            .discover_member_seats(azami_client::DiscoverMemberSeatsRequest {
+                pane_id: pane.0.clone(),
+                session_id: session.0.clone(),
+                ..Default::default()
+            })
+            .await
+    })
+    .await
+}
+
+async fn verified_discovery(
+    host: &dyn WorkerHost,
+    pane: &TargetId,
+    session: &SessionId,
+    budget: Duration,
+    read: impl Future<Output = Result<azami_client::DiscoverMemberSeatsResponse, ClientError>>,
+) -> Result<Vec<azami_client::DiscoveredMemberSeat>, MemberCredentialExchangeError> {
+    tokio::time::timeout(budget, async {
+        if !verify_local_binding(host, pane, session)
+            .await
+            .map_err(|_| ClientError::Unavailable)?
+        {
+            return Err(ClientError::MemberCredentialRejected.into());
+        }
+        let response = read.await?;
+        if !verify_local_binding(host, pane, session)
+            .await
+            .map_err(|_| ClientError::Unavailable)?
+        {
+            return Err(ClientError::MemberCredentialRejected.into());
+        }
+        Ok(response.seats)
+    })
+    .await
+    .map_err(|_| MemberCredentialExchangeError::ObservationTimedOut)?
+}
+
 async fn prepare_verified_revision<T>(
     prepare: impl Future<Output = Result<T, ClientError>>,
     verify: impl Future<Output = Result<bool, HostUnavailable>>,
@@ -123,5 +172,177 @@ mod tests {
         .unwrap();
         assert_eq!(result, Some(42));
         assert_eq!(started.elapsed(), stage * 2);
+    }
+}
+
+#[cfg(test)]
+mod discovery_tests {
+    use super::*;
+    use azami_plugin::{
+        ContinuityLost, HostFuture, ObservationChange, ObservationSnapshot,
+        ObservationSubscription, ObservationUpdates, PaneObservation, SessionObservation,
+        Submission, SubmissionOutcome,
+    };
+    use std::{collections::VecDeque, sync::Mutex};
+
+    struct Host(Mutex<VecDeque<Vec<PaneObservation>>>);
+    struct Pending;
+    impl ObservationUpdates for Pending {
+        fn next(&mut self) -> HostFuture<'_, Result<ObservationChange, ContinuityLost>> {
+            Box::pin(std::future::pending())
+        }
+    }
+    impl WorkerHost for Host {
+        fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
+            let panes = self
+                .0
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("unexpected observation");
+            Box::pin(async move {
+                Ok(ObservationSubscription {
+                    initial: ObservationSnapshot { panes },
+                    updates: Box::new(Pending),
+                })
+            })
+        }
+        fn submit<'a>(&'a self, _: Submission<'a>) -> HostFuture<'a, SubmissionOutcome> {
+            panic!("discovery must not submit input")
+        }
+    }
+    fn pane(session: &str) -> PaneObservation {
+        PaneObservation {
+            target: TargetId("pane".into()),
+            label: None,
+            session: Some(SessionObservation {
+                id: SessionId(session.into()),
+                agent_label: None,
+                activity: None,
+            }),
+        }
+    }
+    fn response() -> azami_client::DiscoverMemberSeatsResponse {
+        azami_client::DiscoverMemberSeatsResponse {
+            seats: vec![azami_client::DiscoveredMemberSeat {
+                run_id: "run".into(),
+                member_id: "member".into(),
+                role: "lead".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+    #[tokio::test]
+    async fn discovery_rejects_absent_duplicate_and_session_mismatched_panes_before_network() {
+        for panes in [
+            vec![],
+            vec![pane("session"), pane("session")],
+            vec![pane("other")],
+        ] {
+            let host = Host(Mutex::new(VecDeque::from([panes])));
+            let error = verified_discovery(
+                &host,
+                &TargetId("pane".into()),
+                &SessionId("session".into()),
+                Duration::from_secs(1),
+                async { panic!("unverified discovery sent") },
+            )
+            .await
+            .unwrap_err();
+            assert!(matches!(
+                error,
+                MemberCredentialExchangeError::Client(ClientError::MemberCredentialRejected)
+            ));
+        }
+    }
+    #[tokio::test]
+    async fn discovery_allows_selecting_another_real_pane_within_the_trusted_os_user() {
+        // The selector can be changed by the OS user; it is not process identity.
+        let mut other = pane("other-session");
+        other.target = TargetId("other-pane".into());
+        let snapshot = vec![pane("session"), other.clone()];
+        let host = Host(Mutex::new(VecDeque::from([snapshot.clone(), snapshot])));
+        let expected = azami_client::DiscoveredMemberSeat {
+            run_id: "other-run".into(),
+            member_id: "other-member".into(),
+            role: "reviewer".into(),
+            ..Default::default()
+        };
+        let result = verified_discovery(
+            &host,
+            &other.target,
+            &other.session.unwrap().id,
+            Duration::from_secs(1),
+            async {
+                Ok(azami_client::DiscoverMemberSeatsResponse {
+                    seats: vec![expected.clone()],
+                    ..Default::default()
+                })
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(result, vec![expected]);
+    }
+
+    #[tokio::test]
+    async fn discovery_returns_only_after_final_local_recheck() {
+        for final_session in ["session", "replacement"] {
+            let host = Host(Mutex::new(VecDeque::from([
+                vec![pane("session")],
+                vec![pane(final_session)],
+            ])));
+            let result = verified_discovery(
+                &host,
+                &TargetId("pane".into()),
+                &SessionId("session".into()),
+                Duration::from_secs(1),
+                async { Ok(response()) },
+            )
+            .await;
+            if final_session == "session" {
+                assert_eq!(result.unwrap().len(), 1);
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(MemberCredentialExchangeError::Client(
+                        ClientError::MemberCredentialRejected
+                    ))
+                ));
+            }
+        }
+    }
+    #[tokio::test(start_paused = true)]
+    async fn discovery_bounds_remote_wait_and_propagates_revocation_without_secrets() {
+        let host = Host(Mutex::new(VecDeque::from([vec![pane("session")]])));
+        let error = verified_discovery(
+            &host,
+            &TargetId("pane".into()),
+            &SessionId("session".into()),
+            Duration::from_secs(1),
+            std::future::pending(),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            MemberCredentialExchangeError::ObservationTimedOut
+        ));
+        let host = Host(Mutex::new(VecDeque::from([vec![pane("session")]])));
+        let error = verified_discovery(
+            &host,
+            &TargetId("pane".into()),
+            &SessionId("session".into()),
+            Duration::from_secs(1),
+            async { Err(ClientError::AuthenticationFailed) },
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            MemberCredentialExchangeError::Client(ClientError::AuthenticationFailed)
+        ));
+        assert!(!format!("{error:?} {error}").contains("session"));
     }
 }

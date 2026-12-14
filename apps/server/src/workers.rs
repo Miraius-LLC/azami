@@ -10,7 +10,12 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use azami_protocol::azami::v1::Delivery;
+use azami_protocol::{
+    MEMBER_IDENTITY_CAPABILITY,
+    azami::v1::{
+        Delivery, DiscoverMemberSeatsRequest, DiscoverMemberSeatsResponse, DiscoveredMemberSeat,
+    },
+};
 use connectrpc::{ConnectError, ErrorDetail, ServiceStream};
 use tokio::time::Instant;
 
@@ -424,6 +429,19 @@ impl WorkerTransport {
     }
 }
 
+fn discovery_revision(
+    connections: &WorkerConnections,
+    binding: &azami_formation::SeatBinding,
+) -> Option<(String, String)> {
+    connections
+        .with_active_projection(&binding.node_id, |generation, projection| {
+            projection
+                .current_binding_revision(&binding.node_id, &binding.pane_id, &binding.session_id)
+                .map(|revision| (generation.to_owned(), revision.opaque_token()))
+        })
+        .flatten()
+}
+
 fn member_binding_rejected() -> ConnectError {
     ConnectError::permission_denied("Member binding is no longer current")
 }
@@ -440,6 +458,7 @@ fn worker_peer(
     ];
     if member_credentials_supported {
         capabilities.push(MEMBER_CREDENTIAL_CAPABILITY.to_owned());
+        capabilities.push(MEMBER_IDENTITY_CAPABILITY.to_owned());
     }
     if delivery_receipts_supported {
         capabilities.push(WORKER_DELIVERY_RECEIPTS_CAPABILITY.to_owned());
@@ -469,11 +488,10 @@ impl HandshakeService for WorkerTransport {
             self.storage.supports_delivery_receipts(),
         );
         if request.worker.as_option().is_none() {
-            if offered
-                .capabilities
-                .iter()
-                .any(|capability| capability == MEMBER_CREDENTIAL_CAPABILITY)
-            {
+            if offered.capabilities.iter().any(|capability| {
+                capability == MEMBER_CREDENTIAL_CAPABILITY
+                    || capability == MEMBER_IDENTITY_CAPABILITY
+            }) {
                 self.authenticate(&ctx).await?;
             } else if !offered
                 .capabilities
@@ -644,6 +662,54 @@ impl WorkerService for WorkerTransport {
         self.connections
             .renew(&node, &request.to_owned_message().connection_generation)?;
         Response::ok(WorkerHeartbeatResponse::default())
+    }
+
+    async fn discover_member_seats<'a>(
+        &'a self,
+        ctx: RequestContext,
+        request: ServiceRequest<'_, DiscoverMemberSeatsRequest>,
+    ) -> ServiceResult<impl Encodable<DiscoverMemberSeatsResponse> + Send + use<'a>> {
+        let node = self.authenticate(&ctx).await?;
+        let request = request.to_owned_message();
+        let binding = azami_formation::SeatBinding {
+            node_id: node.clone(),
+            pane_id: request.pane_id,
+            session_id: request.session_id,
+        };
+        let observe = || discovery_revision(&self.connections, &binding);
+        let (generation, revision) = observe().ok_or_else(member_binding_rejected)?;
+        let (origin, digest) = request_credential(&ctx)?;
+        let seats = self
+            .lifecycle
+            .discover_member_seats(&binding, origin, &digest, || {
+                if observe().as_ref() != Some(&(generation.clone(), revision.clone())) {
+                    return Err(LedgerError::SeatBindingChanged);
+                }
+                Ok(())
+            })
+            .await
+            .map_err(|error| match error {
+                LedgerError::WorkerCredentialRejected => {
+                    ConnectError::unauthenticated("Worker credential rejected")
+                }
+                LedgerError::SeatBindingChanged => member_binding_rejected(),
+                _ => registry_unavailable(),
+            })?;
+        Ok(Response::new(DiscoverMemberSeatsResponse {
+            seats: seats
+                .into_iter()
+                .map(|seat| DiscoveredMemberSeat {
+                    run_id: seat.run.0,
+                    member_id: seat.member.0,
+                    role: seat.role.0,
+                    ..Default::default()
+                })
+                .collect(),
+            connection_generation: generation,
+            binding_revision: revision,
+            ..Default::default()
+        })
+        .with_header(header::CACHE_CONTROL, HeaderValue::from_static("no-store")))
     }
 
     async fn prepare_member_credential<'a>(

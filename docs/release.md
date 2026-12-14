@@ -17,6 +17,53 @@ Regenerate both index levels with `cargo xtask decisions --write`.
 To check that the release tool is available, run
 `.config/develop-tools/resolve release release --help`.
 
+## Development versions and the publication guard
+
+Develop uses the upcoming version with `-dev`, initially `0.0.3-dev`.
+Update the workspace version and every local workspace package entry in
+`Cargo.lock` together. After publishing `0.0.3`, make the follow-up develop
+version commit `0.0.4-dev` before further feature work, without moving the
+published tag. RC publication remains disabled until its separate release
+work is implemented.
+
+The release workflow validates the selected tag and committed Cargo
+versions immediately after checkout, before `dist host --steps=create` or
+GitHub Release creation. It requires a stable `vMAJOR.MINOR.PATCH` tag,
+matching workspace version and matching workspace lock entries. Dev/RC
+tags, mismatches, missing entries and unreadable version data stop the
+publishing path. Local pre-push checks are supplemental; nonpublishing PR
+plans can still inspect a development version.
+
+The pinned cargo-dist version has no setup hook before its plan creation
+step. Regenerate the workflow through the repository's small overlay:
+
+```sh
+cargo xtask release-workflow --write
+cargo xtask release-workflow
+```
+
+These commands require `dist` 0.33.0 on PATH and generate local YAML only.
+`allow-dirty = ["ci"]` disables cargo-dist’s internal generated-CI equality
+check during plan/build/host; otherwise the required guard makes even a
+stable plan fail. The xtask copies tracked and nonignored source files into
+a temporary directory and removes the setting only from that copy. It
+compares the complete generated workflow plus both overlay steps against
+the real workflow without writing the checkout. Successful `--write` uses
+an atomic replacement of release.yml; failures or interruption during
+generation leave both original files unchanged. Git metadata and ignored
+build products are not copied; symbolic-link inputs are rejected. Run it
+without concurrent source edits.
+The overlay inserts the stable-version guard before dist installation and
+the mandatory full-workflow check after installation, before any host or
+Release creation. Both steps are preserved by regeneration; template drift
+fails closed. The normal CI workflow also installs pinned dist and runs the
+same full comparison on the checked-out source.
+Use this check instead of bare `dist generate --mode ci --check`, which
+cannot account for the mandatory overlay. Do not publish regenerated YAML
+that bypasses the guard. The workspace test checks both overlay steps, their ordering, the normal CI
+invocation and the scoped `allow-dirty` setting, so dropping a guard or its
+verification step fails `mise run check`.
+
 ## v0.0.1 baseline
 
 The [v0.0.1 release record](release/v0-0-1.md) documents the baseline.
