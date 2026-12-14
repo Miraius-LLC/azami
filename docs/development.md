@@ -182,6 +182,12 @@ schema, and the absence of tables in that schema. The migration tests
 continue to use the database at `AZAMI_TEST_POSTGRES_URL`.
 Pull requests from forks need no repository secrets.
 
+The Worker connection smoke tests in the Linux workspace job put their
+SQLite fixtures in `/dev/shm` via `AZAMI_TEST_WORKER_SQLITE_DIR`. They use
+WAL and file-backed databases that survive server restarts within a test.
+This keeps fixture commits off the disk used for builds. Local runs use the
+system temporary directory by default.
+
 For live Formation workflows, use the
 [acceptance protocol](experiments/formation/single-host-acceptance.md).
 For release criteria and recorded results on SQLite and PostgreSQL 19,
