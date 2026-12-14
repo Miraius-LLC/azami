@@ -408,4 +408,4 @@ cli-skills-cross-device = Skills at { $path } are on a different filesystem from
 cli-service-codex = Codex executable (saved service environment)
 cli-service-saved-path = Uses the saved PATH. To change it, run azami worker uninstall, then azami worker install from the intended terminal.
 cli-service-codex-unavailable = No usable Codex queue command was found in the saved PATH. Installation can continue, but delivery to Codex windows will not work. Make codex and its dependencies available on PATH, then run azami worker uninstall and azami worker install.
-cli-service-minimal-path = The saved PATH contains only system directories. Install again from the intended terminal to include tools installed elsewhere.
+cli-service-minimal-path = The saved PATH contains only system directories. To include tools installed elsewhere, run azami worker uninstall, then azami worker install from the intended terminal.

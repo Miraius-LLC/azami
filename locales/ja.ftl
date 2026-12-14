@@ -408,4 +408,4 @@ cli-skills-cross-device = スキルの配置先は HOME の退避先とは別の
 cli-service-codex = Codex の場所（保存済みの service 環境）
 cli-service-saved-path = 保存済みの PATH を使います。変更するには azami worker uninstall の後、使いたい端末で azami worker install を実行してください。
 cli-service-codex-unavailable = 保存済み PATH に利用できる Codex queue コマンドがありません。登録は続けられますが、Codex の窓へは届きません。codex と必要な実行ファイルを PATH で使えるようにして、azami worker uninstall、azami worker install を実行してください。
-cli-service-minimal-path = 保存済み PATH はシステムのディレクトリだけです。それ以外の場所のツールを使うには、使いたい端末から再登録してください。
+cli-service-minimal-path = 保存済み PATH はシステムのディレクトリだけです。それ以外の場所のツールを使うには、azami worker uninstall の後、使いたい端末で azami worker install を実行してください。
