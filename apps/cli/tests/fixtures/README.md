@@ -12,3 +12,10 @@ The comparison removes only `result.member_overview`. It compares the remaining
 whole envelope structurally, including null fields, empty arrays and legacy
 Task IDs. Separate server tests establish authorization; these fixed response
 fixtures check rendering compatibility, not production measurements.
+
+The two populated cases were added during review by transcribing the existing
+`ReceiptOutput` and `DeliveryNoticeOutput` contracts at base commit `06c2946`,
+not by capturing the new renderer. They freeze nonzero deferral/abandonment
+counts, reason codes, repair commands, non-submission details, abandonment text,
+and distinct source/occurrence seconds and nanoseconds. The ended case also
+requires `after_run_end: true`. The original seven captured cases remain intact.

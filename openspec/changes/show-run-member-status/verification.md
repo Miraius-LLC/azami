@@ -74,3 +74,19 @@ tests without weakening production validation. A temporary capture test tried
 to serialize a non-Serde wire type; it was corrected before recording the old
 renderer outputs. A shell-continuation string typo was fixed before compilation.
 These attempts are not successful verification results.
+
+## Copyable guidance and populated legacy responses
+
+Review fixes keep shell guidance arguments intact even when an argument exceeds
+80 or 120 columns. A real `sh` parses the rendered English/Japanese commands,
+with a local function capturing argv instead of invoking Azami. The test checks
+a long URL and a long Run ID containing spaces and quotes byte for byte.
+Two fixed legacy JSON cases cover populated deferral, abandonment, receipt
+seconds/nanoseconds, and an after-Run-end receipt; fixture provenance is recorded
+in the fixture README.
+
+The first focused compile rejected the test's use of `MessageField::as_mut`;
+using its actual `as_option_mut` API fixed the test. All 111 CLI unit tests then
+passed. A complete `mise run check` exited 0: 769 nextest tests passed, 36 were
+skipped, and subsequent doc tests completed. The skipped environment-dependent
+checks were not run. No running user service or user configuration was changed.

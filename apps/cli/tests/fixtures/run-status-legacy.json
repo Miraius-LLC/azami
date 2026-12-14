@@ -175,5 +175,121 @@
         "seated_roles": 8
       }
     }
+  },
+  {
+    "case": "populated-delivery",
+    "output": {
+      "result": {
+        "abandoned_deliveries": 2,
+        "canceled_tasks": 0,
+        "deferred_deliveries": 3,
+        "delivery_receipts": [
+          {
+            "delivery_id": "delivery:late",
+            "event_id": "event:late-receipt",
+            "stage": 3,
+            "source": 3,
+            "stage_code": "turn_started",
+            "source_code": "agent_hook",
+            "source_at": {
+              "seconds": 1700000001,
+              "nanos": 123456789
+            },
+            "occurred_at": {
+              "seconds": 1700000003,
+              "nanos": 987654321
+            },
+            "after_run_end": false
+          }
+        ],
+        "ended": false,
+        "formation_id": "team",
+        "latest_delivery_abandonment": {
+          "delivery_id": "delivery:abandoned",
+          "task_id": "assignment:abandoned-task",
+          "reason": 1,
+          "reason_code": "operator_reported_unknown_outcome",
+          "detail": "Input outcome could not be confirmed."
+        },
+        "latest_delivery_deferral": {
+          "delivery_id": "delivery:deferred",
+          "task_id": "assignment:deferred-task",
+          "reason": 4,
+          "reason_code": "observation_unavailable",
+          "next_commands": [
+            "azami pane list --json"
+          ],
+          "non_submission": {
+            "route_code": "session_socket",
+            "reason_code": "session_mismatch"
+          }
+        },
+        "latest_pending_delivery": null,
+        "latest_task_cancellation": null,
+        "ledger_sequence": 42,
+        "open_tasks": 5,
+        "pending_deliveries": 0,
+        "run_id": "run:legacy",
+        "seated_roles": 8
+      }
+    }
+  },
+  {
+    "case": "ended-receipt",
+    "output": {
+      "result": {
+        "abandoned_deliveries": 2,
+        "canceled_tasks": 0,
+        "deferred_deliveries": 3,
+        "delivery_receipts": [
+          {
+            "delivery_id": "delivery:late",
+            "event_id": "event:late-receipt",
+            "stage": 3,
+            "source": 3,
+            "stage_code": "turn_started",
+            "source_code": "agent_hook",
+            "source_at": {
+              "seconds": 1700000001,
+              "nanos": 123456789
+            },
+            "occurred_at": {
+              "seconds": 1700000003,
+              "nanos": 987654321
+            },
+            "after_run_end": true
+          }
+        ],
+        "ended": true,
+        "formation_id": "team",
+        "latest_delivery_abandonment": {
+          "delivery_id": "delivery:abandoned",
+          "task_id": "assignment:abandoned-task",
+          "reason": 1,
+          "reason_code": "operator_reported_unknown_outcome",
+          "detail": "Input outcome could not be confirmed."
+        },
+        "latest_delivery_deferral": {
+          "delivery_id": "delivery:deferred",
+          "task_id": "assignment:deferred-task",
+          "reason": 4,
+          "reason_code": "observation_unavailable",
+          "next_commands": [
+            "azami pane list --json"
+          ],
+          "non_submission": {
+            "route_code": "session_socket",
+            "reason_code": "session_mismatch"
+          }
+        },
+        "latest_pending_delivery": null,
+        "latest_task_cancellation": null,
+        "ledger_sequence": 42,
+        "open_tasks": 5,
+        "pending_deliveries": 0,
+        "run_id": "run:legacy",
+        "seated_roles": 8
+      }
+    }
   }
 ]

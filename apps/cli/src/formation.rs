@@ -2824,6 +2824,8 @@ mod legacy_status_compatibility {
             "delivery",
             "ended",
             "old-server",
+            "populated-delivery",
+            "ended-receipt",
         ] {
             let mut response = azami_client::ReadRunStatusResponse {
                 run_id: "run:legacy".into(),
@@ -2831,7 +2833,7 @@ mod legacy_status_compatibility {
                 seated_roles: 8,
                 open_assignments: 5,
                 ledger_sequence: 42,
-                ended: name == "ended",
+                ended: matches!(name, "ended" | "ended-receipt"),
                 ..Default::default()
             };
             if name == "cancellation" || name == "member" {
@@ -2858,6 +2860,44 @@ mod legacy_status_compatibility {
                     source: ReceiptSource::Worker.into(),
                     ..Default::default()
                 });
+            }
+            if matches!(name, "populated-delivery" | "ended-receipt") {
+                response.deferred_deliveries = 3;
+                response.abandoned_deliveries = 2;
+                let mut deferral = DeliveryDeferralNotice {
+                    delivery_id: "delivery:deferred".into(),
+                    assignment_id: "assignment:deferred-task".into(),
+                    reason: DeliveryDeferralReason::ObservationUnavailable.into(),
+                    ..Default::default()
+                };
+                deferral.non_submission = Some(Default::default()).into();
+                let details = deferral.non_submission.as_option_mut().unwrap();
+                details.route = DeliveryNativeRoute::SessionSocket.into();
+                details.reason = DeliveryNonSubmissionReason::SessionMismatch.into();
+                response.latest_delivery_deferral = Some(deferral).into();
+                response.latest_delivery_abandonment = Some(DeliveryAbandonmentNotice {
+                    delivery_id: "delivery:abandoned".into(),
+                    assignment_id: "assignment:abandoned-task".into(),
+                    reason: DeliveryAbandonmentReason::OperatorReportedUnknownOutcome.into(),
+                    detail: "Input outcome could not be confirmed.".into(),
+                    ..Default::default()
+                })
+                .into();
+                let mut receipt = DeliveryReceipt {
+                    delivery_id: "delivery:late".into(),
+                    event_id: "event:late-receipt".into(),
+                    stage: ReceiptStage::TurnStarted.into(),
+                    source: ReceiptSource::AgentHook.into(),
+                    after_run_end: name == "ended-receipt",
+                    ..Default::default()
+                };
+                receipt.source_at = Some(Default::default()).into();
+                receipt.source_at.as_option_mut().unwrap().seconds = 1_700_000_001;
+                receipt.source_at.as_option_mut().unwrap().nanos = 123_456_789;
+                receipt.occurred_at = Some(Default::default()).into();
+                receipt.occurred_at.as_option_mut().unwrap().seconds = 1_700_000_003;
+                receipt.occurred_at.as_option_mut().unwrap().nanos = 987_654_321;
+                response.delivery_receipts.push(receipt);
             }
             if name != "old-server" {
                 response.member_overview = Some(azami_client::RunMemberOverview {

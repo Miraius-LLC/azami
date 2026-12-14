@@ -249,23 +249,26 @@ pub(super) fn write(
             format!("  --run={} \\", quote_shell_word(context.run)),
             format!("  --as-member={}", quote_shell_word(member)),
         ] {
-            line(&mut output, &part, width)?;
+            writeln!(output, "{part}").map_err(Failure::OutputFailed)?;
         }
     }
-    line(
-        &mut output,
-        &format!("AZAMI_SERVER_URL={} \\", quote_shell_word(context.origin)),
-        width,
-    )?;
-    line(
-        &mut output,
+    // Shell arguments may exceed the display width: never insert data into them.
+    writeln!(
+        output,
+        "AZAMI_SERVER_URL={} \\",
+        quote_shell_word(context.origin)
+    )
+    .map_err(Failure::OutputFailed)?;
+    writeln!(
+        output,
+        "{}",
         if context.member.is_some() {
             "azami member current"
         } else {
             "azami pane list"
-        },
-        width,
+        }
     )
+    .map_err(Failure::OutputFailed)
 }
 
 #[cfg(test)]
@@ -373,6 +376,55 @@ mod tests {
             json["members"][1]["latest_report"]["occurred_at"],
             "1970-01-01T00:00:00Z"
         );
+    }
+
+    #[test]
+    fn displayed_commands_preserve_long_shell_arguments() {
+        let run = format!("run:{} with 'quotes'", "r".repeat(160));
+        let origin = format!("https://{}.example.test", "h".repeat(100));
+        let context = Context {
+            run: &run,
+            member: Some("member-1"),
+            origin: &origin,
+        };
+        let json = overview(Some(&fixture()), &context);
+        for language in [Language::English, Language::Japanese] {
+            for width in [80, 120] {
+                let mut output = Vec::new();
+                write(&json, &context, &mut output, language, width).unwrap();
+                let text = String::from_utf8(output).unwrap();
+                let commands = &text[text.find("AZAMI_SERVER_URL=").unwrap()..];
+                // A shell function captures argv; no real CLI or service is invoked.
+                let script = format!(
+                    "azami() {{ printf '%s\\0' \"$AZAMI_SERVER_URL\" \"$@\"; }}\n{commands}"
+                );
+                let result = std::process::Command::new("sh")
+                    .args(["-c", &script])
+                    .output()
+                    .unwrap();
+                assert!(result.status.success());
+                let words: Vec<_> = result
+                    .stdout
+                    .split(|byte| *byte == 0)
+                    .filter(|word| !word.is_empty())
+                    .map(|word| std::str::from_utf8(word).unwrap())
+                    .collect();
+                assert_eq!(
+                    words,
+                    [
+                        origin.as_str(),
+                        "task",
+                        "reports",
+                        "TASK_ID",
+                        &format!("--run={run}"),
+                        "--as-member=member-1",
+                        origin.as_str(),
+                        "member",
+                        "current"
+                    ]
+                );
+            }
+        }
     }
 
     #[test]
