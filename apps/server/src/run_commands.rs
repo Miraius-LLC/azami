@@ -325,8 +325,9 @@ async fn read_picker_view(
         (Some(run), Some(command), Some(intent)) if !command.trim().is_empty() => {
             let run = RunId(run.clone());
             if let Some(roles) = role_add_intent(intent, &run)? {
-                lifecycle
-                    .read_role_add_intent(&run, command, &principal, roles.digest)
+                let confirm_actor = || confirm_role_add_actor(&principal, &context);
+                let found = lifecycle
+                    .read_role_add_intent(&run, command, &principal, roles.digest, confirm_actor)
                     .await
                     .map(|found| {
                         found.map(|run| {
@@ -344,13 +345,18 @@ async fn read_picker_view(
                             seating
                         })
                     })
+                    .map_err(command_error)?;
+                if found.is_some() {
+                    confirm_actor().map_err(ledger_error)?;
+                }
+                found
             } else {
                 lifecycle
                     .read_seating_intent(&run, command, &principal, seating_intent_digest(intent)?)
                     .await
                     .map(|found| found.map(|run| picker_seating(&run)))
+                    .map_err(command_error)?
             }
-            .map_err(command_error)?
         }
         (_, None, None) => None,
         _ => {
@@ -705,6 +711,7 @@ async fn apply_seating_plan(
         occurred_at: now()?,
     };
     let mut confirmed = None;
+    let confirm_actor = || confirm_role_add_actor(&principal, &context);
     let check = |_: &SeatBinding| {
         confirmed
             .get_or_insert_with(|| workers.check_seating_bindings(&plan.targets))
@@ -715,7 +722,7 @@ async fn apply_seating_plan(
             || intent.pairs.iter().zip(&plan.changes).any(|(entry, change)| !matches!(change, SeatingChange::Add { role, .. } if role.0 == entry.role)) {
             return Err(ConnectError::invalid_argument("Invalid Role addition plan"));
         }
-        lifecycle.add_roles(&command, &principal, &revision, &plan.changes, intent.digest, check).await
+        lifecycle.add_roles(&command, &principal, &revision, &plan.changes, intent.digest, check, confirm_actor).await
     } else {
         let digest = request.seating_intent.as_deref().map(seating_intent_digest).transpose()?;
         lifecycle.seat(&command, &principal, &revision, &plan.changes, digest, check).await
@@ -725,7 +732,7 @@ async fn apply_seating_plan(
     })?;
     let added_seats = if let Some(intent) = role_add {
         let seats = picker_seating(&outcome.projection).seats;
-        intent
+        let added = intent
             .pairs
             .iter()
             .map(|pair| {
@@ -737,7 +744,9 @@ async fn apply_seating_plan(
                 seat.session_id.clear();
                 Ok(seat)
             })
-            .collect::<Result<Vec<_>, ConnectError>>()?
+            .collect::<Result<Vec<_>, ConnectError>>()?;
+        confirm_actor().map_err(ledger_error)?;
+        added
     } else {
         Vec::new()
     };
@@ -746,6 +755,34 @@ async fn apply_seating_plan(
         added_seats,
         ..Default::default()
     }))
+}
+
+fn confirm_role_add_actor(
+    principal: &RunPrincipal,
+    context: &RequestContext,
+) -> Result<(), LedgerError> {
+    match principal {
+        RunPrincipal::Operator { .. } => Ok(()),
+        RunPrincipal::Member {
+            run,
+            member,
+            binding,
+            ..
+        } => {
+            let seat = crate::worker_access::MemberBinding {
+                run_id: run.0.clone(),
+                member_id: member.0.clone(),
+                node_id: binding.node_id.clone(),
+                pane_id: binding.pane_id.clone(),
+                session_id: binding.session_id.clone(),
+            };
+            crate::workers_for_member(context.extensions())
+                .is_ok_and(|workers| workers.recheck_member_credential(context.headers(), &seat))
+                .then_some(())
+                .ok_or(LedgerError::RunActorRequired)
+        }
+        _ => Err(LedgerError::RunActorRequired),
+    }
 }
 
 #[derive(serde::Deserialize)]

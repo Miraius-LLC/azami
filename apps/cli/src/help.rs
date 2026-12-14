@@ -143,7 +143,6 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
     let example_key = match (parent, name.as_str()) {
         (None, "azami") => Some("cli-root-short"),
         (Some("task"), "create") => Some("cli-example-task-create"),
-        (Some("member"), "add") => Some("cli-example-member-add"),
         (Some("team"), "show") => Some("cli-example-status"),
         _ => None,
     };
@@ -155,6 +154,14 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
         } else {
             command.after_long_help(example)
         };
+    }
+    if parent == Some("member") && name == "add" {
+        if let Ok(examples) = catalog.render("cli-examples-member-add", &[]) {
+            command = command.before_help(format!("{examples}\n\n"));
+        }
+        if let Ok(details) = catalog.render("cli-example-member-add", &[]) {
+            command = command.after_long_help(details);
+        }
     }
 
     if parent.is_none() {

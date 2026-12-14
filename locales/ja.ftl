@@ -424,7 +424,10 @@ cli-error-member-selection-no-match = 一致する有効な席がありません
 cli-error-member-selection-ambiguous = 一致する席が複数あります。azami member show で確認し、目的の Team を --team で指定してください。
 
 cli-member-added = Member を { $count } 人追加しました。
-cli-error-member-add-role-unavailable = 既存の空いている Role だけに追加できます。選択した Team を確認し、空いている Role を選んでください。席の置き換えや別の Team の開始はしません。
+cli-error-member-add-role-unavailable = その Role にはすでに席があります。team show で、選択した Team の空いている Role を確認してください。
+cli-error-member-add-role-unknown = 選択した Team にその Role はありません。team show で空いている Role を確認してください。
+cli-error-member-add-mixed-modes = --new-role は Role を新設します。--add と位置引数 ROLE@LABEL は既存の空き Role を埋めます。別々に実行してください。
+cli-error-member-add-missing-target = 空き Role を埋めるには ROLE@LABEL を位置引数または --add で指定してください。Role を新設して最初の Member を配席するには --new-role ROLE@LABEL を使ってください。
 
 cli-option-add = 空いた Role だけに、自動生成した Member ID で追加します。ROLE@LABEL を複数指定できます。
 
@@ -499,7 +502,7 @@ cli-command-member-show = Member を確認します。省略すると自分の�
 
 cli-command-member-list = 選んだ Team の、見る権限がある Member を一覧表示します。
 
-cli-command-member-add = 空き Role に Member を追加します。--new-role では新しい Role と席を作ります。既存の Role 名は Team の作成に使った Formation で、窓の名前は pane list で確認してください。
+cli-command-member-add = 空き Role に配席するか、--new-role で Role と席を作ります。Formation 由来と追加分の空き Role は team show で、窓の名前は pane list で確認してください。
 
 cli-command-member-delete = 明示した席をまとめて外し、すべての記録を残します。未完了の Task がある席は外せず、以前の Member ID は再利用できません。
 
@@ -520,8 +523,11 @@ cli-command-task-cancel = 明示した Task を取り消し、理由を記録し
 cli-command-task-wait = 明示した Task を待ちます。--after には --progress が必要で、Result は隠れません。
 
 cli-example-member-add = 窓の label は azami pane list で確認します（席からは --operator を付けません）。identity_pending ならその窓の人に1ターン終えてもらってから見直します。
-    例:
-      azami member add helper-1@work-a helper-2@work-b helper-3@work-c helper-4@work-d --team team-id
+cli-examples-member-add =
+    既存の空き Role に配席
+      azami member add --add review@review-pane
+    Role を新設して最初の Member を配席
+      azami member add --new-role docs@docs-pane
 
 cli-root-short =
     人が入れる・整えるとき: azami help setup
@@ -611,4 +617,5 @@ cli-error-service-executable-unavailable = 保存済みの Worker 実行ファ�
 cli-option-new-role = 新しい Role と最初の Member の席を追加します。組ごとに --new-role ROLE@LABEL を指定します。
 cli-error-member-add-role-exists = その Role はすでにあります。新しい Role ID を選ぶか、既存の空き Role には --new-role なしで member add を使ってください。
 cli-team-added-roles = 追加した Role: { $roles }
+cli-team-vacant-roles = 空いている Role: { $roles }
 picker-role-added = （追加した Role）

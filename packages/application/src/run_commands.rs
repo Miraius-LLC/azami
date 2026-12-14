@@ -566,6 +566,10 @@ impl RunLifecycle {
     ///
     /// # Errors
     /// Rejects unauthorized, incompatible, stale or invalid additions.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "actor and target checks guard distinct boundaries"
+    )]
     pub async fn add_roles(
         &self,
         command: &RunCommand<'_>,
@@ -574,6 +578,7 @@ impl RunLifecycle {
         changes: &[SeatingChange],
         intent_digest: [u8; 32],
         binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
+        confirm_actor: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<LedgerCommandResult, RunCommandError> {
         let roles = changes
             .iter()
@@ -591,21 +596,25 @@ impl RunLifecycle {
         let events = std::iter::once(RunTransition::SeatingPlanApplied {
             entries: changes.len(),
         })
-        .chain(changes.iter().cloned().map(RunTransition::ChangeSeat))
-        .collect();
+        .chain(changes.iter().cloned().map(RunTransition::ChangeSeat));
+        let entries = Self::seating_entries(
+            &SeatingCommand {
+                run: command.run,
+                command_id: command.command_id,
+                occurred_at: command.occurred_at,
+                actor: &actor,
+            },
+            header,
+            events,
+        );
         Ok(self
-            .commit_seating(
-                &SeatingCommand {
-                    run: command.run,
-                    command_id: command.command_id,
-                    occurred_at: command.occurred_at,
-                    actor: &actor,
-                },
-                header,
-                events,
-                Some(revision),
-                None,
+            .storage
+            .append_role_add_command(
+                &entries,
+                &actor,
+                revision,
                 binding_is_current,
+                confirm_actor,
             )
             .await?)
     }
@@ -620,11 +629,12 @@ impl RunLifecycle {
         command: &str,
         principal: &RunPrincipal,
         digest: [u8; 32],
+        confirm_actor: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<Option<Run>, RunCommandError> {
         let (actor, binding) = self.role_add_actor(run, principal).await?;
         Ok(self
             .storage
-            .read_role_add_intent(run, command, &actor, binding, digest)
+            .read_role_add_intent(run, command, &actor, binding, digest, confirm_actor)
             .await?)
     }
 

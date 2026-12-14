@@ -733,6 +733,61 @@ impl Storage {
         intent_digest: Option<[u8; 32]>,
         binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
     ) -> Result<LedgerCommandResult, LedgerError> {
+        if entries
+            .first()
+            .is_some_and(|entry| matches!(entry.event.transition, RunTransition::RolesAdded { .. }))
+        {
+            return Err(LedgerError::InvalidCommand);
+        }
+        self.write_seating_command(
+            entries,
+            actor,
+            expected_revision,
+            intent_digest,
+            binding_is_current,
+            || Ok(()),
+        )
+        .await
+    }
+
+    /// Commits or replays a Role addition and rechecks the caller before releasing the write fence.
+    ///
+    /// # Errors
+    /// Rejects invalid Role additions or a failed final authority check.
+    pub async fn append_role_add_command(
+        &self,
+        entries: &[NewLedgerEvent],
+        actor: &SeatingActor,
+        revision: &[usize],
+        binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
+        confirm_actor: impl FnOnce() -> Result<(), LedgerError> + Send,
+    ) -> Result<LedgerCommandResult, LedgerError> {
+        if !entries
+            .first()
+            .is_some_and(|entry| matches!(entry.event.transition, RunTransition::RolesAdded { .. }))
+        {
+            return Err(LedgerError::InvalidCommand);
+        }
+        self.write_seating_command(
+            entries,
+            actor,
+            Some(revision),
+            None,
+            binding_is_current,
+            confirm_actor,
+        )
+        .await
+    }
+
+    async fn write_seating_command(
+        &self,
+        entries: &[NewLedgerEvent],
+        actor: &SeatingActor,
+        expected_revision: Option<&[usize]>,
+        intent_digest: Option<[u8; 32]>,
+        binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
+        confirm_actor: impl FnOnce() -> Result<(), LedgerError> + Send,
+    ) -> Result<LedgerCommandResult, LedgerError> {
         if intent_digest.is_some()
             && !entries.first().is_some_and(|entry| {
                 matches!(
@@ -749,8 +804,13 @@ impl Storage {
             expected_revision,
             binding_is_current: Box::new(binding_is_current),
         };
-        self.write_command(entries, CommandWrite::Seating(preconditions))
-            .await
+        append_command(
+            self,
+            entries,
+            CommandWrite::Seating(preconditions),
+            confirm_actor,
+        )
+        .await
     }
 
     /// Looks up a committed seating intent for an already authorized caller.
@@ -806,6 +866,7 @@ impl Storage {
         actor: &SeatingActor,
         binding: Option<&SeatBinding>,
         digest: [u8; 32],
+        confirm_actor: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<Option<Run>, LedgerError> {
         let mut transaction = self.begin_ledger_write().await?;
         let result = async {
@@ -813,19 +874,18 @@ impl Storage {
             let Some(range) = recorded_range(transaction.connection(), command).await? else {
                 return Ok(None);
             };
-            Ok(Some(
-                role_add_retry(
-                    &mut transaction,
-                    run,
-                    command,
-                    actor,
-                    binding,
-                    digest,
-                    range,
-                )
-                .await?
-                .projection,
-            ))
+            let result = role_add_retry(
+                &mut transaction,
+                run,
+                command,
+                actor,
+                binding,
+                digest,
+                range,
+            )
+            .await?;
+            confirm_actor()?;
+            Ok(Some(result.projection))
         }
         .await;
         transaction.finish(result).await
@@ -3725,6 +3785,9 @@ mod core_contract {
 
     async fn role_add_roundtrip(storage: &Storage, run: &RunId, owner: &SeatingActor) {
         use event_registry::register_reader_without_role_addition as old_reader;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let confirm_actor = || Ok(());
 
         let coordinator = SeatingActor::Member {
             member: MemberId("coordinator".into()),
@@ -3791,8 +3854,15 @@ mod core_contract {
         let current = storage.register_ledger_reader().await.unwrap();
         let (entries, changes) = batch("expand", 4);
         let revision = before.seating_revision(&changes);
-        let attempt =
-            || storage.append_seating_command(&entries, &coordinator, Some(&revision), |_| true);
+        let attempt = || {
+            storage.append_role_add_command(
+                &entries,
+                &coordinator,
+                &revision,
+                |_| true,
+                confirm_actor,
+            )
+        };
         assert!(matches!(
             attempt().await,
             Err(LedgerError::EventKindUnavailable)
@@ -3800,7 +3870,14 @@ mod core_contract {
         assert_eq!(storage.read_run_events(run).await.unwrap(), initial);
         assert_eq!(
             storage
-                .read_role_add_intent(run, "expand", &coordinator, Some(&binding), [5; 32])
+                .read_role_add_intent(
+                    run,
+                    "expand",
+                    &coordinator,
+                    Some(&binding),
+                    [5; 32],
+                    confirm_actor
+                )
                 .await,
             Ok(None)
         );
@@ -3818,7 +3895,13 @@ mod core_contract {
         let (old_collision, _) = batch("vacate", 1);
         assert_eq!(
             storage
-                .append_seating_command(&old_collision, &coordinator, Some(&revision), |_| true)
+                .append_role_add_command(
+                    &old_collision,
+                    &coordinator,
+                    &revision,
+                    |_| true,
+                    confirm_actor
+                )
                 .await,
             Err(LedgerError::CommandConflict)
         );
@@ -3828,17 +3911,44 @@ mod core_contract {
         extra.push(extra_seat);
         assert_eq!(
             storage
-                .append_seating_command(&extra, &coordinator, Some(&revision), |_| true)
+                .append_role_add_command(&extra, &coordinator, &revision, |_| true, confirm_actor)
                 .await,
             Err(LedgerError::InvalidCommand)
         );
         assert_eq!(storage.read_run_events(run).await.unwrap(), initial);
         assert_eq!(
             storage
-                .read_role_add_intent(run, "expand", &coordinator, Some(&binding), [5; 32])
+                .read_role_add_intent(
+                    run,
+                    "expand",
+                    &coordinator,
+                    Some(&binding),
+                    [5; 32],
+                    confirm_actor
+                )
                 .await,
             Ok(None)
         );
+        let targets_verified = AtomicUsize::new(0);
+        assert_eq!(
+            storage
+                .append_role_add_command(
+                    &entries,
+                    &coordinator,
+                    &revision,
+                    |_| {
+                        targets_verified.fetch_add(1, Ordering::Relaxed);
+                        true
+                    },
+                    || {
+                        assert_eq!(targets_verified.load(Ordering::Relaxed), changes.len());
+                        Err(LedgerError::RunActorRequired)
+                    },
+                )
+                .await,
+            Err(LedgerError::RunActorRequired)
+        );
+        assert_eq!(storage.read_run_events(run).await.unwrap(), initial);
         let added = attempt().await.unwrap();
         assert_eq!(added.sequences.len(), 6);
         assert_eq!(added.projection.added_roles().len(), 4);
@@ -3851,15 +3961,51 @@ mod core_contract {
         );
         assert_eq!(
             storage
-                .read_role_add_intent(run, "expand", &coordinator, Some(&binding), [5; 32])
+                .read_role_add_intent(
+                    run,
+                    "expand",
+                    &coordinator,
+                    Some(&binding),
+                    [5; 32],
+                    confirm_actor
+                )
                 .await,
             Ok(Some(added.projection.clone()))
         );
         assert_eq!(
             storage
-                .append_seating_command(&entries, &coordinator, Some(&revision), |_| panic!(
-                    "retry rechecked target"
-                ))
+                .read_role_add_intent(
+                    run,
+                    "expand",
+                    &coordinator,
+                    Some(&binding),
+                    [5; 32],
+                    || Err(LedgerError::RunActorRequired),
+                )
+                .await,
+            Err(LedgerError::RunActorRequired)
+        );
+        assert_eq!(
+            storage
+                .append_role_add_command(
+                    &entries,
+                    &coordinator,
+                    &revision,
+                    |_| panic!("retry rechecked target"),
+                    || Err(LedgerError::RunActorRequired),
+                )
+                .await,
+            Err(LedgerError::RunActorRequired)
+        );
+        assert_eq!(
+            storage
+                .append_role_add_command(
+                    &entries,
+                    &coordinator,
+                    &revision,
+                    |_| panic!("retry rechecked target"),
+                    confirm_actor
+                )
                 .await,
             Ok(added.clone())
         );
@@ -3881,7 +4027,7 @@ mod core_contract {
         );
         assert_eq!(
             storage
-                .read_role_add_intent(run, "expand", owner, None, [5; 32])
+                .read_role_add_intent(run, "expand", owner, None, [5; 32], confirm_actor)
                 .await,
             Err(LedgerError::CommandConflict)
         );
@@ -3890,7 +4036,7 @@ mod core_contract {
         };
         assert_eq!(
             storage
-                .read_role_add_intent(run, "expand", &other_owner, None, [5; 32])
+                .read_role_add_intent(run, "expand", &other_owner, None, [5; 32], confirm_actor)
                 .await,
             Err(LedgerError::RunActorRequired)
         );
@@ -3901,7 +4047,7 @@ mod core_contract {
         };
         assert_eq!(
             storage
-                .read_role_add_intent(run, "expand", &ordinary, None, [5; 32])
+                .read_role_add_intent(run, "expand", &ordinary, None, [5; 32], confirm_actor)
                 .await,
             Err(LedgerError::RunActorRequired)
         );
@@ -3909,14 +4055,26 @@ mod core_contract {
         let next_revision = added.projection.seating_revision(&next_changes);
         assert!(
             storage
-                .append_seating_command(&next, &coordinator, Some(&next_revision), |_| false)
+                .append_role_add_command(
+                    &next,
+                    &coordinator,
+                    &next_revision,
+                    |_| false,
+                    confirm_actor
+                )
                 .await
                 .is_err()
         );
         assert_eq!(storage.read_run_events(run).await.unwrap(), history);
         assert_eq!(
             storage
-                .append_seating_command(&next, &coordinator, Some(&next_revision), |_| true)
+                .append_role_add_command(
+                    &next,
+                    &coordinator,
+                    &next_revision,
+                    |_| true,
+                    confirm_actor
+                )
                 .await
                 .unwrap()
                 .sequences
@@ -3937,8 +4095,20 @@ mod core_contract {
         let current_run = Run::replay(&current_events).unwrap();
         let expected = current_run.seating_revision(&competing);
         let (a, b) = tokio::join!(
-            storage.append_seating_command(&left, &coordinator, Some(&expected), |_| true),
-            storage.append_seating_command(&right, &coordinator, Some(&expected), |_| true),
+            storage.append_role_add_command(
+                &left,
+                &coordinator,
+                &expected,
+                |_| true,
+                confirm_actor
+            ),
+            storage.append_role_add_command(
+                &right,
+                &coordinator,
+                &expected,
+                |_| true,
+                confirm_actor
+            ),
         );
         let (winner, loser) = if a.is_ok() { (a, b) } else { (b, a) };
         assert!(
@@ -4006,19 +4176,39 @@ mod core_contract {
         let before_denials = storage.read_run_events(run).await.unwrap();
         assert_eq!(
             storage
-                .read_role_add_intent(run, "expand", &coordinator, Some(&binding), [5; 32])
+                .read_role_add_intent(
+                    run,
+                    "expand",
+                    &coordinator,
+                    Some(&binding),
+                    [5; 32],
+                    confirm_actor
+                )
                 .await,
             Err(LedgerError::RunActorRequired)
         );
         assert_eq!(
             storage
-                .read_role_add_intent(run, "expand", &successor, Some(&successor_binding), [5; 32])
+                .read_role_add_intent(
+                    run,
+                    "expand",
+                    &successor,
+                    Some(&successor_binding),
+                    [5; 32],
+                    confirm_actor
+                )
                 .await,
             Err(LedgerError::CommandConflict)
         );
         assert_eq!(
             storage
-                .append_seating_command(&stale, &coordinator, Some(&stale_revision), |_| true)
+                .append_role_add_command(
+                    &stale,
+                    &coordinator,
+                    &stale_revision,
+                    |_| true,
+                    confirm_actor
+                )
                 .await,
             Err(LedgerError::RunActorRequired)
         );
@@ -4029,13 +4219,20 @@ mod core_contract {
             .unwrap();
         assert_eq!(
             storage
-                .read_role_add_intent(run, "expand", &successor, Some(&successor_binding), [5; 32])
+                .read_role_add_intent(
+                    run,
+                    "expand",
+                    &successor,
+                    Some(&successor_binding),
+                    [5; 32],
+                    confirm_actor
+                )
                 .await,
             Err(LedgerError::RunActorRequired)
         );
         assert_eq!(
             storage
-                .read_role_add_intent(run, "expand", owner, None, [5; 32])
+                .read_role_add_intent(run, "expand", owner, None, [5; 32], confirm_actor)
                 .await,
             Err(LedgerError::RunActorRequired)
         );

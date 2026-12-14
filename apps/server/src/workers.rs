@@ -67,6 +67,7 @@ use crate::{
 #[derive(Clone)]
 struct RequestOrigin(String);
 
+#[derive(Debug)]
 pub(crate) enum MemberAuthFailure {
     Rejected,
     Unavailable,
@@ -395,15 +396,7 @@ impl WorkerTransport {
             .ok_or(MemberAuthFailure::Rejected)?;
         let seat =
             MemberBinding::occupant_binding(&run, &member).ok_or(MemberAuthFailure::Rejected)?;
-        let accepted = self
-            .connections
-            .with_active_projection(&seat.node_id, |_, projection| {
-                self.members
-                    .lock()
-                    .expect("Member credentials mutex")
-                    .authenticate(&token, &seat, projection, std::time::Instant::now())
-            });
-        if accepted != Some(true) {
+        if !self.member_credential_is_current(&token, &seat) {
             return Err(MemberAuthFailure::Rejected);
         }
         if run.is_ended()
@@ -426,6 +419,27 @@ impl WorkerTransport {
             role,
             binding,
         })
+    }
+
+    pub(crate) fn recheck_member_credential(
+        &self,
+        headers: &HeaderMap,
+        seat: &MemberBinding,
+    ) -> bool {
+        crate::bearer_token(headers).is_some_and(|token| {
+            self.member_credential_is_current(&SecretString::from(token), seat)
+        })
+    }
+
+    fn member_credential_is_current(&self, token: &SecretString, seat: &MemberBinding) -> bool {
+        self.connections
+            .with_active_projection(&seat.node_id, |_, projection| {
+                self.members
+                    .lock()
+                    .expect("Member credentials mutex")
+                    .authenticate(token, seat, projection, std::time::Instant::now())
+            })
+            == Some(true)
     }
 }
 

@@ -15,6 +15,7 @@ use crate::catalog::cached_product_catalog;
 #[serde(rename_all = "snake_case")]
 pub enum DiagnosticReason {
     MissingArgument,
+    ConflictingArguments,
     MissingSubcommand,
     UnknownArgument,
     UnknownCommand,
@@ -147,6 +148,9 @@ pub(crate) fn parse(
     let kind = error.kind();
     let reason = match kind {
         ErrorKind::MissingRequiredArgument => DiagnosticReason::MissingArgument,
+        ErrorKind::ArgumentConflict if path == ["azami", "member", "add"] => {
+            DiagnosticReason::ConflictingArguments
+        }
         ErrorKind::MissingSubcommand | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand => {
             DiagnosticReason::MissingSubcommand
         }

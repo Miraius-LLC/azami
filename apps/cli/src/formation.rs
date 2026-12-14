@@ -657,6 +657,8 @@ fn render_status(
         seated_roles: u64,
         #[serde(skip_serializing_if = "Vec::is_empty")]
         added_role_ids: Vec<String>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        vacant_role_ids: Vec<String>,
         open_tasks: u64,
         canceled_tasks: u64,
         latest_task_cancellation: Option<CancellationOutput<'a>>,
@@ -693,6 +695,7 @@ fn render_status(
         ended: result.ended,
         seated_roles: result.seated_roles,
         added_role_ids: result.added_role_ids,
+        vacant_role_ids: result.vacant_role_ids,
         open_tasks: result.open_assignments,
         canceled_tasks: result.canceled_assignments,
         latest_task_cancellation: result
@@ -752,6 +755,21 @@ fn render_status(
             &[("roles", MessageValue::Text(&roles))],
         )
         .unwrap_or_else(|| format!("Added Roles: {roles}"));
+        writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
+    }
+    if !status.vacant_role_ids.is_empty() {
+        let roles = status
+            .vacant_role_ids
+            .iter()
+            .map(|id| escape_terminal_text(id, false))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let message = render_run_message(
+            language,
+            "cli-team-vacant-roles",
+            &[("roles", MessageValue::Text(&roles))],
+        )
+        .unwrap_or_else(|| format!("Vacant Roles: {roles}"));
         writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
     }
     for notice in [
@@ -1729,14 +1747,25 @@ impl MemberAddArgs {
             let mut changes = Vec::with_capacity(self.additions.len());
             let mut targets = std::collections::BTreeSet::new();
             for (index, item) in self.additions.iter().enumerate() {
-                if creates_role && seating.role_ids.contains(&item.role) {
-                    return Err(Failure::MemberAddRoleExists);
-                }
-                if !creates_role
-                    && (!seating.role_ids.contains(&item.role)
-                        || seating.seats.iter().any(|seat| seat.role_id == item.role))
-                {
-                    return Err(Failure::MemberAddRoleUnavailable);
+                let known = seating.role_ids.contains(&item.role);
+                if creates_role {
+                    if known {
+                        return Err(Failure::MemberAddRoleExists);
+                    }
+                } else {
+                    let inspect = || {
+                        let mut command = self.actor.status_command();
+                        if self.operator {
+                            command.push_str(" --operator");
+                        }
+                        command
+                    };
+                    if !known {
+                        return Err(Failure::MemberAddRoleUnknown { inspect: inspect() });
+                    }
+                    if seating.seats.iter().any(|seat| seat.role_id == item.role) {
+                        return Err(Failure::MemberAddRoleOccupied { inspect: inspect() });
+                    }
                 }
                 let member_id = added_member_id(&id, index, &item.role);
                 let addition = SeatSelection {

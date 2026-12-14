@@ -29,7 +29,11 @@ repeating names in a separate list and makes unseated additions inexpressible.
 command would split the atomic operation agents need.
 
 The explicit new-Role batch and the Stage A positional/`--add` batch are mutually
-exclusive at parse time. Keep mixed existing/new additions out of this stage.
+exclusive at parse time. Help shows both modes together. A mixed batch is
+rejected with instructions to run separate commands. An unknown existing Role
+and an occupied Role have distinct errors that direct the caller to the same
+Team's `team show` in the current authority mode. That read lists vacant effective
+Roles for an active Team's coordinator or owning Operator.
 `member add` keeps its Stage 1 Team and authority rules, including explicit
 owning Operator mode and transaction-time revalidation of a seated coordinator.
 A caller with multiple seats must resolve a unique eligible actor before writing.
@@ -87,7 +91,10 @@ current live Team state and a currently verified coordinator seat, or explicit
 current owning Operator authority. Compare the authenticated actor and binding
 against the original header before returning any historical result. Read current
 state and the recorded range under one consistent transaction boundary, with
-binding verification at result release. Keep the existing Stage A retry rules
+binding verification at result release. Verify the Member credential against
+the live Worker lease and the credential's observation revision both before
+committing a Role addition and before returning an allocation, including
+both retry paths. Keep the existing Stage A retry rules
 separate. Stage B never truncates history to recover past authority or substitutes
 a status-read permission. Ordinary Members, successor coordinators, a former
 coordinator, another owner, a different Team and closed Teams cannot retrieve

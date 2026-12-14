@@ -11864,6 +11864,10 @@ pub struct ReadRunStatusResponse {
     >,
     /// Field 31: `added_role_ids`
     pub added_role_ids: ::buffa::alloc::vec::Vec<::buffa::alloc::string::String>,
+    /// Effective Roles with no occupant, visible to the owning Operator or current Coordinator.
+    ///
+    /// Field 32: `vacant_role_ids`
+    pub vacant_role_ids: ::buffa::alloc::vec::Vec<::buffa::alloc::string::String>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -11896,6 +11900,7 @@ impl ::core::fmt::Debug for ReadRunStatusResponse {
             .field("recovery_details_in_inbox", &self.recovery_details_in_inbox)
             .field("member_overview", &self.member_overview)
             .field("added_role_ids", &self.added_role_ids)
+            .field("vacant_role_ids", &self.vacant_role_ids)
             .finish()
     }
 }
@@ -12057,6 +12062,9 @@ impl ::buffa::Message for ReadRunStatusResponse {
         for v in &self.added_role_ids {
             size += 2u64 + ::buffa::types::string_encoded_len(v) as u64;
         }
+        for v in &self.vacant_role_ids {
+            size += 2u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -12175,6 +12183,9 @@ impl ::buffa::Message for ReadRunStatusResponse {
         }
         for v in &self.added_role_ids {
             ::buffa::types::put_string_field(31u32, v, buf);
+        }
+        for v in &self.vacant_role_ids {
+            ::buffa::types::put_string_field(32u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -12389,6 +12400,17 @@ impl ::buffa::Message for ReadRunStatusResponse {
                 )?;
                 self.added_role_ids.push(__elem);
             }
+            32u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                let __elem = ::buffa::types::decode_string(buf)?;
+                ctx.register_element_memory(
+                    ::buffa::__private::element_footprint(&__elem),
+                )?;
+                self.vacant_role_ids.push(__elem);
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -12420,6 +12442,7 @@ impl ::buffa::Message for ReadRunStatusResponse {
         self.cancellation_notices.clear();
         self.member_overview = ::buffa::MessageField::none();
         self.added_role_ids.clear();
+        self.vacant_role_ids.clear();
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -39480,6 +39503,10 @@ pub mod __buffa {
             >,
             /// Field 31: `added_role_ids`
             pub added_role_ids: ::buffa::RepeatedView<'a, &'a str>,
+            /// Effective Roles with no occupant, visible to the owning Operator or current Coordinator.
+            ///
+            /// Field 32: `vacant_role_ids`
+            pub vacant_role_ids: ::buffa::RepeatedView<'a, &'a str>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for ReadRunStatusResponseView<'a> {
@@ -39828,6 +39855,17 @@ pub mod __buffa {
                         )?;
                         view.added_role_ids.push(__elem);
                     }
+                    32u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __elem = ::buffa::types::borrow_str(&mut cur)?;
+                        ctx.register_element_memory(
+                            ::buffa::__private::element_footprint(&__elem),
+                        )?;
+                        view.vacant_role_ids.push(__elem);
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -39945,6 +39983,11 @@ pub mod __buffa {
                     },
                     added_role_ids: self
                         .added_role_ids
+                        .iter()
+                        .map(|s| s.to_string())
+                        .collect(),
+                    vacant_role_ids: self
+                        .vacant_role_ids
                         .iter()
                         .map(|s| s.to_string())
                         .collect(),
@@ -40114,6 +40157,9 @@ pub mod __buffa {
                 for v in &self.added_role_ids {
                     size += 2u64 + ::buffa::types::string_encoded_len(v) as u64;
                 }
+                for v in &self.vacant_role_ids {
+                    size += 2u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -40261,6 +40307,9 @@ pub mod __buffa {
                 }
                 for v in &self.added_role_ids {
                     ::buffa::types::put_string_field(31u32, v, buf);
+                }
+                for v in &self.vacant_role_ids {
+                    ::buffa::types::put_string_field(32u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -40508,6 +40557,13 @@ pub mod __buffa {
             #[must_use]
             pub fn added_role_ids(&self) -> &::buffa::RepeatedView<'_, &'_ str> {
                 &self.0.reborrow().added_role_ids
+            }
+            /// Effective Roles with no occupant, visible to the owning Operator or current Coordinator.
+            ///
+            /// Field 32: `vacant_role_ids`
+            #[must_use]
+            pub fn vacant_role_ids(&self) -> &::buffa::RepeatedView<'_, &'_ str> {
+                &self.0.reborrow().vacant_role_ids
             }
         }
         impl ::core::convert::From<

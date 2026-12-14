@@ -424,7 +424,10 @@ cli-error-member-selection-no-match = No active seat matches. Use azami member s
 cli-error-member-selection-ambiguous = Several seats match. Use azami member show and choose the intended Team explicitly with --team.
 
 cli-member-added = Added { $count } Members.
-cli-error-member-add-role-unavailable = Only existing vacant Roles can be filled. Inspect the selected Team and choose vacant Roles; this command never replaces seats or starts another Team.
+cli-error-member-add-role-unavailable = That Role is occupied. Use team show to find a vacant Role on the selected Team.
+cli-error-member-add-role-unknown = That Role is unknown on the selected Team. Use team show to find its vacant Roles.
+cli-error-member-add-mixed-modes = --new-role creates a Role. --add and positional ROLE@LABEL fill existing vacant Roles. Run the two modes separately.
+cli-error-member-add-missing-target = Provide ROLE@LABEL as a positional argument or with --add to fill a vacant Role. Use --new-role ROLE@LABEL to create a Role and seat its first Member.
 
 cli-option-add = Add only to vacant Roles, with automatic Member IDs; repeat ROLE@LABEL entries.
 
@@ -499,7 +502,7 @@ cli-command-member-show = Inspect a Member; omit the target to list your verifie
 
 cli-command-member-list = List authorized Members in the selected Team.
 
-cli-command-member-add = Add Members to vacant Roles or create Roles with --new-role. Check existing Role names in the Formation used to create the Team. Use pane list for window labels.
+cli-command-member-add = Fill vacant Roles or create Roles with --new-role. Use team show for vacant Roles from the Formation and later additions. Use pane list for window labels.
 
 cli-command-member-delete = Remove explicit seats atomically and retain all records. Unfinished Tasks block removal. Never reuse retired Member IDs.
 
@@ -520,8 +523,11 @@ cli-command-task-cancel = Cancel an explicit Task and record the reason.
 cli-command-task-wait = Wait for explicit Tasks. --after requires --progress; Results are never hidden.
 
 cli-example-member-add = Use azami pane list for window labels (no --operator from a seat). For identity_pending, ask the person in that pane to complete one turn, then inspect again.
-    Example:
-      azami member add helper-1@work-a helper-2@work-b helper-3@work-c helper-4@work-d --team team-id
+cli-examples-member-add =
+    Fill a vacant Role
+      azami member add --add review@review-pane
+    Create a Role and seat its first Member
+      azami member add --new-role docs@docs-pane
 
 cli-root-short =
     Human setup and maintenance: azami help setup
@@ -611,4 +617,5 @@ cli-error-service-executable-unavailable = The saved Worker executable is unavai
 cli-option-new-role = Create one new Role and seat its first Member. Repeat --new-role ROLE@LABEL for each pair.
 cli-error-member-add-role-exists = That Role already exists. Choose a new Role ID, or use member add without --new-role for an existing vacant Role.
 cli-team-added-roles = Added Roles: { $roles }
+cli-team-vacant-roles = Vacant Roles: { $roles }
 picker-role-added = (added Role)

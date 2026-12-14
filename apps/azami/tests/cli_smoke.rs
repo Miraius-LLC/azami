@@ -70,6 +70,63 @@ fn invalid_stage_one_targets_stop_before_credentials() {
 }
 
 #[test]
+fn member_add_explains_missing_and_conflicting_modes_before_credentials() {
+    let fixture = ServerConfigFixture::new("member-add-modes");
+    for args in [
+        &[][..],
+        &["--add", "review@test", "--new-role", "docs@other"],
+        &["--new-role", "docs@other", "review@test"],
+    ] {
+        for language in ["en", "ja"] {
+            let output = fixture
+                .azami()
+                .args(["--lang", language, "member", "add"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(2), "{output:?}");
+            let error = String::from_utf8(output.stderr).unwrap();
+            assert!(
+                error.contains("--add") && error.contains("--new-role"),
+                "{error}"
+            );
+            assert!(error.contains("azami member add --help"), "{error}");
+            if !args.is_empty() {
+                let separate = if language == "en" {
+                    "separately"
+                } else {
+                    "別々"
+                };
+                assert!(
+                    error.contains(separate) && !error.contains("docs@other"),
+                    "{error}"
+                );
+            }
+        }
+        let output = fixture
+            .azami()
+            .args(["--json", "member", "add"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(
+            error["code"],
+            if args.is_empty() {
+                "missing_target"
+            } else {
+                "invalid_arguments"
+            }
+        );
+        assert_eq!(
+            error["next_commands"],
+            serde_json::json!(["azami member add --help"])
+        );
+    }
+}
+
+#[test]
 fn bare_object_points_to_its_own_help_and_help_errors_hide_aliases() {
     let fixture = ServerConfigFixture::new("object-help");
     for object in ["team", "member", "task", "pane", "skills"] {
@@ -573,7 +630,8 @@ fn executable_localizes_team_help_from_the_command_tree() {
         for text in [
             "Formation",
             "identity_pending",
-            "helper-4@work-d",
+            "azami member add --add review@review-pane",
+            "azami member add --new-role docs@docs-pane",
             "azami pane list",
         ] {
             assert!(add.contains(text), "{add}");
@@ -3866,7 +3924,47 @@ mod worker_connection {
         .await
         .unwrap();
         assert!(!occupied.status.success() && occupied.stdout.is_empty());
-        assert!(String::from_utf8_lossy(&occupied.stderr).contains("member_add_role_unavailable"));
+        let occupied: serde_json::Value = serde_json::from_slice(&occupied.stderr).unwrap();
+        assert_eq!(occupied["code"], "member_add_role_unavailable");
+        let team_show = format!("azami team show --team='{run}'");
+        assert_eq!(occupied["next_commands"], serde_json::json!([team_show]));
+        let unknown = invoke_seated(
+            "lead-pane",
+            &["member", "add", "--add", "missing-role@work-a"],
+        )
+        .await
+        .unwrap();
+        assert_eq!(unknown.status.code(), Some(2), "{unknown:?}");
+        let unknown: serde_json::Value = serde_json::from_slice(&unknown.stderr).unwrap();
+        assert_eq!(unknown["code"], "member_add_role_unknown");
+        assert_eq!(unknown["next_commands"], serde_json::json!([team_show]));
+        assert!(!unknown["message"].as_str().unwrap().contains("--new-role"));
+        let operator_unknown = invoke(
+            "lead-pane",
+            &[
+                "member",
+                "add",
+                "--operator",
+                "--team",
+                run,
+                "--add",
+                "missing-role@work-a",
+            ],
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            operator_unknown.status.code(),
+            Some(2),
+            "{operator_unknown:?}"
+        );
+        let operator_unknown: serde_json::Value =
+            serde_json::from_slice(&operator_unknown.stderr).unwrap();
+        assert_eq!(
+            operator_unknown["next_commands"][0],
+            format!("{team_show} --operator")
+        );
         worker
             .report_observations(
                 5,
@@ -5197,6 +5295,47 @@ mod worker_connection {
         .await
         .unwrap();
         assert!(seated.status.success(), "{seated:?}");
+        if addition == Addition::New {
+            let added = invoke_seated(
+                "lead-pane",
+                &[
+                    "member",
+                    "add",
+                    "--team",
+                    follow_run,
+                    "--new-role",
+                    "docs@work-a",
+                ],
+            )
+            .await
+            .unwrap();
+            assert!(added.status.success(), "{added:?}");
+            let added: serde_json::Value = serde_json::from_slice(&added.stdout).unwrap();
+            let added_member = added["result"]["added"][0]["member_id"].as_str().unwrap();
+            let vacated = invoke_seated(
+                "lead-pane",
+                &["member", "delete", "--team", follow_run, added_member],
+            )
+            .await
+            .unwrap();
+            assert!(vacated.status.success(), "{vacated:?}");
+            let team_status = ["team", "show", "--team", follow_run];
+            for (pane, authorized) in [("lead-pane", true), ("review-pane", false)] {
+                let status = invoke_seated(pane, &team_status).await.unwrap();
+                assert!(status.status.success(), "{status:?}");
+                let status: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+                let context = &status["result"]["contexts"][0];
+                assert_eq!(context["actor"]["team_id"], follow_run);
+                if authorized {
+                    assert_eq!(
+                        context["result"]["vacant_role_ids"],
+                        serde_json::json!(["docs"])
+                    );
+                } else {
+                    assert!(context["result"].get("vacant_role_ids").is_none());
+                }
+            }
+        }
         let ended_follow = invoke_seated("lead-pane", &["team", "close", "--team", follow_run])
             .await
             .unwrap();

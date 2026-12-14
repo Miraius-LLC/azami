@@ -360,7 +360,18 @@ fn parse_invocation(args: Vec<OsString>) -> ParsedInvocation {
                     Failure::ReservedMemberId
                 } else {
                     detail.map_or(Failure::InvalidArguments, |detail| {
-                        if let Some(flag) = detail.missing_target {
+                        if detail.help == "azami member add --help"
+                            && matches!(
+                                detail.detail.reason,
+                                DiagnosticReason::ConflictingArguments
+                            )
+                        {
+                            Failure::MemberAddMixedModes
+                        } else if detail.help == "azami member add --help"
+                            && detail.missing_target == Some("--add")
+                        {
+                            Failure::MemberAddMissingTarget
+                        } else if let Some(flag) = detail.missing_target {
                             Failure::MissingTarget {
                                 flag,
                                 help: detail.help,
@@ -1013,7 +1024,6 @@ mod tests {
                 "Operator",
                 "azami pane list",
                 "--team",
-                "helper-4@work-d",
             ] {
                 assert!(text.contains(required), "{text}");
             }
@@ -1027,7 +1037,16 @@ mod tests {
                 .map(str::trim)
                 .filter(|line| line.starts_with("azami "))
                 .collect();
-            assert_eq!(commands.len(), 1);
+            assert_eq!(
+                commands,
+                [
+                    "azami member add --add review@review-pane",
+                    "azami member add --new-role docs@docs-pane",
+                ],
+            );
+            assert!(
+                text.find(commands[1]).unwrap() < text.find("--new-role <ROLE@LABEL>").unwrap()
+            );
             for command in commands {
                 assert!(
                     Cli::try_parse_from(command.split_whitespace()).is_ok(),

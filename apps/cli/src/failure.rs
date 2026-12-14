@@ -56,8 +56,15 @@ pub enum Failure {
         next_cursor: String,
     },
     Skills(#[from] crate::skills::SkillsError),
-    MemberAddRoleUnavailable,
+    MemberAddRoleUnknown {
+        inspect: String,
+    },
+    MemberAddRoleOccupied {
+        inspect: String,
+    },
     MemberAddRoleExists,
+    MemberAddMixedModes,
+    MemberAddMissingTarget,
     TaskSelection(crate::task_selection::SelectionError),
     InvalidArguments,
     ParseArguments(Box<crate::ParseDiagnostic>),
@@ -355,12 +362,14 @@ impl Failure {
                 "azami member add --help",
                 5,
             ),
-            Self::MemberAddRoleUnavailable => (
-                "member_add_role_unavailable",
-                false,
-                "azami member add --help",
-                2,
-            ),
+            Self::MemberAddRoleUnknown { inspect } => {
+                ("member_add_role_unknown", false, inspect.as_str(), 2)
+            }
+            Self::MemberAddRoleOccupied { inspect } => {
+                ("member_add_role_unavailable", false, inspect.as_str(), 2)
+            }
+            Self::MemberAddMixedModes => ("invalid_arguments", false, "azami member add --help", 2),
+            Self::MemberAddMissingTarget => ("missing_target", false, "azami member add --help", 2),
             Self::InvalidArguments | Self::ParseArguments(_) => {
                 ("invalid_arguments", false, "azami --help", 2)
             }
@@ -746,6 +755,8 @@ impl Failure {
             }
             Self::LedgerReaderRegistrationTimedOut { .. } => "cli-error-timeout".to_owned(),
             Self::ReportInput => "cli-error-report-input".to_owned(),
+            Self::MemberAddMixedModes => "cli-error-member-add-mixed-modes".to_owned(),
+            Self::MemberAddMissingTarget => "cli-error-member-add-missing-target".to_owned(),
             Self::MissingFormationServerOrigin => {
                 "cli-error-missing-formation-server-origin".to_owned()
             }

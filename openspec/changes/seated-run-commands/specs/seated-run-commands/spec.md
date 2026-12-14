@@ -130,7 +130,12 @@ Deliveries. Unsupported or invalid requests SHALL leave the Team unchanged.
 
 #### Scenario: Reject mixed or invalid plans
 - **WHEN** new-Role flags are mixed with positional or `--add` entries
-- **THEN** parsing fails before dispatch
+- **THEN** parsing fails before dispatch, explains why the modes require separate commands, and points to `azami member add --help`
+
+#### Scenario: Inspect vacant Roles after a rejected addition
+- **WHEN** an existing-Role addition names an unknown or occupied Role
+- **THEN** the CLI distinguishes the reasons and points to `team show` for the same Team and authority mode
+- **AND** the active Team's coordinator or owning Operator can see vacant effective Roles, including previously added Roles
 
 #### Scenario: Reject an invalid Role or seat
 - **WHEN** a batch has a duplicate or existing Role, duplicate pane, invalid binding or lost authority
@@ -172,6 +177,10 @@ original actor, Team, command kind/version and intent before returning results.
 #### Scenario: Fresh write loses authority or its binding
 - **WHEN** current authority or seat binding changes after preparing a fresh write
 - **THEN** transaction-time validation rejects the complete batch
+
+#### Scenario: Worker observation changes without a ledger change
+- **WHEN** the coordinator's credential no longer matches the live Worker observation after request authentication
+- **THEN** a pending fresh write is rejected at the commit check, and neither retry entry point returns the recorded allocation
 
 ### Requirement: Share effective Roles across Team reads
 
