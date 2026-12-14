@@ -1,0 +1,61 @@
+# Linux Worker service verification
+
+This stage implements the systemd user-service adapter from
+`autostart-services` on the existing macOS service base. It does not implement
+server services or change account linger. The coordinator explicitly limited
+this Mac-hosted assignment to mocked systemd verification.
+
+## Shared and platform-specific behavior
+
+| Contract | macOS | Linux |
+| --- | --- | --- |
+| Commands | install, status, restart, uninstall | Same four commands |
+| Enrollment/provider/receipt checks | Shared plan and verified saved endpoint | Same shared code |
+| Ownership and removal | Verified plist; retain moved files | Verified unit, no drop-ins/stale fragment; retain unit, enable link and manifest |
+| Running versus selected build | Shared PID/start-time startup snapshot | Same snapshot, independent of journal |
+| Manager and startup | LaunchAgent at GUI login | User service via default.target; observe existing linger, only show opt-in command |
+| Stop | Existing TERM/wait/bootout flow | stop --no-block, inactive/no PID, SendSIGKILL=no; reset-failed only on explicit restart |
+| Diagnostics | Existing bounded pipes/files, startup.log and exit drain | Journal from process creation; no Mac log machinery |
+| Crash policy | No automatic respawn | Restart=no |
+
+The Mac renderer, launchctl operations, logging implementation and startup
+validation keep their existing behavior. Snapshot writing was extracted
+without changing its contents or checks. Linux startup validates the same
+owned files without depending on a second user-bus connection; status still
+requires independently observed manager PID evidence before trusting a build.
+
+## Executed checks
+
+- Focused Worker-service tests: 27 passed, including the existing macOS
+  ownership, no-clobber, recovery, log, provider and identity tests.
+- Linux mocks cover unit escaping and shell-free command prefixes, journal
+  configuration, loaded path/drop-in/stale-cache rejection, unavailable
+  manager, failed start, repeated install, ordered graceful restart,
+  retained uninstall, manifest-only recovery, foreign enable links,
+  stop timeout with advanced Tokio time, and separate startup identity.
+- CLI service-action parser test passed on macOS.
+- The first full check failed on a misplaced mock linger implementation and
+  a collapsible-if lint. Both were corrected; no actual systemd command was
+  executed by those tests.
+- A subsequent full check passed: 686 tests, 36 skipped, strict OpenSpec 42
+  items. A final full check after the additional identity test is recorded below.
+
+## Unexecuted acceptance
+
+No Linux target/toolchain is installed on this Mac. Linux compilation,
+actual systemd user-bus behavior, journal persistence/retention, logout/login,
+preexisting linger variations, real-provider Formation delivery and actual
+binary replacement/restart remain unexecuted. The executable guide's
+[Linux acceptance list](../worker-service-linux.md#remaining-linux-acceptance)
+and task 2.2 preserve those checks explicitly.
+
+No new ignored test was added. Existing ignored LaunchAgent and PostgreSQL
+checks were not executed. No live server, Worker, Herdr, user configuration,
+launchd registration, systemd registration, push or push dry-run was touched.
+All test filesystem mutations used disposable directories.
+
+Final `mise run check`: exit 0, 687 passed, 36 skipped; strict OpenSpec
+validation: 42 passed. `git diff --check` passed. Apply state is 11/14
+complete: the remaining tasks are real Linux Worker acceptance and the two
+server stages. This paragraph records the completed check without changing
+executable or test inputs.

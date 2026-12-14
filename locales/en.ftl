@@ -254,7 +254,7 @@ cli-error-member-has-open-assignments = Resolve the Member's open Assignments be
 cli-error-handover-set-changed = The Assignments to hand over changed. Refresh and confirm the seating plan.
 cli-error-coordinator-role-required = Keep the Coordinator Role occupied in the seating plan.
 
-cli-error-service-manager-unavailable = The login service manager is unavailable. Run this command in your logged-in macOS user session.
+cli-error-service-manager-unavailable = The login service manager is unavailable. Run this command in your logged-in user session with its service manager available.
 
 cli-error-service-configuration-invalid = The service configuration is invalid. Check absolute executable, configuration, and runtime paths.
 
@@ -270,7 +270,7 @@ cli-error-service-foreground-worker = A foreground Worker is running. Stop it yo
 
 cli-error-service-provider-unavailable = The selected Herdr socket is unavailable or did not answer as Herdr. Start Herdr at that path before installing.
 
-cli-command-worker-install = Start the enrolled Worker at login on this Mac.
+cli-command-worker-install = Start the enrolled Worker at login in this user session.
 
 cli-command-worker-status = Inspect the owned login service, process, and logs.
 
@@ -348,3 +348,7 @@ cli-error-worker-enrollment-interrupted = Worker enrollment was interrupted and 
 cli-error-service-recovery-required = A file was preserved at { $path }. Safe removal or restoration could not be completed. Inspect the retained file and the original location before retrying.
 
 cli-service-retained = Retained file
+
+cli-service-linger = Optional startup without login (changes account-wide linger; run yourself)
+
+cli-service-linux-login = Starts with the user manager; existing linger can allow startup without login. Does not respawn after a crash.

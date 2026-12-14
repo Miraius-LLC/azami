@@ -40,7 +40,7 @@ Preflight all files before writing. On registration/start failure, retain only t
 
 Each server platform defaults to startup after OS boot without an SSH or GUI login: stage 3 uses a Linux user unit plus linger; stage 4 uses a macOS LaunchDaemon with the installing account's non-root UserName. `azami server install --at-login` explicitly chooses session-scoped installation. It never silently substitutes this weaker scope after an authorization failure. Worker remains session-scoped because Herdr and agent windows, provider login and user keychain context are session resources; starting it before login cannot create those resources. Worker stages 1 and 2 must not enable linger or install a LaunchDaemon.
 
-Linux recommendation: retain the user unit, enable it with `systemctl --user enable --now`, and enable the invoking user's linger if absent. Show this account-wide effect in the pre-install preview. Attempt logind SetUserLinger for the caller UID with interactive authorization disabled (equivalent to loginctl --no-ask-password enable-linger for that user). On authorization-required/denied, stop without claiming boot installation and show the user-run command; do not run sudo or change policy. Verify linger afterward. Never disable linger on uninstall: other user services may depend on it. If enable succeeds but registration later fails, report that lingering remains enabled and provide inspection/reversal guidance instead of rolling back another service's persistence.
+Linux server recommendation: retain the user unit, enable it with `systemctl --user enable --now`, and enable the invoking user's linger if absent. Show this account-wide effect in the pre-install preview. Attempt logind SetUserLinger for the caller UID with interactive authorization disabled (equivalent to loginctl --no-ask-password enable-linger for that user). On authorization-required/denied, stop without claiming boot installation and show the user-run command; do not run sudo or change policy. Verify linger afterward. Never disable linger on uninstall: other user services may depend on it. If enable succeeds but registration later fails, report that lingering remains enabled and provide inspection/reversal guidance instead of rolling back another service's persistence.
 
 Upstream logind selects set-self-linger when target UID equals the caller effective UID. Its policy currently allows that action for any/active/inactive sessions; set-user-linger instead defaults to administrator authentication. Distro policy overrides, older versions without the self distinction, or local rules may require administrator authorization for self too. Do not infer permission from an SSH session or an upstream version string; use the host's actual authorization result. A system unit with User= also provides boot startup but requires privileged system registration and adds another configuration scope. It is not the first-stage Linux default or an automatic fallback.
 
@@ -316,3 +316,34 @@ primary documented transition.
 Startup manager requests allow 20 seconds for launchd's default ten-second
 spawn throttle; read-only manager inspection retains its ten-second limit.
 This changes no respawn policy and adds no force-kill of the Worker.
+
+
+### Linux Worker implementation boundary
+
+Stage 2 shares the existing Plan, manifest validation, provider verification,
+receipt conflict checks, retained-file operation, typed failures and build
+snapshot with macOS. The existing manifest field name plist_sha256 is retained
+for compatibility; on Linux it hashes the unit definition. The systemd
+adapter owns rendering, manager commands and the exact enable symlink.
+No new service library or child-process supervisor is introduced.
+
+Use azami-worker.service in XDG_CONFIG_HOME/systemd/user (default under HOME),
+with a private state directory at ~/.local/state/azami/worker. Unit Type=exec,
+Restart=no, SendSIGKILL=no and journal streams preserve deliberate recovery
+and early failures. The env -i invocation retains only the common explicit
+allowlist. Unit quoting escapes percent specifiers and ExecStart dollar
+expansion. Reject unknown fragments, masks, drop-ins and NeedDaemonReload.
+Create the exact default.target.wants link without replacing existing files;
+retire only this link and the owned unit/manifest into reported recovery paths.
+Stop through systemctl --user stop --no-block and require inactive/no PID
+before reset-failed (this unit only) and start. No force kill or system unit.
+
+Read linger when available and report unknown otherwise. Only display
+loginctl enable-linger UID; never execute it, disable linger, or promise that
+Herdr and encrypted session resources become available before login.
+
+Mac behavior remains unchanged. At the requester's explicit platform boundary,
+this stage uses mock systemd checks on macOS; real Linux compilation,
+user-manager lifecycle and provider delivery remain a separate unchecked task.
+References: [service semantics](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html)
+and [execution/stdio semantics](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html).

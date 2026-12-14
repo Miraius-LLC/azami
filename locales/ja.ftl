@@ -254,7 +254,7 @@ cli-error-member-has-open-assignments = 席を空ける前に、Member の未完
 cli-error-handover-set-changed = 引き継ぐ Assignment が変わりました。配席案を更新して確認してください。
 cli-error-coordinator-role-required = 配席案では Coordinator Role に担当者を置いてください。
 
-cli-error-service-manager-unavailable = ログイン用のサービス管理機能を利用できません。macOS にログインした本人のセッションで実行してください。
+cli-error-service-manager-unavailable = ログイン用のサービス管理機能を利用できません。サービス管理機能が利用できる、ログインした本人のセッションで実行してください。
 
 cli-error-service-configuration-invalid = サービスの設定が正しくありません。実行ファイル、設定、実行時ファイルの絶対パスを確認してください。
 
@@ -270,7 +270,7 @@ cli-error-service-foreground-worker = 手動で起動した Worker が動いて�
 
 cli-error-service-provider-unavailable = 選んだ Herdr socket が利用できないか、Herdr として応答しませんでした。その場所で Herdr を起動してから登録してください。
 
-cli-command-worker-install = この Mac へのログイン時に登録済みの Worker を起動します。
+cli-command-worker-install = ユーザーセッションへのログイン時に登録済みの Worker を起動します。
 
 cli-command-worker-status = 登録したサービス、プロセス、ログを確認します。
 
@@ -348,3 +348,7 @@ cli-error-worker-enrollment-interrupted = Worker の登録待ちを中断しま�
 cli-error-service-recovery-required = ファイルを { $path } に残しました。安全な削除または復元を完了できませんでした。残したファイルと元の場所を確認してからやり直してください。
 
 cli-service-retained = 退避して残したファイル
+
+cli-service-linger = ログイン前の起動を希望する場合（アカウント全体の linger を変更するため、自分で実行）
+
+cli-service-linux-login = ユーザーのサービス管理機能とともに起動します。既存の linger 設定によりログイン前にも起動できます。異常終了後は自動再起動しません。

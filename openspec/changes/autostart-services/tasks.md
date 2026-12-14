@@ -14,9 +14,10 @@
 
 - [x] 1.9 Retain retired definitions with reported paths, preserve early startup errors and bounded final-line drains, document socket-preserving transitions, and test over ten minutes of provider retry with an advanced clock.
 
-## 2. Linux Worker (deferred)
+## 2. Linux Worker
 
-- [ ] 2.1 Add session-scoped systemd Worker lifecycle using the established ownership and saved provider contracts; verify disposable login, late provider, restart, failures and uninstall without changing linger or daily services.
+- [x] 2.1 Add session-scoped systemd Worker lifecycle using shared ownership, provider and build evidence; mock command construction, conflicts, partial state, graceful restart, failures and retained uninstall on macOS. Preserve macOS behavior and document journal/linger guidance.
+- [ ] 2.2 On a disposable Linux session, compile and verify actual login, late provider delivery, restart, journal failures, uninstall and cleanup without changing daily services. Deferred real-platform acceptance; not covered by macOS mocks.
 
 ## 3. Linux server (deferred)
 

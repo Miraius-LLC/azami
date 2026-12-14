@@ -97,7 +97,8 @@ work and confirm that the shipping workflow works in practice.
   separate from this follow-up.
 - [ ] Complete [autostart-services](openspec/changes/autostart-services/proposal.md)
   in this order: macOS Worker, Linux Worker, Linux server, macOS server.
-  Ship macOS Worker login startup first, with verified saved Herdr selection,
+  macOS Worker is implemented; Linux Worker now has a mocked systemd adapter
+  and awaits real Linux session acceptance. Preserve verified Herdr selection,
   manual-Worker conflict guidance, graceful lifecycle, running build identity,
   private retained logs, and a disposable acceptance check. Keep later platforms
   independent; server stages own boot startup and explicit login fallback.

@@ -227,3 +227,35 @@ and validated against the current PID and process start time.
 - **WHEN** Herdr is absent for over ten minutes and then appears at the saved socket
 - **THEN** the same Worker continues its existing retry loop and observes Herdr
 - **AND** no supervisor restart or new Worker process is needed
+
+
+### Requirement: Manage Linux Worker session startup without changing linger
+
+Linux Worker SHALL expose the four lifecycle commands through systemd user
+services. It SHALL preserve common ownership, provider, receipt, retention
+and running-build contracts. Diagnostics SHALL use journal from startup,
+without macOS log machinery. It SHALL NOT change linger; it SHALL show the
+user-run command and report effective startup scope or unknown.
+
+#### Scenario: Foreign systemd configuration
+
+- **WHEN** the loaded unit has a foreign fragment, drop-ins, stale definition or conflicting enable link
+- **THEN** the operation fails without replacing it or stopping its process
+
+#### Scenario: Graceful stop cannot finish
+
+- **WHEN** the owned Worker does not become inactive within 30 seconds
+- **THEN** restart/uninstall preserves evidence, reports timeout and starts no replacement
+- **AND** neither the CLI nor the verified unit escalates to SIGKILL
+
+#### Scenario: Early failure and retained build evidence
+
+- **WHEN** the Worker fails before normal initialization or journal retention removes its startup line
+- **THEN** early diagnostics use journal and status shows its viewing command
+- **AND** running-build evidence remains separate and validated against the process instance
+
+#### Scenario: Existing linger or unavailable observation
+
+- **WHEN** status observes enabled, disabled or unavailable linger
+- **THEN** it reports the corresponding effective startup scope or unknown
+- **AND** install and uninstall do not change account-wide linger
