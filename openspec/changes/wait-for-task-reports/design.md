@@ -43,7 +43,10 @@ per Task and local to the invocation. Do not initialize it from the CLI's
 progress cursor, so an existing Result still matches after resuming. Once all
 initial pages are drained, empty polls retain idle backoff. No new OpenSpec
 change is needed for this correction because the CLI output, authorization,
-matching rules, and wire fields remain the same.
+matching rules, and wire fields remain the same. Servers must continue to
+accept a decimal Report sequence as a read position even if they change the
+format of returned continuation tokens. Both the released v0.0.2 server and
+the current server already accept this position.
 Return immediately when a read reveals a Result, without finishing that
 history or waiting for other targets. This does not promise the globally
 earliest Report. A Result still counts if its body has expired.
