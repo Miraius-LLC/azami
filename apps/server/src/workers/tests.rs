@@ -3875,11 +3875,37 @@ id = 'lead'
         let projection = after.lifecycle.load_run(&run).await.unwrap().unwrap();
         assert_eq!(
             projection.cancellation_notice_summaries()[0].state,
-            "deferred"
+            "worker_cancellation_unsupported"
         );
         assert_eq!(
             projection.fenced_delivery_generation(&DeliveryId("delivery:cancel:cancel".into())),
             None
+        );
+        let inbox = after
+            .lifecycle
+            .read_inbox(&principal, &run, &member, 0)
+            .await
+            .unwrap();
+        let entry = inbox.entries.last().unwrap();
+        assert_eq!(entry.kind, azami_application::InboxKind::CancellationNotice);
+        assert_eq!(
+            entry.delivery_deferral.as_ref().unwrap().reason,
+            azami_formation::DeliveryDeferralReason::WorkerCancellationUnsupported
+        );
+        let next = after
+            .lifecycle
+            .read_inbox(&principal, &run, &member, entry.sequence)
+            .await
+            .unwrap();
+        assert!(next.entries.is_empty());
+        // Updating the Worker does not revive this definitively deferred notice.
+        assert!(
+            storage
+                .cancellation_offer_candidates(node, "updated-worker", 0)
+                .await
+                .unwrap()
+                .1
+                .is_empty()
         );
         return;
     }

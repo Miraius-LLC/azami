@@ -458,6 +458,7 @@ pub enum DeliveryDeferralReason {
     DELIVERY_DEFERRAL_REASON_OBSERVATION_UNAVAILABLE = 4i32,
     DELIVERY_DEFERRAL_REASON_WORKER_AT_CAPACITY = 5i32,
     DELIVERY_DEFERRAL_REASON_PAYLOAD_TOO_LARGE = 6i32,
+    DELIVERY_DEFERRAL_REASON_WORKER_CANCELLATION_UNSUPPORTED = 7i32,
 }
 impl DeliveryDeferralReason {
     ///Idiomatic alias for [`Self::DELIVERY_DEFERRAL_REASON_UNSPECIFIED`]; `Debug` prints the variant name.
@@ -481,6 +482,9 @@ impl DeliveryDeferralReason {
     ///Idiomatic alias for [`Self::DELIVERY_DEFERRAL_REASON_PAYLOAD_TOO_LARGE`]; `Debug` prints the variant name.
     #[allow(non_upper_case_globals)]
     pub const PayloadTooLarge: Self = Self::DELIVERY_DEFERRAL_REASON_PAYLOAD_TOO_LARGE;
+    ///Idiomatic alias for [`Self::DELIVERY_DEFERRAL_REASON_WORKER_CANCELLATION_UNSUPPORTED`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const WorkerCancellationUnsupported: Self = Self::DELIVERY_DEFERRAL_REASON_WORKER_CANCELLATION_UNSUPPORTED;
 }
 impl ::core::default::Default for DeliveryDeferralReason {
     fn default() -> Self {
@@ -523,6 +527,11 @@ impl ::buffa::Enumeration for DeliveryDeferralReason {
                     Self::DELIVERY_DEFERRAL_REASON_PAYLOAD_TOO_LARGE,
                 )
             }
+            7i32 => {
+                ::core::option::Option::Some(
+                    Self::DELIVERY_DEFERRAL_REASON_WORKER_CANCELLATION_UNSUPPORTED,
+                )
+            }
             _ => ::core::option::Option::None,
         }
     }
@@ -551,6 +560,9 @@ impl ::buffa::Enumeration for DeliveryDeferralReason {
             }
             Self::DELIVERY_DEFERRAL_REASON_PAYLOAD_TOO_LARGE => {
                 "DELIVERY_DEFERRAL_REASON_PAYLOAD_TOO_LARGE"
+            }
+            Self::DELIVERY_DEFERRAL_REASON_WORKER_CANCELLATION_UNSUPPORTED => {
+                "DELIVERY_DEFERRAL_REASON_WORKER_CANCELLATION_UNSUPPORTED"
             }
         }
     }
@@ -589,6 +601,11 @@ impl ::buffa::Enumeration for DeliveryDeferralReason {
                     Self::DELIVERY_DEFERRAL_REASON_PAYLOAD_TOO_LARGE,
                 )
             }
+            "DELIVERY_DEFERRAL_REASON_WORKER_CANCELLATION_UNSUPPORTED" => {
+                ::core::option::Option::Some(
+                    Self::DELIVERY_DEFERRAL_REASON_WORKER_CANCELLATION_UNSUPPORTED,
+                )
+            }
             _ => ::core::option::Option::None,
         }
     }
@@ -601,6 +618,7 @@ impl ::buffa::Enumeration for DeliveryDeferralReason {
             Self::DELIVERY_DEFERRAL_REASON_OBSERVATION_UNAVAILABLE,
             Self::DELIVERY_DEFERRAL_REASON_WORKER_AT_CAPACITY,
             Self::DELIVERY_DEFERRAL_REASON_PAYLOAD_TOO_LARGE,
+            Self::DELIVERY_DEFERRAL_REASON_WORKER_CANCELLATION_UNSUPPORTED,
         ]
     }
 }

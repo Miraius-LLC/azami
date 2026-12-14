@@ -1518,6 +1518,10 @@ fn transition_fields(transition: &RunTransition) -> (&'static str, Option<&TaskI
             reason: DeliveryDeferralReason::WorkerAtCapacity,
             ..
         } => (GatedEventKind::DeliveryCapacityDeferred.name(), None),
+        RunTransition::DeferDelivery {
+            reason: DeliveryDeferralReason::WorkerCancellationUnsupported,
+            ..
+        } => (GatedEventKind::CancellationNoticeUnsupported.name(), None),
         RunTransition::DeferDelivery { .. } => (GatedEventKind::DeliveryDeferred.name(), None),
         RunTransition::AdmitDeliveryInput { .. } => {
             (GatedEventKind::DeliveryInputAdmitted.name(), None)
@@ -1777,6 +1781,11 @@ async fn append(
         ),
     };
     let facts = match transition {
+        RunTransition::DeferDelivery {
+            delivery,
+            generation,
+            reason: DeliveryDeferralReason::WorkerCancellationUnsupported,
+        } => cancellation::encode_unsupported(delivery, generation),
         RunTransition::RegisterCancellationNotice { .. } => cancellation::encode(transition),
         RunTransition::RegisterDeliverySuccessor { .. }
         | RunTransition::RecordDeliveryRecovery { .. } => recovery::encode(transition),
@@ -3005,7 +3014,9 @@ event_row!(PgRow);
 
 impl EventRow {
     fn decode_event_facts(&self) -> Result<RunTransition, LedgerError> {
-        let transition = if self.event_type == "cancellation_notice_registered" {
+        let transition = if self.event_type == "cancellation_notice_unsupported" {
+            cancellation::decode_unsupported(&self.transition)
+        } else if self.event_type == "cancellation_notice_registered" {
             cancellation::decode(&self.transition)
         } else if matches!(
             self.event_type.as_str(),

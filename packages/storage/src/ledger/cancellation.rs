@@ -161,14 +161,14 @@ impl Storage {
             } else {
                 require_active(
                     &mut tx,
-                    GatedEventKind::DeliveryDeferred.name(),
+                    GatedEventKind::CancellationNoticeUnsupported.name(),
                     SCHEMA_VERSION,
                 )
                 .await?;
                 RunTransition::DeferDelivery {
                     delivery: candidate.delivery.clone(),
                     generation: previous.clone(),
-                    reason: DeliveryDeferralReason::NoEligibleNativeRoute,
+                    reason: DeliveryDeferralReason::WorkerCancellationUnsupported,
                 }
             };
             let event = NewLedgerEvent {
@@ -191,5 +191,55 @@ impl Storage {
         }
         .await;
         tx.finish(result).await
+    }
+}
+
+// Separate gated kind: historical delivery_deferred v1 payloads stay frozen.
+#[derive(Serialize, Deserialize)]
+struct UnsupportedV1 {
+    delivery: String,
+    generation: Option<String>,
+}
+
+pub(super) fn encode_unsupported(
+    delivery: &DeliveryId,
+    generation: &Option<String>,
+) -> serde_json::Result<String> {
+    serde_json::to_string(&UnsupportedV1 {
+        delivery: delivery.0.clone(),
+        generation: generation.clone(),
+    })
+}
+
+pub(super) fn decode_unsupported(text: &str) -> serde_json::Result<RunTransition> {
+    let facts: UnsupportedV1 = serde_json::from_str(text)?;
+    Ok(RunTransition::DeferDelivery {
+        delivery: DeliveryId(facts.delivery),
+        generation: facts.generation,
+        reason: DeliveryDeferralReason::WorkerCancellationUnsupported,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unsupported_notice_has_a_separate_versioned_codec() {
+        let delivery = DeliveryId("notice".into());
+        let generation = Some("worker".into());
+        let transition = RunTransition::DeferDelivery {
+            delivery: delivery.clone(),
+            generation: generation.clone(),
+            reason: DeliveryDeferralReason::WorkerCancellationUnsupported,
+        };
+        let payload = encode_unsupported(&delivery, &generation).unwrap();
+        assert_eq!(decode_unsupported(&payload).unwrap(), transition);
+        assert_eq!(
+            transition_fields(&transition).0,
+            "cancellation_notice_unsupported"
+        );
+        assert_eq!(transition_schema_version(&transition), 1);
+        assert!(v1::encode(&transition).is_err());
     }
 }

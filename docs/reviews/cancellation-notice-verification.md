@@ -72,3 +72,30 @@ modified, and no push was attempted.
 - `mise run check`: pass, exit 0 (779 tests passed; 37 skipped, including
   disposable PostgreSQL checks). Generated-binding verification and doc tests
   passed through the workspace entry point.
+
+## Unsupported-Worker review correction
+
+Following review of `5e12cec`, unsupported cancellation capability is persisted as
+`cancellation_notice_unsupported` v1, a separately reader-gated event kind, and
+exposed as `worker_cancellation_unsupported`. It does not reinterpret historical
+`no_eligible_native_route` records. Notice inbox entries retain their deferral
+reason; CLI JSON and English/Japanese text distinguish updating the Worker from
+repairing a native route. Deferred notices still do not participate in automatic
+redelivery after either repair. No recovery integration is added here.
+
+Focused server/CLI cancellation fixtures and the storage codec test passed. They
+cover replayed unsupported reason, inbox cursor visibility, no rediscovery under
+a new Worker generation, distinct route failures, bilingual update/no-resend
+guidance, and rejection by the frozen generic v1 codec. Protocol bindings were
+regenerated. Real agents and disposable PostgreSQL remain unexecuted.
+
+Review correction `mise run check`: executed once, exit 1 (780 passed, one
+failed, 37 skipped). The failure was
+`coordinator_assigns_and_assignee_reads_and_reports_from_verified_panes` at the
+source-Run status equality assertion around follow-on Run creation. Between the
+two snapshots, background cancellation dispatch advanced the ledger sequence
+from 36 to 39 and changed pending Delivery evidence. This is separate from the
+unsupported-reason assertions, which passed. The full check is not claimed to
+pass; stages after this failure were not executed. Isolated rerun via `cargo nextest run --locked -p azami --test cli_smoke`
+filtered to that test: exit 0, one passed. The concurrent snapshot assertion was
+not weakened or removed, and the requested full check was not repeated.

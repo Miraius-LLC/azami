@@ -92,6 +92,11 @@ impl TryFrom<DeliveryDeferralReason> for DeferralReason {
             DeliveryDeferralReason::NoEligibleNativeRoute => Self::NoEligibleNativeRoute,
             DeliveryDeferralReason::WorkerAtCapacity => Self::WorkerAtCapacity,
             DeliveryDeferralReason::ObservationUnavailable => Self::ObservationUnavailable,
+            DeliveryDeferralReason::WorkerCancellationUnsupported => {
+                return Err(serde::ser::Error::custom(
+                    "unsupported cancellation requires its dedicated event kind",
+                ));
+            }
             DeliveryDeferralReason::PayloadTooLarge => {
                 return Err(serde::ser::Error::custom(
                     "payload-size deferral requires codec version 2",

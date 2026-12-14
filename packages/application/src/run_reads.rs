@@ -571,7 +571,7 @@ fn inbox_entry(run: &Run, event: &LedgerEvent, recipient: &MemberId) -> Option<I
             summary: String::new(),
             touching: Vec::new(),
             acceptance: Vec::new(),
-            delivery_deferral: None,
+            delivery_deferral: delivery_deferral(run, transition),
             pending_delivery: None,
             delivery_abandonment: None,
             task_cancellation: None,

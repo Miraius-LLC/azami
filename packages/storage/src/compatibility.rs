@@ -10,7 +10,9 @@ use crate::{Backend, MigrationFailure};
 // Historical deferrals remain readable; unsupported readers block activation
 // and cannot rejoin after activation.
 // Cancellation notices add cancellation_notice_registered v1 under the same
-// reader gate. No table migration or historical cancellation backfill occurs.
+// reader gate. cancellation_notice_unsupported v1 adds a separately gated
+// reason without extending frozen delivery_deferred v1. Previous generic deferrals
+// retain their original meaning; no inference/backfill or table migration occurs.
 // Cancel and notice registration activate and commit together.
 // Change the generation only when older binaries cannot use the ledger.
 // Assignment cancellation extends the versioned Event registry. Reader

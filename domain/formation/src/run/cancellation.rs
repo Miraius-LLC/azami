@@ -43,6 +43,12 @@ impl Run {
                     Some(state) if state.input_unresolved() => "input_unknown",
                     _ if notice.withdrawn => "binding_changed",
                     _ if notice.destination.is_none() => "no_destination",
+                    Some(state)
+                        if state.deferred
+                            == Some(DeliveryDeferralReason::WorkerCancellationUnsupported) =>
+                    {
+                        "worker_cancellation_unsupported"
+                    }
                     Some(state) if state.deferred.is_some() => "deferred",
                     _ if self.ended => "run_ended_not_sent",
                     _ => "pending",

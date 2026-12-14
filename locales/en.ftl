@@ -454,3 +454,5 @@ worker-task-cancellation = Run: { $run } | Member: { $member } | Canceled Azami 
     This notice does not stop running tools or roll back their effects. Reason:
 
 cli-cancellation-notice = Cancellation notice { $delivery } for { $task }: { $state }. This does not confirm that prior work stopped.
+
+cli-cancellation-worker-unsupported = This Worker does not support cancellation notices. Update the Worker for future notices. This deferred notice will not be resent automatically; inspect inbox.

@@ -241,6 +241,13 @@ No interrupt keys, permission approval, user-setting changes, or unguarded host
 typing are used. A changed/removed seat invalidates an unadmitted notice, and an
 unresolved notice admission protects the recipient's seat even with no open
 Tasks. Unsupported Workers defer notices rather than receiving ordinary work.
+The `worker_cancellation_unsupported` reason means the Worker must be updated for
+future notices; `no_eligible_native_route` remains a distinct route failure.
+Deferred cancellation notices are not automatically resent after a Worker update
+or route repair. They are excluded from ordinary deferred-work recovery. Read
+the cancellation through inbox; integration with redelivery is future work.
+Historical generic deferrals retain their original reason and are not inferred
+to mean unsupported Workers.
 
 The recipient and current coordinator can read the cancellation and its reason
 with `azami inbox`. A standalone cancellation notice starts with its ledger

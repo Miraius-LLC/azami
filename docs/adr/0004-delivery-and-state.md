@@ -55,7 +55,11 @@ first invalidates unadmitted notices even when a reseat reuses the same session.
 
 The new registration kind is gated by live ledger readers; no migration rewrites
 historical cancellations or manufactures notices for them. Worker capability
-negotiation prevents older Workers from treating notices as new work. Actual
+negotiation prevents older Workers from treating notices as new work. A separate
+reader-gated `cancellation_notice_unsupported` v1 event preserves the unsupported
+reason without changing historical generic deferrals. Deferred notices remain
+excluded from automatic redelivery even after a Worker upgrade or route repair;
+connecting notice deferrals to recovery is deferred to a separate change. Actual
 attention during native question/permission waits remains unverified pending
 disposable provider trials; failed required states return to design review.
 

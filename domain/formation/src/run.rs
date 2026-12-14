@@ -92,6 +92,7 @@ pub enum DeliveryDeferralReason {
     WorkerAtCapacity,
     ObservationUnavailable,
     PayloadTooLarge,
+    WorkerCancellationUnsupported,
 }
 
 /// A verified native route selected before the sole input attempt.

@@ -454,3 +454,5 @@ worker-task-cancellation = Run: { $run } | メンバー: { $member } | 取り消
     この通知は実行中のツールを停止したり変更を巻き戻したりしません。理由:
 
 cli-cancellation-notice = Task { $task } の取消通知 { $delivery }: { $state }。前の作業が停止したことを示すものではありません。
+
+cli-cancellation-worker-unsupported = この Worker は取り消し通知に対応していません。今後の通知には Worker の更新が必要です。この保留済み通知は自動再送されません。inbox を確認してください。

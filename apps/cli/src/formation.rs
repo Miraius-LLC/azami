@@ -349,6 +349,9 @@ impl<'a> From<&'a DeliveryDeferralNotice> for DeliveryNoticeOutput<'a> {
             Some(DeliveryDeferralReason::ObservationUnavailable) => "observation_unavailable",
             Some(DeliveryDeferralReason::WorkerAtCapacity) => "worker_at_capacity",
             Some(DeliveryDeferralReason::PayloadTooLarge) => "payload_too_large",
+            Some(DeliveryDeferralReason::WorkerCancellationUnsupported) => {
+                "worker_cancellation_unsupported"
+            }
             Some(DeliveryDeferralReason::Unspecified) => "unspecified",
             None => "unknown",
         };
@@ -378,7 +381,13 @@ impl<'a> From<&'a DeliveryDeferralNotice> for DeliveryNoticeOutput<'a> {
             task_id: &notice.assignment_id,
             reason: Some(notice.reason.to_i32()),
             reason_code,
-            guidance: if reason_code == "payload_too_large" {
+            guidance: if reason_code == "worker_cancellation_unsupported" {
+                render_run_message(
+                    Language::English,
+                    "cli-cancellation-worker-unsupported",
+                    &[],
+                )
+            } else if reason_code == "payload_too_large" {
                 render_run_message(Language::English, PAYLOAD_SIZE_GUIDANCE, &[])
             } else {
                 None
@@ -438,7 +447,9 @@ impl DeliveryNoticeOutput<'_> {
             .unwrap_or_else(|| format!("{}: {}", self.delivery_id, self.reason_code));
         writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
         if let Some(english) = &self.guidance {
-            let key = if self.reason_code == "payload_too_large" {
+            let key = if self.reason_code == "worker_cancellation_unsupported" {
+                "cli-cancellation-worker-unsupported"
+            } else if self.reason_code == "payload_too_large" {
                 PAYLOAD_SIZE_GUIDANCE
             } else {
                 PENDING_DELIVERY_GUIDANCE
@@ -2457,6 +2468,47 @@ mod tests {
         assert_eq!(
             status_command("-run's\nname"),
             "azami run status --run='-run'\\''s\nname'",
+        );
+    }
+
+    #[test]
+    fn unsupported_cancellation_guidance_is_distinct_from_native_route_failure() {
+        let notice = DeliveryDeferralNotice {
+            delivery_id: "notice".into(),
+            assignment_id: "task".into(),
+            reason: DeliveryDeferralReason::WorkerCancellationUnsupported.into(),
+            ..Default::default()
+        };
+        let output = DeliveryNoticeOutput::from(&notice);
+        let json = serde_json::to_value(&output).unwrap();
+        assert_eq!(json["reason_code"], "worker_cancellation_unsupported");
+        assert!(
+            json["guidance"]
+                .as_str()
+                .unwrap()
+                .contains("Update the Worker")
+        );
+        for (language, update, no_retry) in [
+            (
+                Language::English,
+                "Update the Worker",
+                "will not be resent automatically",
+            ),
+            (Language::Japanese, "Worker の更新", "自動再送されません"),
+        ] {
+            let mut text = Vec::new();
+            output.write(&mut text, language).unwrap();
+            let text = String::from_utf8(text).unwrap();
+            assert!(text.contains(update) && text.contains(no_retry), "{text}");
+            assert!(!text.contains("azami pane list"), "{text}");
+        }
+        let route = DeliveryDeferralNotice {
+            reason: DeliveryDeferralReason::NoEligibleNativeRoute.into(),
+            ..notice
+        };
+        assert_eq!(
+            DeliveryNoticeOutput::from(&route).reason_code,
+            "no_eligible_native_route"
         );
     }
 
