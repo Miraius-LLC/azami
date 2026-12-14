@@ -1,6 +1,117 @@
 # Design
 
-## Context and evidence
+## Current baseline
+
+The [Stage 1 command table](../rename-run-to-team/design.md#stage-1-authoritative-command-table)
+owns current spellings, selectors and authority. Stage A uses `member add` for
+existing vacant Roles, `member delete` for removals and `member move` for moves.
+A seated coordinator uses verified Member authority by default. `--team` selects
+the Team, and `--operator` explicitly selects owning Operator authority where
+supported. `team create` creates a separate Team with separate work.
+
+### Stage B: additive Roles after Stage A
+
+Add one mode to `member add`: repeat `--new-role ROLE@LABEL` once per new
+Role and its initial seat. Keep one `ROLE@LABEL` pair as the unit of input.
+For example, after `azami member show`, `azami team show --team run:work` and
+`azami pane list` identify the acting seat, target Team and ready panes:
+
+```sh
+azami member add --team run:work \
+  --new-role helper-1@work-a --new-role helper-2@work-b \
+  --new-role helper-3@work-c --new-role helper-4@work-d
+```
+
+`--new-role` declares creation explicitly, so a typo in the existing vacant-Role
+form cannot grow a Team. Pairing each Role with its pane in one argument avoids
+repeating names in a separate list and makes unseated additions inexpressible.
+`--role` would also read as a selector for an existing Role. An independent Role
+command would split the atomic operation agents need.
+
+The explicit new-Role batch and the Stage A positional/`--add` batch are mutually
+exclusive at parse time. Keep mixed existing/new additions out of this stage.
+`member add` keeps its Stage 1 Team and authority rules, including explicit
+owning Operator mode and transaction-time revalidation of a seated coordinator.
+A caller with multiple seats must resolve a unique eligible actor before writing.
+
+Each new Role has the existing Role shape (an ID). Reject invalid or duplicate
+Role IDs, any existing effective Role (even if vacant), reuse of a pane, and
+stale or ambiguous targets. Keep coordinator authority pinned to the original
+coordinator Role. Deleting or moving a Member does not delete its effective Role. Preserve original Formation TOML/digest and start
+facts; derive effective Roles from the original definition plus additive
+Events. The Formation file on disk is not rewritten, so a later independent
+Team still uses its submitted definition. Team show/picker output must
+identify original versus added Roles without confusing an effective view
+with the original digest.
+
+Use one capability-gated additive command for Roles plus seats. Proposed Event name `run_roles_added`
+is new, not a rename of stored events. Its payload records ordered Role IDs,
+actor, command identity and the validated seating batch association. Validate
+all changes, bindings, command replay and current coordinator authority in the
+same storage transaction. Old Teams with no additions replay identically.
+
+Audit every use of start.definition.roles: picker construction, authorization,
+seating ordering/revision, Member discovery, and replay must use effective
+Roles where appropriate, while original start facts remain immutable. Define
+an explicit storage compatibility policy before writing the new Event; do not
+invent a generation bump or a second gate when the existing registry suffices.
+
+Reuse ADR 0005's reader leases and `packages/storage/src/ledger/event_registry.rs`:
+register the new kind/version in reader advertisements; `activate` enables only
+the intersection supported by live readers and persists activation monotonically.
+While any incompatible reader has a live lease, reject the Role-plus-seat command
+through the existing `EventKindUnavailable` gate inside its write transaction.
+No Role fact, effective Role, seat or command result may commit, and existing
+Tasks and Deliveries remain unchanged. A protocol capability alone does not
+establish storage readiness. After old readers retire or expire, the registry
+may activate the version when all remaining live readers support it. Reader
+admission checks activated versions and returns `ReaderIncompatible` for an old
+reader attempting to return, even before the first new Event or after all prior
+readers retire. Never clear activation to enable downgrade.
+
+Verify this lifecycle separately on SQLite and disposable PostgreSQL: overlap
+old/new readers, reject a valid addition without partial writes, retire/expire
+the old lease, activate and commit, replay after restart, and reject old-reader
+readmission both before the first new Event and after writers/readers restart.
+Add a new mechanism only if a concrete gap in the existing lease/activation
+contract is demonstrated and documented; this proposal identifies none.
+Regenerate protocol bindings and gate use on server capability; Stage A
+clients remain usable without claiming they can edit Stage B state safely.
+No data migration, old Event payload rewrite, or Task handover is justified
+merely by adding empty Roles.
+
+### Four-window acceptance
+
+With all original Roles occupied and Tasks active, add four new Roles and ready
+panes with the example above. The response identifies the Team, command and
+added Role, Member and pane identities. `team show` shows effective Roles and
+distinguishes additions from the original definition. Each added Member verifies
+its seat with `member show`, receives assigned work via `task list`, and writes
+a report with `task write`. The coordinator reads it with `task read`. Existing
+Tasks, bindings and Deliveries continue under their original identities.
+
+The Stage B intent distinguishes explicit creation from Stage A seating. It binds
+the authenticated actor, Team and ordered Role/label pairs. A committed retry
+with the original `--command-id` returns the recorded allocation before fresh
+label resolution or checking whether the new Roles already exist. A changed
+plan or mode under that ID conflicts. Fresh concurrent additions to the same
+Role or pane race under the existing transaction fences and cannot partially
+commit. Preserve the Stage 1 intent boundary for historical command versions.
+On unsupported servers or blocked activation, explain the missing support with
+existing typed diagnostics. Keep the caller's authority and existing Team.
+
+## Delivery order
+
+Complete Stage A acceptance via the Stage 1 command tree. Then implement and
+verify Stage B replay, protocol and storage compatibility before enabling the
+new `member add` mode. Review ADR 0011 and the tasks before enabling writes.
+
+## Historical Stage A design before the Stage 1 cutover
+
+The following preserves the rationale and evidence for the earlier public
+interface. Use the current Stage 1 table for executable syntax and retry rules.
+
+### Context and evidence
 
 ### Verified source baseline
 
@@ -24,7 +135,7 @@ The existing application/storage coordinator boundary, atomic seating revision
 checks, recorded intent replay and minimal Member pane inventory are retained.
 Stage B still requires new effective-Role facts and storage compatibility work.
 
-## Goals / Non-Goals
+### Goals / Non-Goals
 
 **Goals:** Let seated callers intentionally use their own authority; let the
 coordinator add ready panes without stopping existing Tasks; preserve actor,
@@ -34,7 +145,7 @@ retry, binding and concurrency checks.
 pane/agent spawning, ordinary-Member seating writes, Task migration between
 Runs, or rewriting Formation files/recorded start facts. Stage B follows Stage A under the maintainer direction; Stage A remains independently useful.
 
-## Decisions
+### Decisions
 
 ### Command and authority matrix
 
@@ -221,172 +332,3 @@ though the submitted definition may differ. Show both source and new Run IDs
 and preserve old selectors; do not silently make the new Run the default.
 Reuse the original start command ID and inspect uncertain outcomes before
 retrying. Stage A does not change existing start replay semantics.
-
-### Stage B: additive Roles after Stage A
-
-Extend `run seat --add` with repeated `--new-role ROLE` options. This option
-is allowed only with `--add`, not mixed explicit seating/removal. A new Role must
-also appear in the same command's selections; no implicit Role creation from
-misspellings. For example, adding four Roles and seats is one invocation:
-
-```sh
-azami run seat --as-member --add helper-1@work-a helper-2@work-b helper-3@work-c helper-4@work-d --new-role helper-1 --new-role helper-2 --new-role helper-3 --new-role helper-4
-```
-
-Each new Role has the existing Role shape (an ID); this does not create new
-coordinator authority. Reject duplicates, existing Roles, or an attempt to
-change the coordinator. Preserve original Formation TOML/digest and start
-facts; derive effective Roles from the original definition plus additive
-Events. The Formation file on disk is not rewritten, so a later independent
-Run still uses its submitted definition. Run status/picker output must
-identify original versus added Roles without confusing an effective view
-with the original digest.
-
-Use one capability-gated additive command for Roles plus seats, rather than
-calling separate add-Role and seat APIs. Proposed Event name `run_roles_added`
-is new, not a rename of stored events. Its payload records ordered Role IDs,
-actor, command identity and the validated seating batch association. Validate
-all changes, bindings, command replay and current coordinator authority in the
-same storage transaction. Old Runs with no additions replay identically.
-
-Audit every use of start.definition.roles: picker construction, authorization,
-seating ordering/revision, Member discovery, and replay must use effective
-Roles where appropriate, while original start facts remain immutable. Define
-an explicit storage compatibility policy before writing the new Event; do not
-invent a generation bump or a second gate when the existing registry suffices.
-
-Reuse ADR 0005's reader leases and `packages/storage/src/ledger/event_registry.rs`:
-register the new kind/version in reader advertisements; `activate` enables only
-the intersection supported by live readers and persists activation monotonically.
-While any incompatible reader has a live lease, reject the Role-plus-seat command
-through the existing `EventKindUnavailable` gate inside its write transaction.
-No Role fact, effective Role, seat or command result may commit, and existing
-Tasks and Deliveries remain unchanged. A protocol capability alone does not
-establish storage readiness. After old readers retire or expire, the registry
-may activate the version when all remaining live readers support it. Reader
-admission checks activated versions and returns `ReaderIncompatible` for an old
-reader attempting to return, even before the first new Event or after all prior
-readers retire. Never clear activation to enable downgrade.
-
-Verify this lifecycle separately on SQLite and disposable PostgreSQL: overlap
-old/new readers, reject a valid addition without partial writes, retire/expire
-the old lease, activate and commit, replay after restart, and reject old-reader
-readmission both before the first new Event and after writers/readers restart.
-Add a new mechanism only if a concrete gap in the existing lease/activation
-contract is demonstrated and documented; this proposal identifies none.
-Regenerate protocol bindings and gate use on server capability; Stage A
-clients remain usable without claiming they can edit Stage B state safely.
-No data migration, old Event payload rewrite, or Task handover is justified
-merely by adding empty Roles.
-
-### Four-window walkthrough (proposed UI, not current commands)
-
-The user opens four Herdr panes and starts supported agents. The coordinator
-has one verified active seat in `run:work`; existing Tasks are still open.
-For Stage A the Run was started with vacant helper-1 through helper-4 Roles.
-For Stage B, those Roles can instead be created explicitly in the add call.
-
-```text
-$ azami member current
-Run       Member       Role
-run:work  member:lead  lead
-
-$ azami run status --as-member
-Run: run:work
-Seated Roles: 4
-Open Tasks: 3
-
-$ azami pane list --as-member
-Node    Pane   Label   State     Next action
-node:a  p10    work-a  ready     —
-node:a  p11    work-b  pending   Complete a first agent turn; list again
-node:a  p12    work-c  ready     —
-node:b  p07    work-c  ready     Rename one pane label; list again
-node:a  p13    work-d  ready     —
-```
-
-These readiness labels and next-action codes are owned by expose-formation-cli.
-Only advise a first turn when the observation evidence supports that remedy;
-unknown/stale state instead requests renewed observations/Worker recovery.
-Azami does not send an arbitrary first prompt or guess an agent session.
-The user completes the first turn in work-b and gives the unrelated duplicate
-a distinct label in Herdr. The coordinator lists again; all four desired
-labels are unique and ready. Then:
-
-```text
-$ azami run seat --as-member --add helper-1@work-a helper-2@work-b helper-3@work-c helper-4@work-d
-Run: run:work
-Command: seat:add-four-example
-Added 4 Members
-Role      Member             Node    Pane
-helper-1  member:example-1   node:a  p10
-helper-2  member:example-2   node:a  p11
-helper-3  member:example-3   node:a  p12
-helper-4  member:example-4   node:a  p13
-
-$ azami run status --as-member
-Run: run:work
-Seated Roles: 8
-Open Tasks: 3
-```
-
-IDs are illustrative, not caller-generated IDs to copy. The final status still
-shows the three original Tasks with the same IDs, assignees and Delivery
-state; addition did not close or cancel them. In each added pane, verify
-`azami member current` resolves its own seat. The coordinator then creates a
-new Task for an added Member. From that Member's own pane, run `inbox`, verify
-the assigned Task is present, and submit a `report`; verify the report is
-retained under the correct Member and Task in the same Run. Continue an
-original Task and submit a report from its original Member as well, confirming
-unchanged Task IDs, assignees and Delivery ownership. No Operator token is
-used by any agent pane.
-
-Repeat inbox/report attempts for the added Member from a different Node and
-from a different pane on its Node: both must fail binding verification without
-inbox disclosure, a recorded report or actor fallback. In a separate ended-Run
-fixture, the same Member's inbox/report must fail active-seat authorization;
-existing exceptional late-Receipt rules do not authorize normal work. These
-are Stage A acceptance tests, not a claim that runtime trials have run.
-
-If the four Roles do not exist in Stage A, `run seat --add` instead rejects the
-whole request, names the missing Roles in authorized output, and explains
-that it can only fill defined vacant Roles. It does not suggest stopping
-Tasks or silently start another Run. After Stage B is shipped,
-the coordinator repeats the one command with explicit --new-role entries
-as above. A pending/ambiguous target likewise prevents all four writes;
-retry only after refreshing observations and preserving command identity
-when the outcome was uncertain. JSON exposes the same bounded results and
-next actions without secrets; terminal prose is localized.
-
-## ADR and compatibility
-
-[Proposed ADR 0011](../../../docs/adr/0011-seated-run-authority.md) owns the
-durable actor/inventory boundary. ADR 0003 remains the transport, token and
-capability contract; 0004 remains actor-attributed, atomic, replayable Ledger
-state; 0007 remains attachment to existing agents, not spawning. Stage B's
-additive effective Roles refine 0004 without rewriting historical decisions.
-An authority change deserves a new ADR rather than silently changing those
-records. Number 0010 is reserved for automatic Worker startup.
-
-## Risks / Trade-offs
-
-- Inventory labels may reveal workspace names → explicitly grant minimal
-  deployment inventory visibility and redact sessions/Task bodies; preserve
-  authenticated Run scope rather than treating any Worker as a Member.
-- Coordinator changes between lookup and dispatch → transaction revalidation.
-- Two commands choose the same vacant Role → existing revision/conflict rules,
-  no partial success and no blind replay under a new command ID.
-- Stage A cannot add undefined Roles → state that limitation clearly and track
-  Stage B separately; do not claim follow-on Runs preserve active work context.
-- Stage B adds persistent semantics → compatibility policy, old-ledger replay
-  fixtures and a distinct reviewable stage before enabling writes.
-
-## Delivery order
-
-A1: explicit Member Run paths and minimal pane read after the noun/Task changes
-and member-identity resolver. A2: add-only `run seat --add` plus the four-window
-vacant-Role exercise. Both preserve current Ledger formats. B: after Stage A, add effective-Role replay/protocol/storage
-support, then enable the explicit --new-role path with its acceptance exercise.
-Each intermediate develop build remains usable; no advertised command precedes
-its complete authorization and recovery path. Do not archive the full goal as
-complete merely because A is useful.

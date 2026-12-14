@@ -48,8 +48,10 @@ into it. Adding colleagues must not disguise a cross-Team work migration.
    Member IDs; delete removes explicit Members; move preserves Member/session
    identities. Mixed replacement and Task handover are not exposed. This
    supersedes the earlier folded seating syntax. Future additive-Role work
-   requires separately reviewed versioned facts and cannot rewrite the original
-   Formation snapshot, modify coordinator authority or move Tasks across Teams.
+   uses the same member add verb with explicit Role-and-pane pairs. Commit the
+   Roles and initial seats together as versioned facts and preserve the original
+   Formation snapshot, coordinator authority and current Tasks. The command
+   syntax and acceptance cases are owned by the Stage B design.
 5. Stage B reuses ADR 0005's existing reader-lease registry and monotonic
    Event kind/version activation. An incompatible live reader prevents new
    Role facts from being activated or written. Check the gate inside the same
