@@ -2,6 +2,10 @@
 
 mod decisions;
 mod figures;
+mod git_environment;
+#[cfg(test)]
+#[path = "../tests/support/git.rs"]
+mod git_test_support;
 mod release_version;
 mod release_workflow;
 mod trial;

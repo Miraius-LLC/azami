@@ -2023,6 +2023,10 @@ async fn report_retry_diagnostic_requires_the_original_stdin() {
     assert!(!stderr.contains(body), "{stderr}");
 }
 
+#[cfg(unix)]
+#[path = "support/pairing_terminal.rs"]
+mod pairing_terminal;
+
 mod worker_connection {
 
     use std::{net::TcpListener, path::PathBuf, time::Duration};
@@ -2120,6 +2124,149 @@ mod worker_connection {
 
         async fn start(&self) -> JoinHandle<std::io::Result<()>> {
             self.listeners.start(&self.config).await
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn pairing_terminal_output_and_terminal_or_pipe_join_preserve_enrollment() {
+        use super::pairing_terminal::{Terminal, finish};
+        use std::{io::Write as _, os::unix::fs::PermissionsExt as _, process::Stdio};
+
+        for (language, terminal_input) in [("en", true), ("ja", true), ("en", false)] {
+            let fixture = ServerFixture::new("pairing-presentation");
+            let server = fixture.start().await;
+            let mut pairing = fixture.directory.azami();
+            pairing.args(["--lang", language, "worker", "pairing", &fixture.origin]);
+            let origin = fixture.origin.clone();
+            let input = tokio::task::spawn_blocking(move || {
+                let mut terminal = Terminal::new();
+                let mut child = pairing
+                    .stdin(Stdio::piped())
+                    .stdout(terminal.slave.try_clone().unwrap())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                writeln!(child.stdin.take().unwrap(), "{OPERATOR}").unwrap();
+                let output = finish(child);
+                assert!(output.status.success());
+                let result = terminal.output();
+                let lines: Vec<_> = result.lines().collect();
+                assert_eq!(lines.len(), 3);
+                assert!(lines[0].starts_with("Node ID: "));
+                assert_eq!(
+                    lines[1],
+                    if language == "en" {
+                        "Pairing input:"
+                    } else {
+                        "ペアリング入力:"
+                    }
+                );
+                assert!(!lines[2].is_empty());
+                let guidance = String::from_utf8(output.stderr).unwrap();
+                assert!(guidance.contains(&format!("azami worker join '{}'", origin)));
+                assert!(!guidance.contains(OPERATOR));
+                assert!(!guidance.contains(lines[2]));
+                lines[2].to_owned()
+            })
+            .await
+            .unwrap();
+            let mut join = fixture.directory.azami();
+            join.args(["--lang", language, "worker", "join", &fixture.origin]);
+            let input_for_join = input.clone();
+            tokio::task::spawn_blocking(move || {
+                let mut terminal = Terminal::new();
+                join.stdout(Stdio::piped()).stderr(Stdio::piped());
+                let mut child = if terminal_input {
+                    join.stdin(terminal.slave.try_clone().unwrap())
+                        .spawn()
+                        .unwrap()
+                } else {
+                    join.stdin(Stdio::piped()).spawn().unwrap()
+                };
+                if terminal_input {
+                    terminal.wait_hidden(&mut child);
+                    terminal.send(format!("{input_for_join}\n").as_bytes());
+                } else {
+                    writeln!(child.stdin.take().unwrap(), "{input_for_join}").unwrap();
+                }
+                let output = finish(child);
+                assert!(output.status.success());
+                assert!(output.stdout.is_empty());
+                let stderr = String::from_utf8(output.stderr).unwrap();
+                assert!(!stderr.contains(&input_for_join));
+                if terminal_input {
+                    terminal.assert_restored();
+                    assert!(terminal.output().is_empty());
+                    assert!(stderr.contains(if language == "en" {
+                        "input is hidden"
+                    } else {
+                        "入力は表示されません"
+                    }));
+                } else {
+                    assert!(stderr.is_empty());
+                }
+            })
+            .await
+            .unwrap();
+            let credentials = fixture.directory.0.join("data/azami/credentials");
+            let saved: Vec<_> = std::fs::read_dir(&credentials)
+                .unwrap()
+                .map(|entry| {
+                    let path = entry.unwrap().path();
+                    assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+                    (path.clone(), std::fs::read(path).unwrap())
+                })
+                .collect();
+            assert!(!saved.is_empty());
+            assert_eq!(
+                credentials.metadata().unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+            // Reuse is rejected without replacing the already enrolled credential.
+            let mut rejected = fixture.directory.azami();
+            rejected.args(["worker", "join", &fixture.origin]);
+            tokio::task::spawn_blocking(move || {
+                let mut child = rejected
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                writeln!(child.stdin.take().unwrap(), "{input}").unwrap();
+                let output = finish(child);
+                assert_eq!(output.status.code(), Some(12));
+                assert!(!String::from_utf8(output.stderr).unwrap().contains(&input));
+            })
+            .await
+            .unwrap();
+            for (path, before) in saved {
+                assert_eq!(std::fs::read(path).unwrap(), before);
+            }
+            let connected = fixture
+                .worker_client()
+                .connect_worker(report())
+                .await
+                .unwrap();
+            let mut revoke = fixture.directory.azami();
+            revoke.args(["worker", "revoke", &fixture.origin, connected.node_id()]);
+            tokio::task::spawn_blocking(move || {
+                let mut child = revoke
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                writeln!(child.stdin.take().unwrap(), "{OPERATOR}").unwrap();
+                let output = finish(child);
+                assert!(output.status.success());
+                assert!(output.stdout.is_empty());
+                assert!(output.stderr.is_empty());
+            })
+            .await
+            .unwrap();
+            server.abort();
+            assert!(server.await.unwrap_err().is_cancelled());
         }
     }
 

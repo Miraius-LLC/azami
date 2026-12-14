@@ -24,7 +24,14 @@ pub enum BuildIdentityError {
 }
 
 fn git(root: &Path, args: &[&str]) -> Option<String> {
-    let output = Command::new("git")
+    let mut command = Command::new("git");
+    // Git hooks export repository selection and config. Discover only `root`.
+    for (key, _) in env::vars_os() {
+        if key.to_string_lossy().starts_with("GIT_") {
+            command.env_remove(key);
+        }
+    }
+    let output = command
         .arg("--no-optional-locks")
         .args(args)
         .current_dir(root)

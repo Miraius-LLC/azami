@@ -879,6 +879,70 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         ));
     };
     observe("generation", 1, "session").await;
+    let discover = async |pane: &str, session: &str, bearer: &str| {
+        unary("WorkerService/DiscoverMemberSeats", bearer)
+            .body(
+                connectrpc::codec::encode_proto(&DiscoverMemberSeatsRequest {
+                    pane_id: pane.into(),
+                    session_id: session.into(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+    };
+    let discovered = discover("pane", "session", worker).await;
+    assert_eq!(discovered.status(), StatusCode::OK);
+    assert!(!discovered.headers().contains_key(MEMBER_CREDENTIAL_HEADER));
+    let discovered: DiscoverMemberSeatsResponse =
+        connectrpc::codec::decode_proto(&discovered.bytes().await.unwrap()).unwrap();
+    assert_eq!(
+        discovered
+            .seats
+            .iter()
+            .map(|seat| seat.run_id.as_str())
+            .collect::<Vec<_>>(),
+        ["operator-run", "run"]
+    );
+    assert_eq!(discovered.connection_generation, "generation");
+    assert!(!discovered.binding_revision.is_empty());
+    // The enrolled OS user may select another real pane on the same Node.
+    // Discovery verifies that binding, not the calling process's origin.
+    let other = discover("other-pane", "other-session", worker).await;
+    assert_eq!(other.status(), StatusCode::OK);
+    let other: DiscoverMemberSeatsResponse =
+        connectrpc::codec::decode_proto(&other.bytes().await.unwrap()).unwrap();
+    assert_eq!(
+        other
+            .seats
+            .iter()
+            .map(|seat| (
+                seat.run_id.as_str(),
+                seat.member_id.as_str(),
+                seat.role.as_str()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("operator-run", "other-member", "reviewer"),
+            ("run", "other-member", "reviewer"),
+        ]
+    );
+
+    assert_eq!(
+        discover("pane", "forged-session", worker).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        discover("missing-pane", "session", worker).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        discover("pane", "session", "revoked-worker").await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+
     let end_request = |run: &RunId, command_id: &str| {
         connectrpc::codec::encode_proto(&EndRunRequest {
             run_id: run.0.clone(),
@@ -904,6 +968,11 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         azami_formation::RunTransition::End
     );
     assert_eq!(ended.seating_actor.as_ref(), Some(&operator));
+    let discovered = discover("pane", "session", worker).await;
+    let discovered: DiscoverMemberSeatsResponse =
+        connectrpc::codec::decode_proto(&discovered.bytes().await.unwrap()).unwrap();
+    assert_eq!(discovered.seats.len(), 1);
+    assert_eq!(discovered.seats[0].run_id, "run");
 
     let exchange_handshake = HandshakeRequestOwnedView::from_owned(&HandshakeRequest {
         peer: PeerCompatibility {
@@ -2795,4 +2864,112 @@ async fn the_wrong_scope_does_not_consume_a_worker_pairing_link() {
             .contains_key(ENROLLMENT_CREDENTIAL_HEADER)
     );
     server.abort();
+}
+
+#[tokio::test]
+async fn member_discovery_rejects_observation_changes_during_storage_read() {
+    let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
+    storage
+        .migrate(azami_storage::MigrationMode::Explicit)
+        .await
+        .unwrap();
+    let origin = "https://discovery.example.test";
+    storage
+        .create_worker_pairing("node", origin, &[51; 32], Duration::from_secs(60))
+        .await
+        .unwrap();
+    storage
+        .redeem_worker_pairing(origin, &[51; 32], &[52; 32])
+        .await
+        .unwrap();
+    let lifecycle = RunLifecycle::new(storage);
+    let binding = SeatBinding {
+        node_id: "node".into(),
+        pane_id: "pane".into(),
+        session_id: "session".into(),
+    };
+    for change in ["generation", "session", "stale", "wrong-node"] {
+        let connections = WorkerConnections::new(Duration::from_secs(30));
+        let connect = |generation: &str| {
+            connections.connect(
+                "node",
+                generation,
+                WorkerResources::default(),
+                vec![WORKER_OBSERVATIONS_CAPABILITY.into()],
+            )
+        };
+        connect("generation");
+        let observe = |generation: &str, sequence, session: &str| {
+            connections
+                .report_observations(
+                    "node",
+                    ReportObservationsRequest {
+                        connection_generation: generation.into(),
+                        sequence,
+                        report: Some(report_observations_request::Report::Snapshot(Box::new(
+                            azami_protocol::azami::v1::ObservationSnapshot {
+                                panes: vec![ObservedPane {
+                                    pane_id: "pane".into(),
+                                    session: ObservedSession {
+                                        session_id: session.into(),
+                                        ..Default::default()
+                                    }
+                                    .into(),
+                                    ..Default::default()
+                                }],
+                                ..Default::default()
+                            },
+                        ))),
+                        ..Default::default()
+                    },
+                )
+                .unwrap()
+        };
+        observe("generation", 1, "session");
+        let expected = discovery_revision(&connections, &binding).unwrap();
+        let result = lifecycle
+            .discover_member_seats(&binding, origin, &[52; 32], || {
+                let mut current = binding.clone();
+                match change {
+                    "generation" => {
+                        connect("replacement");
+                        observe("replacement", 1, "session");
+                    }
+                    "session" => {
+                        observe("generation", 2, "replacement");
+                    }
+                    "stale" => {
+                        connections
+                            .report_observations(
+                                "node",
+                                ReportObservationsRequest {
+                                    connection_generation: "generation".into(),
+                                    sequence: 2,
+                                    report: Some(
+                                        report_observations_request::Report::ContinuityLost(
+                                            Box::new(azami_protocol::azami::v1::ObservationContinuityLost {
+                                                reason: ObservationContinuityReason::Gap.into(),
+                                                ..Default::default()
+                                            }),
+                                        ),
+                                    ),
+                                    ..Default::default()
+                                },
+                            )
+                            .unwrap();
+                    }
+                    _ => current.node_id = "other".into(),
+                }
+                if discovery_revision(&connections, &current).as_ref() == Some(&expected) {
+                    Ok(())
+                } else {
+                    Err(LedgerError::SeatBindingChanged)
+                }
+            })
+            .await;
+        assert!(
+            matches!(result, Err(LedgerError::SeatBindingChanged)),
+            "{change}"
+        );
+    }
 }

@@ -1,10 +1,11 @@
 //! Assemble the application libraries into the azami executable.
 
 mod build_identity;
+mod worker_pairing;
 
 use std::{
     ffi::OsString,
-    io::{self, BufRead as _, Read as _, Write},
+    io::{self, BufRead as _, Write},
     path::{Path, PathBuf},
     process::ExitCode,
 };
@@ -504,6 +505,24 @@ async fn configured_member_connection(
     settings: &ResolvedSettings<'_>,
     verified_binding: &mut Option<MemberConnectionBinding>,
 ) -> Result<Client, Failure> {
+    let (host, binding) = configured_member_binding(pane, settings, verified_binding).await?;
+    formation_member_client(
+        settings,
+        host.as_ref(),
+        &actor.run,
+        &actor.as_member,
+        &binding.pane,
+        &binding.session,
+    )
+    .await
+}
+
+#[cfg(unix)]
+async fn configured_member_binding(
+    pane: &TargetId,
+    settings: &ResolvedSettings<'_>,
+    verified_binding: &mut Option<MemberConnectionBinding>,
+) -> Result<(Box<dyn WorkerHost>, MemberConnectionBinding), Failure> {
     let no_binding = || Failure::MemberConnection(ClientError::MemberCredentialRejected);
     let provider = if settings.worker_provider_socket.is_none() {
         let socket = azami_worker::hook_receipts::socket_path()
@@ -551,16 +570,47 @@ async fn configured_member_connection(
         return Err(no_binding());
     }
     // Pin the first locally verified binding before making any Server calls.
-    let binding = verified_binding.get_or_insert(binding);
-    formation_member_client(
-        settings,
-        host.as_ref(),
-        &actor.run,
-        &actor.as_member,
-        &binding.pane,
-        &binding.session,
-    )
+    let binding = verified_binding.get_or_insert(binding).clone();
+    Ok((host, binding))
+}
+
+/// Internal discovery composition; no CLI command is exposed at this stage.
+/// The result describes a point in time and is not a Member credential.
+///
+/// # Errors
+/// Returns the existing configuration, observation or Worker connection failure.
+#[cfg(unix)]
+pub async fn configured_member_seats() -> Result<Vec<azami_client::DiscoveredMemberSeat>, Failure> {
+    let configuration = MemberConfiguration::capture()?;
+    let settings = configuration.resolve()?;
+    let budget =
+        std::time::Duration::from_millis(settings.non_replayable_unary_deadline_ms().get());
+    tokio::time::timeout(budget, async {
+        let (host, binding) =
+            configured_member_binding(&configuration.pane, &settings, &mut None).await?;
+        let worker = enrolled_worker_client(
+            &binding.origin,
+            settings.non_replayable_unary_deadline_ms().get(),
+        )?;
+        azami_worker::discover_member_seats(
+            host.as_ref(),
+            &worker,
+            &binding.pane,
+            &binding.session,
+            budget,
+        )
+        .await
+        .map_err(|error| match error {
+            azami_worker::MemberCredentialExchangeError::ObservationTimedOut => {
+                Failure::MemberPreparationTimedOut
+            }
+            azami_worker::MemberCredentialExchangeError::Client(error) => {
+                Failure::MemberConnection(error)
+            }
+        })
+    })
     .await
+    .map_err(|_| Failure::MemberPreparationTimedOut)?
 }
 
 #[cfg(unix)]
@@ -578,7 +628,7 @@ async fn run_worker(
     deployment: Option<&Path>,
     action: Option<WorkerCommand>,
     json: bool,
-    _language: Language,
+    language: Language,
 ) -> Result<(), Failure> {
     #[cfg(target_os = "macos")]
     if let Some(
@@ -661,9 +711,7 @@ async fn run_worker(
             let origin = explicit_origin()?.origin().ascii_serialization();
             let target = CredentialTarget::new(&origin, CredentialScope::Worker)
                 .map_err(worker_config_failure)?;
-            let issued = Client::enroll_worker(&origin, unary_deadline_ms, input_credential()?)
-                .await
-                .map_err(worker_failure)?;
+            let issued = worker_pairing::enroll(&origin, unary_deadline_ms, json, language).await?;
             CredentialStore::from_environment()
                 .save_enrollment(&target, Ok(issued.credential))
                 .map_err(|_| Failure::WorkerCredentialStore)?;
@@ -697,12 +745,13 @@ async fn run_worker(
                 .grant_worker_pairing()
                 .await
                 .map_err(worker_failure)?;
-            writeln!(
+            azami_cli::write_worker_pairing(
                 io::stdout().lock(),
-                "{}
-{}",
-                pairing.node_id,
-                pairing.pairing_input.expose_secret()
+                io::stderr().lock(),
+                language,
+                &pairing.node_id,
+                pairing.pairing_input.expose_secret(),
+                &explicit_origin()?.origin().ascii_serialization(),
             )
             .map_err(Failure::OutputFailed)
         }
@@ -749,7 +798,7 @@ async fn run_worker(
             let observation_host = host;
             #[cfg(unix)]
             let runtime_catalog =
-                azami_worker::native_input::runtime_catalog(_language).map_err(worker_failure)?;
+                azami_worker::native_input::runtime_catalog(language).map_err(worker_failure)?;
             #[cfg(unix)]
             let delivery_budget =
                 std::time::Duration::from_millis(settings.delivery_deadline_ms.value.get());
@@ -986,9 +1035,12 @@ fn apply_saved_worker_origin<'a>(
 }
 
 fn input_credential() -> Result<SecretString, Failure> {
+    read_credential(io::stdin().lock())
+}
+
+fn read_credential(input: impl io::BufRead) -> Result<SecretString, Failure> {
     let mut secret = String::new();
-    io::stdin()
-        .lock()
+    input
         .take(4_097)
         .read_line(&mut secret)
         .map_err(worker_config_failure)?;

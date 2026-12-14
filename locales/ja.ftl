@@ -11,8 +11,8 @@ cli-command-explain = 有効な公開設定とその出どころを表示しま�
     ユーザーまたはシステムの設定で client.unary_deadline_ms を指定すると、unary 呼び出しの期限を変更できます。既定は再送可能な呼び出しが 30 秒、それ以外が 10 秒です。
 cli-command-server = 中央サーバーを起動します。
 cli-command-worker = 登録済みの Worker を起動します。
-cli-command-join = 標準入力から単回ペアリング資格情報を読み取り、この Worker を登録します。
-cli-command-pairing = Operator として単回ペアリング資格情報を発行します。
+cli-command-join = 標準入力のペアリング入力で Worker を登録します。端末では入力を表示しません。貼り付けて Enter を押してください。pipe やファイルでは従来どおり最初の行を読みます。JSON モードでは入力案内を表示しません。
+cli-command-pairing = Operator として Worker のペアリング入力を発行します。標準入力から Client トークンを読み、端末の標準出力に Node ID とペアリング入力を見出し付きで表示し、標準エラー出力に次の join コマンドを示します。
 cli-command-revoke = Operator として Worker の登録を失効させます。
 cli-command-migrate = サーバーのデータベース設定を使い、未適用の台帳マイグレーションを実行します。
 cli-command-install = ローカルのエージェント連携をインストールします。
@@ -313,3 +313,15 @@ cli-service-default = 既定の設定元
 cli-service-installed = 登録済み
 
 cli-service-enabled = ログイン時に起動
+cli-pane-seating-stale = 観測が古いため、今そのペインに配席できるか確認できません。Worker の接続と対象のペインを確認してから、一覧を更新してください。
+cli-pane-seating-unknown = この観測では、配席できるかどうかとその理由を判断できません。対象のペインを確認してから、一覧を更新してください。
+cli-pairing-node = Node ID
+cli-pairing-input = ペアリング入力
+cli-pairing-next = Worker の端末で実行してください: { $command }
+    入力を求められたら、ペアリング入力だけを貼り付けてください。
+cli-join-prompt = ペアリング入力を貼り付けて Enter を押してください（入力は表示されません）:
+
+cli-error-worker-input-cancelled = Worker のペアリング入力を取り消しました。登録は試みていません。
+cli-error-worker-input-failed = Worker の非表示入力、または端末設定の復元に失敗しました。端末を確認してからやり直してください。登録は試みていません。
+
+cli-error-worker-enrollment-interrupted = Worker の登録待ちを中断しました。サーバーでは登録が完了した可能性があります。新しい資格情報は保存していません。以前の資格情報があれば azami worker recover SERVER で確認できますが、今回の登録結果の確認にはなりません。解決しない場合は Operator に、ペアリング出力の Node を azami worker revoke SERVER NODE で取り消してから新しいペアリング入力を発行するよう依頼してください。

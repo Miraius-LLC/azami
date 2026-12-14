@@ -73,6 +73,19 @@ SHALL fail without enrollment if hidden input cannot be established.
 - **AND** a reported failure has a typed code, retry safety, next command, and exit status without secret text
 - **AND** failure to disable echo does not fall back to visible input
 
+#### Scenario: Interrupt the enrollment response wait
+
+- **WHEN** terminal join has finished input and receives SIGINT, SIGTERM, SIGHUP or SIGQUIT while awaiting enrollment
+- **THEN** it stops waiting and reports a typed, non-retry-safe interrupted outcome without saving a new credential
+- **AND** it explains that registration may have completed remotely and provides verification and Operator revocation guidance rather than claiming no attempt occurred
+- **AND** the same signal receivers remain active across input and network wait
+
+#### Scenario: Terminal disappears or termination is uncatchable
+
+- **WHEN** the input terminal disappears or SIGKILL terminates join
+- **THEN** restoration is not guaranteed and documentation states this limitation
+- **AND** handled terminal disappearance does not fall back to visible input or start enrollment after an input failure
+
 #### Scenario: Preserve Operator administration input
 
 - **WHEN** an Operator invokes pairing or revoke

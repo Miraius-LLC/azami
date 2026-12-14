@@ -1,5 +1,5 @@
 //! Keep the intentional pre-plan guard compatible with cargo-dist's CI overlay.
-use std::{fs, io::Write, path::Path, process::Command};
+use std::{fs, io::Write, path::Path};
 
 const CHECK: &str = include_str!("../release/check-step.yml");
 const GUARD: &str = include_str!("../release/guard-step.yml");
@@ -40,7 +40,7 @@ fn guarded(source: &str) -> Result<String, Error> {
 
 pub fn run(root: &Path, write: bool) -> Result<(), Error> {
     run_with_generator(root, write, |scratch| {
-        let status = Command::new("dist")
+        let status = crate::git_environment::command("dist")
             .args(["generate", "--mode", "ci"])
             .current_dir(scratch)
             .status()?;
@@ -61,7 +61,7 @@ fn run_with_generator(
     let scratch = tempfile::tempdir()?;
     // Copy the checkout contents, including unstaged source changes, without
     // Git state, ignored build products, or links back into the real checkout.
-    let files = Command::new("git")
+    let files = crate::git_environment::command("git")
         .args([
             "ls-files",
             "-z",
@@ -135,7 +135,7 @@ mod tests {
     fn fixture() -> tempfile::TempDir {
         let root = tempfile::tempdir().unwrap();
         assert!(
-            Command::new("git")
+            crate::git_test_support::isolated_command("git")
                 .args(["init", "-q"])
                 .current_dir(root.path())
                 .status()
@@ -244,5 +244,15 @@ mod tests {
                 mtimes
             );
         }
+    }
+
+    #[test]
+    fn inherited_git_environment_cannot_modify_another_repository() {
+        if crate::git_test_support::in_decoy(
+            "release_workflow::tests::inherited_git_environment_cannot_modify_another_repository",
+        ) {
+            return;
+        }
+        checks_full_contents_and_only_writes_after_success();
     }
 }

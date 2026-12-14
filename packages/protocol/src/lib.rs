@@ -70,3 +70,6 @@ pub const MEMBER_CREDENTIAL_HEADER: &str = "azami-member-credential";
 
 /// Sensitive single-use proof binding a credential preparation to its exchange.
 pub const MEMBER_PREPARATION_HEADER: &str = "azami-member-preparation";
+
+/// Binding-scoped discovery of active Member seats.
+pub const MEMBER_IDENTITY_CAPABILITY: &str = "worker.member_identity";

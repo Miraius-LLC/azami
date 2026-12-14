@@ -34,9 +34,17 @@ per-seat `next_commands` for explicit Member status.
 
 Discovery SHALL use the enrolled Worker's authenticated Node and fresh
 local pane/session verification, matched to current server observations
-and seating. An environment pane ID alone SHALL NOT authorize discovery.
+and seating. A selected pane SHALL match live observations; discovery SHALL
+NOT claim calling-process identity or isolation within the trusted OS user.
 Discovery SHALL NOT expose credentials, create Events, change seats, or
 supply authority for a subsequent command.
+
+#### Scenario: Select another real pane within the trusted OS user
+
+- **WHEN** a user with access to the enrolled Worker credential selects another real pane on that Node through HERDR_PANE_ID
+- **AND** its unique local observation and current server binding match
+- **THEN** discovery returns that selected pane's active Run, Member and Role
+- **AND** it does not claim that the invoking process originated in that pane or prevent impersonation within the same OS user
 
 #### Scenario: Reject absent or replaced binding
 
