@@ -481,3 +481,33 @@ fn corrected_typed_values_parse_without_dispatch_or_mutation() {
     assert!(repair.message(Language::Japanese).contains("1以上"));
     assert!(root.try_get_matches_from(["azami", "--count", "1"]).is_ok());
 }
+
+#[test]
+fn repair_next_commands_parse_against_the_integrated_command_tree() {
+    use clap::Parser;
+
+    let failures = [
+        failure(&["azami", "status"]),
+        failure(&["azami", "run", "strat"]),
+        failure(&["azami", "server", "--bind-address=invalid-fixture"]),
+        failure(&["azami", "report", "--kind=invalid-fixture"]),
+        failure(&["azami", "inbox", "--after=invalid-fixture"]),
+        Failure::MissingOperatorCredential,
+        Failure::MemberConnection(azami_client::ClientError::MemberCredentialRejected),
+        Failure::OperatorConnection(azami_client::ClientError::RemoteAuthenticationRejected),
+    ];
+    for failure in failures {
+        for language in [Language::English, Language::Japanese] {
+            for command in failure.terminal_report(language).next_commands {
+                match crate::Cli::try_parse_from(command.split_whitespace()) {
+                    Ok(_) => {}
+                    Err(error) => assert_eq!(
+                        error.kind(),
+                        clap::error::ErrorKind::DisplayHelp,
+                        "{command}: {error}",
+                    ),
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,240 @@
+//! Presentation derived from existing picker evidence; never seating authority.
+
+use azami_client::{ObservationFreshness, PickerPaneObservation};
+use azami_i18n::Language;
+use serde::Serialize;
+
+use crate::{catalog::cached_product_catalog, seating_target::identity_pending};
+
+// Keep the pending noun-command cutover in one place for this presentation.
+const PANE_LIST_PATH: &str = "run panes";
+
+pub(crate) fn pane_list_command(json: bool, help: bool) -> String {
+    format!(
+        "azami {}{PANE_LIST_PATH}{}",
+        if json { "--json " } else { "" },
+        if help { " --help" } else { "" }
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SeatingStatus {
+    Ready,
+    IdentityPending,
+    Stale,
+    Unknown,
+}
+
+impl SeatingStatus {
+    fn classify(row: &PickerPaneObservation) -> Self {
+        if row.freshness == ObservationFreshness::Stale {
+            return Self::Stale;
+        }
+        if row.freshness != ObservationFreshness::Current {
+            return Self::Unknown;
+        }
+        let Some(pane) = row.pane.as_option() else {
+            return Self::Unknown;
+        };
+        let session = pane.session.as_option();
+        if session.is_none()
+            && row.binding_revision.is_none()
+            && row.seating_issue.as_option().is_some_and(identity_pending)
+        {
+            return Self::IdentityPending;
+        }
+        if session.is_some_and(|session| !session.session_id.is_empty())
+            && row
+                .binding_revision
+                .as_deref()
+                .is_some_and(|revision| !revision.is_empty())
+            && row.seating_issue.as_option().is_none()
+        {
+            return Self::Ready;
+        }
+        Self::Unknown
+    }
+
+    pub(crate) fn code(self) -> &'static str {
+        match self {
+            Self::Ready => "ready",
+            Self::IdentityPending => "identity_pending",
+            Self::Stale => "stale",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    fn message_key(self) -> Option<&'static str> {
+        match self {
+            Self::Ready => None,
+            Self::IdentityPending => Some("cli-error-seat-identity-pending"),
+            Self::Stale => Some("cli-pane-seating-stale"),
+            Self::Unknown => Some("cli-pane-seating-unknown"),
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub(crate) struct Seating {
+    pub status: SeatingStatus,
+    pub guidance: Option<String>,
+    pub next_commands: Vec<String>,
+}
+
+impl Seating {
+    pub(crate) fn from_observation(row: &PickerPaneObservation, language: Language) -> Self {
+        let status = SeatingStatus::classify(row);
+        let guidance = status.message_key().map(|key| {
+            let render = |language| cached_product_catalog(language)?.render(key, &[]).ok();
+            render(language)
+                .or_else(|| render(Language::English))
+                .expect("bundled pane guidance")
+        });
+        Self {
+            status,
+            guidance,
+            next_commands: if status == SeatingStatus::Ready {
+                vec![]
+            } else {
+                vec![pane_list_command(false, false)]
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use azami_client::{
+        ObservedPane, ObservedSession, SeatingIssue, SeatingIssueReason, SeatingRecoveryAction,
+    };
+
+    fn ready() -> PickerPaneObservation {
+        PickerPaneObservation {
+            node_id: "node".into(),
+            pane: ObservedPane {
+                pane_id: "pane".into(),
+                session: ObservedSession {
+                    session_id: "session".into(),
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            }
+            .into(),
+            freshness: ObservationFreshness::Current.into(),
+            binding_revision: Some("revision".into()),
+            ..Default::default()
+        }
+    }
+    fn pending() -> PickerPaneObservation {
+        let mut row = ready();
+        row.pane.as_option_mut().unwrap().session = Default::default();
+        row.binding_revision = None;
+        row.seating_issue = SeatingIssue {
+            reason: SeatingIssueReason::IdentityPending.into(),
+            recovery_action: SeatingRecoveryAction::InteractWithAgent.into(),
+            ..Default::default()
+        }
+        .into();
+        row
+    }
+
+    #[test]
+    fn classifies_only_consistent_current_evidence_and_refreshes_pending_to_ready() {
+        let ready = ready();
+        let pending = pending();
+        assert_eq!(
+            SeatingStatus::classify(&pending),
+            SeatingStatus::IdentityPending
+        );
+        assert_eq!(SeatingStatus::classify(&ready), SeatingStatus::Ready);
+        let mut cases = Vec::new();
+        let mut row = ready.clone();
+        row.binding_revision = None;
+        cases.push(row);
+        let mut row = ready.clone();
+        row.binding_revision = Some(String::new());
+        cases.push(row);
+        let mut row = ready.clone();
+        row.pane
+            .as_option_mut()
+            .unwrap()
+            .session
+            .as_option_mut()
+            .unwrap()
+            .session_id
+            .clear();
+        cases.push(row);
+        let mut row = ready.clone();
+        row.seating_issue = pending.seating_issue.clone();
+        cases.push(row);
+        let mut row = pending.clone();
+        row.binding_revision = Some("inconsistent".into());
+        cases.push(row);
+        let mut row = pending.clone();
+        row.seating_issue = Default::default();
+        cases.push(row);
+        let mut row = pending.clone();
+        row.seating_issue.as_option_mut().unwrap().reason = 999.into();
+        cases.push(row);
+        let mut row = pending.clone();
+        row.seating_issue.as_option_mut().unwrap().recovery_action = 999.into();
+        cases.push(row);
+        let mut row = ready.clone();
+        row.freshness = ObservationFreshness::Unspecified.into();
+        cases.push(row);
+        let mut row = pending.clone();
+        row.freshness = 999.into();
+        cases.push(row);
+        for row in cases {
+            assert_eq!(
+                SeatingStatus::classify(&row),
+                SeatingStatus::Unknown,
+                "{row:?}"
+            );
+            let guidance = Seating::from_observation(&row, Language::English);
+            assert!(
+                guidance
+                    .guidance
+                    .unwrap()
+                    .contains("readiness and its reason cannot be determined")
+            );
+            assert_eq!(guidance.next_commands, [pane_list_command(false, false)]);
+        }
+        for mut row in [ready, pending] {
+            row.freshness = ObservationFreshness::Stale.into();
+            let guidance = Seating::from_observation(&row, Language::English);
+            assert_eq!(guidance.status, SeatingStatus::Stale);
+            assert!(!guidance.guidance.unwrap().contains("Complete one turn"));
+        }
+    }
+
+    #[test]
+    fn reuses_pending_guidance_and_keeps_commands_parseable_and_language_independent() {
+        for language in [Language::English, Language::Japanese] {
+            let guidance = Seating::from_observation(&pending(), language);
+            assert_eq!(
+                guidance.guidance.as_deref(),
+                Some(
+                    cached_product_catalog(language)
+                        .unwrap()
+                        .render("cli-error-seat-identity-pending", &[])
+                        .unwrap()
+                        .as_str()
+                )
+            );
+            assert_eq!(guidance.next_commands, [pane_list_command(false, false)]);
+            let ready = Seating::from_observation(&ready(), language);
+            assert!(ready.guidance.is_none());
+            assert!(ready.next_commands.is_empty());
+        }
+        for json in [false, true] {
+            let command = pane_list_command(json, false);
+            let cli =
+                <crate::Cli as clap::Parser>::try_parse_from(command.split_whitespace()).unwrap();
+            assert!(matches!(cli.command, crate::Command::Run { .. }));
+        }
+    }
+}

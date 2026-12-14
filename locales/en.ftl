@@ -267,6 +267,8 @@ cli-repair-missing-command = A required command or argument is missing. See the 
 
 cli-repair-allowed-values = Allowed values: { $values }.
 
+cli-pane-seating-stale = Current seating cannot be confirmed from this stale observation. Check the Worker connection and inspect the intended pane, then refresh the pane list.
+cli-pane-seating-unknown = Seating readiness and its reason cannot be determined from this observation. Inspect the intended pane, then refresh the pane list.
 cli-pairing-node = Node ID
 cli-pairing-input = Pairing input
 cli-pairing-next = Run on the Worker machine: { $command }

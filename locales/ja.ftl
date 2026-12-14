@@ -267,6 +267,8 @@ cli-repair-missing-command = 必須のコマンドまたは引数がありませ
 
 cli-repair-allowed-values = 指定できる値: { $values }。
 
+cli-pane-seating-stale = 観測が古いため、今そのペインに配席できるか確認できません。Worker の接続と対象のペインを確認してから、一覧を更新してください。
+cli-pane-seating-unknown = この観測では、配席できるかどうかとその理由を判断できません。対象のペインを確認してから、一覧を更新してください。
 cli-pairing-node = Node ID
 cli-pairing-input = ペアリング入力
 cli-pairing-next = Worker の端末で実行してください: { $command }

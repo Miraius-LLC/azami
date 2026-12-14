@@ -71,10 +71,6 @@ work and confirm that the shipping workflow works in practice.
   the first observed Result and reporting Member within a finite deadline,
   labels other targets unconfirmed, and preserves read failures without
   closing or cancelling Tasks.
-- [ ] Complete [explain-cli-mistakes](openspec/changes/explain-cli-mistakes/proposal.md).
-  Close when parser and credential mistakes give safe, specific next
-  actions in Japanese, English, and JSON without echoing supplied values
-  or revealing Run/Member existence. Keep page-token classification deferred.
 - [ ] Complete [guide-seated-agents](openspec/changes/guide-seated-agents/proposal.md).
   Close when concise Task delivery guidance, the help footer, and the local
   display-only guide can ship independently without advertising unavailable
