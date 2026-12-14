@@ -14,6 +14,7 @@
 - **Recover deferred Deliveries**: When evidence proves a deferred Delivery was never submitted, azami schedules a successor for the same Task and shows the recovery state in status.
 - **Explain ledger reader shutdown**: The server log says why the server stopped when its ledger reader lease expired, and whether it recovered. Readiness reasons in `server check-ready` remain planned.
 - **Converge local installations**: Repeating `worker install` and `hooks install` brings them to the current build without losing saved settings; unverified hooks and missing Worker executables are rejected.
+- **Unblock managed Worker replacement**: An unused Delivery reservation for a closed Task no longer blocks switching the Worker build.
 - **Worker login services**: Manage a macOS LaunchAgent or Linux user service with verified Herdr selection, retained private logs, preserved installer PATH and Codex route repair guidance.
 - **Wait for Task reports**: Add bounded `task wait` with optional progress wake-up and resumable per-Task observation.
 - **Preserve old agent skills**: Updates and uninstall keep whole directories in timestamped backups and protect edited or foreign skills.

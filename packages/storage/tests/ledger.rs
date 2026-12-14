@@ -2141,7 +2141,7 @@ async fn task_prefix_retry_recovers_legacy_identity_only_for_matching_authorized
 
 #[tokio::test]
 async fn cancellation_notice_survives_both_dispatch_crash_boundaries_once() {
-    use azami_formation::DeliveryId;
+    use azami_formation::{DeliveryHookEvidence, DeliveryId, DeliveryInputBinding};
     let f = Fixture::new().await;
     f.storage
         .append_bound_member_command(&f.create_task(), &f.lead_binding)
@@ -2262,6 +2262,50 @@ async fn cancellation_notice_survives_both_dispatch_crash_boundaries_once() {
             .1
             .is_empty()
     );
+
+    // A cancellation notice remains live even though its Task is closed.
+    let delivery = DeliveryId("delivery:cancel:cancel-notice".into());
+    let mut bind = f.event(
+        "bind-notice",
+        "bind-notice",
+        LedgerActor::default(),
+        RunTransition::BindDeliverySession {
+            delivery: delivery.clone(),
+            evidence: DeliveryHookEvidence {
+                session_id: f.worker_binding.session_id.clone(),
+                token_digest: [7; 32],
+            },
+            native_session_id: Some("native-session".into()),
+        },
+    );
+    bind.node_id = Some("node".into());
+    restarted
+        .append_worker_delivery_evidence_for_offer(&bind, Some("g2"), || Ok(()))
+        .await
+        .unwrap();
+    assert!(
+        restarted
+            .append_delivery_input_admission(
+                &delivery,
+                "node",
+                DeliveryInputBinding {
+                    generation: "g2",
+                    expected_session_id: &f.worker_binding.session_id,
+                    bind_event_id: "bind-notice",
+                },
+                (60_000, 0),
+                || Ok(()),
+            )
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        !restarted
+            .delivery_retirement_ready("node", "g2", || unreachable!())
+            .await
+            .unwrap()
+    );
 }
 
 #[tokio::test]
@@ -2368,4 +2412,115 @@ async fn worker_retirement_rejects_unfenced_reservations_even_after_event_activa
             .await
             .unwrap()
     );
+}
+
+#[tokio::test]
+async fn worker_retirement_ignores_closed_task_reservations() {
+    verify_closed_task_retirement(Fixture::new().await).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a dedicated disposable PostgreSQL database supplied by CI"]
+async fn postgres_worker_retirement_ignores_closed_task_reservations() {
+    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_URL")
+        .expect("CI must supply a disposable database");
+    let mut control = PgConnection::connect(&url).await.unwrap();
+    sqlx::query("CREATE SCHEMA azami_closed_task_retirement")
+        .execute(&mut control)
+        .await
+        .unwrap();
+    let mut isolated = url::Url::parse(&url).unwrap();
+    isolated
+        .query_pairs_mut()
+        .append_pair("options", "-csearch_path=azami_closed_task_retirement");
+    let storage = Storage::connect(isolated.as_str()).await.unwrap();
+    storage.migrate(MigrationMode::Explicit).await.unwrap();
+    verify_closed_task_retirement(
+        Fixture::with_storage(tempfile::tempdir().unwrap(), storage).await,
+    )
+    .await;
+    sqlx::query("DROP SCHEMA azami_closed_task_retirement CASCADE")
+        .execute(&mut control)
+        .await
+        .unwrap();
+}
+
+async fn verify_closed_task_retirement(f: Fixture) {
+    let node = &f.worker_binding.node_id;
+    let delivery = DeliveryId("delivery:assign".into());
+    let task = TaskId("assignment".into());
+    let assigned = f
+        .storage
+        .append_task_fenced_delivery(&f.create_task(), &f.lead_binding, |_, _| {
+            Ok(("retiring".into(), false))
+        })
+        .await
+        .unwrap();
+    assert!(assigned.projection.delivery_is_pending(&delivery));
+    assert!(
+        assigned
+            .projection
+            .fenced_delivery_generation(&delivery)
+            .is_none()
+    );
+    assert!(
+        !f.storage
+            .delivery_retirement_ready(node, "retiring", || unreachable!())
+            .await
+            .unwrap()
+    );
+
+    let report = f.event(
+        "result",
+        "result",
+        member_actor(&f.worker, "worker", &f.worker_binding),
+        RunTransition::RecordReport {
+            task: task.clone(),
+            report: Report {
+                id: ReportId("result".into()),
+                kind: ReportKind::Result,
+                by: f.worker.clone(),
+            },
+        },
+    );
+    f.storage
+        .append_bound_member_report(&report, &f.worker_binding, "Finished")
+        .await
+        .unwrap();
+    let close = f.event(
+        "close",
+        "close",
+        member_actor(&f.lead, "coordinator", &f.lead_binding),
+        RunTransition::CloseTask {
+            by: f.lead.clone(),
+            task: task.clone(),
+        },
+    );
+    let closed = f
+        .storage
+        .append_bound_member_command(&close, &f.lead_binding)
+        .await
+        .unwrap();
+    assert!(closed.projection.task(&task).unwrap().is_closed());
+    assert!(closed.projection.delivery_is_pending(&delivery));
+    assert!(
+        closed
+            .projection
+            .delivery_reoffer_target(&delivery)
+            .is_none()
+    );
+    let before = f.storage.read_run_events(&f.run).await.unwrap();
+
+    let mut sealed = false;
+    assert!(
+        f.storage
+            .delivery_retirement_ready(node, "retiring", || {
+                sealed = true;
+                Ok(())
+            })
+            .await
+            .unwrap()
+    );
+    assert!(sealed);
+    assert_eq!(f.storage.read_run_events(&f.run).await.unwrap(), before);
 }
