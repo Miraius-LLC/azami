@@ -73,6 +73,17 @@ async fn contract(storage: Storage) {
         ..binding.clone()
     };
     seed(&storage, "other", &other, false).await;
+    let snapshot = storage.read_team_directory_snapshot().await.unwrap();
+    assert_eq!(
+        snapshot
+            .iter()
+            .map(|run| run.id().0.as_str())
+            .collect::<Vec<_>>(),
+        ["ended", "first", "other", "second"]
+    );
+    assert!(snapshot[0].is_ended());
+    assert_eq!(snapshot[1].operator_id(), Some("operator"));
+
     let before = storage
         .read_run_events(&RunId("first".into()))
         .await

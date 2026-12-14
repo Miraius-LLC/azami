@@ -460,6 +460,7 @@ fn worker_peer(
         capabilities.push(MEMBER_CREDENTIAL_CAPABILITY.to_owned());
         capabilities.push(MEMBER_IDENTITY_CAPABILITY.to_owned());
         capabilities.push(MEMBER_PANE_LIST_CAPABILITY.to_owned());
+        capabilities.push(azami_protocol::ACTIVE_TEAM_DIRECTORY_CAPABILITY.to_owned());
     }
     if delivery_receipts_supported {
         capabilities.push(WORKER_DELIVERY_RECEIPTS_CAPABILITY.to_owned());

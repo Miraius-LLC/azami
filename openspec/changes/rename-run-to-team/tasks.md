@@ -34,3 +34,12 @@
 - Move all questions/replies/cross-Team communication to message write/read; coordinator remains lookup-only.
 - Require explicit team rename targets and use positional team create input only for the new Team name.
 - Add Stage 2 help only alongside its working implementation and tests.
+
+## Server directory implementation note
+
+Task 2.4 server directory subset is implemented independently: additive
+ListActiveTeams RPC/client, same-owner context-set authorization, coordinator
+Node-ID filter, consistent storage read and context-bound pagination. Naming
+fields remain absent in Stage 1. The checkbox remains open for the separately
+owned pane/CLI integration. See docs/architecture/team-directory.md for the API
+and verification entry points; this does not claim the full syntax cutover ships.

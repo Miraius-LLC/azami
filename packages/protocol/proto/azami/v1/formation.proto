@@ -146,6 +146,9 @@ service FormationService {
   // Read visible pane observations and optional Run seating for a picker.
   // Requires formation.picker-view.
   rpc ReadPickerView(ReadPickerViewRequest) returns (ReadPickerViewResponse);
+
+  // Minimal active directory across the authenticated caller context set.
+  rpc ListActiveTeams(ListActiveTeamsRequest) returns (ListActiveTeamsResponse);
 }
 
 // Version range and advertised capabilities of one peer.
@@ -1042,4 +1045,27 @@ message MemberPane {
   // Observation readiness only; this does not grant seating authority.
   bool eligible = 5;
   SeatingIssue seating_issue = 6;
+}
+
+// Stage 1 accepts immutable Node IDs, not display names.
+message ListActiveTeamsRequest {
+  optional string machine_id = 1;
+  // Zero selects the default; values above 100 are rejected.
+  uint32 page_size = 2;
+  string page_token = 3;
+}
+
+message ActiveTeam {
+  string team_id = 1;
+  optional string team_name = 2;
+  optional string formation_display_name = 3;
+  optional string coordinator_node_name = 4;
+  // Immutable coordinator Node identity; absent for an unseated coordinator.
+  optional string coordinator_node_id = 5;
+}
+
+message ListActiveTeamsResponse {
+  repeated ActiveTeam teams = 1;
+  // Empty means the current live listing has no further rows.
+  string next_page_token = 2;
 }

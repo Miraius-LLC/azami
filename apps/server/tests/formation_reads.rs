@@ -164,6 +164,34 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
             .body(body)
             .send()
     };
+    let directory_request =
+        ProtoCodec::encode(&azami_protocol::azami::v1::ListActiveTeamsRequest::default()).unwrap();
+    for caller in ["operator", "member"] {
+        let response = read(caller, "ListActiveTeams", directory_request.to_vec())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let page: azami_protocol::azami::v1::ListActiveTeamsResponse =
+            ProtoCodec::decode(&response.bytes().await.unwrap()).unwrap();
+        assert_eq!(page.teams.len(), 1);
+        assert_eq!(page.teams[0].team_id, "run");
+        assert_eq!(page.teams[0].coordinator_node_id.as_deref(), Some("node"));
+        assert!(page.teams[0].team_name.is_none());
+        assert!(page.teams[0].formation_display_name.is_none());
+        assert!(page.teams[0].coordinator_node_name.is_none());
+    }
+    for (caller, status) in [
+        ("worker", StatusCode::FORBIDDEN),
+        ("untrusted", StatusCode::UNAUTHORIZED),
+    ] {
+        assert_eq!(
+            read(caller, "ListActiveTeams", directory_request.to_vec())
+                .await
+                .unwrap()
+                .status(),
+            status
+        );
+    }
     let status_request = ProtoCodec::encode(&ReadRunStatusRequest {
         run_id: "run".into(),
         ..ReadRunStatusRequest::default()

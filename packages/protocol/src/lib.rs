@@ -76,3 +76,6 @@ pub const MEMBER_IDENTITY_CAPABILITY: &str = "worker.member_identity";
 
 /// Minimal deployment pane inventory authorized by a current Member seat.
 pub const MEMBER_PANE_LIST_CAPABILITY: &str = "formation.member-pane-list";
+
+/// Minimal same-owner active Team directory with context-bound paging.
+pub const ACTIVE_TEAM_DIRECTORY_CAPABILITY: &str = "formation.active-team-directory";

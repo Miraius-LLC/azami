@@ -1,6 +1,8 @@
 //! Shared Formation use cases for authenticated server entry points.
 
 mod authorization;
+mod team_directory;
+pub use team_directory::{TeamDirectory, TeamDirectoryEntry};
 mod run_commands;
 mod run_reads;
 
