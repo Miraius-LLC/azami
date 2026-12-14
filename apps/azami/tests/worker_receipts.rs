@@ -82,7 +82,7 @@ async fn verify_accepted_hook_receipt_recovery(database_url: Option<&str>) {
     let home = root.path().join("home");
     let codex_home = root.path().join("codex");
     let installation = tokio::process::Command::new(receipt_server_binary())
-        .args(["install", "hooks"])
+        .args(["hooks", "install"])
         .env_clear()
         .env("HOME", &home)
         .env("CLAUDE_CONFIG_DIR", root.path().join("claude"))
@@ -506,7 +506,7 @@ async fn verify_oversized_codex_payload(database_url: Option<&str>) {
         ] {
             let output = tokio::process::Command::new(receipt_server_binary())
                 .args(options)
-                .args(["status", "--run", &run.0])
+                .args(["run", "status", "--run", &run.0])
                 .env("AZAMI_SERVER_URL", &origin)
                 .env(azami_config::CLIENT_TOKEN_ENV, "test-operator")
                 .output()
@@ -516,7 +516,7 @@ async fn verify_oversized_codex_payload(database_url: Option<&str>) {
             let text = String::from_utf8(output.stdout).unwrap();
             assert!(text.contains(expected), "{text}");
             assert!(text.contains("azami inbox --help"), "{text}");
-            assert!(!text.contains("azami run panes"), "{text}");
+            assert!(!text.contains("azami pane list"), "{text}");
         }
         stop.send(()).unwrap();
     };
@@ -911,7 +911,7 @@ impl ReceiptServerProcess {
         let log = config.with_extension("log");
         let output = std::fs::File::create(&log).unwrap();
         let child = tokio::process::Command::new(binary)
-            .args(["server", "--config"])
+            .args(["server", "start", "--config"])
             .arg(config)
             .env("TOKIO_WORKER_THREADS", "2")
             .stdin(std::process::Stdio::null())

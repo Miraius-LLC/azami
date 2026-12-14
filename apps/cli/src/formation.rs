@@ -194,7 +194,7 @@ fn render_run_message(
 }
 
 fn status_command(run: &str) -> String {
-    format!("azami status --run={}", quote_shell_word(run))
+    format!("azami run status --run={}", quote_shell_word(run))
 }
 
 /// Read and render the current state of one authorized Run.
@@ -387,7 +387,7 @@ impl<'a> From<&'a DeliveryDeferralNotice> for DeliveryNoticeOutput<'a> {
                 Some(
                     DeliveryDeferralReason::NoEligibleNativeRoute
                     | DeliveryDeferralReason::ObservationUnavailable,
-                ) => Some(["azami run panes --json"]),
+                ) => Some(["azami pane list --json"]),
                 Some(DeliveryDeferralReason::PayloadTooLarge) => Some(["azami inbox --help"]),
                 _ => None,
             },
@@ -1389,8 +1389,15 @@ impl ReseatSelection {
 
 #[derive(Debug, Subcommand)]
 pub enum RunSubcommand {
-    /// List observed panes available for starting or seating a Run.
-    Panes,
+    /// Inspect the current state of a Run.
+    Status {
+        /// Select the Run by its ID.
+        #[arg(long)]
+        run: String,
+        /// Select a Member context verified by the local Worker.
+        #[arg(long)]
+        as_member: Option<String>,
+    },
     /// Start a Run with its initial seating.
     Start {
         /// Read the Formation definition from this TOML file.
@@ -1451,6 +1458,24 @@ pub enum RunSubcommand {
     },
 }
 
+/// Read pane evidence through the existing Operator-authorized picker API.
+pub async fn list_panes(
+    client: &Client,
+    output: impl Write,
+    json: bool,
+    language: Language,
+) -> Result<(), Failure> {
+    let view = client
+        .read_picker_view(ReadPickerViewRequest::default())
+        .await
+        .map_err(|error| Failure::Client {
+            error,
+            retry_command: Some(pane_list_command(json, false)),
+            inspect_command: Some(pane_list_command(false, true)),
+        })?;
+    write_observed_panes(output, &view, json, language)
+}
+
 impl RunSubcommand {
     /// Execute one lifecycle intent through the Operator's shared client.
     pub async fn execute(
@@ -1461,17 +1486,15 @@ impl RunSubcommand {
         language: Language,
     ) -> Result<(), Failure> {
         let (run, command_id, message_key) = match self {
-            Self::Panes => {
-                let view = client
-                    .read_picker_view(ReadPickerViewRequest::default())
-                    .await
-                    .map_err(|error| Failure::Client {
-                        error,
-                        retry_command: Some(pane_list_command(json, false)),
-                        inspect_command: Some(pane_list_command(false, true)),
-                    })?;
-                return write_observed_panes(output, &view, json, language);
+            Self::Status {
+                run,
+                as_member: None,
+            } => {
+                return write_run_status(client, run, output, json, language).await;
             }
+            Self::Status {
+                as_member: Some(_), ..
+            } => return Err(Failure::InvalidArguments),
             Self::Start {
                 formation,
                 seats,
@@ -1814,7 +1837,7 @@ mod tests {
     fn status_guidance_quotes_the_whole_run_id() {
         assert_eq!(
             status_command("-run's\nname"),
-            "azami status --run='-run'\\''s\nname'",
+            "azami run status --run='-run'\\''s\nname'",
         );
     }
 
@@ -1865,12 +1888,12 @@ mod tests {
             (
                 "start",
                 start_id.as_str(),
-                "azami status --run='run:start-fixture'",
+                "azami run status --run='run:start-fixture'",
             ),
             (
                 "seat",
                 "existing'run",
-                "azami status --run='existing'\\''run'",
+                "azami run status --run='existing'\\''run'",
             ),
         ] {
             for error in [

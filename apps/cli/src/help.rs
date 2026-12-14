@@ -18,12 +18,17 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
     let name = command.get_name().to_owned();
     let key = match (parent, name.as_str()) {
         (None, "azami") => "cli-about".to_owned(),
-        (Some("uninstall"), "hooks") => "cli-command-uninstall-hooks".to_owned(),
+        (Some("hooks"), "install") => "cli-command-install-hooks".to_owned(),
+        (Some("hooks"), "uninstall") => "cli-command-uninstall-hooks".to_owned(),
+        (Some("server"), "start") => "cli-command-server-start".to_owned(),
+        (Some("worker"), "start") => "cli-command-worker-start".to_owned(),
         _ => format!("cli-command-{name}"),
     };
     if let Ok(about) = catalog.render(&key, &[]) {
         command = command.about(about.clone()).long_about(about);
     }
+
+    command = command.mut_subcommands(|child| localize(child, catalog, Some(&name)));
 
     let heading = |key| catalog.render(key, &[]);
     if let (Ok(usage), Ok(commands), Ok(arguments), Ok(options)) = (
@@ -34,7 +39,35 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
     ) {
         let mut template = format!("{{before-help}}{{about-with-newline}}\n{usage}: {{usage}}");
         if command.get_subcommands().any(|child| !child.is_hide_set()) {
-            template.push_str(&format!("\n\n{commands}:\n{{subcommands}}"));
+            if parent.is_none() {
+                for (advanced, heading) in [
+                    (false, commands),
+                    (
+                        true,
+                        catalog
+                            .render("cli-heading-advanced", &[])
+                            .unwrap_or_else(|_| "Advanced".into()),
+                    ),
+                ] {
+                    template.push_str(&format!("\n\n{heading}:\n"));
+                    for child in command.get_subcommands().filter(|child| {
+                        !child.is_hide_set()
+                            && (child.get_display_order() >= 100 && child.get_display_order() < 200)
+                                == advanced
+                    }) {
+                        template.push_str(&format!(
+                            "  {:<12} {}\n",
+                            child.get_name(),
+                            child
+                                .get_about()
+                                .map(ToString::to_string)
+                                .unwrap_or_default()
+                        ));
+                    }
+                }
+            } else {
+                template.push_str(&format!("\n\n{commands}:\n{{subcommands}}"));
+            }
         }
         if command.get_positionals().any(|arg| !arg.is_hide_set()) {
             template.push_str(&format!("\n\n{arguments}:\n{{positionals}}"));
@@ -52,7 +85,7 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
     let example_key = match (parent, name.as_str()) {
         (None, "azami") => Some("cli-example"),
         (Some("azami"), "assign") => Some("cli-example-assign"),
-        (Some("azami"), "status") => Some("cli-example-status"),
+        (Some("run"), "status") => Some("cli-example-status"),
         _ => None,
     };
     if let Some(key) = example_key
@@ -61,13 +94,11 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
         command = command.after_help(example);
     }
 
-    command
-        .mut_args(|arg| {
-            let key = format!("cli-option-{}", arg.get_id().as_str().replace('_', "-"));
-            match catalog.render(&key, &[]) {
-                Ok(help) => arg.help(help.clone()).long_help(help),
-                Err(_) => arg,
-            }
-        })
-        .mut_subcommands(|child| localize(child, catalog, Some(&name)))
+    command.mut_args(|arg| {
+        let key = format!("cli-option-{}", arg.get_id().as_str().replace('_', "-"));
+        match catalog.render(&key, &[]) {
+            Ok(help) => arg.help(help.clone()).long_help(help),
+            Err(_) => arg,
+        }
+    })
 }

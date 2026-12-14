@@ -18,7 +18,7 @@ cli-command-migrate = Apply pending ledger migrations using the server's databas
 cli-command-install = Install local agent integrations.
 cli-command-uninstall = Remove local agent integrations.
 cli-command-uninstall-hooks = Remove Azami delivery receipt hooks for Claude Code and Codex.
-cli-command-hooks = Install delivery receipt hooks for Claude Code and Codex.
+cli-command-hooks = Manage local agent receipt hooks.
 cli-command-help = Print help for a command.
 cli-option-lang = Select the display language. Place this option immediately after azami.
 cli-option-config = Read server settings from this TOML file.
@@ -162,7 +162,7 @@ cli-example-status =
     Member access requires --as-member with your verified Member ID.
 
     Example:
-      azami status --run run-1 --as-member lead
+      azami run status --run run-1 --as-member lead
 
 picker-new-run = Start { $formation }
 picker-active-run = { $formation } · { $time }
@@ -285,3 +285,11 @@ cli-error-worker-input-cancelled = Worker pairing input was cancelled. No enroll
 cli-error-worker-input-failed = Could not read hidden Worker pairing input or restore terminal settings. Check the terminal before retrying; no enrollment was attempted.
 
 cli-error-worker-enrollment-interrupted = Worker enrollment was interrupted and may have completed on the server. No new credential was saved. Verify any previously saved credential with azami worker recover SERVER; that does not confirm this attempt. If still unresolved, ask the Operator to use azami worker revoke SERVER NODE for the Node from the pairing output before issuing fresh pairing input.
+
+cli-heading-advanced = Advanced
+cli-command-pane = Inspect observed panes.
+cli-command-list = List observed panes before choosing seats.
+cli-command-server-start = Run the central server.
+cli-command-worker-start = Run the enrolled Node Worker.
+cli-command-check-ready = Check the loopback readiness endpoint and exit.
+cli-command-install-hooks = Install delivery receipt hooks for Claude Code and Codex.

@@ -12,9 +12,9 @@ fn failure(args: &[&str]) -> Failure {
 fn missing_and_unknown_arguments_have_safe_details() {
     for (args, reason, help, names) in [
         (
-            vec!["azami", "status"],
+            vec!["azami", "run", "status"],
             "missing_argument",
-            "azami status --help",
+            "azami run status --help",
             vec!["--run"],
         ),
         (
@@ -24,9 +24,9 @@ fn missing_and_unknown_arguments_have_safe_details() {
             vec!["--as-member"],
         ),
         (
-            vec!["azami", "status", "--rnu", "sentinel"],
+            vec!["azami", "run", "status", "--rnu", "sentinel"],
             "unknown_argument",
-            "azami status --help",
+            "azami run status --help",
             vec![],
         ),
         (
@@ -120,7 +120,14 @@ fn submitted_text_never_reaches_diagnostics_or_debug_logs() {
     ] {
         for args in [
             vec!["azami", sentinel],
-            vec!["azami", "status", "--run", sentinel, "--unknown-fixture"],
+            vec![
+                "azami",
+                "run",
+                "status",
+                "--run",
+                sentinel,
+                "--unknown-fixture",
+            ],
             vec![
                 "azami",
                 "inbox",
@@ -131,7 +138,9 @@ fn submitted_text_never_reaches_diagnostics_or_debug_logs() {
                 "--after",
                 sentinel,
             ],
-            vec!["azami", "status", "--run", sentinel, "--run", sentinel],
+            vec![
+                "azami", "run", "status", "--run", sentinel, "--run", sentinel,
+            ],
         ] {
             let error = failure(&args);
             for lang in [Language::English, Language::Japanese] {
@@ -168,26 +177,26 @@ fn local_and_remote_credentials_keep_classification_without_unavailable_commands
 
 #[test]
 fn complete_reports_use_specific_help_and_localized_text() {
-    let error = failure(&["azami", "status"]);
+    let error = failure(&["azami", "run", "status"]);
     assert_eq!(
         serde_json::to_value(error.report()).unwrap(),
         serde_json::json!({
             "code": "invalid_arguments",
             "message": "Required arguments are missing: --run.",
             "retry_safe": false,
-            "next_commands": ["azami status --help", "azami --help"],
+            "next_commands": ["azami run status --help", "azami --help"],
             "exit_code": 2,
             "diagnostic": {"reason": "missing_argument", "arguments": ["--run"]}
         })
     );
     assert_eq!(
         error.terminal_report(Language::Japanese).to_string(),
-        "invalid_arguments: 必須の引数がありません: --run。\nretry_safe: false\nnext: azami status --help\nnext: azami --help"
+        "invalid_arguments: 必須の引数がありません: --run。\nretry_safe: false\nnext: azami run status --help\nnext: azami --help"
     );
-    let error = failure(&["azami", "--lang", "ja", "--json", "status", "--runn"]);
+    let error = failure(&["azami", "--lang", "ja", "--json", "run", "status", "--runn"]);
     let report = error.report();
     assert!(report.message.contains("--run"));
-    assert_eq!(report.diagnostic.unwrap().input_position, Some(5));
+    assert_eq!(report.diagnostic.unwrap().input_position, Some(6));
     let error = failure(&["azami", "run", "strat"]);
     assert!(error.report().message.contains("start"));
     let error = failure(&["azami", "run", "unrelated-fixture-word"]);
@@ -267,10 +276,21 @@ fn opaque_member_binding_and_uncertain_outcomes_stay_separate() {
 #[test]
 fn positions_follow_the_parser_boundary_and_never_identify_a_value_as_a_command() {
     for (args, position) in [
-        (vec!["azami", "status", "--run", "-", "--unrecognized"], 4),
         (
-            vec!["azami", "status", "--run", "run", "--", "private-fixture"],
+            vec!["azami", "run", "status", "--run", "-", "--unrecognized"],
             5,
+        ),
+        (
+            vec![
+                "azami",
+                "run",
+                "status",
+                "--run",
+                "run",
+                "--",
+                "private-fixture",
+            ],
+            6,
         ),
         (
             vec![
@@ -331,8 +351,14 @@ fn repair_names_follow_renamed_command_metadata() {
 #[test]
 fn typed_values_do_not_receive_prose_repairs() {
     for args in [
-        vec!["azami", "server", "--bind-address", "--private-fixture"],
-        vec!["azami", "server", "--bind-address=private-fixture"],
+        vec![
+            "azami",
+            "server",
+            "start",
+            "--bind-address",
+            "--private-fixture",
+        ],
+        vec!["azami", "server", "start", "--bind-address=private-fixture"],
         vec!["azami", "report", "--kind", "--private-fixture"],
         vec!["azami", "report", "--kind=private-fixture"],
     ] {
@@ -417,8 +443,8 @@ fn optional_values_do_not_shift_unknown_input_positions() {
 #[test]
 fn corrected_typed_values_parse_without_dispatch_or_mutation() {
     for args in [
-        vec!["azami", "server", "--bind-address", "127.0.0.1"],
-        vec!["azami", "server", "--bind-address", "::1"],
+        vec!["azami", "server", "start", "--bind-address", "127.0.0.1"],
+        vec!["azami", "server", "start", "--bind-address", "::1"],
         vec![
             "azami",
             "report",
@@ -487,9 +513,9 @@ fn repair_next_commands_parse_against_the_integrated_command_tree() {
     use clap::Parser;
 
     let failures = [
-        failure(&["azami", "status"]),
+        failure(&["azami", "run", "status"]),
         failure(&["azami", "run", "strat"]),
-        failure(&["azami", "server", "--bind-address=invalid-fixture"]),
+        failure(&["azami", "server", "start", "--bind-address=invalid-fixture"]),
         failure(&["azami", "report", "--kind=invalid-fixture"]),
         failure(&["azami", "inbox", "--after=invalid-fixture"]),
         Failure::MissingOperatorCredential,

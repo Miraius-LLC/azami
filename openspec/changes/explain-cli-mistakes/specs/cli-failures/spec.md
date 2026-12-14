@@ -6,8 +6,8 @@ Argument failures SHALL identify missing canonical arguments, unknown input posi
 
 #### Scenario: Missing required option
 
-- **WHEN** `azami status` lacks its required Run selection
-- **THEN** the diagnostic names `--run` and provides `azami status --help`
+- **WHEN** `azami run status` lacks its required Run selection
+- **THEN** the diagnostic names `--run` and provides `azami run status --help`
 
 #### Scenario: Unknown option or command
 

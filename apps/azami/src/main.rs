@@ -117,12 +117,11 @@ async fn run_invocation(invocation: azami_cli::ParsedInvocation) -> ExitCode {
         Ok(Some(
             Command::Config { .. }
                 | Command::Run { .. }
-                | Command::Status { .. }
+                | Command::Pane { .. }
                 | Command::Assign(_)
                 | Command::Report(_)
                 | Command::Inbox(_)
-                | Command::Install { .. }
-                | Command::Uninstall { .. }
+                | Command::Hooks { .. }
                 | Command::HookReceipt
         ))
     );
@@ -170,13 +169,14 @@ async fn run(
     language_option: Option<OsString>,
 ) -> Result<(), Failure> {
     match command {
-        Command::Server {
-            config,
-            listen,
-            bind_address,
-            check_ready,
-            action,
-        } => {
+        Command::Server { config, action } => {
+            let (listen, bind_address) = match &action {
+                ServerCommand::Start {
+                    listen,
+                    bind_address,
+                } => (listen.clone(), *bind_address),
+                _ => (None, None),
+            };
             tracing_subscriber::fmt()
                 .json()
                 .with_writer(std::io::stdout)
@@ -194,19 +194,22 @@ async fn run(
             } else {
                 "azami server"
             };
-            let retry_command =
-                server_retry_command(command, config_path, listen.as_deref(), bind_address);
-            let migration_command = retry_command
-                .as_ref()
-                .map(|command| format!("{command} migrate"));
-            if let Some(ServerCommand::Migrate) = action {
+            let retry_command = server_retry_command(
+                &format!("{command} start"),
+                config_path,
+                listen.as_deref(),
+                bind_address,
+            );
+            let migration_command =
+                server_retry_command(&format!("{command} migrate"), config_path, None, None);
+            if let ServerCommand::Migrate = action {
                 azami_server::migrate(config)
                     .await
                     .map_err(|error| log_server_failure(error, migration_command, None))?;
                 tracing::info!("Ledger migrations are complete");
                 return Ok(());
             }
-            if check_ready {
+            if matches!(action, ServerCommand::CheckReady) {
                 return match azami_server::check_ready(&config).await {
                     Ok(ReadinessStatus::Ready) => Ok(()),
                     Ok(ReadinessStatus::Starting) => Err(Failure::ReadinessStarting {
@@ -226,6 +229,33 @@ async fn run(
         Command::Config {
             action: ConfigCommand::Explain,
         } => explain_config(json, language_option, io::stdout().lock()),
+        Command::Run {
+            action:
+                azami_cli::RunSubcommand::Status {
+                    run,
+                    as_member: Some(as_member),
+                },
+        } => {
+            let actor = MemberArgs { run, as_member };
+            let client = configured_member_client(&actor).await?;
+            write_member_status(&client, actor, io::stdout().lock(), json, language).await
+        }
+        Command::Run {
+            action:
+                azami_cli::RunSubcommand::Status {
+                    run,
+                    as_member: None,
+                },
+        } => {
+            let client = configured_operator_client()?;
+            write_run_status(&client, run, io::stdout().lock(), json, language).await
+        }
+        Command::Pane {
+            action: azami_cli::PaneCommand::List,
+        } => {
+            let client = configured_operator_client()?;
+            azami_cli::list_panes(&client, io::stdout().lock(), json, language).await
+        }
         Command::Run { action } => {
             let client = configured_operator_client()?;
             action
@@ -317,26 +347,11 @@ async fn run(
             args.execute(&client, io::stdout().lock(), json, language)
                 .await
         }
-        Command::Status {
-            run,
-            as_member: Some(as_member),
-        } => {
-            let actor = MemberArgs { run, as_member };
-            let client = configured_member_client(&actor).await?;
-            write_member_status(&client, actor, io::stdout().lock(), json, language).await
-        }
-        Command::Status {
-            run,
-            as_member: None,
-        } => {
-            let client = configured_operator_client()?;
-            write_run_status(&client, run, io::stdout().lock(), json, language).await
-        }
         Command::Worker { config, action } => {
             run_worker(config.as_deref(), action, json, language).await
         }
-        Command::Install {
-            target: azami_cli::InstallTarget::Hooks,
+        Command::Hooks {
+            action: azami_cli::HooksCommand::Install,
         } => {
             #[cfg(unix)]
             let socket = Some(validated_receipt_socket_path(Failure::HookInstallFailed)?);
@@ -348,8 +363,8 @@ async fn run(
                 language,
             )
         }
-        Command::Uninstall {
-            target: azami_cli::UninstallTarget::Hooks,
+        Command::Hooks {
+            action: azami_cli::HooksCommand::Uninstall,
         } => write_hook_settings_result(azami_cli::uninstall_agent_hooks()?, json, language),
         Command::HookReceipt => Ok(()),
     }
@@ -609,7 +624,7 @@ fn validated_receipt_socket_path(resolution_failure: Failure) -> Result<PathBuf,
 
 async fn run_worker(
     deployment: Option<&Path>,
-    action: Option<WorkerCommand>,
+    action: WorkerCommand,
     json: bool,
     language: Language,
 ) -> Result<(), Failure> {
@@ -622,23 +637,21 @@ async fn run_worker(
         LocalConfig::load(xdg.as_deref(), home.as_deref()).map_err(worker_config_failure)?;
     let socket_environment = std::env::var_os(WORKER_PROVIDER_SOCKET_ENV);
     let invocation = Invocation {
-        server_url: match action.as_ref() {
-            Some(
-                WorkerCommand::Join { server }
-                | WorkerCommand::Recover { server }
-                | WorkerCommand::Pairing { server }
-                | WorkerCommand::Revoke { server, .. },
-            ) => {
+        server_url: match &action {
+            WorkerCommand::Join { server }
+            | WorkerCommand::Recover { server }
+            | WorkerCommand::Pairing { server }
+            | WorkerCommand::Revoke { server, .. } => {
                 // Preserve the client policy for the original CLI spelling.
                 Client::validate_endpoint(server).map_err(worker_failure)?;
                 Some(server.clone())
             }
-            None => None,
+            WorkerCommand::Start => None,
         },
         ..Invocation::default()
     };
-    let loaded_deployment = match (action.as_ref(), deployment) {
-        (None | Some(WorkerCommand::Join { .. }), Some(path)) => {
+    let loaded_deployment = match (&action, deployment) {
+        (WorkerCommand::Start | WorkerCommand::Join { .. }, Some(path)) => {
             Some(load_worker_deployment(path).map_err(worker_config_failure)?)
         }
         _ => None,
@@ -653,7 +666,7 @@ async fn run_worker(
     // Enrollment validates timing. Only a running Worker selects a provider
     // from the deployment file.
     let provider_deployment = deployment
-        .filter(|_| action.is_none())
+        .filter(|_| matches!(action, WorkerCommand::Start))
         .zip(loaded_deployment.as_ref());
     let mut settings = resolve_worker(
         local.inputs(),
@@ -672,7 +685,7 @@ async fn run_worker(
             .ok_or_else(|| worker_failure(ClientError::InvalidConfiguration))
     };
     match action {
-        Some(WorkerCommand::Join { .. }) => {
+        WorkerCommand::Join { .. } => {
             timing()?;
             let origin = explicit_origin()?.origin().ascii_serialization();
             let target = CredentialTarget::new(&origin, CredentialScope::Worker)
@@ -683,7 +696,7 @@ async fn run_worker(
                 .map_err(|_| Failure::WorkerCredentialStore)?;
             save_worker_origin(&origin_path, &origin).map_err(Failure::WorkerOriginSaveFailed)
         }
-        Some(WorkerCommand::Recover { .. }) => {
+        WorkerCommand::Recover { .. } => {
             let origin = explicit_origin()?.origin().ascii_serialization();
             let client = enrolled_worker_client(&origin, unary_deadline_ms)?;
             // This authenticated handshake checks the saved credential
@@ -694,7 +707,7 @@ async fn run_worker(
                 .map_err(worker_failure)?;
             save_worker_origin(&origin_path, &origin).map_err(Failure::WorkerOriginSaveFailed)
         }
-        Some(WorkerCommand::Pairing { .. }) => {
+        WorkerCommand::Pairing { .. } => {
             // This command intentionally writes the one-use secret to the terminal.
             // Machine-readable diagnostics, logs and piped output must not carry it.
             use std::io::IsTerminal as _;
@@ -721,7 +734,7 @@ async fn run_worker(
             )
             .map_err(Failure::OutputFailed)
         }
-        Some(WorkerCommand::Revoke { node, .. }) => {
+        WorkerCommand::Revoke { node, .. } => {
             let client = Client::new(
                 explicit_origin()?.as_str(),
                 unary_deadline_ms,
@@ -730,7 +743,7 @@ async fn run_worker(
             .map_err(worker_failure)?;
             client.revoke_worker(&node).await.map_err(worker_failure)
         }
-        None => {
+        WorkerCommand::Start => {
             let timing = timing()?;
             #[cfg(unix)]
             let receipt_socket =
@@ -872,7 +885,7 @@ async fn run_worker(
                 .await;
             result.map_err(|error| Failure::Worker {
                 error,
-                retry_command: deployment.is_none().then_some("azami worker"),
+                retry_command: deployment.is_none().then_some("azami worker start"),
             })
         }
     }
@@ -1047,7 +1060,7 @@ fn worker_config_failure(_: impl std::error::Error) -> Failure {
 }
 
 fn readiness_retry_command(config: Option<&Path>) -> String {
-    server_retry_command("azami server --check-ready", config, None, None)
+    server_retry_command("azami server check-ready", config, None, None)
         .unwrap_or_else(|| "azami server --help".to_owned())
 }
 
@@ -1192,7 +1205,7 @@ mod config_environment_tests {
     fn migration_failure_reports_keep_the_storage_code_and_remediation() {
         use azami_storage::{Backend, MigrationFailure};
 
-        let retry = "azami server --config 'deployment.toml'";
+        let retry = "azami server start --config 'deployment.toml'";
         let migrate = "azami server --config 'deployment.toml' migrate";
         for (kind, action, retry_safe, next) in [
             (
@@ -1308,7 +1321,10 @@ mod config_environment_tests {
 
     #[test]
     fn startup_reader_timeout_preserves_retry_safety_and_exit_code() {
-        for retry_command in [None, Some("azami server --listen 127.0.0.1".to_owned())] {
+        for retry_command in [
+            None,
+            Some("azami server start --listen 127.0.0.1".to_owned()),
+        ] {
             let failure = Failure::LedgerReaderRegistrationTimedOut {
                 budget_seconds: "2".into(),
                 stage: "register",
@@ -1330,29 +1346,39 @@ mod config_environment_tests {
     fn server_start_retry_preserves_explicit_configuration_and_listener() {
         assert_eq!(
             server_retry_command(
-                "azami server",
+                "azami server start",
                 Some(Path::new("with spaces and ' quote.toml")),
                 Some("127.0.0.1:7420"),
                 None,
             )
             .as_deref(),
             Some(
-                r"azami server --config 'with spaces and '\'' quote.toml' --listen '127.0.0.1:7420'"
+                r"azami server start --config 'with spaces and '\'' quote.toml' --listen '127.0.0.1:7420'"
             ),
         );
         assert_eq!(
-            server_retry_command("azami server", None, None, Some("::1".parse().unwrap()))
-                .as_deref(),
-            Some("azami server --bind-address ::1"),
+            server_retry_command(
+                "azami server start",
+                None,
+                None,
+                Some("::1".parse().unwrap())
+            )
+            .as_deref(),
+            Some("azami server start --bind-address ::1"),
         );
         assert_eq!(
-            server_retry_command("azami server", Some(Path::new("-fixture.toml")), None, None)
-                .as_deref(),
-            Some("azami server --config='-fixture.toml'"),
+            server_retry_command(
+                "azami server start",
+                Some(Path::new("-fixture.toml")),
+                None,
+                None
+            )
+            .as_deref(),
+            Some("azami server start --config='-fixture.toml'"),
         );
         assert!(
             server_retry_command(
-                "azami server",
+                "azami server start",
                 Some(Path::new("newline\n.toml")),
                 None,
                 None
@@ -1371,7 +1397,7 @@ mod config_environment_tests {
         use std::os::unix::ffi::OsStrExt as _;
 
         let config = Path::new(std::ffi::OsStr::from_bytes(b"/deploy-\xff.toml"));
-        assert!(server_retry_command("azami server", Some(config), None, None).is_none());
+        assert!(server_retry_command("azami server start", Some(config), None, None).is_none());
         assert_eq!(readiness_retry_command(Some(config)), "azami server --help");
     }
 

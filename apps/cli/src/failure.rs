@@ -261,20 +261,20 @@ impl Failure {
             Self::HookInstallFailed | Self::CodexHookInstallFailedAfterClaude => (
                 "hook_install_failed",
                 false,
-                "azami install hooks --help",
+                "azami hooks install --help",
                 1,
             ),
             Self::HookUninstallFailed | Self::CodexHookUninstallFailedAfterClaude => (
                 "hook_uninstall_failed",
                 false,
-                "azami uninstall hooks --help",
+                "azami hooks uninstall --help",
                 1,
             ),
             Self::HookInstallConflict | Self::CodexHookInstallConflictAfterClaude => {
-                ("hook_settings_conflict", false, "azami install hooks", 1)
+                ("hook_settings_conflict", false, "azami hooks install", 1)
             }
             Self::HookUninstallConflict | Self::CodexHookUninstallConflictAfterClaude => {
-                ("hook_settings_conflict", false, "azami uninstall hooks", 1)
+                ("hook_settings_conflict", false, "azami hooks uninstall", 1)
             }
             Self::ReadinessCheckFailed => {
                 ("readiness_check_failed", true, "azami server --help", 4)
@@ -336,8 +336,13 @@ impl Failure {
                 let inspect = inspect_command
                     .as_deref()
                     .filter(|command| !command.trim().is_empty())
-                    .unwrap_or("azami status");
-                default_client_guidance(action, inspect, "azami setup", "azami config explain")
+                    .unwrap_or("azami run status --help");
+                default_client_guidance(
+                    action,
+                    inspect,
+                    "azami config explain",
+                    "azami config explain",
+                )
             }),
             Self::MissingOperatorCredential => (
                 "client_authentication_failed",
@@ -401,7 +406,7 @@ impl Failure {
             }),
             Self::RunStatus { error, command } => {
                 client_classification(*error, Some(command), |action| {
-                    run_guidance(*error, action, "azami status --help")
+                    run_guidance(*error, action, "azami run status --help")
                 })
             }
             Self::RunEnd {
@@ -628,7 +633,7 @@ fn run_guidance(error: ClientError, action: RecoveryAction, help: &'static str) 
         RecoveryAction::UpdateClient | RecoveryAction::CheckVersion => "azami --version",
         _ => match error.code() {
             "run_actor_required" | "run_not_found" => "azami config explain",
-            "ledger_event_kind_unavailable" => "azami server --check-ready",
+            "ledger_event_kind_unavailable" => "azami server check-ready",
             _ => help,
         },
     }
@@ -672,7 +677,7 @@ fn default_client_guidance<'a>(
         | RecoveryAction::InteractWithAgent => inspect,
         RecoveryAction::InspectConfiguration => configuration,
         RecoveryAction::RestoreEnrollment => enrollment,
-        RecoveryAction::RestoreMember => "azami status",
+        RecoveryAction::RestoreMember => "azami run status --help",
         RecoveryAction::UpdateClient | RecoveryAction::CheckVersion => "azami --version",
     }
 }
@@ -749,7 +754,7 @@ mod worker_diagnostics {
                 "client_unavailable",
                 8,
                 true,
-                "azami worker",
+                "azami worker start",
             ),
             (
                 ClientError::ProtocolIncompatible,
@@ -782,7 +787,7 @@ mod worker_diagnostics {
         ] {
             let failure = Failure::Worker {
                 error,
-                retry_command: Some("azami worker"),
+                retry_command: Some("azami worker start"),
             };
             let report = failure.report();
             assert_eq!(report.code, code);

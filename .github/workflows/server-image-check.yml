@@ -133,7 +133,7 @@ jobs:
             --publish 127.0.0.1::8320 azami-server:checked
 
           for attempt in {1..30}; do
-            if docker exec azami-smoke-api azami server --check-ready; then
+            if docker exec azami-smoke-api azami server check-ready; then
               break
             fi
             if [[ $attempt = 30 ]]; then exit 1; fi

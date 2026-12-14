@@ -18,4 +18,4 @@ ENV AZAMI_REQUIRE_POSTGRES=1
 USER 10001:10001
 EXPOSE 7420
 ENTRYPOINT ["azami", "server"]
-CMD ["--bind-address", "0.0.0.0"]
+CMD ["start", "--bind-address", "0.0.0.0"]

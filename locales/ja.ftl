@@ -18,7 +18,7 @@ cli-command-migrate = サーバーのデータベース設定を使い、未適�
 cli-command-install = ローカルのエージェント連携をインストールします。
 cli-command-uninstall = ローカルのエージェント連携をアンインストールします。
 cli-command-uninstall-hooks = Claude Code と Codex から Azami の受領フックを削除します。
-cli-command-hooks = Claude Code と Codex に Delivery の Receipt を記録するフックをインストールします。
+cli-command-hooks = ローカルのエージェント受領フックを管理します。
 cli-command-help = コマンドのヘルプを表示します。
 cli-option-lang = 表示言語を指定します。このオプションは azami の直後に置いてください。
 cli-option-config = この TOML ファイルからサーバー設定を読み込みます。
@@ -162,7 +162,7 @@ cli-example-status =
     Member として確認する場合は --as-member が必要です。検証済みの自分の Member ID を指定してください。
 
     使用例:
-      azami status --run run-1 --as-member lead
+      azami run status --run run-1 --as-member lead
 
 picker-new-run = { $formation }を開始
 picker-active-run = { $formation } · { $time }
@@ -285,3 +285,11 @@ cli-error-worker-input-cancelled = Worker のペアリング入力を取り消�
 cli-error-worker-input-failed = Worker の非表示入力、または端末設定の復元に失敗しました。端末を確認してからやり直してください。登録は試みていません。
 
 cli-error-worker-enrollment-interrupted = Worker の登録待ちを中断しました。サーバーでは登録が完了した可能性があります。新しい資格情報は保存していません。以前の資格情報があれば azami worker recover SERVER で確認できますが、今回の登録結果の確認にはなりません。解決しない場合は Operator に、ペアリング出力の Node を azami worker revoke SERVER NODE で取り消してから新しいペアリング入力を発行するよう依頼してください。
+
+cli-heading-advanced = 詳細設定
+cli-command-pane = 観測されたペインを確認します。
+cli-command-list = 配席を決める前に、観測済みのペインを一覧表示します。
+cli-command-server-start = 中央サーバーを起動します。
+cli-command-worker-start = 登録済みの Node Worker を起動します。
+cli-command-check-ready = ループバックの readiness を確認して終了します。
+cli-command-install-hooks = Claude Code と Codex に Delivery の Receipt を記録するフックをインストールします。
