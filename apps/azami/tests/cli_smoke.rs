@@ -945,12 +945,28 @@ fn readiness_distinguishes_startup_from_an_unavailable_ledger() {
         16,
         "azami server check-ready --config 'fixture'\\''s server.toml'",
     );
-    for ((header, code, exit, next), by_flag) in [
-        (starting, true),
-        (starting, false),
+    for ((header, code, exit, next), by_flag, cause) in [
+        (starting, true, None),
+        (starting, false, None),
         (
-            ("", "readiness_check_failed", 4, "azami server --help"),
+            (
+                "Azami-Readiness-Reason: unknown\r\n",
+                "readiness_check_failed",
+                4,
+                starting.3,
+            ),
             false,
+            None,
+        ),
+        (
+            (
+                "Azami-Readiness-Reason: ledger_probe_failed\r\n",
+                "readiness_check_failed",
+                4,
+                starting.3,
+            ),
+            false,
+            Some("ledger_probe_failed"),
         ),
     ] {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -958,6 +974,10 @@ fn readiness_distinguishes_startup_from_an_unavailable_ledger() {
             config,
             &format!("health_port = {}\n", listener.local_addr().unwrap().port()),
         );
+        let health_port = listener.local_addr().unwrap().port();
+        if cause.is_some() {
+            fixture.write(config, "health_port = 1\n");
+        }
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             stream
@@ -988,10 +1008,18 @@ fn readiness_distinguishes_startup_from_an_unavailable_ledger() {
         } else {
             command.env("AZAMI_CONFIG", config);
         }
+        if cause.is_some() {
+            command.env("AZAMI_HEALTH_PORT", health_port.to_string());
+        }
         let output = command.output().unwrap();
         assert_eq!(output.status.code(), Some(exit), "{output:?}");
         server.join().unwrap();
         let failure = std::str::from_utf8(&output.stderr).unwrap();
+        let diagnostic: serde_json::Value = serde_json::from_str(failure).unwrap();
+        assert_eq!(
+            diagnostic.get("cause").and_then(serde_json::Value::as_str),
+            cause
+        );
         for field in [
             format!(r#""code":{code:?}"#),
             format!(r#""exit_code":{exit}"#),
@@ -1026,7 +1054,7 @@ fn readiness_probe_failure_is_retry_safe() {
         &output.stderr,
         "readiness_check_failed",
         true,
-        "azami server --help",
+        "azami server check-ready",
     );
 }
 

@@ -13,7 +13,7 @@ mod postgres;
 mod sqlite;
 mod workers;
 
-pub use ledger::event_registry::LedgerReaderLease;
+pub use ledger::event_registry::{LedgerReaderLease, ReaderRenewalFailure};
 pub use ledger::{
     ActiveMemberSeat, CancellationOffer, DeliveryRecoveryCandidate, DeliveryReoffer, LedgerActor,
     LedgerCommandResult, LedgerError, LedgerEvent, NewLedgerEvent,

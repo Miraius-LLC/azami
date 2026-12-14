@@ -934,6 +934,7 @@ struct Status {
     pid: Option<u32>,
     provider_availability: &'static str,
     server_connection: &'static str,
+    server_connection_log_events: [&'static str; 2],
     plan: Option<Plan>,
     codex_executable: Option<PathBuf>,
     codex_delivery: &'static str,
@@ -1013,6 +1014,7 @@ async fn status(paths: &Paths, manager: &impl Manager) -> Result<Status, Error> 
         pid: job.and_then(|job| job.pid),
         provider_availability,
         server_connection: "unknown",
+        server_connection_log_events: ["worker_connection_lost", "worker_reconnected"],
         plan: manifest.as_ref().map(|manifest| manifest.plan.clone()),
         codex_delivery,
         codex_repair_commands: if manifest.is_some() && codex_executable.is_none() {
@@ -1345,6 +1347,7 @@ fn render_status(result: &Status, json: bool, language: Language) -> std::io::Re
     }
     if result.pid.is_some() {
         writeln!(output, "{}", message("connection-unknown"))?;
+        writeln!(output, "{}", message("connection-log-evidence"))?;
     }
     writeln!(
         output,
