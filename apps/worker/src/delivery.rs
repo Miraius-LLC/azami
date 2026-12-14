@@ -1600,9 +1600,11 @@ pub mod native_input {
                     assert_eq!(received, b"fixture input");
                 } else {
                     let expected_outcome = match name {
-                        "session" | "binding" => SubmissionOutcome::DefinitiveNonSubmission(
-                            NonSubmissionReason::SessionMismatch,
-                        ),
+                        "pane" | "session" | "binding" => {
+                            SubmissionOutcome::DefinitiveNonSubmission(
+                                NonSubmissionReason::SessionMismatch,
+                            )
+                        }
                         _ => SubmissionOutcome::Unavailable,
                     };
                     assert_eq!(outcome, expected_outcome, "{name}");
