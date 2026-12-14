@@ -3469,9 +3469,15 @@ mod worker_connection {
             )
             .await
             .unwrap();
+        let before_add_replay = source_history().await;
         let replay_add = invoke_seated("lead-pane", &add_args).await.unwrap();
         assert!(replay_add.status.success(), "{replay_add:?}");
         assert_eq!(replay_add.stdout, added.stdout);
+        assert_eq!(
+            before_add_replay,
+            source_history().await,
+            "member-add replay must not append seats or any source Run event"
+        );
         let mut changed_add = add_args;
         changed_add[4] = "helper-1@other-label";
         let changed = invoke_seated("lead-pane", &changed_add).await.unwrap();
@@ -4585,6 +4591,34 @@ mod worker_connection {
             .split([',', '}'])
             .next()
             .unwrap();
+        // Force the race: an older notice advances after the cursor, before this
+        // cancellation. It must not be mistaken for the cancellation entry.
+        let older_notice = source_history()
+            .await
+            .into_iter()
+            .find_map(|row| match row.entry.event.transition {
+                azami_formation::RunTransition::RegisterCancellationNotice {
+                    delivery,
+                    task,
+                    ..
+                } if task.0 == "task:assign-input-fixture" => Some(delivery.0),
+                _ => None,
+            })
+            .unwrap();
+        let older_receipt = worker
+            .record_delivery_receipt(RecordDeliveryReceiptRequest {
+                command_id: "inbox-older-notice-receipt".into(),
+                receipt: DeliveryReceipt {
+                    delivery_id: older_notice,
+                    stage: ReceiptStage::Received.into(),
+                    source: ReceiptSource::Worker.into(),
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
         let canceled = invoke("lead-pane", &cancel_args, None).await.unwrap();
         assert!(canceled.status.success(), "{canceled:?}");
         let replay = invoke("lead-pane", &cancel_args, None).await.unwrap();
@@ -4626,28 +4660,82 @@ mod worker_connection {
         let inbox = invoke("review-pane", &inbox_args, None).await.unwrap();
         assert!(inbox.status.success(), "{inbox:?}");
         let inbox = String::from_utf8(inbox.stdout).unwrap();
-        assert_eq!(inbox.matches(r#""sequence":"#).count(), 2, "{inbox}");
-        assert!(inbox.contains(r#""kind":21"#), "{inbox}");
-        assert!(inbox.contains(r#""kind":23"#), "{inbox}");
-        let cancellation_sequence = inbox
-            .split_once(r#""sequence":"#)
-            .unwrap()
-            .1
-            .split([',', '}'])
-            .next()
-            .unwrap()
-            .parse::<u64>()
-            .unwrap();
-        assert!(
-            cancellation_sequence > cursor.parse::<u64>().unwrap(),
-            "{inbox}"
-        );
         let inbox_json: serde_json::Value = serde_json::from_str(&inbox).unwrap();
-        let cancellation_json: serde_json::Value = serde_json::from_str(cancellation).unwrap();
-        assert_eq!(
-            inbox_json["result"]["entries"][0]["task_cancellation"],
-            cancellation_json
+        let entries = inbox_json["result"]["entries"].as_array().unwrap();
+        assert!(
+            inbox_json["result"]["next_after"].is_null(),
+            "fixture must fit one page"
         );
+        let history = source_history().await;
+        let mut previous = cursor.parse::<i64>().unwrap();
+        let mut cancellation_sequence = None;
+        let mut registration_seen = false;
+        let mut older_receipt_seen = false;
+        for entry in entries {
+            use azami_formation::RunTransition;
+            let sequence = entry["sequence"].as_i64().unwrap();
+            assert!(sequence > previous, "cursor/order/uniqueness: {entry}");
+            previous = sequence;
+            let row = history.iter().find(|row| row.sequence == sequence).unwrap();
+            if let RunTransition::CancelTask { task, reason } = &row.entry.event.transition {
+                assert_eq!(task.0, "task:assign-cancel-fixture");
+                assert_eq!(reason, "No further work is needed");
+                assert_eq!(entry["kind"], 21);
+                assert_eq!(
+                    entry["task_cancellation"],
+                    serde_json::from_str::<serde_json::Value>(cancellation).unwrap()
+                );
+                assert!(
+                    cancellation_sequence.replace(sequence).is_none(),
+                    "duplicate cancellation"
+                );
+                continue;
+            }
+            let delivery = match &row.entry.event.transition {
+                RunTransition::RegisterCancellationNotice { delivery, .. } => {
+                    assert_eq!(delivery.0, "delivery:cancel:cancel-fixture");
+                    assert!(!registration_seen, "duplicate notice registration");
+                    registration_seen = true;
+                    delivery
+                }
+                RunTransition::ReserveFencedDeliveryOffer { delivery, .. }
+                | RunTransition::AdmitDeliveryInput { delivery, .. }
+                | RunTransition::DeferDelivery { delivery, .. }
+                | RunTransition::ConfirmDeliveryNoInput { delivery, .. }
+                | RunTransition::RecordDeliveryReceipt { delivery, .. } => delivery,
+                _ => panic!("unexpected inbox event: {row:?}"),
+            };
+            let (task, member) = history
+                .iter()
+                .find_map(|row| match &row.entry.event.transition {
+                    RunTransition::RegisterCancellationNotice {
+                        delivery: id,
+                        task,
+                        member,
+                        ..
+                    } if id == delivery => Some((task, member)),
+                    _ => None,
+                })
+                .expect("only registered cancellation notices may progress");
+            assert_eq!(entry["kind"], 23);
+            assert_eq!(entry["task_id"], task.0);
+            assert_eq!(member.0, "reviewer");
+            assert_eq!(entry["cancellation_notices"].as_array().unwrap().len(), 1);
+            let notice = &entry["cancellation_notices"][0];
+            assert_eq!(notice["delivery_id"], delivery.0);
+            assert_eq!(notice["task_id"], task.0);
+            assert_eq!(notice["member_id"], member.0);
+            older_receipt_seen |= row.entry.event_id == older_receipt;
+        }
+        assert!(
+            registration_seen,
+            "missing cancellation notice registration"
+        );
+        assert!(
+            older_receipt_seen,
+            "fixture must expose the interleaved older notice"
+        );
+        let cancellation_sequence = cancellation_sequence.expect("missing cancellation");
         let terminal = invoke_with_format("review-pane", &["--lang", "ja"], &inbox_args, None)
             .await
             .unwrap();
