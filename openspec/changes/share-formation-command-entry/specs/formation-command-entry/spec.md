@@ -61,21 +61,39 @@ placement and live Worker observation, while preserving retention.
 Writes SHALL revalidate with state observed after acquiring the
 writer fence, including current Task state and the Event gate.
 
-#### Scenario: The seat changes after admission
-- **WHEN** a competing writer moves the seat away and back before the operation's authority decision
+#### Scenario: The seat changes before the authority decision
+- **WHEN** a competing writer moves the seat away and back before the read decision or while the write awaits the writer lock
 - **THEN** the old placement cannot authorize the operation
 
 #### Scenario: Another Server revokes the Node
-- **WHEN** another Server commits revocation after admission and before the read snapshot or write decision, including an initialized reader page
-- **THEN** the operation denies access even if the local observation still appears current and no Team Event was written
+- **WHEN** another Server commits revocation before the read snapshot or before a proof-bearing write acquires the lock
+- **THEN** the operation denies access even if local observation still appears current and no Team Event was written
+- **AND** this applies to initialized reader pages as well as fresh reads
 
-#### Scenario: A Task is cancelled after admission
-- **WHEN** cancellation commits before a report write decides under the writer fence
+#### Scenario: A Task is cancelled while the proof-bearing write waits
+- **WHEN** cancellation commits while the report write awaits the writer lock
 - **THEN** the report write applies the current closed-Task policy and cannot append a report authorized only by the earlier state
 
 #### Scenario: A retained body expires
 - **WHEN** a retained body has expired at the applicable read point
 - **THEN** authorized metadata remains visible and the body is omitted
+
+### Requirement: Admit a Member write under its own writer fence
+
+After preparation, a Member write SHALL consume proof inside its own
+write transaction, after current authority is verified under the
+writer fence. The proof decision and write outcome SHALL be separately
+observable without exposing secret or submitted values.
+
+#### Scenario: Proof is consumed but the write rolls back
+- **WHEN** proof is consumed in the write transaction and the command subsequently rolls back
+- **THEN** the proof remains spent and the write has no committed effect
+- **AND** diagnostics distinguish consumed proof from confirmed rollback
+
+#### Scenario: Proof is consumed but COMMIT acknowledgement is lost
+- **WHEN** proof is consumed and the commit acknowledgement is lost
+- **THEN** diagnostics distinguish proof consumption from the unknown write outcome
+- **AND** reconciliation requires fresh proof and the original Command ID and pinned intent
 
 ### Requirement: Reconcile an uncertain write by Command ID
 

@@ -42,9 +42,9 @@ a client ran its local provider check.
 2. **Admit.** On the issuer, check the durable registration, current
    eligible seats and live observation under the writer fence. Compare
    the entire eligible set when omission or enumeration depends on it.
-   Consume the proof once for the exact invocation. Finish entry before
-   dispatch in the separate-transaction variant. The joint write variant
-   instead admits at the start of the command's write transaction.
+   Consume the proof once for the exact invocation. Admit Member writes
+   inside the command's write transaction, before applying domain intent.
+   Read admission keeps its separate protected step.
 3. **Decide.** Verify current authority at the point where the command
    reads or writes. Read authority uses durable registration and
    authoritative seat and Team facts from the same snapshot as the
@@ -112,30 +112,45 @@ as a lost or successful commit. Compare committed intent before fresh
 input validation, including for historical reports. Require confirmed
 COMMIT or authorized verification of the original committed result.
 
-### 3. Decide where to admit writes
+### 3. Admit Member writes inside the write transaction
 
-Fujii will select a variant before mutation implementation. Both retain
-a separate post-lock read on PostgreSQL at `READ COMMITTED`, the existing
-transaction-scoped advisory lock shared with other writers and reader
-renewal, and SQLite `BEGIN IMMEDIATE`. Both recheck the current Task
-and Event gate under the write lock and preserve the final synchronous
-Worker check before commit. A Task cancelled after proof arrives keeps
-its current intent-specific closed/cancelled behavior. Keep the lock
-acquisition and authoritative read as separate statements.
+Acquire the writer lock twice on the fresh shared Member write path:
+once for preparation and once for the write. The write transaction
+owns admission, intent validation, replay, and append. The PostgreSQL
+advisory lock stays transaction-scoped at `READ COMMITTED`. Use a
+distinct authoritative statement after acquisition. SQLite keeps
+`BEGIN IMMEDIATE`. A competing writer's committed seat change,
+revocation or Task cancellation is visible before the command decides.
 
-| Write variant | Writer lock acquisitions | Representative SQL cost | Maintainability and failure boundary |
-| --- | ---: | --- | --- |
-| Separate admission and write | 3: prepare, admit, write | Entry 8. Create body 7–9, total 15–17. Report write body 6–8, total 14–16. | The shared handler boundary and commit decision stay visible. The write repeats authoritative checks to cover changes after admission. More lock traffic, with separately testable phases. |
-| Admit within the write transaction | 2: prepare, joint admit/write | Prepare 4. One extra named post-lock admission read within the existing write transaction gives create 8–10 more, total 12–14, and report write 7–9 more, total 11–13. Reusing an equivalent read could reduce that by one. | Fewer lock acquisitions and no unlocked gap before the write. Storage must expose the same narrow admission operation inside the existing outer transaction. Keep the one-use proof decision and write/commit outcome separately observable. No SQL-only policy or nested transaction. |
+**Storage boundary.** Add the internal operation
+`admit_member_write_in_transaction`. It borrows the command's
+already-locked `LedgerWriteTx` and receives the expected registration,
+seat placements and normalized invocation scope. It checks durable
+registration and eligible placements after the lock, including the
+whole matching set when omission affects scope. It then calls a bounded
+synchronous Server callback to confirm live Worker observation and
+atomically validate scope and expiry and consume issuer-local proof.
+The callback receives verified facts and performs no database I/O.
+The operation returns transaction-scoped authority facts or a typed
+rejection. The caller still owns transaction lifecycle, command policy,
+replay and append. Transaction and connection handles stay in storage.
 
-Check proof expiry at atomic consumption under the admission fence. A
-request that waited past expiry before that check fails. Expiry after
-consumption does not undo admission or a commit. Current registration,
-placement, observation, Task and deadline checks still apply at the
-operation decision. If a joint transaction fails after consumption,
-fresh proof is required; the same Command ID handles any uncertain
-outcome. Before either variant commits, finish every synchronous Rust
-veto even if the DB has returned generated values.
+After admission the write uses current Task state and the original
+Command ID, and enforces intent and Event activation under the same
+writer fence. Preserve the final live check and any Rust veto before
+commit. A proof that expired while waiting for the lock cannot be
+consumed. Expiry after consumption does not undo admission or a commit.
+Current authority and command deadlines still apply.
+
+**Separate outcomes.** Record two correlated, typed outcomes per
+invocation. The Server records proof as rejected, consumed, or not
+reached. Storage records the command outcome as not run, rejected or
+rolled back, committed, verified replay, or unknown commit. Correlate
+them by request ID without recording proof values, credentials or
+payloads. Declare a rollback or commit only when confirmed. If a veto
+or rollback follows consumption, the proof stays spent. If COMMIT's
+reply is lost, reconcile with fresh proof, the same Command ID and
+pinned intent. Keep the existing public errors and recovery guidance.
 
 Create still reserves Worker capacity for the protected destination,
 persists the Task, Delivery, reservation and Command range together,
@@ -164,19 +179,28 @@ Use the [registered fixture and attribution rules](../../../docs/experiments/sto
 One shared counter at the storage execution boundary counts the real
 invocation across both RPCs and the body. Attribute each awaited SQL
 statement including lock, `BEGIN`, `COMMIT` or rollback once, tagging
-entry, decision and body. For the joint variant count the shared
-transaction boundaries once. Pool/ping, wire, preparation, TLS, CLI
-RPCs and asynchronous work have separate counters. Verify an added
+preparation, admission, decision and body. Count the write's
+`BEGIN`, lock and finish once for the whole transaction. Pool/ping,
+wire, statement preparation, TLS and CLI RPCs have separate counters.
+Track asynchronous work separately. Verify an added
 non-history read changes the end-to-end count. Keep both engines'
 contracts aligned and use disposable PostgreSQL for exchange budgets.
 
 These are representative warm SQL operation targets, subject to
-measurement. Each full entry check budgets begin, lock, one set read,
-and finish. Extra checks can be justified and recorded. Bodies are
-counted separately; see the write alternatives above.
+measurement. Preparation or standalone read admission budgets begin,
+lock, one set read and finish. For mutations, the entry column covers
+preparation. The write column includes one post-lock admission read
+and the shared transaction boundaries. The write has four budgeted
+operations for begin, lock, admission read and finish. Create adds
+four to six for current intent, destination, Event gates and append.
+Report writes add three to five for current intent, Event gates and
+appending the Event, body and command range. These ranges allow for
+generated values and safe separate checks.
 
 | Fixture and path | Entry | Additional work | Total |
 | --- | ---: | ---: | ---: |
+| `task create`, healthy fenced offer | 4 | 8–10 within the write transaction | 12–14 |
+| `task write`, explicit Task | 4 | 7–9 within the write transaction | 11–13 |
 | `task read`, explicit Task | 8 | 1–2 with a coherent authorized lookup | 9–10 |
 | `task list`, `member show`, seated `team show` | 8 | 1–2 with a coherent authorized view | 9–10 |
 | `team show --operator --team TEAM` | 0 | 1–2 | 1–2 |

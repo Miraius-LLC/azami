@@ -3,7 +3,7 @@
 ## Status
 
 Proposed for [share-formation-command-entry](../../openspec/changes/share-formation-command-entry/proposal.md).
-The write admission transaction boundary awaits maintainer selection.
+Fujii selected admission inside the command's write transaction.
 
 ## Context
 
@@ -40,11 +40,18 @@ Event replay and current writes without a storage format change.
 
 Read decisions, including existing wait readers, check current
 registration and seat authority in the snapshot that authorizes
-the data and check live observation before return. Writes check
-current authority after acquiring the existing writer fence and
-before deciding the operation. The final live veto remains before
-commit. A registration revocation from another Server can invalidate
-authority before a locally observed disconnect.
+the data and check live observation before return. A registration
+revocation from another Server can invalidate authority before a
+locally observed disconnect.
+
+Member writes acquire the writer fence at preparation and execution.
+At execution the storage-owned `admit_member_write_in_transaction`
+operation checks durable registration and placement after the lock.
+It calls back synchronously into the Server for live observation and
+proof consumption. The callback has no database access or transaction
+handle. That same transaction retains domain validation, replay, Event
+activation, append and the final live veto before commit. Admission has
+no independent commit or third writer acquisition.
 
 ### Lifetime and command identity
 
@@ -54,8 +61,11 @@ applicable. Store it only on its issuer and treat it as a secret.
 Apply the [specification's expiry](../../openspec/changes/share-formation-command-entry/specs/formation-command-entry/spec.md#requirement-admit-only-current-single-use-proof)
 on the issuer's monotonic clock at consumption. Keep outstanding
 state bounded. Once consumed, the proof grants no durable outcome
-and does not extend current authority. Keep the scoped reader's
-separate lifetime and require current checks on every page.
+and stays spent even on rollback. Record proof consumption separately
+from confirmed rejection, rollback, commit, replay or unknown commit.
+Correlate by invocation without exposing proof values or payloads.
+Keep the scoped reader's separate lifetime and require current checks
+on every page.
 
 Pin the parsed, versioned command intent and resolved selectors before
 sending a mutation. On possible dispatch, reconcile with fresh
@@ -90,14 +100,11 @@ Command ID resolution unchanged.
 
 ## Alternatives and consequences
 
-Keep authority and commit decisions visible. The design compares
-[separate write admission and admission inside the write transaction](../../openspec/changes/share-formation-command-entry/design.md#3-decide-where-to-admit-writes).
-Separate admission gives an independent boundary and a third lock
-acquisition. Joint admission saves that acquisition but must keep
-admission, authoritative decisions and commit separately observable
-inside the existing write transaction. Both preserve a post-lock
-read and a veto before commit. Choose the transaction boundary before
-mutation implementation.
+We rejected a separate write-admission transaction. It offers a simple
+transaction boundary but requires a third writer acquisition and leaves
+a gap that the write must cover by repeating current-authority checks.
+The chosen design keeps the post-lock read, admission decision and
+confirmed commit separately observable within the write transaction.
 
 Representative SQL budgets and shared storage instrumentation guide
 reductions. Small reusable reads preserve parity across engines and

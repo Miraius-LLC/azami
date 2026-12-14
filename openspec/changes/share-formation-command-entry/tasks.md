@@ -18,7 +18,7 @@
 - [ ] 2.1 Derive placement identity from committed placement Events using
   shared full and suffix replay rules. Verify on SQLite and PostgreSQL with
   initial and additive seating, transfer, withdrawal, move-away-and-back
-  before admission and after it, unrelated Events, and history written by
+  before write admission and before a read decision, unrelated Events, and history written by
   the preceding compatible Server. Verify a post-lock read sees the
   previous writer's commit.
 - [ ] 2.2 Add the versioned preparation and admission and regenerate bindings.
@@ -27,31 +27,35 @@
   submission. Exercise concurrent reuse, TTLs below and above 30 seconds,
   expiry while waiting for the lock, and successful consumption before expiry
   with current authority checked at decision.
-- [ ] 2.3 Record Fujii's selection of the separate or joint write variant
-  before wiring mutations. Verify the selected path's lock acquisitions,
-  single-use admission, current checks, pre-commit veto and independent
-  outcome attribution without nested transactions.
+- [ ] 2.3 Add `admit_member_write_in_transaction` before command decisions
+  in the existing write transaction. Keep live proof consumption in the
+  synchronous Server callback. Verify exactly two writer acquisitions on
+  the fresh Member write path, no nested transaction, post-lock authority,
+  and the pre-commit veto on both engines.
+- [ ] 2.4 Verify correlated proof and write outcomes independently under
+  rejection, consumption followed by confirmed rollback, confirmed
+  commit, authorized replay and lost acknowledgement. Verify proof stays
+  spent after rollback and the records contain no credentials or payloads.
 
 ## 3. Reads, writes and recovery
 
 - [ ] 3.1 Compare new and legacy read output, caller visibility, retained
   and expired bodies, and read errors. Commit Node revocation from another
-  Server between admission and a read, a write and an initialized reader
-  page, with no Team Event or local disconnect. Verify each rejects at
-  its authority decision.
+  Server before the snapshot for a fresh read or initialized reader page,
+  and while a proof-bearing write waits for the lock. Verify each rejects
+  with no Team Event or local disconnect.
 - [ ] 3.2 Return pinned resolved selectors before write dispatch and keep
   typed intent for retry. On both engines, lose the COMMIT reply and restart
   issuer and CLI. Cover a matching authorized range, a missing or
   insufficient range, and recovery using original explicit inputs. Verify
   unknown outcome without re-inference, no Report on a newly open Task,
   conflicting input, and legacy Report replay before fresh-body validation.
-- [ ] 3.3 Commit Task cancellation after admission and before the write
-  decision for separate transactions. For joint admission, commit it while
-  the proof-bearing request waits for the same lock and verify the joint
-  decision sees it. Exercise both input-admission/cancellation orders,
-  notice withdrawal, Worker replacement and crash before dispatch or first
-  notice reservation. Verify no extra offer or input and unchanged
-  handling of uncertain input and Event activation.
+- [ ] 3.3 Commit Task cancellation while the proof-bearing write waits for
+  the writer lock. Verify the admitted write uses current Task state and
+  does not append a Report to the cancelled Task. Exercise both
+  input-admission/cancellation orders, notice withdrawal, Worker replacement
+  and crash before dispatch or first notice reservation. Verify no extra
+  offer or input and unchanged handling of uncertain input and Event activation.
 - [ ] 3.4 Land shared entry and its prepare-response capability contract
   before batched wait. Verify singleton reader scope, renewal, Progress
   positions and Result/error precedence. Check negotiation with no
@@ -75,9 +79,11 @@
   stable Event bytes, reader activation, report retention, replay and
   unknown outcomes. Verify backup recovery separately on a disposable DB.
 - [ ] 4.3 Capture before/after storage counts by command, separate from RPCs,
-  pings and asynchronous traffic. Verify per-page wait figures and separate
-  entry, inferred selection, replay and fallback counts. Record
-  representative budgets, retained extra operations, row/byte volume,
+  pings and asynchronous traffic. Count admission in the write transaction
+  and count its begin, lock and finish once. Compare create and Report
+  writes against the 12–14 and 11–13 warm-path estimates. Verify per-page wait
+  counts and separate entry, inferred selection, replay and fallback counts.
+  Record representative budgets, retained extra operations, row/byte volume,
   replay and lock occupancy. Verify reader renewal under contention.
 - [ ] 4.4 Run the workspace check and
   `mise exec -- .config/openspec-ci validate --all --strict`; record results.
