@@ -1,6 +1,6 @@
 # Task command cutover integration checks
 
-Candidate: `worktree-noun-switch`, following `ac0f480`.
+Candidate: `worktree-noun-switch`, including the merge of `25af583`.
 
 ## Integrated changes
 
@@ -70,10 +70,30 @@ intermittent failure is recorded as unresolved in pre-existing code; it was
 not reproduced on a historical checkout, so its historical occurrence is
 not claimed.
 
-## Not executed and remaining work
+## Final verification after the replay correction
 
-- Await and integrate the recorded-creation replay fix, then run the full
-  workspace check again. The final integrated candidate is not yet green.
+Merged `25af583` without changing the ended-Run replay test expectation.
+`mise run check` completed with exit 0: 724 tests passed, 36 skipped; doc
+tests also passed. The previously failing ended-Run replay, lifecycle test,
+hook lock test and bundled-command parser test passed. OpenSpec strict
+validation passed all 42 items. `git diff --check` passed.
+
+A search for `azami assign`, top-level `azami status`, `azami run panes`,
+`azami install hooks`, `azami uninstall hooks`, `--assignment`,
+`assignment_defaults` and `Azami Assignment` found no matches in the current
+README, CLI conventions, agent integration architecture, configuration,
+server operations, getting-started, task-wait and worker-service guides,
+bundled skills, locales, GitHub workflows, Dockerfile and Compose file.
+The broader documentation search retains intentionally labeled old-version
+upgrade steps, the old-table rename instruction, historical experiments and
+release/review records. Bare `azami worker` in the service guide is explicitly
+the obsolete registration being removed, not a current startup instruction.
+`member current` does not occur in bundled skills or their source drafts.
+
+## Not executed and remaining observations
+
+- The earlier intermittent hook lock failure remains unexplained; final
+  success does not establish its cause or constitute a fix.
 - PostgreSQL, actual LaunchAgent registration, OS login/reboot, containers,
   and other operating systems were not exercised in these checks.
 - No push (including dry-run), live service operation, or user configuration

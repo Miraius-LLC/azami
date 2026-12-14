@@ -30,4 +30,4 @@
 - [x] 5.1 Add courteous bounded requests with evidence-based acknowledgement; do not infer progress or a stall from silence alone.
 - [x] 5.2 Explain unsupported cross-filesystem locations in documentation and typed localized errors; test classification without real mounts.
 - [x] 5.3 Extract bundled command examples and test the current parser against an explicit unavailable-command inventory. Register a deferred all-commands parser acceptance test for the coordinated cutover.
-- [ ] 5.4 At the noun/Task/identity cutover, remove the unavailable-command inventory and run the all-commands parser acceptance test explicitly.
+- [x] 5.4 At the noun/Task/identity cutover, remove the unavailable-command inventory and run the all-commands parser acceptance test explicitly.
