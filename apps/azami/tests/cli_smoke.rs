@@ -72,6 +72,66 @@ fn skills_install_skips_disabled_legacy_role_from_linked_codex_config() {
 }
 
 #[test]
+fn skills_install_skips_disabled_legacy_role_when_codex_home_is_in_workspace() {
+    use std::fs;
+
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let workspace = temp.path().join("workspace");
+    let codex_home = workspace.join(".codex");
+    let legacy = codex_home.join("skills/azami-member");
+    fs::create_dir_all(home.join(".claude")).unwrap();
+    fs::create_dir_all(&legacy).unwrap();
+    let config = codex_home.join("config.toml");
+    let settings = "[[skills.config]]\nname = 'azami-member'\nenabled = false\n";
+    fs::write(&config, settings).unwrap();
+    let previous = legacy.join("SKILL.md");
+    fs::write(&previous, "legacy member skill").unwrap();
+
+    let install = || {
+        Command::new(env!("CARGO_BIN_EXE_azami"))
+            .env_clear()
+            .env("HOME", &home)
+            .env("CODEX_HOME", &codex_home)
+            .current_dir(&workspace)
+            .args(["--lang", "en", "--json", "skills", "install"])
+            .output()
+            .unwrap()
+    };
+    let output = install();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("Skipping") && stderr.contains("azami-member"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("config.toml\":3"), "{stderr}");
+    for path in [
+        ".agents/skills/azami-coordinator/SKILL.md",
+        ".claude/skills/azami-coordinator/SKILL.md",
+        ".claude/skills/azami-member/SKILL.md",
+    ] {
+        assert!(home.join(path).is_file(), "{path}");
+    }
+    assert!(!home.join(".agents/skills/azami-member").exists());
+    assert_eq!(fs::read_to_string(previous).unwrap(), "legacy member skill");
+    assert_eq!(fs::read_to_string(config).unwrap(), settings);
+
+    let duplicate = workspace.join(".claude/skills/azami-member");
+    fs::create_dir_all(duplicate).unwrap();
+    let output = install();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(error["code"], "skills_duplicate");
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains(".claude/skills/azami-member")
+    );
+}
+
+#[test]
 fn invalid_stage_one_targets_stop_before_credentials() {
     let fixture = ServerConfigFixture::new("stage-one-targets");
     for (args, expected_code, option, next) in [

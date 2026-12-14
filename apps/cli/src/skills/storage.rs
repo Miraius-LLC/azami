@@ -281,8 +281,8 @@ impl Context {
         skipped: CodexDisabled,
     ) -> Result<(), SkillsError> {
         for (bundle, disabled) in BUNDLES.iter().zip(skipped) {
+            let legacy = self.codex_home.join("skills").join(bundle.name);
             if disabled.is_none() {
-                let legacy = self.codex_home.join("skills").join(bundle.name);
                 if exists(&legacy)? {
                     return Err(SkillsError::Duplicate(legacy));
                 }
@@ -294,6 +294,9 @@ impl Context {
             for dir in self.cwd.ancestors() {
                 for root in [".agents/skills", ".claude/skills", ".codex/skills"] {
                     let path = dir.join(root).join(bundle.name);
+                    if disabled.is_some() && path == legacy {
+                        continue;
+                    }
                     if dir != self.home && exists(&path)? {
                         return Err(SkillsError::Duplicate(path));
                     }
