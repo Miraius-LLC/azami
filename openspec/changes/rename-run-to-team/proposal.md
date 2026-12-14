@@ -18,6 +18,9 @@ is needed so parser, help and contact designs do not promise conflicting syntax.
   and task close/wait Tasks. member show lists multiple own seats without guessing.
 - Put the complete Stage 1 table at the start of design.md as the sole authority.
   Align root help and help setup, expose --version, and hide unshipped commands.
+- Accept hidden ls/plural aliases only at input; keep help, completion and
+  generated references canonical. Make help OBJECT equivalent to OBJECT --help,
+  and keep bare objects non-executing usage errors.
 - Preserve frozen storage/wire contracts and IDs behind Team terminology.
 - Defer names, rename, titles, message write/read and cross-Team contact to Stage 2.
   member show coordinator is lookup only. Retain future design constraints separately.

@@ -40,6 +40,49 @@ unchanged in Stage 1. No worker rename/join naming is added. --help, --version,
 --json and the established --lang placement remain available. The operational
 objects above plus the existing setup objects constitute the Stage 1 tree.
 
+## Hidden input aliases and object help (Stage 1)
+
+Accept only these additional input spellings:
+
+| Canonical input | Hidden alias |
+| --- | --- |
+| team / member / task / pane | teams / members / tasks / panes |
+| list on each of those four objects | ls |
+
+Aliases compose: `azami teams ls` has exactly the same parser, authority, defaults,
+output and exit behavior as `azami team list`. Alias normalization occurs before
+command intent construction, so alias spelling cannot change a replay fingerprint.
+No delete alias (including rm), broad abbreviation matching, removed-command alias
+or plural forms for other objects are introduced. This is an explicit finite list.
+
+`azami help OBJECT` and `azami OBJECT --help` use the same localized clap-derived
+object help and exit successfully without probing services or credentials. This
+applies to all shipped object groups, including setup objects and skills; `help
+setup` remains the dedicated human preparation topic. Accepted plurals work here
+too: `azami help members` renders canonical member help. Global --lang/--json
+placement and display behavior remain the same for both equivalent forms.
+Unknown topics are ordinary usage errors. A bare object, singular or plural,
+returns missing-subcommand usage/help with the normal usage-error status; it never
+runs list, show, discovery or another default operation.
+
+| Surface | Visibility rule |
+| --- | --- |
+| Root/leaf help, Usage, --help and help OBJECT | Singular objects and list only; no aliases annotation or alternate Usage |
+| Shell completion suggestions (all supported shells) | Canonical objects and verbs only; never suggest plurals or ls |
+| Completion after a user manually types an alias | Recognize the alias context and suggest canonical children/options; do not replace it with new alias suggestions |
+| Generated command reference, man pages, examples and indexes | Canonical names only; no duplicate alias entries or alias appendix |
+| Worker delivery, skills, errors/next_commands and retry commands | Canonical names only, regardless of the invocation spelling |
+| Maintainer design and parser test fixtures | May name aliases to specify and verify their acceptance; not user command catalogs |
+
+Do not assume hidden clap aliases disappear from every generator: verify generated
+help, documentation and each supported completion script. Filter canonical command
+metadata at the generation boundary where necessary while retaining alias parsing.
+For removed commands, return normal parser usage errors; do not add a legacy-name
+routing table, destination hint or migration-specific next command. Existing generic
+parser behavior is not a promised redirect. This is separate from ordinary typed
+failure guidance for supported commands. Upgrade notes can describe the cutover,
+but must not advertise obsolete forms as accepted commands.
+
 ## Stage 2: explicitly deferred
 
 | Deferred feature | Preserved decision, not Stage 1 help |

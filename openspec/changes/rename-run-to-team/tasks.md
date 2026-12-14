@@ -22,6 +22,8 @@
 - [ ] 3.2 Update docs and upgrade/rollback instructions for task write/read, member show and task list and removed actor flags; exercise one delivered Task report through the exact rendered command without rewriting historical bodies.
 - [ ] 3.3 Run mise run check and OpenSpec strict; verify regenerated protocol output where new read bindings change, historical compatibility and disposable PostgreSQL when available. Report every failure and unexecuted check.
 
+- [ ] 3.4 Verify alias acceptance/composition and canonical replay intent, rm rejection, plural help equivalence, bare-object non-execution and no legacy routing. Inspect generated help/docs and every supported shell completion for canonical-only candidates, including completion after manually typed aliases.
+
 ## Stage 2 follow-up (not Stage 1 implementation tasks)
 
 - Prepare separate reviewed naming/machine rename/title migrations and compatibility gates using the retained design constraints.

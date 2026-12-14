@@ -53,6 +53,12 @@ owns its cutover, frozen data boundaries and targeted Member read. It also
 defines member show (including the coordinator target) and member list access
 independently of directory visibility.
 
+- Keep one canonical spelling in help, completion and generated references.
+  Explicitly approved convenience aliases are input-only, not additional commands;
+  do not infer aliases for destructive operations. `help OBJECT` equals object
+  --help. A bare object performs no operation. Removed commands get ordinary
+  parser rejection rather than a dedicated migration router.
+
 ## Shared operational verbs
 
 | Verb | Meaning across objects |
@@ -82,8 +88,8 @@ setup; they are not competing agent workflow vocabulary.
 - **Prefix operations with `azami formation`.** This follows an internal
   classification but lengthens common commands before naming their target.
   Keep domain boundaries in the code without adding that command level.
-- **Invent another name or a permanent alias for the category.** A shorter
-  synonym still requires users to learn a second vocabulary and choose
+- **Invent another name or a permanent alias for the category.** A second public category
+  synonym requires users to learn a second vocabulary and choose
   between equivalent entry points. Use domain objects directly.
 - **Move the foundation down one level.** Putting server, Worker, and
   configuration under a foundation or administration command separates
