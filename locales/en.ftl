@@ -52,7 +52,6 @@ cli-error-ledger-contains-secret = Remove credentials from the input before writ
 cli-error-task-already-closed = This Task is already closed.
 cli-error-task-not-found = This Task was not found in the selected Team.
 cli-error-task-result-required = The assigned Member must record a result before the coordinator can close this Task.
-cli-command-inbox = Read a page of incoming Task notices.
 cli-option-as-member = Select the Member context verified by the local Worker.
 cli-option-member = Select the target Member, not the acting seat.
 cli-option-summary = Describe the work the receiving Member should do.
