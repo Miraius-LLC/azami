@@ -426,7 +426,7 @@ cli-error-member-selection-ambiguous = Several seats match. Use azami member sho
 cli-member-added = Added { $count } Members.
 cli-error-member-add-role-unavailable = That Role is occupied. Use team show to find a vacant Role on the selected Team.
 cli-error-member-add-role-unknown = That Role is unknown on the selected Team. Use team show to find its vacant Roles.
-cli-error-member-add-mixed-modes = --new-role creates a Role. --add and positional ROLE@LABEL fill existing vacant Roles. Run the two modes separately.
+cli-error-member-add-mixed-modes = --new-role creates a Role. --add and positional ROLE@LABEL fill existing vacant Roles. Invoke the two modes separately.
 cli-error-member-add-missing-target = Provide ROLE@LABEL as a positional argument or with --add to fill a vacant Role. Use --new-role ROLE@LABEL to create a Role and seat its first Member.
 
 cli-option-add = Add only to vacant Roles, with automatic Member IDs; repeat ROLE@LABEL entries.
