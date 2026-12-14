@@ -185,3 +185,14 @@ assertions. No production startup record or feature test was removed.
 of the entire merge relative to its first parent also reports pre-existing
 trailing whitespace imported in the Formation verification record and the
 v0.0.2 capture patch; the historical fixture was preserved unchanged.
+
+The feature was committed as `fe2328e`; merge commit `316c6f3` has parents
+`fe2328e` and `d383211`. On that committed merge, `mise run check` exited 0:
+637 Nextest tests passed, 32 skipped; strict OpenSpec validation passed all 42
+items; formatting, Clippy, dependency boundaries and documentation checks passed.
+The merged PTY integration tests also passed independently (2 tests). The
+pre-merge notice tests passed (8 tests), and strict OpenSpec passed 38 items
+before importing the additional changes. No test was removed to resolve the
+merge. Separate PostgreSQL service checks, Linux execution, and real Herdr/tmux
+sessions were not run. All runtime fixtures were disposable. No push, including
+dry-run, or change to an existing service or user configuration was performed.
