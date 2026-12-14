@@ -19,7 +19,8 @@
 //! Match complete command tokens, not ordinary words or identifier substrings.
 //! Bare multiword forms require code/table context in Markdown; explicit azami
 //! invocations and removed flags are checked everywhere. FTL/Rust strings are
-//! already presentation contexts. This is a source check, not runtime help testing.
+//! already presentation contexts. Also inspect short and detailed help from a
+//! checkout-built executable with isolated configuration.
 use std::{collections::BTreeSet, fs, path::Path};
 use syn::visit::{self, Visit};
 
@@ -34,8 +35,11 @@ const REMOVED: &[&str] = &[
     "run end",
     "run panes",
     "task reports",
+    "member self",
+    "member coordinator",
+    "task report",
 ];
-const FLAGS: &[&str] = &["--run", "--as-member"];
+const FLAGS: &[&str] = &["--run", "--as-member", "--as-team", "--vacate", "--reseat"];
 
 #[derive(Debug, thiserror::Error)]
 enum Error {
@@ -45,6 +49,8 @@ enum Error {
     Git,
     #[error("Invalid workspace version or source encoding")]
     Configuration,
+    #[error("Could not render checkout help: {0}")]
+    RenderedHelp(String),
     #[error("Could not parse Rust surface {path}: {error}")]
     Rust { path: String, error: syn::Error },
 }
@@ -140,6 +146,12 @@ fn words(text: &str) -> Vec<(usize, usize, &str)> {
 fn matches(text: &str, command_context: bool) -> BTreeSet<&'static str> {
     let tokens = words(text);
     let mut found = BTreeSet::new();
+    if text.contains("<RUN>") {
+        found.insert("<RUN>");
+    }
+    if text.trim() == "Run" || text.contains("\"Run\"") {
+        found.insert("Run");
+    }
     for &flag in FLAGS {
         if tokens.iter().any(|token| token.2 == flag) {
             found.insert(flag);
@@ -218,6 +230,11 @@ fn scan_text(path: &str, text: &str) -> Vec<Finding> {
         }
         let context = !path.ends_with(".md") || fenced || line.trim_start().starts_with('|');
         let mut found = matches(line, context);
+        if (path.ends_with(".ftl") || path.starts_with("<rendered help "))
+            && words(line).iter().any(|token| token.2 == "Run")
+        {
+            found.insert("Run");
+        }
         if !context {
             for span in line.split('`').skip(1).step_by(2) {
                 found.extend(matches(span, true));
@@ -383,8 +400,96 @@ fn collect(root: &Path) -> Result<Vec<Finding>, Error> {
     Ok(findings.into_iter().collect())
 }
 
+/// Inspect presentation from the binary built from this checkout, including
+/// generated clap usage that does not appear as a source string.
+fn rendered_help(root: &Path) -> Result<Vec<Finding>, Error> {
+    let build = crate::git_environment::command("cargo")
+        .current_dir(root)
+        .args([
+            "build",
+            "--locked",
+            "-p",
+            "azami",
+            "--bin",
+            "azami",
+            "--message-format=json",
+        ])
+        .output()?;
+    if !build.status.success() {
+        return Err(Error::RenderedHelp(
+            String::from_utf8_lossy(&build.stderr).into_owned(),
+        ));
+    }
+    let executable = String::from_utf8_lossy(&build.stdout)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find_map(|message| {
+            (message["reason"] == "compiler-artifact" && message["target"]["name"] == "azami")
+                .then(|| message["executable"].as_str().map(str::to_owned))
+                .flatten()
+        })
+        .ok_or_else(|| Error::RenderedHelp("azami executable not found in cargo output".into()))?;
+    let isolated = tempfile::tempdir()?;
+    let mut found = Vec::new();
+    let objects: &[(&str, &[&str])] = &[
+        (
+            "team",
+            &["create", "show", "list", "close", "abandon-input"],
+        ),
+        ("member", &["show", "list", "add", "delete", "move"]),
+        (
+            "task",
+            &["create", "list", "write", "read", "wait", "close", "cancel"],
+        ),
+        ("pane", &["list"]),
+        ("skills", &["show", "install", "uninstall", "status"]),
+        ("server", &["start", "check-ready", "migrate"]),
+        ("worker", &["start", "pairing", "join", "recover", "revoke"]),
+        ("config", &["explain"]),
+        ("hooks", &["install", "uninstall"]),
+    ];
+    let mut paths = vec![vec![], vec!["help"]];
+    for &(object, verbs) in objects {
+        paths.push(vec![object]);
+        paths.extend(verbs.iter().map(|verb| vec![object, *verb]));
+    }
+    if cfg!(any(target_os = "linux", target_os = "macos")) {
+        paths
+            .extend(["install", "uninstall", "status", "restart"].map(|verb| vec!["worker", verb]));
+    }
+    for language in ["en", "ja"] {
+        for (args, flag) in paths
+            .iter()
+            .flat_map(|args| [(args.as_slice(), "-h"), (args.as_slice(), "--help")])
+            .chain([(&["help", "setup"][..], "")])
+        {
+            let path = format!("<rendered help {language} {} {flag}>", args.join(" "));
+            let output = std::process::Command::new(&executable)
+                .current_dir(isolated.path())
+                .env_clear()
+                .env("HOME", isolated.path())
+                .env("XDG_CONFIG_HOME", isolated.path())
+                .args(["--lang", language])
+                .args(args)
+                .args((!flag.is_empty()).then_some(flag))
+                .output()?;
+            if !output.status.success() {
+                return Err(Error::RenderedHelp(format!(
+                    "{path}: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                )));
+            }
+            found.extend(scan_text(&path, &String::from_utf8_lossy(&output.stdout)));
+        }
+    }
+    Ok(found)
+}
+
 pub fn check(root: &Path) -> bool {
-    match collect(root) {
+    match collect(root).and_then(|mut findings| {
+        findings.extend(rendered_help(root)?);
+        Ok(findings)
+    }) {
         Ok(findings) => {
             for finding in &findings {
                 eprintln!(
@@ -451,6 +556,14 @@ mod tests {
         assert!(found.iter().any(|f| f.form == "run start"));
         assert!(found.iter().any(|f| f.form == "azami inbox"));
         assert!(!scan_text("README.md", "azami inbox").is_empty());
+    }
+
+    #[test]
+    fn rendered_help_and_catalogs_reject_the_expanded_legacy_surface() {
+        let text = "--vacate --reseat --as-team\nmember self\nmember coordinator\ntask report\n--team <RUN>\nRun";
+        for path in ["<rendered help en team --help>", "locales/ja.ftl"] {
+            assert_eq!(scan_text(path, text).len(), 8);
+        }
     }
 
     #[test]

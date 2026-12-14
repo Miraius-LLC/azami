@@ -307,4 +307,5 @@ file, line and removed form; the summary counts distinct file/line/form findings
 The authoritative scope, historical exclusions and matching policy live only in
 [`xtask/src/command_surface.rs`](../xtask/src/command_surface.rs). Update current
 instructions or archive historical records instead of adding per-line exceptions.
-The guard checks source text; it does not replace generated help/parser tests.
+The guard checks source text and builds the checkout CLI to scan its English and
+Japanese help with isolated user configuration.
