@@ -57,6 +57,19 @@ work and confirm that the shipping workflow works in practice.
   stop safely on zero or multiple seats, mismatches, or failed verification.
   Dual-authority commands must preserve explicit Member-mode intent;
   missing Operator credentials must never switch actors.
+- [ ] Complete Stage A of [seated-run-commands](openspec/changes/seated-run-commands/proposal.md).
+  Close when active Members can intentionally read minimal pane inventory,
+  the coordinator can use existing Member-authorized Run commands, and one
+  `azami member add` seats four ready panes in existing vacant Roles while
+  current Tasks and Deliveries remain unchanged. Reuse verified selector
+  omission and pane-readiness guidance; never fall back to Operator tokens.
+- [ ] After Stage A, complete Stage B of
+  [seated-run-commands](openspec/changes/seated-run-commands/design.md#stage-b-additive-roles-after-stage-a).
+  Allow explicit non-coordinator Roles to be added atomically
+  with their seats in the same active Run. Close the general four-window
+  expansion goal only when it also works without vacant predefined Roles,
+  preserving current Tasks and versioned Ledger replay. Follow the maintainer direction
+  in [proposed ADR 0011](docs/adr/0011-seated-run-authority.md).
 - [ ] Complete [wait-for-task-reports](openspec/changes/wait-for-task-reports/proposal.md).
   Close when `azami task wait` uses explicit Run/Member selection, returns
   the first observed Result and reporting Member within a finite deadline,
@@ -71,7 +84,13 @@ work and confirm that the shipping workflow works in practice.
   display-only guide can ship independently without advertising unavailable
   commands; representative fresh Codex/Claude Code checks cover actual
   results rather than example text, blockers, and unavailable reporting.
-- [ ] Show that a foreground Worker is running. Close when `azami worker`
+- [ ] Complete [install-agent-skills](openspec/changes/install-agent-skills/proposal.md).
+  Close when skills install/status/uninstall/show distribute both role skills
+  to detected Claude Code/Codex without duplicate entries or lost local edits,
+  expose outdated revisions, share canonical bodies with the display guide,
+  and pass seated role-selection/workflow and outside-Run non-activation checks.
+- [ ] Show that a foreground Worker is running: [show-worker-running](openspec/changes/show-worker-running/proposal.md).
+  Close when `azami worker`
   reports on a terminal that it is connected and must stay open, reports
   a lost and restored connection, and keeps its diagnostic log events
   unchanged.
