@@ -1450,6 +1450,21 @@ pub struct InboxArgs {
     after: Option<String>,
 }
 
+fn valid_task_list_cursor_format(cursor: &str) -> bool {
+    cursor
+        .strip_prefix("v1:")
+        .and_then(|cursor| cursor.split_once(':'))
+        .is_some_and(|(scope, sequence)| {
+            scope.len() == 64
+                && scope
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+                && sequence.len() <= 19
+                && sequence.bytes().all(|byte| byte.is_ascii_digit())
+                && sequence.parse::<i64>().is_ok_and(|sequence| sequence > 0)
+        })
+}
+
 impl InboxArgs {
     fn start_command(&self) -> String {
         if self.actor.run.is_empty() {
@@ -1462,9 +1477,12 @@ impl InboxArgs {
         }
     }
 
-    /// A continuation must explicitly select its Team before resolving seats.
+    /// Check the cursor format and Team selection before opening a connection.
+    /// The server checks whether the cursor belongs to the active seat.
     pub fn validate_continuation(&self) -> Result<(), Failure> {
-        if self.after.is_some() && self.actor.run.is_empty() {
+        if let Some(cursor) = &self.after
+            && (self.actor.run.is_empty() || !valid_task_list_cursor_format(cursor))
+        {
             return Err(Failure::InvalidTaskListCursor {
                 restart: self.start_command(),
             });

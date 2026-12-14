@@ -61,6 +61,7 @@ cli-option-acceptance = State what must be true before accepting the result. Rep
 cli-option-task = Select the Task by its ID.
 cli-option-kind = Select progress or result. The report text is read from standard input.
 cli-option-after = Continue after the sequence returned by the previous page.
+cli-option-task-list-after = Continue with the cursor returned by the previous page for the same seat.
 cli-error-hook-install-failed = Could not safely update the Claude Code or Codex hook settings.
 cli-error-hook-install-partial = The Claude Code hook is configured. The Codex hook could not be installed.
 cli-error-hook-uninstall-failed = Could not safely remove the Azami receipt hooks.

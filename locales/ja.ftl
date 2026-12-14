@@ -61,6 +61,7 @@ cli-option-acceptance = 結果を受け入れるための条件を示します�
 cli-option-task = Task を ID で指定します。
 cli-option-kind = 進捗または結果を選びます。本文は標準入力から読み取ります。
 cli-option-after = 前のページが返したシーケンスの次から読み取ります。
+cli-option-task-list-after = 同じ席の前のページが返したカーソルで続きを読む。
 cli-error-hook-install-failed = Claude Code または Codex のフック設定を安全に更新できませんでした。
 cli-error-hook-install-partial = Claude Code のフックは設定済みです。Codex のフックはインストールできませんでした。
 cli-error-hook-uninstall-failed = Azami の受領フックを安全に削除できませんでした。

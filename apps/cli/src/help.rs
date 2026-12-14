@@ -211,6 +211,7 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
             Some("ROLE@LABEL") if id == "entries" => "add",
             Some("ROLE=MEMBER") => "move-entry",
             _ if id == "page_size" && parent == Some("team") => "team-page-size",
+            _ if id == "after" && parent == Some("task") && name == "list" => "task-list-after",
             _ => id,
         };
         let key = format!("cli-option-{}", suffix.replace('_', "-"));
