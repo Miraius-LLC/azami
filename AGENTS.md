@@ -11,7 +11,7 @@ and verification procedures.
 
 Azami is an MIT-licensed project for developers who coordinate coding
 agents. Formation is the first feature. A coordinator gives Members
-bounded Assignments in a Run and receives their reports. Keep the
+bounded Tasks in a Run and receives their reports. Keep the
 workflow understandable to people and predictable to automation.
 
 Prefer changes that make the documented defaults work for first-time

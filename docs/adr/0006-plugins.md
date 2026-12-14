@@ -74,7 +74,9 @@ language or renderer. Bundled plugins follow the
 
 ### Installation and updates
 
-In v0.0.2, `azami install hooks` and `azami uninstall hooks` manage
+In v0.0.2, `azami install hooks` and `azami uninstall hooks` managed
+Delivery Receipt hooks. From the v0.0.3 cutover, `azami hooks install` and
+`azami hooks uninstall` manage
 [Delivery Receipt hooks](../architecture/agent-and-shell-integration.md#delivery-receipt-hooks).
 The plugin manager and its lifecycle below are planned.
 

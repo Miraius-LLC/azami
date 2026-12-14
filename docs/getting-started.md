@@ -1,7 +1,7 @@
 # Getting started
 
 Install Azami, start a local SQLite server, enroll a Worker, and seat a
-Member in a Formation Run.
+coordinator and a worker in a Formation Run.
 
 ## Before you start
 
@@ -17,14 +17,25 @@ Member in a Formation Run.
 
 ## Install Azami
 
-The steps below require Azami v0.0.2 or later. Start with the published
-[release archive and checksum for your platform](release.md#release-assets).
-Follow that guide to verify the checksum and build provenance before
-extracting the archive. Place the executable on your `PATH` and run
-`azami --version` to confirm the installed version.
-If you need an unreleased build, [build from source](#build-from-source).
+This guide uses the v0.0.3 command forms after the coordinated Task/CLI
+cutover. The published v0.0.2 binary uses different commands: use the
+[v0.0.2 getting-started guide](https://github.com/Miraius-LLC/azami/blob/v0.0.2/docs/getting-started.md)
+with that binary. For an existing deployment, follow the
+[coordinated v0.0.3 upgrade](operations/upgrade-v0-0-3.md) before changing
+binaries or Formation files.
+
+To try these instructions before v0.0.3 is published, use a `develop`
+source build as described below; it reports `0.0.3-dev`. Installing the
+published archive or Homebrew formula does not select that source build.
+For published releases, use the [archive and checksum](release.md#release-assets),
+verify its checksum and provenance, place it on `PATH`, and confirm its
+version with `azami --version`. A binary reporting `0.0.2` belongs with
+the versioned guide above, not the commands below.
 
 ### Use Homebrew
+
+Check `azami --version` after installation: a tap still serving 0.0.2
+requires the versioned guide linked above, not the v0.0.3 commands below.
 
 On Apple silicon macOS or x86-64 Linux, run
 `brew install miraius-llc/tap/azami` for a new installation. For an
@@ -44,9 +55,14 @@ brew tap --custom-remote miraius-llc/tap https://github.com/Miraius-LLC/homebrew
 
 ### Build from source
 
-Install Git, Rust through rustup, and a native linker. Clone the repository
-and check out the release tag you want to build. Use `develop` to try the
-upcoming release. From the checkout root, run:
+Install Git, Rust through rustup, and a native linker. Clone the repository. From its checkout root, select the
+`develop` branch containing the coordinated v0.0.3 cutover:
+
+```sh
+git switch develop
+```
+
+Then build and select that executable:
 
 ```sh
 cargo build --locked --package azami
@@ -55,7 +71,11 @@ export PATH="$PWD/target/debug:$PATH"
 ```
 
 Cargo uses [the pinned Rust toolchain](../rust-toolchain.toml) and the
-dependency versions in the lockfile. Set the same `PATH` in each terminal
+dependency versions in the lockfile. Confirm the source build reports
+`0.0.3-dev` with the approved cutover commit and clean source state (the
+version alone does not identify a development build), then run `azami --version` after setting PATH to check which
+binary the shell selects. A checkout of tag `v0.0.2` builds 0.0.2 instead
+and requires its versioned guide. Set the same `PATH` in each terminal
 that needs the source build.
 
 ## Start a local server
@@ -80,14 +100,14 @@ database_url = "sqlite://azami-preview/azami.db?mode=rwc"
 client_token_sha256 = "$token_digest"
 TOML
 ) &&
-  azami server --config azami-preview/server.toml
+  azami server start --config azami-preview/server.toml
 ```
 
 Leave the server running in the foreground. In another terminal in the
 same working directory, check readiness:
 
 ```sh
-azami server --config azami-preview/server.toml --check-ready
+azami server check-ready --config azami-preview/server.toml
 ```
 
 Exit status 0 means the server is ready. If either port is in use, choose
@@ -105,7 +125,7 @@ for Codex run `herdr integration install codex`; for Claude Code run
 starting the agent in a Herdr pane:
 
 ```sh
-azami install hooks
+azami hooks install
 ```
 
 Open Herdr with `herdr` and leave the session running. From another
@@ -118,6 +138,10 @@ workspace=$(herdr workspace create --cwd "$PWD" --label "Azami review" --no-focu
 pane_id=$(printf '%s\n' "$workspace" | jq -er '.result.root_pane.pane_id')
 herdr pane rename "$pane_id" review-pane
 herdr agent start review-pane --kind codex --pane "$pane_id"
+assignee_workspace=$(herdr workspace create --cwd "$PWD" --label "Azami worker" --no-focus)
+assignee_pane_id=$(printf '%s\n' "$assignee_workspace" | jq -er '.result.root_pane.pane_id')
+herdr pane rename "$assignee_pane_id" work-pane
+herdr agent start work-pane --kind codex --pane "$assignee_pane_id"
 ```
 
 Use the same name for the agent and the pane label. For Claude Code,
@@ -183,7 +207,7 @@ if you use a named session.
 ```sh
 herdr_socket=$(herdr status server --json | jq -er 'select(.running) | .socket') &&
   test -S "$herdr_socket" &&
-  AZAMI_WORKER_PROVIDER_SOCKET="$herdr_socket" azami worker
+  AZAMI_WORKER_PROVIDER_SOCKET="$herdr_socket" azami worker start
 ```
 
 When stdout and stderr are both terminals and JSON mode is off, the Worker
@@ -217,10 +241,10 @@ Use the same working directory as the server example.
 ```sh
 export AZAMI_SERVER_URL=http://127.0.0.1:7420
 export AZAMI_TOKEN="$(cat azami-preview/operator-token)"
-azami --json run panes
+azami --json pane list
 ```
 
-Find `review-pane` on the enrolled Node. Each row now includes `seating`
+Find both `review-pane` and `work-pane` on the enrolled Node. Each row now includes `seating`
 with a `status`, guidance and refresh commands. `ready` means the current
 observation has a session and binding revision; it does not guarantee that
 label selection or a later seating write will succeed.
@@ -236,51 +260,114 @@ A missing pane also calls for checking the Worker connection and Herdr socket.
 The list only explains evidence; it never sends the greeting or seats an agent.
 JSON guidance remains English; terminal guidance follows the display language.
 
-Create a [Formation file](formation-file.md) with a coordinator Role. Use
+Create a [Formation file](formation-file.md) with coordinator and worker Roles. Use
 the exact label from the pane list in the `ROLE=MEMBER@LABEL` seat.
 
 ```sh
 cat > azami-preview/formation.toml <<'TOML'
 version = 1
-id = "solo-review"
+id = "two-seat-review"
 coordinator = "lead"
 
 [[roles]]
 id = "lead"
+
+[[roles]]
+id = "worker"
 TOML
 azami --json run start --formation azami-preview/formation.toml \
-  --seat 'lead=coordinator@review-pane'
+  --seat 'lead=coordinator@review-pane' \
+  --seat 'worker=assignee@work-pane'
 ```
 
 If start reports `seat_identity_pending`, complete one turn in the
-agent pane, refresh `azami --json run panes`, and retry once a binding
+agent pane, refresh `azami --json pane list`, and retry once a binding
 revision appears.
 
 The result contains `result.run_id`. Keep it for status and subsequent
-commands. From your Operator terminal, run `azami status --run RUN_ID`.
+commands. From your Operator terminal, run `azami run status --run RUN_ID`.
 In English output, confirm the new Run shows `active` and
-`seated Roles 1`.
+`seated Roles 2`.
 
-To try the [Assignment and reporting exercise](experiments/formation/single-host-acceptance.md#assign-observe-delivery-and-report),
-start a new Run from a Formation file with a coordinator and an
-assignee Role. Seat both Roles in verified agent panes. The exercise
-provides its own fixture. See
-[Report body availability](conventions/cli.md#report-body-availability)
-for reading stored reports.
+## Create, report, and close a Task
 
-Each delivered Assignment starts with its Run, recipient Member, and
-Assignment IDs, a result Report command that reads its body from standard
+Run Member commands from the named agent's verified Herdr pane, not the
+Operator terminal. Both agent sessions must use the same source-build PATH
+and server origin as above. Give each session the returned Run ID and set
+`run_id` to that exact value there; the placeholder below must be replaced.
+No Operator token is needed in either agent session.
+
+In `review-pane` (Member `coordinator`):
+
+```sh
+export AZAMI_SERVER_URL=http://127.0.0.1:7420
+run_id='[REPLACE with result.run_id from run start]'
+azami --json task create --run "$run_id" --as-member coordinator \
+  --member assignee --summary 'Calculate 2 + 2 and report the result. Do not edit files.' \
+  --acceptance 'The Result states the correct sum and no files were changed.'
+```
+
+Keep the returned `result.task_id` exactly as printed. Do not create a
+second Task to retrieve a lost result; follow uncertain-outcome recovery.
+The Task is delivered to `work-pane` (Member `assignee`). There, replace
+both ID placeholders with the received IDs, read the scope, do the work,
+and report through stdin. **Do not run the report example unchanged:**
+replace the bracketed body with the actual result and checks.
+
+```sh
+export AZAMI_SERVER_URL=http://127.0.0.1:7420
+run_id='[REPLACE with the received Run ID]'
+task_id='[REPLACE with the received Task ID]'
+azami inbox --run "$run_id" --as-member assignee
+azami report --run "$run_id" --as-member assignee --task "$task_id" --kind result <<'AZAMI_REPORT'
+[REPLACE with your actual result, checks, and remaining issues]
+AZAMI_REPORT
+```
+
+Back in `review-pane`, set `task_id` to the ID returned by create. Read
+and review the Result before closing the Task; if it is absent, wait and
+read again, and if it does not meet acceptance, request progress or correction.
+
+```sh
+task_id='[REPLACE with result.task_id from task create]'
+azami task reports "$task_id" --run "$run_id" --as-member coordinator
+```
+
+Only after accepting the actual Result:
+
+```sh
+azami task close "$task_id" --run "$run_id" --as-member coordinator
+```
+
+See [Report body availability](conventions/cli.md#report-body-availability)
+for retained report bodies. Historical v0.0.2 experiment records remain
+unchanged and are not required to complete this exercise.
+
+Each delivery is labeled `Azami Task` (`Azami の Task` in Japanese) and
+starts with its Run, recipient Member, and
+Task IDs, a result Report command that reads its body from standard
 input, and an inbox command. Use the inbox command to read the recorded
-allowed paths and acceptance criteria for that Assignment. Follow the
-continuation shown by inbox if the Assignment is on a later page.
+allowed paths and acceptance criteria for that Task. Follow the
+continuation shown by inbox if the Task is on a later page.
 
 If work no longer needs a Result Report, the Operator can run
-`azami assign cancel ASSIGNMENT_ID --run RUN_ID --reason "Work is no longer needed"`.
+`azami task cancel TASK_ID --run RUN_ID --reason "Work is no longer needed"`.
 The current coordinator can add `--as-member MEMBER_ID` from its verified pane.
 See [Delivery input recovery](conventions/cli.md#failure-codes-and-recovery) if an
 unresolved Delivery blocks cancellation.
 
-When all Assignments are closed or canceled, end the Run with
+Starting with v0.0.3, new Task IDs start with `task:`. Use the ID returned
+by Azami unchanged: existing `assignment:` IDs remain valid, including
+when a retry returns an older Task. Pass it with `--task` when reporting.
+CLI JSON uses `task_id`, `task_ids`, and Task-shaped nested fields;
+registered CLI error codes also use Task names, such as
+`member_has_open_tasks`. Update scripts that read the old keys or codes;
+there are no legacy aliases. Numeric exit codes and retry classifications
+remain unchanged. Stored Event payloads, database columns, and protocol
+names retain their existing names.
+
+When all Tasks are closed or canceled, return to the Operator terminal
+and use the Run ID returned by run start to end the Run with
 `azami run end --run RUN_ID`. Stop the Worker and then the server with
 Ctrl+C in their terminals. Unset `AZAMI_TOKEN` in the Operator shell when
 you finish. The SQLite Ledger stays in `azami-preview/`.

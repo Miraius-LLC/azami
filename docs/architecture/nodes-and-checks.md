@@ -82,12 +82,14 @@ exceptions to the coordinator. [Candidate acceptance](../adr/0008-separate-forma
 defines when an eligible Candidate is accepted automatically and when the
 coordinator accepts it.
 
-### Close an already integrated Assignment
+<a id="close-an-already-integrated-assignment"></a>
+
+### Close an already integrated Task
 
 A Member can report a Candidate after it has landed through another
 integration path. Azami uses Git to verify that the Candidate head is an
 ancestor of the current tip of the configured integration branch. This
-evidence permits the coordinator to close the Assignment as already
+evidence permits the coordinator to close the Task as already
 integrated without a review record. The
 [manual Integration requirements](../adr/0008-separate-formation-from-integration.md#candidate-acceptance-and-roles)
 define the supported merge methods. Candidate acceptance governs changes
@@ -97,7 +99,7 @@ Record the checked tip and Git evidence with the Integration outcome.
 Formation links the closure to that outcome as described in
 [ADR 0008](../adr/0008-separate-formation-from-integration.md#handoff).
 Before recording `integration_landed` for an already integrated report,
-require verified ancestry. If the verification fails, keep the Assignment
+require verified ancestry. If the verification fails, keep the Task
 open and apply the normal review requirements.
 
 ### Review workspaces
@@ -141,7 +143,7 @@ three conditions:
 
 If any condition is unmet or cannot be verified, keep the resource and
 report why cleanup was skipped. The recorded Integration outcome and the
-Assignment state remain as recorded.
+Task state remain as recorded.
 
 ## Run work on shared resources
 

@@ -22,11 +22,11 @@ are marked below. MCP tools are planned after v0.0.2.
 Follow [ADR 0009](../adr/0009-object-first-cli.md) for command structure,
 help grouping, current-context reads, and the two short agent-operation
 exceptions. The [CLI organization change](../../openspec/changes/organize-cli-by-noun/proposal.md)
-defines the planned mapping and breaking-change upgrade instructions. Examples below
-continue to describe available commands until that migration ships.
+defines the breaking command mapping. For the coordinated cutover, follow the
+[v0.0.3 upgrade procedure](../operations/upgrade-v0-0-3.md).
 
 Users install one executable, `azami`. Run the central server with
-`azami server` and the Worker with `azami worker`. The central server
+`azami server start` and the Worker with `azami worker start`. The central server
 will also serve the planned web UI.
 
 Provide a JSON output mode. Keep secrets out of argv. Non-interactive
@@ -41,10 +41,8 @@ there is one. State whether the command succeeded or failed. Show history
 and listings only when requested through an explicit option. The existing
 `--json` output contract applies independently of these display rules.
 
-To read Assignment reports before accepting a result, run
-`azami assign reports ASSIGNMENT --run RUN --as-member MEMBER`.
-The planned cutover replaces this with `azami task reports TASK --run RUN
---as-member MEMBER`; that form is not available before implementation.
+To read Task reports before accepting a result, run
+`azami task reports TASK --run RUN --as-member MEMBER`.
 The command uses the Member identity verified by the local Worker.
 Reports appear in ledger order. In JSON, a missing report body is
 `null`. Use the returned `next_page_token` as `--page-token` to read
@@ -85,16 +83,16 @@ are never repeated. Suggested spellings come from clap, and the nearest command'
 help precedes generic help without duplicates. Command names come from the same
 clap metadata as parsing, rather than copies in translated messages.
 
-For example, `azami status` produces:
+For example, `azami run status` produces:
 
 ```text
 invalid_arguments: Required arguments are missing: --run.
 retry_safe: false
-next: azami status --help
+next: azami run status --help
 next: azami --help
 ```
 
-With `azami --lang ja status`, the first line is:
+With `azami --lang ja run status`, the first line is:
 
 ```text
 invalid_arguments: 必須の引数がありません: --run。
@@ -107,7 +105,7 @@ The corresponding JSON diagnostic is:
   "code": "invalid_arguments",
   "message": "Required arguments are missing: --run.",
   "retry_safe": false,
-  "next_commands": ["azami status --help", "azami --help"],
+  "next_commands": ["azami run status --help", "azami --help"],
   "exit_code": 2,
   "diagnostic": {"reason": "missing_argument", "arguments": ["--run"]}
 }
@@ -157,11 +155,11 @@ on temporary unavailability within the
 | `ledger_generation_incompatible`, `ledger_migration_policy_missing` | 1 | No | Use a release compatible with the Ledger or a release that declares a policy for every migration. |
 | `ledger_metadata_invalid`, `ledger_history_invalid`, `ledger_schema_incomplete`, `ledger_migration_failed` | 1 | No | Follow the recovery guidance in the diagnostic and the [server deployment guide](../operations/server.md#startup-migrations). |
 | `ledger_unavailable` | 1 | Depends on `cause` | Check the Ledger settings or retry the supplied server command according to the cause. JSON diagnostics and server logs include the cause without exposing the URL or driver message. |
-| `invalid_arguments` | 2 | No | See the help command supplied with the diagnostic. Run help is available through `azami run panes --help`, `azami run start --help`, `azami run seat --help`, and `azami run end --help`. Status uses `azami status --help`. General and migration help are available through `azami --help` and `azami server migrate --help`. |
+| `invalid_arguments` | 2 | No | See the help command supplied with the diagnostic. Run help is available through `azami pane list --help`, `azami run start --help`, `azami run seat --help`, and `azami run end --help`. Status uses `azami run status --help`. General and migration help are available through `azami --help` and `azami server migrate --help`. |
 | `ledger_contains_secret` | 2 | No | Remove recognized credential text from the original input. The diagnostic omits the submitted text. |
 | `readiness_check_failed` | 4 | Yes | See `azami server --help` and check the listener and server settings before probing again. |
-| `readiness_starting` | 16 | Yes | Wait for `Server listening`, then repeat `azami server --check-ready` with the same server settings. |
-| `hook_install_failed`, `hook_uninstall_failed` | 1 | No | Check the indicated provider settings and follow `azami install hooks --help` or `azami uninstall hooks --help`. |
+| `readiness_starting` | 16 | Yes | Wait for `Server listening`, then repeat `azami server check-ready` with the same server settings. |
+| `hook_install_failed`, `hook_uninstall_failed` | 1 | No | Check the indicated provider settings and follow `azami hooks install --help` or `azami hooks uninstall --help`. |
 | `hook_settings_conflict` | 1 | No | Let the competing update finish before repeating the indicated hook command. A diagnostic may report that the other provider was already updated. |
 | `worker_input_cancelled` | 130 | Yes | Join was cancelled before enrollment. See `azami worker join --help`. |
 | `worker_input_failed` | 74 | Yes | Check the terminal before retrying; enrollment was not attempted. See `azami worker join --help`. |
@@ -196,46 +194,46 @@ and Member reports.
 
 | Client or Run code | Exit status | Retry safe | Next action |
 | --- | ---: | --- | --- |
-| `client_deadline_exceeded`, `client_unavailable` | 7, 8 respectively | Only when the CLI can repeat the original operation | Use the supplied retry command when `retry_safe` is true. For a start or seating write with no confirmed result, `retry_safe` is false and the CLI supplies `azami status --run` with the affected Run ID. For a connection or picker read failure, follow the command-specific help or configuration guidance supplied with the diagnostic. |
-| `client_outcome_unknown` | 9 | No | Inspect the affected Run with the supplied `azami status --run` command before submitting another write. For reports, see [Report recovery](#report-recovery). |
+| `client_deadline_exceeded`, `client_unavailable` | 7, 8 respectively | Only when the CLI can repeat the original operation | Use the supplied retry command when `retry_safe` is true. For a start or seating write with no confirmed result, `retry_safe` is false and the CLI supplies `azami run status --run` with the affected Run ID. For a connection or picker read failure, follow the command-specific help or configuration guidance supplied with the diagnostic. |
+| `client_outcome_unknown` | 9 | No | Inspect the affected Run with the supplied `azami run status --run` command before submitting another write. For reports, see [Report recovery](#report-recovery). |
 | `client_endpoint_rejected`, `client_tls_failed` | 10, 11 respectively | No | Use `azami config explain` to inspect the resolved origin and settings. |
 | `client_authentication_failed` | 12 | No | For Operator and Run command diagnostics, use `azami config explain`. For Member connection enrollment guidance, see `azami worker join --help`. |
 | `client_protocol_incompatible`, `client_server_error_unknown` | 13, 14 respectively | No | Check the installed client with `azami --version`. |
 | `client_member_credential_rejected` | 15 | No | Restore the intended Member's Worker binding without changing actors. Member connection diagnostics point to `azami worker --help`. Run command diagnostics point to `azami config explain`. |
 | `run_actor_required` | 6 | No | Check the configured server with `azami config explain` and use an actor authorized for the Run. |
 | `run_not_found` | 5 | No | Verify the Run ID and check the resolved origin with `azami config explain`. |
-| `ledger_event_kind_unavailable` | 5 | No | Check server readiness with `azami server --check-ready` and verify that the Ledger supports the required event. |
-| `ledger_command_conflict` | 5 | No | Use the supplied `azami status --run` command to inspect the requested Run before deciding what to do next. |
-| `run_ended`, `run_has_open_assignments` | 5 | No | Inspect the recorded state or outstanding work before choosing a new action. Follow the help command supplied with the diagnostic. |
+| `ledger_event_kind_unavailable` | 5 | No | Check server readiness with `azami server check-ready` and verify that the Ledger supports the required event. |
+| `ledger_command_conflict` | 5 | No | Use the supplied `azami run status --run` command to inspect the requested Run before deciding what to do next. |
+| `run_ended`, `run_has_open_tasks` | 5 | No | Inspect the recorded state or outstanding work before choosing a new action. Follow the help command supplied with the diagnostic. |
 
 Use `azami run abandon-input --run <RUN> --delivery <DELIVERY> --reason <REASON>`
 to record an unknown input outcome after the server's admission lease and
 grace period expire. The reason belongs to this invocation. Use
 `azami run end --run <RUN>` separately when the Run meets its closure
 conditions. If the abandonment response is lost, inspect the affected Run
-with the supplied `azami status --run` command before deciding what to do.
+with the supplied `azami run status --run` command before deciding what to do.
 An active lease diagnostic supplies the same status command. When the server
 supplies the deadline, the terminal shows the earliest abandonment time and
 JSON reports it as `abandon_after_unix_ms`.
 
-The Run Operator or current coordinator can cancel an open Assignment
+The Run Operator or current coordinator can cancel an open Task
 without a Result Report. The Operator runs
-`azami assign cancel <ASSIGNMENT> --run <RUN> --reason <REASON>`. The current
+`azami task cancel <TASK> --run <RUN> --reason <REASON>`. The current
 coordinator adds `--as-member <MEMBER>` from their verified pane. Cancellation
 records the reason, preserves existing Reports and Delivery evidence, and
 rejects later Reports. If the command returns `delivery_input_unresolved`, the
 Operator uses the Delivery ID in the diagnostic to record the unknown input
 outcome through `azami run abandon-input` after the lease and grace period
-expire. Then the Operator or coordinator can cancel the Assignment.
+expire. Then the Operator or coordinator can cancel the Task.
 
 The recipient and current coordinator can read the cancellation and its reason
 with `azami inbox`. A standalone cancellation notice starts with its ledger
 sequence. Use that sequence with `--after` to read later notices.
-`azami status` shows the latest cancellation visible to the caller, and JSON
-includes the visible count. Use `azami run end` once all Assignments are
+`azami run status` shows the latest cancellation visible to the caller, and JSON
+includes the visible count. Use `azami run end` once all Tasks are
 terminal and all admitted Delivery inputs are resolved. After the Run ends,
 the Run Operator can read the latest cancellation and its reason with
-`azami status --run <RUN>`.
+`azami run status --run <RUN>`.
 
 With an observed Herdr session, a Worker can use the Codex session queue
 or, on Linux and macOS, the Claude Code session socket. The Worker defers
@@ -259,9 +257,9 @@ abandonment uses `operator_reported_unknown_outcome` and carries the
 Operator's original explanation separately as `detail`. The existing
 Operator and Member read permissions determine which notices appear.
 
-When the native capability is unclear, read `azami status --run <run> --json`
+When the native capability is unclear, read `azami run status --run <run> --json`
 and find the affected Delivery. For `no_eligible_native_route`, use
-`azami run panes --json` to locate the target node and pane and check its
+`azami pane list --json` to locate the target node and pane and check its
 `freshness` and `binding_revision`. On the Worker host, verify that the
 target still runs the expected agent session and that its native route is
 available. For a Claude Code session socket on Linux or macOS, the
@@ -272,7 +270,7 @@ input. For `handoff_outcome_unknown`, inspect Receipts for the same Delivery
 before taking another write action. Under Claude Code's default inbound
 policy, each Azami Delivery to a `bypassPermissions` pane needs its own
 approval in Claude Code. If the target pane shows a held peer message for
-the Assignment, approve the original message once. Status and inbox show
+the Task, approve the original message once. Status and inbox show
 this conditional guidance in English or Japanese, and as English `guidance`
 in the JSON pending notice. A missing Receipt leaves the outcome unknown.
 See [Claude Code native Delivery approval](../architecture/agent-and-shell-integration.md#claude-code-native-delivery-approval).
@@ -286,7 +284,7 @@ The shared client also recognizes the following seating and handover
 rejections with exit status 5 and retry safety false:
 `seating_plan_stale`, `seat_binding_changed`, `target_session_ineligible`,
 `role_occupant_changed`, `seating_plan_conflict`,
-`member_has_open_assignments`, `handover_set_changed`, and
+`member_has_open_tasks`, `handover_set_changed`, and
 `coordinator_role_required`. Refresh the relevant Run and binding evidence
 before confirming new intent. An invalid Run RPC argument uses
 `invalid_arguments` and exit status 2.
@@ -303,20 +301,20 @@ and recovery. If automatic recovery stops and the diagnostic supplies a
 retry command, pass the original Report body on standard input. The
 diagnostic includes the original command ID and arguments and leaves
 the body private. To check the recorded outcome first, use
-`azami assign reports ASSIGNMENT --run RUN --as-member MEMBER`.
+`azami task reports TASK --run RUN --as-member MEMBER`.
 See the [unary deadline](../configuration.md#set-the-client-unary-deadline)
 for the time available for recovery.
 
 If the command ends without a confirmed result, follow the supplied
-status command and inspect the Assignment's report history. If you can
+status command and inspect the Task's report history. If you can
 continue with the original request, use the same origin, Run, Member,
-Assignment, report kind, command ID, and standard-input body. Use
+Task, report kind, command ID, and standard-input body. Use
 `azami report --help` for the `--command-id` option.
 
 ### Report body availability
 
 Authorized users can read the report body for 30 days. When the body
-has expired, `azami assign reports --json` returns
+has expired, `azami task reports --json` returns
 `body: null` for that report. The terminal output marks the body as
 unavailable. Report metadata remains visible to authorized readers. See
 [report retention](../adr/0004-delivery-and-state.md#phase-1-ledger-data).
@@ -400,7 +398,7 @@ address selection, and Client pairing are planned. See the
 
 Install Azami using the [Getting started guide](../getting-started.md#install-azami).
 Use the [Delivery receipt hook guide](../architecture/agent-and-shell-integration.md#delivery-receipt-hooks)
-for `azami install hooks`, `azami uninstall hooks`, and their effects on
+for `azami hooks install`, `azami hooks uninstall`, and their effects on
 provider settings. If no Azami receipt handlers are present, uninstall
 succeeds and leaves the provider settings unchanged.
 
@@ -432,7 +430,10 @@ and diagnostics. The `completion` command, `doctor`, and the setup flag
 - Model representative workflows and assert that each intent completes in one invocation.
 - Reject clap inputs for observable revision, session, and pane values and any generic `-c key=value` override.
 - Compare generated help and static completion with the clap definitions, then exercise the parser for listed commands and flags.
-- Check that top-level help lists agent verbs first, followed by orchestration and administration, with `completion` in the administration group and plugin controls under `config`.
+- Check that help groups `run`, `member`, `task`, and `pane` as resources,
+  retains `report` and `inbox` as short agent operations, and puts `server`,
+  `worker`, `config`, and `hooks` under Advanced. Advanced is a help heading,
+  not a command prefix. Check planned commands only when implemented.
 - Check that the distribution supplies one `azami` executable with `server` and `worker` subcommands. Verify the web UI entry point when it ships.
 - Exercise each declared failure kind, checking the enum code, retry safety, next commands, and exit code.
 - Compare a failing check with timeout and resource exhaustion, and verify retries reuse the candidate and work item.
@@ -452,21 +453,31 @@ and diagnostics. The `completion` command, `doctor`, and the setup flag
 
 | Subcommand | Purpose |
 | --- | --- |
-| `assign` | Give a Member work, read Assignment reports, or close or cancel an Assignment. |
-| `report` | Report progress or a result on an Assignment. |
-| `inbox` | Read a page of incoming Assignment notices. |
-| `server` | Run the central server or apply pending migrations. |
-| `run` | Inspect observed panes, start a Formation Run, or manage an existing Run. |
-| `status` | Inspect the current state of a Run. |
+| `run` | Start, inspect, seat, or end a Formation Run. |
+| `task` | Create work, read its reports, or close or cancel a Task. |
+| `pane` | List observed agent panes. |
+| `report` | Report progress or a result on a Task. |
+| `inbox` | Read a page of incoming Task notices. |
+| `server` | Start the server, check readiness, or apply migrations. |
+| `worker` | Start, enroll, or administer a Worker. |
 | `config` | Explain effective configuration. |
-| `worker` | Run, enroll, or administer a Worker. |
-| `install` | Install local agent receipt hooks. |
-| `uninstall` | Remove local Azami receipt hooks. |
+| `hooks` | Install or remove local agent receipt hooks. |
 | `help` | Print help for a command. |
 
+`member current` is owned by the separate Member discovery change and is
+not available in this cutover alone. Use the explicit Run and Member IDs
+in delivered instructions until that feature ships.
+
+`server`, `worker`, `config`, and `hooks` appear under the Advanced help
+heading. There is no `azami advanced` command. The old `assign`, `status`,
+`run panes`, `install hooks`, and `uninstall hooks` forms have no aliases.
+Bare `server` and `worker` no longer start a process; use `server start`
+and `worker start`. `task wait` and `run current` are not supplied by this
+command reorganization.
+
 The proposed command set also includes `send` for Messages, `recall` for
-history search, `member` for attaching an agent in an existing pane, and
-`node` for inspecting Nodes available to a Run.
+history search, additional `member` actions for attaching an agent in an
+existing pane, and `node` for inspecting Nodes available to a Run.
 
 ### Open questions
 

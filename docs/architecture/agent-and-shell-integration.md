@@ -1,13 +1,14 @@
 # Agent and shell integration
 
-See the [README quick start](../../README.md#quick-start) for the v0.0.2
+See the [README quick start](../../README.md#quick-start) for the current
 build and CLI entry points. This document describes the available agent
 integration and the planned setup flow.
 
 ## One executable
 
 Install and update a single `azami` executable. Run the central service
-with `azami server` and the Worker on a Node with `azami worker`. The
+with `azami server start` and the Worker on a Node with
+`azami worker start`. The
 [application boundaries](../adr/0002-layout-and-boundaries.md#one-executable)
 describe the planned Web UI and MCP surfaces.
 
@@ -23,7 +24,7 @@ Treat pane labels (window names) as visible to everyone in the deployment.
 Do not put secrets or names of work that should remain private in labels.
 Azami does not automatically hide or redact them.
 The response excludes raw sessions, binding revisions, activity, credentials,
-other Runs' seating and Assignment contents. Eligibility is observation
+other Runs' seating and Task contents. Eligibility is observation
 readiness, not permission to seat a pane.
 
 The full picker remains restricted to seating authority. A coordinator preparing
@@ -60,7 +61,7 @@ for the deferred tools.
 
 ## Delivery receipt hooks
 
-Run `azami install hooks` on the Worker node to register the prompt
+Run `azami hooks install` on the Worker node to register the prompt
 submission handler for Claude Code and Codex. Installation preserves
 existing user settings and other handlers. Running it again leaves a
 matching handler in place. Review and trust the new hook in Codex
@@ -70,7 +71,7 @@ Codex handler uses the recorded socket from the installer even when its
 App Server starts without that environment. Reinstall and review the
 Codex hook after moving the Worker socket.
 
-Run `azami uninstall hooks` to remove the Azami receipt handlers. Removal preserves
+Run `azami hooks uninstall` to remove the Azami receipt handlers. Removal preserves
 other hooks and setting values, including edits made after installation.
 The JSON formatting and key order may change. Both commands validate the
 two settings files before writing either one. They reject malformed
@@ -109,13 +110,13 @@ Claude Code session.
 | Default, with approval for each Delivery | An approval dialog holds the original message. Approve it once while it is visible. Claude Code drops it when the dialog expires, after five minutes by default. | The Delivery can stay pending with approval guidance while no Receipt is available. Approval can produce a matching `turn_started` Receipt. A message discarded before it reaches Claude produces no such Receipt. |
 | User-selected `crossSessionInbound: accept` | An eligible inbound message reaches Claude without the approval dialog. | A Delivery can still appear pending until its Receipt arrives. For a test Delivery, check the pane for the absence of an approval dialog, then check status or inbox for one matching `turn_started` Receipt and for the pending guidance to clear. |
 
-Check `azami status` or the coordinator's `azami inbox` for Receipts
+Check `azami run status` or the coordinator's `azami inbox` for Receipts
 for that Delivery. A socket write leaves the handoff outcome unknown
 until a matching Receipt or explicit reconciliation resolves it.
 Silence alone does not make resending safe.
 If the input remains unresolved after the input lease and grace period,
 the Operator can record the reason with `azami run abandon-input`.
-If work is still needed, the Assignee can open the same Assignment with
+If work is still needed, the Assignee can open the same Task with
 `azami inbox`, do the work manually, and submit `azami report`.
 See [CLI recovery](../conventions/cli.md#failure-codes-and-recovery).
 
@@ -159,7 +160,7 @@ On Linux and macOS, the Worker compares the Claude process's own PID
 registration with the seated session and socket before routing and
 again before writing input. After restarting Claude in a reused pane,
 a stale Herdr session or missing registration can cause a deferral.
-Use `azami run panes --json` to inspect the current pane and its binding
+Use `azami pane list --json` to inspect the current pane and its binding
 before selecting the intended session. macOS also rechecks process start
 time and socket peer identity before writing input.
 

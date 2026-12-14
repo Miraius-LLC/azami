@@ -239,6 +239,10 @@ its SHA-256 for the selected platform.
 
 ## Verify Homebrew installation and upgrade
 
+Use the getting-started commands for the version being verified. The
+current guide uses v0.0.3; for v0.0.2 installation or upgrade checks, use
+the [v0.0.2 guide](https://github.com/Miraius-LLC/azami/blob/v0.0.2/docs/getting-started.md).
+
 Before publishing, build the candidate archives and their checksum files
 with `dist build --tag <tag> --artifacts=local --target <target>` in a
 prepared checkout for each supported target. Use a temporary local tap
