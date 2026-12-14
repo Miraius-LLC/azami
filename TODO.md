@@ -75,7 +75,20 @@ work and acceptance checks are listed below.
 - [ ] Address deferred Delivery recovery: fixing the Worker and reconnecting
   does not revive an already deferred Delivery. See the
   [code investigation](docs/reviews/worker-service-path.md#deferred-delivery-investigation-no-implementation);
-  this is distinct from the implemented recovery of pending Deliveries.
+  this is distinct from the implemented recovery of pending Deliveries. On 2026-12-14, creating seven Tasks at once
+  deferred two with `worker_at_capacity`; they were noticed only by looking at
+  the panes.
+- [ ] Research whether a slow database COMMIT should stop the server. On
+  2026-12-14 a ~20 s COMMIT let the ledger reader lease (30 s,
+  [event registry](packages/storage/src/ledger/event_registry.rs)) expire and
+  the server exited; the container restart brought it back in ~10 s. The cause
+  was slow storage on the database host, not more writes from azami. Close when
+  research and need reviews decide whether lease renewal should ride out slow
+  commits, and whether the exit status distinguishes this failure.
+- [ ] Explain the Formation rule when a seated follow-on `run start` is refused.
+  Using a Formation other than the source Run's fails with only
+  `run_actor_required`; the error should say that the follow-on Run must use
+  the source Run's Formation.
 - [ ] Finish [service autostart acceptance and later platforms](openspec/changes/autostart-services/tasks.md).
   macOS Worker implementation and disposable acceptance are complete; the
   maintainer reported successful reboot recovery and eight-recipient Formation
