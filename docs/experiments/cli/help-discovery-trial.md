@@ -33,6 +33,9 @@ profile, OS/CPU, runner or VM, cache policy, concurrency and background load.
 Provider-side machine conditions may be unavailable. Record them as such.
 The two revisions and machine conditions for the first execution are pending.
 
+The [offline trial tools](help-trial/README.md) cover help capture, isolation
+verification, scoring and evidence manifests.
+
 ### Scenarios and help capture
 
 1. A person other than the help author selects up to 20 publicly shareable
