@@ -138,6 +138,10 @@ async fn run_invocation(invocation: azami_cli::ParsedInvocation) -> ExitCode {
         invocation.command,
         Ok(Some(
             Command::Member(_)
+                | Command::Server {
+                    action: ServerCommand::CheckReady,
+                    ..
+                }
                 | Command::Config { .. }
                 | Command::Run { .. }
                 | Command::Pane { .. }
@@ -525,20 +529,46 @@ async fn run_command(
             }
             if matches!(action, ServerCommand::CheckReady) {
                 return match azami_server::check_ready(&config).await {
-                    Ok(ReadinessStatus::Ready) => Ok(()),
+                    Ok(ReadinessStatus::Ready) if json => write_json(
+                        &mut *output,
+                        &SuccessReport {
+                            result: serde_json::json!({"readiness": "ready"}),
+                        },
+                    )
+                    .map_err(Failure::OutputFailed),
+                    Ok(ReadinessStatus::Ready) => writeln!(
+                        output,
+                        "{}",
+                        azami_cli::service_message(language, "readiness-ready")
+                    )
+                    .map_err(Failure::OutputFailed),
                     Ok(ReadinessStatus::Starting) => Err(Failure::ReadinessStarting {
                         retry_command: readiness_retry_command(config_path),
                     }),
-                    Err(error) => Err(log_readiness_failure(&error)),
+                    Err(error) => Err(log_readiness_failure(
+                        &error,
+                        readiness_retry_command(config_path),
+                    )),
                 };
             }
 
+            let check_command = readiness_retry_command(config_path);
             build_identity::log("server");
             let herdr = azami_plugin_herdr::HerdrPlugin;
             let hooks = azami_core::Hooks::with_plugins(&[&herdr]);
-            azami_server::serve(config, &hooks)
-                .await
-                .map_err(|error| log_server_failure(error, retry_command, migration_command))
+            azami_server::serve(config, &hooks).await.map_err(|error| {
+                if let Some(failure) = error
+                    .get_ref()
+                    .and_then(|cause| cause.downcast_ref::<azami_server::ReaderRenewalFailure>())
+                {
+                    return Failure::LedgerReaderRenewal {
+                        code: failure.code(),
+                        stage: failure.stage.code(),
+                        check_command,
+                    };
+                }
+                log_server_failure(error, retry_command, migration_command)
+            })
         }
         Command::Config {
             action: ConfigCommand::Explain,
@@ -1787,11 +1817,15 @@ fn server_retry_command(
     Some(retry)
 }
 
-fn log_readiness_failure(error: &ReadinessError) -> Failure {
-    let failure = match error {
-        ReadinessError::ClientSetup(_)
-        | ReadinessError::Transport(_)
-        | ReadinessError::UnexpectedStatus(_) => Failure::ReadinessCheckFailed,
+fn log_readiness_failure(error: &ReadinessError, retry_command: String) -> Failure {
+    let cause = match error {
+        ReadinessError::Reported(reason) => Some(reason.code()),
+        ReadinessError::Transport(_) => Some("listener_unreachable"),
+        ReadinessError::ClientSetup(_) | ReadinessError::UnexpectedStatus(_) => None,
+    };
+    let failure = Failure::ReadinessCheckFailed {
+        cause,
+        retry_command,
     };
     let report = failure.report();
     let code = report.code;

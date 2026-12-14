@@ -34,6 +34,7 @@ Experiments for the command-line interface in `apps/cli`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-14 | Diagnosis | Preregister novice-agent help discovery trials | On hold | The pilot exposed missing guidance. Provider variation, sample bias and operating cost need a controlled comparison. | [Record](../cli/help-discovery-trial.md#preregistration) |
 | 2026-12-12 | Wall | Measure baseline Member Report CLI fixture duration | On hold | The passing runs establish a baseline; one run per backend cannot establish a backend difference. | [Record](../decisions/split-member-report-cli-fixture.md#baseline-timing-observation) |
 | 2026-12-11 | Latency | Renewed-control and second-pass loopback CLI survey | On hold | The load bands differ and the optimized executable chooses its own runtime. This survey retains observations without attributing a wall-time change. | [Record](../cli/cli-runtime-startup.md#trial-renewed-loopback) |
 | Unknown | Diagnosis | Apple Silicon first-output diagnosis | On hold | Whole Member-path gap identifies where to investigate. Stacks cannot isolate waiting or attribute a wall-time saving. | [Record](../cli/cli-runtime-startup.md#trial-apple-silicon-profile) |
@@ -48,6 +49,7 @@ Experiments for the command-line interface in `apps/cli`.
 
 ## Revisit conditions
 
+- **Preregister novice-agent help discovery trials** — When help navigation changes, pin both binaries and the rubric, validate isolation and run the capped A/A and A/B pairs. ([Record](../cli/help-discovery-trial.md#preregistration))
 - **Measure baseline Member Report CLI fixture duration** — Repeat the same Member Report selectors on both backends under matched conditions and establish A/A spread. Measure the deadline and replacement phases separately while preserving the test inventory and fault assertions. ([Record](../decisions/split-member-report-cli-fixture.md#baseline-timing-observation))
 - **Renewed-control and second-pass loopback CLI survey** — Repeat fixed CLI inputs with matched load and verified periodic renewals. For config explain and picker, hold outputs and ordering constant and isolate each path before choosing a candidate. No numeric cutoff for these follow-ups was recorded. ([Record](../cli/cli-runtime-startup.md#trial-renewed-loopback))
 - **First stage 1 warm-up** — Give both binaries the filename `azami` in separate directories, and repeat the same help/version inputs. Require byte-identical output and exit before timing. The recorded retrial used this condition. ([Record](../cli/cli-runtime-startup.md#trial-stage-1-warm-up))

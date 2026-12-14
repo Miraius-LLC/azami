@@ -7,8 +7,12 @@ on:
         type: string
         required: true
     secrets:
+      TAP_APP_ID:
+        required: false
+      TAP_APP_PRIVATE_KEY:
+        required: false
       HOMEBREW_TAP_TOKEN:
-        required: true
+        required: false
 
 permissions:
   contents: read
@@ -133,6 +137,34 @@ jobs:
           end
           FORMULA
           ruby -c "$RUNNER_TEMP/azami.rb"
+      - name: Select Homebrew tap authentication
+        id: tap_auth
+        if: steps.release.outputs.tag != ''
+        shell: bash
+        env:
+          HAS_TAP_APP: ${{ secrets.TAP_APP_ID != '' && secrets.TAP_APP_PRIVATE_KEY != '' }}
+          HAS_LEGACY_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN != '' }}
+        run: |
+          if [[ "$HAS_TAP_APP" == true ]]; then
+            echo "Using GitHub App authentication for the Homebrew tap."
+            echo "method=app" >> "$GITHUB_OUTPUT"
+          elif [[ "$HAS_LEGACY_TOKEN" == true ]]; then
+            echo "::warning::Using legacy HOMEBREW_TAP_TOKEN because the tap App secrets are incomplete."
+            echo "method=legacy" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Set TAP_APP_ID and TAP_APP_PRIVATE_KEY, or restore HOMEBREW_TAP_TOKEN for rollback."
+            exit 1
+          fi
+      - name: Mint Homebrew tap installation token
+        id: tap_token
+        if: steps.tap_auth.outputs.method == 'app'
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          app-id: ${{ secrets.TAP_APP_ID }}
+          private-key: ${{ secrets.TAP_APP_PRIVATE_KEY }}
+          owner: Miraius-LLC
+          repositories: homebrew-tap
+          permission-contents: write
       - name: Check out Homebrew tap
         if: steps.release.outputs.tag != ''
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -140,7 +172,7 @@ jobs:
           repository: Miraius-LLC/homebrew-tap
           ref: main
           path: tap
-          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          token: ${{ steps.tap_auth.outputs.method == 'legacy' && secrets.HOMEBREW_TAP_TOKEN || steps.tap_token.outputs.token }}
       - name: Publish azami formula
         if: steps.release.outputs.tag != ''
         working-directory: tap

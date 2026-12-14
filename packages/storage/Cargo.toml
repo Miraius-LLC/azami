@@ -18,6 +18,9 @@ thiserror = "2"
 tokio = { workspace = true, features = ["time"] }
 url = "2"
 
+[features]
+test-fixtures = []
+
 [dev-dependencies]
 proptest = { version = "1.12", default-features = false, features = ["std"] }
 tempfile = "3"

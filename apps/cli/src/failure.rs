@@ -111,7 +111,15 @@ pub enum Failure {
         stage: &'static str,
         retry_command: Option<String>,
     },
-    ReadinessCheckFailed,
+    ReadinessCheckFailed {
+        cause: Option<&'static str>,
+        retry_command: String,
+    },
+    LedgerReaderRenewal {
+        code: &'static str,
+        stage: &'static str,
+        check_command: String,
+    },
     ReadinessStarting {
         retry_command: String,
     },
@@ -447,9 +455,14 @@ impl Failure {
             Self::HookUninstallConflict | Self::CodexHookUninstallConflictAfterClaude => {
                 ("hook_settings_conflict", false, "azami hooks uninstall", 1)
             }
-            Self::ReadinessCheckFailed => {
-                ("readiness_check_failed", true, "azami server --help", 4)
+            Self::ReadinessCheckFailed { retry_command, .. } => {
+                ("readiness_check_failed", true, retry_command.as_str(), 4)
             }
+            Self::LedgerReaderRenewal {
+                code,
+                check_command,
+                ..
+            } => (*code, false, check_command.as_str(), 1),
             Self::ReadinessStarting { retry_command } => {
                 ("readiness_starting", true, retry_command.as_str(), 16)
             }
@@ -633,6 +646,8 @@ impl Failure {
             message: self.message(code, language),
             cause: match self {
                 Self::LedgerUnavailable { cause, .. } => Some(cause),
+                Self::ReadinessCheckFailed { cause, .. } => *cause,
+                Self::LedgerReaderRenewal { stage, .. } => Some(stage),
                 _ => None,
             },
             retry_safe,
@@ -707,6 +722,11 @@ impl Failure {
             Self::FormationFile(_) => "cli-error-formation-file".to_owned(),
             Self::LedgerUnavailable { cause, .. } => {
                 format!("cli-error-ledger-connect-{}", cause.replace('_', "-"))
+            }
+            Self::ReadinessCheckFailed {
+                cause: Some(cause), ..
+            } => {
+                format!("cli-error-readiness-{}", cause.replace('_', "-"))
             }
             Self::LedgerReaderRegistrationTimedOut { .. } => "cli-error-timeout".to_owned(),
             Self::ReportInput => "cli-error-report-input".to_owned(),

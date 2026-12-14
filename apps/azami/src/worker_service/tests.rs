@@ -553,6 +553,10 @@ async fn exercise_worker_identity(require_replacement: bool) {
     assert_eq!(before.state, "running");
     assert_eq!(before.provider_availability, "unavailable");
     assert_eq!(before.server_connection, "unknown");
+    assert_eq!(
+        before.server_connection_log_events,
+        ["worker_connection_lost", "worker_reconnected"]
+    );
     assert!(
         fs::metadata(paths.state.join("running-build.json"))
             .unwrap()

@@ -148,6 +148,73 @@ pub(super) fn is_gated(kind: &str, version: i64) -> bool {
     gated_event_versions().any(|pair| pair == (kind, version))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RenewalStage {
+    BeforeTransaction,
+    AcquireTransaction,
+    UpdateRegistration,
+    ActivateVersions,
+    Commit,
+    Rollback,
+}
+
+impl RenewalStage {
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::BeforeTransaction => "before_transaction",
+            Self::AcquireTransaction => "acquire_transaction",
+            Self::UpdateRegistration => "update_registration",
+            Self::ActivateVersions => "activate_versions",
+            Self::Commit => "commit",
+            Self::Rollback => "rollback",
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("Ledger reader renewal failed while in {}: {error}", .stage.code())]
+pub struct ReaderRenewalFailure {
+    #[source]
+    pub error: Box<LedgerError>,
+    pub stage: RenewalStage,
+    pub elapsed: Duration,
+    pub budget: Option<Duration>,
+    pub transaction_error: Option<&'static str>,
+}
+
+impl ReaderRenewalFailure {
+    #[must_use]
+    pub fn code(&self) -> &'static str {
+        match self.error.as_ref() {
+            LedgerError::ReaderLeaseExpired => "ledger_reader_lease_expired",
+            _ => "ledger_reader_renewal_failed",
+        }
+    }
+}
+
+struct RenewalAttempt {
+    stage: RenewalStage,
+    transaction_error: Option<&'static str>,
+}
+
+impl RenewalAttempt {
+    async fn finish(
+        &mut self,
+        transaction: LedgerWriteTx,
+        outcome: Result<(), LedgerError>,
+        finish: impl AsyncFnOnce(LedgerWriteTx, Result<(), LedgerError>) -> Result<(), LedgerError>,
+    ) -> Result<(), LedgerError> {
+        self.transaction_error = outcome.as_ref().err().map(LedgerError::code);
+        self.stage = if outcome.is_ok() {
+            RenewalStage::Commit
+        } else {
+            RenewalStage::Rollback
+        };
+        finish(transaction, outcome).await
+    }
+}
+
 /// A running server's ledger reader registration.
 pub struct LedgerReaderLease {
     storage: Storage,
@@ -211,31 +278,73 @@ impl LedgerReaderLease {
     ///
     /// Returns an error if the registration expired or the database failed.
     pub async fn renew(&self) -> Result<(), LedgerError> {
-        let requested_at = Instant::now();
-        let deadline = self
-            .local_deadline
-            .read()
-            .map_err(|_| LedgerError::Write)?
-            .filter(|deadline| requested_at < *deadline)
-            .ok_or(LedgerError::ReaderLeaseExpired)?;
-        timeout_at(deadline, self.renew_registration())
+        self.renew_with_evidence()
             .await
-            .map_err(|_| LedgerError::ReaderLeaseExpired)??;
-
-        let mut deadline = self
-            .local_deadline
-            .write()
-            .map_err(|_| LedgerError::Write)?;
-        let current_deadline = deadline.as_mut().ok_or(LedgerError::ReaderLeaseExpired)?;
-        if Instant::now() >= *current_deadline {
-            return Err(LedgerError::ReaderLeaseExpired);
-        }
-        *current_deadline = (*current_deadline).max(requested_at + LEASE);
-        Ok(())
+            .map_err(|failure| *failure.error)
     }
 
-    async fn renew_registration(&self) -> Result<(), LedgerError> {
+    /// Refresh the reader and retain the last observed stage on failure.
+    ///
+    /// # Errors
+    /// Returns the renewal error and its observed timing and stage.
+    pub async fn renew_with_evidence(&self) -> Result<(), ReaderRenewalFailure> {
+        self.renew_with_finish(async |tx, outcome| tx.finish(outcome).await)
+            .await
+    }
+
+    async fn renew_with_finish(
+        &self,
+        finish: impl AsyncFnOnce(LedgerWriteTx, Result<(), LedgerError>) -> Result<(), LedgerError>,
+    ) -> Result<(), ReaderRenewalFailure> {
+        let requested_at = Instant::now();
+        let mut attempt = RenewalAttempt {
+            stage: RenewalStage::BeforeTransaction,
+            transaction_error: None,
+        };
+        let mut budget = None;
+        let result = async {
+            let deadline = self
+                .local_deadline
+                .read()
+                .map_err(|_| LedgerError::Write)?
+                .ok_or(LedgerError::ReaderLeaseExpired)?;
+            budget = Some(deadline.saturating_duration_since(requested_at));
+            if requested_at >= deadline {
+                return Err(LedgerError::ReaderLeaseExpired);
+            }
+            timeout_at(deadline, self.renew_registration(&mut attempt, finish))
+                .await
+                .map_err(|_| LedgerError::ReaderLeaseExpired)??;
+
+            let mut deadline = self
+                .local_deadline
+                .write()
+                .map_err(|_| LedgerError::Write)?;
+            let current_deadline = deadline.as_mut().ok_or(LedgerError::ReaderLeaseExpired)?;
+            if Instant::now() >= *current_deadline {
+                return Err(LedgerError::ReaderLeaseExpired);
+            }
+            *current_deadline = (*current_deadline).max(requested_at + LEASE);
+            Ok(())
+        }
+        .await;
+        result.map_err(|error| ReaderRenewalFailure {
+            error: Box::new(error),
+            stage: attempt.stage,
+            elapsed: requested_at.elapsed(),
+            budget,
+            transaction_error: attempt.transaction_error,
+        })
+    }
+
+    async fn renew_registration(
+        &self,
+        attempt: &mut RenewalAttempt,
+        finish: impl AsyncFnOnce(LedgerWriteTx, Result<(), LedgerError>) -> Result<(), LedgerError>,
+    ) -> Result<(), LedgerError> {
+        attempt.stage = RenewalStage::AcquireTransaction;
         let mut transaction = self.storage.begin_ledger_write().await?;
+        attempt.stage = RenewalStage::UpdateRegistration;
         let outcome = async {
             const RENEW: &str = "UPDATE azami_ledger_readers SET expires_at = $1
                                  WHERE id = $2 AND expires_at > $3";
@@ -261,10 +370,11 @@ impl LedgerReaderLease {
             if updated != 1 {
                 return Err(LedgerError::ReaderLeaseExpired);
             }
+            attempt.stage = RenewalStage::ActivateVersions;
             activate(&mut transaction, now).await
         }
         .await;
-        transaction.finish(outcome).await
+        attempt.finish(transaction, outcome, finish).await
     }
 
     /// Retire this registration after the server has stopped serving.
@@ -483,6 +593,96 @@ mod tests {
     use super::*;
     use crate::MigrationMode;
 
+    async fn renewal_timeout_at_finish(reject_body: bool) -> ReaderRenewalFailure {
+        let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+        storage.migrate(MigrationMode::Explicit).await.unwrap();
+        let reader = storage.register_ledger_reader().await.unwrap();
+        if reject_body {
+            let mut tx = storage.begin_ledger_write().await.unwrap();
+            let LedgerConnection::Sqlite(connection) = tx.connection() else {
+                unreachable!();
+            };
+            sqlx::query("DELETE FROM azami_ledger_readers")
+                .execute(connection)
+                .await
+                .unwrap();
+            tx.finish(Ok(())).await.unwrap();
+        }
+        let deadline = Instant::now() + Duration::from_secs(1);
+        *reader.local_deadline.write().unwrap() = Some(deadline);
+        let failure = reader
+            .renew_with_finish(async |_tx, outcome| {
+                assert_eq!(outcome.is_err(), reject_body);
+                // Model a driver whose transaction finish has not acknowledged.
+                std::future::pending().await
+            })
+            .await
+            .expect_err("a pending finish must exhaust the lease");
+        assert_eq!(failure.code(), "ledger_reader_lease_expired");
+        assert_eq!(*reader.local_deadline.read().unwrap(), Some(deadline));
+        assert!(!reader.is_current());
+        failure
+    }
+
+    #[tokio::test]
+    async fn reader_expiry_reports_commit_wait_without_extending_lease() {
+        let failure = renewal_timeout_at_finish(false).await;
+        assert_eq!(failure.stage, RenewalStage::Commit);
+        assert_eq!(failure.transaction_error, None);
+    }
+
+    #[tokio::test]
+    async fn reader_expiry_reports_rollback_wait_with_the_body_error() {
+        let failure = renewal_timeout_at_finish(true).await;
+        assert_eq!(failure.stage, RenewalStage::Rollback);
+        assert_eq!(
+            failure.transaction_error,
+            Some("ledger_reader_lease_expired")
+        );
+    }
+
+    #[tokio::test]
+    async fn reader_renewal_can_finish_after_a_delay_within_its_budget() {
+        let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+        storage.migrate(MigrationMode::Explicit).await.unwrap();
+        let reader = storage.register_ledger_reader().await.unwrap();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        *reader.local_deadline.write().unwrap() = Some(deadline);
+        reader
+            .renew_with_finish(async |tx, outcome| {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                tx.finish(outcome).await
+            })
+            .await
+            .unwrap();
+        assert!(reader.local_deadline.read().unwrap().unwrap() > deadline);
+    }
+
+    #[tokio::test]
+    async fn reader_renewal_database_error_keeps_its_failure_category() {
+        let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+        storage.migrate(MigrationMode::Explicit).await.unwrap();
+        let reader = storage.register_ledger_reader().await.unwrap();
+        let mut tx = storage.begin_ledger_write().await.unwrap();
+        let LedgerConnection::Sqlite(connection) = tx.connection() else {
+            unreachable!();
+        };
+        sqlx::query("DROP TABLE azami_ledger_active_events")
+            .execute(connection)
+            .await
+            .unwrap();
+        tx.finish(Ok(())).await.unwrap();
+
+        let failure = reader.renew_with_evidence().await.unwrap_err();
+        assert_eq!(failure.code(), "ledger_reader_renewal_failed");
+        assert_eq!(failure.stage, RenewalStage::Rollback);
+        assert_eq!(failure.transaction_error, Some(LedgerError::Write.code()));
+        assert!(
+            reader.is_current(),
+            "this database failure preceded lease expiry"
+        );
+    }
+
     #[tokio::test]
     async fn retired_reader_stops_serving_and_cannot_be_renewed() {
         with_sqlite_file(reader_lease_lifecycle).await;
@@ -543,7 +743,9 @@ mod tests {
         let first = pool.acquire().await.unwrap();
         let second = pool.acquire().await.unwrap();
         *reader.local_deadline.write().unwrap() = Some(Instant::now() + Duration::from_millis(100));
-        assert_eq!(reader.renew().await, Err(LedgerError::ReaderLeaseExpired));
+        let failure = reader.renew_with_evidence().await.unwrap_err();
+        assert_eq!(failure.code(), "ledger_reader_lease_expired");
+        assert_eq!(failure.stage, RenewalStage::AcquireTransaction);
         assert!(!reader.is_current());
         drop((first, second));
         reader.retire().await.unwrap();
@@ -551,7 +753,7 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires a disposable PostgreSQL database in AZAMI_TEST_POSTGRES_URL"]
-    async fn postgres_reader_renewal_cannot_outlast_its_local_lease() {
+    async fn postgres_reader_expiry_reports_writer_wait_and_preserves_codec_gate() {
         use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 
         let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL")
@@ -598,7 +800,17 @@ mod tests {
         let Pool::Postgres(pool) = &storage.pool else {
             panic!("expected a PostgreSQL fixture");
         };
-        let reader = storage.register_ledger_reader().await.unwrap();
+        let kind = report_content::KIND;
+        let reader = advertise(storage, &[(kind, 1)], |_| {}).await.unwrap();
+        let newer = advertise(storage, &[(kind, 1), (kind, 2)], |_| {})
+            .await
+            .unwrap();
+        let mut gate = storage.begin_ledger_write().await.unwrap();
+        assert_eq!(
+            require_gate(&mut gate, kind, 2).await,
+            Err(LedgerError::EventKindUnavailable)
+        );
+        gate.finish(Ok(())).await.unwrap();
         let mut blocker = pool.begin().await.unwrap();
         let blocker_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
             .fetch_one(&mut *blocker)
@@ -635,16 +847,51 @@ mod tests {
             }
         };
         *reader.local_deadline.write().unwrap() = Some(Instant::now() + Duration::from_secs(5));
-        let renewal = reader.renew();
+        let renewal = reader.renew_with_evidence();
         tokio::pin!(renewal);
         tokio::select! {
             result = &mut renewal => panic!("renewal finished before the database reported the writer wait: {result:?}"),
             () = see_wait => {}
         }
-        assert_eq!(renewal.await, Err(LedgerError::ReaderLeaseExpired));
+        let failure = renewal.await.unwrap_err();
+        assert_eq!(failure.stage, RenewalStage::AcquireTransaction);
+        assert_eq!(failure.error.as_ref(), &LedgerError::ReaderLeaseExpired);
+        assert!(failure.budget.is_some());
+        assert_eq!(failure.transaction_error, None);
         assert!(!reader.is_current());
         blocker.rollback().await.unwrap();
-        reader.retire().await.unwrap();
+
+        // Local expiry alone does not remove the old reader from the DB gate.
+        let mut gate = storage.begin_ledger_write().await.unwrap();
+        assert_eq!(
+            require_gate(&mut gate, kind, 2).await,
+            Err(LedgerError::EventKindUnavailable)
+        );
+        gate.finish(Ok(())).await.unwrap();
+
+        // Advance only the fixture row's expiry instead of waiting 30 seconds.
+        let mut expire = storage.begin_ledger_write().await.unwrap();
+        let LedgerConnection::Postgres(connection) = expire.connection() else {
+            unreachable!();
+        };
+        assert_eq!(
+            sqlx::query("UPDATE azami_ledger_readers SET expires_at = 0 WHERE id = $1")
+                .bind(&reader.id)
+                .execute(connection)
+                .await
+                .unwrap()
+                .rows_affected(),
+            1
+        );
+        expire.finish(Ok(())).await.unwrap();
+        newer.renew_with_evidence().await.unwrap();
+        let mut gate = storage.begin_ledger_write().await.unwrap();
+        assert_eq!(require_gate(&mut gate, kind, 2).await, Ok(()));
+        gate.finish(Ok(())).await.unwrap();
+        assert!(matches!(
+            advertise(storage, &[(kind, 1)], |_| {}).await,
+            Err(LedgerError::ReaderIncompatible)
+        ));
     }
 
     async fn reader_lease_lifecycle(storage: &Storage) {

@@ -1033,6 +1033,93 @@ fn failure_exit_status_survives_an_unwritable_stderr() {
     }
 }
 
+#[tokio::test]
+async fn renewal_expiry_keeps_typed_exit_when_reader_retirement_fails() {
+    use std::{process::Stdio, time::Duration};
+    use tokio::{process::Command, time::timeout};
+
+    let fixture = ServerConfigFixture::new("reader-retirement-failure");
+    let directory = tempfile::tempdir().unwrap();
+    let database_url = format!(
+        "sqlite://{}?mode=rwc",
+        directory.path().join("reader.sqlite").display(),
+    );
+    let listeners = support::ServerListeners::reserve();
+    let api = listeners.api_address();
+    let health = listeners.health_address().port();
+    fixture.write(
+        "server.toml",
+        &format!("listen = '{api}'\nhealth_port = {health}\n"),
+    );
+    drop(listeners);
+
+    let command = || {
+        let mut command = Command::from(fixture.azami());
+        command.env("AZAMI_DATABASE_URL", &database_url).args([
+            "--json",
+            "server",
+            "--config",
+            "server.toml",
+        ]);
+        command
+    };
+    let child = command()
+        .arg("start")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    timeout(Duration::from_secs(8), async {
+        let storage = loop {
+            let check = command().arg("check-ready").output().await.unwrap();
+            if check.status.success() {
+                break azami_storage::Storage::connect(&database_url)
+                    .await
+                    .unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        azami_storage::test_fixtures::expire_reader_and_reject_retirement(&storage)
+            .await
+            .unwrap();
+    })
+    .await
+    .expect("the disposable server should be ready before installing the fault");
+
+    let output = timeout(Duration::from_secs(15), child.wait_with_output())
+        .await
+        .expect("reader renewal and retirement should finish within the fixture deadline")
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let records: Vec<serde_json::Value> = stdout
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("structured server log"))
+        .collect();
+    let event_position = |event| {
+        records
+            .iter()
+            .position(|record| record["fields"]["event"] == event)
+            .unwrap_or_else(|| panic!("missing {event}: {stdout}"))
+    };
+    assert!(
+        event_position("ledger_reader_renewal_failed")
+            < event_position("server_shutdown_cleanup_failed")
+    );
+    assert_eq!(
+        records[event_position("ledger_reader_renewal_failed")]["fields"]["code"],
+        "ledger_reader_lease_expired"
+    );
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    let report: serde_json::Value = serde_json::from_str(stderr.lines().last().unwrap()).unwrap();
+    assert_eq!(report["code"], "ledger_reader_lease_expired", "{stderr}");
+    assert_eq!(report["cause"], "rollback", "{stderr}");
+    assert_eq!(report["exit_code"], 1, "{stderr}");
+    assert_eq!(report["retry_safe"], false, "{stderr}");
+}
+
 #[test]
 fn readiness_distinguishes_startup_from_an_unavailable_ledger() {
     use std::io::{BufRead as _, BufReader, Write as _};
@@ -1047,12 +1134,28 @@ fn readiness_distinguishes_startup_from_an_unavailable_ledger() {
         16,
         "azami server check-ready --config 'fixture'\\''s server.toml'",
     );
-    for ((header, code, exit, next), by_flag) in [
-        (starting, true),
-        (starting, false),
+    for ((header, code, exit, next), by_flag, cause) in [
+        (starting, true, None),
+        (starting, false, None),
         (
-            ("", "readiness_check_failed", 4, "azami server --help"),
+            (
+                "Azami-Readiness-Reason: unknown\r\n",
+                "readiness_check_failed",
+                4,
+                starting.3,
+            ),
             false,
+            None,
+        ),
+        (
+            (
+                "Azami-Readiness-Reason: ledger_probe_failed\r\n",
+                "readiness_check_failed",
+                4,
+                starting.3,
+            ),
+            false,
+            Some("ledger_probe_failed"),
         ),
     ] {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1060,6 +1163,10 @@ fn readiness_distinguishes_startup_from_an_unavailable_ledger() {
             config,
             &format!("health_port = {}\n", listener.local_addr().unwrap().port()),
         );
+        let health_port = listener.local_addr().unwrap().port();
+        if cause.is_some() {
+            fixture.write(config, "health_port = 1\n");
+        }
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             stream
@@ -1090,10 +1197,18 @@ fn readiness_distinguishes_startup_from_an_unavailable_ledger() {
         } else {
             command.env("AZAMI_CONFIG", config);
         }
+        if cause.is_some() {
+            command.env("AZAMI_HEALTH_PORT", health_port.to_string());
+        }
         let output = command.output().unwrap();
         assert_eq!(output.status.code(), Some(exit), "{output:?}");
         server.join().unwrap();
         let failure = std::str::from_utf8(&output.stderr).unwrap();
+        let diagnostic: serde_json::Value = serde_json::from_str(failure).unwrap();
+        assert_eq!(
+            diagnostic.get("cause").and_then(serde_json::Value::as_str),
+            cause
+        );
         for field in [
             format!(r#""code":{code:?}"#),
             format!(r#""exit_code":{exit}"#),
@@ -1128,7 +1243,7 @@ fn readiness_probe_failure_is_retry_safe() {
         &output.stderr,
         "readiness_check_failed",
         true,
-        "azami server --help",
+        "azami server check-ready",
     );
 }
 
@@ -3634,9 +3749,15 @@ mod worker_connection {
             )
             .await
             .unwrap();
+        let before_add_replay = source_history().await;
         let replay_add = invoke_seated("lead-pane", &add_args).await.unwrap();
         assert!(replay_add.status.success(), "{replay_add:?}");
         assert_eq!(replay_add.stdout, added.stdout);
+        assert_eq!(
+            before_add_replay,
+            source_history().await,
+            "member-add replay must not append seats or any source Run event"
+        );
         let mut changed_add = add_args;
         changed_add[3] = "helper-1@other-label";
         let changed = invoke_seated("lead-pane", &changed_add).await.unwrap();
@@ -4698,6 +4819,34 @@ mod worker_connection {
             .split([',', '}'])
             .next()
             .unwrap();
+        // Force the race: an older notice advances after the cursor, before this
+        // cancellation. It must not be mistaken for the cancellation entry.
+        let older_notice = source_history()
+            .await
+            .into_iter()
+            .find_map(|row| match row.entry.event.transition {
+                azami_formation::RunTransition::RegisterCancellationNotice {
+                    delivery,
+                    task,
+                    ..
+                } if task.0 == "task:assign-input-fixture" => Some(delivery.0),
+                _ => None,
+            })
+            .unwrap();
+        let older_receipt = worker
+            .record_delivery_receipt(RecordDeliveryReceiptRequest {
+                command_id: "inbox-older-notice-receipt".into(),
+                receipt: DeliveryReceipt {
+                    delivery_id: older_notice,
+                    stage: ReceiptStage::Received.into(),
+                    source: ReceiptSource::Worker.into(),
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
         let canceled = invoke("lead-pane", &cancel_args, None).await.unwrap();
         assert!(canceled.status.success(), "{canceled:?}");
         let replay = invoke("lead-pane", &cancel_args, None).await.unwrap();
@@ -4732,26 +4881,83 @@ mod worker_connection {
         assert!(inbox.status.success(), "{inbox:?}");
         let inbox = String::from_utf8(inbox.stdout).unwrap();
         let inbox_json: serde_json::Value = serde_json::from_str(&inbox).unwrap();
-        let entries = inbox_json["result"]["contexts"][0]["result"]["entries"]
-            .as_array()
-            .unwrap();
-        // A notice for the previously canceled Task may arrive after this
-        // cursor. Check both events for the current Task independently.
-        let (current, concurrent): (Vec<_>, Vec<_>) = entries
-            .iter()
-            .partition(|entry| entry["task_id"] == "task:assign-cancel-fixture");
-        assert!(concurrent.iter().all(|entry| entry["task_id"] == "task:assign-input-fixture"
-            && entry["kind"] == 23), "{inbox}");
-        assert_eq!(current.len(), 2, "{inbox}");
-        assert_eq!(current[0]["kind"], 21, "{inbox}");
-        assert_eq!(current[1]["kind"], 23, "{inbox}");
-        let cancellation_sequence = current[0]["sequence"].as_u64().unwrap();
+        let contexts = inbox_json["result"]["contexts"].as_array().unwrap();
+        assert_eq!(contexts.len(), 1, "{inbox}");
+        assert_eq!(contexts[0]["actor"]["team_id"], run);
+        assert_eq!(contexts[0]["actor"]["member_id"], "reviewer");
+        let result = &contexts[0]["result"];
+        let entries = result["entries"].as_array().unwrap();
+        assert!(result["next_after"].is_null(), "fixture must fit one page");
+        let history = source_history().await;
+        let mut previous = cursor.parse::<i64>().unwrap();
+        let mut cancellation_sequence = None;
+        let mut registration_seen = false;
+        let mut older_receipt_seen = false;
+        for entry in entries {
+            use azami_formation::RunTransition;
+            let sequence = entry["sequence"].as_i64().unwrap();
+            assert!(sequence > previous, "cursor/order/uniqueness: {entry}");
+            previous = sequence;
+            let row = history.iter().find(|row| row.sequence == sequence).unwrap();
+            if let RunTransition::CancelTask { task, reason } = &row.entry.event.transition {
+                assert_eq!(task.0, "task:assign-cancel-fixture");
+                assert_eq!(reason, "No further work is needed");
+                assert_eq!(entry["kind"], 21);
+                assert_eq!(
+                    entry["task_cancellation"],
+                    serde_json::from_str::<serde_json::Value>(cancellation).unwrap()
+                );
+                assert!(
+                    cancellation_sequence.replace(sequence).is_none(),
+                    "duplicate cancellation"
+                );
+                continue;
+            }
+            let delivery = match &row.entry.event.transition {
+                RunTransition::RegisterCancellationNotice { delivery, .. } => {
+                    assert_eq!(delivery.0, "delivery:cancel:cancel-fixture");
+                    assert!(!registration_seen, "duplicate notice registration");
+                    registration_seen = true;
+                    delivery
+                }
+                RunTransition::ReserveFencedDeliveryOffer { delivery, .. }
+                | RunTransition::AdmitDeliveryInput { delivery, .. }
+                | RunTransition::DeferDelivery { delivery, .. }
+                | RunTransition::ConfirmDeliveryNoInput { delivery, .. }
+                | RunTransition::RecordDeliveryReceipt { delivery, .. } => delivery,
+                _ => panic!("unexpected inbox event: {row:?}"),
+            };
+            let (task, member) = history
+                .iter()
+                .find_map(|row| match &row.entry.event.transition {
+                    RunTransition::RegisterCancellationNotice {
+                        delivery: id,
+                        task,
+                        member,
+                        ..
+                    } if id == delivery => Some((task, member)),
+                    _ => None,
+                })
+                .expect("only registered cancellation notices may progress");
+            assert_eq!(entry["kind"], 23);
+            assert_eq!(entry["task_id"], task.0);
+            assert_eq!(member.0, "reviewer");
+            assert_eq!(entry["cancellation_notices"].as_array().unwrap().len(), 1);
+            let notice = &entry["cancellation_notices"][0];
+            assert_eq!(notice["delivery_id"], delivery.0);
+            assert_eq!(notice["task_id"], task.0);
+            assert_eq!(notice["member_id"], member.0);
+            older_receipt_seen |= row.entry.event_id == older_receipt;
+        }
         assert!(
-            cancellation_sequence > cursor.parse::<u64>().unwrap(),
-            "{inbox}"
+            registration_seen,
+            "missing cancellation notice registration"
         );
-        let cancellation_json: serde_json::Value = serde_json::from_str(cancellation).unwrap();
-        assert_eq!(current[0]["task_cancellation"], cancellation_json);
+        assert!(
+            older_receipt_seen,
+            "fixture must expose the interleaved older notice"
+        );
+        let cancellation_sequence = cancellation_sequence.expect("missing cancellation");
         let terminal = invoke_with_format("review-pane", &["--lang", "ja"], &inbox_args, None)
             .await
             .unwrap();

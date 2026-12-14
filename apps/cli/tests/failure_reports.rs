@@ -31,7 +31,10 @@ fn failure_kinds_have_stable_reports() {
             1,
         ),
         (
-            Failure::ReadinessCheckFailed,
+            Failure::ReadinessCheckFailed {
+                cause: None,
+                retry_command: "azami server --help".into(),
+            },
             "readiness_check_failed",
             true,
             "azami server --help",

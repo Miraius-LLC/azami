@@ -129,3 +129,36 @@ Focused current and legacy-member CLI contract tests: two passed. The same
 fixture remains used by the ignored disposable PostgreSQL variant, which was
 not executed locally. `mise run check` ran once and exited 0: 781 passed,
 37 skipped; subsequent doc tests also passed. No full-check retry was used.
+
+## Inbox cursor race correction
+
+The CI failure at `f153dab` exposed a second live-status assumption: a cursor
+read could include cancellation registration plus any later notice progress,
+including progress of an older canceled Task. The fixture no longer requires
+exactly two inbox entries or assumes the first entry is the new cancellation.
+Instead, it requires exactly one matching cancellation and registration, strict
+sequence ordering/uniqueness after the cursor, and verifies every additional
+entry against the persisted Event and its registered notice Task, recipient and
+Delivery. Unrelated lifecycle or ordinary-work Events fail the comparison.
+A missing cancellation, missing registration, duplicate registration or unknown
+extra Event cannot pass by increasing an expected count.
+
+An older notice Receipt is explicitly committed after the cursor and before the
+new cancellation, and its presence in the result is required. This deterministically
+exercises both the extra-entry and displaced-first-entry cases without timing,
+waiting or retrying. The legacy member-add replay now also requires exact source
+ledger equality, in addition to identical returned member IDs, command results,
+seating revision and six seated roles. That phase has no Tasks or notices, so
+any duplicate seat or other Event is rejected directly.
+
+Related assertions were inspected in CLI smoke tests and application Run command
+tests. Source Run wait/history/follow-on comparisons already distinguish notice
+progress. Seating-only full-status comparisons and member-add count/Delivery
+assertions run before Task creation. Exact command-replay results are historical,
+not live status. Application inbox count fixtures have no connected Worker or
+dispatch scanner. No further live inbox-total assertion was found in CLI tests.
+
+Verification: both focused CLI contracts passed. `mise run check` ran once
+and exited 0 (793 passed, 37 skipped; doc tests passed). No retry or timeout
+increase was used. Real agents and disposable PostgreSQL were not exercised
+by this correction.

@@ -308,7 +308,10 @@ fn catalogs_require_the_messages_used_by_cli_failures() {
             stage: "commit",
             retry_command: None,
         },
-        Failure::ReadinessCheckFailed,
+        Failure::ReadinessCheckFailed {
+            cause: None,
+            retry_command: "azami server --help".into(),
+        },
         Failure::ReadinessStarting {
             retry_command: "azami server check-ready".into(),
         },

@@ -1,6 +1,7 @@
 //! Central server for the Formation ledger and its client API.
 
 pub use azami_formation as formation;
+pub use azami_storage::ReaderRenewalFailure;
 pub use azami_storage::{ConnectionFailure, MigrationRemediation, StorageError};
 
 mod config;
@@ -191,14 +192,24 @@ async fn renew_ledger_reader(reader: &LedgerReaderLease) -> io::Result<()> {
     loop {
         tokio::time::sleep(reader.renewal_interval()).await;
         let started = Instant::now();
-        let result = reader.renew().await;
+        if let Err(failure) = reader.renew_with_evidence().await {
+            tracing::error!(
+                event = "ledger_reader_renewal_failed",
+                code = failure.code(),
+                stage = failure.stage.code(),
+                elapsed_ms = failure.elapsed.as_secs_f64() * 1_000.0,
+                budget_ms = failure.budget.map(|budget| budget.as_secs_f64() * 1_000.0),
+                transaction_error = failure.transaction_error,
+                "Ledger reader renewal failed"
+            );
+            return Err(io::Error::other(failure));
+        }
         tracing::debug!(
             backend = ?reader.backend(),
             elapsed_ms = started.elapsed().as_secs_f64() * 1_000.0,
-            outcome = if result.is_ok() { "renewed" } else { "failed" },
+            outcome = "renewed",
             "Ledger reader renewal"
         );
-        result.map_err(io::Error::other)?;
     }
 }
 
@@ -215,6 +226,7 @@ async fn purge_expired_reports(storage: &Storage) -> ! {
 }
 
 const READINESS_PHASE_HEADER: &str = "azami-readiness";
+const READINESS_REASON_HEADER: &str = "azami-readiness-reason";
 const STARTING_PHASE: &str = "starting";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -265,35 +277,42 @@ where
             "/readyz",
             get(
                 move |State(phase): State<watch::Receiver<ServerPhase>>| async move {
-                    match *phase.borrow() {
-                        ServerPhase::Starting => {
-                            return (
-                                StatusCode::SERVICE_UNAVAILABLE,
-                                [(READINESS_PHASE_HEADER, STARTING_PHASE)],
-                            )
-                                .into_response();
-                        }
-                        ServerPhase::Draining => {
-                            return StatusCode::SERVICE_UNAVAILABLE.into_response();
-                        }
-                        ServerPhase::Ready => {}
-                    }
-                    if !reader_is_current() {
-                        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-                    }
-                    let reachable = timeout(LEDGER_PROBE_BUDGET, ledger_reachable())
-                        .await
-                        .unwrap_or(false);
-                    ledger_metrics.record_ledger_check(reachable);
-                    let status = if reachable
-                        && reader_is_current()
-                        && *phase.borrow() == ServerPhase::Ready
-                    {
-                        StatusCode::OK
-                    } else {
-                        StatusCode::SERVICE_UNAVAILABLE
+                    let unavailable = |reason: ReadinessReason| {
+                        (
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            [(READINESS_REASON_HEADER, reason.code())],
+                        )
+                            .into_response()
                     };
-                    status.into_response()
+                    let unavailable_reason = || {
+                        if !reader_is_current() {
+                            Some(ReadinessReason::LeaseExpired)
+                        } else if *phase.borrow() == ServerPhase::Draining {
+                            Some(ReadinessReason::Draining)
+                        } else {
+                            None
+                        }
+                    };
+                    if *phase.borrow() == ServerPhase::Starting {
+                        return (
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            [(READINESS_PHASE_HEADER, STARTING_PHASE)],
+                        )
+                            .into_response();
+                    }
+                    if let Some(reason) = unavailable_reason() {
+                        return unavailable(reason);
+                    }
+                    let reachable = timeout(LEDGER_PROBE_BUDGET, ledger_reachable()).await;
+                    ledger_metrics.record_ledger_check(matches!(reachable, Ok(true)));
+                    if let Some(reason) = unavailable_reason() {
+                        return unavailable(reason);
+                    }
+                    match reachable {
+                        Ok(true) => StatusCode::OK.into_response(),
+                        Ok(false) => unavailable(ReadinessReason::ProbeFailed),
+                        Err(_) => unavailable(ReadinessReason::ProbeTimeout),
+                    }
                 },
             ),
         )
@@ -311,6 +330,38 @@ pub enum ReadinessStatus {
     Starting,
 }
 
+/// An allowlisted reason reported by the loopback readiness listener.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadinessReason {
+    LeaseExpired,
+    ProbeTimeout,
+    ProbeFailed,
+    Draining,
+}
+
+impl ReadinessReason {
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::LeaseExpired => "ledger_reader_lease_expired",
+            Self::ProbeTimeout => "ledger_probe_timeout",
+            Self::ProbeFailed => "ledger_probe_failed",
+            Self::Draining => "draining",
+        }
+    }
+
+    fn from_header(header: &axum::http::HeaderValue) -> Option<Self> {
+        [
+            Self::LeaseExpired,
+            Self::ProbeTimeout,
+            Self::ProbeFailed,
+            Self::Draining,
+        ]
+        .into_iter()
+        .find(|reason| header == reason.code())
+    }
+}
+
 /// Failures while probing the server's local readiness endpoint.
 #[derive(Debug, thiserror::Error)]
 pub enum ReadinessError {
@@ -320,6 +371,8 @@ pub enum ReadinessError {
     Transport(#[source] reqwest::Error),
     #[error("The server is not ready")]
     UnexpectedStatus(StatusCode),
+    #[error("The server is not ready ({})", .0.code())]
+    Reported(ReadinessReason),
 }
 
 /// Check readiness through the same effective loopback endpoint as the service.
@@ -352,6 +405,14 @@ async fn probe_readiness(
         {
             Ok(ReadinessStatus::Starting)
         }
+        StatusCode::SERVICE_UNAVAILABLE => Err(response
+            .headers()
+            .get(READINESS_REASON_HEADER)
+            .and_then(ReadinessReason::from_header)
+            .map_or(
+                ReadinessError::UnexpectedStatus(StatusCode::SERVICE_UNAVAILABLE),
+                ReadinessError::Reported,
+            )),
         status => Err(ReadinessError::UnexpectedStatus(status)),
     }
 }
@@ -627,30 +688,56 @@ async fn serve_inner(
         };
         (signal_result, drained, drain_started)
     }; // Drop any in-flight renewal before retiring the reader.
-    match drained {
-        Ok(result) => {
-            result?;
-            let retirement_started = Instant::now();
-            timeout(LEDGER_PROBE_BUDGET, reader.retire())
-                .await
-                .map_err(io::Error::other)?
-                .map_err(io::Error::other)?;
-            tracing::info!(
-                event = "server_reader_retired",
-                elapsed_ms = drain_started.elapsed().as_millis(),
-                retirement_ms = retirement_started.elapsed().as_millis(),
-                "Ledger reader retired"
-            );
+    let cleanup = async {
+        match drained {
+            Ok(result) => {
+                result?;
+                let retirement_started = Instant::now();
+                timeout(LEDGER_PROBE_BUDGET, reader.retire())
+                    .await
+                    .map_err(io::Error::other)?
+                    .map_err(io::Error::other)?;
+                tracing::info!(
+                    event = "server_reader_retired",
+                    elapsed_ms = drain_started.elapsed().as_millis(),
+                    retirement_ms = retirement_started.elapsed().as_millis(),
+                    "Ledger reader retired"
+                );
+            }
+            Err(_) => tracing::warn!("Shutdown deadline reached"),
         }
-        Err(_) => tracing::warn!("Shutdown deadline reached"),
+        Ok(())
     }
-    signal_result
+    .await;
+    shutdown_result(signal_result, cleanup)
+}
+
+fn shutdown_result(initiating: io::Result<()>, cleanup: io::Result<()>) -> io::Result<()> {
+    if let Err(error) = initiating {
+        if let Err(cleanup_error) = cleanup {
+            tracing::warn!(event = "server_shutdown_cleanup_failed", %cleanup_error,
+                "Server shutdown cleanup failed");
+        }
+        return Err(error);
+    }
+    cleanup
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn shutdown_keeps_the_initiating_error_through_failed_cleanup() {
+        let result = shutdown_result(
+            Err(io::Error::other("renewal failed")),
+            Err(io::Error::other("retirement failed")),
+        );
+        assert_eq!(result.unwrap_err().to_string(), "renewal failed");
+        assert!(shutdown_result(Ok(()), Ok(())).is_ok());
+        assert!(shutdown_result(Ok(()), Err(io::Error::other("retirement failed"))).is_err());
+    }
 
     #[tokio::test]
     async fn ledger_reader_timeout_explains_the_wait_and_retry_condition() {
@@ -836,6 +923,13 @@ mod tests {
             assert_eq!(live.status(), StatusCode::OK);
             assert_eq!(ready.status(), expected);
             assert!(!ready.headers().contains_key("azami-readiness"));
+            assert_eq!(
+                ready
+                    .headers()
+                    .get(READINESS_REASON_HEADER)
+                    .map(|value| value.to_str().unwrap()),
+                (!is_reachable).then_some("ledger_probe_failed")
+            );
         }
         let scrape = || client.get(format!("{base}/metrics"));
         for _ in 0..2 {
@@ -860,6 +954,7 @@ mod tests {
         let draining = client.get(format!("{base}/readyz")).send().await.unwrap();
         assert_eq!(draining.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert!(!draining.headers().contains_key("azami-readiness"));
+        assert_eq!(draining.headers()[READINESS_REASON_HEADER], "draining");
         assert_eq!(probe_calls.load(Ordering::Relaxed), 3);
         task.abort();
     }
@@ -873,7 +968,7 @@ mod tests {
         );
         let reader = Arc::new(storage.register_ledger_reader().await.unwrap());
         let ledger = Arc::new(OnceLock::from((Arc::clone(&storage), Arc::clone(&reader))));
-        let (_phase, probe_phase) = watch::channel(ServerPhase::Ready);
+        let (phase, probe_phase) = watch::channel(ServerPhase::Ready);
         let (base, task) = start_router(ledger_probes(probe_phase, ledger)).await;
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let ready = || client.get(format!("{base}/readyz")).send();
@@ -881,9 +976,12 @@ mod tests {
 
         reader.retire().await.unwrap();
         assert!(storage.is_reachable().await);
+        phase.send_replace(ServerPhase::Draining);
+        let response = ready().await.unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(
-            ready().await.unwrap().status(),
-            StatusCode::SERVICE_UNAVAILABLE
+            response.headers()[READINESS_REASON_HEADER],
+            "ledger_reader_lease_expired"
         );
         task.abort();
     }
@@ -907,6 +1005,10 @@ mod tests {
             .unwrap();
         let response = client.get(format!("{base}/readyz")).send().await.unwrap();
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            response.headers()[READINESS_REASON_HEADER],
+            "ledger_probe_timeout"
+        );
         let metrics = client
             .get(format!("{base}/metrics"))
             .send()

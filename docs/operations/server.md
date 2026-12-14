@@ -98,9 +98,45 @@ responsiveness independently of the Ledger. If the probe reports
 `readiness_starting` or another failure, use the
 [CLI recovery guidance](../conventions/cli.md#failure-codes-and-recovery).
 
+A fatal renewal logs one `ledger_reader_renewal_failed` event with a failure
+code, the last observed stage, and the elapsed time and starting budget when
+known. A wait at `commit` identifies this renewal's last stage. It does not
+establish that the database committed or that a nearby slow SQL warning came
+from the renewal. A failed transaction body can instead stall at `rollback`.
+The server process exits with status 1 for fatal renewal failures.
+
+For a container, check the Docker daemon that ran the affected container. Use
+its ID and the time window from the shutdown log:
+
+```sh
+docker events --since '2026-12-14T07:09:40Z' --until '2026-12-14T07:10:00Z' \
+  --filter type=container --filter container=CONTAINER_ID --filter event=die
+```
+
+Match the timestamp and read the event's `exitCode`. If the matching event or
+exit code is missing, the container exit status is unknown. The current state
+of a restarted container only describes the current run.
+See [Docker's event reference](https://docs.docker.com/reference/cli/docker/system/events/).
+
+Run `check-ready` in the target server's loopback environment with its effective
+configuration. `AZAMI_HEALTH_PORT` overrides the file's `health_port`. For
+example, with the container's server configured to listen on health port 17421:
+
+```sh
+docker exec -e AZAMI_HEALTH_PORT=17421 CONTAINER_ID \
+  azami server check-ready --config /run/azami/server.toml
+```
+
+A successful probe confirms the current lease and database response. If the
+listener has already closed, inspect the server log for the shutdown reason.
+
 After a replacement, check that the Worker has reconnected and that
 the intended panes have current observations before assigning new work.
-Use `azami --json pane list` from the Operator terminal.
+A running process in `azami worker status` does not establish connectivity.
+Use its log guidance to find `worker_reconnected` after
+`worker_connection_lost` for the same process and incident. Then use
+`azami --json pane list` from the Operator terminal to check current
+observations. Check Delivery evidence separately for any work in flight.
 
 ### Start with PostgreSQL
 
