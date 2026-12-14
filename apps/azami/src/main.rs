@@ -224,6 +224,20 @@ async fn run(
     language: Language,
     language_option: Option<OsString>,
 ) -> Result<(), Failure> {
+    command = match command {
+        Command::Task(TaskCommand::List(args)) => {
+            return run_scoped_read(Some(args), None, json, language).await;
+        }
+        Command::Run {
+            action:
+                azami_cli::RunSubcommand::Status {
+                    run,
+                    operator: false,
+                    ..
+                },
+        } => return run_scoped_read(None, run, json, language).await,
+        command => command,
+    };
     let mut binding = None;
     let actor = match &mut command {
         Command::Task(TaskCommand::Create(args)) => Some(&mut args.actor),
@@ -259,7 +273,35 @@ async fn run(
         }
         _ => {}
     }
-    let operator_mode = selected.is_none()
+    let inferred = match &mut command {
+        Command::Task(TaskCommand::Write(args)) if args.task.is_empty() => {
+            Some((&args.actor, &mut args.task))
+        }
+        Command::Task(TaskCommand::Reports(args)) if args.task.is_empty() => {
+            Some((&args.actor, &mut args.task))
+        }
+        _ => None,
+    };
+    if let Some((actor, task)) = inferred {
+        let client = configured_member_client(actor, &mut binding)
+            .await
+            .map_err(|error| error.for_member(actor))?;
+        let status = client
+            .read_run_status(azami_client::ReadRunStatusRequest {
+                run_id: actor.run.clone(),
+                ..Default::default()
+            })
+            .await
+            .map_err(|error| Failure::MemberConnection(error).for_member(actor))?;
+        *task = azami_cli::task_selection::held_task(&status, &actor.run, &actor.as_member)
+            .map_err(|error| error.for_member(actor))?;
+    }
+    let operator_mode = !matches!(
+        &command,
+        Command::Run {
+            action: azami_cli::RunSubcommand::List(_)
+        }
+    ) && selected.is_none()
         && matches!(
             &command,
             Command::Run { .. } | Command::Task(TaskCommand::Cancel(_))
@@ -364,19 +406,28 @@ async fn run_command(
 ) -> Result<(), Failure> {
     match command {
         Command::Member(azami_cli::member_current::MemberCommand::Current(args)) => {
-            if args.operator
-                || args
-                    .member
-                    .as_deref()
-                    .is_some_and(|target| target != "self")
-            {
-                return Err(Failure::InvalidArguments);
-            }
-            let mut seats = configured_member_seats().await?;
-            if let Some(team) = args.team {
-                seats.retain(|seat| seat.run_id == team);
-            }
-            azami_cli::member_current::write_current(seats, &mut *output, json, language)
+            write_member_contexts(
+                args.team.as_deref(),
+                Some(args.member.as_deref().unwrap_or("self")),
+                args.operator,
+                args.equivalent.as_deref(),
+                &mut *output,
+                json,
+                language,
+            )
+            .await
+        }
+        Command::Member(azami_cli::member_current::MemberCommand::List(args)) => {
+            write_member_contexts(
+                args.team.as_deref(),
+                None,
+                args.operator,
+                None,
+                &mut *output,
+                json,
+                language,
+            )
+            .await
         }
         Command::Task(TaskCommand::Wait(args)) => {
             run_task_wait(args, json, language, output, binding).await
@@ -479,6 +530,45 @@ async fn run_command(
         Command::Pane {
             action: azami_cli::PaneCommand::List { machine, operator },
         } => write_pane_contexts(machine.as_deref(), operator, &mut *output, json, language).await,
+        Command::Run {
+            action: azami_cli::RunSubcommand::List(args),
+        } => {
+            if args.operator {
+                let client = configured_operator_client().map_err(Failure::for_operator)?;
+                azami_cli::team_directory::write(
+                    &client,
+                    args,
+                    &mut *output,
+                    json,
+                    serde_json::json!({"mode":"operator"}),
+                )
+                .await
+                .map_err(Failure::for_operator)
+            } else {
+                let mut seats = configured_member_seats_with_binding(&mut binding).await?;
+                seats.sort_by(|a, b| (&a.run_id, &a.member_id).cmp(&(&b.run_id, &b.member_id)));
+                let anchor = seats.first().ok_or(Failure::MemberSelection(
+                    azami_cli::member_selection::SelectionError::NoMatch,
+                ))?;
+                let actor = MemberArgs {
+                    run: anchor.run_id.clone(),
+                    as_member: anchor.member_id.clone(),
+                };
+                let client = configured_member_client(&actor, &mut binding)
+                    .await
+                    .map_err(|error| error.for_member(&actor))?;
+                let contexts:Vec<_> = seats.iter().map(|seat|serde_json::json!({"team_id":seat.run_id,"member_id":seat.member_id})).collect();
+                azami_cli::team_directory::write(
+                    &client,
+                    args,
+                    &mut *output,
+                    json,
+                    serde_json::json!({"mode":"member","contexts":contexts}),
+                )
+                .await
+                .map_err(|error| error.for_member(&actor))
+            }
+        }
         Command::Run { action } => {
             let client = if let Some(actor) = action.member_actor() {
                 configured_member_client(&actor, &mut binding).await?
@@ -573,6 +663,183 @@ async fn run_command(
             action: azami_cli::HooksCommand::Uninstall,
         } => write_hook_settings_result(azami_cli::uninstall_agent_hooks()?, json, language),
         Command::HookReceipt => Ok(()),
+    }
+}
+
+async fn run_scoped_read(
+    inbox: Option<azami_cli::InboxArgs>,
+    team: Option<String>,
+    json: bool,
+    language: Language,
+) -> Result<(), Failure> {
+    let team = inbox
+        .as_ref()
+        .map(|args| args.actor.run.as_str())
+        .filter(|id| !id.is_empty())
+        .or(team.as_deref());
+    let mut binding = None;
+    let mut seats = configured_member_seats_with_binding(&mut binding).await?;
+    seats.retain(|seat| team.is_none_or(|id| seat.run_id == id));
+    seats.sort_by(|a, b| (&a.run_id, &a.member_id).cmp(&(&b.run_id, &b.member_id)));
+    if seats.is_empty() {
+        return Err(Failure::MemberSelection(
+            azami_cli::member_selection::SelectionError::NoMatch,
+        ));
+    }
+    let mut values = Vec::new();
+    let mut terminal = Vec::new();
+    for seat in seats {
+        let actor = MemberArgs {
+            run: seat.run_id,
+            as_member: seat.member_id,
+        };
+        let client = configured_member_client(&actor, &mut binding)
+            .await
+            .map_err(|error| error.for_member(&actor))?;
+        let mut bytes = Vec::new();
+        if let Some(args) = &inbox {
+            let mut args = args.clone();
+            args.actor = actor.clone();
+            args.execute(&client, &mut bytes, json, language)
+                .await
+                .map_err(|error| error.for_member(&actor))?;
+        } else {
+            write_member_status(&client, actor.clone(), &mut bytes, json, language)
+                .await
+                .map_err(|error| error.for_member(&actor))?;
+        }
+        if json {
+            let mut value: serde_json::Value = serde_json::from_slice(&bytes)
+                .map_err(|error| Failure::OutputFailed(io::Error::other(error)))?;
+            value["actor"] = serde_json::json!({"mode":"member","team_id":actor.run,"member_id":actor.as_member});
+            values.push(value);
+        } else {
+            writeln!(
+                terminal,
+                "Member: {} | Team: {}",
+                actor.as_member.escape_debug(),
+                actor.run.escape_debug()
+            )
+            .map_err(Failure::OutputFailed)?;
+            terminal.extend(bytes);
+        }
+    }
+    if json {
+        serde_json::to_writer(
+            io::stdout().lock(),
+            &serde_json::json!({"result":{"contexts":values}}),
+        )
+        .map_err(|error| Failure::OutputFailed(io::Error::other(error)))
+    } else {
+        io::stdout()
+            .lock()
+            .write_all(&terminal)
+            .map_err(Failure::OutputFailed)
+    }
+}
+
+async fn write_member_contexts(
+    team: Option<&str>,
+    target: Option<&str>,
+    operator: bool,
+    equivalent: Option<&str>,
+    output: &mut dyn io::Write,
+    json: bool,
+    language: Language,
+) -> Result<(), Failure> {
+    let mut binding = None;
+    let contexts = if operator {
+        vec![MemberArgs {
+            run: team.ok_or(Failure::InvalidArguments)?.into(),
+            as_member: String::new(),
+        }]
+    } else {
+        let mut seats = configured_member_seats_with_binding(&mut binding).await?;
+        seats.retain(|seat| team.is_none_or(|id| seat.run_id == id));
+        seats.sort_by(|a, b| (&a.run_id, &a.member_id).cmp(&(&b.run_id, &b.member_id)));
+        if seats.is_empty() {
+            if team.is_none() && target == Some("self") {
+                return azami_cli::member_current::write_current(seats, output, json, language);
+            }
+            return Err(Failure::MemberSelection(
+                azami_cli::member_selection::SelectionError::NoMatch,
+            ));
+        }
+        seats
+            .into_iter()
+            .map(|seat| MemberArgs {
+                run: seat.run_id,
+                as_member: seat.member_id,
+            })
+            .collect()
+    };
+    let mut values = Vec::new();
+    let mut terminal = Vec::new();
+    for actor in contexts {
+        let classify = |error: Failure| {
+            if operator {
+                error.for_operator()
+            } else {
+                error.for_member(&actor)
+            }
+        };
+        let client = if operator {
+            configured_operator_client()
+        } else {
+            configured_member_client(&actor, &mut binding).await
+        }
+        .map_err(classify)?;
+        let status = client
+            .read_run_status(azami_client::ReadRunStatusRequest {
+                run_id: actor.run.clone(),
+                ..Default::default()
+            })
+            .await
+            .map_err(|error| classify(Failure::MemberConnection(error)))?;
+        if status.run_id != actor.run {
+            return Err(classify(Failure::MemberConnection(
+                ClientError::ProtocolIncompatible,
+            )));
+        }
+        let own = (!operator).then_some(actor.as_member.as_str());
+        let overview =
+            azami_cli::member_current::select_overview(&status, own, target).map_err(classify)?;
+        if let Some(other) = equivalent {
+            let other = azami_cli::member_current::select_overview(&status, own, Some(other))
+                .map_err(classify)?;
+            if overview
+                .members
+                .iter()
+                .map(|row| &row.member_id)
+                .ne(other.members.iter().map(|row| &row.member_id))
+            {
+                return Err(classify(Failure::InvalidArguments));
+            }
+        }
+        let mut bytes = Vec::new();
+        azami_cli::member_current::write_overview(
+            &overview,
+            &actor.run,
+            own,
+            &client.origin().to_string(),
+            &mut bytes,
+            json,
+            language,
+        )?;
+        if json {
+            values.push(
+                serde_json::from_slice::<serde_json::Value>(&bytes)
+                    .map_err(|error| Failure::OutputFailed(io::Error::other(error)))?,
+            );
+        } else {
+            terminal.extend(bytes);
+        }
+    }
+    if json {
+        serde_json::to_writer(output, &serde_json::json!({"result":{"contexts":values}}))
+            .map_err(|error| Failure::OutputFailed(io::Error::other(error)))
+    } else {
+        output.write_all(&terminal).map_err(Failure::OutputFailed)
     }
 }
 
@@ -934,15 +1201,6 @@ async fn configured_member_seats_with_binding(
     Err(Failure::MemberConnection(
         ClientError::MemberCredentialRejected,
     ))
-}
-
-/// Discover seats for the explicit Member identity command.
-/// The result describes a point in time and is not a Member credential.
-///
-/// # Errors
-/// Returns the existing configuration, observation or Worker connection failure.
-async fn configured_member_seats() -> Result<Vec<azami_client::DiscoveredMemberSeat>, Failure> {
-    configured_member_seats_with_binding(&mut None).await
 }
 
 #[cfg(unix)]

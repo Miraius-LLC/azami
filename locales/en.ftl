@@ -132,7 +132,7 @@ cli-delivery-pending-guidance =
     If the target is a Claude Code pane, approve the original message once while it is held. If the message is gone, the approval dialog may have expired (5 minutes by default).
     Check Receipts for this Delivery. Do not resend based on silence.
     If the outcome is still unresolved, the Operator can record the reason with azami team abandon-input after the input lease and grace period expire.
-    If work is still needed, the Assignee can read the same Task with azami inbox, do the work manually, and submit azami report.
+    If work is still needed, the Assignee can read the same Task with azami task list, do the work manually, and submit azami task write.
 cli-delivery-deferred = Delivery { $delivery } for Task { $assignment } was deferred: { cli-delivery-reason }.
 cli-delivery-check-native-route = Run { $command } to check the target pane and its binding. Check the Worker log for the route rejection.
 cli-delivery-check-observation = Check the Worker observation and the target pane with { $command }. If the observation is missing or stale, check the Worker and Herdr connection.
@@ -483,3 +483,6 @@ worker-task-cancellation = Run: { $run } | Member: { $member } | Canceled Azami 
 cli-cancellation-notice = Cancellation notice { $delivery } for { $task }: { $state }. This does not confirm that prior work stopped.
 
 cli-cancellation-worker-unsupported = This Worker does not support cancellation notices. Update the Worker for future notices. This deferred notice will not be resent automatically; inspect inbox.
+
+cli-error-task-selection-no-match = No open Task is assigned to this Member. Use azami task list and specify --task.
+cli-error-task-selection-ambiguous = Several open Tasks are assigned to this Member. Use azami task list and specify --task.

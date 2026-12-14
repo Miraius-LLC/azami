@@ -17,7 +17,9 @@ mod presentation;
 mod run_member_status;
 mod seating_target;
 pub mod skills;
+pub mod task_selection;
 pub mod task_wait;
+pub mod team_directory;
 mod worker_pairing;
 mod worker_running;
 
@@ -375,8 +377,10 @@ fn validate_command(mut command: Command) -> Result<Command, Failure> {
     }
     match &mut command {
         Command::Member(member_current::MemberCommand::Current(args)) => args.normalize()?,
+        Command::Member(member_current::MemberCommand::List(args)) => args.normalize()?,
         Command::Task(TaskCommand::Create(args)) => args.normalize_target()?,
         Command::Task(TaskCommand::Write(args)) => args.normalize_target()?,
+        Command::Task(TaskCommand::List(args)) => args.normalize_target()?,
         Command::Task(TaskCommand::Close(args)) => args.normalize_target()?,
         Command::Task(TaskCommand::Cancel(args)) => args.normalize_target()?,
         Command::Task(TaskCommand::Reports(args)) => args.normalize_target()?,
@@ -403,6 +407,39 @@ fn validate_command(mut command: Command) -> Result<Command, Failure> {
 mod tests {
     use super::*;
     use clap::{Args, CommandFactory};
+
+    #[test]
+    fn directory_and_member_reads_keep_targets_separate_from_authority() {
+        for args in [
+            vec!["azami", "team", "list"],
+            vec!["azami", "teams", "ls", "--operator"],
+            vec!["azami", "member", "show", "coordinator"],
+            vec!["azami", "member", "list", "run:a"],
+            vec!["azami", "members", "ls", "--team", "run:a", "--operator"],
+        ] {
+            assert!(
+                parse_invocation(args.into_iter().map(OsString::from).collect())
+                    .command
+                    .is_ok()
+            );
+        }
+        for args in [
+            vec!["azami", "team", "list", "--team", "run:a"],
+            vec!["azami", "team", "list", "--as-member", "lead"],
+            vec!["azami", "member", "show", "--operator"],
+            vec!["azami", "member", "list", "--operator"],
+            vec![
+                "azami", "member", "show", "member-1", "--member", "member-2",
+            ],
+            vec!["azami", "member", "list", "run:a", "--team", "run:b"],
+        ] {
+            assert!(
+                parse_invocation(args.into_iter().map(OsString::from).collect())
+                    .command
+                    .is_err()
+            );
+        }
+    }
 
     #[test]
     fn pane_inventory_has_explicit_operator_and_id_only_machine_filter() {

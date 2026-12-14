@@ -882,6 +882,8 @@ message RunMemberStatus {
   StatusReport latest_report = 5;
   StatusCancellation latest_cancellation = 6;
   MemberStatusObservation observation = 7;
+  // Absent on older servers; never infer the coordinator from role spelling/order.
+  optional bool is_coordinator = 8;
 }
 
 message MemberStatusSeat {

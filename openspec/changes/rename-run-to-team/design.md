@@ -140,6 +140,12 @@ abandon-input remain local administrative operations, not alternative agent verb
 Remove team seat and member coordinator as verbs. coordinator is a symbolic
 Member target, so `member show coordinator` equals `member show --member coordinator`.
 Likewise member show member-3 selects that Member, never the acting identity.
+Resolve coordinator from an optional is_coordinator marker on each authorized
+Member status row, derived from the recorded Formation coordinator Role. Never
+infer it from Role spelling or row order. A peer missing that marker cannot
+resolve this symbol and returns the existing unsupported-protocol failure;
+explicit Member IDs still use its available authorized overview. This is an
+additive read field, not a general-write intent or storage-contract change.
 Task list replaces inbox but preserves incoming Task notice/cancellation visibility,
 paging and unread-work guidance; do not reduce it to an open-Task-only view that
 hides cancellation. Its own-work default means held/assigned work, not authored work.

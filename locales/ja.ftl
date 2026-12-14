@@ -132,7 +132,7 @@ cli-delivery-pending-guidance =
     対象が Claude Code のペインなら、保留中に元のメッセージ1件だけを承認してください。メッセージが見当たらなければ、承認ダイアログの期限（既定は5分）が切れた可能性があります。
     この Delivery の Receipt を確認してください。応答がないことだけを根拠に再送しないでください。
     結果が未解決なら、入力リースと猶予期間の満了後に Operator が azami team abandon-input で理由を記録できます。
-    作業がまだ必要なら、Assignee は azami inbox で同じ Task を読み、手動で進めて azami report で報告できます。
+    作業がまだ必要なら、Assignee は azami task list で同じ Task を読み、手動で進めて azami task write で報告できます。
 cli-delivery-deferred = Task { $assignment } の Delivery { $delivery } は延期されました。{ cli-delivery-reason }。
 cli-delivery-check-native-route = { $command } で対象ペインと binding を確認し、Worker ログで経路が使えなかった理由を確認してください。
 cli-delivery-check-observation = { $command } で Worker の観測状況と対象ペインを確認してください。観測がないか古い場合は、Worker と Herdr の接続を確認してください。
@@ -483,3 +483,6 @@ worker-task-cancellation = Run: { $run } | メンバー: { $member } | 取り消
 cli-cancellation-notice = Task { $task } の取消通知 { $delivery }: { $state }。前の作業が停止したことを示すものではありません。
 
 cli-cancellation-worker-unsupported = この Worker は取り消し通知に対応していません。今後の通知には Worker の更新が必要です。この保留済み通知は自動再送されません。inbox を確認してください。
+
+cli-error-task-selection-no-match = 自分が持つ未完了の Task がありません。azami task list で確認し、--task を指定してください。
+cli-error-task-selection-ambiguous = 自分が持つ未完了の Task が複数あります。azami task list で確認し、--task を指定してください。

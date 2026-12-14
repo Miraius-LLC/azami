@@ -124,3 +124,63 @@ fn discovery_failures_preserve_typed_recovery_without_seat_output() {
         }
     }
 }
+
+#[test]
+fn member_targets_never_expand_authorized_rows_or_guess_coordinator_roles() {
+    use azami_client::{ClientError, ReadRunStatusResponse, RunMemberOverview, RunMemberStatus};
+    let mut status = ReadRunStatusResponse {
+        member_overview: RunMemberOverview {
+            scope: "run".into(),
+            members: vec![
+                RunMemberStatus {
+                    member_id: "member-2".into(),
+                    role_id: "coordinator".into(),
+                    is_coordinator: Some(false),
+                    ..Default::default()
+                },
+                RunMemberStatus {
+                    member_id: "member-1".into(),
+                    role_id: "lead".into(),
+                    is_coordinator: Some(true),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    };
+    let own = super::select_overview(&status, Some("member-2"), Some("self")).unwrap();
+    assert_eq!(own.members[0].member_id, "member-2");
+    let lead = super::select_overview(&status, Some("member-2"), Some("coordinator")).unwrap();
+    assert_eq!(lead.members[0].member_id, "member-1");
+    assert_eq!(
+        super::select_overview(&status, Some("member-2"), None)
+            .unwrap()
+            .members
+            .len(),
+        2
+    );
+    let overview = status.member_overview.as_option_mut().unwrap();
+    overview.scope = "self".into();
+    overview.members.truncate(1);
+    assert!(matches!(
+        super::select_overview(&status, Some("member-2"), Some("coordinator")),
+        Err(crate::Failure::MemberConnection(
+            ClientError::MemberCredentialRejected
+        ))
+    ));
+    assert!(matches!(
+        super::select_overview(&status, Some("member-2"), Some("member-1")),
+        Err(crate::Failure::MemberConnection(
+            ClientError::MemberCredentialRejected
+        ))
+    ));
+    status.member_overview.as_option_mut().unwrap().members[0].is_coordinator = None;
+    assert!(matches!(
+        super::select_overview(&status, Some("member-2"), Some("coordinator")),
+        Err(crate::Failure::MemberConnection(
+            ClientError::ProtocolIncompatible
+        ))
+    ));
+}

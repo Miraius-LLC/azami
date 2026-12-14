@@ -45,8 +45,8 @@ pub(super) fn overview(value: Option<&RunMemberOverview>, context: &Context<'_>)
         if let Some(cancel) = row.latest_cancellation.as_option() { ids.push(&cancel.task_id); }
         ids.sort_unstable(); ids.dedup();
         let prefix = format!("AZAMI_SERVER_URL={} azami", quote_shell_word(context.origin));
-        let mut commands: Vec<String> = context.member.map_or_else(Vec::new, |member| ids.iter().map(|task| format!("{prefix} task reports {} --run={} --as-member={}", quote_shell_word(task), quote_shell_word(context.run), quote_shell_word(member))).collect());
-        commands.push(format!("{prefix} {}", if context.member.is_some() { "member current" } else { "pane list" }));
+        let mut commands: Vec<String> = context.member.map_or_else(Vec::new, |_member| ids.iter().map(|task| format!("{prefix} task read {} --team={}", quote_shell_word(task), quote_shell_word(context.run))).collect());
+        commands.push(format!("{prefix} {}", if context.member.is_some() { "member show" } else { "pane list --operator" }));
         json!({
             "member_id":row.member_id,"role_id":row.role_id,
             "seat":row.seat.as_option().map(|seat| json!({"node_id":seat.node_id,"pane_id":seat.pane_id})),
@@ -240,14 +240,13 @@ pub(super) fn write(
         )?;
     }
     line(&mut output, &message(language, "guidance"), width)?;
-    if let Some(member) = context.member {
+    if context.member.is_some() {
         line(&mut output, &message(language, "template"), width)?;
         // Break only between arguments so the displayed shell example is copyable.
         for part in [
             format!("AZAMI_SERVER_URL={} \\", quote_shell_word(context.origin)),
-            "azami task reports TASK_ID \\".into(),
-            format!("  --run={} \\", quote_shell_word(context.run)),
-            format!("  --as-member={}", quote_shell_word(member)),
+            "azami task read TASK_ID \\".into(),
+            format!("  --team={}", quote_shell_word(context.run)),
         ] {
             writeln!(output, "{part}").map_err(Failure::OutputFailed)?;
         }
@@ -263,9 +262,9 @@ pub(super) fn write(
         output,
         "{}",
         if context.member.is_some() {
-            "azami member current"
+            "azami member show"
         } else {
-            "azami pane list"
+            "azami pane list --operator"
         }
     )
     .map_err(Failure::OutputFailed)
@@ -414,13 +413,12 @@ mod tests {
                     [
                         origin.as_str(),
                         "task",
-                        "reports",
+                        "read",
                         "TASK_ID",
-                        &format!("--run={run}"),
-                        "--as-member=member-1",
+                        &format!("--team={run}"),
                         origin.as_str(),
                         "member",
-                        "current"
+                        "show"
                     ]
                 );
             }
@@ -446,22 +444,20 @@ mod tests {
             assert!(!text.contains("member-2"));
         }
         let cmd = json["members"][0]["next_commands"][0].as_str().unwrap();
-        assert!(cmd.starts_with("AZAMI_SERVER_URL='http://127.0.0.1:9999' azami task reports"));
-        assert!(cmd.contains("--run='run:with'\\''quote' --as-member='member-3'"));
+        assert!(cmd.starts_with("AZAMI_SERVER_URL='http://127.0.0.1:9999' azami task read"));
+        assert!(cmd.contains("--team='run:with'\\''quote'"));
         assert!(
             crate::Cli::try_parse_from([
                 "azami",
                 "task",
-                "reports",
+                "read",
                 "task:00000000000000000000000000000003",
-                "--run",
+                "--team",
                 context.run,
-                "--as-member",
-                "member-3"
             ])
             .is_ok()
         );
-        assert!(crate::Cli::try_parse_from(["azami", "member", "current"]).is_ok());
+        assert!(crate::Cli::try_parse_from(["azami", "member", "show"]).is_ok());
         assert!(crate::Cli::try_parse_from(["azami", "pane", "list"]).is_ok());
         assert_eq!(overview(None, &context)["reason"], "unsupported");
         assert_eq!(
@@ -480,7 +476,7 @@ mod tests {
         };
         assert_eq!(
             overview(Some(&fixture), &operator)["members"][0]["next_commands"],
-            json!(["AZAMI_SERVER_URL='http://127.0.0.1:9999' azami pane list"])
+            json!(["AZAMI_SERVER_URL='http://127.0.0.1:9999' azami pane list --operator"])
         );
     }
 }

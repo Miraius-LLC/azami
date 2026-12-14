@@ -12531,6 +12531,10 @@ pub struct RunMemberStatus {
         MemberStatusObservation,
         ::buffa::Inline<MemberStatusObservation>,
     >,
+    /// Absent on older servers; never infer the coordinator from role spelling/order.
+    ///
+    /// Field 8: `is_coordinator`
+    pub is_coordinator: ::core::option::Option<bool>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -12544,6 +12548,7 @@ impl ::core::fmt::Debug for RunMemberStatus {
             .field("latest_report", &self.latest_report)
             .field("latest_cancellation", &self.latest_cancellation)
             .field("observation", &self.observation)
+            .field("is_coordinator", &self.is_coordinator)
             .finish()
     }
 }
@@ -12553,6 +12558,15 @@ impl RunMemberStatus {
     ///
     /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
     pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.RunMemberStatus";
+}
+impl RunMemberStatus {
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::is_coordinator`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_is_coordinator(mut self, value: bool) -> Self {
+        self.is_coordinator = Some(value);
+        self
+    }
 }
 ::buffa::impl_default_instance!(RunMemberStatus);
 impl ::buffa::MessageName for RunMemberStatus {
@@ -12620,6 +12634,9 @@ impl ::buffa::Message for RunMemberStatus {
                 += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                     + inner_size as u64;
         }
+        if self.is_coordinator.is_some() {
+            size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -12675,6 +12692,9 @@ impl ::buffa::Message for RunMemberStatus {
                 buf,
             );
             self.observation.write_to(__cache, buf);
+        }
+        if let Some(v) = self.is_coordinator {
+            ::buffa::types::put_bool_field(8u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -12759,6 +12779,15 @@ impl ::buffa::Message for RunMemberStatus {
                     ctx,
                 )?;
             }
+            8u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.is_coordinator = ::core::option::Option::Some(
+                    ::buffa::types::decode_bool(buf)?,
+                );
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -12774,6 +12803,7 @@ impl ::buffa::Message for RunMemberStatus {
         self.latest_report = ::buffa::MessageField::none();
         self.latest_cancellation = ::buffa::MessageField::none();
         self.observation = ::buffa::MessageField::none();
+        self.is_coordinator = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -40657,6 +40687,10 @@ pub mod __buffa {
             pub observation: ::buffa::MessageFieldView<
                 super::super::__buffa::view::MemberStatusObservationView<'a>,
             >,
+            /// Absent on older servers; never infer the coordinator from role spelling/order.
+            ///
+            /// Field 8: `is_coordinator`
+            pub is_coordinator: ::core::option::Option<bool>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for RunMemberStatusView<'a> {
@@ -40809,6 +40843,15 @@ pub mod __buffa {
                             }
                         }
                     }
+                    8u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.is_coordinator = Some(
+                            ::buffa::types::decode_bool(&mut cur)?,
+                        );
+                    }
                     4u32 => {
                         ::buffa::encoding::check_wire_type(
                             tag,
@@ -40901,6 +40944,7 @@ pub mod __buffa {
                         }
                         None => ::buffa::MessageField::none(),
                     },
+                    is_coordinator: self.is_coordinator,
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -40965,6 +41009,9 @@ pub mod __buffa {
                         += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                             + inner_size as u64;
                 }
+                if self.is_coordinator.is_some() {
+                    size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -41021,6 +41068,9 @@ pub mod __buffa {
                         buf,
                     );
                     self.observation.write_to(__cache, buf);
+                }
+                if let Some(v) = self.is_coordinator {
+                    ::buffa::types::put_bool_field(8u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -41172,6 +41222,13 @@ pub mod __buffa {
                 super::super::__buffa::view::MemberStatusObservationView<'_>,
             > {
                 &self.0.reborrow().observation
+            }
+            /// Absent on older servers; never infer the coordinator from role spelling/order.
+            ///
+            /// Field 8: `is_coordinator`
+            #[must_use]
+            pub fn is_coordinator(&self) -> ::core::option::Option<bool> {
+                self.0.reborrow().is_coordinator
             }
         }
         impl ::core::convert::From<::buffa::OwnedView<RunMemberStatusView<'static>>>

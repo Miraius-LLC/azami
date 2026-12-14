@@ -880,7 +880,7 @@ pub struct ReportArgs {
     pub actor: MemberArgs,
     /// Select the Task by its ID.
     #[arg(value_name = "TASK", default_value = "", hide_default_value = true)]
-    task: String,
+    pub task: String,
     /// Select the same target using a named option.
     #[arg(long = "task", value_name = "TASK")]
     task_option: Option<String>,
@@ -1172,7 +1172,7 @@ pub struct TaskReportsArgs {
     pub actor: MemberArgs,
     /// Select the Task by its ID.
     #[arg(value_name = "TASK", default_value = "", hide_default_value = true)]
-    task: String,
+    pub task: String,
     /// Select the same target using a named option.
     #[arg(long = "task", value_name = "TASK")]
     task_option: Option<String>,
@@ -1352,8 +1352,12 @@ fn write_recorded_command_result(
     writeln!(output, "{message}").map_err(Failure::OutputFailed)
 }
 
-#[derive(Args)]
+#[derive(Clone, Args)]
 pub struct InboxArgs {
+    #[arg(value_name = "MEMBER")]
+    member_positional: Option<String>,
+    #[arg(long)]
+    member: Option<String>,
     #[command(flatten)]
     pub actor: MemberArgs,
     /// Continue after the sequence returned by the previous page.
@@ -1362,6 +1366,16 @@ pub struct InboxArgs {
 }
 
 impl InboxArgs {
+    pub(crate) fn normalize_target(&mut self) -> Result<(), Failure> {
+        if let (Some(a), Some(b)) = (&self.member, &self.member_positional)
+            && a != b
+        {
+            return Err(Failure::InvalidArguments);
+        }
+        self.member = self.member.take().or(self.member_positional.take());
+        Ok(())
+    }
+
     pub async fn execute(
         self,
         client: &Client,
@@ -1369,6 +1383,15 @@ impl InboxArgs {
         json: bool,
         language: Language,
     ) -> Result<(), Failure> {
+        if self
+            .member
+            .as_deref()
+            .is_some_and(|target| target != "self" && target != self.actor.as_member)
+        {
+            return Err(Failure::MemberConnection(
+                ClientError::MemberCredentialRejected,
+            ));
+        }
         let command = format!(
             "azami task list --team={} --after={}",
             quote_shell_word(&self.actor.run),
@@ -1850,6 +1873,9 @@ impl ReseatSelection {
 
 #[derive(Debug, Subcommand)]
 pub enum RunSubcommand {
+    /// List active Teams owned by the authorized Operator across machines.
+    #[command(alias = "ls")]
+    List(crate::team_directory::ListArgs),
     /// Inspect the current state of a Team.
     #[command(name = "show")]
     Status {
@@ -2130,7 +2156,7 @@ impl RunSubcommand {
             } => {
                 *as_member = (!*operator).then(String::new);
             }
-            Self::AbandonInput { .. } => {}
+            Self::AbandonInput { .. } | Self::List(_) => {}
         }
         Ok(())
     }
@@ -2145,7 +2171,7 @@ impl RunSubcommand {
                 run: run.clone().unwrap_or_default(),
                 as_member: member.clone(),
             }),
-            Self::AbandonInput { .. } => None,
+            Self::AbandonInput { .. } | Self::List(_) => None,
         }
     }
     /// Store verified omitted selectors, keeping the selected mode unchanged.
@@ -2158,7 +2184,7 @@ impl RunSubcommand {
                 *run = Some(actor.run.clone());
                 *as_member = Some(actor.as_member.clone());
             }
-            Self::AbandonInput { .. } => {}
+            Self::AbandonInput { .. } | Self::List(_) => {}
         }
     }
     /// Execute one lifecycle intent through the Operator's shared client.
@@ -2170,6 +2196,7 @@ impl RunSubcommand {
         language: Language,
     ) -> Result<(), Failure> {
         let (run, command_id, message_key) = match self {
+            Self::List(_) => return Err(Failure::InvalidArguments),
             Self::Status {
                 run,
                 as_member: None,
@@ -2189,7 +2216,6 @@ impl RunSubcommand {
             } => return Err(Failure::InvalidArguments),
             Self::Start {
                 run,
-                as_member: _,
                 formation,
                 seats,
                 command_id,
@@ -2278,10 +2304,7 @@ impl RunSubcommand {
                 );
             }
             Self::End {
-                run,
-                command_id,
-                as_member: _,
-                ..
+                run, command_id, ..
             } => {
                 let id = command_id.unwrap_or_else(|| new_command_id("end"));
                 (
@@ -3357,14 +3380,27 @@ mod legacy_status_compatibility {
                     "{name}: {field}"
                 );
             }
-            assert_eq!(
-                actual,
-                fixtures
-                    .iter()
-                    .find(|fixture| fixture["case"] == name)
-                    .unwrap()["output"],
-                "{name}"
-            );
+            // Only the approved public schema key changes; preserve the frozen fixture.
+            let result = actual["result"].as_object_mut().unwrap();
+            assert!(!result.contains_key("run_id"));
+            let team = result.remove("team_id").unwrap();
+            result.insert("run_id".into(), team);
+            let mut expected = fixtures
+                .iter()
+                .find(|fixture| fixture["case"] == name)
+                .unwrap()["output"]
+                .clone();
+            // Guidance is generated presentation, not historical user content.
+            if let Some(guidance) =
+                expected["result"]["latest_pending_delivery"]["guidance"].as_str()
+            {
+                let guidance = guidance
+                    .replace("azami run abandon-input", "azami team abandon-input")
+                    .replace("azami inbox", "azami task list")
+                    .replace("azami report", "azami task write");
+                expected["result"]["latest_pending_delivery"]["guidance"] = guidance.into();
+            }
+            assert_eq!(actual, expected, "{name}");
         }
     }
 }

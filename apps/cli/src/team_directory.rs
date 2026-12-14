@@ -1,0 +1,80 @@
+//! Minimal active Team directory; names are deliberately absent in Stage 1.
+use crate::Failure;
+use clap::Args;
+use std::io::Write;
+
+#[derive(Debug, Args)]
+pub struct ListArgs {
+    #[arg(long, value_parser = crate::parse_machine_id)]
+    pub machine: Option<String>,
+    #[arg(long)]
+    pub operator: bool,
+    #[arg(long, default_value_t = 50, value_parser = clap::value_parser!(u32).range(1..=100))]
+    pub page_size: u32,
+    #[arg(long, default_value = "", hide_default_value = true)]
+    pub page_token: String,
+}
+
+pub async fn write(
+    client: &azami_client::Client,
+    args: ListArgs,
+    mut output: impl Write,
+    json: bool,
+    actor: serde_json::Value,
+) -> Result<(), Failure> {
+    let result = client
+        .list_active_teams(azami_client::ListActiveTeamsRequest {
+            machine_id: args.machine,
+            page_size: args.page_size,
+            page_token: args.page_token,
+            ..Default::default()
+        })
+        .await
+        .map_err(Failure::OperatorConnection)?;
+    let rows: Vec<_> = result.teams.iter().map(|team| serde_json::json!({"team_id":team.team_id,"coordinator_node_id":team.coordinator_node_id})).collect();
+    if json {
+        return crate::write_json(output, &serde_json::json!({"result":{"teams":rows,"next_page_token":result.next_page_token},"actor":actor})).map_err(Failure::OutputFailed);
+    }
+    writeln!(
+        output,
+        "Authority: {}",
+        actor["mode"].as_str().unwrap_or("member")
+    )
+    .map_err(Failure::OutputFailed)?;
+    if let Some(contexts) = actor["contexts"].as_array() {
+        for context in contexts {
+            writeln!(
+                output,
+                "Team: {} | Member: {}",
+                context["team_id"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .escape_debug(),
+                context["member_id"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .escape_debug()
+            )
+            .map_err(Failure::OutputFailed)?;
+        }
+    }
+    writeln!(output, "team_id\tcoordinator_node_id").map_err(Failure::OutputFailed)?;
+    for team in result.teams {
+        writeln!(
+            output,
+            "{}\t{}",
+            team.team_id.escape_debug(),
+            team.coordinator_node_id.unwrap_or_default().escape_debug()
+        )
+        .map_err(Failure::OutputFailed)?;
+    }
+    if !result.next_page_token.is_empty() {
+        writeln!(
+            output,
+            "next_page_token: {}",
+            result.next_page_token.escape_debug()
+        )
+        .map_err(Failure::OutputFailed)?;
+    }
+    Ok(())
+}

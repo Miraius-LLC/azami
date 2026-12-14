@@ -21,6 +21,7 @@ pub(crate) fn wire_overview(
                 |workers| workers.member_observation(member.binding.as_ref(), ended),
             );
             Ok(wire::RunMemberStatus {
+                is_coordinator: Some(member.is_coordinator),
                 member_id: member.member.0,
                 role_id: member.role.0,
                 seat: member

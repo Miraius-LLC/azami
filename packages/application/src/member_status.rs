@@ -15,6 +15,7 @@ pub struct MemberOverview {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct MemberStatus {
+    pub is_coordinator: bool,
     pub member: MemberId,
     pub role: RoleId,
     pub binding: Option<SeatBinding>,
@@ -136,6 +137,7 @@ pub(crate) fn member_overview(
                 })
             });
             Some(MemberStatus {
+                is_coordinator: role.id == definition.coordinator,
                 member: member.clone(),
                 role: role.id.clone(),
                 binding: run.seat_binding(member).cloned(),

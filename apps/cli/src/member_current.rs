@@ -20,6 +20,33 @@ pub enum MemberCommand {
     /// Discover all active seats for the current local pane.
     #[command(name = "show")]
     Current(ShowArgs),
+    /// List authorized Member rows in the selected Team.
+    #[command(alias = "ls")]
+    List(ListArgs),
+}
+
+#[derive(Args)]
+pub struct ListArgs {
+    #[arg(long)]
+    pub team: Option<String>,
+    #[arg(value_name = "TEAM")]
+    pub positional: Option<String>,
+    #[arg(long)]
+    pub operator: bool,
+}
+impl ListArgs {
+    pub(crate) fn normalize(&mut self) -> Result<(), Failure> {
+        if let (Some(a), Some(b)) = (&self.team, &self.positional)
+            && a != b
+        {
+            return Err(Failure::InvalidArguments);
+        }
+        self.team = self.team.take().or(self.positional.take());
+        if self.operator && self.team.is_none() {
+            return Err(Failure::InvalidArguments);
+        }
+        Ok(())
+    }
 }
 
 /// A displayed Member target never selects the verified caller.
@@ -33,16 +60,30 @@ pub struct ShowArgs {
     pub member: Option<String>,
     #[arg(long)]
     pub operator: bool,
+    #[arg(skip)]
+    pub equivalent: Option<String>,
 }
 
 impl ShowArgs {
     pub(crate) fn normalize(&mut self) -> Result<(), crate::Failure> {
-        if let (Some(a), Some(b)) = (&self.positional, &self.member) {
-            if a != b {
+        if let (Some(a), Some(b)) = (&self.positional, &self.member)
+            && a != b
+        {
+            if [a.as_str(), b.as_str()]
+                .iter()
+                .any(|value| matches!(*value, "self" | "coordinator"))
+            {
+                self.equivalent = Some(a.clone());
+            } else {
                 return Err(crate::Failure::InvalidArguments);
             }
         }
         self.member = self.member.take().or(self.positional.take());
+        if self.operator
+            && (self.team.is_none() || self.member.as_deref().is_none_or(|target| target == "self"))
+        {
+            return Err(Failure::InvalidArguments);
+        }
         Ok(())
     }
 }
@@ -131,3 +172,77 @@ pub fn write_current(
 
 #[cfg(test)]
 mod tests;
+
+/// Filter only the server-authorized rows; a target cannot expand visibility.
+pub fn select_overview(
+    status: &azami_client::ReadRunStatusResponse,
+    own_member: Option<&str>,
+    target: Option<&str>,
+) -> Result<azami_client::RunMemberOverview, Failure> {
+    use azami_client::ClientError;
+    let mut overview = status
+        .member_overview
+        .as_option()
+        .cloned()
+        .ok_or(Failure::MemberConnection(ClientError::ProtocolIncompatible))?;
+    if !matches!(overview.scope.as_str(), "run" | "self") {
+        return Err(Failure::MemberConnection(
+            ClientError::MemberCredentialRejected,
+        ));
+    }
+    if let Some(target) = target {
+        let target = if target == "self" {
+            own_member.ok_or(Failure::InvalidArguments)?
+        } else {
+            target
+        };
+        if target == "coordinator" {
+            if overview
+                .members
+                .iter()
+                .any(|row| row.is_coordinator.is_none())
+            {
+                return Err(Failure::MemberConnection(ClientError::ProtocolIncompatible));
+            }
+            overview
+                .members
+                .retain(|row| row.is_coordinator == Some(true));
+        } else {
+            overview.members.retain(|row| row.member_id == target);
+        }
+        if overview.members.len() != 1 {
+            return Err(Failure::MemberConnection(
+                ClientError::MemberCredentialRejected,
+            ));
+        }
+    }
+    Ok(overview)
+}
+
+pub fn write_overview(
+    overview: &azami_client::RunMemberOverview,
+    team: &str,
+    own_member: Option<&str>,
+    origin: &str,
+    mut output: impl Write,
+    json: bool,
+    language: Language,
+) -> Result<(), Failure> {
+    let context = crate::run_member_status::Context {
+        run: team,
+        member: own_member,
+        origin,
+    };
+    let value = crate::run_member_status::overview(Some(overview), &context);
+    if json {
+        return crate::write_json(output, &serde_json::json!({"result":{"team_id":team,"member_overview":value},"actor":{"mode":if own_member.is_some(){"member"}else{"operator"},"team_id":team,"member_id":own_member}})).map_err(Failure::OutputFailed);
+    }
+    writeln!(
+        output,
+        "Team: {} | Actor: {}",
+        team.escape_debug(),
+        own_member.unwrap_or("Operator").escape_debug()
+    )
+    .map_err(Failure::OutputFailed)?;
+    crate::run_member_status::write(&value, &context, output, language, 100)
+}

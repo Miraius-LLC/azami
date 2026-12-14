@@ -5,19 +5,17 @@ use std::process::Command;
 fn missing_local_pane_is_failure_without_operator_fallback() {
     let home = tempfile::tempdir().unwrap();
     for args in [
-        vec!["member", "current"],
-        vec!["inbox"],
-        vec![
-            "run",
-            "seat",
-            "--as-member",
-            "--add",
-            "helper@pane",
-            "--run",
-            "run:x",
-        ],
-        vec!["report", "--task", "task:x", "--kind", "result"],
-        vec!["run", "status", "--as-member"],
+        vec!["member", "show"],
+        vec!["member", "list"],
+        vec!["member", "show", "coordinator"],
+        vec!["task", "list"],
+        vec!["member", "add", "helper@pane", "--team", "run:x"],
+        vec!["task", "write", "--task", "task:x", "--kind", "result"],
+        vec!["task", "write", "--kind", "result"],
+        vec!["task", "read"],
+        vec!["team", "show"],
+        vec!["team", "list"],
+        vec!["pane", "list"],
     ] {
         for prefix in [vec![], vec!["--lang", "ja"], vec!["--json"]] {
             let output = Command::new(env!("CARGO_BIN_EXE_azami"))

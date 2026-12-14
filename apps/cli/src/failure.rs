@@ -38,6 +38,7 @@ pub enum Failure {
     },
     Skills(#[from] crate::skills::SkillsError),
     MemberAddRoleUnavailable,
+    TaskSelection(crate::task_selection::SelectionError),
     InvalidArguments,
     ParseArguments(Box<crate::ParseDiagnostic>),
     MissingOperatorCredential,
@@ -296,6 +297,7 @@ impl Failure {
             return report;
         }
         let (code, retry_safe, next_command, exit_code) = match self {
+            Self::TaskSelection(error) => (error.code(), false, "azami task list", 2),
             Self::MemberSelection(error) => (error.code(), false, "azami member show", 2),
             Self::TaskWaitContext { .. }
             | Self::SelectedActor { .. }
