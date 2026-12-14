@@ -8,7 +8,7 @@ Daily use of development builds needs an opt-in release-candidate checkpoint bef
 
 - Publish numbered `0.0.3-rc.1` candidates as GitHub prereleases; keep stable channels unchanged.
 - Extend the mandatory publication guard to stable or numbered RC tags while retaining dev rejection and committed manifest/lock equality.
-- Retain archive-only installation and explicitly approved version/digest-pinned container publication; do not add an RC Homebrew formula or shell installer.
+- Retain archive-only installation and local builds from the exact candidate commit (no RC image publication); do not add an RC Homebrew formula or shell installer.
 - Define daily-use evidence, promotion criteria, per-candidate upgrade/rollback classification and partial-publication recovery.
 - Add a TODO completion item. This change does not implement or publish anything.
 

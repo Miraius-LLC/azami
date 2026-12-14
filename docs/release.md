@@ -23,13 +23,13 @@ Develop uses the upcoming version with `-dev`, initially `0.0.3-dev`.
 Update the workspace version and every local workspace package entry in
 `Cargo.lock` together. After publishing `0.0.3`, make the follow-up develop
 version commit `0.0.4-dev` before further feature work, without moving the
-published tag. RC publication remains disabled until its separate release
-work is implemented.
+published tag. Numbered RC publication follows [Release candidates](release-candidates.md);
+RC images are not published.
 
 The release workflow validates the selected tag and committed Cargo
 versions immediately after checkout, before `dist host --steps=create` or
-GitHub Release creation. It requires a stable `vMAJOR.MINOR.PATCH` tag,
-matching workspace version and matching workspace lock entries. Dev/RC
+GitHub Release creation. It requires a stable `vMAJOR.MINOR.PATCH` or numbered `vMAJOR.MINOR.PATCH-rc.N` tag,
+matching workspace version and matching workspace lock entries. Dev and unsupported
 tags, mismatches, missing entries and unreadable version data stop the
 publishing path. Local pre-push checks are supplemental; nonpublishing PR
 plans can still inspect a development version.
@@ -117,6 +117,12 @@ and advances local `main`. The `release push` command is part of
 publication.
 
 ## Prepare and publish later releases
+
+For 0.0.3 and later, use [the commit-before-tag procedure](release-candidates.md#prepare-before-tagging)
+for both candidates and stable releases. The older resolver flow below checks
+develop before making a version commit and is not sufficient candidate evidence.
+
+### Earlier resolver procedure
 
 1. On `develop`, prepare and land the version's
    [release record](#release-records) before running the version

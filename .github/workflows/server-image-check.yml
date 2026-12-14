@@ -8,7 +8,7 @@ on:
         required: true
         type: string
   push:
-    tags: ['v[0-9]*.[0-9]*.[0-9]*']
+    tags: ['v[0-9]*.[0-9]*.[0-9]*', '!v*-*']
   workflow_call:
     inputs:
       tag:
@@ -27,6 +27,7 @@ defaults:
 
 jobs:
   check:
+    if: ${{ !contains(inputs.tag || github.ref_name, '-') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:

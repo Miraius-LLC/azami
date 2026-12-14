@@ -2,6 +2,8 @@
 use std::{fs, io::Write, path::Path};
 
 const CHECK: &str = include_str!("../release/check-step.yml");
+const CANDIDATE: &str = include_str!("../release/candidate-step.yml");
+
 const GUARD: &str = include_str!("../release/guard-step.yml");
 
 #[derive(Debug, thiserror::Error)]
@@ -33,9 +35,39 @@ fn guarded(source: &str) -> Result<String, Error> {
     if plan.matches(check_anchor).count() != 1 || source.contains(CHECK) {
         return Err(Error::Template);
     }
-    Ok(source
+    let source = source
         .replacen(anchor, &format!("{GUARD}{anchor}"), 1)
-        .replacen(check_anchor, &format!("{CHECK}{check_anchor}"), 1))
+        .replacen(check_anchor, &format!("{CHECK}{check_anchor}"), 1);
+    let mut source = source;
+    for (old, new) in [
+        (
+            "(!github.event.pull_request && format('host",
+            "(!github.event.pull_request && !contains(github.ref_name, '-rc.') && format('host",
+        ),
+        (
+            "          cat plan-dist-manifest.json",
+            "          if [[ \"$GITHUB_EVENT_NAME\" == push ]]; then bash .config/release/check-plan.sh plan-dist-manifest.json \"$GITHUB_REF_NAME\"; fi\n          cat plan-dist-manifest.json",
+        ),
+        (
+            "          dist host ${{ needs.plan.outputs.tag-flag }} --steps=upload --steps=release --output-format=json > dist-manifest.json",
+            "          bash .config/release/check-plan.sh target/distrib/plan-dist-manifest.json \"$GITHUB_REF_NAME\"\n          if [[ \"$GITHUB_REF_NAME\" == *-rc.* ]]; then\n            dist plan ${{ needs.plan.outputs.tag-flag }} --output-format=json > dist-manifest.json\n          else\n            dist host ${{ needs.plan.outputs.tag-flag }} --steps=upload --steps=release --output-format=json > dist-manifest.json\n          fi\n          bash .config/release/check-plan.sh dist-manifest.json \"$GITHUB_REF_NAME\"",
+        ),
+        (
+            "      - name: Create GitHub Release\n",
+            "      - name: Create GitHub Release\n        if: ${{ !contains(github.ref_name, '-rc.') }}\n",
+        ),
+        (
+            "  custom-homebrew-bump:",
+            "CANDIDATE_ANCHOR  custom-homebrew-bump:",
+        ),
+    ] {
+        if source.matches(old).count() != 1 {
+            return Err(Error::Template);
+        }
+        source = source.replacen(old, new, 1);
+    }
+    source = source.replace("|| 'plan' }} --output-format=json > plan-dist-manifest.json", "|| (!github.event.pull_request && format('plan --tag={0}', github.ref_name)) || 'plan' }} --output-format=json > plan-dist-manifest.json");
+    Ok(source.replace("CANDIDATE_ANCHOR", &format!("{CANDIDATE}\n")))
 }
 
 pub fn run(root: &Path, write: bool) -> Result<(), Error> {
@@ -124,7 +156,7 @@ mod tests {
 
     #[test]
     fn overlays_only_the_plan_installation_and_rejects_template_drift() {
-        let source = "  plan:\n      - name: Install dist\n      - name: Cache dist\n  build-local-artifacts:\n      - name: Install dist\n";
+        let source = UPSTREAM;
         let result = guarded(source).unwrap();
         assert_eq!(result.matches(GUARD).count(), 1);
         assert!(result.find(GUARD).unwrap() < result.find("  build-local-artifacts:").unwrap());
@@ -156,7 +188,18 @@ mod tests {
         root
     }
 
-    const UPSTREAM: &str = "  plan:\n      - name: Install dist\n      - name: Cache dist\n  build-local-artifacts:\n      - uses: actions/example@expected\n";
+    const UPSTREAM: &str = r#"  plan:
+      - name: Install dist
+      - name: Cache dist
+          dist ${{ (!github.event.pull_request && format('host --steps=create --tag={0}', github.ref_name)) || 'plan' }} --output-format=json > plan-dist-manifest.json
+          cat plan-dist-manifest.json
+  build-local-artifacts:
+      - uses: actions/example@expected
+  host:
+          dist host ${{ needs.plan.outputs.tag-flag }} --steps=upload --steps=release --output-format=json > dist-manifest.json
+      - name: Create GitHub Release
+  custom-homebrew-bump:
+"#;
 
     #[test]
     fn checks_full_contents_and_only_writes_after_success() {

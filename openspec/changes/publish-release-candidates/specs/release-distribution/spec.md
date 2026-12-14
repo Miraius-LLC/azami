@@ -9,7 +9,7 @@ Numbered RCs SHALL use MAJOR.MINOR.PATCH-rc.N with positive N and no leading zer
 - **WHEN** an approved numbered RC is published
 - **THEN** both supported platform archives, checksums and provenance identify that exact candidate
 - **AND** GitHub marks it prerelease and not latest, the stable tap is unchanged, and no shell installer is produced
-- **AND** an optional separately approved image is published only under its exact tag and digest, without floating tags
+- **AND** image workflows do not build or publish the RC; local builds remain possible
 
 ### Requirement: Promote only verified candidates
 
@@ -55,23 +55,13 @@ Candidate publication SHALL require successful platform and compatibility workfl
 - **WHEN** a workflow tests origin/develop, a moved branch or a called-job revision different from the release commit
 - **THEN** tag creation remains blocked until successful matching evidence is available
 
-### Requirement: Preserve existing image tag contents
+### Requirement: Exclude candidates from image workflows
 
-Image publication SHALL verify the exact tag before pushing. A verified matching manifest digest and provenance SHALL return that digest without a push. Different bytes SHALL be rejected with next-RC guidance. Unknown registry state SHALL stop publication. This contract SHALL apply to every approved retry and dispatch.
+RC tags SHALL NOT run image validation or publication jobs. Stable image behavior
+SHALL remain unchanged. RC users MAY build locally from the exact commit; no
+published RC image SHALL be advertised.
 
-#### Scenario: Repeat publication of an existing image
+#### Scenario: Candidate selects an image workflow
 
-- **WHEN** the existing tag matches the approved checked artifact's registry digest and provenance
-- **THEN** publication succeeds by returning that verified digest and performs no push
-
-#### Scenario: Existing image differs or cannot be verified
-
-- **WHEN** the tag contains different bytes, or registry state or provenance cannot be verified
-- **THEN** publication stops without replacing the tag
-- **AND** differing bytes require another RC; unknown state requires investigation rather than an assumption of absence
-
-#### Scenario: Concurrent publisher
-
-- **WHEN** publication could race another authorized publisher
-- **THEN** writers are serialized and destination state is rechecked before a write
-- **AND** uncontrolled external writers block publication until the tag can be protected
+- **WHEN** an RC tag is pushed or selected through dispatch or a reusable call
+- **THEN** image validation and publication jobs are skipped before build or push
