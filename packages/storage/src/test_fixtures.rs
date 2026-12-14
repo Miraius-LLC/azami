@@ -34,6 +34,7 @@ pub async fn expire_reader_and_reject_retirement(storage: &Storage) -> Result<()
 }
 
 /// Create a persistent SQLite fixture that allows readers to proceed during writes.
+/// Production uses SQLite's default journal; the difference is tracked in `docs/experiments/decisions/sqlite-wal-and-normal-synchronous.md`.
 ///
 /// # Errors
 /// Returns a storage error if the fixture cannot enter WAL journal mode or close
