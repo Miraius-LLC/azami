@@ -15,6 +15,7 @@ use crate::catalog::cached_product_catalog;
 #[serde(rename_all = "snake_case")]
 pub enum DiagnosticReason {
     MissingArgument,
+    MissingSubcommand,
     UnknownArgument,
     UnknownCommand,
     InvalidValue,
@@ -145,8 +146,9 @@ pub(crate) fn parse(
     }
     let kind = error.kind();
     let reason = match kind {
-        ErrorKind::MissingRequiredArgument | ErrorKind::MissingSubcommand => {
-            DiagnosticReason::MissingArgument
+        ErrorKind::MissingRequiredArgument => DiagnosticReason::MissingArgument,
+        ErrorKind::MissingSubcommand | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand => {
+            DiagnosticReason::MissingSubcommand
         }
         ErrorKind::UnknownArgument => DiagnosticReason::UnknownArgument,
         ErrorKind::InvalidSubcommand => DiagnosticReason::UnknownCommand,
@@ -301,6 +303,7 @@ impl ParseDiagnostic {
         let key = match self.detail.reason {
             DiagnosticReason::MissingArgument if names.is_empty() => "cli-repair-missing-command",
             DiagnosticReason::MissingArgument => "cli-repair-missing",
+            DiagnosticReason::MissingSubcommand => "cli-repair-missing-subcommand",
             DiagnosticReason::UnknownCommand => "cli-repair-command",
             DiagnosticReason::UnknownArgument => "cli-repair-option",
             _ => "cli-repair-value",

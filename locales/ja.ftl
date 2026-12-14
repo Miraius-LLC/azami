@@ -587,3 +587,7 @@ cli-option-team = Team を ID で選びます。
 cli-option-move-entry = ROLE=MEMBER の形で Member を移動先の Role に移します。
 
 cli-error-reserved-member-id = Member ID の self と coordinator は大文字と小文字にかかわらず予約されています。別の ID を指定してください。
+
+cli-option-operator = Operator の権限を明示して実行します。
+cli-option-machine = 不変の機械 ID で絞り込みます。
+cli-repair-missing-subcommand = このコマンドのヘルプから動詞を選んでください。

@@ -587,3 +587,7 @@ cli-option-team = Select the Team by its ID.
 cli-option-move-entry = Move a Member to the destination Role using ROLE=MEMBER.
 
 cli-error-reserved-member-id = Member IDs self and coordinator are reserved in any letter case. Choose another Member ID.
+
+cli-option-operator = Use explicit Operator authority.
+cli-option-machine = Filter by immutable machine ID.
+cli-repair-missing-subcommand = Choose a verb listed in this command’s help.

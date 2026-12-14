@@ -70,6 +70,35 @@ fn invalid_stage_one_targets_stop_before_credentials() {
 }
 
 #[test]
+fn bare_object_points_to_its_own_help_and_help_errors_hide_aliases() {
+    let fixture = ServerConfigFixture::new("object-help");
+    for object in ["team", "member", "task", "pane", "skills"] {
+        let output = fixture.azami().args(["--json", object]).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(
+            error["diagnostic"]["reason"], "missing_subcommand",
+            "{error}"
+        );
+        assert_eq!(
+            error["next_commands"][0],
+            format!("azami {object} --help"),
+            "{error}"
+        );
+    }
+    let output = fixture
+        .azami()
+        .args(["--lang", "en", "help", "bogus"])
+        .output()
+        .unwrap();
+    let message = String::from_utf8(output.stderr).unwrap();
+    assert!(message.contains("team, member, task, pane"), "{message}");
+    for alias in ["teams", "members", "tasks", "panes"] {
+        assert!(!message.contains(alias), "{message}");
+    }
+}
+
+#[test]
 fn task_create_rejects_piped_input_without_echoing_it() {
     use std::{io::Write as _, process::Stdio};
     let fixture = ServerConfigFixture::new("task-create-input");
