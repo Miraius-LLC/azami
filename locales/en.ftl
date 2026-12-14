@@ -60,6 +60,7 @@ cli-option-acceptance = State what must be true before accepting the result. Rep
 cli-option-task = Select the Task by its ID.
 cli-option-kind = Select progress or result. The report text is read from standard input.
 cli-option-after = Continue after the sequence returned by the previous page.
+cli-option-task-list-after = Continue with the cursor returned by the previous page for the same seat.
 cli-error-hook-install-failed = Could not safely update the Claude Code or Codex hook settings.
 cli-error-hook-install-partial = The Claude Code hook is configured. The Codex hook could not be installed.
 cli-error-hook-uninstall-failed = Could not safely remove the Azami receipt hooks.
@@ -70,7 +71,7 @@ cli-warning-unverified-legacy-receipt-hook = An unverified legacy receipt hook w
 cli-error-report-input = Provide non-empty UTF-8 report text on standard input.
 cli-assigned = Recorded Task { $id } (command { $command }).
 cli-reported = Recorded Report { $id } (command { $command }).
-cli-inbox-more = Continue with --after={ $after }.
+cli-inbox-more = Continue with { $command }.
 cli-inbox-allowed-paths = Allowed paths:
 cli-inbox-acceptance = Acceptance criteria:
 cli-command-status = Inspect the current state of a Team.
@@ -180,6 +181,7 @@ picker-controls = ↑ ↓ Select pane   ← → Choose Role   Enter Apply   Esc 
 
 cli-option-json = Write command results and diagnostics as JSON.
 cli-error-invalid-arguments = Invalid command-line arguments.
+cli-error-invalid-task-list-cursor = Use a Task list cursor from this seat with an explicit --team, or read again from the beginning.
 cli-error-invalid-task-command-id = The Task command ID must contain a non-whitespace character and must not contain control characters.
 cli-error-server-failed = The server command failed. Check the server log and reuse the same server settings when following the next command.
 -cli-server-repeat-environment = Execute it from the same working directory with the original server environment, including AZAMI_DATABASE_URL if it was set.

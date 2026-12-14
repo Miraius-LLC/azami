@@ -116,14 +116,14 @@ async fn reads_committed_work_without_delivery_and_pages_only_the_recipient() {
     assert_eq!(own_status.member_overview.members[0].open_tasks.len(), 51);
 
     let first = lifecycle
-        .read_inbox(&principal, &run, &member, 0)
+        .read_inbox(&principal, &run, &member, None)
         .await
         .unwrap();
     assert_eq!(first.entries.len(), 50);
     assert_eq!(first.entries[0].task.0, "task-1");
     assert_eq!(first.entries[49].task.0, "task-50");
     let second = lifecycle
-        .read_inbox(&principal, &run, &member, first.next_after.unwrap())
+        .read_inbox(&principal, &run, &member, first.next_cursor().as_deref())
         .await
         .unwrap();
     assert_eq!(second.entries.len(), 1);
@@ -134,15 +134,17 @@ async fn reads_committed_work_without_delivery_and_pages_only_the_recipient() {
     assert_eq!(second.next_after, None);
 
     assert!(matches!(
-        lifecycle.read_inbox(&principal, &run, &member, -1).await,
+        lifecycle
+            .read_inbox(&principal, &run, &member, Some("-1"))
+            .await,
         Err(ReadRunError::InvalidCursor)
     ));
     assert!(matches!(
-        lifecycle.read_inbox(&principal, &run, &lead, 0).await,
+        lifecycle.read_inbox(&principal, &run, &lead, None).await,
         Err(ReadRunError::Load(_))
     ));
     assert!(matches!(
-        lifecycle.read_inbox(&operator, &run, &member, 0).await,
+        lifecycle.read_inbox(&operator, &run, &member, None).await,
         Err(ReadRunError::Load(_))
     ));
     assert!(matches!(
@@ -308,7 +310,7 @@ async fn reads_committed_work_without_delivery_and_pages_only_the_recipient() {
             .is_empty()
     );
     let original = lifecycle
-        .read_inbox(&principal, &run, &member, 0)
+        .read_inbox(&principal, &run, &member, None)
         .await
         .unwrap();
     assert_eq!(
@@ -367,7 +369,7 @@ async fn reads_committed_work_without_delivery_and_pages_only_the_recipient() {
         binding: binding("successor"),
     };
     let inbox = lifecycle
-        .read_inbox(&principal, &run, &successor, 0)
+        .read_inbox(&principal, &run, &successor, None)
         .await
         .unwrap();
     let entry = inbox
@@ -378,7 +380,12 @@ async fn reads_committed_work_without_delivery_and_pages_only_the_recipient() {
     assert_eq!(entry.delivery_receipts.len(), 1);
     assert_eq!(entry.delivery_receipts[0].delivery, new_delivery);
     let paged = lifecycle
-        .read_inbox(&principal, &run, &successor, entry.sequence)
+        .read_inbox(
+            &principal,
+            &run,
+            &successor,
+            Some(&inbox.cursor_after(entry.sequence)),
+        )
         .await
         .unwrap();
     assert!(
