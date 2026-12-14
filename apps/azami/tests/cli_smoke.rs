@@ -5429,6 +5429,56 @@ mod worker_connection {
         let (result, ()) = tokio::join!(foreground, recover);
         result.unwrap();
         let resumed = resumed_server.unwrap();
+        if addition == Addition::New {
+            let restarted_status: serde_json::Value =
+                serde_json::from_str(&operator_status().await).unwrap();
+            assert_eq!(restarted_status["result"]["ended"], true);
+            assert_eq!(restarted_status["result"]["seated_roles"], 6);
+            assert_eq!(
+                restarted_status["result"]["added_role_ids"],
+                serde_json::json!(["helper-1", "helper-2", "helper-3", "helper-4"])
+            );
+            let events = source_history().await;
+            let projected = azami_formation::Run::replay(
+                &events
+                    .iter()
+                    .map(|row| row.entry.event.clone())
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap();
+            for allocation in added_json["result"]["added"].as_array().unwrap() {
+                let role = azami_formation::RoleId(allocation["role_id"].as_str().unwrap().into());
+                let member = projected.occupant(&role).unwrap();
+                let binding = projected.seat_binding(member).unwrap();
+                assert_eq!(allocation["member_id"], member.0);
+                assert_eq!(allocation["node_id"], binding.node_id);
+                assert_eq!(allocation["pane_id"], binding.pane_id);
+            }
+            let task = azami_formation::TaskId("task:worked-after-expansion".into());
+            assert!(projected.task(&task).unwrap().is_closed());
+            let reports = events
+                .iter()
+                .filter_map(|row| match &row.entry.event.transition {
+                    azami_formation::RunTransition::RecordReport {
+                        task: reported,
+                        report,
+                    } if reported == &task => Some((row.sequence, &report.by)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            let [(sequence, author)] = reports.as_slice() else {
+                panic!("expected one recorded report after restart");
+            };
+            assert_eq!(added_json["result"]["added"][0]["member_id"], author.0);
+            let bodies = source_ledger
+                .read_report_bodies(&source_run, &[*sequence])
+                .await
+                .unwrap();
+            assert_eq!(
+                bodies.get(sequence).map(String::as_str),
+                Some("New seat verified")
+            );
+        }
         resumed.abort();
         assert!(resumed.await.unwrap_err().is_cancelled());
     }

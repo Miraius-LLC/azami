@@ -3822,6 +3822,23 @@ mod core_contract {
                 .await,
             Err(LedgerError::CommandConflict)
         );
+        let mut extra = entries.clone();
+        let mut extra_seat = extra.last().unwrap().clone();
+        extra_seat.event_id.push_str("-extra");
+        extra.push(extra_seat);
+        assert_eq!(
+            storage
+                .append_seating_command(&extra, &coordinator, Some(&revision), |_| true)
+                .await,
+            Err(LedgerError::InvalidCommand)
+        );
+        assert_eq!(storage.read_run_events(run).await.unwrap(), initial);
+        assert_eq!(
+            storage
+                .read_role_add_intent(run, "expand", &coordinator, Some(&binding), [5; 32])
+                .await,
+            Ok(None)
+        );
         let added = attempt().await.unwrap();
         assert_eq!(added.sequences.len(), 6);
         assert_eq!(added.projection.added_roles().len(), 4);

@@ -95,9 +95,10 @@ under `openspec/changes/`: `rename-run-to-team` (the single command table),
 - [ ] Finish Stage B acceptance for
   [seated-run-commands](openspec/changes/seated-run-commands/tasks.md#5-stage-b-after-stage-a).
   `member add --new-role ROLE@LABEL` adds a Role and its initial seat to the
-  active Team in one batch. Complete the disposable PostgreSQL compatibility
-  and retry checks before closing the four-window expansion goal. Exercise
-  native-provider delivery separately from the scripted pane fixture.
+  active Team in one batch. The SQLite four-window test verifies existing work,
+  the added Member’s Result and persisted allocations after server restart.
+  Complete disposable PostgreSQL compatibility/retry checks and older CLI reads.
+  Exercise native-provider delivery separately from the scripted pane fixture.
 - [ ] Complete [guide-seated-agents](openspec/changes/guide-seated-agents/proposal.md).
   Close when concise Task delivery guidance, the help footer, and the local
   display-only guide can ship independently without advertising unavailable
