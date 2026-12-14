@@ -12,6 +12,8 @@ mod output;
 mod pane_readiness;
 mod presentation;
 mod seating_target;
+pub mod skills;
+pub mod task_wait;
 mod worker_pairing;
 mod worker_running;
 
@@ -74,6 +76,12 @@ pub enum Command {
     /// Create Tasks, read reports, cancel work, or accept results.
     #[command(subcommand)]
     Task(TaskCommand),
+    /// Install, inspect, remove, or read bundled agent skills.
+    #[command(display_order = 105)]
+    Skills {
+        #[command(subcommand)]
+        action: skills::SkillsCommand,
+    },
     /// Record progress or a result for a Task.
     Report(ReportArgs),
     /// Read a page of incoming Task notices.
@@ -124,6 +132,8 @@ pub enum Command {
 
 #[derive(Subcommand)]
 pub enum TaskCommand {
+    /// Wait for reports from one or more Tasks.
+    Wait(task_wait::TaskWaitArgs),
     /// Give a Member a bounded Task.
     Create(CreateTaskArgs),
     /// Accept the result and close a Task.
@@ -354,6 +364,43 @@ mod tests {
             Cli::try_parse_from(["azami", "worker", "join", "https://example.invalid"]).is_ok()
         );
         assert!(Cli::try_parse_from(["azami", "worker", "install", "--token", "example"]).is_err());
+    }
+
+    #[test]
+    fn task_wait_requires_explicit_actor_and_rejects_invalid_timeout() {
+        assert!(
+            Cli::try_parse_from([
+                "azami",
+                "task",
+                "wait",
+                "task:a",
+                "--run",
+                "run:x",
+                "--as-member",
+                "lead",
+                "--progress"
+            ])
+            .is_ok()
+        );
+        for args in [
+            vec!["azami", "task", "wait"],
+            vec!["azami", "task", "wait", "task:a"],
+            vec![
+                "azami",
+                "task",
+                "wait",
+                "task:a",
+                "--run",
+                "run:x",
+                "--as-member",
+                "lead",
+                "--timeout",
+                "0",
+            ],
+            vec!["azami", "assign", "wait", "task:a"],
+        ] {
+            assert!(Cli::try_parse_from(args).is_err());
+        }
     }
 
     #[test]

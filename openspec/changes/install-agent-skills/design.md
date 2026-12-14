@@ -27,7 +27,7 @@ At seat setup, the user explicitly invokes the role skill (`/azami-member` or `/
 | `azami skills install` | Install both role skills for each detected supported local provider, or update unchanged owned installations to this binary's bundle. |
 | `azami skills install --agent codex` / `--agent claude` | Explicit target override; both role skills still installed. |
 | `azami skills status` | Read provider/skill location, ownership, installed bundle version/hash and bundled version/hash; distinguish current, outdated, modified, foreign, duplicate and absent. |
-| `azami skills uninstall [--agent codex|claude]` | Remove only selected unchanged owned entries and owned staged remnants. Default selects providers recorded in the ownership manifest, even if their executable is now absent. |
+| `azami skills uninstall [--agent codex|claude]` | Remove only selected unchanged owned entries and owned installed entries (retained backups are never removed). Default selects providers recorded in the ownership manifest, even if their executable is now absent. |
 | `azami skills show [coordinator|member]` | Offline stdout display of bundled role body; without a role show both with a short role-selection introduction. Exit zero, no installation, identity lookup or network. |
 
 Use Advanced placement with hooks; install is also the short update command. No generic `azami update` dependency. Before installation, print target providers and paths; no additional confirmation is needed for safe owned updates. If nothing is detected, return actionable guidance to select --agent; do not install blindly for unused providers. Detect executable availability or an existing provider-specific user configuration directory; a shared .agents directory alone is not evidence Codex is used. The initial version supports only the standard personal roots below. Reject configuration overrides that relocate skill discovery, custom roots, or layouts that cannot be verified, before any mutation; --agent selects a provider, not an arbitrary path.
@@ -49,11 +49,33 @@ Read-only preflight checks both standard roots when present, selected destinatio
 
 Status is read-only and reports the inspected scope and unsupported layout explicitly. It cannot inspect every future repository; recommend a fresh-session menu check in the intended workspace. Special layouts are rejection tests, not supported installation variants.
 
-### Ownership and update transaction
+### Preserve old directories instead of deleting them
 
-Manifest records schema, provider, standard destination, source build/version, bundle revision and installed file hashes. Never store credentials or prompts. Lock mutations and preflight all selected targets before staging. Identical install is a no-op. Update only unchanged owned regular files; edits, added files or changed path types preserve the skill and report a conflict. No force overwrite or adoption of foreign same-name files.
+Azami never deletes old skill files. Update and uninstall first verify ownership
+and reject existing manual edits or foreign content, then rename the whole
+installed directory into a unique user backup directory outside provider scan
+roots: HOME/.azami-skill-backups/<agent>-<skill>-unix-ms-<timestamp>-<random>/previous.
+The UTC Unix millisecond timestamp identifies when the backup was created; the
+random suffix prevents collisions. Report all retained paths in text and JSON,
+including before a later step can fail. Users decide whether to remove them.
 
-Stage a replacement beside each destination on the same filesystem. Record the verified old/new hashes and transaction phase before renames; keep a recoverable owned backup until the new directory and manifest agree. A failure between skills/providers reports partial results, not global atomicity. The next install reconciles verified owned transaction state; status only describes it and suggests rerunning install. Recovery never replaces new user edits or follows changed links. Uninstall removes only verified unchanged owned files and transaction remnants, preserving modified/foreign files and reporting leftovers. No shared-payload reference counting or cross-provider link switching is needed. Loaded conversation context can persist after uninstall; recommend a fresh session.
+Build each replacement in a new persistent directory there named new. Write its
+ownership manifest before publication so it travels atomically with the skill;
+this avoids a separate post-publication ownership-record gap. Revalidate paths,
+then rename the old directory to previous and rename new into the vacant target.
+Uninstall performs only the first rename. Never unlink old files, use cleaning
+markers, resume a journal, or classify partially deleted old versions. Renames
+must stay on one filesystem; a cross-device error preserves both paths and stops.
+
+On interruption, the next install leaves every old temporary/backup directory
+untouched, reports its path, and starts fresh. If the destination already holds
+an unchanged current bundle, it is a no-op; if it is foreign or edited, refuse
+and explain how to save/move that destination before retrying. Existing legacy
+stage/backup/operation remnants are preserved with guidance, never resumed.
+Concurrent late edits survive in the retained old directory, even if they occur
+after ownership validation or after rename. Parent/link replacement is checked
+before renames; do not repair user layout. Installation mutations remain locked.
+Default uninstall selects only providers with installed ownership records.
 
 Examples:
 
@@ -89,7 +111,7 @@ Reuse guide-seated-agents representative sets rather than multiplying a provider
 
 Start with installed skills and verified seats, without prior Azami conversation. Present the two role names/descriptions and ask the agent to identify the correct one from its role; then the user/harness supplies the corresponding explicit provider invocation. This activation is part of the documented flow, not a hidden implicit load. Pass only if the agent chooses the correct role, the coordinator creates bounded work, the recipient checks scope and reports actual evidence (not placeholder text), progress blockers are noticed, reports are inspected and acceptance precedes close. Test ordinary unseated work in a separate fresh session: neither skill body is implicitly loaded and no Azami command runs. An explicit invocation outside a Run must stop rather than search for Operator credentials.
 
-Automated tests parse both YAML frontmatters as mappings and assert name/description strings and disable-model-invocation boolean true, and parse both openai.yaml policies with allow_implicit_invocation boolean false. Include malformed-description rejection so a colon cannot silently drop invocation controls. Also cover budgets, display/body equality, standard roots, pre-mutation special-layout rejection, hashes, manual edits, interrupted updates and uninstall. Real provider discovery/activation is checked in disposable configuration homes supported by the provider, or disposable users; never this machine's live skills. Record actual provider versions and tested roots. CLI names in drafts are conditional on the naming and identity prerequisites; no task wait, planned setup, or unimplemented command is advertised. The proposal does not assert these new skills commands exist today.
+Automated tests parse both YAML frontmatters as mappings and assert name/description strings and disable-model-invocation boolean true, and parse both openai.yaml policies with allow_implicit_invocation boolean false. Include malformed-description rejection so a colon cannot silently drop invocation controls. Also cover budgets, display/body equality, standard roots, pre-mutation special-layout rejection, hashes, manual edits, interrupted renames, retained backups and uninstall. Real provider discovery/activation is checked in disposable configuration homes supported by the provider, or disposable users; never this machine's live skills. Record actual provider versions and tested roots. CLI names in drafts are conditional on the naming and identity prerequisites; Task wait guidance ships with the Task wait implementation; planned setup and other unimplemented operations are not advertised as available. The proposal does not assert these new skills commands exist today.
 
 ## Risks / Trade-offs
 

@@ -1,0 +1,102 @@
+//! Skill commands must never rely on the developer's provider directories.
+use std::{
+    fs,
+    process::{Command, Output},
+};
+fn run(root: &std::path::Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_azami"))
+        .env_clear()
+        .env("HOME", root)
+        .env("PATH", "")
+        .env("LANG", "en_US.UTF-8")
+        .current_dir(root)
+        .args(args)
+        .output()
+        .unwrap()
+}
+#[test]
+fn isolated_cli_lifecycle_and_offline_display() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path();
+    let shown = run(root, &["skills", "show", "member"]);
+    assert!(shown.status.success(), "{:?}", shown);
+    let body = String::from_utf8(shown.stdout).unwrap();
+    assert!(body.contains("azami-member"));
+    assert!(fs::read_dir(root).unwrap().next().is_none());
+    let none = run(root, &["--json", "skills", "install"]);
+    assert_eq!(none.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&none.stderr).contains("skills_agent_required"));
+    let installed = run(root, &["--json", "skills", "install", "--agent", "codex"]);
+    assert!(installed.status.success(), "{:?}", installed);
+    assert_eq!(
+        body,
+        fs::read_to_string(root.join(".agents/skills/azami-member/SKILL.md")).unwrap()
+    );
+    assert!(!root.join(".codex").exists());
+    assert!(!root.join(".claude").exists());
+    let status = run(root, &["--json", "skills", "status"]);
+    assert!(status.status.success(), "{status:?}");
+    let status: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(status["result"][1]["state"], "current");
+    let japanese = run(root, &["--lang", "ja", "skills", "status"]);
+    assert!(String::from_utf8_lossy(&japanese.stdout).contains("標準"));
+    let p = root.join(".agents/skills/azami-member/SKILL.md");
+    fs::write(&p, "local edit").unwrap();
+    let refused = run(root, &["--json", "skills", "uninstall"]);
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("skills_conflict"));
+    assert_eq!(fs::read_to_string(&p).unwrap(), "local edit");
+    fs::write(&p, body).unwrap();
+    assert!(run(root, &["skills", "uninstall"]).status.success());
+    assert!(!p.exists());
+}
+#[test]
+fn isolated_both_provider_detection_and_localized_help() {
+    let home = tempfile::tempdir().unwrap();
+    fs::create_dir(home.path().join(".codex")).unwrap();
+    fs::create_dir(home.path().join(".claude")).unwrap();
+    assert!(run(home.path(), &["skills", "install"]).status.success());
+    for dir in [".agents", ".claude"] {
+        assert!(
+            home.path()
+                .join(dir)
+                .join("skills/azami-coordinator/SKILL.md")
+                .exists()
+        );
+    }
+    let help = run(
+        home.path(),
+        &["--lang", "ja", "skills", "install", "--help"],
+    );
+    assert!(help.status.success());
+    assert!(String::from_utf8_lossy(&help.stdout).contains("導入"));
+}
+
+#[cfg(unix)]
+#[test]
+fn linked_provider_parent_explains_preservation_and_offline_alternative() {
+    for parent in [".claude", ".agents"] {
+        let home = tempfile::tempdir().unwrap();
+        let target = home.path().join("linked-target");
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("keep"), "unchanged").unwrap();
+        std::os::unix::fs::symlink(&target, home.path().join(parent)).unwrap();
+        for (prefix, needle) in [
+            (vec!["--json"], "symbolic link"),
+            (vec!["--lang", "ja"], "シンボリックリンク"),
+        ] {
+            let mut args = prefix;
+            args.extend(["skills", "install", "--agent", "codex"]);
+            let output = run(home.path(), &args);
+            assert!(!output.status.success());
+            let diagnostic = String::from_utf8(output.stderr).unwrap();
+            assert!(diagnostic.contains(needle), "{diagnostic}");
+            assert!(diagnostic.contains("azami skills show"), "{diagnostic}");
+            assert_eq!(
+                fs::read_to_string(target.join("keep")).unwrap(),
+                "unchanged"
+            );
+            assert_eq!(fs::read_dir(&target).unwrap().count(), 1);
+        }
+    }
+}

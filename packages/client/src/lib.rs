@@ -397,6 +397,35 @@ pub struct Client {
     delivery_offers: bool,
 }
 
+/// A negotiated, read-only report channel for one verified Member binding.
+/// Discard it after a transport failure and negotiate a replacement.
+pub struct ReportReader {
+    owner: Client,
+    client: FormationServiceClient<OriginTransport>,
+    bearer: HeaderValue,
+}
+
+impl ReportReader {
+    /// Read one page with the existing unary budget and error classification.
+    pub async fn read(
+        &self,
+        request: ListAssignmentReportsRequest,
+    ) -> Result<ListAssignmentReportsResponse, ClientError> {
+        let deadline = deadline_after(self.owner.unary_budget_for(ReplayPolicy::ReadOnly))?;
+        timeout_at(
+            deadline,
+            self.client.list_assignment_reports_with_options(
+                request,
+                call_options(&self.bearer, deadline)?,
+            ),
+        )
+        .await
+        .map_err(|_| ClientError::DeadlineExceeded)?
+        .map(|response| response.into_owned())
+        .map_err(|error| self.owner.classify_run_rpc_error(error))
+    }
+}
+
 /// A pending Worker registration and its one-time pairing input.
 pub struct WorkerPairing {
     pub node_id: String,
@@ -1654,6 +1683,21 @@ impl Client {
             },
         )
         .await
+    }
+
+    /// Negotiate once for repeated read-only report observation.
+    /// The caller bounds the lifetime, renews expired credentials through the
+    /// same verified binding, and discards this channel on transport failures.
+    pub async fn into_report_reader(self) -> Result<ReportReader, ClientError> {
+        let deadline = deadline_after(self.unary_budget_for(ReplayPolicy::ReadOnly))?;
+        let (transport, config, bearer) = self.prepare()?;
+        let handshake = HandshakeServiceClient::new(transport.clone(), config.clone());
+        self.handshake(&handshake, &bearer, deadline, None).await?;
+        Ok(ReportReader {
+            owner: self,
+            client: FormationServiceClient::new(transport, config),
+            bearer,
+        })
     }
 
     /// Read a page of Assignment reports through an authenticated connection.

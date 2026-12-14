@@ -359,3 +359,37 @@ cli-command-create = Give a Member a bounded Task.
 cli-error-service-recovery-required = A file was preserved at { $path }. Safe removal or restoration could not be completed. Inspect the retained file and the original location before retrying.
 
 cli-service-retained = Retained file
+cli-error-task-wait-timeout = No matching report was observed before the deadline.
+cli-error-task-wait-interrupted = Task report waiting was interrupted.
+cli-task-wait-progress = progress (not completion)
+cli-task-wait-result = result
+cli-command-skills = Manage bundled agent skills (Advanced).
+cli-command-skills-install = Install or update both role skills.
+cli-command-skills-status = Inspect skill ownership and revisions.
+cli-command-skills-uninstall = Remove unchanged owned skills.
+cli-command-skills-show = Read bundled role guidance offline.
+cli-option-agent = Select codex or claude; both role skills are included.
+
+cli-skills-agent-required = No supported agent detected; select --agent codex or --agent claude.
+cli-skills-home = HOME must be an absolute existing directory.
+cli-skills-layout = Unsupported skills layout at { $path }. Use separate standard folders or azami skills show. No layout was repaired.
+cli-skills-linked = The skills parent is a symbolic link: { $path }. Its target was not changed. Use separate standard folders, or read azami skills show.
+cli-skills-recovery = Preserved interrupted or changed files at { $path }. Retry azami skills install. If still refused, save and move the indicated files aside before retrying.
+cli-skills-duplicate = Duplicate skill discovery at { $path }; nothing was changed. Use separate standard folders or azami skills show.
+cli-skills-conflict = Preserved foreign, edited or linked skill files at { $path }. To update, save and move the local files aside first.
+cli-skills-busy = Another skills operation owns the lock at { $path }.
+cli-skills-io = Could not complete the operation at { $path }; earlier destinations may have completed. Inspect skills status and retry skills install.
+cli-skills-choose-role = Choose coordinator for coordination or member for bounded recipient work.
+cli-skills-scope = Inspected standard personal folders and the current workspace, not future workspaces.
+cli-skills-next = Update: azami skills install. Use a fresh session and explicitly invoke the role skill; uninstall does not clear loaded conversation context.
+cli-skills-target = Install target
+cli-skills-state-current = current
+cli-skills-state-outdated = outdated
+cli-skills-state-modified = modified
+cli-skills-state-foreign = foreign
+cli-skills-state-absent = absent
+cli-skills-state-incomplete = incomplete
+
+cli-skills-retained = Retained files (not loaded as skills; inspect before manual removal):
+
+cli-skills-cross-device = Skills at { $path } are on a different filesystem from HOME backups. Cross-filesystem installation is unsupported; files were preserved. Use azami skills show.

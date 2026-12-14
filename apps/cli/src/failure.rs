@@ -13,6 +13,20 @@ use crate::output::product_message;
 #[error("{}", self.report().message)]
 pub enum Failure {
     Service(ServiceFailure),
+    TaskWaitTimeout {
+        command: String,
+    },
+    TaskWaitInterrupted,
+    TaskWaitReportsRead {
+        error: ClientError,
+        command: String,
+    },
+    TaskWaitContext {
+        error: Box<Failure>,
+        observed_progress: Vec<crate::task_wait::TaskProgress>,
+        next_cursor: String,
+    },
+    Skills(#[from] crate::skills::SkillsError),
     InvalidArguments,
     ParseArguments(Box<crate::ParseDiagnostic>),
     MissingOperatorCredential,
@@ -133,6 +147,10 @@ pub enum Failure {
 /// The shared diagnostic record for terminal output and serialization.
 #[derive(Debug, Serialize)]
 pub struct FailureReport<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observed_progress: Option<&'a [crate::task_wait::TaskProgress]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<&'a str>,
     pub code: &'static str,
     pub message: String,
     /// A redacted reason within the public failure code, when available.
@@ -175,7 +193,23 @@ impl Failure {
 
     /// Localize terminal prose without changing the machine-readable classification.
     pub fn terminal_report(&self, language: Language) -> FailureReport<'_> {
+        if let Self::TaskWaitContext {
+            error,
+            observed_progress,
+            next_cursor,
+        } = self
+        {
+            let mut report = error.terminal_report(language);
+            report.observed_progress = Some(observed_progress);
+            report.next_cursor = Some(next_cursor);
+            return report;
+        }
         let (code, retry_safe, next_command, exit_code) = match self {
+            Self::TaskWaitContext { .. } => unreachable!(),
+            Self::TaskWaitTimeout { command } => ("task_wait_timeout", true, command.as_str(), 7),
+            Self::TaskWaitInterrupted => {
+                ("task_wait_interrupted", true, "azami task wait --help", 130)
+            }
             Self::Service(error) => (error.code(), false, "azami worker status", 5),
             Self::InvalidArguments | Self::ParseArguments(_) => {
                 ("invalid_arguments", false, "azami --help", 2)
@@ -200,6 +234,11 @@ impl Failure {
                 inspect_command.as_str(),
                 5,
             ),
+            Self::TaskWaitReportsRead { error, command } => {
+                client_classification(*error, Some(command), |action| {
+                    run_guidance(*error, action, "azami task wait --help")
+                })
+            }
             Self::TaskReportsRead { error, command } => {
                 client_classification(*error, Some(command), |action| {
                     run_guidance(*error, action, "azami task reports --help")
@@ -257,6 +296,7 @@ impl Failure {
                 retry_command.as_deref().unwrap_or("azami server --help"),
                 124,
             ),
+            Self::Skills(error) => error.classification(),
             Self::HookInstallFailed | Self::CodexHookInstallFailedAfterClaude => (
                 "hook_install_failed",
                 false,
@@ -451,6 +491,8 @@ impl Failure {
             _ => code,
         };
         FailureReport {
+            observed_progress: None,
+            next_cursor: None,
             code,
             log_code,
             message: self.message(code, language),
@@ -510,6 +552,7 @@ impl Failure {
             | Self::Worker { error, .. }
             | Self::InboxRead { error, .. }
             | Self::TaskReportsRead { error, .. }
+            | Self::TaskWaitReportsRead { error, .. }
             | Self::ReportRetry { error, .. }
             | Self::RunWrite { error, .. }
             | Self::RunStatus { error, .. }
@@ -598,6 +641,9 @@ impl Failure {
         }
         if let Self::ParseArguments(detail) = self {
             return detail.message(language);
+        }
+        if let Self::Skills(error) = self {
+            return error.message(language);
         }
         if let Some((key, values)) = self.contextual_message() {
             let render = |language| cached_product_catalog(language)?.render(key, &values).ok();
@@ -710,6 +756,18 @@ impl fmt::Display for FailureReport<'_> {
         }
         if let Some(delivery) = self.unresolved_delivery_id {
             write!(formatter, "\nDelivery: {}", delivery.escape_debug())?;
+        }
+        if let Some(progress) = self.observed_progress {
+            for report in progress {
+                write!(
+                    formatter,
+                    "\nprogress: {:?} / {:?} / {:?}",
+                    report.task_id, report.member_id, report.report_id
+                )?;
+            }
+        }
+        if let Some(cursor) = self.next_cursor {
+            write!(formatter, "\n--after={}", crate::quote_shell_word(cursor))?;
         }
         if let Some(note) = &self.next_note {
             write!(formatter, "\n{note}")?;

@@ -17,6 +17,7 @@ pub(super) fn command(language: Language) -> Command {
 fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Command {
     let name = command.get_name().to_owned();
     let key = match (parent, name.as_str()) {
+        (Some("skills"), _) => format!("cli-command-skills-{name}"),
         (None, "azami") => "cli-about".to_owned(),
         (Some("hooks"), "install") => "cli-command-install-hooks".to_owned(),
         (Some("hooks"), "uninstall") => "cli-command-uninstall-hooks".to_owned(),
