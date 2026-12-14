@@ -2,6 +2,7 @@
 
 mod build_identity;
 mod worker_notices;
+mod worker_output;
 mod worker_pairing;
 
 use std::{
@@ -39,12 +40,15 @@ fn main() -> ExitCode {
         run_hook_receipt(_hook);
         return ExitCode::SUCCESS;
     }
-    let invocation = azami_cli::parse();
+    ExitCode::from(run_parsed(azami_cli::parse()))
+}
+
+fn run_parsed(invocation: azami_cli::ParsedInvocation) -> u8 {
     if matches!(invocation.command, Ok(None)) {
-        return ExitCode::SUCCESS;
+        return 0;
     }
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    let _managed_logs = if matches!(
+    let managed_logs = if matches!(
         &invocation.command,
         Ok(Some(Command::Worker {
             action: WorkerCommand::Start,
@@ -57,7 +61,7 @@ fn main() -> ExitCode {
                 let failure = Failure::Service(error);
                 let report = failure.terminal_report(invocation.language);
                 let _ = writeln!(io::stderr().lock(), "{report}");
-                return ExitCode::from(report.exit_code);
+                return report.exit_code;
             }
         }
     } else {
@@ -70,11 +74,21 @@ fn main() -> ExitCode {
     ) {
         runtime.worker_threads(1);
     }
-    runtime
+    let mut worker_output = worker_output::WorkerOutput::default();
+    let code = runtime
         .enable_all()
         .build()
         .expect("Failed building the runtime")
-        .block_on(run_invocation(invocation))
+        .block_on(run_invocation(invocation, &mut worker_output));
+    #[cfg(target_os = "macos")]
+    if let Some(mut logs) = managed_logs
+        && let Some(deadline) = worker_output.deadline
+    {
+        logs.use_shutdown_deadline(deadline, worker_output.writer_finished);
+    }
+    #[cfg(target_os = "linux")]
+    let _ = managed_logs;
+    code
 }
 
 #[cfg(unix)]
@@ -133,7 +147,10 @@ fn run_hook_receipt(hook: azami_cli::HookReceiptInvocation) {
     runtime.shutdown_background();
 }
 
-async fn run_invocation(invocation: azami_cli::ParsedInvocation) -> ExitCode {
+async fn run_invocation(
+    invocation: azami_cli::ParsedInvocation,
+    worker_output: &mut worker_output::WorkerOutput,
+) -> u8 {
     let writes_result = matches!(
         invocation.command,
         Ok(Some(
@@ -163,13 +180,14 @@ async fn run_invocation(invocation: azami_cli::ParsedInvocation) -> ExitCode {
         }))
     );
     let result = match invocation.command {
-        Ok(None) => return ExitCode::SUCCESS,
+        Ok(None) => return 0,
         Ok(Some(command)) => {
             run(
                 command,
                 invocation.json,
                 invocation.language,
                 invocation.language_option,
+                worker_output,
             )
             .await
         }
@@ -177,6 +195,9 @@ async fn run_invocation(invocation: azami_cli::ParsedInvocation) -> ExitCode {
     };
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     let writes_result = writes_result || service_result;
+    if worker_output.deadline.is_some() {
+        return worker_output.finish(result, invocation.json, invocation.language);
+    }
     let result = result.and_then(|()| {
         if invocation.json && !writes_result {
             let report = SuccessReport { result: () };
@@ -185,7 +206,7 @@ async fn run_invocation(invocation: azami_cli::ParsedInvocation) -> ExitCode {
         Ok(())
     });
     match result {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => 0,
         Err(failure) => {
             let report = if invocation.json {
                 let report = failure.report();
@@ -196,7 +217,7 @@ async fn run_invocation(invocation: azami_cli::ParsedInvocation) -> ExitCode {
                 let _ = writeln!(io::stderr().lock(), "{report}");
                 report
             };
-            ExitCode::from(report.exit_code)
+            report.exit_code
         }
     }
 }
@@ -267,6 +288,7 @@ async fn run(
     json: bool,
     language: Language,
     language_option: Option<OsString>,
+    worker_output: &mut worker_output::WorkerOutput,
 ) -> Result<(), Failure> {
     #[cfg(unix)]
     if matches!(command, Command::Task(TaskCommand::Create(_))) {
@@ -380,6 +402,7 @@ async fn run(
         language,
         language_option,
         binding,
+        worker_output,
     )
     .await;
     if let Some(mode) = mode {
@@ -456,6 +479,7 @@ async fn run_command(
     language: Language,
     language_option: Option<OsString>,
     mut binding: Option<MemberConnectionBinding>,
+    worker_output: &mut worker_output::WorkerOutput,
 ) -> Result<(), Failure> {
     match command {
         Command::Member(azami_cli::member_current::MemberCommand::Current(args)) => {
@@ -723,7 +747,7 @@ async fn run_command(
             args.execute(&client, &mut *output, json, language).await
         }
         Command::Worker { config, action } => {
-            run_worker(config.as_deref(), action, json, language).await
+            run_worker(config.as_deref(), action, json, language, worker_output).await
         }
         Command::Help { .. } => Err(Failure::InvalidArguments),
         Command::Hooks {
@@ -1338,6 +1362,7 @@ async fn run_worker(
     action: WorkerCommand,
     json: bool,
     language: Language,
+    worker_output: &mut worker_output::WorkerOutput,
 ) -> Result<(), Failure> {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     if let action @ (WorkerCommand::Install { .. }
@@ -1480,11 +1505,17 @@ async fn run_worker(
             let client = enrolled_worker_client(origin.value.as_str(), unary_deadline_ms)?;
             let shutdown = worker_shutdown()?;
             #[cfg(unix)]
-            let host = azami_worker::activate_provider(
-                Some(&azami_plugin_herdr::HerdrWorkerProvider::default()),
-                &settings,
-            )
-            .map_err(|_| worker_failure(ClientError::InvalidConfiguration))?;
+            let provider = azami_plugin_herdr::HerdrWorkerProvider::default();
+            #[cfg(target_os = "macos")]
+            let provider = provider.with_diagnostic_sink(|line| {
+                azami_worker::diagnostics::emit(
+                    azami_worker::diagnostics::Priority::Routine,
+                    format_args!("{line}"),
+                );
+            });
+            #[cfg(unix)]
+            let host = azami_worker::activate_provider(Some(&provider), &settings)
+                .map_err(|_| worker_failure(ClientError::InvalidConfiguration))?;
             #[cfg(not(unix))]
             let host = if settings.worker_provider_socket.is_some() {
                 return Err(worker_failure(ClientError::InvalidConfiguration));
@@ -1567,7 +1598,12 @@ async fn run_worker(
                         }
                         Err(error) => {
                             let delivery_id = delivery_id.as_deref().unwrap_or("unknown");
-                            eprintln!("Hook receipt rejected for Delivery {delivery_id}: {error}");
+                            azami_worker::diagnostics::emit(
+                                azami_worker::diagnostics::Priority::Routine,
+                                format_args!(
+                                    "Hook receipt rejected for Delivery {delivery_id}: {error}"
+                                ),
+                            );
                         }
                     }
                 }
@@ -1579,10 +1615,11 @@ async fn run_worker(
                 azami_worker::hook_receipts::run_connection_with_persistent_receipts_observed;
             #[cfg(not(unix))]
             let run_connection = azami_worker::run_connection_with_worker_and_receipts_observed;
-            build_identity::log("worker");
             let notices = worker_notices::WorkerNotices::new(json, language);
-            let result = notices
-                .run(run_connection(
+            build_identity::log("worker");
+            let sink = worker_output.start();
+            let work = azami_worker::diagnostics::with_sink(sink, async {
+                run_connection(
                     &client,
                     #[cfg(unix)]
                     receipt_store,
@@ -1605,8 +1642,11 @@ async fn run_worker(
                         azami_worker::defer_unroutable_offer(connected, delivery).await
                     },
                     receive_receipt,
-                ))
-                .await;
+                )
+                .await
+            });
+            let (result, deadline) = notices.run_until_complete(work).await;
+            worker_output.deadline = Some(deadline);
             result.map_err(|error| Failure::Worker {
                 error,
                 retry_command: deployment.is_none().then_some("azami worker start"),

@@ -121,7 +121,12 @@ impl ObservationReports {
             match self.next_report().await {
                 Ok(report) => {
                     if let ObservationPayload::ContinuityLost(reason) = &report.payload {
-                        eprintln!("Worker observation continuity lost ({reason:?}); resubscribing");
+                        crate::diagnostics::emit(
+                            crate::diagnostics::Priority::Important,
+                            format_args!(
+                                "Worker observation continuity lost ({reason:?}); resubscribing"
+                            ),
+                        );
                         self.backoff_before_snapshot = true;
                     }
                     return Ok(report);

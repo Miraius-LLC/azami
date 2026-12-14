@@ -185,10 +185,16 @@ pub(crate) struct LogGuard {
     startup: File,
     null: File,
     completed: Vec<mpsc::Receiver<()>>,
+    shutdown: Option<(Instant, bool)>,
 }
 
-fn finish(completed: &[mpsc::Receiver<()>], budget: Duration) {
-    let deadline = Instant::now() + budget;
+impl LogGuard {
+    pub(crate) fn use_shutdown_deadline(&mut self, deadline: Instant, writer_finished: bool) {
+        self.shutdown = Some((deadline, writer_finished));
+    }
+}
+
+fn finish(completed: &[mpsc::Receiver<()>], deadline: Instant) {
     for receiver in completed {
         let _ = receiver.recv_timeout(deadline.saturating_duration_since(Instant::now()));
     }
@@ -196,15 +202,36 @@ fn finish(completed: &[mpsc::Receiver<()>], budget: Duration) {
 
 impl Drop for LogGuard {
     fn drop(&mut self) {
+        let (deadline, writer_finished) = self
+            .shutdown
+            .unwrap_or_else(|| (Instant::now() + FLUSH_BUDGET, true));
+        if !writer_finished || deadline <= Instant::now() {
+            return;
+        }
         // Closing the pipe writers lets their readers drain to EOF. Never join
         // disk threads: a child holding a pipe or stuck disk has a fixed budget.
         let _ = rustix::stdio::dup2_stdout(&self.null);
         let _ = rustix::stdio::dup2_stderr(&self.startup);
-        finish(&self.completed, FLUSH_BUDGET);
+        finish(&self.completed, deadline);
     }
 }
 
 pub(crate) fn start_from_environment() -> Result<Option<LogGuard>, Error> {
+    #[cfg(test)]
+    if std::env::var_os("AZAMI_TEST_DIAGNOSTIC_MANAGED").is_some() {
+        let (done, blocked) = mpsc::channel();
+        // Owned only by the disposable process, like a stalled disk thread.
+        thread::spawn(move || {
+            let _done = done;
+            thread::park();
+        });
+        return Ok(Some(LogGuard {
+            startup: tempfile::tempfile().unwrap(),
+            null: OpenOptions::new().write(true).open("/dev/null").unwrap(),
+            completed: vec![blocked],
+            shutdown: None,
+        }));
+    }
     let Some(state) = std::env::var_os("AZAMI_WORKER_SERVICE_STATE").map(PathBuf::from) else {
         return Ok(None);
     };
@@ -229,6 +256,7 @@ pub(crate) fn start_from_environment() -> Result<Option<LogGuard>, Error> {
             .open("/dev/null")
             .map_err(|_| Error::OperationFailed)?,
         completed: Vec::new(),
+        shutdown: None,
     };
     let (manifest, job) = owned(&paths, &Launchctl)?;
     // launchd can publish its new PID after exec has reached this function.
@@ -279,6 +307,7 @@ mod tests {
             startup: prepare_startup(&paths).unwrap(),
             null: OpenOptions::new().write(true).open("/dev/null").unwrap(),
             completed: Vec::new(),
+            shutdown: None,
         };
         guard.completed.push(redirect(&paths, "stdout").unwrap());
         guard.completed.push(redirect(&paths, "stderr").unwrap());
@@ -362,14 +391,14 @@ mod tests {
             .send(b"last failure or shutdown line\n".to_vec())
             .unwrap();
         drop(sender);
-        finish(&[completed], FLUSH_BUDGET);
+        finish(&[completed], Instant::now() + FLUSH_BUDGET);
         assert_eq!(
             fs::read(paths.log("stderr")).unwrap(),
             b"last failure or shutdown line\n"
         );
         writer.join().unwrap();
         let (_held, blocked) = mpsc::channel();
-        finish(&[blocked], Duration::ZERO);
+        finish(&[blocked], Instant::now());
     }
 
     #[test]
