@@ -150,6 +150,54 @@ fn assert_install_skips_disabled_legacy_role_in_workspace(
 }
 
 #[test]
+#[cfg(unix)]
+fn skills_install_rejects_linked_workspace_duplicates_for_disabled_codex_role() {
+    use std::{fs, os::unix::fs::symlink};
+
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let workspace = temp.path().join("workspace");
+    let codex_home = temp.path().join("codex");
+    let codex_skills = codex_home.join("skills");
+    let legacy = codex_skills.join("azami-member");
+    fs::create_dir_all(home.join(".claude")).unwrap();
+    fs::create_dir_all(&legacy).unwrap();
+    fs::write(
+        codex_home.join("config.toml"),
+        "[[skills.config]]\nname = 'azami-member'\nenabled = false\n",
+    )
+    .unwrap();
+    fs::write(legacy.join("SKILL.md"), "legacy member skill").unwrap();
+
+    for root in [".claude", ".agents"] {
+        let workspace_root = workspace.join(root);
+        fs::create_dir_all(&workspace_root).unwrap();
+        let link = workspace_root.join("skills");
+        symlink(&codex_skills, &link).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_azami"))
+            .env_clear()
+            .env("HOME", &home)
+            .env("CODEX_HOME", &codex_home)
+            .current_dir(&workspace)
+            .args(["--lang", "en", "--json", "skills", "install"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{root}: {output:?}");
+        let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(error["code"], "skills_duplicate");
+        assert!(
+            error["message"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("{root}/skills/azami-member"))
+        );
+        fs::remove_file(link).unwrap();
+    }
+    assert!(!home.join(".claude/skills").exists());
+    assert!(!home.join(".agents/skills").exists());
+}
+
+#[test]
 fn invalid_stage_one_targets_stop_before_credentials() {
     let fixture = ServerConfigFixture::new("stage-one-targets");
     for (args, expected_code, option, next) in [

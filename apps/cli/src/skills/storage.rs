@@ -284,10 +284,11 @@ impl Context {
         for (bundle, disabled) in BUNDLES.iter().zip(skipped) {
             // The same root can be reached through CODEX_HOME and a workspace link.
             let skipped_root = disabled.map(|_| normalized_path(&legacy_root));
-            let check_root = |root: &Path| {
-                if skipped_root
-                    .as_ref()
-                    .is_some_and(|skipped| normalized_path(root) == *skipped)
+            let check_root = |root: &Path, is_codex_legacy: bool| {
+                if is_codex_legacy
+                    && skipped_root
+                        .as_ref()
+                        .is_some_and(|skipped| normalized_path(root) == *skipped)
                 {
                     return Ok(());
                 }
@@ -297,7 +298,7 @@ impl Context {
                 }
                 Ok(())
             };
-            check_root(&legacy_root)?;
+            check_root(&legacy_root, true)?;
             if disabled.is_some() && !selected.contains(&Agent::Claude) {
                 continue;
             }
@@ -305,9 +306,9 @@ impl Context {
             // Do not inspect unrelated repositories or follow linked skill entries.
             for dir in self.cwd.ancestors() {
                 if dir != self.home {
-                    for root in [".agents/skills", ".claude/skills", ".codex/skills"] {
-                        check_root(&dir.join(root))?;
-                    }
+                    check_root(&dir.join(".agents/skills"), false)?;
+                    check_root(&dir.join(".claude/skills"), false)?;
+                    check_root(&dir.join(".codex/skills"), true)?;
                 }
                 if exists(&dir.join(".git"))? {
                     break;
