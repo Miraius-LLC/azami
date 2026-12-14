@@ -984,6 +984,9 @@ fn authorization_error(error: RunAuthorizationError) -> ConnectError {
             ConnectError::permission_denied("The caller cannot perform this Run operation")
         }
         RunAuthorizationError::RunEnded => ledger_error(LedgerError::RunEnded),
+        RunAuthorizationError::SourceFormationMismatch => {
+            ConnectError::failed_precondition("source_formation_mismatch")
+        }
     }
 }
 
