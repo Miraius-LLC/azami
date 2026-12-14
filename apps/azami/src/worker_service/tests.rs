@@ -1,0 +1,792 @@
+use super::*;
+use std::cell::{Cell, RefCell};
+
+#[derive(Default)]
+struct FakeManager {
+    job: RefCell<Option<Job>>,
+    actions: RefCell<Vec<Vec<String>>>,
+    fail: Cell<bool>,
+    stubborn: Cell<bool>,
+    replace_on_bootout: RefCell<Option<(PathBuf, Vec<u8>)>>,
+}
+
+impl Manager for FakeManager {
+    fn inspect(&self, _: &Paths) -> Result<Option<Job>, Error> {
+        Ok(self.job.borrow().clone())
+    }
+    fn action(&self, args: &[String]) -> Result<(), Error> {
+        self.actions.borrow_mut().push(args.to_vec());
+        if self.fail.get() {
+            return Err(Error::OperationFailed);
+        }
+        match args[0].as_str() {
+            "kill" if !self.stubborn.get() => {
+                if let Some(job) = self.job.borrow_mut().as_mut() {
+                    job.pid = None;
+                }
+            }
+            "bootout" => {
+                *self.job.borrow_mut() = None;
+                if let Some((path, bytes)) = self.replace_on_bootout.borrow_mut().take() {
+                    fs::write(path, bytes).unwrap();
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn fixture() -> (tempfile::TempDir, Paths, Plan) {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().canonicalize().unwrap();
+    fs::set_permissions(&home, fs::Permissions::from_mode(0o700)).unwrap();
+    let paths = Paths::new(
+        home.clone(),
+        nix::unistd::Uid::effective().as_raw(),
+        "org.azami.test.worker-autostart".into(),
+    );
+    let plan = Plan {
+        executable: home.join("bin/azami & development"),
+        config: None,
+        working_directory: home.clone(),
+        provider_socket: home.join("herdr.sock"),
+        provider_source: "default".into(),
+        environment: BTreeMap::from([
+            ("HOME".into(), string(&home).unwrap()),
+            (
+                "XDG_RUNTIME_DIR".into(),
+                string(&home.join("runtime")).unwrap(),
+            ),
+            (
+                WORKER_PROVIDER_SOCKET_ENV.into(),
+                string(&home.join("herdr.sock")).unwrap(),
+            ),
+        ]),
+    };
+    (temp, paths, plan)
+}
+
+fn register(paths: &Paths, plan: &Plan, manager: &FakeManager) {
+    *manager.job.borrow_mut() = Some(Job {
+        path: paths.plist.clone(),
+        arguments: arguments(paths, plan).unwrap(),
+        pid: Some(12345),
+        state: "running".into(),
+    });
+}
+
+#[test]
+fn private_definition_escapes_paths_and_clears_inherited_environment() {
+    let (_temp, paths, plan) = fixture();
+    let _lock = lock(&paths).unwrap();
+    prepare_files(&paths, &plan).unwrap();
+    let bytes = fs::read(&paths.plist).unwrap();
+    let text = String::from_utf8(bytes).unwrap();
+    assert!(text.contains("azami &amp; development"));
+    assert!(text.contains("<string>/usr/bin/env</string><string>-i</string>"));
+    assert!(text.contains("<key>KeepAlive</key><false/>"));
+    for path in [
+        paths.plist.clone(),
+        paths.manifest(),
+        paths.log("stdout"),
+        paths.log("stderr"),
+    ] {
+        assert_eq!(
+            fs::metadata(path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    assert_eq!(
+        fs::metadata(&paths.state).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    assert!(owned(&paths, &FakeManager::default()).unwrap().0.is_some());
+    assert!(lock(&paths).is_err());
+}
+
+#[test]
+fn foreign_edited_and_symlinked_definitions_are_not_adopted() {
+    let (_temp, paths, plan) = fixture();
+    let _lock = lock(&paths).unwrap();
+    prepare_files(&paths, &plan).unwrap();
+    fs::write(&paths.plist, b"foreign").unwrap();
+    assert!(matches!(
+        owned(&paths, &FakeManager::default()),
+        Err(Error::DefinitionConflict)
+    ));
+    fs::remove_file(&paths.plist).unwrap();
+    std::os::unix::fs::symlink(paths.manifest(), &paths.plist).unwrap();
+    assert!(matches!(
+        owned(&paths, &FakeManager::default()),
+        Err(Error::DefinitionConflict)
+    ));
+    fs::remove_file(&paths.plist).unwrap();
+    atomic_write(&paths.plist, &plist(&paths, &plan).unwrap()).unwrap();
+    fs::remove_file(paths.manifest()).unwrap();
+    assert!(matches!(
+        owned(&paths, &FakeManager::default()),
+        Err(Error::DefinitionConflict)
+    ));
+}
+
+#[test]
+fn partial_state_is_owned_only_with_matching_manager_arguments() {
+    let (_temp, paths, plan) = fixture();
+    let _lock = lock(&paths).unwrap();
+    prepare_files(&paths, &plan).unwrap();
+    let manager = FakeManager::default();
+    register(&paths, &plan, &manager);
+    fs::remove_file(&paths.plist).unwrap();
+    assert!(owned(&paths, &manager).is_ok());
+    manager
+        .job
+        .borrow_mut()
+        .as_mut()
+        .unwrap()
+        .arguments
+        .push("foreign".into());
+    assert!(matches!(
+        owned(&paths, &manager),
+        Err(Error::DefinitionConflict)
+    ));
+    assert!(manager.actions.borrow().is_empty());
+}
+
+#[tokio::test]
+async fn graceful_stop_and_timeout_never_force_or_replace() {
+    let (_temp, paths, plan) = fixture();
+    let _lock = lock(&paths).unwrap();
+    prepare_files(&paths, &plan).unwrap();
+    let manager = FakeManager::default();
+    register(&paths, &plan, &manager);
+    manager.stubborn.set(true);
+    assert!(matches!(
+        stop(&paths, &manager, Duration::ZERO).await,
+        Err(Error::StopTimeout)
+    ));
+    assert_eq!(manager.actions.borrow().len(), 1);
+    assert_eq!(manager.actions.borrow()[0][0..2], ["kill", "SIGTERM"]);
+    assert!(manager.job.borrow().is_some());
+    assert!(paths.manifest().exists() && paths.plist.exists());
+    manager.stubborn.set(false);
+    stop(&paths, &manager, STOP_BUDGET).await.unwrap();
+    assert!(manager.job.borrow().is_none());
+    assert_eq!(manager.actions.borrow().last().unwrap()[0], "bootout");
+    assert!(paths.manifest().exists());
+}
+
+#[tokio::test]
+async fn loaded_stopped_install_is_noop_and_start_failure_preserves_files() {
+    let (_temp, paths, plan) = fixture();
+    let _lock = lock(&paths).unwrap();
+    prepare_files(&paths, &plan).unwrap();
+    let manager = FakeManager::default();
+    register(&paths, &plan, &manager);
+    manager.job.borrow_mut().as_mut().unwrap().pid = None;
+    start(&paths, &manager).await.unwrap();
+    assert!(manager.actions.borrow().is_empty());
+    *manager.job.borrow_mut() = None;
+    manager.fail.set(true);
+    assert!(start(&paths, &manager).await.is_err());
+    assert!(paths.plist.exists() && paths.manifest().exists());
+}
+
+#[tokio::test]
+async fn manual_worker_is_detected_without_provider_metadata_or_stopping_it() {
+    let (_temp, paths, plan) = fixture();
+    let _lock = lock(&paths).unwrap();
+    prepare_files(&paths, &plan).unwrap();
+    let runtime = PathBuf::from(&plan.environment["XDG_RUNTIME_DIR"]).join("azami-hooks");
+    fs::create_dir_all(&runtime).unwrap();
+    fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+    let receipt = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(runtime.join("receipt.lock"))
+        .unwrap();
+    receipt.lock().unwrap();
+    let manager = FakeManager::default();
+    assert!(receipt_running(&plan).unwrap());
+    assert!(matches!(
+        start(&paths, &manager).await,
+        Err(Error::ForegroundWorker)
+    ));
+    assert!(manager.actions.borrow().is_empty());
+    drop(receipt);
+    assert!(!receipt_running(&plan).unwrap());
+}
+
+#[test]
+fn launchctl_parser_keeps_only_owned_identity_and_process_evidence() {
+    let parsed = parse_job("gui/1/test = {\n path = /test/service.plist\n state = running\n arguments = {\n /usr/bin/env\n -i\n }\n environment = {\n SECRET = do-not-forward\n }\n resource coalition = {\n state = active\n pid = 99\n }\n pid = 42\n}").unwrap();
+    assert_eq!(parsed.pid, Some(42));
+    assert_eq!(parsed.state, "running");
+    assert_eq!(parsed.arguments, ["/usr/bin/env", "-i"]);
+    assert!(!format!("{parsed:?}").contains("do-not-forward"));
+}
+
+#[test]
+fn running_identity_uses_current_process_start_and_never_selected_binary() {
+    let text = concat!(
+        "{\"event\":\"build_identity\",\"role\":\"worker\",\"pid\":42,\"started_at_unix_ms\":1000,\"version\":\"0.0.2\",\"commit\":\"old\",\"source_state\":\"clean\"}\n",
+        "{\"event\":\"build_identity\",\"role\":\"worker\",\"pid\":43,\"started_at_unix_ms\":3000,\"version\":\"0.0.3-dev\",\"commit\":\"new\",\"source_state\":\"clean\"}\n"
+    );
+    assert!(startup_build(text, 42, 2).is_none());
+    assert!(startup_build(text, 43, 4).is_none());
+    assert_eq!(startup_build(text, 43, 2).unwrap().version, "0.0.3-dev");
+}
+
+/// This test only registers a disposable fixture process under a test label.
+/// It never enrolls or starts a real Worker and never uses the real HOME.
+#[tokio::test]
+#[ignore = "registers a disposable LaunchAgent in the current GUI session"]
+async fn disposable_launchd_lifecycle_and_binary_replacement() {
+    struct Cleanup(Paths);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let manager = Launchctl;
+            if manager.inspect(&self.0).ok().flatten().is_some() {
+                let _ = manager.action(&["kill".into(), "SIGTERM".into(), self.0.target()]);
+                let until = Instant::now() + Duration::from_secs(5);
+                while manager
+                    .inspect(&self.0)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|job| job.pid.is_some())
+                    && Instant::now() < until
+                {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                let _ = manager.action(&["bootout".into(), self.0.target()]);
+            }
+        }
+    }
+    let (_temp, mut paths, mut plan) = fixture();
+    paths.label = format!("org.azami.test.worker-autostart.{}", std::process::id());
+    paths.plist = paths
+        .home
+        .join("Library/LaunchAgents")
+        .join(format!("{}.plist", paths.label));
+    let manager = Launchctl;
+    assert!(
+        manager.inspect(&paths).unwrap().is_none(),
+        "test label must be unused"
+    );
+    let _cleanup = Cleanup(paths.clone());
+    let _lock = lock(&paths).unwrap();
+    let executable = paths.home.join("fixture-worker");
+    let write_fixture = |version: &str| {
+        let script = format!(
+            r#"#!/bin/sh
+if [ "$1" = '--version' ]; then
+  echo 'azami {version}'
+  exit 0
+fi
+trap 'exit 0' TERM INT
+exec 2>>"$AZAMI_WORKER_SERVICE_STATE/stderr.log"
+printf '{{"event":"build_identity","role":"worker","pid":%s,"started_at_unix_ms":%s000,"version":"{version}","commit":"fixture","source_state":"clean"}}\n' "$$" "$(/bin/date +%s)" >&2
+while :; do /bin/sleep 1; done
+"#
+        );
+        atomic_write(&executable, script.as_bytes()).unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+    };
+    write_fixture("0.0.3-dev");
+    plan.executable = executable.clone();
+    prepare_files(&paths, &plan).unwrap();
+    start(&paths, &manager).await.unwrap();
+    let first = status(&paths, &manager).await.unwrap();
+    assert!(first.loaded && first.pid.is_some());
+    assert_eq!(first.selected_build.as_deref(), Some("azami 0.0.3-dev"));
+    // The startup log may follow launchd's PID publication.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let first = status(&paths, &manager).await.unwrap();
+    assert_eq!(first.running_build.unwrap().version, "0.0.3-dev");
+    start(&paths, &manager).await.unwrap();
+    assert_eq!(manager.inspect(&paths).unwrap().unwrap().pid, first.pid);
+    write_fixture("0.0.3-dev-new");
+    let replaced = status(&paths, &manager).await.unwrap();
+    assert_eq!(
+        replaced.selected_build.as_deref(),
+        Some("azami 0.0.3-dev-new")
+    );
+    assert_eq!(replaced.running_build.unwrap().version, "0.0.3-dev");
+    restart(&paths, &manager).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let restarted = status(&paths, &manager).await.unwrap();
+    assert_ne!(restarted.pid, first.pid);
+    assert_eq!(restarted.running_build.unwrap().version, "0.0.3-dev-new");
+    uninstall(&paths, &manager).await.unwrap();
+    assert!(manager.inspect(&paths).unwrap().is_none());
+    assert!(paths.log("stderr").exists());
+    assert!(!paths.plist.exists());
+    let (ok, _, list) = manager.output(&["list".into()]).unwrap();
+    assert!(
+        ok && !list
+            .lines()
+            .any(|line| line.split_whitespace().last() == Some(paths.label.as_str()))
+    );
+    eprintln!("Disposable LaunchAgent removed; exact test label absent from launchctl list.");
+}
+
+#[tokio::test]
+async fn provider_verification_rejects_plain_socket_and_accepts_late_same_path_herdr() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::UnixListener;
+    let temp = tempfile::tempdir().unwrap();
+    let socket = temp.path().join("herdr.sock");
+    assert!(!provider_available(&socket).await);
+    let listener = UnixListener::bind(&socket).unwrap();
+    let wrong = async {
+        let (mut connection, _) = listener.accept().await.unwrap();
+        connection.write_all(b"not Herdr\n").await.unwrap();
+    };
+    let (available, ()) = tokio::join!(provider_available(&socket), wrong);
+    assert!(!available);
+    drop(listener);
+    fs::remove_file(&socket).unwrap();
+    assert!(!provider_available(&socket).await);
+    for _ in 0..2 {
+        let listener = UnixListener::bind(&socket).unwrap();
+        let serve = async {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut subscription = BufReader::new(stream);
+            let mut line = String::new();
+            subscription.read_line(&mut line).await.unwrap();
+            let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(request["method"], "events.subscribe");
+            let response = serde_json::json!({"id": request["id"], "result": {"type": "subscription_started"}});
+            subscription
+                .get_mut()
+                .write_all(format!("{response}\n").as_bytes())
+                .await
+                .unwrap();
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut snapshot = BufReader::new(stream);
+            line.clear();
+            snapshot.read_line(&mut line).await.unwrap();
+            let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(request["method"], "session.snapshot");
+            let response = serde_json::json!({"id": request["id"], "result": {"type": "session_snapshot", "snapshot": {"panes": []}}});
+            snapshot
+                .get_mut()
+                .write_all(format!("{response}\n").as_bytes())
+                .await
+                .unwrap();
+            subscription
+        };
+        let (available, _subscription) = tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(provider_available(&socket), serve)
+        })
+        .await
+        .unwrap();
+        assert!(available);
+        drop(listener);
+        fs::remove_file(&socket).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn restart_rejects_a_symlinked_log_before_stopping_the_process() {
+    let (_temp, paths, mut plan) = fixture();
+    plan.executable = "/bin/sh".into();
+    let _lock = lock(&paths).unwrap();
+    prepare_files(&paths, &plan).unwrap();
+    let manager = FakeManager::default();
+    register(&paths, &plan, &manager);
+    let foreign = paths.home.join("unrelated");
+    fs::write(&foreign, "unchanged").unwrap();
+    fs::remove_file(paths.log("stderr")).unwrap();
+    std::os::unix::fs::symlink(&foreign, paths.log("stderr")).unwrap();
+    assert!(matches!(
+        restart(&paths, &manager).await,
+        Err(Error::DefinitionConflict)
+    ));
+    assert!(manager.actions.borrow().is_empty());
+    assert_eq!(fs::read_to_string(foreign).unwrap(), "unchanged");
+}
+
+/// Uses explicitly supplied builds and an unreachable disposable server endpoint.
+/// Credentials are synthetic and are stored only in the disposable HOME.
+#[tokio::test]
+#[ignore = "starts a real isolated Worker under a disposable LaunchAgent label"]
+async fn integrated_worker_build_identity_after_replacement() {
+    exercise_worker_identity(true).await;
+}
+
+#[tokio::test]
+#[ignore = "starts a real isolated Worker under a disposable LaunchAgent label"]
+async fn integrated_worker_identity_survives_log_retention() {
+    exercise_worker_identity(false).await;
+}
+
+async fn exercise_worker_identity(require_replacement: bool) {
+    use azami_config::{CredentialScope, CredentialStore, CredentialTarget, OsKeyring};
+    let original = PathBuf::from(
+        std::env::var_os("AZAMI_TEST_WORKER_BINARY").expect("supply original binary"),
+    );
+    let replacement = if require_replacement {
+        PathBuf::from(
+            std::env::var_os("AZAMI_TEST_WORKER_REPLACEMENT").expect("supply replacement binary"),
+        )
+    } else {
+        original.clone()
+    };
+    assert!(original.is_absolute() && replacement.is_absolute());
+    let temp = tempfile::Builder::new()
+        .prefix("azami-worker-test-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let home = temp.path().canonicalize().unwrap();
+    fs::set_permissions(&home, fs::Permissions::from_mode(0o700)).unwrap();
+    let paths = Paths::new(
+        home.clone(),
+        nix::unistd::Uid::effective().as_raw(),
+        format!("org.azami.test.worker-identity.{}", std::process::id()),
+    );
+    struct Cleanup(Paths);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let manager = Launchctl;
+            if manager.inspect(&self.0).ok().flatten().is_some() {
+                let _ = manager.action(&["kill".into(), "SIGTERM".into(), self.0.target()]);
+                let deadline = Instant::now() + STOP_BUDGET;
+                while manager
+                    .inspect(&self.0)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|job| job.pid.is_some())
+                    && Instant::now() < deadline
+                {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                let _ = manager.action(&["bootout".into(), self.0.target()]);
+            }
+        }
+    }
+    let manager = Launchctl;
+    assert!(manager.inspect(&paths).unwrap().is_none());
+    let _cleanup = Cleanup(paths.clone());
+    let _lock = lock(&paths).unwrap();
+    // Reserve this endpoint without running a server. No request reaches a daily server.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let target = CredentialTarget::new(&origin, CredentialScope::Worker).unwrap();
+    let store = CredentialStore::new(
+        azami_config::credential_directory(None, Some(&home)),
+        OsKeyring,
+    );
+    store
+        .save_enrollment(&target, Ok("isolated-worker-test-input".into()))
+        .unwrap();
+    let origin_path = super::super::worker_origin_path(None, Some(&home)).unwrap();
+    azami_config::save_worker_origin(&origin_path, &origin).unwrap();
+    let executable = home.join("azami");
+    fs::copy(&original, &executable).unwrap();
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+    let plan = Plan {
+        executable: executable.clone(),
+        config: None,
+        working_directory: home.clone(),
+        provider_socket: home.join("late-herdr.sock"),
+        provider_source: "default".into(),
+        environment: BTreeMap::from([
+            ("HOME".into(), string(&home).unwrap()),
+            ("PATH".into(), "/usr/bin:/bin:/usr/sbin:/sbin".into()),
+            (
+                "XDG_RUNTIME_DIR".into(),
+                string(&home.join("runtime")).unwrap(),
+            ),
+            (
+                WORKER_PROVIDER_SOCKET_ENV.into(),
+                string(&home.join("late-herdr.sock")).unwrap(),
+            ),
+        ]),
+    };
+    prepare_files(&paths, &plan).unwrap();
+    start(&paths, &manager).await.unwrap();
+    async fn wait_identity(paths: &Paths, manager: &Launchctl) -> Status {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let value = status(paths, manager).await.unwrap();
+            if value.running_build.is_some() {
+                return value;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "real Worker must publish its startup identity"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+    let before = wait_identity(&paths, &manager).await;
+    if !require_replacement {
+        for _ in 0..3 {
+            let began = Instant::now();
+            if let Err(error) = restart(&paths, &manager).await {
+                let startup = fs::read_to_string(paths.log("startup")).unwrap_or_default();
+                assert!(!startup.contains("isolated-worker-test-input"));
+                panic!(
+                    "rapid restart failed after {:?}: {error:?}; startup: {startup}",
+                    began.elapsed()
+                );
+            }
+        }
+    }
+    let before = if require_replacement {
+        before
+    } else {
+        wait_identity(&paths, &manager).await
+    };
+
+    assert_no_terminal_notices(&paths);
+    assert_eq!(before.running_build.as_ref().unwrap().version, "0.0.3-dev");
+    assert_eq!(before.state, "running");
+    assert_eq!(before.provider_availability, "unavailable");
+    assert_eq!(before.server_connection, "unknown");
+    assert!(
+        fs::metadata(paths.state.join("running-build.json"))
+            .unwrap()
+            .len()
+            < 4096
+    );
+    fs::write(paths.log("stderr"), b"startup log entry has been retired\n").unwrap();
+    fs::write(paths.state.join("stderr.log.1"), b"previous diagnostics\n").unwrap();
+    let retained = status(&paths, &manager).await.unwrap();
+    assert_eq!(
+        serde_json::to_value(&retained.running_build).unwrap(),
+        serde_json::to_value(&before.running_build).unwrap()
+    );
+    let staged = home.join("azami.next");
+    fs::copy(&replacement, &staged).unwrap();
+    fs::set_permissions(&staged, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::rename(&staged, &executable).unwrap();
+    let swapped = status(&paths, &manager).await.unwrap();
+    assert_eq!(swapped.pid, before.pid);
+    if require_replacement {
+        assert_ne!(
+            swapped.selected_build, before.selected_build,
+            "supply distinguishable builds"
+        );
+    }
+    assert_eq!(
+        serde_json::to_value(&swapped.running_build).unwrap(),
+        serde_json::to_value(&before.running_build).unwrap()
+    );
+    if let Err(error) = restart(&paths, &manager).await {
+        let diagnostic = fs::read_to_string(paths.log("stderr")).unwrap_or_default();
+        assert!(!diagnostic.contains("isolated-worker-test-input"));
+        let startup = fs::read_to_string(paths.log("startup")).unwrap_or_default();
+        assert!(!startup.contains("isolated-worker-test-input"));
+        panic!(
+            "isolated restart failed: {error:?}; fixture diagnostics: {diagnostic}; startup: {startup}"
+        );
+    }
+    let after = wait_identity(&paths, &manager).await;
+    assert_ne!(after.pid, before.pid);
+    assert_eq!(after.state, "running");
+    if require_replacement {
+        assert_ne!(
+            serde_json::to_value(&after.running_build).unwrap(),
+            serde_json::to_value(&before.running_build).unwrap()
+        );
+    }
+    assert_eq!(after.selected_build, swapped.selected_build);
+    let running = after.running_build.as_ref().unwrap();
+    assert!(
+        after
+            .selected_build
+            .as_ref()
+            .unwrap()
+            .contains(&running.commit)
+    );
+    assert!(
+        after
+            .selected_build
+            .as_ref()
+            .unwrap()
+            .contains(&running.source_state)
+    );
+    for file in [paths.manifest(), paths.plist.clone(), paths.log("stderr")] {
+        let content = fs::read_to_string(file).unwrap();
+        assert!(!content.contains("isolated-worker-test-input"));
+    }
+    for value in [&before, &swapped, &after] {
+        render_status(value, true, Language::English).unwrap();
+    }
+    uninstall(&paths, &manager).await.unwrap();
+    assert_no_terminal_notices(&paths);
+    let (ok, _, list) = manager.output(&["list".into()]).unwrap();
+    assert!(
+        ok && !list
+            .lines()
+            .any(|line| line.split_whitespace().last() == Some(paths.label.as_str()))
+    );
+    assert!(manager.inspect(&paths).unwrap().is_none());
+    assert!(store.resolve(&target, None, None, false).unwrap().is_some());
+    assert!(paths.log("stderr").exists());
+    eprintln!(
+        "Real isolated Worker stopped; test label absent; fixture enrollment and logs retained until temporary HOME cleanup."
+    );
+}
+
+#[tokio::test]
+async fn file_created_while_waiting_for_herdr_is_not_replaced() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let (_temp, paths, plan) = fixture();
+    let _lock = lock(&paths).unwrap();
+    let manager = FakeManager::default();
+    assert!(owned(&paths, &manager).unwrap().0.is_none());
+    let listener = tokio::net::UnixListener::bind(&plan.provider_socket).unwrap();
+    let probe = async {
+        assert!(provider_available(&plan.provider_socket).await);
+        assert!(matches!(
+            prepare_files(&paths, &plan),
+            Err(Error::DefinitionConflict)
+        ));
+    };
+    let herdr = async {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut subscription = BufReader::new(stream);
+        let mut request = String::new();
+        subscription.read_line(&mut request).await.unwrap();
+        // This happens after the install preflight and before Herdr replies.
+        directory(paths.plist.parent().unwrap(), paths.uid, false).unwrap();
+        create_new_file(&paths.plist, b"independently installed").unwrap();
+        subscription
+            .get_mut()
+            .write_all(
+                b"{\"id\":\"observations\",\"result\":{\"type\":\"subscription_started\"}}\n",
+            )
+            .await
+            .unwrap();
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut snapshot = BufReader::new(stream);
+        request.clear();
+        snapshot.read_line(&mut request).await.unwrap();
+        snapshot.get_mut().write_all(b"{\"id\":\"snapshot\",\"result\":{\"type\":\"session_snapshot\",\"snapshot\":{\"panes\":[]}}}\n").await.unwrap();
+        subscription
+    };
+    let ((), _subscription) =
+        tokio::time::timeout(Duration::from_secs(3), async { tokio::join!(probe, herdr) })
+            .await
+            .unwrap();
+    assert_eq!(fs::read(&paths.plist).unwrap(), b"independently installed");
+    assert!(manager.actions.borrow().is_empty());
+}
+
+#[tokio::test]
+async fn changed_during_stop_is_retained_without_deletion() {
+    let (_temp, paths, plan) = fixture();
+    let _lock = lock(&paths).unwrap();
+    prepare_files(&paths, &plan).unwrap();
+    let manager = FakeManager::default();
+    register(&paths, &plan, &manager);
+    *manager.replace_on_bootout.borrow_mut() = Some((
+        paths.plist.clone(),
+        b"independent edit during stop".to_vec(),
+    ));
+    let retained = uninstall(&paths, &manager).await.unwrap();
+    assert_eq!(retained.len(), 2);
+    assert_eq!(
+        fs::read(&retained[0]).unwrap(),
+        b"independent edit during stop"
+    );
+    assert!(!paths.plist.exists());
+    assert!(!paths.manifest().exists());
+    assert!(manager.job.borrow().is_none());
+}
+
+#[test]
+fn edits_through_open_descriptor_survive_retirement() {
+    let (_temp, paths, plan) = fixture();
+    let _lock = lock(&paths).unwrap();
+    prepare_files(&paths, &plan).unwrap();
+    let mut original = OpenOptions::new().write(true).open(&paths.plist).unwrap();
+    let held = retain_file(&paths, &paths.plist).unwrap().unwrap();
+    create_new_file(&paths.plist, b"new independent definition").unwrap();
+    original.set_len(0).unwrap();
+    original
+        .write_all(b"late edit through open descriptor")
+        .unwrap();
+    drop(original);
+    assert_eq!(
+        fs::read(held).unwrap(),
+        b"late edit through open descriptor"
+    );
+    assert_eq!(
+        fs::read(&paths.plist).unwrap(),
+        b"new independent definition"
+    );
+}
+
+fn assert_no_terminal_notices(paths: &Paths) {
+    for stream in ["stdout", "stderr"] {
+        for suffix in ["", ".1"] {
+            let log =
+                fs::read_to_string(paths.state.join(format!("{stream}.log{suffix}"))).unwrap();
+            for notice in [
+                "Worker connected and running",
+                "Worker is not connected yet",
+                "Worker connection interrupted",
+                "Worker connection restored",
+                "Stopping Worker",
+                "Keep this terminal open",
+                "Worker が接続し",
+                "Worker はまだ接続できていません",
+                "Worker の接続が途切れました",
+                "Worker の接続が復旧しました",
+                "Worker を停止しています",
+                "この端末を開いたまま",
+            ] {
+                assert!(
+                    !log.contains(notice),
+                    "terminal notice must not enter managed logs"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn legacy_worker_definition_status_explains_cutover_without_mutation() {
+    let (_temp, paths, plan) = fixture();
+    let _lock = lock(&paths).unwrap();
+    prepare_files(&paths, &plan).unwrap();
+    let current = fs::read_to_string(&paths.plist).unwrap();
+    assert!(current.contains("<string>worker</string><string>start</string>"));
+    let legacy = current.replace(
+        "<string>worker</string><string>start</string>",
+        "<string>worker</string>",
+    );
+    fs::write(&paths.plist, &legacy).unwrap();
+    let mut manifest: Manifest =
+        serde_json::from_slice(&fs::read(paths.manifest()).unwrap()).unwrap();
+    manifest.plist_sha256 = digest(legacy.as_bytes());
+    fs::write(paths.manifest(), serde_json::to_vec(&manifest).unwrap()).unwrap();
+    let manager = FakeManager::default();
+    let error = status(&paths, &manager).await.err().unwrap();
+    assert!(matches!(error, Error::DefinitionConflict));
+    for language in [Language::English, Language::Japanese] {
+        let failure = Failure::Service(Error::DefinitionConflict);
+        let report = failure.terminal_report(language);
+        assert!(report.message.contains("azami worker uninstall"));
+        assert!(report.message.contains("azami worker install"));
+    }
+    assert_eq!(fs::read_to_string(&paths.plist).unwrap(), legacy);
+    assert!(manager.actions.borrow().is_empty());
+}
+
+#[test]
+fn registered_worker_arguments_use_explicit_start() {
+    let (_temp, paths, mut plan) = fixture();
+    plan.config = Some(paths.home.join("worker.toml"));
+    let args = arguments(&paths, &plan).unwrap();
+    let start = args
+        .iter()
+        .position(|arg| arg == &plan.executable.to_string_lossy())
+        .unwrap();
+    assert_eq!(&args[start + 1..start + 4], ["worker", "start", "--config"]);
+}

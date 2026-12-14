@@ -22,6 +22,9 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
         (Some("hooks"), "uninstall") => "cli-command-uninstall-hooks".to_owned(),
         (Some("server"), "start") => "cli-command-server-start".to_owned(),
         (Some("worker"), "start") => "cli-command-worker-start".to_owned(),
+        (Some("worker"), "install" | "status" | "restart" | "uninstall") => {
+            format!("cli-command-worker-{name}")
+        }
         _ => format!("cli-command-{name}"),
     };
     if let Ok(about) = catalog.render(&key, &[]) {

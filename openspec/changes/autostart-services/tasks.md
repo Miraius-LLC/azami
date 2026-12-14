@@ -1,27 +1,43 @@
 # Tasks
 
-## 1. Shared foundation and Linux server
+## 1. macOS Worker
 
-- [ ] 1.1 Confirm noun CLI and build-identity prerequisites; add server install/status/restart/uninstall and typed failures, with clap, localization and JSON tests proving Worker service actions are absent before stage 3. Document the recommended boot-default server and session-scoped Worker policy.
-- [ ] 1.2 Implement shared adapter contracts and the Linux adapter with safe unit serialization, default and override path/workdir/config resolution with pre-install preview, allowlisted environment and ownership metadata. Test quoted paths, unsafe modes/symlinks, secret sentinels, missing relative SQLite without creating a new database, invocation symlinks and Homebrew stable entries, foreign/edited definitions, repeated and concurrent installs, interrupted manager calls and partial-state recovery without touching the test runner's real manager.
-- [ ] 1.3 Implement Linux bounded server startup recovery and PID-associated readiness plus status/log/build output. Test occupied ports without stopping incumbents, explicit migration required, migration timeout, bad config, unknown build evidence and selected-file/running-version mismatch. Verify no automatic explicit migration; add managed-launch exit codes 80/81 with existing config exit 78, preserving foreground codes. Verify Linux restart exclusions, four-start/300-second budget, five-second delay, stop suppression and unit-scoped reset-failed on explicit restart immediately after exhaustion.
-- [ ] 1.4 Implement graceful restart/uninstall with exit verification and retained deployment data. Test every recovery-table state, including definition-file absence before completed uninstall, and in-flight committed/rolled-back writes, stop timeout without replacement/escalation, stale PID ownership and removal of only owned registration; verify Ledger, config, credentials and logs remain.
-- [ ] 1.5 Publish server examples, stable Homebrew/develop executable selection, default-resolution success/stop table, relative SQLite working-directory rules, Linux self-linger authorization flow, explicit --at-login fallback and boot/login status, logs and daily binary replacement/restart/rollback instructions in server operations and getting-started docs. Verify every command against the implemented clap tree and retain custom/container deployment paths.
-- [ ] 1.6 In a disposable Linux user/VM, run server-only install, reboot without any login, session fallback, status, binary swap/restart, edited-unit rejection and uninstall acceptance. Verify self-linger allowed/authorization-required paths, no changes to another user or uninstall disable, then verify relative SQLite reopens the same Ledger, protected PostgreSQL credentials never enter units/output, configuration/migration failures do not loop and no Worker service support is required. Record actual evidence and skips; do not use a contributor's daily service manager.
+- [x] 1.1 Add macOS-only Worker install/status/restart/uninstall and typed localized failures. Verify clap and JSON behavior while unsupported service actions remain absent.
+- [x] 1.2 Implement the minimal owned LaunchAgent adapter, private manifest/lock/log files, absolute invocation entry and config/runtime paths, safe plist rendering, and partial-state recovery. Verify repeated installs, foreign/edited files, failed manager calls, and atomic writes using disposable paths and a fake manager.
+- [x] 1.3 Resolve and verify Herdr using existing precedence before registration; persist the selection without secrets or environment snapshots. Verify late Herdr startup and same-path recovery, unavailable/non-Herdr endpoint rejection, and unchanged repeat install without a live provider. Detect an existing manual Worker without stopping it.
+- [x] 1.4 Implement graceful restart/uninstall and status with separate manager/process/provider/server/build evidence. Verify no force kill or replacement after stop timeout, selected-entry binary updates, retained enrollment/receipts/logs and running-versus-selected identity.
+- [x] 1.5 Document install/repeat/status/binary-swap/restart/uninstall screens, log viewing and retention, and Fujii's manual login/reboot acceptance procedure. Verify examples against the executable and record actual disposable acceptance results and skips; never reboot this machine or touch its daily Worker.
 
-## 2. macOS server
+- [x] 1.6 Protect plist creation/removal against concurrent writers; verify creation during Herdr wait, edits during stop, and edits through open descriptors after retirement without deleting retained files.
+- [x] 1.7 Bound live macOS Worker logs and decouple disk writes; retain separate startup identity and verify saturation, retention and actual Worker status after log retirement.
+- [x] 1.8 Document returning to foreground operation and record the post-d383211 full check, isolated OS cleanup and unexecuted user reboot checks.
 
-- [ ] 2.1 Add LaunchDaemon/UserName and --at-login LaunchAgent registration with RunAtLoad=true and KeepAlive=false; test bootstrap activation and stopped-loaded kickstart without -k, plus displayed narrow administrative actions and verification after them. Publish the non-root administrative command sequence, boot/login status, HOME/Keychain and FileVault documentation.
-- [ ] 2.2 Implement every partial-state row in design.md; test repeated install/uninstall for file-only, unloaded registration, manifest-only and missing-file states. Require process, registration and file absence before uninstall success, retaining ownership metadata while privileged action is pending.
-- [ ] 2.3 In a disposable macOS user/VM, verify no-login daemon boot with UserName/HOME and protected pre-login config access, pending administrative actions, login agent startup, graceful running-job restart, stopped-job restart, no automatic respawn and recovery after each interrupted step. Record actual evidence and skips independently of Linux and Worker.
+- [x] 1.9 Retain retired definitions with reported paths, preserve early startup errors and bounded final-line drains, document socket-preserving transitions, and test over ten minutes of provider retry with an advanced clock.
 
-## 3. Independent Worker delivery
+## 2. Linux Worker (deferred)
 
-- [ ] 3.1 Add Worker counterparts using the shared adapters; verify existing enrollment/keyring access, provider/runtime paths resolved in existing precedence, verified through a read-only Herdr request and previewed before creating or recreating registration, saved non-secret socket selection independent of future environment, no secret environment capture, no implicit hooks/provider setup and matching localized output.
-- [ ] 3.2 Extend getting-started with login startup and log/restart/removal steps; test no manual environment exports are needed after setup and that a missing provider is not mislabeled connected. Show saved socket and provider availability in status, with same-path recovery or explicit uninstall/install guidance for a changed path; preserve enrollment and receipts.
-- [ ] 3.3 In disposable Linux/macOS users or VMs, verify Worker starts before Herdr, later connects using its configured endpoint, reconnects after server replacement and preserves credentials/saved receipts on uninstall. Use a named Herdr session and verify logout/login without AZAMI_WORKER_PROVIDER_SOCKET or HERDR_SOCKET_PATH still connects to its saved path. Test unchanged repeat install while Herdr is stopped without requiring live verification, pre-registration verification timeout without writes versus post-registration connection timeout retaining registered/waiting state, same-path Herdr restart, changed-path status/reinstall, late provider availability with backoff until stopped, and missing/ambiguous/stale/non-Herdr endpoints rejected before registration without arbitrary fallback. Test resolution precedence and relative path semantics, safe path serialization and no secret environment capture. Verify server-only behavior remains available independently and record failures/skips.
+- [ ] 2.1 Add session-scoped systemd Worker lifecycle using the established ownership and saved provider contracts; verify disposable login, late provider, restart, failures and uninstall without changing linger or daily services.
 
-## 4. Integrated verification
+## 3. Linux server (deferred)
 
-- [ ] 4.1 Run relevant CLI/platform/storage checks and required workspace checks; review authority, secret redaction, unchanged custom deployment behavior and absence of sudo of the whole CLI, unauthorized changes, secret-bearing service files and takeover of foreign system registrations. Record which real-manager checks ran only in disposable environments.
-- [ ] 4.2 Run strict OpenSpec validation and git diff --check; verify Linux server, macOS server and Worker closure separately and do not mark Worker complete when only server ships.
+- [ ] 3.1 Implement Linux server paths/configuration, boot-default self-linger, explicit session fallback and bounded retry classification; verify platform-specific authority, readiness, relative SQLite, migration rejection, graceful lifecycle and recovery in disposable users/VMs. Publish server-only documentation and actual boot evidence.
+
+## 4. macOS server (deferred)
+
+- [ ] 4.1 Implement non-root LaunchDaemon and explicit LaunchAgent fallback with narrow administrative instructions; verify ownership, partial-state recovery, no respawn, protected boot configuration, graceful shutdown and no-login boot in a disposable user/VM. Document FileVault/Keychain limits and actual results.
+
+## 5. Verification
+
+- [x] 5.1 Run focused tests and mise run check, strict OpenSpec validation and git diff --check. Record failures/skips and platform-specific closure; do not mark deferred stages complete.
+
+
+## Current macOS acceptance boundary
+
+The implementation and disposable LaunchAgent fixture are present. See
+[the verification record](../../../docs/reviews/worker-autostart-macos.md).
+Task 1.4 passed with the actual Worker after the explicitly approved
+build-identity merge. The d383211 merge includes the repository-fixture
+isolation repair. The review revision passed the full workspace check
+(640 passed, 35 skipped), strict validation, targeted checks and the
+explicit isolated Worker log-retention test. Daily-user reboot, actual provider login and end-to-end Formation
+acceptance remain manual release checks. Deferred stages remain unchecked.

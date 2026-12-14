@@ -3037,6 +3037,29 @@ pub mod hook_receipts {
         }
     }
 
+    /// Check the receipt lock without contacting or stopping the running Worker.
+    ///
+    /// # Errors
+    /// Rejects unsafe lock metadata or an unreadable runtime directory.
+    pub fn worker_running(receipt_socket: &Path) -> io::Result<bool> {
+        let check = || {
+            let directory = receipt_socket.parent().ok_or(io::ErrorKind::InvalidInput)?;
+            let uid = local_uid()?;
+            check_private_path(directory, uid, true)?;
+            let path = directory.join("receipt.lock");
+            check_private_path(&path, uid, false)?;
+            match File::open(path)?.try_lock_shared() {
+                Ok(()) => Ok(false),
+                Err(fs::TryLockError::WouldBlock) => Ok(true),
+                Err(fs::TryLockError::Error(error)) => Err(error),
+            }
+        };
+        match check() {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            result => result,
+        }
+    }
+
     fn read_active_provider_socket(directory: &Path, uid: u32) -> io::Result<Option<PathBuf>> {
         check_private_path(directory, uid, true)?;
         let lock = directory.join("receipt.lock");

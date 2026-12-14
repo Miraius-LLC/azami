@@ -449,6 +449,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn same_worker_waits_over_ten_minutes_then_observes_late_herdr() {
+        struct LateHost(Arc<Mutex<Option<ObservationSubscription>>>);
+        impl WorkerHost for LateHost {
+            fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
+                Box::pin(ready(self.0.lock().unwrap().take().ok_or(HostUnavailable)))
+            }
+            fn submit<'a>(&'a self, _: Submission<'a>) -> HostFuture<'a, SubmissionOutcome> {
+                panic!("observation must not submit input")
+            }
+        }
+        let timing = azami_config::WorkerDeployment::default().resolve().unwrap();
+        let available = Arc::new(Mutex::new(None));
+        let mut reports = ObservationReports::for_host(
+            Box::new(LateHost(Arc::clone(&available))),
+            "same-generation".into(),
+            Arc::new(AgentCatalog::bundled().unwrap()),
+        );
+        let pid = std::process::id();
+        let mut elapsed = Duration::ZERO;
+        // Inject the clock at the production loop's sleep boundary: no wall-clock
+        // ten-minute wait and no reconstructed Worker or connection generation.
+        let report = reports
+            .next_report_with_retry(timing, async |delay| {
+                elapsed += delay;
+                assert_eq!(std::process::id(), pid);
+                if elapsed > Duration::from_secs(600) {
+                    *available.lock().unwrap() =
+                        Some(subscription(vec![pane("late", "codex")], []));
+                }
+            })
+            .await
+            .unwrap();
+        assert!(elapsed > Duration::from_secs(600));
+        assert_eq!(report.sequence, 1);
+        assert!(
+            matches!(report.payload, ObservationPayload::Snapshot(panes) if panes[0].pane_id == "late")
+        );
+    }
+
+    #[tokio::test]
     async fn subscription_retry_caps_its_delay_and_resets_after_recovery() {
         struct LateHost(Arc<Mutex<Option<ObservationSubscription>>>);
 

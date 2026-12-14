@@ -4,6 +4,7 @@
 
 ## Unreleased
 
+- Add macOS Worker login service commands with verified Herdr selection, owned LaunchAgent lifecycle, retained private logs, and separate selected/running build evidence.
 - **Prepare Member seat discovery**: Add a capability-gated, binding-scoped Worker read for active seats, with current observation checks and no credential issuance. The public `member current` command remains planned.
 
 - **Clarify Worker pairing**: Label the Node and copyable pairing input, show a secret-free join command, and hide terminal join input while preserving piped input and terminal restoration.

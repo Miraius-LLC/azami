@@ -209,6 +209,10 @@ the intended session. Confirm the server logs a Worker connection for
 the Node ID that pairing printed. For another machine, use the
 [direct HTTPS enrollment steps](operations/server.md#connect-a-worker-on-another-machine).
 
+For the unreleased macOS login service, see
+[Start a Worker at macOS login](worker-service.md). It preserves enrollment
+and waits for Herdr without keeping a terminal open.
+
 ## Start a Formation Run
 
 In the Operator terminal, provide the Client token and the server origin.

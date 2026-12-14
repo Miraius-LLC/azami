@@ -95,19 +95,12 @@ work and confirm that the shipping workflow works in practice.
   disposable blocked-sink tests prove transport progress and bounded shutdown
   without waiting indefinitely for the writer. Keep optional foreground notices
   separate from this follow-up.
-- [ ] Complete the server stage of [autostart-services](openspec/changes/autostart-services/proposal.md).
-  Close when server install/status/restart/uninstall manage an owned systemd
-  user unit with linger or non-root macOS LaunchDaemon that starts after
-  reboot without login, preserve config/Ledger/credentials, handle
-  failed startup without loops, and verify graceful stop and build identity
-  after a daily binary replacement. Ship independently of Worker support;
-  include Linux self-linger authorization, macOS limited administrator steps,
-  --at-login fallback, and explicit boot/login status in this stage.
-- [ ] Complete the Worker stage of [autostart-services](openspec/changes/autostart-services/proposal.md).
-  Close when Worker install/status/restart/uninstall reuse the service lifecycle,
-  reconnect after user-session startup without manual environment exports,
-  preserve credentials and receipt state, and the getting-started guide
-  covers setup, logs and removal on Linux and macOS.
+- [ ] Complete [autostart-services](openspec/changes/autostart-services/proposal.md)
+  in this order: macOS Worker, Linux Worker, Linux server, macOS server.
+  Ship macOS Worker login startup first, with verified saved Herdr selection,
+  manual-Worker conflict guidance, graceful lifecycle, running build identity,
+  private retained logs, and a disposable acceptance check. Keep later platforms
+  independent; server stages own boot startup and explicit login fallback.
 - [ ] Replace the `HOMEBREW_TAP_TOKEN` used by the
   [Homebrew update workflow](.github/workflows/homebrew-bump.yml) with a
   GitHub App or a deploy key. Close before the current token expires on

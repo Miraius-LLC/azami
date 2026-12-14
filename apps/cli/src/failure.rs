@@ -12,6 +12,7 @@ use crate::output::product_message;
 #[derive(Debug, Error)]
 #[error("{}", self.report().message)]
 pub enum Failure {
+    Service(ServiceFailure),
     InvalidArguments,
     ParseArguments(Box<crate::ParseDiagnostic>),
     MissingOperatorCredential,
@@ -175,6 +176,7 @@ impl Failure {
     /// Localize terminal prose without changing the machine-readable classification.
     pub fn terminal_report(&self, language: Language) -> FailureReport<'_> {
         let (code, retry_safe, next_command, exit_code) = match self {
+            Self::Service(error) => (error.code(), false, "azami worker status", 5),
             Self::InvalidArguments | Self::ParseArguments(_) => {
                 ("invalid_arguments", false, "azami --help", 2)
             }
@@ -556,6 +558,10 @@ impl Failure {
 
     fn contextual_message(&self) -> Option<(&'static str, Vec<(&'static str, MessageValue<'_>)>)> {
         match self {
+            Self::Service(ServiceFailure::RecoveryRequired { path }) => Some((
+                "cli-error-service-recovery-required",
+                vec![("path", MessageValue::Text(path))],
+            )),
             Self::RunWrite {
                 error:
                     ClientError::OutcomeUnknown
@@ -804,6 +810,46 @@ mod worker_diagnostics {
             assert_eq!(report.exit_code, exit);
             assert_eq!(report.retry_safe, retry);
             assert_eq!(report.next_commands, [next]);
+        }
+    }
+}
+
+/// Redacted service lifecycle failures. Manager output and configuration values
+/// never become diagnostic text.
+#[derive(Clone, Debug, Error)]
+pub enum ServiceFailure {
+    #[error("a conflicting file was preserved at {path}")]
+    RecoveryRequired { path: String },
+    #[error("service manager unavailable")]
+    ManagerUnavailable,
+    #[error("service configuration invalid")]
+    ConfigurationInvalid,
+    #[error("service definition conflict")]
+    DefinitionConflict,
+    #[error("service start failed")]
+    StartFailed,
+    #[error("service stop timed out")]
+    StopTimeout,
+    #[error("service operation failed")]
+    OperationFailed,
+    #[error("a foreground Worker is already running")]
+    ForegroundWorker,
+    #[error("the selected Herdr socket is unavailable")]
+    ProviderUnavailable,
+}
+
+impl ServiceFailure {
+    fn code(&self) -> &'static str {
+        match self {
+            Self::RecoveryRequired { .. } => "service_recovery_required",
+            Self::ManagerUnavailable => "service_manager_unavailable",
+            Self::ConfigurationInvalid => "service_configuration_invalid",
+            Self::DefinitionConflict => "service_definition_conflict",
+            Self::StartFailed => "service_start_failed",
+            Self::StopTimeout => "service_stop_timeout",
+            Self::OperationFailed => "service_operation_failed",
+            Self::ForegroundWorker => "service_foreground_worker",
+            Self::ProviderUnavailable => "service_provider_unavailable",
         }
     }
 }

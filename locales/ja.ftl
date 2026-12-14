@@ -256,6 +256,65 @@ cli-error-member-has-open-tasks = 席を空ける前に、Member の未完了の
 cli-error-handover-set-changed = 引き継ぐ Task が変わりました。配席案を更新して確認してください。
 cli-error-coordinator-role-required = 配席案では Coordinator Role に担当者を置いてください。
 
+cli-error-service-manager-unavailable = ログイン用のサービス管理機能を利用できません。macOS にログインした本人のセッションで実行してください。
+
+cli-error-service-configuration-invalid = サービスの設定が正しくありません。実行ファイル、設定、実行時ファイルの絶対パスを確認してください。
+
+cli-error-service-definition-conflict = サービスのファイルまたは登録内容が所有記録と一致しません。変更する前に確認してください。 worker start への切り替え前に登録した場合は、以前の binary で azami worker uninstall を実行し、今の binary で azami worker install を実行してください。この確認を避けるために登録ファイルを編集しないでください。
+
+cli-error-service-start-failed = サービスが起動しませんでした。再実行する前に状態と保存されたログを確認してください。
+
+cli-error-service-stop-timeout = Worker が 30 秒以内に停止しませんでした。代わりの起動も強制終了も行っていません。
+
+cli-error-service-operation-failed = サービスの操作に失敗しました。再実行する前に状態と残ったファイルを確認してください。
+
+cli-error-service-foreground-worker = 手動で起動した Worker が動いています。その端末で Ctrl+C を押して停止してから、登録または再起動してください。
+
+cli-error-service-provider-unavailable = 選んだ Herdr socket が利用できないか、Herdr として応答しませんでした。その場所で Herdr を起動してから登録してください。
+
+cli-command-worker-install = この Mac へのログイン時に登録済みの Worker を起動します。
+
+cli-command-worker-status = 登録したサービス、プロセス、ログを確認します。
+
+cli-command-worker-restart = 登録したサービスを正常に停止して起動し直します。
+
+cli-command-worker-uninstall = 登録したサービスを削除します。登録情報とログは残します。
+
+cli-service-plan = ログイン時に起動する Worker の設定:
+
+cli-service-verified = Herdr の応答を確認しました。この socket を保存します。
+
+cli-service-selected = 選択中の版
+
+cli-service-running = 稼働中の版
+
+cli-service-status = Worker の状態
+
+cli-service-login = ログイン後に起動します。異常終了後の自動再起動はしません。
+
+cli-service-absent = ログイン用サービスは未登録です。登録情報とログは残しています。
+
+cli-service-unknown = 不明
+
+cli-service-provider-wait = Herdr を利用できません。保存した socket で Herdr を起動してください。場所を変えた場合は uninstall してから目的の socket で install してください。登録情報と receipt は残ります。
+
+cli-service-connection-unknown = このコマンドでは server への接続状態は確認できません。Worker のログを確認してください。プロセスの稼働だけでは接続済みとは判断できません。
+
+cli-service-next = 次の操作
+
+cli-service-logs = ログ
+
+cli-service-executable = 実行ファイル
+
+cli-service-config = 設定
+
+cli-service-workdir = 作業ディレクトリ
+
+cli-service-default = 既定の設定元
+
+cli-service-installed = 登録済み
+
+cli-service-enabled = ログイン時に起動
 cli-repair-missing = 必須の引数がありません: { $arguments }。
 cli-repair-command = 引数{ $position }のコマンドを認識できません。
 cli-repair-option = 引数{ $position }の指定を認識できません。
@@ -297,3 +356,6 @@ cli-command-check-ready = ループバックの readiness を確認して終了�
 cli-command-install-hooks = Claude Code と Codex に Delivery の Receipt を記録するフックをインストールします。
 
 cli-command-create = Member に範囲を決めた Task を割り当てます。
+cli-error-service-recovery-required = ファイルを { $path } に残しました。安全な削除または復元を完了できませんでした。残したファイルと元の場所を確認してからやり直してください。
+
+cli-service-retained = 退避して残したファイル

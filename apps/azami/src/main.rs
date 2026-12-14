@@ -30,6 +30,9 @@ use azami_server::{
 };
 use secrecy::{ExposeSecret as _, SecretString};
 
+#[cfg(target_os = "macos")]
+mod worker_service;
+
 fn main() -> ExitCode {
     if let Some(_hook) = azami_cli::hook_receipt_invocation() {
         #[cfg(unix)]
@@ -40,6 +43,26 @@ fn main() -> ExitCode {
     if matches!(invocation.command, Ok(None)) {
         return ExitCode::SUCCESS;
     }
+    #[cfg(target_os = "macos")]
+    let _managed_logs = if matches!(
+        &invocation.command,
+        Ok(Some(Command::Worker {
+            action: WorkerCommand::Start,
+            ..
+        }))
+    ) {
+        match worker_service::logging::start_from_environment() {
+            Ok(guard) => guard,
+            Err(error) => {
+                let failure = Failure::Service(error);
+                let report = failure.terminal_report(invocation.language);
+                let _ = writeln!(io::stderr().lock(), "{report}");
+                return ExitCode::from(report.exit_code);
+            }
+        }
+    } else {
+        None
+    };
     let mut runtime = tokio::runtime::Builder::new_multi_thread();
     if !matches!(
         invocation.command,
@@ -124,6 +147,17 @@ async fn run_invocation(invocation: azami_cli::ParsedInvocation) -> ExitCode {
                 | Command::HookReceipt
         ))
     );
+    #[cfg(target_os = "macos")]
+    let service_result = matches!(
+        &invocation.command,
+        Ok(Some(Command::Worker {
+            action: WorkerCommand::Install { .. }
+                | WorkerCommand::Status
+                | WorkerCommand::Restart
+                | WorkerCommand::Uninstall,
+            ..
+        }))
+    );
     let result = match invocation.command {
         Ok(None) => return ExitCode::SUCCESS,
         Ok(Some(command)) => {
@@ -137,6 +171,8 @@ async fn run_invocation(invocation: azami_cli::ParsedInvocation) -> ExitCode {
         }
         Err(failure) => Err(failure),
     };
+    #[cfg(target_os = "macos")]
+    let writes_result = writes_result || service_result;
     let result = result.and_then(|()| {
         if invocation.json && !writes_result {
             let report = SuccessReport { result: () };
@@ -614,6 +650,14 @@ async fn run_worker(
     json: bool,
     language: Language,
 ) -> Result<(), Failure> {
+    #[cfg(target_os = "macos")]
+    if let action @ (WorkerCommand::Install { .. }
+    | WorkerCommand::Status
+    | WorkerCommand::Restart
+    | WorkerCommand::Uninstall) = &action
+    {
+        return worker_service::run(deployment, action, json, language).await;
+    }
     let ((origin_path, xdg, home), environment) = capture_config_environment(|xdg, home| {
         let origin_path = worker_origin_path(xdg.as_deref(), home.as_deref())
             .ok_or_else(|| worker_failure(ClientError::InvalidConfiguration))?;
@@ -632,7 +676,7 @@ async fn run_worker(
                 Client::validate_endpoint(server).map_err(worker_failure)?;
                 Some(server.clone())
             }
-            WorkerCommand::Start => None,
+            _ => None,
         },
         ..Invocation::default()
     };
@@ -671,6 +715,11 @@ async fn run_worker(
             .ok_or_else(|| worker_failure(ClientError::InvalidConfiguration))
     };
     match action {
+        #[cfg(target_os = "macos")]
+        WorkerCommand::Install { .. }
+        | WorkerCommand::Status
+        | WorkerCommand::Restart
+        | WorkerCommand::Uninstall => Err(Failure::InvalidArguments),
         WorkerCommand::Join { .. } => {
             timing()?;
             let origin = explicit_origin()?.origin().ascii_serialization();
